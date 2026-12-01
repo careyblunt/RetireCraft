@@ -1,0 +1,9 @@
+# Private working notes and clean-room captures (Craft convention)
+/plan/
+
+# Build output
+/target/
+
+# Agent tool files (Craft app-agents rule 35)
+/.claude/
+/.cursor/
