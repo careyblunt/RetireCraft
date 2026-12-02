@@ -1,0 +1,1 @@
+- Debts and property: a month-by-month debt schedule from balance, rate steps and repayment (`Payment`, `Term`, `InterestOnly`) with overpayments and the cleared-date map, property value by its own growth rule, and sale and purchase arithmetic with secured debt cleared (#30).
