@@ -3,7 +3,8 @@
 //!
 //! The plan below is worked out on paper. Person `a` is born 1970-06-15, retires in 2035-06 and
 //! dies at 90, so in 2060-06. Person `b` is born 1972-03-10 and dies at 85, in 2057-03. The plan
-//! starts in 2026-01, so it ends (the last death) in 2060-06. The dependant `kid` is born
+//! starts in 2026-01 and ends (exclusive) in the month after the last death, 2060-07; `AtDeath` is
+//! the month after each death. The dependant `kid` is born
 //! 2015-09-01, so reaches 18 in 2033-09 and 19 in 2034-09.
 
 use std::collections::BTreeMap;
@@ -165,15 +166,15 @@ fn worked_boundaries() -> Vec<(StreamBoundary, YearMonth)> {
         (StreamBoundary::Date(ym(2041, 11)), ym(2041, 11)),
         // From the person's policy.
         (StreamBoundary::AtRetirement(a()), ym(2035, 6)),
-        (StreamBoundary::AtDeath(a()), ym(2060, 6)),
-        // b at 85 is 1972 + 85 = 2057, in March.
-        (StreamBoundary::AtDeath("b".into()), ym(2057, 3)),
+        (StreamBoundary::AtDeath(a()), ym(2060, 7)),
+        // b at 85 is 1972 + 85 = 2057, in March; AtDeath is the month after.
+        (StreamBoundary::AtDeath("b".into()), ym(2057, 4)),
         // 65th birthday: 1970 + 65 = 2035, June.
         (StreamBoundary::AtAge(Who::Person(a()), 65), ym(2035, 6)),
         // The dependant's 18th birthday: 2015 + 18 = 2033, September.
         (StreamBoundary::AtAge(Who::Dependant("kid".into()), 18), ym(2033, 9)),
-        // 36 months before 2060-06 is three years back: 2057-06.
-        (StreamBoundary::BeforeDeath { who: a(), months: 36 }, ym(2057, 6)),
+        // 36 months before AtDeath, 2060-07, is three years back: 2057-07.
+        (StreamBoundary::BeforeDeath { who: a(), months: 36 }, ym(2057, 7)),
         // The pack's milestone, given above as 2037-06.
         (StreamBoundary::Milestone { who: a(), code: "flat.pension_age".into() }, ym(2037, 6)),
         // The debt's cleared month, given above.
@@ -263,7 +264,7 @@ fn changing_a_life_expectancy_moves_a_before_death_event_by_the_same_amount() {
     };
     let base = span_at(90);
     let longer = span_at(93);
-    assert_eq!(base.end, Some(ym(2060, 6)));
+    assert_eq!(base.end, Some(ym(2060, 7)));
     // Three more years of life moves both ends by the same 36 months.
     assert_eq!(base.start.months_until(longer.start), 36);
     assert_eq!(base.end.unwrap().months_until(longer.end.unwrap()), 36);
@@ -290,12 +291,94 @@ fn a_cycle_is_reported_with_the_events_in_it() {
 }
 
 #[test]
-fn an_event_anchored_to_itself_is_a_cycle() {
+fn an_event_whose_start_is_anchored_on_itself_is_a_cycle() {
     let mut plan = plan();
-    plan.events = vec![event("loop", StreamBoundary::PlanStart, until(after("loop", EventEdge::Start, 12)), vec![])];
+    plan.events = vec![event("loop", after("loop", EventEdge::Start, 12), None, vec![])];
     let issues = resolve(&plan).unwrap_err();
     assert_eq!(codes(&issues), ["event_cycle"]);
     assert!(issues[0].message.contains("\"loop\""));
+}
+
+#[test]
+fn an_end_anchored_on_its_own_start_is_not_a_cycle() {
+    let mut plan = plan();
+    plan.events = vec![event(
+        "span",
+        StreamBoundary::Date(ym(2030, 1)),
+        until(after("span", EventEdge::Start, 24)),
+        vec![spend(1.0)],
+    )];
+    let span = resolve(&plan).unwrap().events["span"];
+    assert_eq!(span, EventSpan { start: ym(2030, 1), end: Some(ym(2032, 1)) });
+}
+
+#[test]
+fn two_events_anchored_on_each_other_in_a_resolvable_order_resolve() {
+    // a starts where b starts and lasts 12 months; b starts in 2030-01 and ends where a ends.
+    // In order: b.start, a.start, a.end, b.end.
+    let mut plan = plan();
+    plan.events = vec![
+        event("a_ev", after("b_ev", EventEdge::Start, 0), Some(EventEnd::For { months: 12 }), vec![spend(1.0)]),
+        event("b_ev", StreamBoundary::Date(ym(2030, 1)), until(after("a_ev", EventEdge::End, 0)), vec![spend(1.0)]),
+    ];
+    let events = resolve(&plan).unwrap().events;
+    assert_eq!(events["a_ev"], EventSpan { start: ym(2030, 1), end: Some(ym(2031, 1)) });
+    assert_eq!(events["b_ev"], EventSpan { start: ym(2030, 1), end: Some(ym(2031, 1)) });
+}
+
+#[test]
+fn care_that_ends_before_it_starts_in_a_short_life_is_left_out_with_a_warning() {
+    // docs/07 §5.9: care from age 85 until death. In a scenario where a dies at 84, the end
+    // (2054-07) is before the start (2055-06): the event does not happen, and the plan runs.
+    let mut plan = plan();
+    plan.people[0].policy.life_expectancy_age = 84;
+    plan.events = vec![event(
+        "care",
+        StreamBoundary::AtAge(Who::Person("a".into()), 85),
+        until(StreamBoundary::AtDeath("a".into())),
+        vec![spend(30_000.0)],
+    )];
+    let resolved = resolve_timeline_with_warnings(&plan, &[], &BTreeMap::new()).unwrap();
+    assert!(!resolved.timeline.events.contains_key("care"));
+    let named: Vec<&str> = resolved
+        .warnings
+        .iter()
+        .filter(|w| w.code == "event_ends_before_start")
+        .map(|w| w.data["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, ["care"]);
+    // And with a at 90 it happens.
+    plan.people[0].policy.life_expectancy_age = 90;
+    assert!(resolve(&plan).unwrap().events.contains_key("care"));
+}
+
+#[test]
+fn a_very_long_chain_of_anchors_resolves_without_overflowing_the_stack() {
+    // Hostile input (AGENTS.md rule 29): e0 is fixed and each next event starts on the one
+    // before, listed in reverse so that the first one resolved depends on all the others. The last
+    // one also overpays a debt, so the debt-cycle search walks the whole chain too.
+    const N: usize = 10_000;
+    let mut events = vec![event("e0", StreamBoundary::Date(ym(2027, 1)), None, vec![])];
+    for i in 1..N {
+        events.push(event(&format!("e{i}"), after(&format!("e{}", i - 1), EventEdge::Start, 0), None, vec![]));
+    }
+    if let Some(last) = events.last_mut() {
+        last.effects.push(Effect::Overpay {
+            liability: "mortgage".into(),
+            amount: Overpayment::ClearInFull,
+            from: None,
+        });
+    }
+    events.reverse();
+    let mut plan = plan();
+    plan.events = events;
+    let timeline = resolve(&plan).unwrap();
+    assert_eq!(timeline.events.len(), N);
+    assert!(timeline.events.values().all(|s| s.start == ym(2027, 1)));
+    // The same chain anchored on the debt is a cycle, still without overflowing.
+    plan.events.iter_mut().find(|e| e.id == "e0").unwrap().start = StreamBoundary::DebtCleared("mortgage".into());
+    let issues = resolve(&plan).unwrap_err();
+    assert_eq!(codes(&issues), ["event_cycle"]);
 }
 
 #[test]
@@ -591,4 +674,50 @@ fn the_death_month_is_inside_the_plan_and_the_month_after_is_not() {
     let lowered = lower_events(&plan, &resolved.timeline).unwrap();
     assert_eq!(lowered.items.len(), 1);
     assert_eq!(lowered.items[0].when, ym(2060, 6));
+}
+
+#[test]
+fn selling_a_property_that_secures_a_debt_anchored_on_that_debt_is_a_cycle() {
+    use retirecraft_core::debt::{Liability, LiabilityKind, Repayment};
+    let mut plan = plan();
+    plan.liabilities.push(Liability {
+        id: "mortgage".into(),
+        name: "Mortgage".into(),
+        kind: LiabilityKind::Mortgage,
+        owners: vec![("a".into(), 1.0)],
+        observations: vec![],
+        rate: vec![],
+        repayment: Repayment::Payment { monthly: 1_000.0 },
+        secured_on: Some("house".into()),
+    });
+    let sell = Effect::SellProperty { property: "house".into(), share: 1.0, costs: 0.0, proceeds_to: "cash".into() };
+    plan.events = vec![event("downsize", StreamBoundary::DebtCleared("mortgage".into()), None, vec![sell.clone()])];
+    let issues = resolve(&plan).unwrap_err();
+    assert_eq!(codes(&issues), ["event_cycle"]);
+    assert!(issues[0].message.contains("\"downsize\""));
+    // Selling a property that secures nothing the event is anchored on is fine.
+    plan.liabilities[0].secured_on = Some("flat".into());
+    assert!(resolve(&plan).is_ok());
+}
+
+#[test]
+fn a_straddling_events_skipped_one_time_effects_are_reported() {
+    let mut plan = plan();
+    plan.events = vec![event(
+        "straddle",
+        StreamBoundary::Date(ym(2025, 6)),
+        Some(EventEnd::For { months: 24 }),
+        vec![spend(1.0), lump(100.0)],
+    )];
+    let timeline = resolve(&plan).unwrap();
+    let lowered = lower_events(&plan, &timeline).unwrap();
+    assert_eq!(lowered.flows.len(), 1);
+    assert!(lowered.items.is_empty());
+    let named: Vec<&str> = lowered
+        .warnings
+        .iter()
+        .filter(|w| w.code == "event_effects_before_plan_start")
+        .map(|w| w.data["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(named, ["straddle"]);
 }

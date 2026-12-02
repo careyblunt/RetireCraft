@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 use crate::debt::Repayment;
 use crate::income::Character;
-use crate::issue::Issue;
+use crate::issue::{Issue, Warning};
 use crate::model::ids::{AccountId, EventId, LiabilityId, PersonId, PropertyId, StreamId};
 use crate::model::plan::Plan;
 use crate::model::stream::{
@@ -340,6 +340,9 @@ pub struct LoweredEvents {
     pub contribution_factors: Vec<ContributionFactor>,
     /// The one-time items, in date order, and in the order of the events within a month.
     pub items: Vec<OneTimeItem>,
+    /// `event_effects_before_plan_start`: an event that began before the plan, whose one-time
+    /// effects are therefore not repeated.
+    pub warnings: Vec<Warning>,
 }
 
 /// Turns each event of `plan` into what the pipeline understands (§7.1): a `Flow` into a stream,
@@ -349,7 +352,8 @@ pub struct LoweredEvents {
 ///
 /// An event that began before the plan did has already paid its one-time effects: the balances
 /// the plan starts from include them, so they are not repeated; its `Flow` and scaling still apply
-/// from the plan's start.
+/// from the plan's start. The warning `event_effects_before_plan_start` names the event, so the
+/// user can check the household's facts hold what it did (a sale, a purchase, a loan).
 ///
 /// An `Issue` is returned for a `Flow` on an event with no end (validation catches it earlier) or
 /// a timeline that does not match the plan.
@@ -364,6 +368,24 @@ pub fn lower_events(plan: &Plan, timeline: &Timeline) -> Result<LoweredEvents, V
             continue;
         }
         let happens_in_plan = raw.start >= timeline.start;
+        let one_time = |e: &Effect| {
+            matches!(
+                e,
+                Effect::LumpSum { .. }
+                    | Effect::Overpay { .. }
+                    | Effect::SellProperty { .. }
+                    | Effect::BuyProperty { .. }
+            )
+        };
+        if !happens_in_plan && event.effects.iter().any(one_time) {
+            out.warnings.push(Warning {
+                code: "event_effects_before_plan_start",
+                period: None,
+                person: None,
+                account: None,
+                data: serde_json::json!({ "event": event.id, "name": event.name }),
+            });
+        }
         let item = |effect: OneTimeEffect| OneTimeItem { event: event.id.clone(), when: span.start, effect };
         for (j, effect) in event.effects.iter().enumerate() {
             match effect {

@@ -3,9 +3,13 @@
 // Copyright (c) 2026 Enrique Lozano. MIT licence.
 // Changes: boundaries gain `BeforeDeath`, `Milestone`, `DebtCleared` and `Event`, and `AtAge`
 // takes a `Who`; a missing person, milestone, debt or event is an `Issue`, where eelozano returned
-// `None`; anchors resolve in dependency order and a cycle is an `Issue`; the result is a
-// `Timeline` of every dated thing, not one month; an age is reached in the month of the birthday
-// (`Date::month_reaching_age`), where eelozano added whole years to the birth month.
+// `None`; anchors resolve in dependency order, without recursion, and a cycle is an `Issue`;
+// the result is a `Timeline` of every dated thing, not one month; an age is reached in the month
+// of the birthday (`Date::month_reaching_age`), where eelozano added whole years to the birth
+// month; `AtDeath` and `PlanEnd` (eelozano's `end_month`) are the month AFTER the death month,
+// where eelozano's `AtDeath` was the month the age is reached and its plan end was the last
+// `AtDeath`, so a stream ending at either now includes the death month; a plan with no people is
+// a `no_people` issue, where eelozano's `end_month` fell back to the plan start.
 //! The timeline: every dated thing in a plan resolved to a month before simulation (docs/07 §5.9).
 //! Every date is the same on every Monte Carlo path (R26).
 //!
@@ -15,10 +19,13 @@
 //!
 //! What the dates mean:
 //! - A window is `[start, end)`. A person dies in the month their life-expectancy birthday falls
-//!   in and is counted as alive in it, as the grid counts them: `AtDeath` is that month.
-//!   [`Timeline::end`], and so `PlanEnd`, is the first month after the last death, so the death
-//!   month is inside the plan. It is not the end of the last fiscal year, which `resolve_timeline`
-//!   cannot know; `grid::grid` takes the last death month as its inclusive `last_death`.
+//!   in and is counted as alive in it, as the grid counts them. `AtDeath` and `PlanEnd` (the last
+//!   person's) are the first month AFTER that month, so a stream that ends `AtDeath` includes the
+//!   death month and a survivor stream that starts `AtDeath` begins the month after.
+//!   `BeforeDeath { months }` is that many months before `AtDeath`, so care "from `BeforeDeath`
+//!   36 until `AtDeath`" lasts 36 months. The `Death` entry is the month of the death itself.
+//!   `grid::grid` takes the death month as its inclusive `last_death`. `resolve_timeline` has no
+//!   fiscal year, so `Timeline::end` is not rounded up to the end of the last fiscal year.
 //! - An event is resolved from the unclipped dates of whatever it is anchored to, so a date does
 //!   not move with the plan's start. Only afterwards is it clipped to the plan.
 //! - An event that ends before the plan starts is left out of [`Timeline::events`] with the
@@ -26,6 +33,9 @@
 //!   with no end that scales a stream or a contribution applies from its start onwards, so one
 //!   that began before the plan is clipped to the plan's start rather than left out. An event
 //!   that starts at or after [`Timeline::end`] is left out with `event_after_plan_end`.
+//! - An event whose end resolves before its start through an anchor (care from `AtAge` 85 until
+//!   `AtDeath`, in a scenario that dies at 84) does not happen in that plan: it is left out with
+//!   the warning `event_ends_before_start`. When both dates are fixed months it is an `Issue`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -164,12 +174,12 @@ pub fn resolve_timeline_with_warnings(
         }
     }
     issues.append(&mut graph.issues);
-    issues.extend(overpay_cycles(plan, &graph.index));
+    issues.extend(debt_cycles(plan, &graph.index));
     if !issues.is_empty() {
         return Err(issues);
     }
 
-    let mut warnings = Vec::new();
+    let mut warnings = std::mem::take(&mut graph.warnings);
     let mut events = BTreeMap::new();
     for (event, raw) in plan.events.iter().zip(&graph.raws) {
         let Some(raw) = raw else { continue };
@@ -280,66 +290,80 @@ pub(crate) fn raw_spans(plan: &Plan, timeline: &Timeline) -> Result<Vec<Option<R
     if issues.is_empty() { Ok(graph.raws) } else { Err(issues) }
 }
 
-/// A cycle through a debt's schedule: an event that overpays debt `d` and is anchored, directly
-/// or through other events, on `DebtCleared(d)`. The cleared month depends on the schedule, which
-/// includes the overpayment, so the date cannot be worked out; it is reported as a cycle naming
-/// the events on the path, and not iterated.
-fn overpay_cycles(plan: &Plan, index: &BTreeMap<&str, usize>) -> Vec<Issue> {
-    let mut out = Vec::new();
-    let mut seen = BTreeSet::new();
-    for (idx, event) in plan.events.iter().enumerate() {
-        for effect in &event.effects {
-            let Effect::Overpay { liability, .. } = effect else { continue };
-            let mut visited = BTreeSet::new();
-            let Some(path) = debt_path(plan, index, idx, liability, &mut visited) else { continue };
-            let mut names: Vec<String> =
-                path.iter().filter_map(|&i| plan.events.get(i).map(|e| e.id.clone())).collect();
-            names.sort();
-            names.dedup();
-            if seen.insert(names.clone()) {
-                let list = names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
-                out.push(issue(
-                    "event_cycle",
-                    &format!("events[{idx}]"),
-                    format!("These events depend on each other through the debt \"{liability}\": {list}."),
-                ));
+/// The debts whose schedules an event's effects feed: the debt an overpayment pays, the debts
+/// secured on a property it sells, and the loan a property it buys starts.
+fn fed_debts(plan: &Plan, event: &Event) -> BTreeSet<String> {
+    let mut fed = BTreeSet::new();
+    for effect in &event.effects {
+        match effect {
+            Effect::Overpay { liability, .. } => {
+                fed.insert(liability.clone());
             }
-        }
-    }
-    out
-}
-
-/// The events from `idx` down to one whose date is `DebtCleared(debt)`, if there is a chain.
-fn debt_path(
-    plan: &Plan,
-    index: &BTreeMap<&str, usize>,
-    idx: usize,
-    debt: &str,
-    visited: &mut BTreeSet<usize>,
-) -> Option<Vec<usize>> {
-    if !visited.insert(idx) {
-        return None;
-    }
-    let event = plan.events.get(idx)?;
-    let end = match &event.end {
-        Some(EventEnd::Until(b)) => Some(b),
-        _ => None,
-    };
-    for b in std::iter::once(&event.start).chain(end) {
-        match b {
-            StreamBoundary::DebtCleared(d) if d == debt => return Some(vec![idx]),
-            StreamBoundary::Event { id, .. } => {
-                if let Some(&target) = index.get(id.as_str())
-                    && let Some(mut rest) = debt_path(plan, index, target, debt, visited)
-                {
-                    rest.insert(0, idx);
-                    return Some(rest);
-                }
+            Effect::SellProperty { property, .. } => {
+                fed.extend(
+                    plan.liabilities.iter().filter(|l| l.secured_on.as_deref() == Some(property)).map(|l| l.id.clone()),
+                );
+            }
+            Effect::BuyProperty { loan: Some(loan), .. } => {
+                fed.insert(loan.id.clone());
             }
             _ => {}
         }
     }
-    None
+    fed
+}
+
+/// A cycle through a debt's schedule: an event whose effects feed debt `d` (an overpayment, a sale
+/// that clears it, a purchase that starts it) and that is anchored, directly or through other
+/// events, on `DebtCleared(d)`. The cleared month depends on the schedule, which depends on the
+/// event's date, so the date cannot be worked out; it is reported as a cycle naming the events on
+/// the chain, and not iterated.
+fn debt_cycles(plan: &Plan, index: &BTreeMap<&str, usize>) -> Vec<Issue> {
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (idx, event) in plan.events.iter().enumerate() {
+        let fed = fed_debts(plan, event);
+        if fed.is_empty() {
+            continue;
+        }
+        // Breadth first over the nodes the event's dates depend on, remembering how each was reached.
+        let roots = [(idx, Edge::Start), (idx, Edge::End)];
+        let mut parent: BTreeMap<Node, Option<Node>> = roots.iter().map(|r| (*r, None)).collect();
+        let mut queue: std::collections::VecDeque<Node> = roots.into_iter().collect();
+        let mut reported = BTreeSet::new();
+        while let Some(node) = queue.pop_front() {
+            match node_deps(plan, index, node) {
+                Some(Dep::Node(dep)) => {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = parent.entry(dep) {
+                        slot.insert(Some(node));
+                        queue.push_back(dep);
+                    }
+                }
+                Some(Dep::Debt(debt)) if fed.contains(&debt) && reported.insert(debt.clone()) => {
+                    let mut chain = vec![node];
+                    let mut at = node;
+                    while let Some(Some(up)) = parent.get(&at) {
+                        chain.push(*up);
+                        at = *up;
+                    }
+                    let mut names: Vec<String> =
+                        chain.iter().filter_map(|(i, _)| plan.events.get(*i).map(|e| e.id.clone())).collect();
+                    names.sort();
+                    names.dedup();
+                    if seen.insert((names.clone(), debt.clone())) {
+                        let list = names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+                        out.push(issue(
+                            "event_cycle",
+                            &format!("events[{idx}]"),
+                            format!("These events depend on each other through the debt \"{debt}\": {list}."),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 fn issue(code: &str, path: &str, message: String) -> Issue {
@@ -418,24 +442,95 @@ struct Anchors {
     start: YearMonth,
     end: YearMonth,
     retirement: BTreeMap<PersonId, YearMonth>,
+    /// The month each person dies in. `AtDeath` is the month after.
     death: BTreeMap<PersonId, YearMonth>,
     milestones: BTreeMap<(PersonId, MilestoneCode), YearMonth>,
     debts: BTreeMap<LiabilityId, YearMonth>,
 }
 
-/// Resolves boundaries, events in dependency order. A boundary it cannot resolve gives `None`
-/// after raising an issue; an event that depends on one gives `None` without a second.
+/// Which end of an event a node is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Edge {
+    Start,
+    End,
+}
+
+/// One date of one event: the unit anchors are tracked in, so an event's end anchored on its own
+/// start is not a cycle.
+type Node = (usize, Edge);
+
+/// What a node holds once resolved.
+#[derive(Clone, Copy, Debug)]
+enum Val {
+    At(YearMonth),
+    /// The event has no end.
+    NoEnd,
+    /// It could not be resolved; an issue says why.
+    Failed,
+}
+
+/// Where a node's date comes from.
+enum Source<'p> {
+    Boundary(&'p StreamBoundary),
+    /// A number of months after the event's own start.
+    After(u32),
+    NoEnd,
+}
+
+/// What a node's date depends on.
+enum Dep {
+    Node(Node),
+    Debt(String),
+}
+
+fn source(plan: &Plan, (idx, edge): Node) -> Option<Source<'_>> {
+    let event = plan.events.get(idx)?;
+    Some(match (edge, &event.end) {
+        (Edge::Start, _) => Source::Boundary(&event.start),
+        (Edge::End, None) => Source::NoEnd,
+        (Edge::End, Some(EventEnd::For { months })) => Source::After(*months),
+        (Edge::End, Some(EventEnd::Until(b))) => Source::Boundary(b),
+    })
+}
+
+fn boundary_dep(index: &BTreeMap<&str, usize>, b: &StreamBoundary) -> Option<Dep> {
+    match b {
+        StreamBoundary::Event { id, edge, .. } => {
+            let target = *index.get(id.as_str())?;
+            let edge = match edge {
+                EventEdge::Start => Edge::Start,
+                EventEdge::End => Edge::End,
+            };
+            Some(Dep::Node((target, edge)))
+        }
+        StreamBoundary::DebtCleared(id) => Some(Dep::Debt(id.clone())),
+        _ => None,
+    }
+}
+
+fn node_deps(plan: &Plan, index: &BTreeMap<&str, usize>, node: Node) -> Option<Dep> {
+    match source(plan, node)? {
+        Source::Boundary(b) => boundary_dep(index, b),
+        Source::After(_) => Some(Dep::Node((node.0, Edge::Start))),
+        Source::NoEnd => None,
+    }
+}
+
+/// Resolves boundaries, events in dependency order, with an explicit stack: a chain of any length
+/// resolves without recursion. A boundary it cannot resolve gives an issue and `Failed`; a node
+/// that depends on a failed one fails without a second issue.
 struct Graph<'a> {
     plan: &'a Plan,
     anchors: &'a Anchors,
     /// The first event with each id.
     index: BTreeMap<&'a str, usize>,
-    /// Unclipped dates, in the order of `plan.events`; filled by `resolve_all`.
+    /// Unclipped dates, in the order of `plan.events`; filled by `resolve_all`. `None` for an
+    /// event that could not be resolved or never happens.
     raws: Vec<Option<RawSpan>>,
-    memo: BTreeMap<usize, Option<RawSpan>>,
-    stack: Vec<usize>,
+    memo: BTreeMap<Node, Val>,
     cycles: BTreeSet<Vec<String>>,
     issues: Vec<Issue>,
+    warnings: Vec<Warning>,
 }
 
 impl<'a> Graph<'a> {
@@ -450,57 +545,135 @@ impl<'a> Graph<'a> {
             index,
             raws: Vec::new(),
             memo: BTreeMap::new(),
-            stack: Vec::new(),
             cycles: BTreeSet::new(),
             issues: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
     fn resolve_all(&mut self) {
-        let raws = (0..self.plan.events.len()).map(|i| self.event(i)).collect();
-        self.raws = raws;
+        for i in 0..self.plan.events.len() {
+            self.resolve_node((i, Edge::Start));
+            self.resolve_node((i, Edge::End));
+            let span = self.span(i);
+            self.raws.push(span);
+        }
     }
 
-    fn event(&mut self, idx: usize) -> Option<RawSpan> {
-        if let Some(done) = self.memo.get(&idx) {
-            return *done;
-        }
+    /// An event's dates, once both its nodes are resolved. An end before the start is an issue
+    /// when both are written as fixed months, and otherwise (an anchor moved one of them, as an
+    /// earlier death moves `AtDeath` before `AtAge(85)`) the event does not happen in this plan,
+    /// with a warning.
+    fn span(&mut self, idx: usize) -> Option<RawSpan> {
         let event = self.plan.events.get(idx)?;
-        self.stack.push(idx);
-        let start = self.boundary(&event.start, &format!("events[{idx}].start"));
-        let end_path = format!("events[{idx}].end");
-        let end = match &event.end {
-            None => Some(None),
-            Some(EventEnd::For { months }) => start.map(|s| Some(s.add_months(i64::from(*months)))),
-            Some(EventEnd::Until(b)) => self.boundary(b, &end_path).map(Some),
-        };
-        self.stack.pop();
-        let result = match (start, end) {
-            (Some(start), Some(end)) if end.is_some_and(|stop| stop < start) => {
-                self.issues.push(issue(
-                    "event_ends_before_start",
-                    &end_path,
-                    format!("The event \"{}\" ends before it starts.", event.id),
-                ));
+        let start = self.memo.get(&(idx, Edge::Start)).copied()?;
+        let end = self.memo.get(&(idx, Edge::End)).copied()?;
+        match (start, end) {
+            (Val::At(start), Val::NoEnd) => Some(RawSpan { start, end: None }),
+            (Val::At(start), Val::At(stop)) if stop < start => {
+                let fixed = matches!(event.start, StreamBoundary::Date(_))
+                    && matches!(event.end, Some(EventEnd::Until(StreamBoundary::Date(_))));
+                if fixed {
+                    self.issues.push(issue(
+                        "event_ends_before_start",
+                        &format!("events[{idx}].end"),
+                        format!("The event \"{}\" ends before it starts.", event.id),
+                    ));
+                } else {
+                    self.warnings.push(event_warning("event_ends_before_start", event));
+                }
                 None
             }
-            (Some(start), Some(end)) => Some(RawSpan { start, end }),
+            (Val::At(start), Val::At(stop)) => Some(RawSpan { start, end: Some(stop) }),
             _ => None,
-        };
-        self.memo.insert(idx, result);
-        result
+        }
     }
 
+    /// Resolves a node and everything it depends on.
+    fn resolve_node(&mut self, root: Node) {
+        if self.memo.contains_key(&root) {
+            return;
+        }
+        // The nodes being expanded, outermost first.
+        let mut path: Vec<Node> = Vec::new();
+        let mut stack = vec![(root, false)];
+        while let Some((node, expanded)) = stack.pop() {
+            if expanded {
+                path.pop();
+                let value = self.finalize(node);
+                self.memo.insert(node, value);
+                continue;
+            }
+            if self.memo.contains_key(&node) {
+                continue;
+            }
+            path.push(node);
+            stack.push((node, true));
+            if let Some(Dep::Node(dep)) = node_deps(self.plan, &self.index, node) {
+                if self.memo.contains_key(&dep) {
+                    continue;
+                }
+                match path.iter().position(|p| *p == dep) {
+                    Some(pos) => self.report_cycle(path.get(pos..).unwrap_or_default()),
+                    None => stack.push((dep, false)),
+                }
+            }
+        }
+    }
+
+    fn report_cycle(&mut self, nodes: &[Node]) {
+        let mut names: Vec<String> =
+            nodes.iter().filter_map(|(i, _)| self.plan.events.get(*i).map(|e| e.id.clone())).collect();
+        names.sort();
+        names.dedup();
+        if self.cycles.insert(names.clone()) {
+            let list = names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
+            let at = nodes.first().map_or(0, |(i, _)| *i);
+            self.issues.push(issue(
+                "event_cycle",
+                &format!("events[{at}]"),
+                format!("These events depend on each other: {list}."),
+            ));
+        }
+    }
+
+    /// A node's value, its dependencies already resolved (or failed, if they were in a cycle).
+    fn finalize(&mut self, node: Node) -> Val {
+        let (idx, edge) = node;
+        let path = match edge {
+            Edge::Start => format!("events[{idx}].start"),
+            Edge::End => format!("events[{idx}].end"),
+        };
+        match source(self.plan, node) {
+            None => Val::Failed,
+            Some(Source::NoEnd) => Val::NoEnd,
+            Some(Source::After(months)) => match self.memo.get(&(idx, Edge::Start)) {
+                Some(Val::At(start)) => Val::At(start.add_months(i64::from(months))),
+                _ => Val::Failed,
+            },
+            Some(Source::Boundary(b)) => self.compute(b, &path).map_or(Val::Failed, Val::At),
+        }
+    }
+
+    /// The month a boundary falls in. Events it is anchored on are resolved first.
     fn boundary(&mut self, b: &StreamBoundary, path: &str) -> Option<YearMonth> {
+        if let Some(Dep::Node(dep)) = boundary_dep(&self.index, b) {
+            self.resolve_node(dep);
+        }
+        self.compute(b, path)
+    }
+
+    /// `boundary`, reading the events it is anchored on from what is already resolved.
+    fn compute(&mut self, b: &StreamBoundary, path: &str) -> Option<YearMonth> {
         match b {
             StreamBoundary::PlanStart => Some(self.anchors.start),
             StreamBoundary::PlanEnd => Some(self.anchors.end),
             StreamBoundary::Date(month) => Some(*month),
             StreamBoundary::AtRetirement(who) => self.person_month(who, true, path),
-            StreamBoundary::AtDeath(who) => self.person_month(who, false, path),
+            StreamBoundary::AtDeath(who) => self.person_month(who, false, path).map(|d| d.add_months(1)),
             StreamBoundary::BeforeDeath { who, months } => {
                 let death = self.person_month(who, false, path)?;
-                Some(death.add_months(-i64::from(*months)))
+                Some(death.add_months(1 - i64::from(*months)))
             }
             StreamBoundary::AtAge(who, age) => {
                 let birth = match who {
@@ -548,40 +721,22 @@ impl<'a> Graph<'a> {
                     self.unknown(path, "event", id);
                     return None;
                 };
-                if let Some(pos) = self.stack.iter().position(|&s| s == target) {
-                    let mut names: Vec<String> = self
-                        .stack
-                        .iter()
-                        .skip(pos)
-                        .filter_map(|&i| self.plan.events.get(i).map(|e| e.id.clone()))
-                        .collect();
-                    names.sort();
-                    if self.cycles.insert(names.clone()) {
-                        let list = names.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", ");
-                        self.issues.push(issue(
-                            "event_cycle",
-                            &format!("events[{target}]"),
-                            format!("These events depend on each other: {list}."),
-                        ));
-                    }
-                    return None;
-                }
-                let raw = self.event(target)?;
-                let month = match edge {
-                    EventEdge::Start => raw.start,
-                    EventEdge::End => {
-                        let Some(stop) = raw.end else {
-                            self.issues.push(issue(
-                                "event_has_no_end",
-                                path,
-                                format!("The event \"{id}\" has no end to anchor to."),
-                            ));
-                            return None;
-                        };
-                        stop
-                    }
+                let edge = match edge {
+                    EventEdge::Start => Edge::Start,
+                    EventEdge::End => Edge::End,
                 };
-                Some(month.add_months(i64::from(*offset_months)))
+                match self.memo.get(&(target, edge)) {
+                    Some(Val::At(month)) => Some(month.add_months(i64::from(*offset_months))),
+                    Some(Val::NoEnd) => {
+                        self.issues.push(issue(
+                            "event_has_no_end",
+                            path,
+                            format!("The event \"{id}\" has no end to anchor to."),
+                        ));
+                        None
+                    }
+                    _ => None,
+                }
             }
         }
     }
