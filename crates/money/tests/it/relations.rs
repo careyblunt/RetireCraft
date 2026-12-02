@@ -1,8 +1,9 @@
 //! What must hold between the strings `Money::format` writes and the amounts behind them.
 
+use craft::i18n::{Digits, Format, Region};
 use retirecraft_money::{Currency, Money, MoneyError, Style};
 
-use crate::{AMOUNTS, currencies, regions};
+use crate::{AMOUNTS, currencies, overridden, regions};
 
 fn minor_unit(digits: u8) -> f64 {
     10f64.powi(-i32::from(digits))
@@ -179,4 +180,85 @@ fn the_extremes_of_f64_do_not_panic() {
             let _ = Money::format(amount, Currency::USD, &region, style);
         }
     }
+}
+
+/// The number between CLDR's symbol and sign is the one `Format` writes for the same region, the
+/// overrides included, so money and plain numbers agree on one screen (docs/07 §12.3).
+#[test]
+fn the_number_is_the_one_format_writes() {
+    for region in regions() {
+        let format = Format::new(&region, Digits::Locale);
+        for currency in currencies() {
+            let digits = usize::from(currency.minor_digits());
+            for amount in [1_234_567.25, 1234.0, 0.25, 98_765_432.75] {
+                let full = Money::format(amount, currency, &region, Style::Full).unwrap();
+                assert!(
+                    full.contains(&format.number(amount, digits)),
+                    "{full:?} in {:?} {:?}",
+                    region.numbers,
+                    region.decimal
+                );
+                let whole = Money::format(amount, currency, &region, Style::NoMinor).unwrap();
+                assert!(
+                    whole.contains(&format.number(amount.round(), 0)),
+                    "{whole:?} in {:?} {:?}",
+                    region.numbers,
+                    region.decimal
+                );
+            }
+        }
+    }
+}
+
+/// Half away from zero (P8), at 0, 2 and 3 minor digits, for positive and negative amounts.
+#[test]
+fn halves_round_away_from_zero() {
+    let region = Region::from_tag("en-US");
+    for code in ["JPY", "USD", "KWD"] {
+        let currency = Currency::from_code(code).unwrap();
+        let unit = minor_unit(currency.minor_digits());
+        for k in 0..6 {
+            for sign in [1.0, -1.0] {
+                let half = sign * (f64::from(k) + 0.5) * unit;
+                let text = Money::format(half, currency, &region, Style::Full).unwrap();
+                let back = Money::parse(&text, currency, &region).unwrap();
+                let want = sign * f64::from(k + 1) * unit;
+                assert!((back - want).abs() < unit / 10.0, "{half} -> {text:?} -> {back}, wanted {want}");
+            }
+        }
+    }
+    for currency in currencies() {
+        for k in 0..6 {
+            for sign in [1.0, -1.0] {
+                let half = sign * (f64::from(k) + 0.5);
+                let text = Money::format(half, currency, &region, Style::NoMinor).unwrap();
+                let back = Money::parse(&text, currency, &region).unwrap();
+                assert_eq!(back, sign * f64::from(k + 1), "{half} -> {text:?}");
+            }
+        }
+    }
+}
+
+/// Compact rounds once, at the precision it shows, after scaling: a value just under a rounding
+/// boundary is written as the lower neighbour, a half as the upper, however many digits follow.
+/// Regions whose compact form shows tenths of millions (`1.3M`).
+#[test]
+fn compact_rounds_once_at_the_displayed_precision() {
+    let millions = ["en-US", "en-GB", "de-DE", "fr-FR"].map(Region::from_tag);
+    for region in millions.into_iter().chain(overridden().into_iter().take(1)) {
+        let compact = |amount: f64| Money::format(amount, Currency::USD, &region, Style::Compact).unwrap();
+        assert_eq!(compact(1_349_999.995), compact(1_300_000.0), "{}", region.numbers);
+        assert_ne!(compact(1_349_999.995), compact(1_400_000.0), "{}", region.numbers);
+        assert_eq!(compact(1_350_000.0), compact(1_400_000.0), "{}", region.numbers);
+        assert_eq!(compact(-1_250_000.0), compact(-1_300_000.0), "{}", region.numbers);
+    }
+}
+
+/// Under en-US, 13,499.995 shows as thousands, so it rounds once to the whole thousand.
+#[test]
+fn compact_thousands_round_once() {
+    let region = Region::from_tag("en-US");
+    let compact = |amount: f64| Money::format(amount, Currency::USD, &region, Style::Compact).unwrap();
+    assert_eq!(compact(13_499.995), compact(13_000.0));
+    assert_eq!(compact(13_500.0), compact(14_000.0));
 }

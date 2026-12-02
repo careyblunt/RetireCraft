@@ -78,7 +78,12 @@ impl Currency {
     }
 
     fn symbol_of(&self, region: &Region, narrow: bool) -> String {
-        let found = (|| {
+        self.symbol_data(region, narrow).unwrap_or_else(|| self.code().to_owned())
+    }
+
+    /// The symbol CLDR has for the region, if it has one.
+    pub(crate) fn symbol_data(&self, region: &Region, narrow: bool) -> Option<String> {
+        (|| {
             let locale = Locale::try_from_str(&region.numbers).ok()?;
             let currency = self.icu()?;
             let width = if narrow { CurrencySymbolsV1::NARROW } else { CurrencySymbolsV1::SHORT };
@@ -98,8 +103,7 @@ impl Currency {
             )
             .ok()?;
             Some(response.payload.get().as_str().to_owned())
-        })();
-        found.unwrap_or_else(|| self.code().to_owned())
+        })()
     }
 
     pub(crate) fn icu(&self) -> Option<CurrencyType> {

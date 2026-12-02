@@ -35,3 +35,19 @@ fn damaged_numbers_are_formatted_or_refused() {
         let _ = Money::format(amount, Currency::USD, &region, Style::Compact);
     });
 }
+
+#[test]
+fn marks_inside_the_number_and_their_damaged_copies_are_refused_or_finite() {
+    let region = Region::from_tag("en-US");
+    for seed in ["12$50", "5USD0", "$1,2$34.50", "(US$5)USD"] {
+        hammer(&HammerConfig::new("retirecraft-money marks", 300), seed.as_bytes(), {
+            let region = region.clone();
+            move |bytes| {
+                let text = String::from_utf8_lossy(bytes);
+                if let Ok(value) = Money::parse(&text, Currency::USD, &region) {
+                    assert!(value.is_finite(), "{text:?} read as {value}");
+                }
+            }
+        });
+    }
+}

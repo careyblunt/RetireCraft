@@ -100,3 +100,15 @@ fn a_region_that_is_not_a_language_tag_is_an_error() {
     let region = Region { numbers: "not a tag!".to_owned(), ..Region::default() };
     assert!(matches!(Money::format(1.0, Currency::USD, &region, Style::Full), Err(MoneyError::BadLocale(_))));
 }
+
+/// A mark stands before or after the number, after a sign, with only spacing between; a typo like
+/// `12$50` must not become 1,250.
+#[test]
+fn a_currency_mark_inside_the_number_is_refused() {
+    let region = Region::from_tag("en-US");
+    for typed in ["12$50", "1$234", "5USD0", "$5$", "$12$50", "-12$50", "(1$2)", "1,2$34.50", "5 $ 0", "US$12$50"] {
+        assert!(Money::parse(typed, Currency::USD, &region).is_err(), "{typed:?} was read");
+    }
+    assert_eq!(Money::parse("12$50", Currency::USD, &region), Err(MoneyError::Currency));
+    assert_eq!(Money::parse("5USD0", Currency::USD, &region), Err(MoneyError::Currency));
+}
