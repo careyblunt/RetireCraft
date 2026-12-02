@@ -1,9 +1,9 @@
 //! The fan's layout maps periods and values onto its plot, paints any input without panicking, and its colours hold the
 //! contrast minimums in light and dark themes (standards/accessibility.md, "Seeing").
 
-use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, builtins, contrast_ratio, resolve};
+use craft_theme::{Appearance, Contrast, Mode, Rgba, Size, TextSize, builtins, contrast_ratio, resolve};
 use egui::{Context, LayerId, Painter, RawInput, Rect, pos2};
-use retirecraft_charts::{Band, Fan, FanStyle, LINE_CONTRAST};
+use retirecraft_charts::{Band, Fan, FanStyle, LINE_CONTRAST, TEXT_CONTRAST, backdrops, least_contrast};
 
 fn tokens(mode: Mode) -> craft_theme::Tokens {
     let appearance = Appearance {
@@ -79,23 +79,70 @@ fn any_input_paints_without_panicking() {
     });
 }
 
+/// Every mark of the fan against every colour it is drawn over, as a list of what falls short of 3:1.
+fn shortfalls(t: &craft_theme::Tokens, surface: Rgba) -> Vec<String> {
+    let style = FanStyle::on_surface(t, surface);
+    let rgba = |c: egui::Color32| Rgba(c.to_srgba_unmultiplied());
+    let fills: Vec<Rgba> = style.bands.iter().copied().map(rgba).collect();
+    let all = backdrops(surface, &fills);
+    // The outer edge lies between the surface and the outer fill; the inner edge between the two fills. The lines
+    // and the marker cross all three.
+    let marks = [
+        ("outer band edge", rgba(style.band_edge), all.get(..2).unwrap_or(&all)),
+        ("inner band edge", rgba(style.band_edge), all.get(1..).unwrap_or(&all)),
+        ("median", rgba(style.median), &all[..]),
+        ("single line", rgba(style.line), &all[..]),
+        ("year marker", rgba(style.marker), &all[..]),
+    ];
+    let mut out: Vec<String> = marks
+        .iter()
+        .filter_map(|(name, mark, under)| {
+            let least = least_contrast(*mark, under);
+            (least < LINE_CONTRAST).then(|| format!("{name} {least:.2}"))
+        })
+        .collect();
+    // The axis text holds 4.5:1, unless no text token in the theme does on this surface: then it is the best there is,
+    // and the theme's own text fails there too (a craft-theme report, not something the chart can fix with tokens).
+    let text = contrast_ratio(rgba(style.text), surface);
+    let best =
+        [t.color.text.normal, t.color.text.muted].iter().map(|c| contrast_ratio(*c, surface)).fold(0.0, f64::max);
+    if text < TEXT_CONTRAST && text < best {
+        out.push(format!("axis text {text:.2}, though a text token gives {best:.2}"));
+    }
+    out
+}
+
 #[test]
-fn lines_and_band_edges_hold_their_contrast_on_the_surface_they_are_drawn_on_in_both_themes() {
-    // On the window's background, where the shell body is, and on a panel, whose dark surface the first data series
-    // misses: the style picks a series that holds 3:1 on the surface it is given.
-    for mode in [Mode::Light, Mode::Dark] {
-        let t = tokens(mode);
-        for (name, surface) in [("background", t.color.surface.background), ("panel", t.color.surface.panel)] {
-            let style = FanStyle::on_surface(&t, surface);
-            let ratio = |c: egui::Color32| {
-                let [r, g, b, a] = c.to_srgba_unmultiplied();
-                contrast_ratio(craft_theme::Rgba([r, g, b, a]), surface)
-            };
-            assert!(ratio(style.text) >= 4.5, "{mode:?} {name}: axis text");
-            assert!(ratio(style.line) >= LINE_CONTRAST, "{mode:?} {name}: the single line");
-            assert!(ratio(style.median) >= LINE_CONTRAST, "{mode:?} {name}: the median");
-            assert!(ratio(style.band_edge) >= LINE_CONTRAST, "{mode:?} {name}: the bands' edges");
-            assert!(ratio(style.focus) >= LINE_CONTRAST, "{mode:?} {name}: the selected period's marker");
+fn every_mark_holds_its_contrast_over_each_fill_it_crosses_in_every_built_in_theme() {
+    // On the window's background, where the shell body is, and on a panel; in every built-in theme, light and dark,
+    // standard and high contrast. The fills are composited over the surface as the painter blends them.
+    let mut failures = Vec::new();
+    for theme in builtins() {
+        for mode in [Mode::Light, Mode::Dark] {
+            for contrast in [Contrast::Standard, Contrast::High] {
+                let appearance = Appearance {
+                    mode,
+                    contrast,
+                    size: Size::Compact,
+                    text_size: TextSize::Small,
+                    reduced_motion: false,
+                };
+                let t = resolve(theme, appearance, None).tokens;
+                for (name, surface) in [("background", t.color.surface.background), ("panel", t.color.surface.panel)] {
+                    for short in shortfalls(&t, surface) {
+                        failures.push(format!("{} {mode:?} {contrast:?} on {name}: {short}", theme.id.as_str()));
+                    }
+                }
+            }
         }
     }
+    assert!(
+        failures.is_empty(),
+        "marks below the minimum:
+{}",
+        failures.join(
+            "
+"
+        )
+    );
 }

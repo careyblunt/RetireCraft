@@ -5,7 +5,7 @@
 //! the painting in its toolkit's component, which owns the focus, the keys and the accessibility node: the chart has
 //! no interaction of its own, so a host that checks for widgets made around its runtime finds none here.
 
-use craft_theme::{FontSlot, Rgba, Tokens, contrast_ratio};
+use craft_theme::{FontSlot, Rgba, Tokens, contrast_ratio, over};
 use egui::epaint::{Mesh, PathStroke, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
@@ -32,10 +32,10 @@ pub struct Fan<'a> {
 /// The colours, widths and font of a fan, from theme tokens.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FanStyle {
-    /// The bands' fills, the outermost first; a band past the last takes the last. A fill is faint, so it is not what
+    /// The bands' fills, the outer first; a band past the last takes the last. A fill is faint, so it is not what
     /// shows where a band ends: its edges are.
     pub bands: Vec<Color32>,
-    /// The line along each band's edges, which holds the non-text contrast on the surface.
+    /// The line along each band's edges, which holds the non-text contrast over the surface and the fills.
     pub band_edge: Color32,
     /// The median line.
     pub median: Color32,
@@ -46,13 +46,13 @@ pub struct FanStyle {
     /// The axes' text.
     pub text: Color32,
     /// The marker of the selected period.
-    pub focus: Color32,
+    pub marker: Color32,
     /// The width of the median and the single line.
     pub line_width: f32,
     /// The width of a grid line and of a band's edge.
     pub grid_width: f32,
     /// The width of the selected period's marker.
-    pub focus_width: f32,
+    pub marker_width: f32,
     /// The length of a dash and of the gap after it, for the single line drawn over bands.
     pub dash: (f32, f32),
     /// The axes' font.
@@ -66,6 +66,12 @@ fn color(rgba: Rgba) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
+/// `rgba` as the painter will blend it: egui keeps colours premultiplied, which moves a translucent fill's channels by a
+/// little, enough to tip a contrast that is just above the line below it.
+fn painted(rgba: Rgba) -> Rgba {
+    Rgba::from(color(rgba))
+}
+
 fn family(slot: FontSlot) -> FontFamily {
     match slot {
         FontSlot::Mono => FontFamily::Monospace,
@@ -73,12 +79,81 @@ fn family(slot: FontSlot) -> FontFamily {
     }
 }
 
-/// The contrast a line or a band's edge needs against the surface it is drawn on (WCAG 1.4.11, non-text).
+/// The contrast a line, a band's edge or the marker needs against every colour it is drawn over (WCAG 1.4.11,
+/// non-text).
 pub const LINE_CONTRAST: f64 = 3.0;
 
-/// The first of the theme's data series that holds [`LINE_CONTRAST`] on `surface`, or `None` when none does.
-pub fn series_on(tokens: &Tokens, surface: Rgba) -> Option<Rgba> {
-    tokens.color.data.series.iter().copied().find(|c| contrast_ratio(*c, surface) >= LINE_CONTRAST)
+/// The fills' opacities to try, the strongest first: (outer band, inner band). A fainter fill leaves its edges and the
+/// lines over it more contrast; the edges, not the fills, show where a band ends.
+const FILL_STEPS: [(f32, f32); 7] =
+    [(0.18, 0.30), (0.14, 0.24), (0.10, 0.18), (0.07, 0.13), (0.05, 0.09), (0.03, 0.06), (0.02, 0.04)];
+
+/// The colours a fan's marks are drawn over on `surface`: the surface itself, the outer band's fill over it, and the
+/// inner band's fill over that (the inner band lies inside the outer one).
+pub fn backdrops(surface: Rgba, fills: &[Rgba]) -> Vec<Rgba> {
+    let mut out = vec![surface];
+    let mut under = surface;
+    for fill in fills {
+        under = over(*fill, under);
+        out.push(under);
+    }
+    out
+}
+
+/// The lowest contrast of `mark` against any of `backdrops`.
+pub fn least_contrast(mark: Rgba, backdrops: &[Rgba]) -> f64 {
+    backdrops.iter().map(|b| contrast_ratio(mark, *b)).fold(f64::INFINITY, f64::min)
+}
+
+/// The first of `candidates` that holds [`LINE_CONTRAST`] over every backdrop, else the one that comes closest.
+fn pick(candidates: &[Rgba], backdrops: &[Rgba]) -> Rgba {
+    candidates.iter().copied().find(|c| least_contrast(*c, backdrops) >= LINE_CONTRAST).unwrap_or_else(|| {
+        candidates
+            .iter()
+            .copied()
+            .max_by(|a, b| least_contrast(*a, backdrops).total_cmp(&least_contrast(*b, backdrops)))
+            .unwrap_or(Rgba([0, 0, 0, 255]))
+    })
+}
+
+/// The data series and fill strength for the bands on `surface`: the first series, at the strongest fills, whose
+/// colour holds [`LINE_CONTRAST`] as an edge over the surface and both fills; else the series and fills that come
+/// closest.
+fn band_colours(tokens: &Tokens, surface: Rgba) -> (Rgba, [Rgba; 2]) {
+    // The data series first, so the bands keep a data colour; normal text last, for a theme whose series are all too
+    // close to its surfaces.
+    let candidates = tokens.color.data.series.iter().copied().chain([tokens.color.text.normal]);
+    let options = candidates.flat_map(|series| {
+        FILL_STEPS
+            .iter()
+            .map(move |(outer, inner)| (series, [painted(series.faded(*outer)), painted(series.faded(*inner))]))
+    });
+    let score = |(series, fills): &(Rgba, [Rgba; 2])| least_contrast(*series, &backdrops(surface, fills));
+    let mut best: Option<((Rgba, [Rgba; 2]), f64)> = None;
+    for option in options {
+        let s = score(&option);
+        if s >= LINE_CONTRAST {
+            return option;
+        }
+        if best.as_ref().is_none_or(|(_, b)| s > *b) {
+            best = Some((option, s));
+        }
+    }
+    best.map_or((tokens.color.text.normal, [Rgba([0, 0, 0, 0]); 2]), |(option, _)| option)
+}
+
+/// The contrast the axis labels need on the surface (WCAG 1.4.3, text).
+pub const TEXT_CONTRAST: f64 = 4.5;
+
+/// The first of `candidates` that holds [`TEXT_CONTRAST`] on `surface`, else the one that comes closest.
+fn readable(candidates: &[Rgba], surface: Rgba) -> Rgba {
+    candidates.iter().copied().find(|c| contrast_ratio(*c, surface) >= TEXT_CONTRAST).unwrap_or_else(|| {
+        candidates
+            .iter()
+            .copied()
+            .max_by(|a, b| contrast_ratio(*a, surface).total_cmp(&contrast_ratio(*b, surface)))
+            .unwrap_or(Rgba([0, 0, 0, 255]))
+    })
 }
 
 impl FanStyle {
@@ -87,24 +162,41 @@ impl FanStyle {
         FanStyle::on_surface(tokens, tokens.color.surface.background)
     }
 
-    /// The style a theme's resolved tokens give on `surface`: the first data series that holds 3:1 on it for the
-    /// median and the bands' edges (normal text's colour when no series does), the divider for the grid, muted text in
-    /// the caption role for the axes and the focus ring's colour for the selected period.
+    /// The style a theme's resolved tokens give on `surface`. Every mark is checked against each colour it is drawn
+    /// over, the surface and the bands' fills composited on it, and takes the first token that holds 3:1 on all of
+    /// them:
+    /// - the bands' edges: the first data series that does, with fills faint enough to let it, else normal text;
+    /// - the median: that series, else normal text;
+    /// - the single line: normal text, else another data series; dashed over bands so it differs from the median by
+    ///   more than colour;
+    /// - the selected period's marker: muted text, else normal text, else another data series. Not the focus ring's
+    ///   colour, which would read as keyboard focus.
+    ///
+    /// The grid is the divider and the axes are in the caption role, muted text else normal text, whichever first holds
+    /// [`TEXT_CONTRAST`] on the surface.
     pub fn on_surface(tokens: &Tokens, surface: Rgba) -> FanStyle {
-        let series = series_on(tokens, surface).unwrap_or(tokens.color.text.normal);
+        let (series, fills) = band_colours(tokens, surface);
+        let under = backdrops(surface, &fills);
+        let text = &tokens.color.text;
         let caption = tokens.typography.caption;
+        // A text colour first, then normal text, then the data series other than the bands'.
+        let others = |first: Rgba| -> Vec<Rgba> {
+            [first, text.normal]
+                .into_iter()
+                .chain(tokens.color.data.series.iter().copied().filter(|c| *c != series))
+                .collect()
+        };
         FanStyle {
-            // The inner bands are the more likely, so they are the stronger.
-            bands: vec![color(series.faded(0.18)), color(series.faded(0.3)), color(series.faded(0.45))],
+            bands: fills.iter().copied().map(color).collect(),
             band_edge: color(series),
-            median: color(series),
-            line: color(tokens.color.text.normal),
+            median: color(pick(&[series, text.normal], &under)),
+            line: color(pick(&others(text.normal), &under)),
             grid: color(tokens.color.line.divider),
-            text: color(tokens.color.text.muted),
-            focus: color(tokens.color.line.focus),
+            text: color(readable(&[text.muted, text.normal], surface)),
+            marker: color(pick(&others(text.muted), &under)),
             line_width: tokens.stroke.thick,
             grid_width: tokens.stroke.thin,
-            focus_width: tokens.stroke.focus,
+            marker_width: tokens.stroke.thick,
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             font: FontId::new(caption.size, family(caption.font)),
             gap: tokens.space.gap.tight,
@@ -220,11 +312,12 @@ impl<'a> Fan<'a> {
             _ => (low, high.max(low + 1.0)),
         };
         let measure = |text: String| painter.layout_no_wrap(text, style.font.clone(), style.text).size();
-        let gutter = ticks.iter().map(|v| measure(value_label(*v)).x).fold(0.0, f32::max) + style.gap * 2.0;
+        let clear = clearance(style);
+        let gutter = ticks.iter().map(|v| measure(value_label(*v)).x).fold(0.0, f32::max) + clear;
         let line_height = measure("0".to_owned()).y;
         let plot = Rect::from_min_max(
-            pos2(rect.left() + gutter, rect.top() + line_height / 2.0),
-            pos2(rect.right() - style.gap, rect.bottom() - line_height - style.gap * 2.0),
+            pos2(rect.left() + gutter, rect.top() + (line_height / 2.0).max(marker_radius(style))),
+            pos2(rect.right() - marker_radius(style).max(style.gap), rect.bottom() - line_height - clear),
         );
         FanLayout { plot, low, high, ticks, periods: self.len() }
     }
@@ -249,7 +342,7 @@ impl<'a> Fan<'a> {
             let y = layout.y(*tick);
             painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], grid);
             painter.text(
-                pos2(plot.left() - style.gap * 2.0, y),
+                pos2(plot.left() - clearance(style), y),
                 Align2::RIGHT_CENTER,
                 value_label(*tick),
                 style.font.clone(),
@@ -280,11 +373,11 @@ impl<'a> Fan<'a> {
         }
         if let Some(index) = selected.filter(|i| *i < self.len()) {
             let x = layout.x(index);
-            let focus = Stroke::new(style.focus_width, style.focus);
-            painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], focus);
+            let marker = Stroke::new(style.marker_width, style.marker);
+            painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], marker);
             for series in [self.median, self.line].into_iter().flatten() {
                 if let Some(value) = series.get(index).filter(|v| v.is_finite()) {
-                    painter.circle_stroke(pos2(x, layout.y(*value)), style.line_width * 2.0, focus);
+                    painter.circle_stroke(pos2(x, layout.y(*value)), style.line_width * 2.0, marker);
                 }
             }
         }
@@ -292,7 +385,8 @@ impl<'a> Fan<'a> {
     }
 
     /// The period labels under the plot, as many as fit without touching, always including the first. Each is centred
-    /// on its period and kept within the plot's width, so the first and the last are not cut off.
+    /// on its period and kept within the plot's width, so the first and the last are not cut off; one that the
+    /// keeping-in would push against the label before it is left out.
     fn paint_labels(&self, painter: &Painter, layout: &FanLayout, style: &FanStyle) {
         let galleys: Vec<_> = self
             .labels
@@ -302,13 +396,28 @@ impl<'a> Fan<'a> {
         let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
         let step = if self.len() > 1 { layout.plot.width() / (self.len() - 1) as f32 } else { layout.plot.width() };
         let every = ((widest + style.gap * 2.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
-        let y = layout.plot.bottom() + style.gap * 2.0;
+        let y = layout.plot.bottom() + clearance(style);
+        let mut taken = f32::NEG_INFINITY;
         for (i, galley) in galleys.into_iter().enumerate().step_by(every) {
             let width = galley.size().x;
             let left = (layout.x(i) - width / 2.0).min(layout.plot.right() - width).max(layout.plot.left());
+            if left < taken + style.gap * 2.0 {
+                continue;
+            }
+            taken = left + width;
             painter.galley(pos2(left, y), galley, style.text);
         }
     }
+}
+
+/// How far the selected period's circle reaches from its centre, stroke included.
+fn marker_radius(style: &FanStyle) -> f32 {
+    style.line_width * 2.0 + style.marker_width / 2.0
+}
+
+/// The room between the plot and the axes' text: enough for the marker's circle on the plot's edge, and a gap.
+fn clearance(style: &FanStyle) -> f32 {
+    (marker_radius(style) + style.gap).max(style.gap * 2.0)
 }
 
 /// The points of `series`, skipping values that are not numbers.
