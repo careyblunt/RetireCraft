@@ -1,0 +1,19 @@
+[package]
+name = "retirecraft-flat"
+description = "The flat test pack: a country-free implementation of the jurisdiction traits for the core's tests (docs/07 §6.5). Never shown to users."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+retirecraft-core = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+
+[lints]
+workspace = true

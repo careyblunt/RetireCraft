@@ -41,6 +41,7 @@ thiserror = "2"
 winapi-util = "0.1"
 retirecraft-core = { path = "crates/core" }
 retirecraft-money = { path = "crates/money" }
+retirecraft-flat = { path = "crates/juris-test" }
 retirecraft-icon = { path = "crates/icon" }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
@@ -51,6 +52,15 @@ craft = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaa
 craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
 # Settings types (apps/retirecraft); the household model (crates/core).
 serde = { version = "1", features = ["derive"] }
+# Household files (crates/store): YAML (enums as one-key maps), errors that name the YAML path, a hash of each file for
+# change detection, and the platform's known folders (already built through craft-settings).
+serde_yaml_ng = "0.10"
+saphyr-parser = "0.4"
+serde_path_to_error = "0.1"
+sha2 = "0.10"
+dirs = "7"
+# Temporary data roots for the store's tests.
+tempfile = "3"
 
 # Currency patterns and symbols (CLDR) are not in craft-i18n; see crates/money. Versions match the
 # ICU4X 2.3 line craft-i18n uses, so no second copy of an `icu_*` crate is built.
