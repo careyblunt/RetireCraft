@@ -5404,6 +5404,7 @@ dependencies = [
 name = "retirecraft-core"
 version = "0.0.0"
 dependencies = [
+ "retirecraft-flat",
  "serde",
  "serde_json",
 ]
