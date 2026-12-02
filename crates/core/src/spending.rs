@@ -8,6 +8,7 @@ use crate::model::stream::StreamBoundary;
 /// What a guardrail measures (§7.9). Both start at the reference point: the first retirement, or
 /// the plan start if everyone has already retired.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub enum GuardrailMeasure {
     /// The portfolio at the period's start over the same period's portfolio in the deterministic
     /// projection.
@@ -23,6 +24,7 @@ pub enum GuardrailMeasure {
 
 /// How cut spending returns (§7.9).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub enum Restore {
     /// At once.
     #[default]
@@ -33,6 +35,7 @@ pub enum Restore {
 
 /// A scenario's spending rule (§7.9). Essential expenses are never cut.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub enum SpendingRule {
     /// No rule.
     #[default]

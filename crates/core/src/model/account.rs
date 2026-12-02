@@ -18,6 +18,7 @@ use crate::time::YearMonth;
 /// drawdown order, whether the account has a cost basis, and whether growth is taxed while the
 /// money stays in it. The pack derives it from the kind.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(deny_unknown_fields)]
 pub enum Role {
     /// A pension or retirement account funded before tax.
     PreTaxPension,
@@ -35,6 +36,7 @@ pub enum Role {
 
 /// The risk tier an account's money is invested at, or a fixed rate (§5.2, ported).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum AllocationRef {
     /// The most aggressive tier.
     VeryAggressive,
@@ -52,6 +54,7 @@ pub enum AllocationRef {
 
 /// Where an observation came from (§5.2). Always `Manual` at 1.0; kept for a later importer (§10).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum ObservationSource {
     /// Typed by the user.
     #[default]
@@ -60,6 +63,7 @@ pub enum ObservationSource {
 
 /// An account's balance on a date (§5.2).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Observation {
     /// The month the balance describes.
     pub as_of: YearMonth,
@@ -73,6 +77,7 @@ pub struct Observation {
 
 /// An account: a fact (§5.2). Every account has one owner; a joint account is two accounts.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Account {
     /// Its id.
     pub id: AccountId,
@@ -96,6 +101,7 @@ pub struct Account {
 
 /// A yearly rise in a contribution's percentage (ported).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct StepUp {
     /// Percentage points added each year.
     pub points_per_year: f64,
@@ -105,6 +111,7 @@ pub struct StepUp {
 
 /// How a recurring contribution's amount is worked out (§5.3, ported).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum ContributionRule {
     /// A share of the owner's earnings streams.
     PercentOfEarnings {
@@ -124,6 +131,7 @@ pub enum ContributionRule {
 
 /// A recurring contribution the scenario makes to an account (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Contribution {
     /// Its id.
     pub id: ContributionId,
@@ -139,6 +147,7 @@ pub struct Contribution {
 
 /// A single contribution on a date (§5.3, ported).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct OneTimeContribution {
     /// Its id.
     pub id: ContributionId,
@@ -154,6 +163,7 @@ pub struct OneTimeContribution {
 
 /// One tier of an employer's matching (ported).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct MatchTier {
     /// The slice of earnings the employee pays in, as a fraction.
     pub employee_percent: f64,
@@ -163,6 +173,7 @@ pub struct MatchTier {
 
 /// What an employer pays in (§5.3). The pack applies limits and relief to it (`contribute`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct EmployerRule {
     /// A share of earnings paid whatever the employee pays, as a fraction.
     pub fixed_percent: f64,
@@ -172,6 +183,7 @@ pub struct EmployerRule {
 
 /// The decisions a scenario makes about one account (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct AccountPolicy {
     /// Recurring contributions.
     pub contributions: Vec<Contribution>,

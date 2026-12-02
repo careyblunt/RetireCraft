@@ -123,7 +123,8 @@ pub struct AccountView<'a> {
 
 /// How an amount is taxed: its parts by person and character (§6.1). A part may be negative only
 /// for `RealisedGain` and `PropertyGain`, a loss: `tax` sets it against the same person's gains of
-/// the period, and `end_period` records any unused loss to carry forward (C9).
+/// the period, and `end_period` records any unused loss to carry forward (C9). The core zeroes any
+/// other negative part and raises `negative_income_part` (R5).
 #[derive(Clone, Debug, Default)]
 pub struct IncomeParts {
     /// The parts.
@@ -271,6 +272,8 @@ pub struct PropertySale {
     pub costs: f64,
     /// The cost basis of the whole property, where entered.
     pub cost_basis: Option<f64>,
+    /// The property's pack facts.
+    pub pack: PackData,
 }
 
 /// Whether a target belongs to a person or the household (§7.4).
@@ -352,8 +355,16 @@ pub trait Rules: Send + Sync {
     fn entitlement_streams(&self) -> EntitlementOutput;
     /// Taxes an entitlement's lump sum with the state on the day it is paid (C4, §7.1 step 3).
     fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts;
-    /// Applies limits, relief and the employer's share (§7.1 step 2).
-    fn contribute(&self, ctx: &PeriodCtx, req: &[ContributionRequest]) -> Vec<ContributionResult>;
+    /// Applies limits, relief and the employer's share (§7.1 step 2). `income` is the period's
+    /// income after step 1 (streams, event scaling included), for limits tied to earnings; `accts`
+    /// are the accounts the requests name, as they stand now.
+    fn contribute(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        accts: &[AccountView],
+        req: &[ContributionRequest],
+    ) -> Vec<ContributionResult>;
     /// Withdrawals the law requires this period (§7.1 step 4).
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     /// Whether money can come out of an account (§7.1 step 6).
@@ -365,8 +376,10 @@ pub trait Rules: Send + Sync {
     /// The tax on a period's income (§6.2).
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult;
     /// What happens to each of the deceased's accounts, and any change of filing status. Called at
-    /// the end of the period of death, after `end_period`; its changes apply from the next period.
-    fn on_death(&self, ctx: &PeriodCtx, who: &PersonId) -> SurvivorChanges;
+    /// the end of the period of death, after `end_period`, and only while someone survives; its
+    /// changes apply from the next period. `accts` are every account at its closing balance, so a
+    /// cost basis can be reset to market value (C8) and a `MoveInto` target named.
+    fn on_death(&self, ctx: &PeriodCtx, who: &PersonId, accts: &[AccountView]) -> SurvivorChanges;
     /// Allowed conversions; empty for none (§7.8).
     fn conversions(&self) -> &[ConversionSpec];
     /// How a converted amount is taxed; a refusal names the rule (§7.8).

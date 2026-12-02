@@ -13,6 +13,7 @@ use crate::model::stream::StreamBoundary;
 
 /// The scenario's drawdown policy (§7.4).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum DrawdownPolicy {
     /// In proportion to balances, in the role order (ported default).
     #[default]
@@ -23,6 +24,7 @@ pub enum DrawdownPolicy {
 
 /// One phase of a phased policy (§7.4).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct DrawdownPhase {
     /// Its id.
     pub id: PhaseId,
@@ -38,6 +40,7 @@ pub struct DrawdownPhase {
 
 /// How a phase draws (§7.4).
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum PhaseRule {
     /// Down the stack until the period's need is met.
     #[default]
@@ -53,6 +56,7 @@ pub enum PhaseRule {
 
 /// When a phase starts (§7.4).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum PhaseStart {
     /// At a boundary.
     Boundary(StreamBoundary),
@@ -62,6 +66,7 @@ pub enum PhaseStart {
 
 /// One entry in a phase's order (ported).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct StackEntry {
     /// Where the money comes from.
     pub source: StackSource,
@@ -71,6 +76,7 @@ pub struct StackEntry {
 
 /// The account or kind a stack entry draws from (§7.4).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum StackSource {
     /// One account.
     Account(AccountId),

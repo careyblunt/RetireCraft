@@ -9,6 +9,7 @@ use crate::model::stream::{GrowthRule, StreamBoundary};
 /// A dated change of region (§7.7). The region in force at the end of a period applies to the
 /// whole period.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct RegionMove {
     /// When the move happens.
     pub from: StreamBoundary,
@@ -18,6 +19,7 @@ pub struct RegionMove {
 
 /// How much of an account buys an annuity (§7.11).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum AnnuityAmount {
     /// A share of the balance, 0 to 1.
     Share(f64),
@@ -27,6 +29,7 @@ pub enum AnnuityAmount {
 
 /// How an annuity's income rises (§7.11).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Escalation {
     /// Flat.
     Level,
@@ -38,6 +41,7 @@ pub enum Escalation {
 
 /// An annuity purchase (§7.11).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct AnnuityEvent {
     /// The account the money comes from: a kind in `Rules::annuity_sources`.
     pub from: AccountId,
@@ -59,6 +63,7 @@ pub struct AnnuityEvent {
 
 /// How much a conversion moves each period (§7.8).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum ConversionRule {
     /// Until taxable income reaches a pack target (`Rules::target_room`).
     FillTarget {
@@ -86,6 +91,7 @@ pub enum ConversionRule {
 /// A yearly policy for moving money between wrappers, with tax paid on the move (§7.8). The pack
 /// lists the allowed pairs (`Rules::conversions`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ConversionPolicy {
     /// The account the money leaves.
     pub from: AccountId,
@@ -95,7 +101,8 @@ pub struct ConversionPolicy {
     pub rule: ConversionRule,
     /// When it starts.
     pub start: StreamBoundary,
-    /// When it ends.
+    /// When it ends, inclusive: it runs in every period from the one holding `start` to the one
+    /// holding `end`.
     pub end: StreamBoundary,
     /// An account the tax on the move is paid from; `None` for the drawdown order.
     pub pay_tax_from: Option<AccountId>,

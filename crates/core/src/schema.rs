@@ -86,6 +86,16 @@ pub enum FieldType {
     Choice(Vec<ChoiceSpec>),
     /// A month.
     YearMonth,
+    /// A calendar date.
+    Date,
+    /// A nested group of fields, stored as a map under this field's name, such as facts known
+    /// to date in the tax year (§5.6, §7.7). `shown_when` inside it names fields of the group.
+    Group {
+        /// The group's fields.
+        fields: FieldSet,
+        /// Whether the whole group may be left out.
+        optional: bool,
+    },
     /// Free text.
     Text,
 }

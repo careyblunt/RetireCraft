@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 /// One year of a user's history file (§7.5).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct HistoricalYear {
     /// The calendar year.
     pub year: i32,

@@ -8,10 +8,12 @@ use crate::debt::Repayment;
 use crate::income::Character;
 use crate::model::ids::{AccountId, EventId, LiabilityId, PersonId, PropertyId, StreamId};
 use crate::model::stream::{GrowthRule, SpendingClass, StreamBoundary, StreamDirection, Who};
+use crate::pack_data::PackData;
 use crate::property::PropertyUse;
 
 /// Grouping and icon only; no behaviour depends on it (§5.9).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum EventCategory {
     /// Education.
     Education,
@@ -33,6 +35,7 @@ pub enum EventCategory {
 
 /// How an event ends (§5.9). An event with no end is a single moment.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum EventEnd {
     /// At a boundary.
     Until(StreamBoundary),
@@ -45,6 +48,7 @@ pub enum EventEnd {
 
 /// How much of a debt an overpayment pays (§5.9).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Overpayment {
     /// A fixed amount.
     Fixed(f64),
@@ -55,6 +59,7 @@ pub enum Overpayment {
 /// A property a planned purchase creates (§5.9). Defined in the seam PR (#23); its value at
 /// purchase is the price.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct PlannedProperty {
     /// The new property's id.
     pub id: PropertyId,
@@ -66,10 +71,13 @@ pub struct PlannedProperty {
     pub owners: Vec<(PersonId, f64)>,
     /// How its value grows.
     pub growth: GrowthRule,
+    /// Its pack facts, as on a `Property`.
+    pub pack: PackData,
 }
 
 /// A loan a planned purchase starts (§5.9). Defined in the seam PR (#23).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct PlannedLoan {
     /// The new debt's id.
     pub id: LiabilityId,
@@ -85,6 +93,7 @@ pub struct PlannedLoan {
 
 /// What an event does to the plan's money (§5.9).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Effect {
     /// Income or spending for the event's span.
     Flow {
@@ -167,6 +176,7 @@ pub enum Effect {
 
 /// An event (§5.9). It is its dates and its effects.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Event {
     /// Its id.
     pub id: EventId,
@@ -174,7 +184,8 @@ pub struct Event {
     pub name: String,
     /// Grouping and icon only.
     pub category: EventCategory,
-    /// The person or dependant it is about.
+    /// The person or dependant it is about. A `Flow`'s income is taxed on that person; when it is
+    /// not a person, in equal shares on the people alive in each period.
     pub about: Option<Who>,
     /// When it starts.
     pub start: StreamBoundary,
@@ -188,6 +199,7 @@ pub struct Event {
 
 /// A scenario's change to a shared event (§5.9). Anything else is done by detaching the event.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct EventOverride {
     /// Switches it on or off.
     pub enabled: Option<bool>,

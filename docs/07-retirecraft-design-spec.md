@@ -589,13 +589,13 @@ pub trait Rules: Send + Sync {
     fn entitlement_streams(&self) -> EntitlementOutput; // streams, one-time lump sums (commutation), effects
     /// One-time lump sums from entitlements (a DB commutation), taxed with the state on the day they are paid.
     fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts;
-    fn contribute(&self, ctx: &PeriodCtx, req: &[ContributionRequest]) -> Vec<ContributionResult>; // limits, relief, employer
+    fn contribute(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, accts: &[AccountView], req: &[ContributionRequest]) -> Vec<ContributionResult>; // limits, relief, employer
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access; // Open | Penalised{rate} | Closed
     fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts;      // how a withdrawal is taxed
     fn characterise_growth(&self, ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts; // interest, dividends
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult;
-    fn on_death(&self, ctx: &PeriodCtx, who: &PersonId) -> SurvivorChanges; // what happens to each of the deceased's accounts, and filing status (below)
+    fn on_death(&self, ctx: &PeriodCtx, who: &PersonId, accts: &[AccountView]) -> SurvivorChanges; // what happens to each of the deceased's accounts, and filing status (below)
     fn conversions(&self) -> &[ConversionSpec];  // allowed (from kind, to kind) pairs; empty = none (§7.8)
     fn characterise_conversion(&self, ctx: &PeriodCtx, from: &AccountView, to: &AccountView, amount: f64)
         -> Result<IncomeParts, Issue>;           // how the moved amount is taxed; refusal names the rule
@@ -667,7 +667,7 @@ pub enum Succession {
 
 #### Pack state
 Some rules carry state through a run. Examples are the UK's crystallised amounts, lump sum allowance used and MPAA trigger, and the US's prior year-end balances for required withdrawals. One `Rules` value is shared by every Monte Carlo path, so it holds none of this.
-- `initial_state` builds a `PackState` from the `PackData` of the people, accounts and scenario. The type is opaque to the core and is `Clone + Send`.
+- `initial_state` builds a `PackState` from the `PackData` of the people, accounts and scenario. The type is opaque to the core and is `Clone + Send + Sync`.
 - The core keeps one copy in each path's run state. `PeriodCtx` lends it, read-only, to every hook.
 - A hook that changes state returns `PackEffects` inside its result type (`ContributionResult`, `IncomeParts`, `AnnuityFunding`, `SurvivorChanges`, `EntitlementOutput`, `PeriodEnd`). The core passes them to `apply`, in pipeline order (below, "State within a period").
 - **Hooks are pure functions of their arguments (R3).** The solver calls `characterise` and `tax` many times while it searches. The effects of trial calls are thrown away, and only the effects of the settled amounts are applied.
@@ -755,7 +755,7 @@ It exists so that the core's tests and the hand-computed micro cases (§14.2) ha
 ### 6.6 What the seam PR defined
 The seam PR (#23) wrote the types and traits of §5–§7 as code in `crates/core`. From its merge, that code is the contract, and R22 covers all of it. Where this document had left a type open, the PR defined the minimum:
 - **Ids are strings** (`model::ids`), so hooks take them by reference: `AccountView`'s `id` and `owner`, `on_death`'s `who`, and `target_room`'s `person`.
-- **Dates are `Date { year, month, day }`,** plain data with no calendar maths, for dates of birth and the date a source was read. `chrono` is not used in the core: RUSTSEC-2026-0543 marks it unmaintained, and `cargo deny` refuses it as a direct dependency. The engine steps in months (§5.1), so the core needs no calendar maths; checking that a date exists is the store's.
+- **Dates are `Date { year, month, day }`,** plain data with no calendar maths, for dates of birth and the date a source was read. `chrono` is not used in the core: RUSTSEC-2026-0543 marks it unmaintained, and `cargo deny` refuses it as a direct dependency. The engine steps in months (§5.1). The shared helpers on `Date` (whether a date exists, the month an age is reached, an anniversary, with an explicit rule for 29 February) belong to #24; #26's validation checks every date and month in a household.
 - **`Character::Other` holds a `String`,** not a `&'static str`, so a household file that uses one can be read back.
 - **`Rules::state_view`** returns the labelled lines (`StateLine`) each snapshot carries. §6.1 asked for the view but named no hook.
 - **`CashFlowStream::character`** says what a stream's income is, so the pack can tax it. eelozano treated all stream income as earnings.
@@ -764,6 +764,22 @@ The seam PR (#23) wrote the types and traits of §5–§7 as code in `crates/cor
 - **The schema types** for pack data (§5.6): `FieldSet`, `FieldSpec`, `FieldType`, `Condition`, `KindSpec` and `EntitlementSpec`. A kind and an entitlement kind each have fact fields and policy fields.
 - **Smaller types:** `RegionSpec`, `Milestone` (with the later changes a scheduled change of law makes), `Growth`, `PropertySale`, `TargetSpec`, `FigureValue`, `FigureOverrides`, `Citation`, `PlannedProperty`, `PlannedLoan`, `Timeline` and `Period`.
 - **`Plan`** keeps each fact beside the scenario's decision about it (`PlanPerson`, `PlanAccount`, `PlanEntitlement`), and holds only the stress tests that are switched on.
+- **Hooks see what they decide on.** `contribute` takes the period's `IncomeBreakdown` and the account views, because limits depend on earnings and on what is already in each account. `on_death` takes the account views, because what happens to an account depends on its balance and kind. `PackState` and `PackEffects` are `Send + Sync`, so a `PreparedRun` holding them can be shared across Monte Carlo threads.
+- **Household files refuse unknown fields** (`deny_unknown_fields` on every file-model type), so a misspelt field is an error, not a silent default. `Character` is written as a string (`"Earnings"`, `"other:<code>"`), so it can be a JSON map key and an `IncomeBreakdown` reads back. `PlannedProperty` and `PropertySale` carry `PackData`, as `Property` does.
+- **Smaller departures from the sketches:** `CurrencyCode` is a `String`; `CashFlowStream` has `name` and `owner`; `TargetScope` says whose room a target is; `ConversionPolicy::pay_tax_from` is an `Option` (`None` pays from the account converted); the schema's `FieldType` has `Date` and `Group`. The round-trip test is JSON only; #27 repeats it through the store's format.
+
+Semantics the seam fixes:
+- **Who owner-less income is taxed on.** A stream with no `owner` is split evenly among the people alive in the period. A survivor's continuation of a stream is the survivor's. An event `Flow` is taxed on the person its `about` names; when `about` is not a person, it is split evenly among the people alive.
+- **Negative parts.** `IncomeParts` may be negative only for gains. The core zeroes any other negative part and raises the `negative_income_part` warning.
+- **`on_death`** is called only while someone survives. After the last death no one is left to inherit under the pack's rules, so the hook is not called.
+- **A conversion's `end` is inclusive:** it runs in every period from the one holding `start` to the one holding `end`.
+- **Stress inflation.** `prepare_run` takes the base price level, resolves the timeline, then lays each enabled stress sequence's inflation over that price level. #28 provides the pure helper that does it; `ScriptedReturns` carries returns only.
+
+Who adds what:
+- **An issue may add new public items in its own files** without a contract change. Changing an item this PR defined needs R22's contract-change issue.
+- **#29** adds, in its own files, `Timeline::resolve(&self, plan: &Plan, b: &StreamBoundary) -> Result<YearMonth, Issue>` and the lowered-event types it hands to #32: `lower_events` turns each enabled event into dated stream factors, contribution factors and one-time items.
+- **#32** adds the `EntitlementStart` entries from `entitlement_streams()` to the timeline before the run.
+- **#24** adds the `Date` helpers above. Each of #24 and #26–#33 has an empty test module waiting in `crates/core/tests/it/`.
 
 The core's main functions, each added by the issue that owns its module:
 

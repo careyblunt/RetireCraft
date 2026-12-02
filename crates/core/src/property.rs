@@ -11,6 +11,7 @@ use crate::time::YearMonth;
 /// Whether a property is the household's main home (§5.7). The pack decides what that means for
 /// tax on a sale.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum PropertyUse {
     /// The main home.
     MainHome,
@@ -20,6 +21,7 @@ pub enum PropertyUse {
 
 /// A property's value on a date (§5.7).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ValueObservation {
     /// The month.
     pub as_of: YearMonth,
@@ -29,6 +31,7 @@ pub struct ValueObservation {
 
 /// A home or other property: a fact (§5.7).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Property {
     /// Its id.
     pub id: PropertyId,

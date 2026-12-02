@@ -8,6 +8,7 @@ use crate::time::YearMonth;
 
 /// What a debt is (§5.7).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum LiabilityKind {
     /// Secured on a home.
     Mortgage,
@@ -19,6 +20,7 @@ pub enum LiabilityKind {
 
 /// A debt's balance on a date (§5.7).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct DebtObservation {
     /// The month.
     pub as_of: YearMonth,
@@ -28,6 +30,7 @@ pub struct DebtObservation {
 
 /// An interest rate from a month on (§5.7).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct RateStep {
     /// The month it applies from.
     pub from: YearMonth,
@@ -37,6 +40,7 @@ pub struct RateStep {
 
 /// How a debt is repaid (§5.7).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Repayment {
     /// A fixed monthly payment; the schedule gives the cleared date.
     Payment {
@@ -57,6 +61,7 @@ pub enum Repayment {
 
 /// A mortgage or loan: a fact (§5.7). Unlike an account, it may be jointly owned.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Liability {
     /// Its id.
     pub id: LiabilityId,

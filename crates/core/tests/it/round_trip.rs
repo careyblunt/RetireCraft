@@ -29,8 +29,8 @@ use retirecraft_core::model::stream::{
 use retirecraft_core::returns::{ReturnBasis, StressReturns, StressSequence, StressStart};
 use retirecraft_core::spending::{GuardrailMeasure, Restore, SpendingRule};
 use retirecraft_core::{
-    Character, Date, DebtObservation, Liability, LiabilityKind, PackData, Property, PropertyUse, RateStep, Repayment,
-    ValueObservation, YearMonth,
+    Character, Date, DebtObservation, IncomeBreakdown, Liability, LiabilityKind, PackData, Property, PropertyUse,
+    RateStep, Repayment, ValueObservation, YearMonth,
 };
 
 fn ym(year: i32, month: u8) -> YearMonth {
@@ -71,6 +71,7 @@ fn household() -> Household {
                     usage: PropertyUse::Other,
                     owners: vec![("a".into(), 1.0)],
                     growth: GrowthRule::Fixed(0.02),
+                    pack: PackData::default(),
                 },
                 price: 150_000.0,
                 costs: 5_000.0,
@@ -271,4 +272,29 @@ fn a_household_reads_back_as_it_was_written() {
     let text = serde_json::to_string(&written).expect("serialise");
     let read: Household = serde_json::from_str(&text).expect("deserialise");
     assert_eq!(read, written);
+}
+
+#[test]
+fn income_with_a_pack_character_reads_back() {
+    let written = IncomeBreakdown {
+        by_person: BTreeMap::from([(
+            "a".into(),
+            BTreeMap::from([(Character::Earnings, 1000.0), (Character::Other("flat.custom".into()), 250.0)]),
+        )]),
+    };
+    let text = serde_json::to_string(&written).expect("serialise");
+    let read: IncomeBreakdown = serde_json::from_str(&text).expect("deserialise");
+    assert_eq!(read, written);
+}
+
+#[test]
+fn unknown_fields_are_refused() {
+    let mut value = serde_json::to_value(household()).expect("serialise");
+    value["people"][0]["nickname"] = serde_json::json!("Al");
+    assert!(serde_json::from_value::<Household>(value).is_err(), "a misspelt person field was accepted");
+
+    let mut boundary = serde_json::json!({ "Event": { "id": "uni", "edge": "End", "offset_months": 0 } });
+    assert!(serde_json::from_value::<StreamBoundary>(boundary.clone()).is_ok(), "the well-formed variant failed");
+    boundary["Event"]["offset"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<StreamBoundary>(boundary).is_err(), "a misspelt variant field was accepted");
 }

@@ -13,6 +13,7 @@ use crate::model::stream::StreamBoundary;
 
 /// One value for each risk tier (ported `StrategyRates`).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct StrategyRates {
     /// The most aggressive tier.
     pub very_aggressive: f64,
@@ -28,6 +29,7 @@ pub struct StrategyRates {
 
 /// The distribution of a year's return in Monte Carlo (§7.5).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum ReturnShape {
     /// Arithmetic normal, as eelozano.
     Normal,
@@ -38,6 +40,7 @@ pub enum ReturnShape {
 
 /// The rate the deterministic projection compounds at (§7.5).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum DeterministicRate {
     /// `exp(mean of ln(1+r)) − 1`; the default for new plans.
     #[default]
@@ -48,6 +51,7 @@ pub enum DeterministicRate {
 
 /// Correlation between the tiers' yearly returns (§7.5).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Correlation {
     /// One value for every pair of tiers; 1.0 reproduces eelozano.
     Uniform(f64),
@@ -57,6 +61,7 @@ pub enum Correlation {
 
 /// Inflation, returns and the other assumptions a scenario makes (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Assumptions {
     /// Yearly inflation, as a fraction.
     pub inflation: f64,

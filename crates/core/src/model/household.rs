@@ -39,6 +39,7 @@ use crate::time::YearMonth;
 
 /// The pack and region a household lives in now (§5.2). A scenario can move it (§7.7).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct JurisRef {
     /// The pack's id.
     pub pack: String,
@@ -49,6 +50,7 @@ pub struct JurisRef {
 /// A link to an outside source of facts (§5.2). Always empty at 1.0; kept so that a later importer
 /// needs no schema change (§10).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct SourceLink {
     /// What kind of source it is.
     pub kind: String,
@@ -59,6 +61,7 @@ pub struct SourceLink {
 /// A right to future income whose amount the pack works out, such as a state or defined-benefit
 /// pension (§5.5): a fact.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Entitlement {
     /// Its id.
     pub id: EntitlementId,
@@ -74,6 +77,7 @@ pub struct Entitlement {
 
 /// A household: the facts about the people and what they own and owe (§5.2).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Household {
     /// The file's schema version (§8.2).
     pub schema_version: u32,
@@ -111,6 +115,7 @@ pub struct Household {
 
 /// A scenario's decisions about one person (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct PersonPolicy {
     /// The month they retire.
     pub retirement: YearMonth,
@@ -120,6 +125,7 @@ pub struct PersonPolicy {
 
 /// A scenario's decisions about one entitlement, such as when to claim it (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct EntitlementPolicy {
     /// The pack's decision fields for the entitlement kind (§5.6).
     pub pack: PackData,
@@ -127,6 +133,7 @@ pub struct EntitlementPolicy {
 
 /// How results are shown (§5.3).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(deny_unknown_fields)]
 pub struct DisplayPrefs {
     /// Today's money rather than nominal.
     pub real: bool,
@@ -134,6 +141,7 @@ pub struct DisplayPrefs {
 
 /// A scenario: the decisions laid over the household's facts (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Scenario {
     /// Its id.
     pub id: ScenarioId,

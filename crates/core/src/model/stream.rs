@@ -15,6 +15,7 @@ use crate::time::YearMonth;
 
 /// Whether money comes in or goes out (§5.4).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum StreamDirection {
     /// Money in.
     Income,
@@ -24,6 +25,7 @@ pub enum StreamDirection {
 
 /// Whose age or life a boundary follows (§5.4, §5.9).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum Who {
     /// One of the household's planners.
     Person(PersonId),
@@ -33,6 +35,7 @@ pub enum Who {
 
 /// Which end of an event a boundary is relative to (§5.4).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum EventEdge {
     /// The month the event starts.
     Start,
@@ -43,6 +46,7 @@ pub enum EventEdge {
 /// When something turns on or off (§5.4). Every boundary resolves to a month through the timeline
 /// before simulation (§5.9).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum StreamBoundary {
     /// The plan's first month.
     PlanStart,
@@ -85,6 +89,7 @@ pub enum StreamBoundary {
 
 /// How an amount grows over time (§5.4).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
 pub enum GrowthRule {
     /// With the price level. Each period's rate is held between `floor` and `cap` when they are
     /// given (C7), which expresses indexation the law caps or floors.
@@ -103,6 +108,7 @@ pub enum GrowthRule {
 
 /// What a stream stands for, where that changes how its amount is read (§5.4).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum StreamKind {
     /// Earnings, spending, other income: the amount is in plan-start money and grows from the
     /// plan start.
@@ -115,6 +121,7 @@ pub enum StreamKind {
 
 /// Whether spending can be cut by a guardrail (§5.4, §7.9).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum SpendingClass {
     /// Never cut.
     #[default]
@@ -125,12 +132,14 @@ pub enum SpendingClass {
 
 /// A dated cash flow: earnings, spending, a pension in payment, other income (§5.4).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct CashFlowStream {
     /// Its id, which events refer to.
     pub id: StreamId,
     /// Its name, shown in the cash-flow lines.
     pub name: String,
-    /// The person it belongs to; `None` for the household.
+    /// The person it belongs to; `None` for the household, whose income is taxed in equal shares on
+    /// the people alive in each period. A survivor's continuation is taxed on the survivor.
     pub owner: Option<PersonId>,
     /// In or out.
     pub direction: StreamDirection,

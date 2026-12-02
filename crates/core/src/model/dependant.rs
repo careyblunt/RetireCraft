@@ -8,6 +8,7 @@ use crate::time::Date;
 
 /// How a dependant is related to the household (§5.8). Labels only.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum Relationship {
     /// A child.
     Child,
@@ -20,6 +21,7 @@ pub enum Relationship {
 /// Someone the household supports who is not one of its planners (§5.8). At 1.0 a dependant gives
 /// timing and labels only: no accounts, income, tax or life expectancy.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Dependant {
     /// Their id.
     pub id: DependantId,

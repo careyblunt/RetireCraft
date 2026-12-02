@@ -28,6 +28,7 @@ use crate::time::YearMonth;
 
 /// A person with the scenario's decisions about them.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct PlanPerson {
     /// The facts.
     pub person: Person,
@@ -37,6 +38,7 @@ pub struct PlanPerson {
 
 /// An account with the scenario's decisions about it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct PlanAccount {
     /// The facts.
     pub account: Account,
@@ -46,6 +48,7 @@ pub struct PlanAccount {
 
 /// An entitlement with the scenario's decisions about it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct PlanEntitlement {
     /// The facts.
     pub entitlement: Entitlement,
@@ -55,6 +58,7 @@ pub struct PlanEntitlement {
 
 /// One household under one scenario, flattened for the engine (§5.3).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Plan {
     /// The household it came from.
     pub household: HouseholdId,

@@ -11,8 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::ids::PersonId;
 
-/// What a unit of income *is*; the pack decides how it is taxed (§6.2).
+/// What a unit of income *is*; the pack decides how it is taxed (§6.2). Written as a plain string
+/// (`"Earnings"`, `"other:<pack>.<code>"`), so it can be a map key in JSON (§6.6).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[serde(into = "String", try_from = "String")]
 pub enum Character {
     /// Pay from work.
     Earnings,
@@ -43,6 +45,57 @@ pub enum Character {
     /// A pack-namespaced character the core has no name for. Owned rather than `&'static str`, as
     /// docs/07 first wrote it, so that household files can be read back (seam PR, #23).
     Other(String),
+}
+
+/// The prefix of a pack's own character when written.
+const OTHER_PREFIX: &str = "other:";
+
+impl From<Character> for String {
+    fn from(c: Character) -> Self {
+        let name = match c {
+            Character::Earnings => "Earnings",
+            Character::StatePension => "StatePension",
+            Character::DefinedBenefit => "DefinedBenefit",
+            Character::Annuity => "Annuity",
+            Character::PensionTaxable => "PensionTaxable",
+            Character::PensionTaxFree => "PensionTaxFree",
+            Character::Interest => "Interest",
+            Character::Dividends => "Dividends",
+            Character::RealisedGain => "RealisedGain",
+            Character::PropertyGain => "PropertyGain",
+            Character::Rental => "Rental",
+            Character::Windfall => "Windfall",
+            Character::TaxFree => "TaxFree",
+            Character::Other(code) => return format!("{OTHER_PREFIX}{code}"),
+        };
+        name.to_owned()
+    }
+}
+
+impl TryFrom<String> for Character {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Ok(match s.as_str() {
+            "Earnings" => Self::Earnings,
+            "StatePension" => Self::StatePension,
+            "DefinedBenefit" => Self::DefinedBenefit,
+            "Annuity" => Self::Annuity,
+            "PensionTaxable" => Self::PensionTaxable,
+            "PensionTaxFree" => Self::PensionTaxFree,
+            "Interest" => Self::Interest,
+            "Dividends" => Self::Dividends,
+            "RealisedGain" => Self::RealisedGain,
+            "PropertyGain" => Self::PropertyGain,
+            "Rental" => Self::Rental,
+            "Windfall" => Self::Windfall,
+            "TaxFree" => Self::TaxFree,
+            other => match other.strip_prefix(OTHER_PREFIX) {
+                Some(code) if !code.is_empty() => Self::Other(code.to_owned()),
+                _ => return Err(format!("unknown income character `{s}`")),
+            },
+        })
+    }
 }
 
 /// A period's income, per person and character (§6.2). Income is held per person because some

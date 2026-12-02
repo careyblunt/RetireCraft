@@ -13,6 +13,7 @@ use crate::time::Date;
 
 /// One of the household's one or two planners: a fact (§5.2).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Person {
     /// Their id.
     pub id: PersonId,

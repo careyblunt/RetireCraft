@@ -20,6 +20,7 @@ pub trait ReturnModel: Send + Sync {
 
 /// Where a stress sequence starts (§7.5).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum StressStart {
     /// At a boundary.
     Boundary(StreamBoundary),
@@ -29,6 +30,7 @@ pub enum StressStart {
 
 /// The returns a stress sequence scripts (§7.5).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum StressReturns {
     /// One yearly rate for every tier.
     AllTiers(f64),
@@ -38,6 +40,7 @@ pub enum StressReturns {
 
 /// Whether scripted returns are before or after inflation (§7.5).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum ReturnBasis {
     /// After inflation.
     Real,
@@ -47,6 +50,7 @@ pub enum ReturnBasis {
 
 /// A stress test: returns, and optionally inflation, the user wrote for chosen years (§7.5).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct StressSequence {
     /// Its name, shown on every chart it affects.
     pub name: String,
