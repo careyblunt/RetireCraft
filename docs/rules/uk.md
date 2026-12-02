@@ -35,10 +35,10 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 | S13 | ITA 2007 s.57, indexation of allowances | https://www.legislation.gov.uk/ukpga/2007/3/section/57 | no outstanding effects |
 | S14 | ITA 2007 s.58, adjusted net income | https://www.legislation.gov.uk/ukpga/2007/3/section/58 | amended to 18/03/2026 |
 | S15 | Finance Act 2021 s.5, basic rate limit and personal allowance (as amended) | https://www.legislation.gov.uk/ukpga/2021/26/section/5 | amended to 18/03/2026 |
-| S16 | Finance Act 2026 (c. 11), as enacted 18 March 2026: date line, ss.1–3 | https://www.legislation.gov.uk/ukpga/2026/11/enacted | — |
+| S16 | Finance Act 2026 (c. 11), as enacted: the date line "[18th March 2026]" (the page does not label it Royal Assent), ss.1–3 | https://www.legislation.gov.uk/ukpga/2026/11/enacted | — |
 | S17 | Finance Act 2026 s.4, dividend ordinary and upper rates | https://www.legislation.gov.uk/ukpga/2026/11/section/4/enacted | — |
 | S18 | Finance Act 2026 s.5, savings rates 2027-28 | https://www.legislation.gov.uk/ukpga/2026/11/section/5/enacted | — |
-| S19 | Finance Act 2026 s.6, property income rates (new ITA 2007 ss.6D, 11CA, 16A, 17A, 25(3A)) | https://www.legislation.gov.uk/ukpga/2026/11/section/6/enacted | — |
+| S19 | Finance Act 2026 s.6, property income rates (inserts new ITA 2007 ss.6D, 11CA, 11CB, 16A and 17A, and new subsection s.25(3A)) | https://www.legislation.gov.uk/ukpga/2026/11/section/6/enacted | — |
 | S20 | Finance Act 2026 s.7, property rates 2027-28 | https://www.legislation.gov.uk/ukpga/2026/11/section/7/enacted | — |
 | S21 | Finance Act 2026 s.8 and Schedule 2, Scottish and Welsh property rates | https://www.legislation.gov.uk/ukpga/2026/11/section/8/enacted ; https://www.legislation.gov.uk/ukpga/2026/11/schedule/2/enacted | — |
 | S22 | Finance Act 2026 s.10, basic rate limit and personal allowance 2028-29 to 2030-31 | https://www.legislation.gov.uk/ukpga/2026/11/section/10/enacted | — |
@@ -51,7 +51,7 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 | S29 | Scottish Government, "Scottish Rate Resolution 2026 to 2027: draft motion", page 2 | https://www.gov.scot/publications/scottish-rate-resolution-2026-2027-draft-motion-explanatory-note/pages/2/ | published 13 January 2026 |
 | S30 | Scotland Act 1998 s.80D, Scottish taxpayers | https://www.legislation.gov.uk/ukpga/1998/46/section/80D | — |
 | S31 | HMRC Scottish Taxpayer Technical Guidance STTG1000, STTG2000 | https://www.gov.uk/hmrc-internal-manuals/scottish-taxpayer-technical-guidance/sttg1000 ; https://www.gov.uk/hmrc-internal-manuals/scottish-taxpayer-technical-guidance/sttg2000 | 16 December 2021 |
-| S32 | HM Treasury/HMRC, "Budget 2026 — Overview of tax legislation and rates (OOTLAR)", chapters 1–2 | https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar | 5 November 2026 |
+| S32 | HM Treasury/HMRC, "Budget 2026 — Overview of tax legislation and rates (OOTLAR)", chapters 1–2 | https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar | "Updated 5 November 2026" in the page header (re-read 2026-12-02; not in the body text) |
 | S33 | "Budget 2026 OOTLAR, Annex A: rates and allowances" | https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/annex-a-rates-and-allowances | 5 November 2026 |
 | S34 | HMRC policy paper, "Income Tax — changes to tax rates for property and savings income" | https://www.gov.uk/government/publications/income-tax-changes-to-tax-rates-for-property-and-savings-income/income-tax-changes-to-tax-rates-for-property-and-savings-income | published 29 October 2026 |
 | S35 | HM Treasury, "Pension Tax Allowance explainer" | https://www.gov.uk/government/publications/pension-tax-allowance-explainer/pension-tax-allowance-explainer | published 28 October 2026 |
@@ -89,6 +89,7 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 | S67 | HMRC guidance, "How to manage additional permitted subscriptions" | https://www.gov.uk/guidance/manage-additional-permitted-subscriptions-into-an-isa | 6 April 2024 |
 | S68 | gov.uk, "Tax on dividends" and "How dividends are taxed" | https://www.gov.uk/tax-on-dividends ; https://www.gov.uk/tax-on-dividends/how-dividends-are-taxed | none shown |
 | S69 | gov.uk, "Tax on savings interest: how much is tax free" | https://www.gov.uk/apply-tax-free-interest-on-savings/how-much-is-tax-free | none shown |
+| S70 | HM Treasury/HMRC policy paper, "Pensions relief relating to net pay arrangements" | https://www.gov.uk/government/publications/low-earners-anomaly-pensions-relief-relating-to-net-pay-arrangements/pensions-relief-relating-to-net-pay-arrangements | published 20 July 2022 |
 
 **Not used, and why.** HMRC's developer "tax calculation" guide (developer.service.hmrc.gov.uk) returned no readable text, so its allocation order is not relied on. The UK Parliament bills site is not on the allowed source list, so the status of Finance Bill 2026-27 is taken only from what [S32] says about it (§9 Q2).
 
@@ -120,7 +121,7 @@ Each person is taxed on their own income, with their own personal allowance and 
 **Model at 1.0.** `tax` is per person inside one call, with `margins` per person. Pack state: per-person, per-tax-year accumulators (gross relief-at-source contributions, §5.2).
 
 ### 2.2 Who is a Scottish or Welsh taxpayer
-- A person is a Scottish taxpayer **for a tax year** if they are UK resident and meet one of three tests: a close connection with Scotland, or (with no close connection anywhere in the UK) more days in Scotland than in any other part of the UK, or being a Scottish MP or MSP [S30 s.80D(1)–(4)]. HMRC explains a close connection through having one's main place of residence in Scotland for at least as much of the year as in any one other part of the UK [S31 STTG2000]. The status is for the whole year; there is no part-year status [S31 STTG2000].
+- A person is a Scottish taxpayer **for a tax year** if they are UK resident and meet one of three tests: a close connection with Scotland, or (with no close connection anywhere in the UK) more days in Scotland than in any other part of the UK, or being a Scottish MP or MSP [S30 s.80D(1)–(4)]; a Welsh parliamentarian is excluded [S30 s.80D(4A)–(4B)]. HMRC explains a close connection through having one's main place of residence in Scotland for at least as much of the year as in any one other part of the UK [S31 STTG2000]. HMRC says a person who meets a test is a Scottish taxpayer "for that tax year" [S31 STTG2000]. The spec reads this as one status for the whole year. No source read says in terms that there is no part-year status, so that reading is listed for confirmation (§9 Q18).
 - Welsh rates apply to someone who lives in Wales, using their main home, for longer than anywhere else in the UK in the year [S27].
 - Sections 80E and 80F of the Scotland Act 1998 (the detail of close connection and day counting) were not read. The model doesn't need them, because the region is a user input.
 
@@ -136,7 +137,7 @@ ITA 2007 s.23 sets seven steps [S10]:
 6. Deduct tax reductions (s.26).
 7. Add any amounts due under s.30.
 
-At Steps 2 and 3, reliefs and allowances are set against the components in whichever way gives the **greatest reduction in tax** [S11 s.25(2)], and only so far as there is income to absorb them [S11 s.25(4)]. **From 2027-28** this is subject to a new rule: so far as possible, they must be set against income other than property, savings and dividend income first [S11 s.25(3A), inserted by S19 s.6(6), in force for 2027-28 onwards by S19 s.6(8)].
+At Steps 2 and 3, reliefs and allowances are set against the components in whichever way gives the **greatest reduction in tax** [S11 s.25(2)], and only so far as there is income to absorb them [S11 s.25(4)]. **From 2027-28** this is subject to a new rule: so far as possible, they must be set against income other than property, savings and dividend income first [S11 s.25(3A); inserted by S19 s.6(6), and in force for 2027-28 onwards by S19 s.6(8), which S11 itself does not show].
 
 **Model at 1.0.** `tax`. At 1.0 no Step 2 relief is modelled except the net pay deduction (§5.3), which is applied to earnings before they reach `tax`. Step 6 has no reductions at 1.0 (the proposed Pension Tax Allowance, §2.10, would be one). Step 7 has nothing at 1.0.
 
@@ -152,7 +153,7 @@ At Steps 2 and 3, reliefs and allowances are set against the components in which
 Property income is defined by reference to ITTOIA 2005 Part 3 (property business profits and some related receipts) [S19 new ITA s.17A]. A rental stream entered net of costs (docs/07 §5.7) is treated as the profit.
 
 ### 2.5 The personal allowance and its taper †
-- **Amount.** £12,570 [S12 s.35(1)]. Held at £12,570 for every tax year up to and including 2030-31, with indexation switched off for those years [S15 s.5(2)–(3), as extended by S22 s.10(3)–(4)]. Confirmed for 2026-27 and 2027-28 by [S24] and [S33].
+- **Amount.** £12,570 [S12 s.35(1)]. Held at £12,570 for every tax year up to and including 2030-31, with indexation switched off for those years [S15 s.5(2)–(3), as extended by S22 s.10(3)–(4)]. Shown for 2026-27 by [S24] and for 2026-27 and 2027-28 by [S33].
 - **Taper.** If adjusted net income (ANI) is over £100,000, the allowance is reduced by half the excess [S12 s.35(2)]. If the result is not a whole number of pounds, it is **rounded up** to the next pound [S12 s.35(3)]. It reaches nil at £125,140 of ANI [S25].
 - **Adjusted net income** [S14 s.58]: net income (§2.3 Step 2), minus the grossed-up amount of Gift Aid payments (not modelled), minus the **gross** amount of pension contributions that got relief at source (the amount before the deduction of tax at source), plus back certain trade union and police payments (not modelled).
 - **Per person, per year.** The allowance belongs to the person and to the tax year.
@@ -167,16 +168,16 @@ All limits are on **taxable income** (after the personal allowance).
 | Figure | 2026/27 | 2027/28 | Status and source |
 |---|---|---|---|
 | Basic rate limit (BRL) | £37,700 | £37,700 | Law, frozen to 2030-31 [S2 s.10(5); S15 s.5(1),(3); S22 s.10(2),(4)] |
-| Higher rate limit (HRL) | £125,140 | £125,140 | Law: twice the personal allowance plus the s.35(2) income limit, so 2 × £12,570 + £100,000 [S2 s.10(5A)–(5B)]; figure shown in [S24], [S33] |
-| Basic / higher / additional rate (NSND) | 20% / 40% / 45% | 20% / 40% / 45% | 2026/27 law [S16 s.2]. 2027/28 **not yet law**: [S32 measure 1.3] says Finance Bill 2026-27 will impose the 2027-28 charge and set these rates; [S33] shows them. See §9 Q2 |
-| Savings basic / higher / additional | 20% / 40% / 45% | **22% / 42% / 47%** (law) | 2026/27 [S16 s.3(2)]. 2027/28 [S18 s.5]. **Proposed 24% / 44% / 49%** [S32 measure 1.1; S33; S34], §9 Q1 |
-| Property basic / higher / additional | main rates | **22% / 42% / 47%** (law) | 2027/28 [S20 s.7; S19 s.6(8)]. **Proposed 24% / 44% / 49%** [S32 measure 1.2; S33; S34], §9 Q1 |
-| Dividend ordinary / upper / additional | 10.75% / 35.75% / 39.35% | 10.75% / 35.75% / 39.35% | Ordinary and upper raised from 8.75% and 33.75% "for 2026-27 and subsequent years" [S17 s.4]; additional [S24], [S33] |
+| Higher rate limit (HRL) | £125,140 | £125,140 | Law: twice the personal allowance plus the s.35(2) income limit, so 2 × £12,570 + £100,000 [S2 s.10(5A)] ((5B), on the Treasury order, is not needed for these years); figure shown for 2026/27 in [S24] and for both years in [S33] |
+| Basic / higher / additional rate (NSND) | 20% / 40% / 45% | 20% / 40% / 45% | 2026/27 law [S16 s.2]. 2027/28 **not yet law**: [S32 measure 1.3] says Finance Bill 2026-27 will impose the 2027-28 charge and set the main rates, without giving percentages; the 20/40/45 figures for 2027/28 come from [S33] only. See §9 Q2 |
+| Savings basic / higher / additional | 20% / 40% / 45% | **22% / 42% / 47%** (law) | 2026/27 [S16 s.3(2)]. 2027/28 [S18 s.5]. **Proposed 24% / 44% / 49%** [S32 measure 1.1; S33; S34], §9 Q1. [S34]'s "current law" says FA 2026 s.5 set the 2027-28 rates but gives no percentages, and doesn't say the proposal replaces them |
+| Property basic / higher / additional | main rates | **22% / 42% / 47%** (law) | 2027/28 [S20 s.7; S19 s.6(8)]. **Proposed 24% / 44% / 49%** [S32 measure 1.2; S33; S34], §9 Q1. [S34] likewise cites FA 2026 s.7 without percentages |
+| Dividend ordinary / upper / additional | 10.75% / 35.75% / 39.35% | 10.75% / 35.75% / 39.35% | Ordinary and upper raised from 8.75% and 33.75% for the tax year 2026-27 and subsequent tax years [S17 s.4(2)]; additional rate shown for 2026/27 in [S24] and for both years in [S33] |
 | Starting rate for savings | 0% on up to £5,000 | 0% on up to £5,000 | Limit held at £5,000 for 2026-27 to 2030-31 with indexation off [S4 s.12(3) and its modification note; S9 note C20] |
-| Savings allowance (savings nil rate) | £1,000 / £500 / nil | same | [S6 s.12B(2)–(4)]; [S33] |
+| Savings allowance (savings nil rate) | £1,000 / £500 / nil | same | [S6 s.12B(2)–(4)]; [S33] shows the £1,000 and £500 for both years; the nil amount is from [S6] only |
 | Dividend allowance (dividend nil rate) | £500 | £500 | [S7 s.13A(2)]; [S33] |
 
-**Wales.** For 2026/27 gov.uk shows the same thresholds and rates for Welsh taxpayers as for England and Northern Ireland [S27]. From 2027/28 the Senedd may set Welsh property rates [S21 Sch.2 Part 2], but the commencement year is for Treasury regulations [S21 s.8(2)–(4)], which were not found. Wales is treated as rUK in part 1.
+**Wales.** For 2026/27 [S27] lists Welsh bands of 0% to £12,570, then 20%, 40% and 45%, with the same boundaries that [S25] gives for the UK; [S27] itself doesn't say they match. Schedule 2 lets the Senedd set Welsh property rates [S21 Sch.2 Part 2] from a tax year the Treasury appoints by regulations, which must be after 2026-27, so 2027/28 at the earliest [S21 s.8(2)–(4)]; the regulations were not found. Wales is treated as rUK in part 1.
 
 **Source discrepancy (immaterial).** [S24] shows the additional rate as "Over £125,141"; [S25] and [S33] show "Over £125,140". The statute sets the limit, and the model is continuous, so the model uses £125,140 [S2].
 
@@ -213,13 +214,13 @@ Scottish rates apply only to a Scottish taxpayer's NSND income [S3 s.11A; S26; S
 - **Nil-rate income still uses up band.** The statute frames the nil rates as rates charged on income that stays in total income, and s.12B(8) classifies a person by the band their nil-rate income would otherwise fall in [S6]. gov.uk tells people to add all interest and all dividends to other income to find their band [S68; S69], and its worked example puts the £500 of allowance dividends inside the basic-rate band [S68]. No source read says this in so many words, so it is listed for confirmation (§9 Q6).
 
 ### 2.9 A Scottish taxpayer's savings and dividends
-- NSND income uses the Scottish bands (§2.7). Savings and dividend income use the UK savings and dividend rates and the UK limits (BRL £37,700, HRL £125,140) [S26; S3 s.11A; S8 s.16(1)(za)].
+- NSND income uses the Scottish bands (§2.7). Savings and dividend income use the UK savings and dividend rates and the UK limits (BRL £37,700, HRL £125,140) [S26; S3 s.11A, which charges Scottish rates only on non-savings income]. Section 16(1)(za) decides only which part of a Scottish taxpayer's income is savings income [S8].
 - Savings and dividends are still the top slice of total income (§2.8). Their position in the UK bands is found by counting the person's taxable NSND income below them.
 - For the savings allowance, a Scottish taxpayer is classified by the rate their income would bear **as if they were not a Scottish taxpayer** [S6 s.12B(8)(a)(iv), (b)(iv)]. So a Scottish taxpayer paying 42% on NSND income between £31,092 and £37,700 of taxable income is still a basic-rate taxpayer for the savings allowance.
 - No HMRC worked example of a Scottish taxpayer with savings or dividends was found. The reading above combines s.11A, s.12B(8) and s.16, and should be confirmed (§9 Q5, Q6).
 
 ### 2.10 Proposed, not law: the Pension Tax Allowance
-Budget 2026 proposes, for 2027-28 to 2029-30, a tax reduction for people over State Pension age whose total income is at most the full new State Pension (£13,036.40 in 2027-28). The reduction equals 20% of the gap between the full new State Pension and the personal allowance (up to £94 in 2027-28), withdrawn at £1 for every £3 of income above that level, and gone at £13,319. It applies to Scottish taxpayers at 20%, gives no refund, and is delivered without a claim [S35; S32 measure 1.4; S33]. It is to be legislated in Finance Bill 2026-27 [S32]. **Not a scheduled change**; listed as §9 Q13. If enacted it is a Step 6 tax reduction in `tax`, and needs to know whether the person is over State Pension age in the year, which is a part 2 rule.
+Budget 2026 proposes, for 2027-28 to 2029-30, a tax reduction for people who are above State Pension age, or reach it within the tax year, and whose total income is at most the full new State Pension (£13,036.40 in 2027-28). The reduction equals 20% of the gap between the full new State Pension and the personal allowance (up to £94 in 2027-28), withdrawn at £1 for every £3 of income above that level, and gone at £13,319. It applies to Scottish taxpayers at 20%, gives no refund, and is delivered without a claim [S35; S32 measure 1.4; S33]. It is to be legislated in Finance Bill 2026-27 [S32]. **Not a scheduled change**; listed as §9 Q13. If enacted it is a Step 6 tax reduction in `tax`, and needs to know whether the person is above State Pension age or reaches it within the year, which is a part 2 rule.
 
 ### 2.11 Computing a person's tax: the order of operations for a Verifier
 For one person, one tax year *y*, after the period's streams, contributions and withdrawals have been settled:
@@ -284,7 +285,7 @@ The pack test in docs/07 §6.1 (milestone date = first period in which `access` 
 
 ### 3.2 Crystallised and uncrystallised funds
 - A DC pot is **uncrystallised** until funds are designated to drawdown, used to buy an annuity, or paid out as an uncrystallised funds lump sum. A member designates a chosen amount into a **flexi-access drawdown fund**; the rest of the pot can stay uncrystallised [S51; S52].
-- A tax-free lump sum with drawdown (a PCLS, §3.4) can be taken only when funds first come out of uncrystallised rights; it cannot be taken again from a fund already designated, and no new PCLS arises when an existing drawdown fund buys an annuity [S47 points 3 and 5; S53].
+- A tax-free lump sum with drawdown (a PCLS, §3.4) can be taken only when funds first come out of uncrystallised rights; it cannot be taken again from a fund already designated, and no new PCLS arises when an existing drawdown fund buys an annuity [S47, on drawdown entitlement and on existing drawdown funds; S53].
 - So one account holds two sub-balances with different rules: uncrystallised *U* and crystallised (drawdown) *C*.
 
 **Model at 1.0.** `UkAccountFacts { crystallised }` (docs/07 §5.6). **⚠ Seam:** the core grows and charges the account balance as one number (docs/07 §7.1 step 10), and no hook tells the pack about growth or fees on a pension account. A crystallised *amount* in pack state therefore drifts away from the real split as soon as the balance grows. The pack can keep the crystallised **share** of the balance instead (growth and fees then fall on both parts in proportion, which matches how the two parts are invested in the same pot), updating the share in the effects of `characterise` and `annuity_purchase`. The data model in §5.6 names an amount, so this needs deciding at the seam (§8 S4).
@@ -292,8 +293,8 @@ The pack test in docs/07 §6.1 (milestone date = first period in which `access` 
 ### 3.3 The lump sum allowance and the lump sum and death benefit allowance †
 - **Amounts.** Lump sum allowance (LSA) **£268,275** [S44 s.637P; S39]. Lump sum and death benefit allowance (LSDBA) **£1,073,100** [S46 s.637R; S40]. Both are fixed sums with no indexation provision in the sections read [S44; S46]; [S33] shows the same figures for 2026/27 and 2027/28. They are not set per tax year: they are lifetime allowances of the individual.
 - **Per person across all schemes.** The allowance belongs to the individual [S39]. Each later event uses what is left after earlier events [S45 s.637Q(3)–(5)].
-- **What uses the LSA.** Only the **tax-free part** of a pension commencement lump sum (PCLS) or an uncrystallised funds pension lump sum (UFPLS) ("relevant lump sums"), and stand-alone lump sums [S41; S45 s.637Q(2), (5)–(6): the previously used amount is the sum of the non-taxable amounts]. HMRC's example debits only the 25% tax-free element of a UFPLS [S42, example "Lilian"].
-- **What uses the LSDBA.** The same tax-free amounts, plus serious ill-health lump sums and lump sum death benefits [S41; S40].
+- **What uses the LSA.** Only the **tax-free part** of a pension commencement lump sum (PCLS) or an uncrystallised funds pension lump sum (UFPLS) ("relevant lump sums"), [S45 s.637Q(2), (5)–(6): the previously used amount is the sum of the non-taxable amounts], and stand-alone lump sums [S41; S39]. HMRC's example debits only the 25% tax-free element of a UFPLS [S42, example "Lilian"].
+- **What uses the LSDBA.** The same tax-free amounts, plus serious ill-health lump sums and lump sum death benefits [S41; S40]. Excluded: charity lump sum death benefits, trivial commutation lump sum death benefits, and payments from rights that crystallised under FA 2004 s.216 [S40; S41; S62].
 - **Excess.** A lump sum above what is left is taxed at the person's marginal rate [S39; S40]. A PCLS can be paid only if the member has some LSA and some LSDBA left [S39; S40].
 - **Before 6 April 2024.** For someone who took benefits before 6 April 2024, the standard transitional rule reduces the LSA by 25% of the lifetime allowance they had used, and the LSDBA by 25% of it (100% in two cases about ill-health and death lump sums), to no less than nil [S42; S43]. A person with evidence may instead get a certificate showing the tax-free lump sums actually taken, which are deducted instead [S42]. HMRC example: £100,000 of lifetime allowance used leaves £268,275 − £25,000 = £243,275 of LSA [S42, "George"].
 - **Protections** (primary, enhanced, fixed, individual) can give higher allowances [S39]. Not modelled at 1.0 (docs/07 §15.3).
@@ -304,7 +305,7 @@ The pack test in docs/07 §6.1 (milestone date = first period in which `access` 
 
 ### 3.4 Tax-free cash with drawdown (PCLS) †
 - **Limit.** The PCLS may not exceed the **permitted maximum**, which is the lowest of: the **applicable amount**; the available LSA; the available LSDBA [S48]. An enhanced LSDBA is ignored for this purpose [S48].
-- **Applicable amount for drawdown:** one-third of the amount designated to drawdown [S49, Sch.29 para 2A]. Equivalently 25% of designated amount plus lump sum. HMRC example: £400,000 pot, £300,000 designated, PCLS £100,000 [S49 example 1].
+- **Applicable amount for drawdown:** one-third of the amount designated to drawdown, less any part attributable to a disqualifying pension credit (a pension-sharing credit from a pension already in payment) [S49, Sch.29 para 2A; S48]. Pension credits are not modelled, so the model uses one-third. Equivalently 25% of designated amount plus lump sum. HMRC example: £400,000 pot, £300,000 designated, PCLS £100,000 [S49 example 1].
 - **For a lifetime annuity:** one-third of the annuity purchase price, excluding any part of it that came from an existing drawdown fund [S49, para 2B; S53].
 - **Timing.** The PCLS is paid in connection with becoming entitled to the pension, within six months before to twelve months after [S47]. Not modelled: the model takes it in the same period as the designation.
 - **Tax.** The PCLS up to the permitted maximum is tax-free [S48]; above it is not a PCLS and is treated as an unauthorised payment unless a regulation authorises it [S48]. The model never pays more than the permitted maximum as a PCLS.
@@ -361,12 +362,12 @@ The pack test in docs/07 §6.1 (milestone date = first period in which `access` 
 ## 5. Contributions: relief at source and net pay
 
 ### 5.1 Which method applies
-The method is fixed by the scheme, not chosen by the member [S58]. Net pay is described for contributions to an employer's occupational scheme [S58]. Relief at source (RAS) is the method for personal pensions (including SIPPs) and for some workplace schemes [S57].
+The method is fixed by the scheme, not chosen by the member [S58]. Net pay is described for contributions to an employer's occupational scheme [S58]. Relief at source (RAS) is described for contributions paid net of the relevant rate [S57; S58]. No source read says which kinds of scheme use which method, so the spec makes no claim about it: the method is a per-account fact the user enters (`ReliefMethod`, docs/07 §5.6).
 
 ### 5.2 Relief at source, and extending the bands
 - **At source.** The member pays the contribution net of "the relevant rate", and the scheme claims that tax from HMRC and adds it to the pot [S57; S59 s.192(1)–(3)]. The relevant rate is the Scottish basic rate for a Scottish taxpayer, the Welsh basic rate for a Welsh taxpayer, and the basic rate otherwise [S59 s.192(1A); S57]. All are 20% for 2026/27 (§2.6, §2.7). So a gross contribution *g* costs the member 0.8*g*; HMRC example £100 gross, £80 paid [S57].
 - **Starter-rate Scottish taxpayers and non-taxpayers** still get relief at the Scottish basic rate; HMRC does not recover the difference between the starter and basic rates [S57].
-- **Low earners.** Without relevant UK earnings, relief at source is given on up to the basic amount of £3,600 gross a year [S57]. (Limits on contributions are part 2.)
+- **Low earners.** A member may get relief on contributions up to the higher of their relevant UK earnings and the basic amount of £3,600; where earnings are below £3,600, relief at source is the only way to get relief on the excess up to £3,600 [S57; S58]. Whether the £3,600 is gross is not stated in what was read (part 2 settles contribution limits).
 - **Higher and additional rate relief: extending the limits.** If, apart from this rule, any of the person's income would be charged at the higher or additional rate, then, on a claim, the basic rate limit and the higher rate limit for the year are each increased by the contribution [S59 s.192(4)]. For a Scottish taxpayer with income at a Scottish rate above the Scottish basic rate, the Scottish basic rate limit and every Scottish rate limit above it are each increased instead [S59 s.192(4A)]. For a Welsh taxpayer the rUK limits are increased [S59 s.192(4B)]. The statute's words are that the limits "are increased by the amount of the contribution" [S59 s.192(4), (4A), (4B)].¹ The contribution here is the **gross** amount: s.192(2) treats the member as having paid the tax deducted [S59], and HMRC's examples give the extra relief as the rate difference on the gross [S57, £1,000 example]. The model assumes the claim is made.
 - **Effect.** A Scottish intermediate-rate taxpayer gets the extra 1% through the extension of the Scottish basic limit [S59 s.192(4A); S57 on claiming via Self Assessment].
 - **Adjusted net income** is reduced by *g* (§2.5) [S14 s.58 Step 3].
@@ -377,7 +378,7 @@ The method is fixed by the scheme, not chosen by the member [S58]. Net pay is de
 
 ### 5.3 Net pay
 - The employer deducts the contribution from gross pay **before** income tax is worked out, so the member gets relief at their marginal rate with no claim [S58].
-- So a person whose pay is below the personal allowance gets no relief on a net pay contribution. HMRC's Low Earner's Pension Payment, from 2024-25, compensates people in that position [S60]. No source read gives its amount or formula, so it is **not modelled** at 1.0 (§9 Q17, §10).
+- Relief under net pay is at the member's marginal rate [S58], which is 0% for someone whose taxable income is below the personal allowance; a 2022 policy paper says such savers get no relief, while relief at source still adds 20% for non-taxpayers [S70]. HMRC's Low Earner's Pension Payment, from 2024-25, pays people in net pay schemes who did not benefit from relief [S60]. The 2022 paper describes the top-up as equal to the relief not already received at the relevant (basic) rate [S70]; the current page gives no amount [S60]. It is **not modelled** at 1.0 (§9 Q17, §10).
 - Net pay contributions do not change ANI separately: they already reduce net income.
 
 **Model at 1.0.** `contribute`: credit the gross contribution to the pot at no relief top-up, and an effect `net_pay[person][year] += c` that `tax` subtracts from `Earnings` before Step 1. (Or the core reduces the earnings stream; either works, but it must be one, §8 S5.) `KindSpec` field `relief: ReliefMethod` on the account (docs/07 §5.6).
@@ -394,13 +395,13 @@ The treatment of DC death benefits turns on whether the member (or, for a succes
 |---|---|---|
 | Lump sum from uncrystallised funds | Tax-free up to the deceased's available **LSDBA**; excess taxed at the recipient's marginal rate [S63; S62] | Taxable on the recipient [S63; S61] |
 | Lump sum from a flexi-access drawdown fund | Tax-free; tested against the LSDBA, except a payment from rights that crystallised under FA 2004 s.216 [S64; S62] (read here as rights crystallised under the benefit crystallisation rules before 6 April 2024; the pages don't say so in those words) | Taxable on the recipient [S64; S61] |
-| Beneficiary's drawdown or annuity (DC) | Tax-free [S61; S65] | Taxable as the beneficiary's pension income, PAYE [S61; S65] |
+| Beneficiary's drawdown or annuity (DC) | Tax-free [S61; S65] | Taxable as the beneficiary's pension income [S61; S65], with tax deducted by the provider [S61] under PAYE [S65] |
 | Scheme pension, including a DB dependant's pension | Taxable at any age [S61] | Taxable [S61] |
 | Payments from a beneficiary's drawdown fund | do not trigger the MPAA [S56] | do not trigger the MPAA [S56] |
 
 - The LSDBA tested is the **deceased's**, not the recipient's [S62].
 - A taxable lump sum paid to a non-individual (a company, trustee, personal representative and so on) bears the special lump sum death benefits charge of 45% instead [S62]. Not modelled.
-- **The two-year rule.** Until now, the tax-free treatment of a death under 75 also required the lump sum to be paid, or the funds designated, within two years of the scheme first knowing (or reasonably being expected to know) of the death [S63; S65]. HMRC's manual (updated 30 November 2026) now says there is no two-year period for payments on or after **28 October 2026** [S63; S64; S65], and [S32 measure 1.18] describes this as a Budget 2026 measure to be legislated in Finance Bill 2026-27. gov.uk's citizen page still describes the two-year rule [S61]. The model has no payment delay, so the rule does not change the model's result either way; the conflict is recorded as §9 Q8.
+- **The two-year rule.** Until now, the tax-free treatment of a death under 75 also required the lump sum to be paid, or the funds designated, within two years of the scheme first knowing (or reasonably being expected to know) of the death [S63; S65]. HMRC's manual (updated 30 November 2026) now says there is no two-year period for payments on or after **28 October 2026** [S63; S64; S65], while for beneficiary's drawdown it says the two-year rule still applies to designations made before that date [S65], and [S32 measure 1.18] describes this as a Budget 2026 measure to be legislated in Finance Bill 2026-27. gov.uk's citizen page still describes the two-year rule [S61]. The model has no payment delay, so the rule does not change the model's result either way; the conflict is recorded as §9 Q8.
 - **Proposed:** Budget 2026 also proposes a new process for taxing lump sum death benefits above the LSDBA, charged on the beneficiary at their marginal rate for the year of payment rather than as their pension income, retrospective to 6 April 2024 [S32 measure 1.17]. Not law (§9 Q9).
 - **Inheritance tax on unused pensions.** For deaths on or after 6 April 2027, Finance Act 2026 brings unused pension funds into the estate for inheritance tax, with connected income tax changes [S23 ss.66–71; s.71 for the date]. **Not modelled at 1.0** (Appendix C), and named on the limitations list (§10).
 
@@ -466,10 +467,12 @@ The treatment of DC death benefits turns on whether the member (or, for a succes
 - **Q11. The birthday and death month convention** (§1 point 3): open in the birthday month, or the month after?
 - **Q12. Allocating the personal allowance in 2026/27.** s.25(2) requires the allocation that gives the least tax [S11]. May the pack set it against NSND first, then savings, then dividends, or must it search?
 - **Q13. The Pension Tax Allowance** (§2.10) is proposed for 2027-28 to 2029-30. Model it if Finance Bill 2026-27 enacts it, or list it as a limitation?
-- **Q14. Small source discrepancies:** "Over £125,141" [S24] vs "Over £125,140" [S25; S33]; PTM173000 cites ITEPA s.636Q for the LSA where s.637Q is the section [S41; S45]; [S33] says "Pensions Tax Allowance" and £13,037 where [S35] says "Pension Tax Allowance" and £13,036.40.
+- **Q14. Small source discrepancies:** "Over £125,141" [S24] vs "Over £125,140" [S25; S33]; PTM173000's legislation references don't match the statute's numbering (see Q19); [S33] says "Pensions Tax Allowance" and £13,037 where [S35] says "Pension Tax Allowance" and £13,036.40.
 - **Q15. Inherited pensions** (docs/07 conflict, §6.4): model at 1.0 or not?
 - **Q16. The £100,000 income limit after the freeze.** Not in the s.57 indexation list as read [S13]. Confirm that it stays at £100,000.
-- **Q17. Low Earner's Pension Payment** [S60]: no amount or formula found. Recommend listing as not modelled.
+- **Q17. Low Earner's Pension Payment** [S60]: the current page gives no amount; a 2022 policy paper gives a formula (relief not already received at the basic rate) [S70]. Recommend listing as not modelled.
+- **Q18. Scottish status for part of a year.** [S30] and [S31] give status "for" a tax year; the spec reads that as one status for the whole year with no apportionment, but no source read says so in terms (§2.2).
+- **Q19. ITEPA section numbers: the statute and PTM disagree.** On legislation.gov.uk, s.637P is headed "Individual's lump sum allowance" (£268,275) [S44], s.637Q "Availability of individual's lump sum allowance" [S45] and s.637R "Individual's lump sum and death benefit allowance" (£1,073,100) [S46]. PTM173000 instead cites s.636Q for the LSA, s.637R for relevant benefit crystallisation events and s.637S for the LSDBA [S41]; PTM171000 cites ss.637P and 637Q [S39]; PTM172000 cites s.637S for the relevant lump sums [S40]. The spec follows the statute, because the section headings and amounts on legislation.gov.uk are the law and the manual is guidance; s.637S itself was not read. No figure depends on which numbering is right.
 
 ---
 
