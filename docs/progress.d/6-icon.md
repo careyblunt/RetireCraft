@@ -1,0 +1,1 @@
+- **M0: icon sets and `cargo xtask icons` (#6).** `retirecraft-icon` renders the source artwork with the Craft rounded corners (radius 7/32 of the tile, measured from craft-launcher's icons), and `cargo xtask icons` writes the Linux hicolor PNGs, `retirecraft.ico`, a 1024 px macOS master, `retirecraft.icns` and the launcher PNG into `assets/app-icon/`.
