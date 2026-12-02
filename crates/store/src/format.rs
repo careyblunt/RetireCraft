@@ -1,0 +1,280 @@
+//! The household file's text: writing it, and reading it with caps, paths in errors and migrations
+//! (docs/07 §8.2).
+
+use std::path::Path;
+
+use retirecraft_core::model::household::Household;
+use saphyr_parser::{Event, Parser};
+use serde::Deserialize;
+use serde_yaml_ng::with::singleton_map_recursive;
+use serde_yaml_ng::{Deserializer, Value};
+use sha2::{Digest, Sha256};
+
+use crate::error::StoreError;
+
+/// The schema version this build writes, and the newest it reads. A file with a higher one is refused (R7).
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// The largest household file read, in bytes. A household with years of scenarios is far smaller.
+pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// One step of migration: brings a file of version `n` to version `n + 1`, working on the YAML value before it is read
+/// as a household. The reader sets `schema_version` after each step.
+pub type Migration = fn(&mut Value) -> Result<(), String>;
+
+/// The migrations of this build: entry `i` takes version `i + 1` to `i + 2`. None exist yet; each one comes with a test
+/// that opens a file of the old version (docs/07 §8.2, `tests/migrations/`).
+pub const MIGRATIONS: &[Migration] = &[];
+
+/// The hash of a file's bytes, which a session keeps to notice that the file changed under it (R8).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileHash(String);
+
+impl FileHash {
+    /// The hash of `bytes`.
+    pub fn of(bytes: &[u8]) -> Self {
+        let digest = Sha256::digest(bytes);
+        FileHash(digest.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// The hash as 64 hexadecimal digits.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for FileHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A household read from text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Decoded {
+    /// The household, at the current schema version.
+    pub household: Household,
+    /// The version the file had, when it was older and was migrated in memory. It is written back only after the user
+    /// changes something.
+    pub migrated_from: Option<u32>,
+}
+
+/// The household's file text. Floats are written shortest round trip, so writing the same household twice gives the
+/// same bytes. The text is read back and compared before it is returned, so a value YAML cannot hold (NaN) is refused
+/// here and never reaches the disk.
+pub fn encode(household: &Household) -> Result<String, StoreError> {
+    let text = write_yaml(household).map_err(|e| StoreError::NotRepresentable(describe(&e).0))?;
+    let back = decode(&text, Path::new("household")).map_err(|e| StoreError::NotRepresentable(e.to_string()))?;
+    if back.household != *household {
+        return Err(StoreError::NotRepresentable("it does not read back as itself (is a number NaN?)".to_owned()));
+    }
+    Ok(text)
+}
+
+/// Enums are written as one-key maps (`Variant: value`, or a bare name for a variant with no data), the form the JSON
+/// of the model already has. YAML tags (`!Variant`) cannot nest, and the model's enums do.
+fn write_yaml(household: &Household) -> Result<String, serde_yaml_ng::Error> {
+    let mut bytes = Vec::new();
+    {
+        let mut serializer = serde_yaml_ng::Serializer::new(&mut bytes);
+        singleton_map_recursive::serialize(household, &mut serializer)?;
+    }
+    String::from_utf8(bytes).map_err(serde::ser::Error::custom)
+}
+
+/// Reads a household from `text`, which came from `file` (named in errors).
+pub fn decode(text: &str, file: &Path) -> Result<Decoded, StoreError> {
+    decode_with(text, file, CURRENT_SCHEMA_VERSION, MIGRATIONS)
+}
+
+/// [`decode`] for a given current version and migration chain, so the migration harness can be tested before any real
+/// migration exists.
+pub fn decode_with(text: &str, file: &Path, current: u32, chain: &[Migration]) -> Result<Decoded, StoreError> {
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(StoreError::TooLarge { path: file.to_path_buf(), limit: MAX_FILE_BYTES });
+    }
+    refuse_anchors(text, file)?;
+    let found = peek_version(text, file)?;
+    if found > current {
+        return Err(StoreError::NewerSchema { path: file.to_path_buf(), found, supported: current });
+    }
+    if found == current {
+        let household = read_one(text, file, |de| typed(de, file))?;
+        return Ok(Decoded { household, migrated_from: None });
+    }
+    let mut value: Value = read_one(text, file, |de| typed(de, file))?;
+    migrate_value(&mut value, found, current, chain).map_err(|message| StoreError::Migration {
+        path: file.to_path_buf(),
+        from: found,
+        to: current,
+        message,
+    })?;
+    let household = typed(value, file)?;
+    Ok(Decoded { household, migrated_from: Some(found) })
+}
+
+/// Runs the migrations from version `from` up to `to` on `value`, setting `schema_version` after each.
+pub fn migrate_value(value: &mut Value, from: u32, to: u32, chain: &[Migration]) -> Result<(), String> {
+    for version in from..to {
+        let step = usize::try_from(version).ok().and_then(|v| v.checked_sub(1)).and_then(|i| chain.get(i));
+        let Some(step) = step else {
+            return Err(format!("there is no migration from version {version}"));
+        };
+        step(value)?;
+        let Some(map) = value.as_mapping_mut() else {
+            return Err("the document is not a mapping".to_owned());
+        };
+        map.insert(Value::from("schema_version"), Value::from(u64::from(version) + 1));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Peek {
+    schema_version: u64,
+}
+
+/// The file's `schema_version`. One too large for a `u32` can only come from a much newer file, so it reads as the
+/// largest version, which is newer than any this build reads.
+fn peek_version(text: &str, file: &Path) -> Result<u32, StoreError> {
+    let peek = read_one(text, file, |de| typed::<Peek, _>(de, file))?;
+    Ok(u32::try_from(peek.schema_version).unwrap_or(u32::MAX))
+}
+
+/// Refuses a file that holds a YAML anchor or alias. The store never writes either, and an alias lets a small file
+/// expand into a huge value (a "billion laughs" file) under any free-form `pack` field, so none is read. The file is
+/// walked as YAML events, which expand nothing. A file this reader cannot follow is refused too, so the two readers
+/// cannot disagree about whether an alias is there.
+fn refuse_anchors(text: &str, file: &Path) -> Result<(), StoreError> {
+    for event in Parser::new_from_str(text) {
+        match event {
+            Ok((Event::Alias(_), span)) => return Err(anchor_error(file, span.start.line())),
+            Ok((
+                Event::Scalar(_, _, anchor, _) | Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _),
+                span,
+            )) if anchor != 0 => {
+                return Err(anchor_error(file, span.start.line()));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(StoreError::Parse {
+                    path: file.to_path_buf(),
+                    yaml_path: ".".to_owned(),
+                    line: Some(e.marker().line()),
+                    column: None,
+                    message: "the file is not valid YAML".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn anchor_error(file: &Path, line: usize) -> StoreError {
+    StoreError::Parse {
+        path: file.to_path_buf(),
+        yaml_path: ".".to_owned(),
+        line: Some(line),
+        column: None,
+        message: "YAML anchors and aliases are not accepted in household files".to_owned(),
+    }
+}
+
+/// What a reader error says, without the value that caused it: serde quotes the offending text, which can be a name or
+/// an amount, and these errors reach logs and agents (R16). What stays is the kind of problem and the type expected.
+/// The position is not repeated here: [`StoreError::Parse`] prints it. The flag says the last step of the YAML path is
+/// a key taken from the file (an unknown field), which the path must not repeat.
+fn describe(error: &serde_yaml_ng::Error) -> (String, bool) {
+    let text = error.to_string();
+    let text = text.split(" at line ").next().unwrap_or(&text);
+    let text = text.split(" at position ").next().unwrap_or(text);
+    // serde_yaml_ng puts the path in front ("people[0]: unknown field ..."), and the path can hold file text: find
+    // where the message itself starts.
+    const LEADS: [(&str, &str, bool); 8] = [
+        ("invalid type:", "the value has the wrong type", false),
+        ("invalid value:", "the value is not allowed", false),
+        ("invalid length", "the list has the wrong length", false),
+        ("unknown variant", "not one of the allowed choices", false),
+        ("unknown field", "unknown field", true),
+        ("duplicate field", "duplicate field", true),
+        ("missing field", "missing field", false),
+        ("invalid unicode", "invalid unicode", false),
+    ];
+    let found = LEADS.iter().filter_map(|(lead, say, key)| text.find(lead).map(|i| (i, *lead, *say, *key))).min();
+    let Some((at, lead, say, key)) = found else {
+        let plain = !(text.contains('"') || text.contains('`') || text.contains(": "));
+        return (if plain { text.to_owned() } else { "the value is not valid".to_owned() }, false);
+    };
+    let message = match text.get(at..).and_then(|m| m.rsplit_once(", expected ")) {
+        Some((_, tail)) if lead != "duplicate field" => format!("{say}, expected {tail}"),
+        _ if lead == "missing field" => text.get(at..).unwrap_or(say).to_owned(),
+        _ => say.to_owned(),
+    };
+    (message, key)
+}
+
+/// The YAML path as `accounts[1].fee`, without its last step when that is a key read from the file.
+fn path_text(path: &serde_path_to_error::Path, drop_last: bool) -> String {
+    use serde_path_to_error::Segment;
+    let mut segments: Vec<&Segment> = path.iter().collect();
+    if drop_last {
+        segments.pop();
+    }
+    let mut text = String::new();
+    for segment in segments {
+        match segment {
+            Segment::Seq { index } => text.push_str(&format!("[{index}]")),
+            Segment::Map { key } | Segment::Enum { variant: key } => {
+                if !text.is_empty() {
+                    text.push('.');
+                }
+                text.push_str(key);
+            }
+            Segment::Unknown => text.push_str(".?"),
+        }
+    }
+    if text.is_empty() { ".".to_owned() } else { text }
+}
+
+/// Reads exactly one YAML document with `read`.
+fn read_one<T>(
+    text: &str,
+    file: &Path,
+    read: impl FnOnce(Deserializer<'_>) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let mut docs = Deserializer::from_str(text);
+    let first = docs.next();
+    let more = docs.next().is_some();
+    let Some(first) = first else {
+        return Err(parse_error(file, ".", None, "the file is empty".to_owned()));
+    };
+    let value = read(first)?;
+    if more {
+        return Err(parse_error(file, ".", None, "the file holds more than one YAML document".to_owned()));
+    }
+    Ok(value)
+}
+
+fn typed<'de, T, D>(de: D, file: &Path) -> Result<T, StoreError>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de, Error = serde_yaml_ng::Error>,
+{
+    let mut track = serde_path_to_error::Track::new();
+    let tracked = serde_path_to_error::Deserializer::new(de, &mut track);
+    singleton_map_recursive::deserialize(tracked).map_err(|inner: serde_yaml_ng::Error| {
+        let location = inner.location();
+        let (message, drop_last) = describe(&inner);
+        StoreError::Parse {
+            path: file.to_path_buf(),
+            yaml_path: path_text(&track.path(), drop_last),
+            line: location.as_ref().map(|l| l.line()),
+            column: location.as_ref().map(|l| l.column()),
+            message,
+        }
+    })
+}
+
+fn parse_error(file: &Path, yaml_path: &str, line: Option<usize>, message: String) -> StoreError {
+    StoreError::Parse { path: file.to_path_buf(), yaml_path: yaml_path.to_owned(), line, column: None, message }
+}
