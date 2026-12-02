@@ -14,12 +14,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # `cargo xtask ci` on the three desktop platforms (docs/07 §17.1, M0 exit criteria).
-  # The compiler comes from rust-toolchain.toml.
+  # `cargo xtask ci` on the desktop platforms (docs/07 §17.1). The compiler comes from
+  # rust-toolchain.toml. Hosted macOS runners are often unavailable, so macOS runs only when
+  # the workflow is started by hand, until macOS packaging (docs/07 M5) restores it (#20).
   gate:
     uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
     with:
-      os: '["ubuntu-24.04","windows-latest","macos-latest"]'
+      os: ${{ github.event_name == 'workflow_dispatch' && '["ubuntu-24.04","windows-latest","macos-latest"]' || '["ubuntu-24.04","windows-latest"]' }}
       command: cargo xtask ci
       tools: cargo-deny@0.22.2
       targets: ""

@@ -1,0 +1,1 @@
+- CI runs macOS only when started by hand, until macOS packaging in M5 (#20).
