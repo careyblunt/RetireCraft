@@ -36,6 +36,7 @@
 >   - The choices made on the lead's behalf while writing this are listed in §19 q17.
 >
 > **Changes in draft 4 (the seam walk-through, `docs/seam-walkthrough.md`, issue #17), signed off by the lead, 2026-12-02:**
+> - **After M1 wave 1 (#24–#27).** §8.2 records how household files are written and read: one-key maps instead of YAML tags, no anchors or aliases, errors without values, operating-system locks, lowercase ids, and where the schema version lives. `index_to` arrived with the grid (§6.6).
 > - **State within a period (§6.1).** Each hook's effects are applied as soon as it returns, so later hooks in the same period see them. Inside settle, each solver trial works on a scratch copy of the state. This lets two pots share one person's lump sum allowance, and relief at source reach `tax`.
 > - **Three new hooks (§6.1).** `end_period` runs after growth with the period's settled income, for tests that need the whole year (the MPAA in its trigger year, the annual allowance taper), for year-end balances (US required withdrawals) and for losses carried forward. `target_room` tells the core how far a fill target is (§7.4, §7.8). `characterise_entitlement_lump` taxes a DB commutation lump sum against the allowance left on the day it is paid.
 > - **The supporting types are written down (§6.1),** including `PeriodCtx`, `AccountView`, `ContributionRequest` (now with the months a contribution accrued) and `SurvivorChanges`, which can retitle or move each of the deceased's accounts.
@@ -800,7 +801,7 @@ pub struct RunControl { pub progress: AtomicU32, pub cancel: AtomicBool }       
 - `resolve_timeline` takes the month each debt is cleared, because `DebtCleared` boundaries need it (§5.4). §5.9 first wrote it without that argument.
 - `prepare_run` does the work that happens once per run rather than once per path (§7.1 "Before the first period"). `PreparedRun` is `Sync`, so Monte Carlo shares one across paths, and each path keeps its own copy of pack state.
 - **`Timeline.end`** is the first month after the last death, so the death month is inside the plan and `PlanEnd` is that month. The grid (#24) includes the whole fiscal year of the last death, and its last period runs past `Timeline.end`. Decided in #29; the field's doc comment said "the month after the plan's last period" before. For the same reason an `AtDeath` boundary resolves to the first month after the death month: a stream that ends `AtDeath` includes the death month, and a survivor's stream that starts `AtDeath` begins the month after.
-- `bracket_tax` and `index_to` (Appendix A) arrive with the first pack that needs them, in M2.
+- `bracket_tax` (Appendix A) arrives with the first pack that needs it, in M2. `index_to` arrived earlier, with the fiscal-year grid (#24), in `model/price_level.rs`.
 
 ---
 
@@ -986,14 +987,16 @@ RetireCraft/
 
 ### 8.2 Rules
 - **Atomic writes** through `craft-atomic`: write a temporary file, copy the old one to `.bak`, then rename. `craft-quit` guards closing with unsaved changes.
-- **`schema_version`** in every file.
+- **`schema_version`** in every file. The current version is `CURRENT_SCHEMA_VERSION` in `retirecraft-store`, and a migration step raises it there.
   - An older file is migrated on read and written back only after the user changes it.
   - A file from a newer version is refused and never rewritten (the CashCraft rule).
   - Each migration comes with a test that opens a file of the old version.
-- **Hostile input.** The YAML is read with size and depth caps. Errors carry the file path and the YAML path. No input panics (§14.5).
-- **Readable format.** YAML with explicit tags, which a person can diff. Floats are written with `ryu` shortest round-trip, so saving a file twice gives the same bytes.
+- **Hostile input.** The YAML is read with size and depth caps (8 MiB per file). Anchors and aliases are refused, since RetireCraft never writes them. Errors carry the file path, the YAML path and the expected type, never the value found, so a household's names and amounts don't reach logs (R16). No input panics (§14.5).
+- **Readable format.** YAML a person can diff. An enum is written as a one-key map (`Variant: value`) and a unit variant as a bare string, the same shape as the JSON form; YAML tags can't nest, so they aren't used. Floats are written with `ryu` shortest round-trip, so saving a file twice gives the same bytes.
 - **Figures files hold overrides only.** A user's figures file lists just the figures they changed, each with the built-in `revision` it was changed from. Everything else comes from the built-in figures, so a corrected built-in figure reaches the user in the next release. When a release revises a figure the user has overridden, the Figures screen shows both values and keeps the user's.
-- **Locks.** A `.lock` file, holding the process id and a timestamp, is held only for the length of one write. Readers never take it. A lock whose process is gone, or which is older than 30 seconds, is stale and is taken over with a log line.
+- **Locks.** An operating-system advisory lock on `<id>.lock` is held only for the length of one write. Readers never take it. A crashed process's lock is released by the operating system, so there is no stale-lock takeover.
+- **Names and links.** A household id is lowercase `[a-z0-9-]`, so names can't collide on case-insensitive file systems, and a file whose `id` doesn't match its file name is refused. A symbolic link or junction anywhere a file or folder is written is refused.
+- **Pack validation** reaches the store as a function from `ops`, so the store depends on no pack (§4.2).
 - **Change detection (R8).** The GUI and an agent's MCP server can have the same household open at once. Each session remembers the hash of the file it loaded.
   - Before a write, the session compares that hash with the file on disk. If they differ, the write is refused with `OpError::changed_on_disk`.
   - The GUI checks the file when its window gains focus and every few seconds. With no unsaved changes it reloads quietly. With unsaved changes it asks the user which version to keep, and the other goes to `.history`.
