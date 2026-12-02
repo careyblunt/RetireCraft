@@ -1,0 +1,1 @@
+- Records in docs/07 §4.2 and R1 that a test-only dev-dependency, such as core's tests using the flat pack, does not break the dependency direction.
