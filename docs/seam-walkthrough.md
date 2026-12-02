@@ -114,7 +114,7 @@ Notation: steps are the docs/07 §7.1 pipeline as amended (step 3 now holds infl
 - The dates are the same on every path (R26). No pack hook.
 
 **16. Part-time work from 60.** *Expressible.*
-- `ScaleStream` scales the earnings in step 1. `ScaleContribution` scales the `ContributionRequest` before step 2, employer share included.
+- `ScaleStream` scales the earnings in step 1. `ScaleContribution` scales the member's part of the `ContributionRequest` before step 2. The employer's share follows the scaled salary, and a match follows what the member pays (#50).
 - `contribute` applies relief and limits to the scaled amounts with no event code.
 
 **17. Downsizing.** *Expressible after C6.*
