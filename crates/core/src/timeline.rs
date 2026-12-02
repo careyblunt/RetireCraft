@@ -15,10 +15,10 @@
 //!
 //! What the dates mean:
 //! - A window is `[start, end)`. A person dies in the month their life-expectancy birthday falls
-//!   in, so `AtDeath` is the first month they are not paid for, and `PlanEnd` is the last
-//!   person's. [`Timeline::end`] is that month, not the end of the last fiscal year:
-//!   `resolve_timeline` has no fiscal year, and `grid::grid` takes the same month as its
-//!   inclusive `last_death`.
+//!   in and is counted as alive in it, as the grid counts them: `AtDeath` is that month.
+//!   [`Timeline::end`], and so `PlanEnd`, is the first month after the last death, so the death
+//!   month is inside the plan. It is not the end of the last fiscal year, which `resolve_timeline`
+//!   cannot know; `grid::grid` takes the last death month as its inclusive `last_death`.
 //! - An event is resolved from the unclipped dates of whatever it is anchored to, so a date does
 //!   not move with the plan's start. Only afterwards is it clipped to the plan.
 //! - An event that ends before the plan starts is left out of [`Timeline::events`] with the
@@ -128,13 +128,13 @@ pub fn resolve_timeline_with_warnings(
 ) -> Result<TimelineResolution, Vec<Issue>> {
     let mut issues = Vec::new();
     let people = people_months(plan, &mut issues);
-    let Some(end) = people.death.values().copied().max() else {
+    let Some(end) = people.death.values().copied().max().map(|death| death.add_months(1)) else {
         if plan.people.is_empty() {
             issues.push(issue("no_people", "people", "A plan needs at least one person.".to_string()));
         }
         return Err(issues);
     };
-    if end < plan.start {
+    if end <= plan.start {
         issues.push(issue("plan_end_before_start", "people", "Everyone dies before the plan starts.".to_string()));
     }
     let mut anchors = Anchors {

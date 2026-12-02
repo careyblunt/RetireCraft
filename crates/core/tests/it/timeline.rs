@@ -160,8 +160,8 @@ fn worked_boundaries() -> Vec<(StreamBoundary, YearMonth)> {
     vec![
         // The plan's first month.
         (StreamBoundary::PlanStart, ym(2026, 1)),
-        // The last death: a at 90 is 1970 + 90 = 2060, in June.
-        (StreamBoundary::PlanEnd, ym(2060, 6)),
+        // The month after the last death: a at 90 dies in 2060-06 (1970 + 90), so 2060-07.
+        (StreamBoundary::PlanEnd, ym(2060, 7)),
         (StreamBoundary::Date(ym(2041, 11)), ym(2041, 11)),
         // From the person's policy.
         (StreamBoundary::AtRetirement(a()), ym(2035, 6)),
@@ -204,7 +204,7 @@ fn each_boundary_resolves_to_the_month_worked_out_on_paper() {
     let plan = plan_with_boundary_events();
     let timeline = resolve(&plan).unwrap();
     assert_eq!(timeline.start, ym(2026, 1));
-    assert_eq!(timeline.end, ym(2060, 6));
+    assert_eq!(timeline.end, ym(2060, 7));
     for (i, (boundary, expected)) in worked_boundaries().into_iter().enumerate() {
         assert_eq!(timeline.resolve(&plan, &boundary), Ok(expected), "Timeline::resolve of {boundary:?}");
         // An event that starts in the plan's last month or later is outside it, and left out.
@@ -567,4 +567,28 @@ fn overpaying_a_debt_that_the_event_is_anchored_on_is_a_cycle() {
     let named: Vec<&str> =
         ["payoff", "chain", "bystander"].into_iter().filter(|n| issues.iter().any(|i| i.message.contains(n))).collect();
     assert_eq!(named, ["payoff", "chain"]);
+}
+
+#[test]
+fn the_death_month_is_inside_the_plan_and_the_month_after_is_not() {
+    // The last death is a's, in 2060-06, so the plan ends (exclusive) in 2060-07.
+    let mut plan = plan();
+    plan.events = vec![
+        event("in_death_month", StreamBoundary::Date(ym(2060, 6)), None, vec![lump(1.0)]),
+        event("month_after", StreamBoundary::Date(ym(2060, 7)), None, vec![lump(1.0)]),
+    ];
+    let resolved = resolve_timeline_with_warnings(&plan, &[], &BTreeMap::new()).unwrap();
+    assert_eq!(resolved.timeline.end, ym(2060, 7));
+    assert!(resolved.timeline.events.contains_key("in_death_month"));
+    assert!(!resolved.timeline.events.contains_key("month_after"));
+    let late: Vec<&str> = resolved
+        .warnings
+        .iter()
+        .filter(|w| w.code == "event_after_plan_end")
+        .map(|w| w.data["event"].as_str().unwrap())
+        .collect();
+    assert_eq!(late, ["month_after"]);
+    let lowered = lower_events(&plan, &resolved.timeline).unwrap();
+    assert_eq!(lowered.items.len(), 1);
+    assert_eq!(lowered.items[0].when, ym(2060, 6));
 }
