@@ -13,7 +13,7 @@ pub enum StoreError {
     NoDocumentsFolder,
     /// A household id that cannot be a file name.
     #[error(
-        "{0:?} is not a usable household id: use 1 to 64 letters, digits, '-' or '_', starting with a letter or digit"
+        "{0:?} is not a usable household id: use 1 to 64 lowercase letters, digits or '-', starting with a letter or digit"
     )]
     BadId(String),
     /// No household file of that id.

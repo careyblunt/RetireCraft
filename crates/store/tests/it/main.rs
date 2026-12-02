@@ -2,6 +2,7 @@
 
 mod hostile;
 mod migrations;
+mod more;
 mod root;
 mod store;
 mod support;

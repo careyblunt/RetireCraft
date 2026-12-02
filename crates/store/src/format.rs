@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use retirecraft_core::model::household::Household;
+use saphyr_parser::{Event, Parser};
 use serde::Deserialize;
 use serde_yaml_ng::with::singleton_map_recursive;
 use serde_yaml_ng::{Deserializer, Value};
@@ -62,7 +63,7 @@ pub struct Decoded {
 /// same bytes. The text is read back and compared before it is returned, so a value YAML cannot hold (NaN) is refused
 /// here and never reaches the disk.
 pub fn encode(household: &Household) -> Result<String, StoreError> {
-    let text = write_yaml(household).map_err(|e| StoreError::NotRepresentable(e.to_string()))?;
+    let text = write_yaml(household).map_err(|e| StoreError::NotRepresentable(describe(&e).0))?;
     let back = decode(&text, Path::new("household")).map_err(|e| StoreError::NotRepresentable(e.to_string()))?;
     if back.household != *household {
         return Err(StoreError::NotRepresentable("it does not read back as itself (is a number NaN?)".to_owned()));
@@ -92,6 +93,7 @@ pub fn decode_with(text: &str, file: &Path, current: u32, chain: &[Migration]) -
     if text.len() as u64 > MAX_FILE_BYTES {
         return Err(StoreError::TooLarge { path: file.to_path_buf(), limit: MAX_FILE_BYTES });
     }
+    refuse_anchors(text, file)?;
     let found = peek_version(text, file)?;
     if found > current {
         return Err(StoreError::NewerSchema { path: file.to_path_buf(), found, supported: current });
@@ -129,11 +131,109 @@ pub fn migrate_value(value: &mut Value, from: u32, to: u32, chain: &[Migration])
 
 #[derive(Deserialize)]
 struct Peek {
-    schema_version: u32,
+    schema_version: u64,
 }
 
+/// The file's `schema_version`. One too large for a `u32` can only come from a much newer file, so it reads as the
+/// largest version, which is newer than any this build reads.
 fn peek_version(text: &str, file: &Path) -> Result<u32, StoreError> {
-    read_one(text, file, |de| typed::<Peek, _>(de, file)).map(|p| p.schema_version)
+    let peek = read_one(text, file, |de| typed::<Peek, _>(de, file))?;
+    Ok(u32::try_from(peek.schema_version).unwrap_or(u32::MAX))
+}
+
+/// Refuses a file that holds a YAML anchor or alias. The store never writes either, and an alias lets a small file
+/// expand into a huge value (a "billion laughs" file) under any free-form `pack` field, so none is read. The file is
+/// walked as YAML events, which expand nothing. A file this reader cannot follow is refused too, so the two readers
+/// cannot disagree about whether an alias is there.
+fn refuse_anchors(text: &str, file: &Path) -> Result<(), StoreError> {
+    for event in Parser::new_from_str(text) {
+        match event {
+            Ok((Event::Alias(_), span)) => return Err(anchor_error(file, span.start.line())),
+            Ok((
+                Event::Scalar(_, _, anchor, _) | Event::SequenceStart(anchor, _) | Event::MappingStart(anchor, _),
+                span,
+            )) if anchor != 0 => {
+                return Err(anchor_error(file, span.start.line()));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Err(StoreError::Parse {
+                    path: file.to_path_buf(),
+                    yaml_path: ".".to_owned(),
+                    line: Some(e.marker().line()),
+                    column: None,
+                    message: "the file is not valid YAML".to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn anchor_error(file: &Path, line: usize) -> StoreError {
+    StoreError::Parse {
+        path: file.to_path_buf(),
+        yaml_path: ".".to_owned(),
+        line: Some(line),
+        column: None,
+        message: "YAML anchors and aliases are not accepted in household files".to_owned(),
+    }
+}
+
+/// What a reader error says, without the value that caused it: serde quotes the offending text, which can be a name or
+/// an amount, and these errors reach logs and agents (R16). What stays is the kind of problem and the type expected.
+/// The position is not repeated here: [`StoreError::Parse`] prints it. The flag says the last step of the YAML path is
+/// a key taken from the file (an unknown field), which the path must not repeat.
+fn describe(error: &serde_yaml_ng::Error) -> (String, bool) {
+    let text = error.to_string();
+    let text = text.split(" at line ").next().unwrap_or(&text);
+    let text = text.split(" at position ").next().unwrap_or(text);
+    // serde_yaml_ng puts the path in front ("people[0]: unknown field ..."), and the path can hold file text: find
+    // where the message itself starts.
+    const LEADS: [(&str, &str, bool); 8] = [
+        ("invalid type:", "the value has the wrong type", false),
+        ("invalid value:", "the value is not allowed", false),
+        ("invalid length", "the list has the wrong length", false),
+        ("unknown variant", "not one of the allowed choices", false),
+        ("unknown field", "unknown field", true),
+        ("duplicate field", "duplicate field", true),
+        ("missing field", "missing field", false),
+        ("invalid unicode", "invalid unicode", false),
+    ];
+    let found = LEADS.iter().filter_map(|(lead, say, key)| text.find(lead).map(|i| (i, *lead, *say, *key))).min();
+    let Some((at, lead, say, key)) = found else {
+        let plain = !(text.contains('"') || text.contains('`') || text.contains(": "));
+        return (if plain { text.to_owned() } else { "the value is not valid".to_owned() }, false);
+    };
+    let message = match text.get(at..).and_then(|m| m.rsplit_once(", expected ")) {
+        Some((_, tail)) if lead != "duplicate field" => format!("{say}, expected {tail}"),
+        _ if lead == "missing field" => text.get(at..).unwrap_or(say).to_owned(),
+        _ => say.to_owned(),
+    };
+    (message, key)
+}
+
+/// The YAML path as `accounts[1].fee`, without its last step when that is a key read from the file.
+fn path_text(path: &serde_path_to_error::Path, drop_last: bool) -> String {
+    use serde_path_to_error::Segment;
+    let mut segments: Vec<&Segment> = path.iter().collect();
+    if drop_last {
+        segments.pop();
+    }
+    let mut text = String::new();
+    for segment in segments {
+        match segment {
+            Segment::Seq { index } => text.push_str(&format!("[{index}]")),
+            Segment::Map { key } | Segment::Enum { variant: key } => {
+                if !text.is_empty() {
+                    text.push('.');
+                }
+                text.push_str(key);
+            }
+            Segment::Unknown => text.push_str(".?"),
+        }
+    }
+    if text.is_empty() { ".".to_owned() } else { text }
 }
 
 /// Reads exactly one YAML document with `read`.
@@ -164,12 +264,13 @@ where
     let tracked = serde_path_to_error::Deserializer::new(de, &mut track);
     singleton_map_recursive::deserialize(tracked).map_err(|inner: serde_yaml_ng::Error| {
         let location = inner.location();
+        let (message, drop_last) = describe(&inner);
         StoreError::Parse {
             path: file.to_path_buf(),
-            yaml_path: track.path().to_string(),
+            yaml_path: path_text(&track.path(), drop_last),
             line: location.as_ref().map(|l| l.line()),
             column: location.as_ref().map(|l| l.column()),
-            message: inner.to_string(),
+            message,
         }
     })
 }

@@ -43,4 +43,12 @@ fn deep_nesting_and_alias_bombs_are_refused_not_followed() {
         bomb.push_str(&format!("l{i}: &l{i} [{refs}]\n"));
     }
     assert!(decode(&bomb, Path::new("bomb.yaml")).is_err(), "an alias bomb read as a household");
+
+    // The same, where it would be expanded: inside a free-form `pack` value.
+    let small = encode(&household()).unwrap_or_default();
+    let in_pack = format!("{{a: &a [{}], b: [{}]}}", vec!["x"; 5000].join(", "), vec!["*a"; 10000].join(", "));
+    let planted = small.replacen("pack: {}", &format!("pack: {in_pack}"), 1);
+    assert_ne!(planted, small, "the bomb was not planted");
+    assert!(decode(&planted, Path::new("bomb.yaml")).is_err(), "an alias bomb in a pack value was read");
+    parse(planted.as_bytes());
 }

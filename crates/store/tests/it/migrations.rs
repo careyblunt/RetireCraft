@@ -80,3 +80,22 @@ fn a_file_newer_than_the_reader_is_refused() {
     let refused = decode_with(&newer, Path::new("new.yaml"), 1, &[]);
     assert!(matches!(refused, Err(StoreError::NewerSchema { found: 2, supported: 1, .. })), "{refused:?}");
 }
+
+#[test]
+fn a_version_too_big_for_a_number_is_a_newer_file() {
+    let text = encode(&household()).unwrap_or_default();
+    let big = text.replace("schema_version: 1", "schema_version: 99999999999");
+    let refused = decode_with(&big, Path::new("new.yaml"), 1, &[]);
+    assert!(matches!(refused, Err(StoreError::NewerSchema { .. })), "{refused:?}");
+}
+
+#[test]
+fn an_old_file_with_an_alias_is_refused_before_migration_expands_it() {
+    let text = old_file_text().replace("people:", "extra: &e [1, 2]\ncopy: *e\npeople:");
+    let chain: &[Migration] = &[rename_title];
+    let refused = decode_with(&text, Path::new("old.yaml"), 2, chain);
+    assert!(
+        matches!(refused, Err(StoreError::Parse { ref message, .. }) if message.contains("anchors")),
+        "{refused:?}"
+    );
+}

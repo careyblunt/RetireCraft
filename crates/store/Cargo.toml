@@ -14,6 +14,8 @@ retirecraft-core = { workspace = true }
 craft = { workspace = true, default-features = false, features = ["atomic"] }
 serde = { workspace = true }
 serde_yaml_ng = { workspace = true }
+# Walks a file as YAML events to refuse anchors and aliases before anything is expanded.
+saphyr-parser = { workspace = true }
 serde_path_to_error = { workspace = true }
 sha2 = { workspace = true }
 dirs = { workspace = true }

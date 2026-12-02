@@ -11,6 +11,7 @@
 
 pub mod error;
 pub mod format;
+mod guard;
 pub mod lock;
 pub mod root;
 pub mod store;

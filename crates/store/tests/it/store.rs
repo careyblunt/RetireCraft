@@ -12,19 +12,19 @@ use crate::support::household;
 
 /// A store over a fresh folder, which lives as long as the returned guard.
 #[cfg(test)]
-fn store() -> (tempfile::TempDir, Store) {
+pub(crate) fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let store = Store::new(dir.path().join("RetireCraft"));
     (dir, store)
 }
 
 #[cfg(test)]
-fn file_of(store: &Store, id: &str) -> std::path::PathBuf {
+pub(crate) fn file_of(store: &Store, id: &str) -> std::path::PathBuf {
     store.household_path(id).unwrap_or_else(|e| panic!("{e}"))
 }
 
 #[cfg(test)]
-fn saved(store: &Store, h: &Household, base: Option<&FileHash>) -> FileHash {
+pub(crate) fn saved(store: &Store, h: &Household, base: Option<&FileHash>) -> FileHash {
     store.save(h, base).unwrap_or_else(|e| panic!("{e}")).hash
 }
 
@@ -160,33 +160,25 @@ fn the_backup_holds_the_version_before_the_last_save() {
 }
 
 #[test]
-fn a_fresh_lock_refuses_the_write_and_a_stale_one_is_taken_over() {
-    let (_dir, store) = store();
-    let h = household();
-    let base = saved(&store, &h, None);
-    let lock = store.root().join("households").join(format!("{}.lock", h.id));
-    let mut changed = h.clone();
-    changed.name = "Changed".to_owned();
-
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    fs::write(&lock, format!("{}\n{now}\n", std::process::id())).unwrap_or_else(|e| panic!("{e}"));
-    let before = fs::read(file_of(&store, &h.id)).unwrap_or_default();
-    let refused = store.save(&changed, Some(&base));
-    assert!(matches!(refused, Err(StoreError::Locked { .. })), "{refused:?}");
-    assert_eq!(fs::read(file_of(&store, &h.id)).unwrap_or_default(), before);
-    assert!(lock.exists(), "a refused write removed someone else's lock");
-
-    // A lock from long ago, by a process that may well be gone.
-    fs::write(&lock, "1\n0\n").unwrap_or_else(|e| panic!("{e}"));
-    let done = store.save(&changed, Some(&base)).unwrap_or_else(|e| panic!("{e}"));
-    assert!(done.written && done.took_over_stale_lock);
-    assert!(!lock.exists(), "the lock outlived the write");
-}
-
-#[test]
 fn only_plain_ids_name_files() {
     let (_dir, store) = store();
-    for bad in ["", "..", "../x", "a/b", "a\\b", ".hidden", "a.b", "con", "COM1", "nul", "C:x", &"x".repeat(65)] {
+    for bad in [
+        "",
+        "..",
+        "../x",
+        "a/b",
+        "a\\b",
+        ".hidden",
+        "a.b",
+        "con",
+        "com1",
+        "COM1",
+        "nul",
+        "c:x",
+        "Alice",
+        "a_b",
+        &"x".repeat(65),
+    ] {
         assert!(matches!(store.household_path(bad), Err(StoreError::BadId(_))), "{bad:?} was accepted");
     }
     let mut h = household();
@@ -225,7 +217,7 @@ fn a_household_of_another_schema_version_is_not_written() {
 
 /// The file written by the store, parsed, changed and written back by hand.
 #[cfg(test)]
-fn edit_file(store: &Store, id: &str, edit: impl FnOnce(&mut serde_yaml_ng::Value)) {
+pub(crate) fn edit_file(store: &Store, id: &str, edit: impl FnOnce(&mut serde_yaml_ng::Value)) {
     let path = file_of(store, id);
     let text = fs::read_to_string(&path).unwrap_or_default();
     let mut value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).unwrap_or_else(|e| panic!("{e}"));
@@ -324,5 +316,5 @@ fn nothing_but_the_expected_folders_appear_in_the_root() {
 }
 
 fn is_household_file(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e == "yaml" || e == "bak")
+    p.extension().is_some_and(|e| e == "yaml" || e == "bak" || e == "lock")
 }
