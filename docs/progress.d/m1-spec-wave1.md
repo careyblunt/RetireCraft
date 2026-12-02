@@ -1,0 +1,1 @@
+- Records in docs/07 how M1 wave 1 settled the household file format, locks and ids, and that `index_to` arrived with the grid.
