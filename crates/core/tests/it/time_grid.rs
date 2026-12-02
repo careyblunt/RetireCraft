@@ -6,7 +6,7 @@
 //! price level (#24). `decompose` is #26's and adds its tests elsewhere.
 
 use retirecraft_core::Period;
-use retirecraft_core::grid::{grid, period_index};
+use retirecraft_core::grid::{MAX_PERIODS, grid, period_index};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel, PricePath, index_to};
 use retirecraft_core::model::stream::{
     GrowthRule, StreamKind, compound, growth_anchor, growth_factor, overlap_fraction,
@@ -171,7 +171,8 @@ fn a_mid_year_death_ends_the_grid_at_that_fiscal_years_end() {
     let last = periods[periods.len() - 1];
     assert_eq!(last.end, ym(2041, 4));
     assert!(last.contains(ym(2040, 9)));
-    // A death in the fiscal year's first month and in its last end it in the same place.
+    // A death in the fiscal year's first month and in its last end it in the same place: the
+    // person is alive in the month of death, so that month's year has its period.
     for death in [ym(2040, 4), ym(2041, 3)] {
         let periods = grid(ym(2026, 4), death, APRIL);
         assert_eq!(periods[periods.len() - 1].end, ym(2041, 4));
@@ -181,10 +182,23 @@ fn a_mid_year_death_ends_the_grid_at_that_fiscal_years_end() {
 }
 
 #[test]
-fn a_death_before_the_start_still_gives_the_stub() {
-    let periods = grid(ym(2026, 12), ym(2020, 1), APRIL);
-    assert_eq!(periods.len(), 1);
-    assert_eq!(periods[0].end, ym(2027, 4));
+fn a_death_before_the_start_gives_no_periods() {
+    assert!(grid(ym(2026, 12), ym(2026, 11), APRIL).is_empty());
+    // A death in the start month itself is lived in, so the stub exists.
+    assert_eq!(grid(ym(2026, 12), ym(2026, 12), APRIL).len(), 1);
+}
+
+#[test]
+fn a_hostile_horizon_is_bounded_and_the_top_of_the_range_does_not_loop() {
+    let far = grid(ym(2026, 4), ym(2_000_000_000, 1), APRIL);
+    assert_eq!(far.len(), MAX_PERIODS);
+    assert_contiguous(&far);
+    // A longer horizon never gives fewer periods than a shorter one, up to the bound.
+    let shorter = grid(ym(2026, 4), ym(2100, 1), APRIL);
+    assert!(shorter.len() <= far.len());
+    // Where the year runs out the grid is cut short, not stuck.
+    let top = grid(ym(i32::MAX, 5), ym(i32::MAX, 6), JANUARY);
+    assert!(top.len() <= 1);
 }
 
 // Stream accrual
@@ -348,7 +362,7 @@ fn deflation_lowers_the_level() {
 
 #[test]
 fn indexing_steps_down_to_the_statutory_increment() {
-    let base = 12_570.0;
+    let base = 10_030.0;
     for factor in [1.0, 1.019, 1.1, 1.4] {
         let indexed = index_to(base, 100.0, factor);
         assert!(indexed <= base * factor);
@@ -357,4 +371,22 @@ fn indexing_steps_down_to_the_statutory_increment() {
     }
     // No step, no rounding.
     assert_eq!(index_to(base, 0.0, 1.5), base * 1.5);
+}
+
+#[test]
+fn growth_over_a_negative_span_is_the_inverse_whether_or_not_it_is_bounded() {
+    let level = path(ym(2026, 4), 0.03, &[0.04, 0.05, 0.02]);
+    let prices = PriceCurve::new(&level, APRIL);
+    let plain = GrowthRule::Inflation { floor: None, cap: None };
+    let capped = GrowthRule::Inflation { floor: None, cap: Some(0.1) };
+    for (from, years) in [(2.0, -1.0), (1.5, -0.5), (3.0, -3.0)] {
+        let back = growth_factor(capped, &prices, from, years);
+        let forward = growth_factor(capped, &prices, from + years, -years);
+        assert!(close(back * forward, 1.0), "{from} {years}");
+        // Never an increase, since prices rose.
+        assert!(back < 1.0);
+        assert!(close(back, growth_factor(plain, &prices, from, years)), "{from} {years}");
+    }
+    let constant = PriceCurve::new(&PriceLevel::Constant(0.04), APRIL);
+    assert!(growth_factor(capped, &constant, 2.0, -1.0) < 1.0);
 }

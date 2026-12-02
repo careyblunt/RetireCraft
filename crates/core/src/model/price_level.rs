@@ -174,6 +174,10 @@ impl PathCurve {
     }
 
     fn growth_held(&self, from: f64, years: f64, floor: Option<f64>, cap: Option<f64>) -> f64 {
+        if years < 0.0 {
+            // Backwards over a stretch is the inverse of forwards over it, as `growth` has it.
+            return 1.0 / self.growth_held(from + years, -years, floor, cap);
+        }
         let end = from + years;
         let mut t = from;
         let mut factor = 1.0;
