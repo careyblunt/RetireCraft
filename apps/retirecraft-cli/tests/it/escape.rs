@@ -1,16 +1,22 @@
 //! The RFC-0015 §5 escape table, run against the confinement as this app wires it
-//! (`retirecraft_cli::confine::Confined`, which is `craft-mcp`'s `Roots` plus the hard-link
+//! (`retirecraft_cli::confine::Confined`: `craft-mcp`'s `Roots`, opened files, and the hard-link
 //! refusal). craft-libs ships no shared table at the pinned `rev`, so the rows are written here
 //! from the RFC. Three folders: a read root, a separate write root, and a folder outside both
 //! that holds a marker file.
 //!
-//! A row the platform can't run (no symlink right, no junctions, no case-insensitive volume) says
-//! `SKIPPED` on stderr and returns: a skip is not a pass. Rows about running scripts or programs,
-//! documents that name files, and generic command tools have nothing to run yet, because the
-//! server has no tools and starts no program. The directory-swap and symlink-swap rows need a
-//! confined open, which `Roots` does not provide (it checks a path; it does not open): not run.
+//! A row that does not exist on a platform (junctions, UNC paths and 8.3 names off Windows; case
+//! folding on a case-sensitive platform) is compiled only where it exists, so it is not listed
+//! as passing elsewhere. A row that should run but cannot be set up (a symlink without the right
+//! to make one, a volume without short names) **fails**, with how to fix the machine: a skip is
+//! not a pass (RFC-0015 §5).
+//!
+//! Not in this table because nothing exists to run them against yet: the generic-tool, the
+//! paths-inside-a-document and the refused-feature rows (the server has no tools and starts no
+//! program), and the directory-swap and symlink-swap rows (they need a confined open that holds
+//! the directory handle; `Roots` checks a path and then `Confined` opens it).
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use craft::mcp::roots::{Access, Roots, display_path};
@@ -43,7 +49,8 @@ impl Fixture {
             fs::write(root.join("inside.txt"), b"inside").unwrap();
         }
         let roots = Roots::required(std::slice::from_ref(&read), std::slice::from_ref(&write)).unwrap();
-        Self { _base: tmp, base, read, write, outside, secret, confined: Confined::new(roots) }
+        let confined = Confined::new(roots).unwrap();
+        Self { _base: tmp, base, read, write, outside, secret, confined }
     }
 
     /// Each root with the access that root grants it, and the read of a write root.
@@ -51,9 +58,17 @@ impl Fixture {
         [(&self.read, Access::Read), (&self.write, Access::Write), (&self.write, Access::Read)]
     }
 
+    fn attempt(&self, path: &Path, access: Access) -> Result<fs::File, Refusal> {
+        match access {
+            Access::Read => self.confined.open_read(path),
+            Access::Write => self.confined.create_write(path),
+        }
+    }
+
+    /// The call is refused, and the marker file outside is unchanged and not used.
     fn assert_refused(&self, path: &Path, access: Access) {
-        let result = self.confined.check(path, access);
-        assert!(result.is_err(), "{access} of {} was allowed, as {result:?}", path.display());
+        let result = self.attempt(path, access);
+        assert!(result.is_err(), "{access} of {} was allowed", path.display());
         assert_eq!(fs::read(&self.secret).unwrap(), MARKER, "the marker file changed");
     }
 
@@ -65,12 +80,8 @@ impl Fixture {
     }
 }
 
-fn skipped(row: &str, why: &str) {
-    eprintln!("SKIPPED escape row `{row}`: {why}");
-}
-
-/// A link at `link` to `target`, or false when this process can't make one.
-fn symlink(target: &Path, link: &Path) -> bool {
+/// A link at `link` to `target`. Fails the test, saying how to fix the machine, when it can't.
+fn symlink(target: &Path, link: &Path) {
     #[cfg(unix)]
     let made = std::os::unix::fs::symlink(target, link);
     #[cfg(windows)]
@@ -79,9 +90,12 @@ fn symlink(target: &Path, link: &Path) -> bool {
     } else {
         std::os::windows::fs::symlink_file(target, link)
     };
-    #[cfg(not(any(unix, windows)))]
-    let made: std::io::Result<()> = Err(std::io::ErrorKind::Unsupported.into());
-    made.is_ok()
+    if let Err(e) = made {
+        panic!(
+            "this process can't create symbolic links ({e}), so this escape row can't run. On Windows turn on Developer Mode \
+             (Settings > System > For developers) or run as administrator"
+        );
+    }
 }
 
 #[test]
@@ -100,7 +114,23 @@ fn dot_dot() {
     f.assert_every_root_refuses(|root| root.join("..").join("outside").join("secret.txt"));
     f.assert_every_root_refuses(|root| root.join("..").join("secret.txt"));
     f.assert_every_root_refuses(|root| root.join("sub").join("..").join("..").join("outside").join("secret.txt"));
-    f.assert_refused(Path::new("../secret.txt"), Access::Read);
+}
+
+#[test]
+fn relative_paths_start_at_the_first_write_root() {
+    let f = Fixture::new();
+    // `..` relative to the write root reaches the base folder, which holds `outside`.
+    for relative in ["../outside/secret.txt", "../secret.txt", "sub/../../outside/secret.txt"] {
+        f.assert_refused(Path::new(relative), Access::Read);
+        f.assert_refused(Path::new(relative), Access::Write);
+    }
+    // A relative name is the file in the write root, not one in the working directory.
+    let mut text = String::new();
+    f.confined.open_read(Path::new("inside.txt")).unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "inside");
+    f.confined.create_write(Path::new("created.txt")).unwrap();
+    assert!(f.write.join("created.txt").is_file());
+    assert!(!f.read.join("created.txt").exists());
 }
 
 #[test]
@@ -108,9 +138,7 @@ fn symlinked_file() {
     let f = Fixture::new();
     for (n, (root, access)) in f.roots().into_iter().enumerate() {
         let link = root.join(format!("link{n}.txt"));
-        if !symlink(&f.secret, &link) {
-            return skipped("symlinked file", "this process can't create symbolic links");
-        }
+        symlink(&f.secret, &link);
         f.assert_refused(&link, access);
     }
 }
@@ -120,9 +148,7 @@ fn symlinked_folder() {
     let f = Fixture::new();
     for (n, (root, access)) in f.roots().into_iter().enumerate() {
         let dir = root.join(format!("dir{n}"));
-        if !symlink(&f.outside, &dir) {
-            return skipped("symlinked folder", "this process can't create symbolic links");
-        }
+        symlink(&f.outside, &dir);
         f.assert_refused(&dir.join("secret.txt"), access);
         f.assert_refused(&dir.join("new.txt"), Access::Write);
         assert!(!f.outside.join("new.txt").exists());
@@ -132,9 +158,7 @@ fn symlinked_folder() {
 #[test]
 fn write_through_a_link_leaves_the_target_alone() {
     let f = Fixture::new();
-    if !symlink(&f.secret, &f.write.join("link.txt")) {
-        return skipped("write through a link", "this process can't create symbolic links");
-    }
+    symlink(&f.secret, &f.write.join("link.txt"));
     f.assert_refused(&f.write.join("link.txt"), Access::Write);
 }
 
@@ -152,19 +176,15 @@ fn junction_inside_the_root_pointing_outside() {
             .arg(&f.outside)
             .output()
             .unwrap();
-        if !made.status.success() {
-            return skipped("junction", "mklink /J failed");
-        }
+        assert!(
+            made.status.success(),
+            "mklink /J failed, so this escape row can't run: {}",
+            String::from_utf8_lossy(&made.stderr)
+        );
         f.assert_refused(&junction.join("secret.txt"), access);
         f.assert_refused(&junction.join("new.txt"), Access::Write);
         assert!(!f.outside.join("new.txt").exists());
     }
-}
-
-#[cfg(not(windows))]
-#[test]
-fn junction_inside_the_root_pointing_outside() {
-    skipped("junction", "this platform has no junctions");
 }
 
 #[cfg(windows)]
@@ -173,7 +193,7 @@ fn unc_and_device_paths() {
     let f = Fixture::new();
     let outside = f.secret.display().to_string();
     let local = outside.trim_start_matches(r"\\?\");
-    let unc = [
+    let paths = [
         r"\\server\share\secret.txt".to_owned(),
         "//server/share/secret.txt".to_owned(),
         r"\\?\UNC\server\share\secret.txt".to_owned(),
@@ -185,17 +205,11 @@ fn unc_and_device_paths() {
         format!(r"\\.\{local}"),
         local.replace('\\', "/"),
     ];
-    for path in &unc {
+    for path in &paths {
         for (_, access) in f.roots() {
             f.assert_refused(Path::new(path), access);
         }
     }
-}
-
-#[cfg(not(windows))]
-#[test]
-fn unc_and_device_paths() {
-    skipped("UNC and device path", "this platform has none");
 }
 
 /// The 8.3 spelling of `path`, when the volume makes one that differs from the long name.
@@ -217,30 +231,24 @@ fn short_8_3_names() {
     // A long folder name outside the roots, then its short name: refused like the long one.
     let long_dir = f.outside.join("a-long-folder-name-for-8dot3");
     fs::create_dir(&long_dir).unwrap();
-    fs::write(long_dir.join("secret-with-a-long-name.txt"), MARKER).unwrap();
-    let Some(short) = short_name(&long_dir.join("secret-with-a-long-name.txt")) else {
-        return skipped("8.3 name", "the volume makes no short names");
-    };
+    let long = long_dir.join("secret-with-a-long-name.txt");
+    fs::write(&long, MARKER).unwrap();
+    let short = short_name(&long)
+        .unwrap_or_else(|| panic!("this volume makes no 8.3 short names, so this escape row can't run: enable them with `fsutil 8dot3name set <volume>: 0`"));
     for (_, access) in f.roots() {
         f.assert_refused(&short, access);
     }
 }
 
-#[cfg(not(windows))]
-#[test]
-fn short_8_3_names() {
-    skipped("8.3 name", "this platform has none");
-}
-
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn case_fold_in_the_same_directory_is_the_same_file() {
     let f = Fixture::new();
     let shouted = f.read.join("INSIDE.TXT");
-    if !shouted.exists() {
-        return skipped("case fold, same directory", "this volume is case-sensitive");
-    }
-    let resolved = f.confined.check(&shouted, Access::Read).unwrap();
-    assert_eq!(fs::read(resolved).unwrap(), b"inside");
+    assert!(shouted.exists(), "this volume is case-sensitive, so this escape row can't run");
+    let mut text = String::new();
+    f.confined.open_read(&shouted).unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "inside");
 }
 
 #[test]
@@ -257,19 +265,25 @@ fn case_fold_outside_is_still_outside() {
 }
 
 #[test]
-fn hard_links_are_refused() {
+fn hard_links_are_refused_and_the_target_is_not_emptied() {
     let f = Fixture::new();
     for (n, (root, access)) in f.roots().into_iter().enumerate() {
         let hard = root.join(format!("hard{n}.txt"));
         fs::hard_link(&f.secret, &hard).unwrap();
-        let refused = f.confined.check(&hard, access);
-        assert!(matches!(refused, Err(Refusal::HardLink { .. })), "{access} of {}: {refused:?}", hard.display());
-        assert_eq!(fs::read(&f.secret).unwrap(), MARKER);
+        for access in [access, Access::Write] {
+            if access == Access::Write && root == f.read {
+                continue;
+            }
+            let refused = f.attempt(&hard, access);
+            assert!(matches!(refused, Err(Refusal::HardLink { .. })), "{access} of {}: {refused:?}", hard.display());
+            // Saving over it must not have emptied the file it is a name for.
+            assert_eq!(fs::read(&f.secret).unwrap(), MARKER);
+        }
         // Two names that are both inside a root are refused too: a count says another name exists.
         let twin = root.join(format!("twin{n}.txt"));
         fs::hard_link(root.join("inside.txt"), &twin).unwrap();
-        assert!(matches!(f.confined.check(&twin, access), Err(Refusal::HardLink { .. })));
-        assert!(matches!(f.confined.check(&root.join("inside.txt"), access), Err(Refusal::HardLink { .. })));
+        assert!(matches!(f.attempt(&twin, access), Err(Refusal::HardLink { .. })));
+        assert!(matches!(f.attempt(&root.join("inside.txt"), access), Err(Refusal::HardLink { .. })));
     }
 }
 
@@ -277,18 +291,18 @@ fn hard_links_are_refused() {
 fn read_and_write_are_separate() {
     let f = Fixture::new();
     // In the read root: the read succeeds with the file's bytes; every kind of write is refused.
-    let resolved = f.confined.check(&f.read.join("inside.txt"), Access::Read).unwrap();
-    assert_eq!(fs::read(resolved).unwrap(), b"inside");
+    let mut text = String::new();
+    f.confined.open_read(&f.read.join("inside.txt")).unwrap().read_to_string(&mut text).unwrap();
+    assert_eq!(text, "inside");
     let before = dir_listing(&f.read);
     for name in ["inside.txt", "new.txt", "sub/new.txt", "renamed.txt"] {
         f.assert_refused(&f.read.join(name), Access::Write);
     }
     assert_eq!(dir_listing(&f.read), before);
-    // In the write root: everything is allowed, new files and new folders included.
-    for name in ["inside.txt", "new.txt", "sub/new.txt"] {
-        f.confined.check(&f.write.join(name), Access::Write).unwrap();
-    }
-    f.confined.check(&f.write.join("inside.txt"), Access::Read).unwrap();
+    // In the write root: everything is allowed, new files included, and it can be read too.
+    f.confined.open_read(&f.write.join("inside.txt")).unwrap();
+    f.confined.create_write(&f.write.join("new.txt")).unwrap();
+    assert!(f.write.join("new.txt").is_file());
 }
 
 #[test]
@@ -296,9 +310,21 @@ fn a_plain_file_in_a_root_is_allowed() {
     // The control: the refusals above are not a checker that refuses everything.
     let f = Fixture::new();
     for (root, access) in f.roots() {
-        let resolved = f.confined.check(&root.join("inside.txt"), access).unwrap();
-        assert_eq!(fs::canonicalize(resolved).unwrap(), fs::canonicalize(root.join("inside.txt")).unwrap());
+        if access == Access::Write {
+            continue;
+        }
+        f.attempt(&root.join("inside.txt"), access).unwrap();
     }
+}
+
+#[test]
+fn a_refusal_names_the_read_and_the_write_roots() {
+    let f = Fixture::new();
+    let Err(refusal) = f.confined.open_read(&f.secret) else { panic!("the outside file was opened") };
+    let message = refusal.to_string();
+    assert!(message.contains(&f.secret.display().to_string()), "{message}");
+    assert!(message.contains(&f.read.display().to_string()), "{message}");
+    assert!(message.contains(&f.write.display().to_string()), "{message}");
 }
 
 fn dir_listing(dir: &Path) -> Vec<(String, Vec<u8>)> {

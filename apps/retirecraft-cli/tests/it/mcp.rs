@@ -43,9 +43,9 @@ fn it_refuses_to_start_when_either_root_is_missing() {
     for words in [args(&["mcp"]), read_only, write_only] {
         // The client is already talking: nothing is answered, because the server never starts.
         let outcome = run(&words, session().as_bytes());
-        assert_eq!(outcome.code, 1, "{}", outcome.err);
+        assert_eq!(outcome.code, 2, "{}", outcome.err);
         assert!(outcome.out.is_empty());
-        assert!(outcome.err.starts_with("error: "), "{}", outcome.err);
+        assert!(outcome.err.contains("--automation-"), "{}", outcome.err);
     }
 }
 
@@ -102,7 +102,7 @@ fn the_built_binary_serves_over_real_pipes_and_refuses_without_roots() {
     assert!(closed.status.is_some_and(|s| s.success()), "{closed:?}");
 
     let refused = std::process::Command::new(bin).arg("mcp").output().unwrap();
-    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(refused.status.code(), Some(2));
     assert!(refused.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&refused.stderr).starts_with("error: "));
+    assert!(!refused.stderr.is_empty());
 }

@@ -18,7 +18,7 @@ pub struct Cli {
 pub enum Command {
     /// Serve MCP (JSON-RPC over stdio), confined to the given folders (RFC-0015).
     ///
-    /// The server refuses to start unless at least one read root and one write root are given.
+    /// The server refuses to start unless at least one read root and one write root are given. A relative path is taken from the first write root.
     /// It starts no other program. No operations exist yet, so `tools/list` is empty.
     Mcp(McpArgs),
 }
@@ -27,10 +27,10 @@ pub enum Command {
 #[derive(Debug, clap::Args)]
 pub struct McpArgs {
     /// A folder the agent may read from. Repeatable. A write root can also be read.
-    #[arg(long, value_name = "DIR", action = ArgAction::Append)]
+    #[arg(long, value_name = "DIR", action = ArgAction::Append, required = true)]
     pub automation_read_root: Vec<PathBuf>,
     /// A folder the agent may write to. Repeatable.
-    #[arg(long, value_name = "DIR", action = ArgAction::Append)]
+    #[arg(long, value_name = "DIR", action = ArgAction::Append, required = true)]
     pub automation_write_root: Vec<PathBuf>,
 }
 

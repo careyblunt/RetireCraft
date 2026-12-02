@@ -21,8 +21,10 @@ fn help_and_version_print_on_stdout_and_succeed() {
 
 #[test]
 fn usage_errors_exit_2_with_the_message_on_stderr_only() {
-    let cases: [&[&str]; 5] = [
+    let cases: [&[&str]; 6] = [
         &[],
+        // Both roots are required: a missing one is a usage error, before any work.
+        &["mcp"],
         &["--no-such-flag"],
         &["no-such-command"],
         &["mcp", "--no-such-flag"],
@@ -49,7 +51,12 @@ fn json_is_refused_until_a_command_has_json_output() {
 
 #[test]
 fn a_failed_command_exits_1_with_error_prefix_and_empty_stdout() {
-    let outcome = run(&args(&["mcp"]), b"");
+    let missing = TempDir::new("missing").unwrap().path().join("no-such-folder");
+    let mut words = args(&["mcp", "--automation-read-root"]);
+    words.push(missing.clone().into());
+    words.push("--automation-write-root".into());
+    words.push(missing.into());
+    let outcome = run(&words, b"");
     assert_eq!(outcome.code, 1);
     assert!(outcome.out.is_empty());
     assert!(outcome.err.starts_with("error: "), "{}", outcome.err);

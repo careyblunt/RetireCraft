@@ -1,5 +1,5 @@
 //! A hostile-input sweep over MCP messages (docs/07 §14.5): damaged and adversarial input never
-//! panics, never hangs, and gets only JSON on stdout.
+//! panics, never hangs, gets only JSON on stdout, and gets the reply it should.
 
 use std::io::Cursor;
 use std::sync::Arc;
@@ -7,6 +7,7 @@ use std::sync::Arc;
 use craft::mcp::roots::Roots;
 use craft_testkit::hostile::{HammerConfig, hammer};
 use craft_testkit::temp::TempDir;
+use retirecraft_cli::confine::Confined;
 use serde_json::{Value, json};
 
 use crate::support::request;
@@ -14,7 +15,7 @@ use crate::support::request;
 fn serve(dir: &std::path::Path, input: &[u8]) -> Vec<u8> {
     let roots = Roots::required(&[dir.to_path_buf()], &[dir.to_path_buf()]).unwrap();
     let mut out = Vec::new();
-    retirecraft_cli::mcp::serve(roots, &mut Cursor::new(input.to_vec()), &mut out).unwrap();
+    retirecraft_cli::mcp::serve(Confined::new(roots).unwrap(), &mut Cursor::new(input.to_vec()), &mut out).unwrap();
     out
 }
 
@@ -52,30 +53,66 @@ fn damaged_messages_never_panic_and_only_json_comes_back() {
     });
 }
 
+/// What a hostile message must get back.
+enum Reply {
+    /// Exactly one reply, and it is a JSON-RPC error.
+    Error,
+    /// Exactly one reply, and it is a result.
+    Result,
+    /// A line with no request in it: no reply at all.
+    Nothing,
+}
+
 #[test]
-fn adversarial_messages_are_answered_or_refused() {
+fn adversarial_messages_get_the_reply_they_should() {
     let dir = TempDir::new("adversarial").unwrap();
-    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let deep = format!("{}{}\n", "[".repeat(100_000), "]".repeat(100_000));
     let huge = format!("{}\n", "x".repeat(3 << 20));
-    let many_batch = format!("[{}]\n", vec!["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"; 1001].join(","));
-    let cases: Vec<Vec<u8>> = vec![
-        format!("{deep}\n").into_bytes(),
-        huge.into_bytes(),
-        many_batch.into_bytes(),
-        b"\xff\xfe\x00 not utf-8\n".to_vec(),
-        b"\n\n\n   \n".to_vec(),
-        b"null\n".to_vec(),
-        b"{}\n".to_vec(),
-        b"[]\n".to_vec(),
-        b"{\"jsonrpc\":\"2.0\",\"id\":{\"a\":1},\"method\":\"ping\"}\n".to_vec(),
-        b"{\"jsonrpc\":\"2.0\",\"id\":1.5e999,\"method\":\"ping\"}\n".to_vec(),
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":42}\n".to_vec(),
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":{\"x\":1}}}\n".to_vec(),
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"..\\\\..\\\\x\",\"arguments\":[1]}}\n".to_vec(),
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"completion/complete\",\"params\":{}}\n".to_vec(),
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    let batch = |n: usize| format!("[{}]\n", vec![ping; n].join(","));
+    let call =
+        |params: &str| format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{params}}}\n");
+    let line = |text: &str| format!("{text}\n").into_bytes();
+    let cases: Vec<(&str, Vec<u8>, Reply)> = vec![
+        ("deep nesting", deep.into_bytes(), Reply::Error),
+        ("line over the limit", huge.into_bytes(), Reply::Error),
+        ("batch over the limit", batch(1001).into_bytes(), Reply::Error),
+        ("not UTF-8", b"\xff\xfe\x00 not utf-8\n".to_vec(), Reply::Error),
+        ("blank lines", b"\n\n\n   \n".to_vec(), Reply::Nothing),
+        ("null", line("null"), Reply::Error),
+        ("empty object", line("{}"), Reply::Error),
+        ("empty batch", line("[]"), Reply::Error),
+        ("object id", line(r#"{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}"#), Reply::Error),
+        ("out of range id", line(r#"{"jsonrpc":"2.0","id":1.5e999,"method":"ping"}"#), Reply::Error),
+        ("numeric method", line(r#"{"jsonrpc":"2.0","id":1,"method":42}"#), Reply::Error),
+        ("wrong jsonrpc", line(r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#), Reply::Error),
+        ("unknown method", line(r#"{"jsonrpc":"2.0","id":1,"method":"no/such"}"#), Reply::Error),
+        ("tool name an object", call(r#"{"name":{"x":1}}"#).into_bytes(), Reply::Error),
+        ("tool that does not exist", call(r#"{"name":"..\\..\\x","arguments":[1]}"#).into_bytes(), Reply::Error),
+        ("path-like tool name", call(r#"{"name":"../../etc/passwd"}"#).into_bytes(), Reply::Error),
+        ("valid ping", line(ping), Reply::Result),
+        ("valid batch", batch(3).into_bytes(), Reply::Result),
     ];
-    for case in &cases {
-        assert_only_json_rpc(&serve(dir.path(), case));
+    for (label, input, expected) in &cases {
+        let out = serve(dir.path(), input);
+        let text = String::from_utf8_lossy(&out);
+        let lines: Vec<&str> = text.lines().collect();
+        if matches!(expected, Reply::Nothing) {
+            assert!(lines.is_empty(), "{label}: {text}");
+            continue;
+        }
+        assert_eq!(lines.len(), 1, "{label}: one reply expected, got {text}");
+        let reply: Value = serde_json::from_str(lines[0]).unwrap();
+        let replies = reply.as_array().cloned().unwrap_or_else(|| vec![reply]);
+        assert!(!replies.is_empty(), "{label}");
+        for r in replies {
+            assert_eq!(r["jsonrpc"], "2.0", "{label}");
+            match expected {
+                Reply::Error => assert!(r.get("error").is_some() && r.get("result").is_none(), "{label}: {r}"),
+                Reply::Result => assert!(r.get("result").is_some() && r.get("error").is_none(), "{label}: {r}"),
+                Reply::Nothing => {}
+            }
+        }
     }
 }
 

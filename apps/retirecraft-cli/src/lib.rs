@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::io::{BufRead, Write};
 
 use clap::Parser;
+use confine::RootError;
 use craft::mcp::roots::Roots;
 
 mod cli;
@@ -64,8 +65,9 @@ where
 fn execute(command: Command, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), CliError> {
     match command {
         Command::Mcp(args) => {
-            let roots = Roots::required(&args.automation_read_root, &args.automation_write_root)?;
-            mcp::serve(roots, input, out)
+            let roots =
+                Roots::required(&args.automation_read_root, &args.automation_write_root).map_err(RootError::from)?;
+            mcp::serve(confine::Confined::new(roots)?, input, out)
         }
     }
 }
