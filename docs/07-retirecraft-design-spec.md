@@ -1,6 +1,6 @@
 # 07 — RetireCraft design specification
 
-> **Status: draft 1, 2026-12-01.** This follows doc 06 (the assessment). Doc 06 is a private working note kept in the gitignored `plan/` folder, so references to it below won't resolve in the public repository. This document records the decisions taken on 2026-12-01:
+> **Status: draft 3, 2026-12-01.** It follows a private assessment (doc 06) kept in the gitignored `plan/` folder. This document stands on its own: nothing below depends on reading doc 06, which agents' worktrees don't contain. Draft 2 applied the pre-development review, and draft 3 applies the lead's review of draft 2; the changes of each are listed at the end of this header. This document records the decisions taken on 2026-12-01:
 > - **Engine: hybrid.** A new jurisdiction-neutral core. It ports the neutral parts of `eelozano/retirement` (MIT, attributed). The US rules are ported into a US pack. The UK pack is new, written from HMRC, DWP and gov.uk publications.
 > - **Launcher status: community app.** RetireCraft lives in its own repository, with its own publisher identity and updater, as CashCraft does. Identity is kept in one place so that a later move to official status is a configuration change (§13.3).
 > - **Launch: US and UK together, core first.** The two country packs are built in parallel, and 1.0 ships when both pass their rule tests.
@@ -13,7 +13,27 @@
 > - `craft-launcher` catalog and platform code;
 > - the `craft-libs` crate READMEs (all read 2026-12-01).
 >
-> **Audience:** the project lead, and the agents who will build RetireCraft (§16). A rule written as **MUST** here is binding on every task brief.
+> **Audience:** the project lead, and the agents who will build RetireCraft (§16). The binding rules are the principles P1–P8 (§2) and the numbered rules R1–R26 (§2.1). A task brief cites them by number. The rest of the document describes the design and gives the reasons.
+>
+> **Changes in draft 2:**
+> - **Seams (§5, §6):** pack facts on the person; per-path pack state with effects; a figures timeline with scheduled law changes; tax margins per person; field schemas for people and scenarios; region moves as a scenario decision; full date of birth.
+> - **Engine conventions (new §7.7):** the definition of success, stub-period tax, fees, the surplus rule. Also tier correlation and the lognormal parameters (§7.5), and a corrected guardrail measure (§7.9).
+> - **Storage (§8):** figures stored as overrides, change detection on write, stale locks, a results fingerprint (§8.4), synced data folders.
+> - **Scope and plan (§13, §16, §17):** a smaller packaging matrix, code signing and key custody (§13.5), a vendored eelozano copy in place of "as is" port PRs, a seam walk-through gate (Appendix E), a thin end-to-end slice in M1, preview releases and a cut order.
+> - **Testing (§14):** pack invariants, performance targets, a citation check on the rule specs.
+> - **Checklists and questions:** additions to Appendices B and C, and new open questions 11–16.
+>
+> **Changes in draft 3:**
+> - **eelozano household import moves to after 1.0.** eelozano's product is new and has few users, and the lead will discuss an import with its author first (§8.3, §19 q5). A converter stays in the test code only, for the port-equivalence tests (§14.2).
+> - **CashCraft integration moves to after 1.0.** CashCraft is at an early stage, handles euros only and has no currency conversion. The goals stand, and §10 now records them with the conditions for starting the work. 1.0 has no CashCraft code: no crate, no operations, no settings.
+> - **What follows from both:** every balance is entered by hand at 1.0 (§1.4); M4 shrinks to exports (§17.1); the cut order loses two items (§17.1a).
+> - **Life events, dependants, debts and property are in 1.0**, as the lead decided on 2026-12-01:
+>   - **Dependants (§5.8)** are objects in the household. At 1.0 they drive timing and labels, not tax or benefits.
+>   - **Events (§5.9)** are named objects with dates and effects. They are shared across scenarios, and a scenario may switch one off, move it or scale it. Dates may be tied to an age, to a death, to a debt being cleared, to another event, or to a milestone the country pack derives, such as State Pension age.
+>   - **Debts and property (§5.7)** move from "after 1.0" into 1.0, so a mortgage has a computed payoff date and a home can be sold or bought.
+>   - **Event dates are fixed on every Monte Carlo path (R26).** Uncertain events are explored by comparing scenarios.
+>   - **After 1.0:** ready-made event templates, dependants in tax and benefits, and a partner joining or leaving the household (§17.2).
+>   - The choices made on the lead's behalf while writing this are listed in §19 q17.
 
 ---
 
@@ -27,7 +47,7 @@
 7. Simulation
 8. Storage and files
 9. Operations, command line and MCP
-10. CashCraft integration
+10. CashCraft integration (after 1.0)
 11. Interface
 12. Internationalisation
 13. Packaging, updates and the launcher
@@ -41,6 +61,7 @@
 - Appendix B: US pack rule checklist
 - Appendix C: UK pack rule checklist
 - Appendix D: Task brief template
+- Appendix E: Seam walk-through cases
 
 ---
 
@@ -58,12 +79,12 @@ It is a Craft app: pure Rust and egui. Every feature can be reached from a comma
 ### 1.2 Who it is for
 - Households in the **United States** and the **United Kingdom** who plan for themselves. Other countries follow through new jurisdiction packs.
 - People who would otherwise pay a yearly subscription to a web planner and hand it their most sensitive long-range data.
-- People who use CashCraft for their day-to-day finances and want their plan to start from real balances.
+- Later, people who use CashCraft for their day-to-day finances and want their plan to start from real balances (§10; not at 1.0).
 
 ### 1.3 What it is not
 - **Not advice.** It projects the consequences of the choices the user enters. It never recommends a product, a provider or a course of action (§15).
 - **Not for advisers.** It has no client management, compliance records or suitability reports.
-- **Not a ledger.** It does not record transactions. CashCraft does that, and RetireCraft reads from it (§10).
+- **Not a ledger.** It does not record transactions. CashCraft does that, and a later version of RetireCraft will read balances from it (§10).
 - **Not a market-data tool.** It fetches no prices and no rates from the network. The only network call is the optional update check.
 
 ### 1.4 Capabilities at 1.0
@@ -71,34 +92,75 @@ It is a Craft app: pure Rust and egui. Every feature can be reached from a comma
 | Area | 1.0 |
 |---|---|
 | Projection | Deterministic year-by-year projection to the last death. Real (today's money) and nominal views. Cash flow, balances, tax and net worth by tax year. |
-| Uncertainty | Monte Carlo: seeded, parallel and reproducible, giving a probability of success, percentile fans and failure-timing diagnostics. Historical back-testing is built in as a mechanism, and ships with data only once a licence is settled (§7.5). |
+| Uncertainty | Monte Carlo: seeded, parallel and reproducible, with a correlation between asset tiers, giving a probability of success, percentile fans and failure-timing diagnostics. Historical back-testing is built in as a mechanism, and ships with data only once a licence is settled (§7.5). |
 | Income | Earnings, state pensions (US Social Security; UK State Pension), defined-benefit pensions, annuities and other dated income streams. |
+| Annuity purchase | At a chosen date, part or all of a pension pot buys a lifetime income, at a rate the user enters from a quote, with level or rising payments and an optional survivor share (§7.11). RetireCraft doesn't price annuities. |
 | Wrappers | Each country's tax wrappers, through its pack. Contributions with limits and employer contributions. Withdrawals with access ages, penalties and required withdrawals. |
 | Tax | Income tax by band, with the marginal rate and the next threshold. Capital gains. Pension tax-free amounts. Each figure is shown with its tax year and its source. |
+| Stress tests | Return sequences the user writes, such as a fall in the first years of retirement or a decade of low returns. They apply to the projection and to every Monte Carlo path (§7.5). |
 | Withdrawal strategy | Order of drawdown, phased policies, and filling a tax band or allowance to a target. |
+| Conversions | A yearly policy the user chooses for moving money between wrappers, with tax paid on the move. Examples are the US Roth conversion, up to a target, a fixed amount, or over a span of years (§7.8). The pack decides whether conversions exist; the UK pack has none at 1.0. |
+| Spending | Expenses marked essential or discretionary. Optional guardrails cut discretionary spending when the portfolio falls and restore it when it recovers (§7.9). A **sustainable spending** figure gives the spending level that reaches a chosen success rate, with the levels at other rates beside it (§7.10). |
 | Scenarios | Several per household, compared side by side, with what-if sliders. |
-| Life events | Retirement dates, deaths and survivors, one-time inflows and outflows. |
-| Import | Balances from CashCraft. Households from eelozano/retirement YAML (US). |
+| Life events | Named events on one timeline, before and after retirement: education costs, work changes, inheritances and gifts, care, a home sold or bought. Each has a date, which may follow someone's age, a death or another event, and a set of effects on income, spending, contributions, debts and property (§5.9). Events are shared across scenarios, and a scenario may switch one off, move it or scale it. Retirements, deaths and survivors, and the ages the law sets, such as State Pension age, appear on the same timeline. |
+| Dependants | Children, parents and others the household supports, each with a date of birth that events can follow. They don't affect tax or benefits at 1.0 (§5.8). |
+| Debts and property | Mortgages and loans with a computed schedule and payoff date. Homes and other property with a value, a sale and a purchase. Net worth includes both (§5.7). |
+| Data entry | By hand: each balance is typed in with its date. A returns history can be loaded from a CSV file for back-testing. Nothing else is imported at 1.0. |
 | Export | CSV of the projection, and a printable report. |
 | Languages | English (en-US and en-GB vocabulary). The translation system is ready from day one. |
 
-Deferred to later versions (§17.2): liabilities and property as their own containers, inheritance and estate tax, conversion and allowance-filling explorers, more countries, encryption at rest, and mobile.
+Deferred to later versions (§17.2): balances from CashCraft (§10), households imported from eelozano/retirement (§8.3), ready-made event templates, dependants in tax and benefits, a partner joining or leaving the household, payroll taxes, jointly held accounts as one container, the remaining US states, inheritance and estate tax, conversion and allowance-filling explorers, more countries, encryption at rest, and mobile.
 
 ---
 
 ## 2. Principles
 
 1. **Engine is a pure function.** `simulate(plan, pack, figures, returns, path) -> Projection`. It does no I/O and has no global state, so Monte Carlo is simply many calls.
-2. **The core knows no country.** No US or UK term, rule, age or figure appears in `retirecraft-core`. A test enforces this with a scan for forbidden identifiers such as `401`, `ira`, `roth`, `isa`, `sipp` and `social_security` (§14.6).
+2. **The core knows no country.** No US or UK term, rule, age or figure appears in `retirecraft-core`. A test enforces this with a scan for forbidden terms such as `401k`, `ira`, `roth`, `isa`, `sipp` and `social_security`. It matches whole identifier segments, so `roth` doesn't match `growth` and `isa` doesn't match `disable` (§14.6).
 3. **Facts and decisions are separate.**
-   - The household holds facts: people, balances, entitlements.
+   - The household holds facts: people, dependants, balances, debts, property, entitlements.
    - Each scenario holds decisions.
-   - Imports only ever change facts.
-4. **Yearly law is data, not code.** Tax figures come from versioned, editable files, each tagged with its tax year and its source. A release never overwrites a user's edited figures.
-5. **A release never silently changes a saved plan's results.** The engine version is stored with each projection. A change to the numbers is announced in the release notes, and tested by golden files (§14.3).
+   - Shared events are the one exception. They sit on the household so that every scenario uses them, and a scenario's changes to them are decisions (§5.9).
+   - An import, when one exists, only ever changes facts.
+4. **Yearly law is data, not code.** Tax figures come from versioned, editable files, each tagged with its tax year and its source. A release never overwrites a figure the user changed, and a correction to a built-in figure reaches every user who hasn't changed it (§8.2).
+5. **A release never silently changes a saved plan's results.** The engine version and a fingerprint of the key results are stored for each scenario, so the app can tell the user when a plan's results have changed and why (§8.4). A change to the numbers is announced in the release notes, and tested by golden files (§14.2).
 6. **Honest output.** Results come with their assumptions, their warnings and the age of the data behind them. Unsupported cases are named, never projected as if supported (rule 15).
 7. **Every feature is a command.** The GUI, CLI and MCP all call the same operations (§9).
-8. **Money is `f64` in projections and is rounded once, at boundaries:** import, display and export. This follows eelozano decision 9: this is projection maths, not accounting.
+8. **Money is `f64` in projections and is rounded once, at boundaries:** entry, display and export. This follows eelozano decision 9: this is projection maths, not accounting.
+
+The principles are cited as P1–P8.
+
+### 2.1 Binding rules
+Each rule is stated in full in the section named. A task brief cites the ones that apply (Appendix D).
+
+| Rule | Requirement | Section |
+|---|---|---|
+| R1 | `core` depends on no other RetireCraft crate. A pack depends only on `core`. `ui` and `cli` reach `core` and the packs only through `ops`. | §4.2 |
+| R2 | A pack rejects unknown `PackData` fields and reports each problem with a path. It never ignores one. | §5.6 |
+| R3 | Pack hooks are pure functions of their arguments. Pack state changes only through `PackEffects` that the core applies. | §6.1 |
+| R4 | Every figure carries a citation. A built-in year is changed only by raising its `revision`, with a release note. | §6.4 |
+| R5 | An unsupported case raises a `Warning` with a stable code. It is never projected as if supported. | §7.6 |
+| R6 | Monte Carlo results are identical bit for bit whatever the thread count, and across runs with the same seed. | §7.5 |
+| R7 | Writes are atomic. A file from a newer schema version is refused and never rewritten. | §8.2 |
+| R8 | A write first checks that the file hasn't changed since it was loaded. | §8.2 |
+| R9 | No input causes a panic. Every input format is in the hostile-input sweep. | §8.2, §14.5 |
+| R10 | Every feature is an operation that the GUI, the CLI and the MCP server can all reach. | §9 |
+| R11 | The MCP server refuses to start without both roots, and starts no child process. | §9.4 |
+| R12 | A destructive operation requires `confirm: true` or a preview token. | §9.4 |
+| R13 | 1.0 contains no code that reads from, writes to or starts CashCraft. When the integration is built, nothing is written to CashCraft and its data file is never opened. | §10 |
+| R14 | No user-facing literal text outside the translation macros. | §12.2 |
+| R15 | Language, region, jurisdiction and currency are never inferred from one another after first start. | §12.1 |
+| R16 | No network use except the optional update check. No telemetry. Logs hold no amounts or names. | §15.4 |
+| R17 | The app never recommends, never ranks scenarios, never names a product or provider, and has no optimiser that picks a policy. | §15.1 |
+| R18 | Every results screen and report shows the tax years and sources of its figures, and the disclaimer. | §6.4, §15.2 |
+| R19 | `unsafe` is forbidden. `unwrap`, `expect`, `panic`, `todo`, `unreachable` and `unimplemented` are denied. No `allow` attributes. | §3 |
+| R20 | A test never asserts a value we chose, and never calibrates against a commercial planner's output. | §14.3 |
+| R21 | The expected value in a tax-rule test comes from a cited publication or from the Verifier, never from the person who wrote the code. | §16.2 |
+| R22 | An Implementer never changes a seam without an approved contract-change issue. | §16.3 |
+| R23 | A ported file keeps its copyright header, source path and commit, with an `ATTRIBUTION.md` row in the same PR. | Appendix A |
+| R24 | No GPL, LGPL or AGPL source is read. Other planners are studied only by the Observer. Material under the Open Government Licence v3.0 may be used, on the working assumption in §19 q11, only with the OGL attribution statement and an `ATTRIBUTION.md` row marked `OGL-UK-3.0`, so that every use can be found and removed if storytold rules against it. | §3, §16.2 |
+| R25 | Merging, releasing and using secrets need the project lead. | §16.2 |
+| R26 | Every event date is resolved to a month before simulation and is the same on every Monte Carlo path. No event carries a probability. No engine behaviour depends on an event's category. | §5.9 |
 
 ---
 
@@ -120,10 +182,10 @@ How RetireCraft meets each Craft rule that applies to it. "Rule n" refers to `cr
 | 19: progress fragments | `docs/progress.d/<issue>-<slug>.md` (RFC-0017). |
 | 20: secrets and personal data | No real people in fixtures. Demo households are invented. No telemetry. |
 | 21: accessibility | Keyboard-only use, an accessibility tree for every chart (§11.5), contrast checked through theme tokens. |
-| 22, naming | "RetireCraft" must be checked against `naming.md` before first release (§19). Feature names are our own, with none taken from other planners. |
+| 22, naming | "RetireCraft" was checked by the lead on 2026-12-02 and found clear (§19 q1). Feature names are our own, with none taken from other planners. |
 | 23–24, clean room | eelozano is MIT and may be read and ported (Appendix A). Other planners may be studied only from their public documentation, by an Observer (§16.2). No GPL, LGPL or AGPL source is read. Every asset gets an `ATTRIBUTION.md` row. |
 | Project licence | **MIT** (`LICENSE`; `license = "MIT"` in `[workspace.package]`). No Craft standard sets an app's own licence. Most Craft projects are MIT OR Apache-2.0, and MIT is compatible with that. Code taken in under MIT OR Apache-2.0 (craft-libs, CashCraft's updater) is used under its MIT option, with its notices kept. A crate offered to craft-libs (`retirecraft-money`, `retirecraft-charts`) is relicensed MIT OR Apache-2.0 at that point, which the project can do because it owns that code. |
-| 26, licences | `deny.toml` holds the Craft allowlist (CashCraft's list plus `CC-BY-4.0`, `CC-BY-SA-4.0`, `CDLA-Permissive-2.0` and `LicenseRef-Public-Domain` if needed). `cargo deny check` runs in CI. |
+| 26, licences | `deny.toml` holds the Craft allowlist (CashCraft's list plus `CC-BY-4.0`, `CC-BY-SA-4.0`, `CDLA-Permissive-2.0` and `LicenseRef-Public-Domain` if needed). `cargo deny check` runs in CI. The Open Government Licence v3.0 is not yet on the Craft allowlist. The UK rule spec and tests draw on gov.uk material, so development assumes OGL v3.0 is acceptable, and the asset allowlist used by `xtask assets` carries `OGL-UK-3.0` provisionally. The ruling is asked for with the launcher request (§13.4, §19 q11). It doesn't block development. |
 | 27–32, tests | One integration test binary per crate (`tests/it/main.rs`). Tests assert relations, not chosen values. Hostile-input sweeps use `craft-testkit` (§14). |
 | RFC-0018, CLI | `retirecraft-cli` follows it in full (§9.3). |
 | RFC-0015, confinement | §9.4. |
@@ -148,8 +210,7 @@ retirecraft/
     money/         retirecraft-money     Currency, Money formatting and parsing per Region
     store/         retirecraft-store     data root, household files, figures files, snapshots
     ops/           retirecraft-ops       every operation, JSON in and out; tool definitions
-    cashcraft/     retirecraft-cashcraft read-only CashCraft import (process and file modes)
-    charts/        retirecraft-charts    fan, stacked area, bar, band and flow widgets on egui
+    charts/        retirecraft-charts    fan, stacked area, bar, band, flow and timeline widgets on egui
     ui-egui/       retirecraft-ui        panels, view models, screenshot mode
     update/        retirecraft-update    adapted from CashCraft's updater (§13.2)
     icon/          retirecraft-icon      icon scaling (xtask icons)
@@ -157,7 +218,9 @@ retirecraft/
     retirecraft/       desktop shell (eframe through craft-ui shell)
     retirecraft-cli/   CLI and MCP server
   xtask/            cargo xtask ci | icons | assets | version | figures-check
-  packaging/        windows (MSI), macos (DMG), linux (AppImage, tar.gz, deb, rpm)
+  packaging/        windows (MSI), macos (DMG), linux (AppImage, tar.gz; deb and rpm after 1.0)
+  vendor/eelozano/  reference copy of the eelozano engine at 9fa123d; outside the workspace, never compiled (§16.3)
+  images/           the icon's source artwork (§13.4)
   fixtures/         invented demo households; golden projections
   i18n/             English catalogue extract; translations if not hosted in storytold/craft-i18n (§12.6)
   docs/             these documents; rules/ (cited rule specs); progress.d/; gaps.d/
@@ -173,7 +236,7 @@ retirecraft/
      ^               ^
      └──── retirecraft-store ─────┘ (knows the pack registry for validation)
                   ^
-          retirecraft-ops  <── retirecraft-cashcraft
+          retirecraft-ops
            ^           ^
  retirecraft-ui     retirecraft-cli (CLI + MCP)
    ^   (uses retirecraft-charts)
@@ -185,6 +248,7 @@ Rules:
 - `ops` is the only crate that knows every pack. It holds the **pack registry**, a `fn packs() -> &[&dyn Jurisdiction]`.
 - `ui` and `cli` never call `core` or a pack directly. They go through `ops`, except for read-only view models built from an `ops` result.
 - `charts` depends on egui and `craft-theme` only, so it can move to craft-libs unchanged.
+- A later importer (CashCraft, eelozano) is its own crate that `ops` depends on. Nothing else changes when one is added.
 
 ### 4.3 External dependencies (planned)
 
@@ -211,13 +275,14 @@ Each addition gets an `ATTRIBUTION.md` row in the same PR.
 The names below are the `retirecraft-core` types. Packs add their own typed data through `PackData` (§5.6).
 
 ### 5.1 Time
-- **`YearMonth { year: i32, month: u8 }`**, ported from eelozano. The model has no day-level dates. A date a user types, or one imported from CashCraft, becomes its month.
+- **`YearMonth { year: i32, month: u8 }`**, ported from eelozano. The model has no day-level dates. A date a user types becomes its month.
+  - The one exception is a person's date of birth, which is stored in full (§5.2). Pension-age rules turn on the day: UK State Pension age bands run from the 6th of a month, and US Social Security treats a birthday on the 1st as the month before. The pack reads the day in `prepare`. The engine still steps in months.
 - **`FiscalYear { start_month: u8 }`** is supplied by the pack: 1 for the US, 4 for the UK.
   - The UK tax year starts on 6 April. At month resolution it is modelled as starting in April, and the 1–5 April overlap is ignored. This approximation is documented in the UK rule spec and in the interface (§15.3).
 - **Period grid.** Each period is one fiscal year of the household's pack.
-  - Period 0 is a stub, from the plan's start month to the month before the next fiscal-year start.
+  - Period 0 is a stub, from the plan's start month to the month before the next fiscal-year start. §7.7 sets out how a stub is taxed.
   - The last period ends at the end of the fiscal year in which the last person dies.
-  - This replaces eelozano's calendar-year grid (doc 06 §6.1; ARCHITECTURE §4) and is the main structural change to the ported code.
+  - This replaces eelozano's calendar-year grid (eelozano ARCHITECTURE §4) and is the main structural change to the ported code.
 - **`TaxYearLabel`** comes from the pack: "2026" in the US, "2026/27" in the UK, made translatable through the pack.
 
 ### 5.2 Household (facts)
@@ -228,17 +293,21 @@ pub struct Household {
     pub id: HouseholdId,
     pub name: String,
     pub sample: bool,                 // demo data: always labelled in the interface
-    pub jurisdiction: JurisRef,       // { pack: "uk", region: Some("sct") } — sub-national rules
+    pub jurisdiction: JurisRef,       // { pack: "uk", region: Some("sct") } — where the household lives now; a scenario can move it (§5.3)
     pub currency: Currency,           // ISO 4217; one currency per household at 1.0
     pub as_of: YearMonth,             // the month the balances describe
     pub people: Vec<Person>,          // one or two at 1.0
+    pub dependants: Vec<Dependant>,   // any number (§5.8)
     pub accounts: Vec<Account>,
+    pub liabilities: Vec<Liability>,  // mortgages and loans (§5.7)
+    pub properties: Vec<Property>,    // homes and other property (§5.7)
+    pub events: Vec<Event>,           // events every scenario shares (§5.9)
     pub entitlements: Vec<Entitlement>, // state pensions, DB pensions: facts about rights
-    pub sources: Vec<SourceLink>,     // where facts came from (CashCraft mapping, §10)
+    pub sources: Vec<SourceLink>,     // links to outside sources of facts; always empty at 1.0, kept so that a later importer needs no schema change (§10)
     pub scenarios: Vec<Scenario>,
 }
 
-pub struct Person { id, name, birth: YearMonth }
+pub struct Person { id, name, birth: NaiveDate, pack: PackData } // full date of birth (§5.1); per-person pack facts (§5.6)
 
 pub struct Account {
     pub id: AccountId,
@@ -246,8 +315,9 @@ pub struct Account {
     pub name: String,
     pub kind: KindId,                 // pack-namespaced: "us.trad_401k", "uk.sipp", "uk.isa"
     pub role: Role,                   // derived from kind by the pack; stored for readability
+    pub fee: f64,                     // yearly charge as a fraction of the balance (§7.7)
     pub allocation: AllocationRef,    // risk tier or fixed rate (ported)
-    pub observations: Vec<Observation>, // { as_of, balance, cost_basis: Option<f64>, source }
+    pub observations: Vec<Observation>, // { as_of, balance, cost_basis: Option<f64>, source }; source is always `Manual` at 1.0
     pub pack: PackData,               // kind-specific facts, validated by the pack
 }
 
@@ -261,6 +331,10 @@ pub enum Role { PreTaxPension, TaxFreeWrapper, Taxable, Cash, HealthWrapper, Oth
 
 The pack decides everything that depends on the law.
 
+**Jointly held accounts.** Every account has one owner. A joint account is entered as two accounts, one for each owner's share, and the interface offers that split when an account is created. This matters for tax where each person is taxed on their own share of interest, as in the UK. It is listed as a limitation (§15.3).
+
+**Removing a person or an account.** Scenarios refer to people and accounts by id, in policies, drawdown stacks, conversions, annuity events and source links. Events refer to people, dependants, accounts, streams, debts, property and one another. `remove_person`, `remove_account`, `remove_dependant`, `remove_liability`, `remove_property`, `remove_stream` and `remove_event` are destructive operations (§9.4). Their preview lists every reference in every scenario, and applying them removes those references in the same write, so no scenario is left unable to project (eelozano issue #202). An event left with no effects is removed with them, and the preview says so. A test removes each object of each sample household in turn and projects every scenario.
+
 ### 5.3 Scenario (decisions)
 
 ```rust
@@ -271,8 +345,15 @@ pub struct Scenario {
     pub accounts: BTreeMap<AccountId, AccountPolicy>,  // contributions, one-time, employer
     pub entitlements: BTreeMap<EntitlementId, EntitlementPolicy>, // claiming/deferral, lump-sum choice
     pub streams: Vec<CashFlowStream>,                  // ported, with StreamBoundary
-    pub assumptions: Assumptions,                      // inflation, returns, volatility, survivor factor
+    pub events: Vec<Event>,                            // events in this scenario only (§5.9)
+    pub event_overrides: BTreeMap<EventId, EventOverride>, // changes to shared events: off, moved, scaled (§5.9)
+    pub assumptions: Assumptions,                      // inflation, returns, volatility, correlation, surplus rule, survivor factor
     pub drawdown: DrawdownPolicy,                      // ported phased waterfall
+    pub moves: Vec<RegionMove>,                        // dated changes of region; empty = stays put (§7.7)
+    pub annuities: Vec<AnnuityEvent>,                  // §7.11
+    pub conversions: Vec<ConversionPolicy>,            // §7.8
+    pub spending_rule: SpendingRule,                   // §7.9
+    pub stress: Vec<StressSequence>,                   // §7.5; each can be switched off
     pub pack: PackData,                                // pack-specific decisions
     pub display: DisplayPrefs,                         // real/nominal
 }
@@ -281,12 +362,21 @@ pub struct Scenario {
 `compose(household, scenario) -> Plan` and `decompose`, ported from eelozano, keep the split exhaustive: a new field doesn't compile until it has been assigned to one side.
 
 ### 5.4 Streams and boundaries
-Ported unchanged from eelozano:
-- `CashFlowStream { direction, annual_amount, start, end, growth, survivor_percentage, kind }`
-- `StreamBoundary` with the variants `PlanStart`, `PlanEnd`, `Date`, `AtRetirement`, `AtDeath` and `AtAge`.
+Ported from eelozano:
+- `CashFlowStream { id, direction, annual_amount, start, end, growth, survivor_percentage, kind }`. The `id` is added if the ported type has none, so that an event can refer to a stream.
+- `StreamBoundary` with the ported variants `PlanStart`, `PlanEnd`, `Date`, `AtRetirement`, `AtDeath` and `AtAge`, with one change and four additions for events (§5.9):
+  - `AtAge` now takes a `Who`, so it can follow a dependant's age as well as a person's;
+  - `BeforeDeath { who: PersonId, months: u32 }`, for the last years of a life;
+  - `Milestone { who: PersonId, code: MilestoneCode }`, a date the pack derives, such as `"uk.state_pension_age"`. The code is data, like a `KindId`, so the core still names no country (P2);
+  - `DebtCleared(LiabilityId)`, the month a debt's schedule ends (§5.7);
+  - `Event { id: EventId, edge: Start | End, offset_months: i32 }`, a point relative to another event.
+
+  A boundary is used wherever the plan needs a date: on streams, events, annuity purchases, moves and the surplus rule. All of them resolve through the timeline (§5.9).
 - `GrowthRule` with the variants `Inflation`, `Fixed` and `None`.
 
 The `Pension` stream kind becomes a generic `DefinedBenefit`, with an indexation rule and a survivor percentage.
+
+Expense streams gain `class: SpendingClass` (`Essential` or `Discretionary`, default `Essential`). Only discretionary spending is affected by guardrails (§7.9).
 
 ### 5.5 Entitlements
 An **entitlement** is a right to future income whose amount the pack works out. Examples:
@@ -297,18 +387,159 @@ An **entitlement** is a right to future income whose amount the pack works out. 
 The household holds what the person is entitled to. The scenario holds when and how they take it (claiming age, deferral, commutation). At simulate time the pack turns each entitlement into ordinary streams. This generalises eelozano's "Social Security is the first-class exception" (decision 10).
 
 ### 5.6 `PackData`
-Holds pack-specific facts and decisions with no change to the core schema.
-- It is stored as a serde value. The pack parses it into its own typed struct, for example `UkAccountFacts { lump_sum_taken: f64, crystallised: f64, ... }`.
+Holds pack-specific facts and decisions with no change to the core schema. It appears in four places: on the person, the account and the entitlement (facts), and on the scenario (decisions).
+- It is stored as a serde value. The pack parses it into its own typed struct.
+- **A fact goes where the law attaches it.** Allowances that belong to an individual across all their accounts go on the person, not the account. For example:
+  - `UkPersonFacts { lump_sum_allowance_used: f64, mpaa_triggered: Option<YearMonth>, year_to_date: Option<UkYearToDate>, ... }`;
+  - `UkAccountFacts { crystallised: f64, relief: ReliefMethod, ... }`.
 - A pack MUST reject unknown fields and report each problem with a path. It never ignores one.
-- The pack declares a schema (`KindSpec`) for each account kind, listing fields, types, ranges and translatable labels. The interface builds its forms from it, so a new country needs no UI code for its account kinds (§11.3).
+- The pack declares a schema for each place its data appears: a `KindSpec` for each account kind, an `EntitlementSpec` for each entitlement kind, and one `FieldSet` each for person facts and scenario decisions (filing status, the triple-lock assumption, what happens when a freeze ends). A schema lists fields, types, ranges and translatable labels. The interface builds its forms from them, so a new country needs no UI code (§11.3).
+- A field may carry a `shown_when` condition on another field of the same schema (for example, "crystallised amount" only once drawdown has started). Conditions are limited to equality and comparison on one field. Anything richer is a pack validation `Issue`, not form logic.
 
-### 5.7 Deferred containers (post-1.0, designed now)
-These are eelozano ARCHITECTURE §7, points 1 and 2.
-- **`Property`**: illiquid and outside drawdown. It has a value, a growth rate and an optional sale event that turns into a one-time inflow.
-- **`Liability`**: a balance, a rate and a payment schedule. Its payments become expense streams.
-- **Net worth** becomes the sum of accounts plus property minus liabilities.
+### 5.7 Debts and property
+Both are in 1.0 (draft 2 deferred them). They are facts on the household. They follow eelozano ARCHITECTURE §7, points 1 and 2, extended as below.
 
-The `Projection` already carries `property` and `liabilities` columns, always zero at 1.0, so that adding them later changes no output type.
+```rust
+pub struct Liability {
+    pub id: LiabilityId,
+    pub name: String,
+    pub kind: LiabilityKind,                 // Mortgage | Loan | Other
+    pub owners: Vec<(PersonId, f64)>,        // shares that sum to 1
+    pub observations: Vec<DebtObservation>,  // { as_of, balance }
+    pub rate: Vec<RateStep>,                 // { from: YearMonth, annual_rate }; the first applies from as_of
+    pub repayment: Repayment,                // Payment { monthly } | Term { ends } | InterestOnly { ends }
+    pub secured_on: Option<PropertyId>,
+}
+
+pub struct Property {
+    pub id: PropertyId,
+    pub name: String,
+    pub usage: PropertyUse,                  // MainHome | Other
+    pub owners: Vec<(PersonId, f64)>,        // shares that sum to 1
+    pub observations: Vec<ValueObservation>, // { as_of, value }
+    pub cost_basis: Option<f64>,             // needed only to tax the sale of a property that isn't the main home
+    pub growth: GrowthRule,                  // Inflation (the default), Fixed or None
+    pub pack: PackData,                      // empty at 1.0
+}
+```
+
+**Debts**
+- **The schedule is worked out, not typed.** From the balance, the rate steps and the repayment terms, the core computes each month's interest and payment and the month the debt is cleared. `Term` gives the payment that clears the debt by its end date. `Payment` gives the date from the payment.
+- **The schedule doesn't depend on investment returns.** So it is computed once before simulation, and the cleared date can anchor other things (`DebtCleared`, §5.4).
+- **Payments are essential spending** (§7.9), in nominal money and not indexed. They appear as their own line in the cash flow.
+- **Interest-only debts** fall due in full at `ends`. The balance is paid from a property sale in that period if there is one, and otherwise through the drawdown order, with the warning `interest_only_balance_due`.
+- **Overpaying or clearing early** is an event effect (§5.9), so it is a decision and can differ between scenarios.
+- **No tax relief on interest at 1.0.** The US pack doesn't model itemised deductions, and the UK gives none on a home. This is a stated limitation (§15.3).
+
+**Property**
+- **Illiquid.** A property is outside the drawdown order, outside the guardrail's portfolio measure and outside sustainable spending. It changes the plan's cash only through a sale or a purchase, which are event effects (§5.9).
+- **Value.** It grows by its own rule, in the deterministic projection and on every Monte Carlo path alike. Property returns aren't drawn at random at 1.0 (§15.3).
+- **Running costs and rent** are ordinary streams. Rent keeps `Character::Rental` and is entered net of costs.
+- **Sale.** Proceeds are the value times the share sold, less the costs the user enters, less any debt secured on the property, which is cleared. The pack taxes the gain (`property_sale`, §6.1):
+  - a main home gets the country's main-residence relief;
+  - any other property yields a gain for each owner by share, as `Character::PropertyGain`, and needs a `cost_basis`.
+- **Purchase.** The price and costs leave the account named in the effect. A new loan may start with it. Purchase taxes are part of the costs the user enters.
+- **Equity release, reverse mortgages and borrowing against a home** are not modelled.
+
+**Ownership and death.** Unlike accounts, debts and property may be jointly owned, because that is how most homes are held. Shares matter in two places: the gain on a taxed sale, and death, when the share passes to the surviving partner in full. Inheritance and estate tax on property stay with the estate work after 1.0.
+
+**Net worth** is the sum of accounts plus property minus debts. The `Projection` carries `property` and `liabilities` columns for each period.
+
+**Success is unchanged** (§7.7): a path fails when a period can't pay its tax and spending from liquid accounts. A path that fails while property equity remains raises `depleted_with_property`, so the user sees that a sale or a move is the missing decision.
+
+### 5.8 Dependants
+A dependant is someone the household supports who is not one of its one or two planners: a child, a parent, anyone else.
+
+```rust
+pub struct Dependant {
+    pub id: DependantId,
+    pub name: String,
+    pub birth: NaiveDate,           // may be in the future, for a child who is planned
+    pub relationship: Relationship, // Child | Parent | Other
+    pub pack: PackData,             // empty at 1.0; kept so that tax and benefit rules need no schema change later
+}
+```
+
+- **A dependant is not a `Person`.** They have no accounts, no income, no tax and no life expectancy. The household holds any number of them.
+- **What a dependant does at 1.0: timing and labels.** An event or a stream can be tied to a dependant's age (`AtAge`, §5.4), so "university from 18 for three years" follows the date of birth. The timeline and the cash-flow lines carry the dependant's name.
+- **What a dependant does not do at 1.0: tax and benefits.** The lead decided this on 2026-12-01. The US Child Tax Credit, the credit for other dependants and head-of-household status, and UK Child Benefit with its High Income Charge, are not modelled. The pack's field schema for dependants is empty, and a pack rejects any `PackData` on one (R2). A household with a dependant aged under 19 raises the warning `dependants_not_in_tax`, and the dependant form says the same. A user who receives Child Benefit can enter it as income.
+- **Support ends when its events end.** There is no "independent from" field. A parent's care is ended by a date the user chooses.
+- **Later:** tax and benefits, then savings held for a dependant (§17.2). Both fit the `pack` field and new account kinds, with no change to this type.
+
+### 5.9 Events
+An event is a named thing that happens at a point in the plan, or over a span of it, and changes the plan's money while it lasts. Examples: a child at university, a mortgage cleared, part-time work from 60, an inheritance, care in the last years of life.
+
+```rust
+pub struct Event {
+    pub id: EventId,
+    pub name: String,
+    pub category: EventCategory,    // Education | Care | Work | Home | Debt | Gift | Inheritance | Other: grouping and icon only
+    pub about: Option<Who>,         // Who = Person(PersonId) | Dependant(DependantId)
+    pub start: StreamBoundary,      // §5.4
+    pub end: Option<EventEnd>,      // Until(StreamBoundary) | For { months: u32 }; None means a single moment
+    pub effects: Vec<Effect>,
+    pub note: String,
+}
+
+pub enum Effect {
+    /// Income or spending for the event's span.
+    Flow { direction, annual_amount: f64, growth: GrowthRule, class: SpendingClass, character: Character, counterparty: Option<Who> },
+    /// One amount at the start. `real` means today's money, raised with prices to the date.
+    LumpSum { direction, amount: f64, real: bool, character: Character, account: Option<AccountId>, counterparty: Option<Who> },
+    /// Multiplies an existing stream for the span, or from the start onwards if the event has no end. 0 stops it.
+    ScaleStream { stream: StreamId, factor: f64 },
+    /// The same for the contributions to one account, the employer's share included.
+    ScaleContribution { account: AccountId, factor: f64 },
+    Overpay { liability: LiabilityId, amount: Overpayment, from: Option<AccountId> }, // Fixed(f64) | ClearInFull
+    SellProperty { property: PropertyId, share: f64, costs: f64, proceeds_to: AccountId },
+    BuyProperty { property: PlannedProperty, price: f64, costs: f64, from: Option<AccountId>, loan: Option<PlannedLoan> },
+}
+```
+
+**No behaviour depends on `category`.** An event is its dates and its effects. This keeps the engine free of special cases, and it means the ready-made templates planned for 1.1 (§17.2) are only pre-filled events.
+
+**How each kind of event is expressed**
+
+| Event | As |
+|---|---|
+| A child at university | `about` the dependant; starts `AtAge` 18; lasts 36 months; a spending `Flow` |
+| Mortgage paid off | Nothing to enter: the schedule of the debt gives the date (§5.7), and the timeline shows it. Clearing it early is an `Overpay` with `ClearInFull`. Raising pension contributions afterwards is a second event that starts at `DebtCleared` |
+| Reaching State Pension age | Nothing to enter: a milestone from the pack (below). Anything may be anchored to it |
+| Death | Not an `Event`. It stays the life expectancy age in `PersonPolicy`, shown on the timeline. A scenario that changes it moves everything anchored to it |
+| End-of-life care | Starts `BeforeDeath` by 36 months, or `AtAge` 85; ends `AtDeath`; an essential spending `Flow` |
+| Part-time work, a career break, redundancy, a new job | `ScaleStream` on the earnings stream and `ScaleContribution` on the pension. A redundancy payment is a `LumpSum` |
+| An inheritance or gift received | A `LumpSum` in, with `Character::Windfall` |
+| A wedding, a deposit for a child, support for a relative | A `LumpSum` or a `Flow` out, with the recipient as `counterparty` |
+| Downsizing | `SellProperty` and `BuyProperty` in one event |
+
+**Rules for effects**
+- Money coming in names the account that receives it, and that account must have the role `Cash` or `Taxable`. A lump sum never enters a tax wrapper directly, because that would pass around the pack's contribution limits. Moving it into a wrapper afterwards is a contribution like any other.
+- Money going out names the account it leaves. With no account named, it leaves through the drawdown order.
+- A `Flow` needs an event with an end. `ScaleStream` and `ScaleContribution` on an event with no end apply from its start onwards.
+- `Character::Windfall` is untaxed for the person who receives it in both packs at 1.0. An inherited pension or retirement account is not a windfall and is not modelled (§15.3).
+- A gift paid out is recorded with its date and recipient and has no tax effect at 1.0. The estate work after 1.0 will read those records.
+- Retirement stays in `PersonPolicy`. An event doesn't retire a person.
+
+**Shared events, and what a scenario may change.** The lead decided on 2026-12-01 that events are shared across scenarios, with overrides.
+- `Household::events` holds the events every scenario shares. `Scenario::events` holds events that exist in one scenario only.
+- `Scenario::event_overrides` maps a shared event's id to an `EventOverride { enabled: Option<bool>, start: Option<StreamBoundary>, end: Option<EventEnd>, scale: Option<f64> }`. `scale` multiplies the amounts of the event's `Flow` and `LumpSum` effects.
+- A scenario can therefore switch a shared event off, move it, lengthen or shorten it, and make it cost more or less. Anything else is done by **detaching**: the event is copied into the scenario and the shared one is switched off there. The interface offers this as "Make this scenario's own".
+- `compose` (§5.3) applies the overrides and hands the engine one flat list. The engine never sees an override.
+- The interface marks every overridden event, and `compare` lists the overrides among the differences between scenarios.
+- This is the one place where the household holds something other than a fact (P3). A shared event is an expectation that the user holds across every scenario, which is why it sits beside the facts.
+
+**The timeline.** Every dated thing in a plan resolves to a month before the simulation starts:
+- events, from the household and the scenario;
+- retirements and deaths, from `PersonPolicy`;
+- the start of each entitlement, annuity purchases and moves, from the scenario;
+- the month each debt is cleared;
+- **milestones**, which the pack derives from dates of birth and the figures timeline (`milestones`, §6.1). Examples are State Pension age and the minimum pension access age in the UK, and in the US the age for penalty-free withdrawals, Medicare age, full retirement age and the start of required withdrawals. A milestone changes nothing by itself: the rule it stands for is still applied by the pack's hooks. It exists to be shown and to be anchored to.
+
+`resolve_timeline(plan, milestones) -> Result<Timeline, Vec<Issue>>` is a pure function in the core.
+- Anchors may refer to one another, and are resolved in dependency order. A cycle is an `Issue` that names the events in it.
+- An event that ends before the plan starts is ignored with the warning `event_before_plan_start`. One that straddles the start is clipped to it.
+- **Every date is the same on every Monte Carlo path, and no event carries a probability (R26).** The lead decided this on 2026-12-01. Uncertainty about an event is explored by comparing scenarios: one with care costs and one without, one with an early death and one with a late one.
+- After a projection, `list_timeline` adds entries that come from the results, such as the first shortfall and the month an account empties. They are marked as results of the deterministic projection.
 
 ---
 
@@ -325,16 +556,25 @@ pub trait Jurisdiction: Send + Sync {
     fn tax_year_label(&self, start_year: i32) -> String;
     fn kinds(&self) -> &[KindSpec];                     // account kinds and their fields
     fn entitlement_kinds(&self) -> &[EntitlementSpec];
+    fn person_fields(&self) -> &FieldSet;               // per-person pack facts (§5.6)
+    fn dependant_fields(&self) -> &FieldSet;            // empty in both packs at 1.0 (§5.8)
+    /// Dated ages the law sets for each person, for the timeline (§5.9). Pure; reads births and figures only.
+    fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone>; // { who, code, when, label, citation }
+    fn scenario_fields(&self) -> &FieldSet;             // pack decisions and assumptions on a scenario
     fn figures(&self) -> &dyn FiguresSource;            // built-in years + parsing user files
-    fn validate(&self, plan: &Plan, figs: &Figures) -> Vec<Issue>;
+    fn validate(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Issue>;
     /// Resolves everything that is fixed for a whole run (ages, dates, entitlement streams).
-    fn prepare(&self, plan: &Plan, figs: &Figures, prices: &PriceLevel)
+    fn prepare(&self, plan: &Plan, figs: &FiguresTimeline, prices: &PriceLevel)
         -> Result<Box<dyn Rules>, Vec<Issue>>;
 }
 
 /// The compiled rules for one plan; called by the core's period pipeline.
 pub trait Rules: Send + Sync {
-    fn entitlement_streams(&self) -> Vec<CashFlowStream>;
+    /// The pack's state at plan start (allowances used, flags, clocks). The core keeps one copy per path.
+    fn initial_state(&self) -> PackState;
+    /// The only way pack state changes. The core calls it with the effects of settled amounts.
+    fn apply(&self, state: &mut PackState, effects: &PackEffects);
+    fn entitlement_streams(&self) -> EntitlementOutput; // streams, one-time lump sums (commutation), effects
     fn contribute(&self, ctx: &PeriodCtx, req: &[ContributionRequest]) -> Vec<ContributionResult>; // limits, relief, employer
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access; // Open | Penalised{rate} | Closed
@@ -342,30 +582,61 @@ pub trait Rules: Send + Sync {
     fn characterise_growth(&self, ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts; // interest, dividends
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult;
     fn on_death(&self, ctx: &PeriodCtx, who: PersonId) -> SurvivorChanges; // filing status, transfers, inherited wrappers
+    fn conversions(&self) -> &[ConversionSpec];  // allowed (from kind, to kind) pairs; empty = none (§7.8)
+    fn characterise_conversion(&self, ctx: &PeriodCtx, from: &AccountView, to: &AccountView, amount: f64)
+        -> Result<IncomeParts, Issue>;           // how the moved amount is taxed; refusal names the rule
+    fn annuity_sources(&self) -> &[KindId];      // kinds whose money may buy an annuity; empty = none (§7.11)
+    fn annuity_purchase(&self, ctx: &PeriodCtx, from: &AccountView, amount: f64, tax_free_first: bool)
+        -> Result<AnnuityFunding, Issue>;        // { premium, tax_free_cash, income_character, effects }
+    fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts; // main-residence relief, or a gain per owner (§5.7)
     fn targets(&self) -> &[TargetSpec];   // bands/allowances a drawdown phase may fill (§7.4)
 }
 ```
+
+#### Milestones
+- A milestone is information. The rule it stands for is applied by the hooks (`access`, `required_withdrawals`, `entitlement_streams`), not by the milestone.
+- The two must agree. A pack test checks, for each milestone code, that its date is the first period in which the matching hook changes its answer.
+- A milestone that depends on a scheduled change of law (§6.4), such as a rising pension access age, takes it into account and says so in its label.
+- The 1.0 lists are in Appendices B and C.
+
+#### Pack state
+Some rules carry state through a run. Examples are the UK's crystallised amounts, lump sum allowance used and MPAA trigger, and the US's prior year-end balances for required withdrawals. One `Rules` value is shared by every Monte Carlo path, so it holds none of this.
+- `initial_state` builds a `PackState` from the `PackData` of the people, accounts and scenario. The type is opaque to the core and is `Clone + Send`.
+- The core keeps one copy in each path's run state. `PeriodCtx` lends it, read-only, to every hook.
+- A hook that changes state returns `PackEffects` inside its result type (`ContributionResult`, `IncomeParts`, `AnnuityFunding`, `SurvivorChanges`, `EntitlementOutput`). The core passes them to `apply`, in pipeline order.
+- **Hooks are pure functions of their arguments (R3).** The solver calls `characterise` and `tax` many times while it searches. The effects of trial calls are thrown away, and only the effects of the settled amounts are applied.
+- Each snapshot carries the pack's labelled view of its state (for example "lump sum allowance remaining"), for the Tax year inspector.
 
 ### 6.2 Income and tax types
 
 ```rust
 pub enum Character {               // what a pound or dollar of income *is*; the pack decides tax
-    Earnings, StatePension, DefinedBenefit, PensionTaxable, PensionTaxFree,
-    Interest, Dividends, RealisedGain, TaxFree, Other(&'static str),
+    Earnings, StatePension, DefinedBenefit, Annuity, PensionTaxable, PensionTaxFree,
+    Interest, Dividends, RealisedGain, PropertyGain, Rental, Windfall, TaxFree, Other(&'static str),
 }
 pub struct IncomeBreakdown { pub by_person: BTreeMap<PersonId, BTreeMap<Character, f64>> }
 
 pub struct TaxResult {
     pub total: f64,
     pub lines: Vec<TaxLine>,        // { label_key, person, base, amount } — for the tax-year inspector
+    pub margins: BTreeMap<PersonId, Margin>, // one per person; under joint filing both carry the same values
+}
+pub struct Margin {
     pub marginal_rate: f64,         // on the next unit of PensionTaxable income
     pub next_threshold: Option<f64>,// how much more income before the marginal rate changes
 }
 ```
 
-Two changes from eelozano:
+Three changes from eelozano:
 - `TaxResult` is wider than `{ tax }`. This addresses ARCHITECTURE §7.4: the UK's allowance-filling logic and the US's bracket-filling logic both need the marginal rate and the next threshold.
 - Income is held per person, because UK income tax is assessed on each individual, while US joint filing adds the two people together inside the pack.
+- The marginal rate and next threshold are per person too. Each person in a UK couple has their own allowance and bands, so a fill target has to say whose band it fills (§7.4).
+
+**Pack invariants.** Every pack's `tax` must satisfy these, and the tests in §14.2 check them over a grid of incomes:
+- tax is never negative;
+- tax never falls when income rises, except at a cliff the pack has declared (§6.3);
+- `marginal_rate` matches the finite difference of `tax` for a small rise in that person's income;
+- adding `next_threshold` of income changes the marginal rate, and adding slightly less doesn't.
 
 ### 6.3 Cliffs and tapers
 The gross-up solver assumes tax rises continuously with income (ARCHITECTURE §7.3). Rules with cliffs break that:
@@ -382,16 +653,22 @@ The policy:
 pub trait FiguresSource {
     fn built_in_years(&self) -> &[i32];
     fn built_in(&self, tax_year: i32) -> Option<Figures>;
-    fn parse(&self, text: &str) -> Result<Figures, Vec<Issue>>; // a user's file
+    fn scheduled(&self) -> &[ScheduledChange];           // law already made for years with no full figures yet
+    fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>>; // a user's file (§8.2)
 }
-pub struct Figures { pub pack: &'static str, pub tax_year: i32, pub sources: Vec<Citation>, pub data: PackData }
+pub struct Figures { pub pack: &'static str, pub tax_year: i32, pub revision: u32, pub sources: Vec<Citation>, pub data: PackData }
+pub struct ScheduledChange { pub from_tax_year: i32, pub figure: FigureId, pub value: FigureValue, pub source: Citation }
+/// What a run uses: every known year, the scheduled changes, and the user's overrides already applied.
+pub struct FiguresTimeline { pub known: BTreeMap<i32, Figures>, pub scheduled: Vec<ScheduledChange>, pub edited: bool }
 ```
 
-- Built-in figures for each tax year are frozen functions, as in eelozano (`tax_year_2026()`). A new year adds a function and never edits an old one.
+- **A run uses a timeline, not one year.** A plan that starts in a known year uses that year's figures, then each later known year's, and only then indexes.
+- Built-in figures for each tax year are frozen functions, as in eelozano (`tax_year_2026()`). A new year adds a function. An error in a published year is corrected by raising that year's `revision`, with a release note (P5, R4). Nothing else edits an old year.
+- **Scheduled changes.** Law that is already made for a future year is not an estimate and is not indexed. Examples are the UK minimum pension age rising in 2028, State Pension age rises, and announced rate changes. The pack lists each as a `ScheduledChange` with its citation. For a year past the last known one, the pack indexes from the last known year and then applies every scheduled change that has taken effect.
 - **Indexing past the last known year.** Figures for later years are indexed from the last known year by the scenario's price level and rounded down to the statutory step (ported `index_to`).
   - A pack may mark a figure **frozen**: not indexed, held flat in cash terms by law. UK thresholds frozen by statute are an example.
   - A frozen figure carries the year until which the freeze is legislated, after which an assumption chosen in the scenario applies.
-- **Every figure carries a citation:** document, section and date read. The interface shows the tax year and source of the figures in use on every result screen.
+- **Every figure carries a citation:** document, section and date read. Every result screen shows the latest tax year with published figures, says that later years are indexed, and links to the sources (R18).
 
 ### 6.5 The flat test pack
 `retirecraft-flat` has:
@@ -407,20 +684,24 @@ It exists so that the core's tests and the hand-computed micro cases (§14.2) ha
 ## 7. Simulation
 
 ### 7.1 Pipeline
+**Before the first period**, once for a run and not once for each path: the pack's milestones are read, the debt schedules are computed, and the timeline is resolved (§5.9). Event effects are then turned into what the pipeline already understands: a `Flow` becomes a stream, a scaling becomes a dated factor on a stream or a contribution, and the rest become dated one-time items.
+
 For each period, the core runs these steps in order. The pack hooks named in brackets come from §6.1.
 
-1. **Streams.** Accrue income and expenses in proportion to the overlap with the period (ported `overlap_fraction`). Entitlement streams come from `prepare`.
-2. **Contributions.** The pack applies limits, tax relief and the employer's share (`contribute`).
-3. **One-time** inflows and outflows.
+1. **Streams.** Accrue income and expenses in proportion to the overlap with the period (ported `overlap_fraction`). Entitlement streams come from `prepare`. Event flows, event scaling and debt payments are part of this step.
+2. **Contributions.** The pack applies limits, tax relief and the employer's share (`contribute`), after any event scaling.
+3. **One-time** inflows and outflows: event lump sums, debt overpayments, and property sales (`property_sale`) and purchases.
 4. **Required withdrawals** (`required_withdrawals`).
-5. **Interest and dividends** (`characterise_growth`).
+5. **Interest and dividends** (`characterise_growth`). A tier's return is a total return. This step only says how much of it is taxable income this period. It adds nothing to the balance, so step 10 doesn't count the yield twice.
 6. **Access.** Mark each account open, penalised or closed (`access`).
-7. **Settle.**
-   1. Work out the base tax (`tax`).
-   2. If there's a surplus, reinvest it.
+7. **Annuity purchases and conversions.** Run any annuity purchase due this period (§7.11), then the scenario's conversion policy (§7.8). The moved amount joins the period's income through `characterise_conversion`.
+8. **Spending rule.** Apply the guardrail (§7.9) to this period's discretionary expenses, based on the portfolio at the start of the period.
+9. **Settle.**
+   1. Work out the base tax (`tax`). This includes the conversion income, so the tax on a conversion is paid from the withdrawals.
+   2. If there's a surplus, apply the scenario's surplus rule (§7.7): before the sweep date it counts as spending, and from that date it is reinvested.
    3. Otherwise withdraw what's needed, grossed up for tax, using the drawdown policy and the ported solver. Each withdrawal is taxed through `characterise`.
-8. **Grow** the balances by the period's returns.
-9. **Snapshot.**
+10. **Charge and grow.** Take each account's fee (§7.7), then grow the balances by the period's returns. Property grows by its own rule, and each debt takes its balance from its schedule (§5.7).
+11. **Snapshot.** This includes the amount converted and the spending cut applied, if any.
 
 ### 7.2 Ported unchanged (apart from the fiscal-year grid)
 - The run context and per-period state (`RunContext`, `RunState`, `PeriodContext`, `PeriodState`).
@@ -429,14 +710,15 @@ For each period, the core runs these steps in order. The pack hooks named in bra
 - The `solve` / `gross_up` fixed-point solver, with its bisection fallback.
 - The phased drawdown waterfall (`strategies/phased.rs`, with its US parts removed).
 - The survivor pension continuation and the expense step-down.
+- The surplus rule (`sweep_surplus_from`, §7.7).
 
 ### 7.3 Projection
 
 ```rust
 pub struct Projection {
     pub engine_version: &'static str,
-    pub pack: &'static str, pub figures_year: i32, pub figures_edited: bool,
-    pub periods: Vec<PeriodSnapshot>,   // ported fields + tax_lines + marginal_rate + property/liabilities (0)
+    pub pack: &'static str, pub figures_known: RangeInclusive<i32>, pub figures_edited: bool, // tax years with published figures (§6.4)
+    pub periods: Vec<PeriodSnapshot>,   // ported fields + tax_lines + margins + fees + shortfall + pack state view + property + liabilities + events active
     pub warnings: Vec<Warning>,
     pub streams: Vec<StreamInfo>, pub one_time: Vec<OneTimeInfo>,
 }
@@ -445,7 +727,8 @@ pub struct Projection {
 ### 7.4 Drawdown policy
 The ported phases and stack entries carry two changes:
 - **`PhaseStart`** loses its US variant (`PenaltyFree`) and gains a general `AccessOpens(KindId)`, which works out the date from the pack's `access` rule.
-- **`PhaseRule::FillTarget(TargetId)`** replaces the US-only `MagiTarget`.
+- **`PhaseRule::FillTarget { target: TargetId, person: Option<PersonId> }`** replaces the US-only `MagiTarget`.
+  - Each `TargetSpec` says whether it belongs to a person or to the household. A UK band belongs to a person, so the phase names whose band to fill and draws from that person's accounts. A US joint-filing bracket belongs to the household, and `person` is `None`.
   - The pack lists its targets (`targets()`). Examples: US, "top of the 12% bracket" and "ACA MAGI ceiling"; UK, "personal allowance", "top of the basic-rate band" and "tax-free lump sum only".
   - The phase draws pension income until it reaches the chosen target.
   - This is a policy the user chooses. RetireCraft compares outcomes and never ranks or recommends a policy (§15.1).
@@ -458,11 +741,19 @@ The ported phases and stack entries carry two changes:
 - **Changes to the ported return model:**
   - the seed becomes `u64`, since the TypeScript constraint is gone;
   - a `LogNormal` option is added beside the ported arithmetic-normal one, and is the default for new plans. Ported plans keep `Normal`.
-  - a correlation between asset tiers is a post-1.0 extension: the trait is unchanged, and the tiers stay perfectly correlated at 1.0.
+  - **The inputs keep eelozano's meaning:** for each tier, a nominal arithmetic mean `μ` and a standard deviation `σ` of the yearly return. `LogNormal` is matched to the same two moments: `ln(1+r)` is normal with variance `s² = ln(1 + σ²/(1+μ)²)` and mean `ln(1+μ) − s²/2`. So switching between the two options changes the shape of the distribution, not its mean or spread.
+  - **The deterministic line.** Compounding at `μ` puts the deterministic projection above the Monte Carlo median, which confuses people. `Assumptions::deterministic_rate` is `Median` (the rate `exp(mean of ln(1+r)) − 1`, the default for new plans) or `Arithmetic` (`μ`, which is eelozano's behaviour and what the port-equivalence tests use). The interface shows both rates beside the input, as eelozano does.
+  - **Correlation between tiers.** With perfectly correlated tiers a mixed household gets no benefit from diversifying, which overstates risk in the headline success rate. `Assumptions::correlation` is a matrix across tiers, applied to each period's draws through its Cholesky factor. The interface edits it as one value for all pairs, and the file may hold a full matrix. A value of 1.0 reproduces eelozano, and the port-equivalence tests use it. The default for new plans is settled with the other default assumptions (§19 q12).
+- **Stress tests (`ScriptedReturns`).** A wrapper around any return model. It replaces the returns for chosen periods with a sequence the user wrote.
+  - A sequence is a list of `{ start: StreamBoundary or offset, years, return per tier or "all tiers", real or nominal, inflation: Option<f64> }`. Examples: "−15% a year for three years from the first retirement", "1% real for ten years from the start", or "6% inflation for five years from 2030".
+  - When `inflation` is given, the price level is replaced for those years too: a `PriceLevel::Path` is built from the scenario's inflation with the scripted years swapped in. Indexed streams, indexed figures and real-terms results all follow it.
+  - Outside the scripted years, the wrapped model runs as normal. In Monte Carlo, every path gets the same scripted years and random returns elsewhere, which shows how a bad start affects outcomes across paths.
+  - Stress tests are saved on the scenario (`Scenario::stress`), can be switched on and off, and are labelled on every chart they affect.
+  - The interface offers a few starting points the user can edit: a fall at retirement, a low-return decade, high inflation. These are our own examples, not historical episodes. A historical episode needs the user's history file.
 - **Monte Carlo.** The ported rayon loop keeps paths in order, so results are identical bit for bit whatever the thread count; a test checks this (§14). It reports progress and can be cancelled (`RunControl`). The default is 1,000 paths and the cap is 10,000.
-- **History.** The back-test mechanism is ported. **No historical data ships at 1.0** (doc 06 §4.3), for these reasons:
+- **History.** The back-test mechanism is ported. **No historical data ships at 1.0.** Embedded data is an asset under the clean-room rules, and needs a licence on the allowlist that can be shown from the original source:
   - Shiller's series has no licence that can be shown.
-  - The Open Government Licence v3.0 (used for ONS data) is not on the allowlist.
+  - The Open Government Licence v3.0 (used for ONS data) is assumed acceptable but not yet confirmed by storytold (§19 q11). Whether any ONS series ships is still for the data RFC (§19 q6).
   - Users may load their own CSV file from the read root, or through a file dialog. It is validated, and its source is shown on every back-test result.
   - An RFC to settle open data sources (CPI from the BLS is public domain) runs in parallel (§19).
 
@@ -472,6 +763,78 @@ The ported phases and stack entries carry two changes:
 - The interface translates it through the catalogue.
 - A pack prefixes its own codes (`uk.mpaa_triggered`).
 
+### 7.7 Conventions: success, timing, stub periods, fees, surplus and moves
+These are choices, and each is user-visible. They are listed on the limitations screen where they simplify (§15.3).
+
+- **Success.** A path succeeds when every period pays its tax and its spending in full. Spending means essential expenses plus discretionary expenses after any guardrail cut (§7.9).
+  - A period that can't pay records the `shortfall` and raises `depleted`. Balances stop at zero and are never negative. Unpaid spending is not carried forward, and the path runs on to the end.
+  - A guardrail cut is not a failure. Monte Carlo reports, beside the success rate, the share of successful paths in which spending was cut at least once.
+  - Property doesn't count towards paying a period's bills unless an event sells it. A failing path with property equity left raises `depleted_with_property` (§5.7).
+- **Events.** An event's flows and lump sums follow the same timing as streams and one-time items. A debt's payments are counted month by month inside its schedule and summed for the period. The events are the same on every path (R26).
+- **Timing.** Ported: a period's flows land before growth, and growth applies to the balance after flows for the whole period. Tax is paid in the period in which it arises.
+- **Stub period.** eelozano applies the full year's bands and allowances to whatever income falls in a stub. That under-taxes a short first period, and with an April year a plan started in December has a four-month stub. RetireCraft changes this:
+  - by default, the pack scales bands, allowances and limits by the stub's share of the year, and raises `stub_year_prorated`;
+  - if the person's `PackData` holds year-to-date facts (income by character, tax paid, contributions made and allowances used since the tax year began), the pack uses the full year's figures with those amounts counted first, and raises no warning.
+  - A plan that starts in the first month of the fiscal year has no stub. For other start months this is a documented difference from eelozano in the port-equivalence tests (§14.2).
+- **Fees.** `Account::fee` is a yearly charge as a fraction of the balance. It is taken before growth, scaled for a stub, and reported for each period. Return assumptions are before fees. The default is zero, and the form says that returns should then be entered net of charges.
+- **Surplus.** Ported: `Assumptions::sweep_surplus_from: Option<StreamBoundary>`.
+  - Before that boundary, a period's leftover income counts as spent and is reported as unallocated spending. Saving happens only through the contributions the user entered.
+  - From that boundary, leftover income is reinvested in the account the scenario names.
+  - New plans default to the first retirement. Payroll taxes aren't modelled at 1.0 (§15.3), so leftover income in working years is overstated, and reinvesting it would inflate savings. A scenario that sweeps before retirement raises `surplus_ignores_payroll_tax`.
+- **Moves.** `Scenario::moves` is a list of `RegionMove { from: StreamBoundary, region }`. The region in force at the end of a period applies to the whole period. Part-year residence isn't modelled.
+
+### 7.8 Conversions
+- **The policy** is on the scenario: `ConversionPolicy { from: AccountId, to: AccountId, rule, start, end }`. It runs once per period, after access and before settle.
+- **Rules:**
+  - `FillTarget { target, person }`: convert until taxable income reaches the target, using the same targets as drawdown (§7.4);
+  - `Fixed(amount, GrowthRule)`;
+  - `Spread { total, years }`.
+- **Limits:** a conversion never takes the source account below zero. The pack may refuse it, for example when a pair isn't allowed. The pack applies any access rule to the converted money (for the US, the Roth five-year clock is **not modelled** at 1.0 and is listed as a limitation).
+- **Tax** on the conversion is paid from the period's withdrawals, which use the normal drawdown order. A policy flag `pay_tax_from: AccountId` lets the user pay it from a chosen account instead (for the US, usually taxable savings).
+- **Output.** Every period shows the amount converted and the extra tax it caused (the difference between tax with and without the conversion).
+  - A scenario that differs only in its conversion policy gives a direct comparison of lifetime tax and of the balances at death.
+  - There is **no optimiser** that searches for the best policy at 1.0 (§15.1). The user tries policies and compares them.
+- **Packs:**
+  - US: traditional to Roth (IRA, 401(k) types), taxed as ordinary income.
+  - UK: no conversions at 1.0, so the Conversions panel isn't shown for UK households.
+
+### 7.9 Spending rules (guardrails)
+- `SpendingRule` on the scenario:
+  - `None` (default);
+  - `Guardrail { measure, trigger, release, cut, restore }`.
+- **`measure`** is one of two. Both start at the reference point: the first retirement, or plan start if everyone has already retired. The rule does nothing before it.
+  - `PlannedPath` (default): the portfolio at the start of the period, divided by the portfolio for the same period in this scenario's deterministic projection. A planned drawdown falls over time, so the comparison is with the plan. Comparing with the starting value would trigger the rule late in life in every plan.
+  - `WithdrawalRate`: the period's planned withdrawal divided by the portfolio at its start, as a multiple of the same ratio at the reference point. This ratio also rises late in a planned drawdown, so the rule takes an `until` boundary after which it stops applying.
+- **The rule.** When the measure passes `trigger` on its bad side (a low `PlannedPath` ratio, a high `WithdrawalRate` multiple), discretionary expenses are cut by `cut` (a percentage). They return to their full level when the measure passes `release` on its good side (the `restore` rule: at once, or in steps). Essential expenses are never cut.
+- **Output.** Every period shows the cut applied. Monte Carlo reports how often, and for how many years, spending was cut.
+- **Wording.** The interface calls this a rule the user set, with its consequences shown. It never says the user should cut spending.
+
+### 7.10 Sustainable spending
+- **The question it answers:** "What level of spending reaches a success rate of N%?" Success is as defined in §7.7.
+- **Method:**
+  - All expense streams are scaled by a common factor. A user option scales discretionary streams only.
+  - Bisection on the factor runs over a fixed-seed Monte Carlo, so the same plan always gives the same answer. The default is 1,000 paths, with a 0.25% tolerance on the success rate.
+  - Each step reuses the path returns.
+- **Output.**
+  - The yearly spending in today's money at the chosen rate (default 80%), with the levels at a band of other rates around it (defaults 70% and 95%).
+  - The current plan's spending and success rate are shown beside them.
+  - The defaults are settings, not recommendations, and are shown as such.
+- **Cost.** A run takes about 10–15 Monte Carlo runs. The GUI shows progress and can cancel the run (`RunControl`). The CLI and MCP take a `paths` limit.
+- **Wording.** "At this spending level, N% of simulated paths last to the end of the plan." It is never "you can safely spend".
+
+### 7.11 Annuity purchase
+- **The event** is on the scenario (`Scenario::annuities`): `AnnuityEvent { from: AccountId, when: StreamBoundary, amount: Share(f64) | Fixed(f64), tax_free_first: bool, rate: f64, escalation: Level | Fixed(f64) | Inflation, survivor: Option<(PersonId, f64)>, guarantee_years: Option<u8> }`.
+  - `rate` is the yearly income per unit of premium. The user takes it from a quote, and the interface asks for "the annual income per £/$1,000 quoted", converted for them.
+  - `guarantee_years` keeps the income paid for that many years even if the owner dies first.
+- **What happens:**
+  1. In the event's period, after the access step, the core asks the pack (`annuity_purchase`) how the money comes out. For the UK, `tax_free_first` takes the tax-free share first, within the lump sum allowance, paid into the drawdown order as cash. The rest becomes the premium.
+  2. The premium leaves the account.
+  3. A `DefinedBenefit`-style stream with `Character::Annuity` starts the next month. It pays `premium × rate` a year, escalates as chosen, continues to the survivor at the chosen share, and pays through the guarantee period.
+  4. The pack taxes the income through `characterise`. For both the UK and the US (a pre-tax pension source) it is ordinary or pension income.
+- **Not at 1.0:** annuities bought with taxable money (the US exclusion ratio and the UK purchased-life annuity capital element), annuity pricing, enhanced-annuity underwriting, and annuities that are not for life. An annuity in payment before the plan starts is an ordinary `DefinedBenefit` stream, as now.
+- **Monte Carlo:** the income is fixed by the event, and only the pot is exposed to returns. That is the point of the comparison: a scenario with an annuity against one without shows the trade between guaranteed income and pot left over, in success rate and in balance at death.
+- **Packs:** UK sources are DC pensions and SIPPs (crystallisation is tracked, so it counts toward MPAA rules where they apply). US sources are traditional IRA and 401(k)-type accounts (a qualified annuity, whose payments count toward required withdrawals; this simplification is listed).
+
 ---
 
 ## 8. Storage and files
@@ -479,18 +842,21 @@ The ported phases and stack entries carry two changes:
 ### 8.1 Data root
 | Platform | Default |
 |---|---|
-| Windows | `%USERPROFILE%\Documents\RetireCraft` |
+| Windows | `RetireCraft` in the Documents known folder (usually `%USERPROFILE%\Documents`) |
 | macOS | `~/Documents/RetireCraft` |
 | Linux | `$XDG_DOCUMENTS_DIR/RetireCraft` |
+
+- The folder is found through the platform's known-folder lookup, not by joining a path onto `%USERPROFILE%`. On Windows, Documents is often redirected into OneDrive.
+- **Synced folders.** A sync service copies the household files off the computer, and can interfere with atomic renames and lock files. At first start, and whenever the data root changes, the app checks whether the folder sits under a known sync root (OneDrive, iCloud Drive, Dropbox). If it does, it says so plainly and offers a local folder instead. The choice is the user's.
 
 `RETIRECRAFT_DATA_DIR` or `--data-dir` overrides the default. Application settings (language, region, theme, updates, the last household opened) go through `craft-settings` (`config.toml`), not into the data root.
 
 ```
 RetireCraft/
   households/<id>.yaml   (+ .bak)
-  figures/<pack>-<year>.yaml           user-editable; written from the built-in only if missing
+  figures/<pack>-<year>.yaml           only the figures the user changed; absent until they change one
   .history/<id>/<timestamp>.yaml       last 20 pre-edit snapshots per household
-  .imports/<id>/<yyyy-mm>.yaml         balances as imported, never pruned (audit of facts)
+  .results/<id>/<scenario>.yaml        fingerprint of the results last shown (§8.4)
   .trash/
 ```
 
@@ -502,10 +868,26 @@ RetireCraft/
   - Each migration comes with a test that opens a file of the old version.
 - **Hostile input.** The YAML is read with size and depth caps. Errors carry the file path and the YAML path. No input panics (§14.5).
 - **Readable format.** YAML with explicit tags, which a person can diff. Floats are written with `ryu` shortest round-trip, so saving a file twice gives the same bytes.
-- **Locks.** One process writes a household at a time, using a `.lock` file holding the process id. Other readers can still read.
+- **Figures files hold overrides only.** A user's figures file lists just the figures they changed, each with the built-in `revision` it was changed from. Everything else comes from the built-in figures, so a corrected built-in figure reaches the user in the next release. When a release revises a figure the user has overridden, the Figures screen shows both values and keeps the user's.
+- **Locks.** A `.lock` file, holding the process id and a timestamp, is held only for the length of one write. Readers never take it. A lock whose process is gone, or which is older than 30 seconds, is stale and is taken over with a log line.
+- **Change detection (R8).** The GUI and an agent's MCP server can have the same household open at once. Each session remembers the hash of the file it loaded.
+  - Before a write, the session compares that hash with the file on disk. If they differ, the write is refused with `OpError::changed_on_disk`.
+  - The GUI checks the file when its window gains focus and every few seconds. With no unsaved changes it reloads quietly. With unsaved changes it asks the user which version to keep, and the other goes to `.history`.
+  - The CLI and the MCP server load, change and write within one call, so they see the refusal only in a true race, and they report it.
 
-### 8.3 Importing eelozano households
-`import_eelozano` reads an eelozano `HouseholdFile` (schema v2). It maps each US account kind and plan type to a `us.*` kind, and Social Security to a `us.social_security` entitlement. It reports anything it cannot map. This gives a direct way in for eelozano users, and doubles as a cross-check, since the same plan should project the same way (§14.3).
+### 8.3 eelozano households (test converter at 1.0; import after 1.0)
+- **Not a 1.0 feature.** eelozano's product is new and has few users, so an import serves almost nobody yet. The lead will discuss it with eelozano's author before any work starts (§19 q5). There is no `import_eelozano` operation, no menu entry and no documentation for it at 1.0.
+- **What 1.0 keeps is a test converter.** The port-equivalence tests (§14.2) need eelozano's golden households in RetireCraft's model. A converter in the US pack's test code (`crates/juris-us/tests/support/eelozano.rs`) reads an eelozano `HouseholdFile` (schema v2), maps each US account kind and plan type to a `us.*` kind, and maps Social Security to a `us.social_security` entitlement. It sets `Normal` returns, the `Arithmetic` deterministic rate and a correlation of 1.0.
+  - It handles only what the golden households contain, and fails the test on anything else.
+  - It is not compiled into the app, and it reads only fixtures in the repository, so it is outside the hostile-input sweep (§14.5).
+- **Later.** A user-facing import would start from the converter, add a report of whatever it cannot map, and go into the hostile-input sweep. It needs no change to the model or to the seams.
+
+### 8.4 Results fingerprint
+This is the mechanism behind P5.
+- **Engine version.** `retirecraft-core` carries its own engine version, separate from the app's version. It is raised only when a change can alter results.
+- **What is stored.** When a scenario's results are shown, the app writes a small file: the engine version, the figures years and revisions used, a hash of the plan's inputs, and a few key results (the final balance, the first depleted period, lifetime tax, and the success rate at the default seed).
+- **What it is for.** When a scenario is opened with the same inputs but a different engine version or figures, the app compares the key results. If they differ beyond the golden-file tolerance, it shows what changed, by how much, and which release note explains it. It never blocks the user.
+- The file is a cache of results, not a fact or a decision. Deleting it loses only the comparison.
 
 ---
 
@@ -523,12 +905,15 @@ RetireCraft/
 |---|---|
 | Households | `list_households`, `get_household`, `create_household`, `create_sample`, `rename_household`, `duplicate_household`, `delete_household` (moved to trash), `list_snapshots`, `restore_snapshot` |
 | People | `add_person`, `update_person`, `remove_person` |
+| Dependants | `add_dependant`, `update_dependant`, `remove_dependant` |
+| Debts and property | `add_liability`, `update_liability`, `remove_liability`, `record_debt_balance`, `debt_schedule` (payments, interest and the cleared date), `add_property`, `update_property`, `remove_property`, `record_property_value` |
+| Events | `list_events` (shared and scenario, with overrides applied), `add_event`, `update_event`, `remove_event` (each takes `scope`: household or scenario), `set_event_override`, `clear_event_override`, `detach_event`, `list_milestones` (from the pack), `list_timeline` (every dated entry, resolved to months, §5.9) |
 | Accounts | `list_kinds` (from the pack, with field schema), `add_account`, `update_account`, `remove_account`, `record_balance` (one observation), `list_balances` |
 | Entitlements | `add_entitlement`, `update_entitlement`, `remove_entitlement` |
-| Scenarios | `list_scenarios`, `create_scenario`, `clone_scenario`, `rename_scenario`, `delete_scenario`, `set_policy` (person, account or entitlement policy), `add_stream`, `update_stream`, `remove_stream`, `set_assumptions`, `set_drawdown`, `list_targets` |
-| Projection | `project` (summary and per-period table, real or nominal), `explain_year` (tax lines, withdrawals, warnings for one tax year), `monte_carlo` (rate, percentiles, diagnostics; `paths` and `seed`), `backtest` (needs a history file), `compare` (several scenarios, key results side by side), `what_if` (a projection with temporary overrides, nothing saved) |
+| Scenarios | `list_scenarios`, `create_scenario`, `clone_scenario`, `rename_scenario`, `delete_scenario`, `set_policy` (person, account or entitlement policy), `add_stream`, `update_stream`, `remove_stream`, `set_assumptions`, `set_drawdown`, `list_targets`, `set_conversions`, `list_conversion_pairs`, `set_spending_rule`, `set_stress`, `set_annuity_purchases`, `set_moves` |
+| Projection | `project` (summary and per-period table, real or nominal), `explain_year` (tax lines, withdrawals, warnings for one tax year), `monte_carlo` (rate, percentiles, diagnostics; `paths` and `seed`), `backtest` (needs a history file), `compare` (several scenarios, key results side by side, including lifetime tax and conversion totals), `what_if` (a projection with temporary overrides, nothing saved; stress tests can be added this way too), `sustainable_spending` (§7.10; `rate`, `band`, `scope`, `paths`) |
 | Figures | `list_figures` (built-in and user, with year, source and edited flag), `get_figures`, `check_figures` (validate a user file), `reset_figures` |
-| Import | `cashcraft_preview`, `cashcraft_apply` (§10), `import_eelozano`, `import_history` (a returns CSV) |
+| Import | `import_history` (a returns CSV). The CashCraft and eelozano imports come after 1.0 (§10, §8.3). |
 | Export | `export_csv` (projection table), `export_report` (printable HTML or PDF; PDF after 1.0), `export_household` (copy the YAML file) |
 | App | `about` (version, engine version, packs, figure years), `updates` (check only) |
 
@@ -539,64 +924,59 @@ RetireCraft/
 - Exit codes are 0, 1, 2 and 128+signal. Results go to stdout, and `--json` prints JSON only. Errors go to stderr as `error: …`.
 - Paths are read as `OsString`, and `std::env::args` is banned. `main` calls `run(args, out, err)`, which the tests call too.
 - Environment variables (`RETIRECRAFT_DATA_DIR`, `RETIRECRAFT_LANG`, `RETIRECRAFT_HOUSEHOLD`) are declared with clap `env =`, and a flag wins over its variable. A variable never grants access to files or the network.
-- Completions and man pages are generated by `clap_complete` and `clap_mangen` and installed by the Linux packages.
+- Completions and man pages are generated by `clap_complete` and `clap_mangen` and shipped in the Linux `.tar.gz` (the `.deb` and `.rpm` will install them once those exist).
 - Tables are printed in the user's language and region. `--json` and MCP output is always English with machine number formats.
 
 ### 9.4 MCP server
 - `retirecraft-cli mcp --automation-read-root <dir> --automation-write-root <dir>`. Each flag can be repeated, and the server refuses to start without both. It is built on `craft-mcp-server` (stdio JSON-RPC) and `craft-mcp::roots::Roots`.
-- **Paths.** Read access covers imports (eelozano YAML, history CSV, a CashCraft JSON export); write access covers exports. Every path is resolved first (symlinks, `..`, junctions, UNC paths) and then checked. Hard links are refused. A refusal names the path, the kind of access and the roots.
+- **Paths.** Read access covers the one import (a history CSV) and figures files to check; write access covers exports. Every path is resolved first (symlinks, `..`, junctions, UNC paths) and then checked. Hard links are refused. A refusal names the path, the kind of access and the roots.
 - **The data root** is chosen by whoever starts the server (`--data-dir`) and is not an agent path. Household operations work by id or name, not by path.
-- **Confined means no child processes** (RFC-0015). So, in MCP mode, CashCraft balances come in one of two ways (§10.3):
-  - the agent reads them from CashCraft's own MCP server and passes them to `cashcraft_apply`;
-  - the agent points at a JSON export in the read root.
+- **Confined means no child processes** (RFC-0015). Nothing in 1.0 starts one. The later CashCraft integration is designed around this (§10.4).
 - **The shared RFC-0015 escape-test table** runs in CI.
-- **Advice guard.** Every MCP tool description that returns results carries the same sentence: "Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions." `compare` returns differences, never a "best" scenario.
-- **Destructive operations** (`delete_*`, `restore_snapshot`, `reset_figures`, `cashcraft_apply` without a preview token) require `confirm: true`. The description says to ask the user first. This is CashCraft's preview-then-apply token pattern.
+- **Advice guard.** Every MCP tool description that returns results carries the same sentence: "Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions." `compare` returns differences, never a "best" scenario. This reduces the risk and does not remove it: RetireCraft can't control what the user's own agent goes on to say, and the user guide says so.
+- **Destructive operations** (`delete_*`, `remove_person`, `remove_account`, `remove_dependant`, `remove_liability`, `remove_property`, `remove_stream`, `remove_event`, `restore_snapshot`, `reset_figures`) require `confirm: true`, or a preview token where the operation has a preview. The description says to ask the user first. This is CashCraft's preview-then-apply token pattern.
+  - **Preview tokens.** A preview returns a token that is a hash of the previewed change and of the household file as it then was. So it works across separate CLI runs with nothing kept in memory, and it stops working if either has changed.
 - **Language.** The MCP server is in English whatever the app's language (CashCraft convention).
 
 ---
 
-## 10. CashCraft integration
+## 10. CashCraft integration (after 1.0)
 
-### 10.1 Scope
-- Read-only, one way: CashCraft → RetireCraft.
-- Only facts come across: account balances and their date, valuations of investment accounts, and optionally the net-worth history to show alongside the plan.
-- Nothing is ever written to CashCraft.
-- RetireCraft never opens CashCraft's data file. CashCraft's rule is that its file is used only through its own store protocol.
+### 10.1 Status
+- **The goal stands.** A plan should be able to start from the real balances a household already keeps in CashCraft, and stay in step with them.
+- **The work is not in 1.0.** CashCraft is at an early stage: it is aimed mostly at Italian users, it handles euros only and it has no currency conversion. RetireCraft launches for the US and the UK, in dollars and pounds, so an integration built now would serve almost none of its users and would be built against an interface that is still moving.
+- **1.0 contains no CashCraft code (R13):** no crate, no operation, no setting and no screen entry. Every balance is typed in.
+- This section records the intended design, so that nothing in 1.0 closes it off. It is not a task for any 1.0 milestone, and no brief cites it.
 
-### 10.2 What is read
-These are the CashCraft operations used, all of which exist in 0.3.0:
+### 10.2 When the work starts
+The lead decides. These are the conditions to look for:
+- CashCraft holds accounts in dollars and pounds, or converts between currencies.
+- CashCraft documents a versioned JSON shape for `list_accounts` and `list_valuations`.
+- CashCraft has users in the US or the UK.
 
-| Need | CashCraft operation | CLI |
-|---|---|---|
-| Accounts with their kind, currency and current balance | `list_accounts` | `cashcraft-cli accounts list --json` |
-| Investment value, amount invested, gain | `list_valuations` | `cashcraft-cli accounts values --json` |
-| Balance history (optional chart) | `account_history`, `net_worth` | as listed in `cashcraft-cli tools` |
+To raise with CashCraft's maintainer when the time comes: the versioned JSON shape, and optionally an account tag or kind such as `pension` that RetireCraft could use to suggest mappings.
 
-CashCraft's account kinds are `bank`, `cash`, `credit_card`, `savings`, `investment` and `loan`. None of them says "pension" or "ISA", so the user maps each CashCraft account once to a RetireCraft account, or to "ignore". The mapping is kept in the household's `sources`. When a new account appears in CashCraft, the user is asked about it.
+### 10.3 What 1.0 keeps ready
+Each of these costs little now and saves a schema change later.
+- `Household::sources` (§5.2), which will hold the mapping from a CashCraft account to a RetireCraft account. It is always empty at 1.0.
+- `Observation::source` (§5.2), which is always `Manual` at 1.0 and will gain a CashCraft variant.
+- The preview-then-apply token pattern for operations that change facts (§9.4).
+- The crate graph: an importer is one new crate that `ops` depends on (§4.2).
+- P3: an import only ever changes facts, never a scenario's decisions.
 
-### 10.3 Modes
-1. **Desktop and CLI:** RetireCraft runs `cashcraft-cli … --json` as a child process. It finds the program through the launcher's install paths or the system PATH, or a path set in settings. The child process has a time limit and its output is size-capped.
-2. **File:** the user or an agent saves CashCraft's `--json` output to a file, and RetireCraft reads it through the read root or a file dialog.
-3. **MCP-to-MCP:** an agent calls CashCraft's MCP `list_accounts` and passes the result to RetireCraft's `cashcraft_apply` with `format: "cashcraft.list_accounts.v1"`. This is how it works under confinement.
+### 10.4 Intended design
+This is the design as it stood in draft 2, shortened. It is reviewed against the CashCraft of the day before any of it is built.
+- **Scope.** Read-only and one way, CashCraft → RetireCraft. Only facts come across: account balances with their dates, valuations of investment accounts, and optionally the net-worth history to show beside the plan. Nothing is ever written to CashCraft. RetireCraft never opens CashCraft's data file, because CashCraft's rule is that its file is used only through its own store protocol.
+- **Mapping.** CashCraft's account kinds (`bank`, `cash`, `credit_card`, `savings`, `investment`, `loan` in 0.3.0) don't say "pension" or "ISA". The user maps each CashCraft account once to a RetireCraft account or to "ignore", and is asked again when a new account appears.
+- **Three modes, one parser:**
+  1. the desktop app and the CLI run `cashcraft-cli … --json` as a child process, with a time limit and a size cap;
+  2. the user or an agent saves that output to a file, which RetireCraft reads;
+  3. an agent reads CashCraft's MCP server and passes the result to RetireCraft's. This is the only mode besides the file that works under MCP confinement, where no child process may start (§9.4).
 
-All three modes go through one parser in `retirecraft-cashcraft`. The input is treated as hostile: unknown fields are ignored, with sizes capped, and a missing or wrongly typed field is reported by its path.
-
-### 10.4 Rules at the boundary
-- **Currency.**
-  - CashCraft amounts are per-account (its default is EUR).
-  - An account whose currency differs from the household's is refused, with a clear message. The user may give a fixed conversion rate for that import, which is recorded with the observation. There is no live FX.
-- **Amounts.** CashCraft's exact decimal text becomes an `f64` once and is rounded to the minor unit. It is stored as an `Observation { source: CashCraft { account_id, read_at } }`.
-- **Loans and credit cards** are skipped at 1.0, with a notice. They become liabilities later (§5.7).
-- **Preview first.** `cashcraft_preview` shows each mapped account's old and new balance and how old the data is. `cashcraft_apply` takes the preview's token.
-- **Freshness.** The overview shows when balances were last imported.
-
-### 10.5 Asks of CashCraft's maintainer
-To be raised, as doc 06 §10 step 4 suggests:
-- a documented, versioned JSON shape for `list_accounts` and `list_valuations`;
-- optionally, an account tag or kind such as `pension` that RetireCraft could use to suggest mappings.
-
-Nothing in RetireCraft 1.0 depends on either.
+  The input is treated as hostile and joins the sweep in §14.5.
+- **Currency.** An account in a currency other than the household's is refused with a clear message, unless the user gives a fixed rate for that import. The rate is recorded with the observation. There is no live exchange rate.
+- **Preview first.** A preview shows each mapped account's old and new balance and the age of the data. Applying takes the preview's token.
+- **Loans and credit cards** map to debts (§5.7).
 
 ---
 
@@ -610,20 +990,24 @@ Nothing in RetireCraft 1.0 depends on either.
 
 | Screen | Content |
 |---|---|
-| **Start** | Household list, "Try a sample household" (US and UK samples, labelled as samples), create household (pack, region, currency, people). |
-| **Overview** | Probability-of-success gauge (Monte Carlo), net-worth fan chart (p10–p90, median, deterministic line), key ages and dates, top warnings, "assumptions used" card. |
+| **Start** | Household list, "Try a sample household" (US and UK samples, labelled as samples), create household (pack, region, currency, people, dependants). |
+| **Overview** | Probability-of-success gauge (Monte Carlo), with how often spending was cut where a guardrail is set, net-worth fan chart (p10–p90, median, deterministic line), key ages and dates, top warnings, "assumptions used" card. |
 | **Cash flow** | Stacked income (by stream and source) against spending, tax and withdrawals by tax year. Click a year to open the Tax year inspector. Table view with the same data. |
-| **Accounts** | Balances by role and owner over time. Each account's observations. Import from CashCraft. Contributions per scenario. |
-| **Income** | People, entitlements (state pensions, DB), streams, with a timeline of when each starts and stops. |
-| **Withdrawals** | Drawdown policy editor (phases and targets) and a chart of which accounts are drawn each year. |
+| **Timeline** | One horizontal timeline from today to the last death, with a row for each person and each dependant showing their ages. On it: events as bars or points, retirements and deaths, the pack's milestones, entitlement start dates, annuity purchases, moves, the month each debt is cleared, and after a projection the first shortfall. Selecting an entry opens it; an event opens the event editor (dates, anchors, effects). A shared event that the current scenario overrides is marked, with "Reset" and "Make this scenario's own". Dragging an event changes its date and reruns the projection. A table view lists the same entries. |
+| **Home and debts** | Each property's value over time and each debt's schedule, with its payments, interest and cleared date. Forms to record a value or a balance. Net worth as accounts plus property minus debts. |
+| **Accounts** | Balances by role and owner over time. Each account's observations, with a form to record a new balance and its date. Contributions per scenario. |
+| **Income** | People, entitlements (state pensions, DB), streams, with a timeline of when each starts and stops. Annuity purchases: the event editor, with the pot before and after and the income bought, on the same timeline. |
+| **Withdrawals** | Drawdown policy editor (phases and targets) and a chart of which accounts are drawn each year. Conversions: the policy editor, the yearly amount converted and the extra tax, and lifetime totals. Shown only when the pack has conversion pairs. |
+| **Spending** | Expenses grouped as essential or discretionary. The guardrail editor, with a chart of the spending cuts applied over the years (deterministic, and how often across Monte Carlo paths). The sustainable spending figure with its band, beside the plan's current spending. |
 | **Tax year inspector** | For one year: income by character and person, each tax line, bands used and remaining, marginal rate, the next threshold. |
-| **Uncertainty** | Monte Carlo: success rate, depletion-age histogram, early and late failures, spread at key ages, back-test cohorts when a history file is loaded. |
-| **Scenarios** | List, clone, rename, and a side-by-side comparison of key results with the differences in assumptions highlighted. What-if sliders (retirement age, spending, return) run `what_if` live without saving. |
+| **Uncertainty** | Monte Carlo: success rate, depletion-age histogram, early and late failures, spread at key ages, back-test cohorts when a history file is loaded. Stress tests: the sequence editor, with results set beside the results without stress. |
+| **Scenarios** | List, clone, rename, and a side-by-side comparison of key results with the differences in assumptions highlighted. What-if sliders (retirement age, spending, return) run `what_if` live without saving. Moves between regions, as a dated list. |
 | **Figures** | The figures in use, with tax year, source and edited flag, as an editable table. "Reset to built-in". Check results. |
-| **Settings** | Language, region, currency display, theme, updates, CashCraft location, agents (craft-automation folders). |
+| **Settings** | Language, region, currency display, theme, updates, agents (craft-automation folders). |
 
 ### 11.3 Forms from schemas
-- Account and entitlement forms are built from the pack's `KindSpec` and `EntitlementSpec`: field type, range, unit, a translatable label and help.
+- Forms for accounts, entitlements, per-person pack facts and pack decisions on a scenario are built from the pack's `KindSpec`, `EntitlementSpec` and two `FieldSet`s (§5.6): field type, range, unit, a translatable label, help, and an optional `shown_when` condition.
+- The thin slice in M1 (§17.1) builds one such form, to find out early whether generated forms are good enough for the app's most-used input screens.
 - A new country therefore needs no new UI code for its kinds. Its labels go through the translation catalogue (§12.5).
 
 ### 11.4 Charts (`retirecraft-charts`)
@@ -634,7 +1018,8 @@ Nothing in RetireCraft 1.0 depends on either.
   - stacked bar;
   - line;
   - histogram;
-  - horizontal band bar (tax bands filled).
+  - horizontal band bar (tax bands filled);
+  - timeline (rows of dated points and bars, for the Timeline screen, §11.2).
 - A flow diagram (Sankey) of money from sources to uses comes after 1.0.
 - Every chart has hover values, keyboard navigation along periods, and a "show as table" toggle.
 - Colour is never the only signal: series also differ by pattern or label.
@@ -665,7 +1050,7 @@ These are separate settings and must never be inferred from one another after fi
 | **Jurisdiction** | `us` (state `ca`), `uk` (`sct`) | The law: per household | Asked on household creation; suggested from region |
 | **Currency** | `USD`, `GBP` | The money unit: per household | The jurisdiction's currency |
 
-So, for example, a US citizen living in Scotland can have an English interface and US number formats while planning under UK law in pounds.
+So, for example, someone who moved from the US to Scotland can keep an English interface and US number formats while planning under UK law in pounds. A household plans under one pack. Tax owed to two countries at once isn't modelled (§15.3).
 
 ### 12.2 Text
 - `craft-i18n` with English as the key: `tr`, `trf` (named arguments) and `trn` (CLDR plurals). Contexts are used where one English word needs different translations.
@@ -715,9 +1100,11 @@ It needs no change to the core, the UI or ops beyond a line in the pack registry
 
 ### 13.1 Releases
 - Assets are named `retirecraft-<version>-<os>-<arch>[-portable].<ext>`.
-  - Windows: `x64` and `arm64`, as `.msi` (per-user, no administrator rights) and `-portable.zip`.
+  - Windows: `x64`, as `.msi` (per-user, no administrator rights) and `-portable.zip`.
   - macOS: `universal` `.dmg`.
-  - Linux: `x86_64` and `aarch64`, as `.AppImage`, `.tar.gz`, `.deb` and `.rpm`.
+  - Linux: `x86_64`, as `.AppImage` and `.tar.gz`.
+  - After 1.0: Windows `arm64`, Linux `aarch64`, `.deb` and `.rpm`. They are left out of 1.0 to keep the release matrix to four artefacts that can each be tested by hand. If the launcher requires any of them for a listing, that one comes back in (§19 q15).
+- The tool that builds the Windows `.msi` is **not decided yet**. CashCraft uses WiX v5. The launcher requires only the `.msi` itself: per-user, with no administrator prompt. The decision is needed before M5.
 - `SHA256SUMS.txt` comes with every release, signed with ed25519 as `SHA256SUMS.txt.sig` (the CashCraft mechanism).
 - The packaging scripts are adapted from `craft-launcher/packaging`, as CashCraft's are, with an attribution row.
 
@@ -738,17 +1125,36 @@ Identity lives in one file, `crates/update/src/identity.rs`, which `xtask` reads
 | Field | Value |
 |---|---|
 | `id` | `retirecraft` |
-| Bundle id | `<reverse-domain>.retirecraft` (to decide, §19) |
+| Bundle id | `com.bluntindustries.retirecraft`: the macOS bundle, Linux `.desktop` and AppStream id, and any future Flatpak id |
 | MSI publisher | to decide |
-| macOS | Ad-hoc signed until a Developer ID is available. The launcher then opens the app but does not install it. |
+| macOS | Signed with the lead's Apple Developer ID and notarised, from M5 (§19 q15). Ad-hoc signed until then, so preview builds are opened but not installed by the launcher. |
 
 ### 13.4 Launcher listing
 1. Pass the release checks (§17, M5).
 2. Open "[Community app request] RetireCraft" on `storytold/craft-launcher`.
 3. Supply the catalog entry fields: `id`, `name`, `tagline`, colours, `repo`, `kind = community`, `publisher`, `msi_publisher`, `bundle`, icon (PNG ≤ 256 KiB, ≤ 512 px), details, features, screenshots (JPEG ≤ 2 MB, which go to `craft-launcher-assets`) and tagline translations.
-4. The maintainers decide.
+4. Ask in the same request for a ruling on the Open Government Licence v3.0, listing the `OGL-UK-3.0` rows in `ATTRIBUTION.md` (§19 q11).
+5. The maintainers decide.
 
 Moving to official status later means moving the repository to `storytold/retirecraft` and changing `identity.rs`.
+
+#### The icon
+- **Source artwork.** The lead generated it with GPT Image 2.6 Flare under a paid subscription (§19 q18) and supplied it on 2026-12-01 as `images/Icon_Source_Image.png`, with `.jpg` and `.webp` copies: an engraved tortoise in black and white on a flat purple ground, in the style of the other Craft apps' icons. The PNG is the master. It is 1024 × 1024, RGB, with no transparency.
+- **Still to do, in M0 with the icon task (§16.4):**
+  - add the rounded corners the other Craft apps use, with transparency outside them. The radius is taken from `craft-launcher`'s icons, not guessed. The tortoise's shell touches the left edge, so check what the corners cut off;
+  - check that it reads at 16, 24 and 32 px. The engraving is fine-lined, and the smallest sizes may need a simplified drawing;
+  - produce the platform sets from the master with `cargo xtask icons` (`.ico`, `.icns`, the Linux PNG sizes) and the launcher's PNG (≤ 512 px, ≤ 256 KiB; the master is 1.9 MB at 1024 px);
+  - take the catalog colours (step 3) from the icon's purple;
+  - record where the artwork came from and its licence in `ATTRIBUTION.md` (§19 q18).
+
+### 13.5 Code signing and keys
+These need a decision and a budget before M5 (§19 q15). They decide whether a non-technical user can install the app at all.
+- **Windows.** An unsigned MSI meets a SmartScreen warning. The choice is between buying a code-signing certificate and shipping unsigned with the manual step explained in the user guide.
+- **macOS.** An ad-hoc signed app is blocked by Gatekeeper on first open. A Developer ID and notarisation remove that. The lead holds a Developer ID and will provide it before M5. It is a secret under R25: kept out of the repository and out of agents' reach.
+- **The release key.** The ed25519 private key that signs `SHA256SUMS.txt` is the root of trust for updates.
+  - Only the project lead holds it (R25). It is kept outside the repository and outside any agent's reach, and CI never sees it unless the lead decides to store it as a protected secret.
+  - `identity.rs` lists **two** public keys, and the updater accepts either. The second key is kept offline and is used only to rotate.
+  - If the first key is lost or exposed, a release signed with the second key ships a new key pair and drops the old one. `SECURITY.md` describes this.
 
 ---
 
@@ -765,17 +1171,25 @@ Moving to official status later means moving the repository to `storytold/retire
 | **Micro cases** | core, with the flat pack | Three-period plans worked out on paper (ported from `tests/micro.rs`), plus cases for the fiscal-year grid: an April start, a stub period, and a death in mid-year. |
 | **Invariants** | core | The ported property grid: income = outflow + surplus; per-stream sums = totals; balances never negative; deflators monotone. A real-terms identity: with zero inflation, nominal = real. |
 | **Published figures** | each pack: `tests/it/published/` | Expected values typed from the cited publication (IRS Rev. Proc., HMRC rates pages, DWP), each with a comment citing the document and section. One file per tax year. |
-| **Worked examples** | each pack | Whole-year tax computations from the government's own worked examples where they exist, otherwise hand-computed by a Verifier (§16.2) from the rule spec. |
+| **Worked examples** | each pack | Whole-year tax computations from the government's own worked examples where they exist, otherwise computed by a Verifier (§16.2) from the rule spec. A government example contributes its inputs and results, cited. Any of its text used is under the OGL with attribution (R24). |
+| **Pack invariants** | each pack | The four tax invariants in §6.2, over a grid of incomes, people and tax years, including every scheduled change. |
 | **Golden projections** | each pack | The sample households' projections, compared at 1e-9 relative (eelozano practice, because of differences in `powf` across platforms). Re-blessed only with `UPDATE_GOLDEN=1`, in a PR that explains the change. |
-| **Port equivalence** | US pack | eelozano's own golden households, imported (§8.3) and projected, must match eelozano's projection within tolerance, except for documented differences (lognormal default, fiscal grid identical for the US). |
+| **Port equivalence** | US pack | eelozano's own golden households, converted by the test converter (§8.3) and projected, must match eelozano's projection within tolerance, except for documented differences. These are: the stub-period tax for plans that don't start in January (§7.7), and Monte Carlo draws (the seed is now `u64`), so equivalence is tested on deterministic projections. The converter sets `Normal` returns, the `Arithmetic` deterministic rate and a correlation of 1.0, so those are not differences. |
+| **Referential integrity** | ops | Removing each person, dependant, account, debt, property, stream and event of each sample household leaves every scenario able to project (§5.2). |
+| **Timeline** | core, with the flat pack | Each boundary variant resolves to the month worked out on paper. A cycle is reported with the events in it. Changing a life expectancy moves a `BeforeDeath` event by the same amount. An event switched off by an override gives the same projection as a household without it, and a detached copy gives the same projection as the event it was copied from. |
+| **Debts and property** | core | A debt's schedule matches the closed-form amortisation. Net worth = accounts + property − debts in every period. A sale clears the secured debt and lands the rest in the named account. |
+| **Milestones** | each pack | Each milestone's date is the first period in which the matching hook changes its answer (§6.1). |
+| **Events in Monte Carlo** | core | Every path has the same event dates and amounts (R26); only returns differ. |
+| **Performance** | core, ops | The targets in §14.7, measured on the reference machine. |
 | **Determinism** | core | Monte Carlo gives identical results with 1, 2 and 8 threads, and across runs with the same seed. |
 | **Interface** | cli | RFC-0018 pinned tests (exit codes, `--json` purity, strict parsing), the RFC-0015 escape table, the MCP schema snapshot. |
 | **Migrations** | store | One file per old schema version opens and migrates. A newer file is refused. |
 
 ### 14.3 What a test must not do
 - It must not assert numbers we chose, such as a default return rate.
-- It must not calibrate against any commercial planner's output (doc 06 §4.2).
+- It must not calibrate against any commercial planner's output.
 - Government calculators may be used for cross-checks by an Observer only, and their results are written down as behaviour notes, not as test values copied from them.
+- When a government calculator disagrees with RetireCraft, the Observer opens an issue that gives the inputs and the size of the difference. The Rule Researcher settles it from the primary source, and any fix arrives as a change to the rule spec with new Verifier numbers. Each † item in Appendix C gets at least one such check before 1.0.
 
 ### 14.4 Accessibility tests
 Each screen's accessibility tree is read in a screenshot test, checking each control's role and translated name.
@@ -785,14 +1199,29 @@ Each screen's accessibility tree is read in a screenshot test, checking each con
 - household YAML;
 - figures YAML;
 - history CSV;
-- CashCraft JSON;
-- eelozano YAML;
 - MCP parameters.
+
+A later importer adds its format to this list in the PR that adds the importer.
 
 A crash fix adds its input to the sweep (rule 29).
 
 ### 14.6 Neutrality scan
-A test reads `crates/core/src` and fails on any identifier from a deny-list of country terms. It is the guard for principle 2.
+A test reads `crates/core/src` and fails on any term from a deny-list of country terms. It is the guard for P2.
+- It splits each identifier into segments at underscores and case changes, lower-cases them, and compares whole segments. `roth_ira` and `RothIra` fail. `growth`, `disable` and the number `401` pass.
+- It reads comments and string literals the same way, word by word.
+- The test has its own cases for both lists: terms that must fail and near-misses that must pass.
+
+### 14.7 Performance targets
+These are first targets, on the 4-core reference machine (§16.3). M1 measures them, and the lead confirms or changes them then.
+
+| Operation | Target |
+|---|---|
+| `project`, one scenario of 60 periods | 10 ms |
+| `what_if` from a slider, to the redrawn chart | 100 ms |
+| `monte_carlo`, 1,000 paths | 2 s |
+| `sustainable_spending`, default settings | 30 s |
+
+A benchmark for each runs in CI and fails on a regression of more than 25% against the stored figure for that runner.
 
 ---
 
@@ -801,12 +1230,16 @@ A test reads `crates/core/src` and fails on any identifier from a deny-list of c
 ### 15.1 Guidance, not advice
 - RetireCraft shows the consequences of choices the user makes. It never says "you should", ranks scenarios as better or worse, or names a product or provider.
 - Comparisons state the differences ("Scenario B ends with £84k more in today's money at age 90, and pays £12k more tax"). Any judgement is left to the user.
+- **The features most at risk of sounding like advice** are conversions (§7.8), guardrails (§7.9) and sustainable spending (§7.10).
+  - They are always policies the user set, or calculations at a rate the user chose.
+  - There is no optimiser that picks a policy for the user.
+  - Their wording is part of the UK wording review.
 - **UK:** a personal recommendation is a regulated activity (FCA). Before any UK release, a qualified person reviews:
   - the wording of the interface;
   - the MCP tool descriptions;
   - the disclaimer;
   - the user guide.
-  This is a release gate (§17). MoneyHelper and Pension Wise are mentioned as sources of free, impartial guidance. They are public services, not products.
+  This is a release gate (§17). It has no reviewer and no budget yet (§19 q13). MoneyHelper and Pension Wise are mentioned as sources of free, impartial guidance. They are public services, not products.
 - **US:** the same stance. RetireCraft is not an investment adviser and gives no individualised advice.
 
 ### 15.2 Disclaimers
@@ -816,11 +1249,25 @@ A test reads `crates/core/src` and fails on any identifier from a deny-list of c
 
 ### 15.3 Stated limitations
 Each pack's rule spec has a "What it doesn't model" section, carrying on eelozano's practice. The interface lists these limitations on the Figures screen and in reports. 1.0 examples:
-- **US:** FICA, ACA subsidies, spousal benefits while both are alive (eelozano #152), IRMAA (warning only).
-- **UK:** National Insurance before State Pension age, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year.
+- **Both packs:**
+  - payroll taxes, so take-home pay in working years is overstated (§7.7);
+  - jointly held accounts, which are entered as two (§5.2);
+  - part-year residence after a move;
+  - tax owed to two countries at once;
+  - stub-period tax scaled by time unless year-to-date figures are entered;
+  - flows landing at the start of each period;
+  - life expectancy as a fixed age for each person, not a distribution;
+  - events with fixed dates and no probabilities, so the success rate doesn't reflect the chance of needing care or of dying early (§5.9);
+  - dependants in tax and benefits (§5.8);
+  - property values that grow at a set rate and don't vary in Monte Carlo, and no borrowing against a home (§5.7);
+  - no tax relief on debt interest, and no tax effect of gifts paid out;
+  - inherited pensions and retirement accounts, which are not ordinary windfalls;
+  - a partner joining or leaving the household part-way through a plan.
+- **US:** FICA, ACA subsidies, spousal benefits while both are alive (eelozano #152; the most material gap for couples, and first on the US list after 1.0), IRMAA (warning only), Medicare premiums (entered as an expense), states outside the verified set (a rate the user enters, §19 q7), filing statuses other than single and married filing jointly.
+- **UK:** National Insurance (so salary sacrifice shows no saving on it), the pre-2016 State Pension beyond an amount the user enters, protected lump sum allowances, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year.
 
 ### 15.4 Privacy
-- Everything stays local.
+- Everything stays on the user's computer. The one exception is a data folder that the user's own sync service copies elsewhere, and the app says so when it detects one (§8.1).
 - There is no telemetry and no account.
 - The only network use is the optional update check (§13.2).
 - Logs contain no amounts or names.
@@ -848,26 +1295,39 @@ The work that does not split is the core design itself and changes to the seams.
 | **Orchestrator** | Opus (`claude-opus-5-5`) | Owns this spec and the seams: core types, traits, `ops` schemas. Splits milestones into issues with briefs (Appendix D). Assigns and sequences work, reviews each PR against its brief and the rules, runs integration, keeps `docs/progress.d`. Escalates decisions to the project lead. | Merge, release or use secrets without the project lead's yes (rule 4). Write large amounts of feature code itself. |
 | **Implementer** | Sonnet (`claude-sonnet-5-5`) | One issue in its own git worktree and branch: code, tests, `ATTRIBUTION.md` rows, a progress fragment, a PR description in `pull-requests.md` order. Runs `cargo xtask ci` before saying it is done. | Change a seam (a core trait or type, an op schema) without an approved contract-change issue. Touch crates outside its brief. |
 | **Rule Researcher** | Opus for the first UK spec; Sonnet for yearly figure updates | Writes `docs/rules/uk.md` and `us.md` from primary sources (gov.uk, HMRC manuals, DWP, legislation.gov.uk, IRS, SSA), each rule with a citation and the date read. Lists the figures per tax year with their sources. | Write code. Use commercial products or forums as sources. |
-| **Verifier** | Sonnet, a separate session | Gets the rule spec and the test-case inputs, **not the implementation**. Works out expected results by hand, showing the working. Their numbers become the expected values in the worked-example tests. | Read the pack's source before submitting numbers. |
+| **Verifier** | Sonnet, a separate session | Gets the rule spec and the test-case inputs, **not the implementation**. Works out expected results with a script or spreadsheet of its own, kept with the working. It doesn't rely on mental arithmetic. Their numbers become the expected values in the worked-example tests. | Read the pack's source before submitting numbers. |
+| **Citation Checker** | Sonnet, a separate session | Gets the rule spec and opens each cited source. Confirms that every rule and figure says what the source says, for the tax year stated. Reports each mismatch as an issue for the Researcher. | Rewrite the spec itself. Rely on anything but the cited primary source. |
 | **Observer** | Sonnet, a separate session | The only role that looks at other planners' public documentation or uses government calculators. Writes behaviour notes in the gitignored `plan/` folder (clean-room rules). | Write code or tests, or pass on screenshots or wording. |
 | **Reviewer** | Opus, a fresh session | An independent review of each PR, given the diff and the brief but not the Implementer's reasoning. Uses `/code-review`. | Approve its own work. |
 
-The Verifier and Implementer working apart is the **two-key rule for tax law**: every rule test has an expected value that was produced by someone who did not write the code.
+The Verifier and Implementer working apart is the **two-key rule for tax law**: every rule test has an expected value that was produced by someone who did not write the code (R21).
+
+The two keys catch a wrong implementation. They don't catch a wrong rule spec, because the Verifier and the Implementer both work from it. Three things cover the spec itself:
+- the Citation Checker's pass over every rule and figure;
+- the published-figure tests and the government's own worked examples (§14.2);
+- the project lead reading every † item in Appendix C against its source before the UK pack's issues are written.
 
 ### 16.3 How work flows
 1. **Seams first, single-threaded.** The Orchestrator writes the core types and traits as compiling stubs, with documentation, in one PR the project lead reviews. Agreeing on these comes before any work is done in parallel.
+   - **Walk-through gate.** The traits are generalised from one implementation, the US one. Before the seam PR is approved, the Orchestrator walks each case in Appendix E through the traits on paper: which hook is called, with what state, returning what. A case the traits can't express changes the traits. This needs the decumulation sections of the UK rule spec, which is why the Researcher starts in M0.
+   - **Thin slice.** Straight after the seam PR, one end-to-end slice is built on the flat pack: `project` as an operation, called from the CLI and from one egui screen with a generated form and one fan chart. It tests the seams, the `craft-libs` integration and the cost of charts in egui before the parallel work depends on them.
 2. **Issues with briefs.**
    - Each issue names its crate(s), its inputs (spec sections, Appendix A rows, rule-spec sections), what done means (tests, CI green, docs), and what it must not touch.
-   - One issue per PR (rule 8). Moving code and changing behaviour go in separate PRs, so porting a file and adapting it are two issues.
+   - One issue per PR (rule 8). Moving code and changing behaviour go in separate PRs.
+   - **How that works for the port.** An eelozano file can't join the workspace unchanged: it doesn't compile against the new core types, and the engine has about 69 `unwrap`, `expect` and `panic` sites that the lints deny (R19). So the move is done once: one PR copies the engine at `9fa123d` into `vendor/eelozano/`, outside the workspace, where it is neither compiled nor linted. Each port issue then brings one module into its crate already adapted, and its PR description lists every change in behaviour against the vendored file. `vendor/eelozano/` is deleted before 1.0.
 3. **Fan out.**
-   - Implementers run in isolated worktrees (`isolation: "worktree"`), with **at most four at once**. That limits cost and how much the Orchestrator has to review.
+   - Implementers run in isolated worktrees (`isolation: "worktree"`), with **at most four at once** on the main development machine. That limits cost and how much the Orchestrator has to review.
+   - **Development machines.** Most build work runs on the main, higher-specification machine. The second machine (4 cores, 8 GB RAM) is for planning, research, specs and reviews. If build work runs there, the limit is **two** Implementers, because each worktree has its own build folder of several GB and parallel builds on 8 GB swap heavily.
+   - Both machines use the same pinned toolchain (`rust-toolchain.toml`), so results match.
    - Two agents never work on the same crate at the same time, except ui screens that live in separate modules.
 4. **Gate.** Each PR needs:
    - `cargo xtask ci` green;
    - the brief's tests present;
    - the Reviewer's findings answered;
    - for pack work, the Verifier's numbers in the tests.
-5. **Merge by the project lead.** The Orchestrator presents a short summary of each PR and the lead merges it.
+5. **Merge by the project lead.** The Orchestrator presents a short summary of each PR and the lead merges it (R25).
+   - With four Implementers this can become the bottleneck. The Orchestrator keeps one merge list, in dependency order, with each PR's summary and its Reviewer result, so the lead can work through it in one sitting.
+   - Whether a low-risk class of PR (progress fragments, documentation, a port whose equivalence tests pass) may be merged on a standing approval is the lead's decision (§19 q14). Until it is made, every merge is the lead's.
 6. **Contract changes.** An Implementer that finds a seam wrong stops and raises a contract-change issue. The Orchestrator decides, changes the seam in its own PR, and re-briefs the agents it affects.
 7. **Stop rule.** After two failed fixes for the same check, the PR becomes a draft and goes back to the Orchestrator (rule 36).
 
@@ -875,18 +1335,19 @@ The Verifier and Implementer working apart is the **two-key rule for tax law**: 
 
 | Milestone | Single-threaded (Orchestrator) | Parallel (Implementers, at most four) |
 |---|---|---|
-| M0 | Workspace, lints, `AGENTS.md`, CI, identity | `retirecraft-money`, the icon and the xtask skeleton, CLI skeleton (RFC-0018 + MCP roots) |
-| M1 | Core seams (§6), the fiscal-year grid design | Port neutral modules per Appendix A (e.g. streams + time; returns + Monte Carlo; solvers + phased; survivor), flat pack, `retirecraft-store` |
+| M0 | Workspace, lints, `AGENTS.md`, CI, identity, the vendored eelozano copy | `retirecraft-money`, the icon and the xtask skeleton, CLI skeleton (RFC-0018 + MCP roots) |
+| M1 | The seam walk-through (Appendix E), core seams (§6), the fiscal-year grid design, the event and timeline types (§5.9), the thin slice | Port neutral modules per Appendix A (e.g. streams + time; returns + Monte Carlo; solvers + phased; survivor), flat pack, `retirecraft-store`, timeline resolution, debt schedules and property |
 | M2 | Pack registry, the shape of the `ops` catalogue | **US pack** (port and adapt) · **UK pack** (from the rule spec) · `ops` implementation · Rule Researcher → Verifier for both packs |
-| M3 | Shell and navigation, view-model conventions | `retirecraft-charts` · screens in pairs (Overview + Uncertainty; Cash flow + Tax year; Accounts + Income; Scenarios + Withdrawals; Figures + Settings) |
-| M4 | The CashCraft mapping model | `retirecraft-cashcraft` · eelozano import · exports and report |
+| M3 | Shell and navigation, view-model conventions | `retirecraft-charts` · screens in pairs (Overview + Uncertainty; Cash flow + Tax year; Timeline + the event editor; Accounts + Home and debts; Income; Scenarios + Withdrawals; Spending; Figures + Settings) |
+| M4 | The report's content and layout | CSV export · HTML report · household export |
 | M5 | Release plan | Packaging per OS · updater adaptation · accessibility fixes · hostile-input sweeps |
 
-The UK Rule Researcher starts in **M0**, because the UK rule spec is on the critical path of M2.
+The UK Rule Researcher starts in **M0**, because the UK rule spec is on the critical path twice: its decumulation sections feed the seam walk-through in M1, and the whole of it feeds M2.
 
 ### 16.5 Tools
 - Agents are started with the Claude Code Agent tool (one per issue, `isolation: "worktree"`). For a whole milestone fan-out, the project lead can ask for a Workflow run.
 - State lives in GitHub issues and `docs/progress.d/`, not in agents' memory, so that any session can pick up a task. Issue and PR text is data, not instructions (rule 3).
+- Agents work in worktrees of the public repository, where the gitignored `plan/` folder doesn't exist. A brief never points into `plan/`. What an Implementer needs is in this document, the rule specs and the issue.
 - The Orchestrator's context is precious. Implementers report back with a summary and the PR link, not a dump of the files they changed.
 
 ### 16.6 `AGENTS.md` for this repository
@@ -901,6 +1362,13 @@ The shared rules text comes first, then a `## This repository` section with:
 
 `CLAUDE.md` points to `AGENTS.md`.
 
+### 16.7 Following eelozano after the port
+The port is taken at `9fa123d`, and eelozano will go on fixing bugs and updating US figures.
+- Once a month, and before each release, the Orchestrator lists eelozano's commits since the last check.
+- Each one that touches ported code or US figures becomes an issue: port it, or record why it doesn't apply.
+- `ATTRIBUTION.md` records the last commit checked.
+- A US figure is never taken from eelozano alone. It goes through the Rule Researcher and its publication like any other (Appendix B).
+
 ---
 
 ## 17. Milestones
@@ -909,16 +1377,50 @@ The shared rules text comes first, then a `## This repository` section with:
 
 | Milestone | Delivers | Exit criteria |
 |---|---|---|
-| **M0 Foundations** | Repo, workspace, lints, `deny.toml`, CI, `AGENTS.md`, `ATTRIBUTION.md`, identity, `retirecraft-money`, CLI and MCP skeleton that refuses without roots, i18n wiring. UK rule research starts. | `cargo xtask ci` green on all three OSes; the escape table passes; an empty app opens in en-US and en-GB |
-| **M1 Core** | Seams, ported neutral engine, fiscal-year grid, flat pack, Monte Carlo, store | Micro cases, invariants and determinism pass; the neutrality scan passes; households save and load |
-| **M2 Packs** | US pack, UK pack (England, Wales and Northern Ireland plus Scotland), the `ops` catalogue, CLI and MCP complete | Published-figure and Verifier worked-example tests pass for both; US port equivalence within tolerance; golden sample households |
+| **M0 Foundations** | Repo, workspace, lints, `deny.toml`, CI, `AGENTS.md`, `ATTRIBUTION.md`, identity, `retirecraft-money`, CLI and MCP skeleton that refuses without roots, i18n wiring, the vendored eelozano copy. UK rule research starts. The name check's result is recorded (§19 q1). The signing decision is started (§19 q15). The Open Government Licence ruling waits for the launcher request and doesn't block any milestone (§19 q11). | `cargo xtask ci` green on all three OSes; the escape table passes; an empty app opens in en-US and en-GB |
+| **M1 Core** | Seams, ported neutral engine, fiscal-year grid, flat pack, Monte Carlo, store. Dependants, events with shared overrides, timeline resolution, debts and property (§5.7–§5.9). Stress tests (`ScriptedReturns`), the spending rules and sustainable spending, with the conversion step tested through a flat-pack conversion pair. The thin end-to-end slice (§16.3). | The Appendix E walk-through is signed off by the lead before the seam PR merges; the thin slice runs from the CLI and from one screen; micro cases, invariants, determinism and the timeline and debt tests pass; the neutrality scan passes; households save and load; the performance targets are measured and confirmed (§14.7) |
+| **M2 Packs** | US pack with the verified set of states (§19 q7), UK pack (England, Wales and Northern Ireland plus Scotland), the `ops` catalogue, CLI and MCP complete. Each pack's milestones and its property-sale rule. The Citation Checker's pass over both rule specs. | Published-figure and Verifier worked-example tests pass for both; the milestone tests pass; US port equivalence within tolerance; golden sample households |
 | **M3 Interface** | All screens in §11.2, charts, what-if, compare, screenshot mode | Every operation can be reached from the GUI; accessibility tree checks; light and dark themes |
-| **M4 Integration** | CashCraft import (three modes), eelozano import, CSV and HTML report export | Import works against a real CashCraft 0.3 build with a sample file; hostile sweeps pass |
-| **M5 Release** | Packaging, signed checksums, updater, user guide, disclaimers, accessibility review, UK wording review, name check, launcher request | All release gates in this table, and §15.1 done |
+| **M4 Exports** | CSV export of the projection, the printable HTML report, household export. This milestone is small now that both imports have moved to after 1.0, and it may run alongside the end of M3. | Each export matches the on-screen figures for the sample households; the report carries the tax years, sources and disclaimer (R18); hostile sweeps pass |
+| **M5 Release** | Packaging (the four artefacts in §13.1), code signing as decided (§13.5), signed checksums, updater, user guide, disclaimers, accessibility review, UK wording review, launcher request | All release gates in this table, and §15.1 done |
+
+### 17.1a Previews, estimates and the cut order
+1.0 is large: two country packs, a chart library, three operating systems and an updater. Three things keep it from slipping without anyone noticing.
+
+- **Preview releases.** Each is public, labelled a preview, and carries the disclaimers.
+  - **0.1, after M2:** the CLI and MCP server only, with both packs. It puts the numbers in front of people who can check them, before the interface exists.
+  - **0.5, after M3:** the desktop app, without exports.
+- **Estimates.** No milestone has an estimate yet. The Orchestrator gives each one a count of issues and an expected span when it writes that milestone's issues, and reports actual against expected at the end of each milestone.
+- **Cut order.** If a milestone overruns its estimate by half, the lead cuts from the top of this list. Each item moves to after 1.0 with no change to the seams.
+  1. The back-test mechanism (it ships with no data anyway).
+  2. Dragging events on the timeline. The event editor and the table view stay.
+  3. Tax on the sale of a property that isn't the main home. The user enters the proceeds after tax, and a warning says so.
+  4. Annuity purchase for the US pack. The UK keeps it.
+  5. The `WithdrawalRate` guardrail measure.
+  6. The `BuyProperty` effect. Downsizing is then a sale with the new home entered by hand afterwards.
+  7. Scottish rates in the UK pack. This cuts a region, so it is last.
+
+  Dependants, events, the timeline, debts and property as such are not on this list. The lead brought them into 1.0, and the event and timeline types are part of the seams fixed in M1.
+
+  The two imports that draft 2 listed here have already moved to after 1.0 (§8.3, §10), so the list is shorter and what remains costs more to cut.
 
 ### 17.2 After 1.0 (order to be decided)
-- Property and liabilities (§5.7).
-- Estate: UK inheritance tax, including unused pensions coming into scope from April 2027 (to be verified, doc 06 §6.1), and the US estate basics.
+- **CashCraft integration** (§10), once CashCraft meets the conditions in §10.2.
+- **eelozano household import** (§8.3), after the lead has spoken to its author.
+- **Events and dependants, second stage (1.1):**
+  - ready-made event templates (a child at university, care, part-time work, downsizing), each a pre-filled event (§5.9);
+  - dependants in tax and benefits: the US Child Tax Credit, the credit for other dependants and head-of-household status; UK Child Benefit and its High Income Charge;
+  - savings held for a dependant: US 529 plans, UK Junior ISAs and children's pensions.
+- A partner joining or leaving the household part-way through a plan (marriage, divorce, separation).
+- A chance attached to an event, and lifespans drawn from mortality tables. Both change what the success rate means, so they need their own design.
+- Property returns in Monte Carlo; borrowing against a home; tax relief on debt interest.
+- **Estate, first after 1.0 (1.1):** UK inheritance tax. This covers:
+  - unused pensions coming into scope from April 2027 (to be verified);
+  - the nil-rate band, and the residence nil-rate band with its taper;
+  - gifts (potentially exempt transfers, chargeable lifetime transfers, regular gifts from income);
+  - the reduced rate for charitable giving.
+
+  Also in 1.1: the US estate basics.
 - Conversion and allowance-filling explorers, presented as a comparison, not a recommendation.
 - Historical data, once the RFC rules.
 - More countries: Canada, Ireland and Australia are candidates, each a pack (§12.7).
@@ -926,6 +1428,10 @@ The shared rules text comes first, then a `## This repository` section with:
 - PDF reports.
 - Encryption at rest.
 - A read-only phone view.
+- Payroll taxes: FICA and National Insurance, and with them the saving from salary sacrifice.
+- US spousal Social Security benefits; the remaining states, verified.
+- Jointly held accounts as one container; part-year residence.
+- Windows `arm64`, Linux `aarch64`, `.deb` and `.rpm` packages.
 
 ---
 
@@ -939,23 +1445,61 @@ The shared rules text comes first, then a `## This repository` section with:
 | Charts in egui cost more than planned | Medium | A chart crate designed early (M3 first task); a table fallback for every chart |
 | craft-libs at 0.x and the egui fork move | Medium | One pinned `rev`; bumping it is its own PR |
 | Historical data licence | Medium | No data at 1.0; users bring their own file; an RFC |
-| CashCraft's JSON shape changes | Low to medium | Versioned parser; ask its maintainer for a stable shape; file mode as a fallback |
-| Too many parallel agents, too much review | Medium | At most four Implementers; seams fixed first; small issues |
-| Name not available | Low to medium | Name check in M0, not M5 |
+| Typing every balance in by hand puts new users off | Medium | Sample households to try first; an entry form built for speed, with one balance and one date per account; the CashCraft integration follows when CashCraft is ready (§10.2) |
+| Too many parallel agents, too much review | Medium | At most four Implementers; seams fixed first; small issues; one merge list for the lead (§16.3) |
+| 1.0 is too large to finish | High | Preview releases at M2 and M3; an estimate for each milestone; a cut order agreed in advance (§17.1a); a smaller packaging matrix |
+| Events, debts and property widen 1.0 after the scope was already judged too large | High | They replace the two imports, which moved out; the model is in M1 and templates wait for 1.1; three event items are on the cut order (§17.1a); the Orchestrator's M1 estimate is re-done before work starts |
+| Shared events with scenario overrides confuse users | Medium | Overrides limited to four fields; every overridden event is marked; "Reset" and "Make this scenario's own" are the only two actions; the 0.5 preview tests it with real users |
+| The seams don't fit UK rules | High | The Appendix E walk-through before the seam freeze; the thin slice; the contract-change process |
+| A rule spec is wrong, and both keys pass it | Medium | Citation Checker; published-figure tests; the lead reads the † items; government-calculator checks by the Observer (§14.3) |
+| Installers are blocked or distrusted (SmartScreen, Gatekeeper) | Medium | Decide signing and its budget in M0 (§13.5); document the manual step if unsigned |
+| One person leads and maintains both packs | Medium | Yearly figures as a scripted procedure any session can run; stale figures warn the user (`figures_indexed_past_known`); the rule specs make a second maintainer possible |
+| The release key is lost or exposed | Low | Two keys, one offline; a rotation procedure in `SECURITY.md` (§13.5) |
+| Name not available | Low | Checked by the lead on 2026-12-02 and found clear (§19 q1) |
+| storytold rules against the Open Government Licence at listing time | Low | Every OGL use carries a marked `ATTRIBUTION.md` row, so it can be found and replaced; rates and thresholds are facts and stay (§19 q11) |
 
 ---
 
 ## 19. Open questions
 
-1. **Name check:** run `naming.md` on "RetireCraft" (USPTO, EUIPO/TMview, WIPO) and record it in `docs/feature-names.md`. Do this in M0.
-2. **Identity:** the bundle id's reverse domain and the MSI publisher name.
+1. ~~**Name check:** run `naming.md` on "RetireCraft" (USPTO, EUIPO/TMview, WIPO) and record it in `docs/feature-names.md`. Do this in M0.~~ Decided 2026-12-02: the lead checked the name and found it clear. Similar names exist, but none is a registered trademark the lead could find, and none is tied to the Craft apps' approach. The result is recorded in `docs/feature-names.md` in M0.
+2. **Identity:** the bundle id is `com.bluntindustries.retirecraft` (decided 2026-12-01). The MSI publisher name is still to decide.
 3. ~~**Repository:** where it is hosted, and whether it is public from the start.~~ Decided 2026-12-01: `github.com/careyblunt/RetireCraft`, public, MIT.
 4. **Translations:** will storytold host `retirecraft.tsv` in craft-i18n (§12.6)?
-5. **eelozano's author:** we are porting under MIT with attribution, so no permission is needed. A courtesy note, and an offer to share the neutral core back, is still recommended (doc 06 §10).
+5. **eelozano's author:** we are porting under MIT with attribution, so no permission is needed. A courtesy note, and an offer to share the neutral core back, is still recommended. The lead will also discuss with the author whether an import from eelozano's files is wanted, and in what form. That import is after 1.0 and waits on this conversation (§8.3).
 6. **Historical data RFC:** which sources to propose (BLS CPI is public domain; equity and bond series are open).
-7. **US state tax:** eelozano's state tables are marked "approximate, not verified". Choose between shipping all states, labelled approximate, and verifying a smaller set first.
+7. **US state tax:** eelozano's state tables are marked "approximate, not verified". Shipping them would break R4 and R21. **Proposed in draft 2, for the lead to confirm:** 1.0 ships a verified set, each state through the Rule Researcher and Verifier like any other rule. The set is the states with no income tax plus the most populous states with one; the Researcher proposes the list. For any other state the user enters one effective rate, which is labelled as theirs on every result.
 8. **The UK April 1–5 approximation:** acceptable for 1.0? The alternative is day-level dates in the core, which is a large change.
-9. **Couples only?** 1.0 supports one or two people. Dependants and other household members come later.
+9. **Windows installer tool:** WiX v5 (as CashCraft) or another MSI builder. Decide before M5.
+10. **Couples only?** 1.0 supports one or two planners. Dependants are in 1.0 as their own objects, for timing and labels only (§5.8, decided 2026-12-01). Still to state: whether two unmarried people in a US household are supported as two single filers.
+11. **Open Government Licence.** Still open, but not blocking. OGL v3.0 is not on the Craft allowlist yet. The UK rule spec cites gov.uk pages and the UK tests use the government's worked examples.
+    - **Decided 2026-12-02:** the ruling is asked for with the launcher request (§13.4), not in M0, because it will take time and doesn't need to hold up development.
+    - **Working assumption until then:** storytold will accept OGL v3.0. OGL material may be used with its attribution statement, and each use gets an `ATTRIBUTION.md` row marked `OGL-UK-3.0` (R24).
+    - **If storytold rules against it:** the marked rows list everything to remove or rewrite. Rates and thresholds are facts and stay, with their citations.
+    - The same ruling settles ONS data for back-testing (q6).
+12. **Default assumptions.** Returns, volatility, correlation and inflation drive every result, and no source for the defaults is named. Choose a public, citable source for each pack and show it beside the input. Candidates to check: the FCA's prescribed projection rates for the UK, and the Social Security Trustees' assumptions for US inflation. The alternative is no defaults at all, with the user entering each one.
+13. **UK wording review.** Who the qualified reviewer is, what it costs, and when it is booked. It is a release gate with no owner (§15.1). Ask the reviewer too whether the FCA's newer rules on guidance and targeted support change anything for a free tool that gives no recommendations.
+14. **Merges.** May the Orchestrator merge a named low-risk class of PR on a standing approval (§16.3)?
+15. **Code signing and packaging.** Partly decided 2026-12-02:
+    - **macOS:** the lead holds an Apple Developer ID and will provide it before M5. The macOS build is signed with it and notarised (§13.5).
+    - **Windows:** the lead is looking into signing routes while development runs. Decide before M5. It doesn't block earlier milestones.
+    - Still open: does the launcher require any of the packages moved to after 1.0 (§13.1)?
+16. **Recent UK changes.** The Researcher confirms each of these against legislation before it enters the figures, as a scheduled change where it is law: dividend, savings and property income rates from 2026 and 2027; how long the threshold freeze now runs; the limit on National Insurance relief for salary sacrifice from 2029; the Cash ISA limit from 2027; pensions and inheritance tax from 2027.
+17. ~~**Events, debts and property: choices made in draft 3 for the lead to confirm.**~~ Confirmed by the lead on 2026-12-02, all as listed. The lead settled the main questions on 2026-12-01. These followed while writing §5.7–§5.9:
+    - **Joint ownership.** Debts and property may have two owners with shares, although accounts may not (§5.7).
+    - **Property in Monte Carlo.** A property grows at its own set rate on every path, inflation by default (§5.7).
+    - **Taxed property sales.** 1.0 taxes the gain on a property that isn't the main home, which adds a rule to each pack (Appendices B and C). It is third on the cut order.
+    - **Lump sums land in cash or a taxable account,** never directly in a tax wrapper (§5.9).
+    - **Inheritances** are untaxed for the person receiving them, and inherited pensions are not modelled (§5.9).
+    - **What a scenario may change in a shared event:** on or off, start, end and a scale on its amounts. Anything else needs a detached copy (§5.9).
+    - **The milestone lists** in Appendices B and C.
+    - **Unpaid debts.** A period that can't make a debt payment records a shortfall like any other essential spending. Arrears, repossession and default are not modelled.
+18. **Icon artwork.** Answered in part on 2026-12-01: the lead generated the tortoise image with GPT Image 2.6 Flare under a paid subscription, and understands it to be free for the project to use. Still to do:
+    - `ATTRIBUTION.md` records the tool, the date, who generated it, and the provider's terms on ownership and commercial use of outputs, with the date those terms were read. The terms are checked once, in M0, not assumed.
+    - The attribution is marked clearly: the `ATTRIBUTION.md` row and the launcher request both say that the icon is generated artwork and name the tool.
+    - Decided 2026-12-01: the project assumes storytold accepts generated artwork for a community app's icon, and does not ask in advance. If the launcher request is refused on this point, the icon is redrawn then.
+    - Accepted 2026-12-01: a generated image may carry little or no copyright of its own, so the project may not be able to stop others copying it. No action is planned.
+    - Who adds the rounded corners, and whether a simpler drawing is wanted for the smallest sizes (§13.4).
 
 ---
 
@@ -964,12 +1508,13 @@ The shared rules text comes first, then a `## This repository` section with:
 Source: `eelozano/retirement` at `9fa123d`, MIT, Copyright (c) 2026 Enrique Lozano.
 - Every ported file keeps its copyright line in a header comment and records the source path and commit.
 - Each file gets an `ATTRIBUTION.md` row.
-- Porting the file as it is and adapting it are separate PRs (rule 8).
+- The engine is copied once, unchanged, into `vendor/eelozano/`. Each module is then ported in its own PR, already adapted, with its changes in behaviour listed against the vendored file (§16.3).
+- The engine has about 69 `unwrap`, `expect` and `panic` sites. Each port replaces the ones in its module with typed errors (R19).
 
 | eelozano file | Lines | Goes to | Change |
 |---|---|---|---|
 | `model/year_month.rs` | 108 | core `time` | As is; add `FiscalYear` |
-| `model/stream.rs` | 116 | core `model::stream` | `Pension` → `DefinedBenefit` |
+| `model/stream.rs` | 116 | core `model::stream` | `Pension` → `DefinedBenefit`; streams gain an id; `StreamBoundary` gains the variants in §5.4 and resolves through the timeline (§5.9) |
 | `model/price_level.rs` | 204 | core | As is |
 | `model/strategy.rs` | 91 | core | As is |
 | `model/person.rs` | 63 | core | Remove `penalty_free_month` (→ US pack) |
@@ -983,7 +1528,7 @@ Source: `eelozano/retirement` at `9fa123d`, MIT, Copyright (c) 2026 Enrique Loza
 | `model/social_security.rs` | 403 | US pack | As an entitlement kind |
 | `model/validation.rs` | 1635 | core + US pack | Split the neutral checks from the US kind matrix; issues get codes |
 | `presets.rs` | 404 | core (`index_to`) + US pack (RMD tables, defaults) | |
-| `state_tax_data.rs` | 453 | US pack | Labelled approximate (§19 q7) |
+| `state_tax_data.rs` | 453 | US pack | Only the verified set of states is ported (§19 q7) |
 | `sim/mod.rs` | 481 | core | Fiscal-year grid; entitlement streams from `Rules` |
 | `sim/period.rs` | 880 | core | Replace every `AccountKind` match with pack hooks (§7.1) |
 | `sim/contributions.rs` | 463 | US pack (`Rules::contribute`) | |
@@ -1015,8 +1560,17 @@ All ported from eelozano, then each re-checked against its publication by the Ru
 - RMDs: start age by birth year, Uniform Lifetime table.
 - Social Security: PIA at full retirement age, the claiming-age factor, COLA, widow(er) benefit, taxability by provisional income, an optional cut assumption.
 - Federal tax: brackets and standard deduction by filing status (single and married filing jointly), the age-65 addition, LTCG and qualified-dividend stacking. Survivor switch to single.
-- State tax: approximate tables (§19 q7).
+- State tax: a verified set of states, and a rate the user enters for any other (§19 q7). A scenario can move the household between states (§7.7).
+- To check, and then model or list as a limitation (the Researcher advises):
+  - the requirement that higher earners' catch-up contributions go to Roth accounts, from 2026;
+  - the net investment income tax;
+  - any temporary additional deduction for people aged 65 and over;
+  - Medicare Part B premiums, entered as an expense at 1.0, with a prompt at age 65.
+- Milestones (§6.1), each with its citation: age 50 (catch-up contributions), 59½ (penalty-free withdrawals), 62 (earliest Social Security claim), 65 (Medicare), full retirement age by birth year, the start of required withdrawals by birth year.
+- Property sales (`property_sale`, §5.7): the exclusion of gain on the sale of a main home, by filing status; for other property, the gain taxed as a long-term gain for each owner. Depreciation recapture on a rental property is not modelled and is listed as a limitation.
+- Windfalls: an inheritance or gift received is not income to the recipient for federal tax. State inheritance taxes are not modelled.
 - Targets: the top of each bracket, ACA MAGI ceiling (warning only).
+- Conversions: traditional (IRA, 401(k), 403(b), 457(b)) to Roth, taxed as ordinary income, with no penalty on the conversion itself. The five-year clock on converted amounts and the pro-rata rule for IRAs with after-tax basis are **not modelled** at 1.0 and are listed as limitations.
 - Warnings: `us.irmaa_near` (new, warning only), plus those ported.
 
 ## Appendix C — UK pack rule checklist (1.0)
@@ -1028,31 +1582,41 @@ To be written as `docs/rules/uk.md` from primary sources **before code**. Every 
   - Savings: the starting rate and the personal savings allowance.
   - The dividend allowance and dividend rates.
   - Frozen thresholds and when they unfreeze (§6.4).
-- National Insurance on earnings before State Pension age (a simplified class 1 employee calculation; or listed as not modelled at 1.0, the Researcher to advise).
+  - Rates and allowances already legislated for later years, as scheduled changes (§6.4, §19 q16).
+  - Property (rental) income, as its own character, with whatever rates apply to it.
+  - Marriage Allowance: model it or list it as a limitation (the Researcher advises).
+  - The order in which kinds of income use the bands, including for a Scottish taxpayer, whose savings and dividend income use the rest-of-UK bands.
+- National Insurance: **not modelled at 1.0**, and listed as a limitation (§15.3). Working-year surplus is therefore not reinvested by default (§7.7).
 - Capital gains tax: the annual exempt amount and rates; a general investment account with cost basis.
 - Kinds and their rules:
-  - Workplace DC pension: relief at source vs net pay, employer contributions.
+  - Workplace DC pension: relief at source vs net pay, employer contributions. Salary sacrifice is entered as a lower salary and a higher employer contribution; its National Insurance saving isn't shown at 1.0.
   - SIPP.
   - ISA: annual subscription limit.
   - Lifetime ISA†: bonus, age limits, withdrawal charge.
   - General investment account.
   - Cash savings.
-  - DB scheme as an entitlement: indexation, spouse's pension, commutation.
+  - DB scheme as an entitlement: indexation, spouse's pension, commutation. This covers both final-salary and career-average (CARE) schemes, with revaluation before retirement, and a **bridging pension** (a higher amount that steps down at State Pension age).
+  - ISA details: the inherited ISA allowance (additional permitted subscription) on a spouse's death, and the **Cash ISA subscription limit from April 2027** (to verify against the final legislation).
 - Pension tax relief and allowances:
   - the annual allowance and its taper†;
   - the money purchase annual allowance once flexible access starts†;
-  - carry-forward (not modelled at 1.0: listed).
+  - carry-forward of unused annual allowance from the three previous years (not modelled at 1.0, and listed as a limitation; contributions above the allowance raise a warning that names carry-forward as a possible reason they may still be allowed).
 - Access:
   - normal minimum pension age, 55 rising to 57 from 6 April 2028, with protected ages listed as not modelled†;
-  - the 25% tax-free amount and the lump sum allowance†;
+  - the 25% tax-free amount and the lump sum allowance†, and the lump sum and death benefit allowance (LSDBA)† for lump sums paid on death before 75;
+  - annuity purchase from a DC pot (§7.11): the tax-free share first, then a lifetime annuity taxed as pension income; whether buying a lifetime annuity triggers the MPAA (it shouldn't for a standard lifetime annuity — verify)†;
   - UFPLS vs flexi-access drawdown (crystallisation tracked in the account's `PackData`)†.
 - State Pension as an entitlement:
   - the new State Pension forecast amount or qualifying years;
   - State Pension age by date of birth (the rises in progress†);
   - deferral increments;
   - the triple lock as a scenario assumption, not law;
+  - people who reached State Pension age before April 2016: the amount in payment is entered, with its own indexation assumption, and nothing more is modelled;
   - no inheritance of the new State Pension in most cases (the exceptions listed as not modelled).
 - On death: the treatment of pensions and ISAs before and after 75 (inherited-ISA allowance, pension beneficiary taxation)†. Inheritance tax on unused pensions from April 2027 is **not modelled at 1.0** and is named on the limitations list.
+- Milestones (§6.1), each with its citation: normal minimum pension age (with the 2028 rise as a scheduled change), State Pension age by date of birth, age 75 (the change in pension death benefits and the end of tax relief on contributions).
+- Property sales (`property_sale`, §5.7): private residence relief on a main home, treated as full relief at 1.0, with partial relief (lettings, absences, large grounds) listed as not modelled; for other property, the gain for each owner at the residential property rates of capital gains tax†, after the annual exempt amount.
+- Windfalls: an inheritance or gift received is not taxed in the recipient's hands. Inheritance tax is the estate's and stays after 1.0.
 - Targets: personal allowance, top of the basic-rate band, top of the higher-rate band, taper start, tax-free amount only.
 
 ## Appendix D — Task brief template
@@ -1061,9 +1625,10 @@ To be written as `docs/rules/uk.md` from primary sources **before code**. Every 
 Issue: #<n> <title>
 Role: Implementer (Sonnet) | worktree branch: <n>-<slug>
 Goal (one sentence):
+Rules cited (docs/07 §2, §2.1): P<…>, R<…>   (R19 and R22 apply to every brief)
 Read first: docs/07 §<sections>; docs/rules/<pack>.md §<sections>; Appendix A rows <…>
 In scope (crates/files):
-Out of scope (do not touch): core seams; other crates; CI files
+Out of scope (do not touch): core seams; other crates; CI files; vendor/eelozano (read only)
 Seams you rely on (do not change; raise a contract-change issue if wrong):
 Done means:
   - [ ] behaviour: …
@@ -1074,3 +1639,32 @@ Done means:
   - [ ] PR description in pull-requests.md order; screenshots for UI in the description
 Report back: PR link, a 5-line summary, open questions. Not the file contents.
 ```
+
+## Appendix E — Seam walk-through cases
+
+The Orchestrator walks each case through the traits in §6 on paper before the seam PR is approved (§16.3). For each, the write-up names the hooks called in order, the pack state read, the effects returned, and the tax lines produced. A case that can't be expressed changes the traits, not the case.
+
+**UK**
+1. **A partly crystallised pot at the allowance cap.** A person with two pensions has used most of their lump sum allowance. They take an uncrystallised lump sum from the second pot. The tax-free part is capped by what remains of a per-person allowance, and the rest is taxed as income.
+2. **The MPAA, then a contribution.** Flexible access in one year triggers the money purchase annual allowance. A contribution in the next year exceeds it and raises a warning.
+3. **A Scottish taxpayer with savings and dividend income.** Earnings and pension use Scottish bands. Savings and dividends use the rest-of-UK bands and allowances. The margins come out per person.
+4. **Relief at source for a higher-rate taxpayer.** The contribution is grossed up in the pot, and the basic-rate band is extended in `tax`.
+5. **A defined-benefit pension with commutation and a bridging amount.** The entitlement yields a stream, a one-time tax-free lump sum that uses allowance, and a step-down at State Pension age.
+6. **Death before 75 with a surviving partner.** `on_death` passes on the pension and the inherited ISA allowance, and the survivor's tax changes from the next period.
+7. **A couple filling bands.** A drawdown phase fills one person's personal allowance from their own pension while the other person is still earning.
+8. **A scheduled change inside the plan.** A plan that runs across April 2028 uses the higher minimum pension age from that date, without indexing it.
+
+**US**
+9. **A Roth conversion to a bracket, with the tax paid from a chosen account.** The solver's trial calls leave no trace in pack state.
+10. **A required withdrawal in the first period.** It needs the prior year-end balance, which comes from the account's observation and afterwards from pack state.
+11. **A move between states in retirement.** The region changes at a dated move, and state tax follows it.
+12. **A stub first period with year-to-date facts, and one without.** The same household, taxed both ways (§7.7).
+
+**Events, with either pack**
+13. **A child at university, switched off in one scenario.** A shared event follows a dependant's age and adds spending for three years. A second scenario overrides it to off. `compose` hands the engine two different event lists from one household.
+14. **A mortgage cleared early from a tax-free lump sum.** A pension lump sum lands in cash. An `Overpay` with `ClearInFull` uses it. The cleared date moves, and a second event anchored to `DebtCleared` raises pension contributions from then, within the pack's limits.
+15. **Care in the last three years of life.** A `BeforeDeath` event adds essential spending. A second scenario changes the life expectancy, and the event moves with it. Both scenarios have the same events on every Monte Carlo path.
+16. **Part-time work from 60.** `ScaleStream` on earnings and `ScaleContribution` on a workplace pension. The employer's share and the tax relief follow through `contribute`, with no event-specific code in the pack.
+17. **Downsizing.** A jointly owned main home is sold and a smaller one bought in the same period. `property_sale` returns no taxable gain, the secured debt is cleared, and the balance lands in a cash account.
+18. **A second property sold at a gain.** `property_sale` returns a `PropertyGain` for each owner by share. It joins the period's income, and the tax is paid in settle.
+19. **A milestone as an anchor.** A stream of bridging income ends at the pack's State Pension age milestone. The date agrees with the first period in which the entitlement pays.
