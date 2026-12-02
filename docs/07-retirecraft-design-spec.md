@@ -37,8 +37,10 @@
 >
 > **Changes in draft 4 (the seam walk-through, `docs/seam-walkthrough.md`, issue #17):**
 > - **State within a period (§6.1).** Each hook's effects are applied as soon as it returns, so later hooks in the same period see them. Inside settle, each solver trial works on a scratch copy of the state. This lets two pots share one person's lump sum allowance, and relief at source reach `tax`.
-> - **Three new hooks (§6.1).** `end_period` runs after growth, for tests that need the whole year (the MPAA in its trigger year) and for year-end balances (US required withdrawals). `target_room` tells the core how far a fill target is (§7.4, §7.8). `characterise_entitlement_lump` taxes a DB commutation lump sum against the allowance left on the day it is paid.
+> - **Three new hooks (§6.1).** `end_period` runs after growth with the period's settled income, for tests that need the whole year (the MPAA in its trigger year, the annual allowance taper), for year-end balances (US required withdrawals) and for losses carried forward. `target_room` tells the core how far a fill target is (§7.4, §7.8). `characterise_entitlement_lump` taxes a DB commutation lump sum against the allowance left on the day it is paid.
 > - **The supporting types are written down (§6.1),** including `PeriodCtx`, `AccountView`, `ContributionRequest` (now with the months a contribution accrued) and `SurvivorChanges`, which can retitle or move each of the deceased's accounts.
+> - **Growth with a floor or a cap (§5.4).** `GrowthRule::Inflation` takes an optional floor and cap, applied to each period's inflation, so capped DB indexation and the triple lock follow a Monte Carlo price path.
+> - **Losses and cost basis.** `IncomeParts` may carry a negative gain (a loss), and `SurvivorChanges` can reset an inherited account's cost basis.
 > - **Pipeline (§7.1).** One-time outflows that name an account now come after annuity purchases and conversions, and deaths are handled at the end of the period.
 > - **UK.** The crystallised part of a pension is kept as a share in pack state (§5.6); one conversion pair takes tax-free cash on a date (§7.8); new limitations on the list (§15.3). Appendix E case 6 no longer contradicts §5.9 and §15.3.
 
@@ -379,7 +381,7 @@ Ported from eelozano:
   - `Event { id: EventId, edge: Start | End, offset_months: i32 }`, a point relative to another event.
 
   A boundary is used wherever the plan needs a date: on streams, events, annuity purchases, moves and the surplus rule. All of them resolve through the timeline (§5.9).
-- `GrowthRule` with the variants `Inflation`, `Fixed` and `None`.
+- `GrowthRule` with the variants `Inflation { floor: Option<f64>, cap: Option<f64> }`, `Fixed` and `None`. With a floor or a cap, each period's rate is that period's inflation from the price level (constant, or the Monte Carlo path), raised to the floor or lowered to the cap. This expresses indexation the law caps or floors: UK DB pensions indexed at prices up to 5% or 2.5%, DB revaluation in deferment, and the State Pension triple lock as an assumption (prices with a 2.5% floor). Plain `Inflation` has neither (UK rule spec §8 S9).
 
 The `Pension` stream kind becomes a generic `DefinedBenefit`, with an indexation rule and a survivor percentage.
 
@@ -425,7 +427,7 @@ pub struct Property {
     pub owners: Vec<(PersonId, f64)>,        // shares that sum to 1
     pub observations: Vec<ValueObservation>, // { as_of, value }
     pub cost_basis: Option<f64>,             // needed only to tax the sale of a property that isn't the main home
-    pub growth: GrowthRule,                  // Inflation (the default), Fixed or None
+    pub growth: GrowthRule,                  // Inflation with no floor or cap (the default), Fixed or None
     pub pack: PackData,                      // empty at 1.0
 }
 ```
@@ -601,8 +603,9 @@ pub trait Rules: Send + Sync {
     fn targets(&self) -> &[TargetSpec];   // bands/allowances a drawdown phase may fill (§7.4)
     /// How much more PensionTaxable income `person` (None: the household) can have before reaching `target`, given `income` so far. Never negative.
     fn target_room(&self, ctx: &PeriodCtx, target: &TargetId, person: Option<PersonId>, income: &IncomeBreakdown) -> f64;
-    /// After charge and grow, with closing balances: tests that need the whole period, and year-end records.
-    fn end_period(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> PeriodEnd;
+    /// After charge and grow, with closing balances and the period's settled income: tests that need the whole year
+    /// (the MPAA in its trigger year, the annual allowance taper), year-end records, and losses carried forward.
+    fn end_period(&self, ctx: &PeriodCtx, accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd; // income: the period's settled income
 }
 ```
 
@@ -626,6 +629,8 @@ pub struct AccountView<'a> {
     pub pack: &'a PackData,
 }
 pub struct IncomeParts { pub parts: Vec<(PersonId, Character, f64)>, pub effects: PackEffects, pub warnings: Vec<Warning> }
+// A part may be negative only for RealisedGain and PropertyGain: a loss. `tax` sets it against the same person's gains of the
+// period; `end_period` records any unused loss in pack state to carry forward, and later periods' `tax` reads it.
 pub struct ContributionRequest {
     pub account: AccountId,
     pub employee: f64, pub employer: f64, // gross requested for the period, after event scaling
@@ -643,8 +648,9 @@ pub struct SurvivorChanges {
     pub effects: PackEffects, pub warnings: Vec<Warning>,
 }
 pub enum Succession {
-    Retitle { owner: PersonId, kind: KindId, pack: PackData }, // stays a separate account, now the survivor's, of this kind
-    MoveInto(AccountId),                                       // added to one of the survivor's accounts; not a contribution
+    Retitle { owner: PersonId, kind: KindId, pack: PackData, cost_basis: Option<f64> }, // stays a separate account, now the survivor's;
+                                                    // Some(basis) resets the cost basis (the UK's acquisition at market value on death)
+    MoveInto(AccountId),                            // added to one of the survivor's accounts, balance and cost basis alike; not a contribution
 }
 ```
 
@@ -1329,7 +1335,7 @@ Each pack's rule spec has a "What it doesn't model" section, carrying on eelozan
   - inherited pensions and retirement accounts, which are not ordinary windfalls; each pack says in `on_death` what happens to each of the deceased's accounts (§6.1), and any simplification raises a warning;
   - a partner joining or leaving the household part-way through a plan.
 - **US:** FICA, ACA subsidies, spousal benefits while both are alive (eelozano #152; the most material gap for couples, and first on the US list after 1.0), IRMAA (warning only), Medicare premiums (entered as an expense), states outside the verified set (a rate the user enters, §19 q7), filing statuses other than single and married filing jointly.
-- **UK:** National Insurance (so salary sacrifice shows no saving on it), the pre-2016 State Pension beyond an amount the user enters, protected lump sum allowances, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year, Scottish taxpayer status set for the household rather than for each person, designating a pension to drawdown without taking cash, and the month of a withdrawal within a year (a flexible access that triggers the MPAA is dated to the first month in that year in which the account is open and the owner has retired).
+- **UK:** National Insurance (so salary sacrifice shows no saving on it), the pre-2016 State Pension beyond an amount the user enters, protected lump sum allowances, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year, Scottish taxpayer status set for the household rather than for each person, designating a pension to drawdown without taking cash, and the month of a withdrawal within a year (a flexible access that triggers the MPAA is dated to the first month in that year in which the account is open and the owner has retired); a first home bought with Lifetime ISA money (a withdrawal before 60 always bears the 25% charge); the original cost basis kept on a survivor's inherited share of a property other than the main home, which overstates the gain on a later sale; carry-forward of unused annual allowance and Scheme Pays; Gift Aid, Blind Person's Allowance and Married Couple's Allowance; the property allowance, finance-cost restriction and Rent a Room; partial private residence relief; share matching other than average cost; State Pension worked out from a National Insurance record, uprating by earnings, and Pension Credit and other benefits; flexible and Junior ISAs. The full list is the UK rule spec's "What it doesn't model" (§10).
 
 ### 15.4 Privacy
 - Everything stays on the user's computer. The one exception is a data folder that the user's own sync service copies elsewhere, and the app says so when it detects one (§8.1).
@@ -1549,7 +1555,7 @@ The port is taken at `9fa123d`, and eelozano will go on fixing bugs and updating
     - **macOS:** the lead holds an Apple Developer ID and will provide it before M5. The macOS build is signed with it and notarised (§13.5).
     - **Windows:** the lead is looking into signing routes while development runs. Decide before M5. It doesn't block earlier milestones.
     - Still open: does the launcher require any of the packages moved to after 1.0 (§13.1)?
-16. **Recent UK changes.** The Researcher confirms each of these against legislation before it enters the figures, as a scheduled change where it is law: dividend, savings and property income rates from 2026 and 2027; how long the threshold freeze now runs; the limit on National Insurance relief for salary sacrifice from 2029; the Cash ISA limit from 2027; pensions and inheritance tax from 2027.
+16. **Recent UK changes.** The Researcher confirms each of these against legislation before it enters the figures, as a scheduled change where it is law: dividend, savings and property income rates from 2026 and 2027; how long the threshold freeze now runs; the limit on National Insurance relief for salary sacrifice from 2029; the Cash ISA limit from 2027 (since revoked: UK rule spec §13.2); pensions and inheritance tax from 2027.
 17. ~~**Events, debts and property: choices made in draft 3 for the lead to confirm.**~~ Confirmed by the lead on 2026-12-02, all as listed. The lead settled the main questions on 2026-12-01. These followed while writing §5.7–§5.9:
     - **Joint ownership.** Debts and property may have two owners with shares, although accounts may not (§5.7).
     - **Property in Monte Carlo.** A property grows at its own set rate on every path, inflation by default (§5.7).
@@ -1661,7 +1667,7 @@ To be written as `docs/rules/uk.md` from primary sources **before code**. Every 
   - General investment account.
   - Cash savings.
   - DB scheme as an entitlement: indexation, spouse's pension, commutation. This covers both final-salary and career-average (CARE) schemes, with revaluation before retirement, and a **bridging pension** (a higher amount that steps down at State Pension age).
-  - ISA details: the inherited ISA allowance (additional permitted subscription) on a spouse's death, and the **Cash ISA subscription limit from April 2027** (to verify against the final legislation).
+  - ISA details: the inherited ISA allowance (additional permitted subscription) on a spouse's death, and the Cash ISA limit from April 2027: the £12,000 limit (SI 2026/1018) was revoked by SI 2026/1218, so there is no separate cash limit (UK rule spec §13.2, §9 Q25).
 - Pension tax relief and allowances:
   - the annual allowance and its taper†;
   - the money purchase annual allowance once flexible access starts†;
@@ -1675,12 +1681,12 @@ To be written as `docs/rules/uk.md` from primary sources **before code**. Every 
   - the new State Pension forecast amount or qualifying years;
   - State Pension age by date of birth (the rises in progress†);
   - deferral increments;
-  - the triple lock as a scenario assumption, not law;
+  - the triple lock as a scenario assumption, not law, expressed as prices with a 2.5% floor (`GrowthRule::Inflation { floor }`, §5.4); earnings growth isn't modelled;
   - people who reached State Pension age before April 2016: the amount in payment is entered, with its own indexation assumption, and nothing more is modelled;
   - no inheritance of the new State Pension in most cases (the exceptions listed as not modelled).
 - On death: the treatment of pensions and ISAs before and after 75 (inherited-ISA allowance, pension beneficiary taxation)†. Inheritance tax on unused pensions from April 2027 is **not modelled at 1.0** and is named on the limitations list.
 - Milestones (§6.1), each with its citation: normal minimum pension age (with the 2028 rise as a scheduled change), State Pension age by date of birth, age 75 (the change in pension death benefits and the end of tax relief on contributions).
-- Property sales (`property_sale`, §5.7): private residence relief on a main home, treated as full relief at 1.0, with partial relief (lettings, absences, large grounds) listed as not modelled; for other property, the gain for each owner at the residential property rates of capital gains tax†, after the annual exempt amount.
+- Property sales (`property_sale`, §5.7): private residence relief on a main home, treated as full relief at 1.0, with partial relief (lettings, absences, large grounds) listed as not modelled; for other property, the gain for each owner at the capital gains tax rates†, after the annual exempt amount. Residential property no longer has rates of its own: 18% and 24% apply to all gains (UK rule spec §14.1).
 - Windfalls: an inheritance or gift received is not taxed in the recipient's hands. Inheritance tax is the estate's and stays after 1.0.
 - Targets: personal allowance, top of the basic-rate band, top of the higher-rate band, taper start, tax-free amount only.
 

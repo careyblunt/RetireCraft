@@ -2,14 +2,14 @@
 
 The Orchestrator's walk of the 19 cases in docs/07 Appendix E through the traits in docs/07 §6, done on 2026-12-02 for issue #17 before the core seam PR (docs/07 §16.3, §17 M1 exit). The UK cases use the UK rule spec, part 1 (`docs/rules/uk.md`, §2–§9). The US cases use the vendored eelozano engine (`vendor/eelozano/`), from which the traits were generalised.
 
-The walk found six places where the traits as written in draft 3 can't express a case. Each is changed in docs/07 draft 4. One more case is reworded because the spec contradicted itself, not the traits. The changes are listed first; the cases follow.
+The UK rule spec part 2 (PR #19) added six more findings, S9–S14; section 3 settles them. The walk found six places where the traits as written in draft 3 can't express a case. Each is changed in docs/07 draft 4. One more case is reworded because the spec contradicted itself, not the traits. The changes are listed first; the cases follow.
 
 ## 1. Changes to the seams
 
 | # | Problem found | Cases | Change in docs/07 draft 4 |
 |---|---|---|---|
 | C1 | A per-person allowance used by two accounts in one period is granted twice: each `characterise` call sees the state from before settle (uk.md §8 S1). The same shape breaks relief at source reaching `tax` (S5). | 1, 4 | **State within a period** (§6.1). In one period the core applies each hook's effects as soon as the hook returns, in pipeline order, so every later hook sees them. Inside settle, each solver trial works on a scratch copy of the state, calls `characterise` in a fixed order (the drawdown order, then account id), and is thrown away. Only the final trial's copy is kept. Hooks stay pure functions of their arguments (R3), and trial calls leave no trace. No signature changes. |
-| C2 | Nothing runs after settle and growth, so the MPAA can't be tested in its trigger year (S3), and the US pack has no way to record a year-end balance for the next year's required withdrawal (case 10 assumed it could). | 2, 10 | A new hook, **`end_period(ctx, accts) -> PeriodEnd { effects, warnings }`**, called after charge-and-grow with the closing balances. `ContributionRequest` carries the **months** in which the contribution accrued, so a test after a mid-year trigger can count only the later months. |
+| C2 | Nothing runs after settle and growth, so the MPAA can't be tested in its trigger year (S3), and the US pack has no way to record a year-end balance for the next year's required withdrawal (case 10 assumed it could). | 2, 10 | A new hook, **`end_period(ctx, accts, income) -> PeriodEnd { effects, warnings }`**, called after charge-and-grow with the closing balances and the period's settled income. `ContributionRequest` carries the **months** in which the contribution accrued, so a test after a mid-year trigger can count only the later months. |
 | C3 | A fill target ("top of the basic-rate band", "personal allowance", the ACA MAGI ceiling) is pack law, but the core is the one that fills it, and nothing tells the core how far away the target is. eelozano's MAGI target was a number the user typed; `TargetId` makes it the pack's. | 7, 9 | A new hook, **`target_room(ctx, target, person, income) -> f64`**: how much more `PensionTaxable` income the person (or household) can have before reaching the target. Used by `FillTarget` in drawdown (§7.4) and in conversions (§7.8). |
 | C4 | `entitlement_streams()` is computed once, with no state, but a DB commutation lump sum's tax-free part depends on the lump sum allowance left on the date it is paid, which earlier withdrawals may have used. | 5 | A new hook, **`characterise_entitlement_lump(ctx, lump) -> IncomeParts`**, called in step 3 of the period in which the lump sum is paid. |
 | C5 | `SurvivorChanges` was a name with no shape, so neither "passes on the ISA" nor any treatment of an inherited pension could be written down. When `on_death` runs was not stated. | 6 | **`SurvivorChanges { accounts: [(AccountId, Succession)], effects, warnings }`**, where `Succession` is `Retitle { owner, kind, pack }` or `MoveInto(AccountId)`. Every account the deceased owned must be listed (a pack test checks this). `on_death` runs at the end of the period of death, and its changes apply from the next period. |
@@ -88,7 +88,7 @@ Notation: steps are the docs/07 §7.1 pipeline as amended (step 3 now holds infl
 
 **10. A required withdrawal in the first period.** *Expressible after C2.*
 - Period 0: step 4 `required_withdrawals(ctx, accts)` reads the prior year-end balance from `UsAccountFacts::prior_year_end_balance`. If that is absent, it uses the observation balance and raises `us.rmd_prior_balance_estimated`. This is a change from eelozano, which takes no distribution in the first period.
-- Every period, `end_period(ctx, accts)` records each pre-tax account's closing balance in state as the next year's prior year-end balance.
+- Every period, `end_period(ctx, accts, income)` records each pre-tax account's closing balance in state as the next year's prior year-end balance.
 - Later periods read it from state.
 
 **11. A move between states in retirement.** *Expressible.*
@@ -131,7 +131,18 @@ Notation: steps are the docs/07 §7.1 pipeline as amended (step 3 now holds infl
 - The stream ends at `Milestone { who, uk.state_pension_age }`, resolved by `resolve_timeline`.
 - The State Pension entitlement stream from `prepare` starts in the same month. The pack test in §6.1 checks that they agree.
 
-## 3. Verdicts
+## 3. Findings from the UK rule spec, part 2 (S9–S14)
+
+| Finding | Decision |
+|---|---|
+| **S9.** `GrowthRule` can't cap or floor growth on a Monte Carlo price path: DB indexation at prices up to 5% or 2.5%, DB revaluation in deferment, the triple lock | **Seam change C7.** `GrowthRule::Inflation { floor: Option<f64>, cap: Option<f64> }` (docs/07 §5.4). Each period's rate is that period's inflation from the price level, clamped. It is neutral, small, and the only way these streams can follow a path. The triple lock becomes prices with a 2.5% floor; earnings growth stays unmodelled. |
+| **S10.** A DB commutation lump sum is capped by the allowance left on the path when it is paid | **Resolved by C4.** `characterise_entitlement_lump` runs in step 3 of the period in which the lump sum is paid, with that path's state. Any other entitlement amount that depends on state goes the same way. |
+| **S11.** No hook sees a property purchase, so a Lifetime ISA first-home purchase can't get the exemption or the 20% rate | **Limitation at 1.0** (docs/07 §15.3). C6 moves the purchase into step 7, but the pack would still need a hook to see it, and the case is rare among people planning retirement. A Lifetime ISA withdrawal before 60 always bears the 25% charge. |
+| **S12.** The survivor acquires inherited investments at market value; a property's single cost basis can't hold an inherited share and an own share | **Seam change C8**, for accounts: `Succession::Retitle` gains `cost_basis: Option<f64>`, and `MoveInto` adds the moved value to the target's balance and basis alike. **For property, a limitation:** the inherited share keeps the original basis, which overstates the gain on a later sale (§15.3). Most couples' only property is the main home, which is relieved anyway. |
+| **S13.** Losses | **Seam change C9.** `IncomeParts` may carry a negative `RealisedGain` or `PropertyGain`, and nothing else may be negative. `tax` sets it against the same person's gains of the period. `end_period`, which now receives the period's settled income, records any unused loss in pack state, and later periods' `tax` reads it. Whether the UK pack carries losses forward at 1.0 is pack scope; the seam allows it. |
+| **S14.** The annual allowance taper needs the whole year's income | **Resolved by C2,** with the income argument C9 adds. `end_period` tests the taper after settle with the full year's income. If 1.0 charges the excess (the UK spec lists the charge as not modelled), the effect records it and the next period's `tax` adds it as its own line; otherwise it is a warning. |
+
+## 4. Verdicts
 
 | Case | Verdict |
 |---|---|
