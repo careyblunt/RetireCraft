@@ -500,7 +500,9 @@ pub enum Effect {
     LumpSum { direction, amount: f64, real: bool, character: Character, account: Option<AccountId>, counterparty: Option<Who> },
     /// Multiplies an existing stream for the span, or from the start onwards if the event has no end. 0 stops it.
     ScaleStream { stream: StreamId, factor: f64 },
-    /// The same for the contributions to one account, the employer's share included.
+    /// Multiplies the member's own contributions to one account: a flat amount, or a percentage-of-earnings rate (on the
+    /// salary after any ScaleStream). The employer's share is not scaled: it follows the salary, and a match follows what
+    /// the member pays. 0 pauses the member's contributions and the match.
     ScaleContribution { account: AccountId, factor: f64 },
     Overpay { liability: LiabilityId, amount: Overpayment, from: Option<AccountId> }, // Fixed(f64) | ClearInFull
     SellProperty { property: PropertyId, share: f64, costs: f64, proceeds_to: AccountId },
@@ -519,7 +521,7 @@ pub enum Effect {
 | Reaching State Pension age | Nothing to enter: a milestone from the pack (below). Anything may be anchored to it |
 | Death | Not an `Event`. It stays the life expectancy age in `PersonPolicy`, shown on the timeline. A scenario that changes it moves everything anchored to it |
 | End-of-life care | Starts `BeforeDeath` by 36 months, or `AtAge` 85; ends `AtDeath`; an essential spending `Flow` |
-| Part-time work, a career break, redundancy, a new job | `ScaleStream` on the earnings stream and `ScaleContribution` on the pension. A redundancy payment is a `LumpSum` |
+| Part-time work, a career break, redundancy, a new job | `ScaleStream` on the earnings stream. Contributions set as a percentage of earnings follow it, and so does the employer's share. A flat contribution that should follow the hours, a lower rate, or a pause adds `ScaleContribution` on the pension (#50). A redundancy payment is a `LumpSum` |
 | An inheritance or gift received | A `LumpSum` in, with `Character::Windfall` |
 | A wedding, a deposit for a child, support for a relative | A `LumpSum` or a `Flow` out, with the recipient as `counterparty` |
 | Downsizing | `SellProperty` and `BuyProperty` in one event |
@@ -1799,7 +1801,7 @@ The Orchestrator walks each case through the traits in §6 on paper before the s
 13. **A child at university, switched off in one scenario.** A shared event follows a dependant's age and adds spending for three years. A second scenario overrides it to off. `compose` hands the engine two different event lists from one household.
 14. **A mortgage cleared early from a tax-free lump sum.** A pension lump sum lands in cash. An `Overpay` with `ClearInFull` uses it. The cleared date moves, and a second event anchored to `DebtCleared` raises pension contributions from then, within the pack's limits.
 15. **Care in the last three years of life.** A `BeforeDeath` event adds essential spending. A second scenario changes the life expectancy, and the event moves with it. Both scenarios have the same events on every Monte Carlo path.
-16. **Part-time work from 60.** `ScaleStream` on earnings and `ScaleContribution` on a workplace pension. The employer's share and the tax relief follow through `contribute`, with no event-specific code in the pack.
+16. **Part-time work from 60.** `ScaleStream` on earnings and `ScaleContribution` on a workplace pension the member pays a flat amount into. The employer's share follows the scaled salary, not the factor (#50). The employer's share and the tax relief follow through `contribute`, with no event-specific code in the pack.
 17. **Downsizing.** A jointly owned main home is sold and a smaller one bought in the same period. `property_sale` returns no taxable gain, the secured debt is cleared, and the balance lands in a cash account.
 18. **A second property sold at a gain.** `property_sale` returns a `PropertyGain` for each owner by share. It joins the period's income, and the tax is paid in settle.
 19. **A milestone as an anchor.** A stream of bridging income ends at the pack's State Pension age milestone. The date agrees with the first period in which the entitlement pays.

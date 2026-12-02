@@ -1,0 +1,1 @@
+- Records in docs/07 §5.9 and the core doc comment that `ScaleContribution` scales the member's contribution only, so pay-linked contributions aren't scaled twice (#50).
