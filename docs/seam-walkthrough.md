@@ -20,7 +20,7 @@ The UK rule spec part 2 (PR #19) added six more findings, S9–S14; section 3 se
 - **S5, contributions reaching `tax`.** Covered by C1: `contribute`'s effects are applied before settle calls `tax` in the same period. Per-year accumulators in pack state are keyed by `PeriodCtx::tax_year`, so no start-of-year hook is needed.
 - **S2, taking tax-free cash on a date.** No new seam. The UK pack offers one conversion pair, from a DC pension or SIPP to a `Cash` account, for **tax-free cash only** (§7.8): `characterise_conversion` returns `PensionTaxFree` and designates three times that amount to drawdown. The same pair with the "tax-free amount only" target expresses "take my 25% at 60". Designating to drawdown without taking anything is not offered (a limitation).
 - **S7, targets that depend on the access method.** No new seam. `targets()` stays one list per pack. The UK pack's `validate` rejects a `FillTarget` on "tax-free amount only" that draws from an account set to UFPLS, with an issue that names the account.
-- **S6, inherited pensions.** C5 makes both answers expressible, so the decision is the UK pack's scope, not the seam (lead's question, uk.md §9 Q15).
+- **S6, inherited pensions.** C5 makes either answer expressible. The lead decided on 2026-12-02 that the UK pack models a beneficiary's drawdown account (see section 5); this answers uk.md §9 Q15.
 - **S8, Scottish status per person.** Not changed. The region is per household, and a household with one Scottish taxpayer and one other is a limitation (§15.3).
 
 ## 2. The cases
@@ -63,9 +63,7 @@ Notation: steps are the docs/07 §7.1 pipeline as amended (step 3 now holds infl
 **6. Death before 75 with a surviving partner (reworded in draft 4).** *Expressible after C5.*
 - The end of the period of death: `on_death(ctx, deceased)` returns:
   - for each of the deceased's ISAs, `MoveInto(the survivor's ISA)` or `Retitle { owner: survivor, kind: uk.isa }`, with an effect that records the additional permitted subscription, which doesn't use the survivor's own limit;
-  - for each pension account, what the lead decides (uk.md §9 Q15):
-    - **if modelled:** `Retitle { owner: survivor, kind: uk.beneficiary_drawdown, pack: { tax_free: true } }`. Its withdrawals are `PensionTaxFree` (death under 75), and it never triggers the MPAA;
-    - **if not:** `Retitle` as the survivor's own pension, with the warning `uk.inherited_pension_simplified`.
+  - for each pension account, `Retitle { owner: survivor, kind: uk.beneficiary_drawdown, pack: { tax_free: true } }`: its withdrawals are `PensionTaxFree` (death under 75), and it never triggers the MPAA (decided by the lead, 2026-12-02; uk.md §9 Q15).
 - From the next period: one person's bands and allowances. The deceased's are theirs for the whole tax year of death (uk.md §6.4).
 - Tax lines: the survivor's only, from the next period.
 
@@ -165,3 +163,15 @@ Notation: steps are the docs/07 §7.1 pipeline as amended (step 3 now holds infl
 | 17 | Change C6 |
 | 18 | Expressible |
 | 19 | Expressible |
+
+## 5. Decisions
+
+Signed off by the lead on 2026-12-02 (PR #18), every recommendation accepted:
+1. The walk-through and the seam changes C1–C9 are approved.
+2. **Inherited pensions:** the UK pack models a beneficiary's drawdown account, tax-free when the member died before 75 and taxable from 75, never triggering the MPAA (answers uk.md §9 Q15).
+3. **Tax-free cash on a date:** the UK conversion pair, DC pension or SIPP to cash (docs/07 §7.8).
+4. **The MPAA trigger month:** the first month in the year in which the account is open and the owner has retired; a stated limitation.
+5. **US required withdrawals in the first period:** taken, from a prior year-end balance the user enters or else the observation with a warning; the port-equivalence tests record the difference from eelozano.
+6. **UK capital losses** are set against gains and carried forward at 1.0; an **annual allowance excess** raises a warning only.
+
+docs/07 records these as §19 q19.
