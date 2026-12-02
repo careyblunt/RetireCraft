@@ -1,0 +1,1 @@
+- **M0: workspace member globs and the craft-libs pin (#3).** `crates/*` and `apps/*` are workspace members from the start, storytold/craft-libs is pinned once at `58cc5b8` (the `craft` facade and `craft-testkit`), and the storytold egui and winit forks are patched in at the revs craft-libs pins.

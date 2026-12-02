@@ -21,4 +21,11 @@ under the Open Government Licence v3.0 is marked `OGL-UK-3.0` in the Licence col
 
 ## Dependencies
 
-None yet. Each crate added to the workspace gets a row here in the PR that adds it.
+Each dependency gets a row here in the PR that adds it. Pinned in `[workspace.dependencies]` and
+`[patch.crates-io]` of `Cargo.toml`.
+
+| Dependency | Source | Licence | Use |
+|---|---|---|---|
+| `craft` facade and `craft-testkit` | [storytold/craft-libs](https://github.com/storytold/craft-libs) at `58cc5b81edbfaaea017e72936f219cb3be603657` | MIT OR Apache-2.0, used under MIT | The Craft platform crates (docs/07 §4.3); `craft-testkit` for tests only |
+| egui, eframe and their companion crates (`ecolor`, `emath`, `epaint`, `epaint_default_fonts`, `egui-winit`, `egui-wgpu`, `egui_glow`, `egui_extras`, `egui_kittest`, `egui_system_font_provider`, `egui_demo_lib`, `egui_inspection`) | [storytold/egui](https://github.com/storytold/egui) at `861d60a65c50850e995bbb3dcee7c1f3b06815f6`, the fork craft-libs pins | MIT OR Apache-2.0, used under MIT | GUI, through craft-ui (patched in, so every crate uses the fork) |
+| winit | [storytold/winit](https://github.com/storytold/winit) at `0dfcec0eb62fda5904137a63a6dd0c3d83295f45`, the fork craft-libs pins | Apache-2.0 | Windowing, through eframe (patched in) |
