@@ -5430,6 +5430,7 @@ version = "0.0.0"
 dependencies = [
  "rand",
  "rand_distr",
+ "rayon",
  "retirecraft-flat",
  "serde",
  "serde_json",

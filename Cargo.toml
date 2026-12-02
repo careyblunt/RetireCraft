@@ -39,6 +39,8 @@ serde_json = "1"
 # Monte Carlo draws (crates/core): the seeded generator and the normal distribution (docs/07 §7.5).
 rand = { version = "0.10", default-features = false, features = ["std", "chacha"] }
 rand_distr = { version = "0.6", default-features = false, features = ["std"] }
+# Monte Carlo and back-test loops (crates/core): paths run in parallel and are collected in order (docs/07 §7.5).
+rayon = "1"
 thiserror = "2"
 # A safe wrapper over a file's link count, which `std` does not offer on Windows (RFC-0015 §1.8).
 winapi-util = "0.1"

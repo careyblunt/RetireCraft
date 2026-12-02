@@ -930,9 +930,9 @@ These are choices, and each is user-visible. They are listed on the limitations 
 - `SpendingRule` on the scenario:
   - `None` (default);
   - `Guardrail { measure, trigger, release, cut, restore }`.
-- **`measure`** is one of two. Both start at the reference point: the first retirement, or plan start if everyone has already retired. The rule does nothing before it.
-  - `PlannedPath` (default): the portfolio at the start of the period, divided by the portfolio for the same period in this scenario's deterministic projection. A planned drawdown falls over time, so the comparison is with the plan. Comparing with the starting value would trigger the rule late in life in every plan.
-  - `WithdrawalRate`: the period's planned withdrawal divided by the portfolio at its start, as a multiple of the same ratio at the reference point. This ratio also rises late in a planned drawdown, so the rule takes an `until` boundary after which it stops applying.
+- **`measure`** is one of two. Both start at the reference point: the first full period at or after the first retirement (plan start if everyone has already retired), so a stub period or a part-retired year never sets the base. The rule does nothing before it.
+  - `PlannedPath` (default): the portfolio at the start of the period, divided by the portfolio for the same period in this scenario's deterministic projection. That projection leaves out the scenario's stress sequences, so the rule responds to a stress on every path (#52). A planned drawdown falls over time, so the comparison is with the plan. Comparing with the starting value would trigger the rule late in life in every plan.
+  - `WithdrawalRate`: the period's planned withdrawal, less what the period's one-time outflows required, divided by the portfolio at its start, as a multiple of the same ratio at the reference point. This ratio also rises late in a planned drawdown, so the rule takes an `until` boundary after which it stops applying.
 - **The rule.** When the measure passes `trigger` on its bad side (a low `PlannedPath` ratio, a high `WithdrawalRate` multiple), discretionary expenses are cut by `cut` (a percentage). They return to their full level when the measure passes `release` on its good side (the `restore` rule: at once, or in steps). Essential expenses are never cut.
 - **Output.** Every period shows the cut applied. Monte Carlo reports how often, and for how many years, spending was cut.
 - **Wording.** The interface calls this a rule the user set, with its consequences shown. It never says the user should cut spending.
@@ -940,7 +940,7 @@ These are choices, and each is user-visible. They are listed on the limitations 
 ### 7.10 Sustainable spending
 - **The question it answers:** "What level of spending reaches a success rate of N%?" Success is as defined in §7.7.
 - **Method:**
-  - All expense streams are scaled by a common factor. A user option scales discretionary streams only.
+  - All expense streams are scaled by a common factor, including the spending `Flow`s of events (§7.1). A user option scales discretionary streams only. Debt payments and one-time outflows are not scaled (#52).
   - Bisection on the factor runs over a fixed-seed Monte Carlo, so the same plan always gives the same answer. The default is 1,000 paths, with a 0.25% tolerance on the success rate.
   - Each step reuses the path returns.
 - **Output.**

@@ -139,3 +139,21 @@ pub struct Projection {
     /// One-time contributions.
     pub one_time: Vec<OneTimeInfo>,
 }
+
+impl Projection {
+    /// The first period in which spending could not be paid in full (§7.7), which is the period the
+    /// path failed in. `None` for a path that succeeded; a spending-rule cut is not a failure.
+    pub fn depleted_period(&self) -> Option<usize> {
+        self.periods.iter().find(|p| p.shortfall > 0.0).map(|p| p.period)
+    }
+
+    /// Whether the spending rule cut spending in any period of the path (§7.9).
+    pub fn ever_cut(&self) -> bool {
+        self.periods.iter().any(|p| p.spending_cut > 0.0)
+    }
+
+    /// In how many periods the spending rule cut spending (§7.9).
+    pub fn periods_cut(&self) -> usize {
+        self.periods.iter().filter(|p| p.spending_cut > 0.0).count()
+    }
+}
