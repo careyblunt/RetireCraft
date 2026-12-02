@@ -32,6 +32,8 @@ dbg_macro = "warn"
 # ATTRIBUTION.md row in the same PR. storytold/craft-libs crates all use one `rev`.
 [workspace.dependencies]
 retirecraft-money = { path = "crates/money" }
+retirecraft-icon = { path = "crates/icon" }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # storytold/craft-libs, all crates at one `rev` merged on its `main` (AGENTS.md rule 10).
 # Moving the `rev` is its own PR, which also moves the fork revs in [patch.crates-io] below to
