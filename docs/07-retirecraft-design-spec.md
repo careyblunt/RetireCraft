@@ -146,7 +146,7 @@ Each rule is stated in full in the section named. A task brief cites the ones th
 
 | Rule | Requirement | Section |
 |---|---|---|
-| R1 | `core` depends on no other RetireCraft crate. A pack depends only on `core`. `ui` and `cli` reach `core` and the packs only through `ops`. | §4.2 |
+| R1 | `core` depends on no other RetireCraft crate. A pack depends only on `core`. Test-only dev-dependencies are exempt (§4.2). `ui` and `cli` reach `core` and the packs only through `ops`. | §4.2 |
 | R2 | A pack rejects unknown `PackData` fields and reports each problem with a path. It never ignores one. | §5.6 |
 | R3 | Pack hooks are pure functions of their arguments. Pack state changes only through `PackEffects` that the core applies. | §6.1 |
 | R4 | Every figure carries a citation. A built-in year is changed only by raising its `revision`, with a release note. | §6.4 |
@@ -256,6 +256,7 @@ retirecraft/
 
 Rules:
 - `core` depends on nothing of ours. A pack depends only on `core`.
+- These rules cover the dependencies that ship. A test-only dev-dependency is allowed when it adds no cycle to the normal build: `core`'s integration tests use the test pack `retirecraft-flat` (#31), and the two share one `core` because integration tests build as a separate crate.
 - `ops` is the only crate that knows every pack. It holds the **pack registry**, a `fn packs() -> &[&dyn Jurisdiction]`.
 - `ui` and `cli` never call `core` or a pack directly. They go through `ops`, except for read-only view models built from an `ops` result.
 - `charts` depends on egui and `craft-theme` only, so it can move to craft-libs unchanged.
