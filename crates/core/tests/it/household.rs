@@ -352,7 +352,7 @@ fn a_scenario_without_a_policy_is_an_error_not_an_invented_date() {
     let h = with_scenario(&household(), |s| s.people.clear());
     let issues = compose(&h, &base(&h)).expect_err("no retirement month to compose");
     assert_eq!(codes(&issues), ["missing_policy"]);
-    assert!(issues.iter().any(|i| i.path == "people.a"), "{issues:?}");
+    assert!(issues.iter().any(|i| i.path == "scenario.people.a"), "{issues:?}");
 }
 
 #[test]
@@ -511,5 +511,390 @@ fn a_fiscal_year_starting_in_no_month_is_an_issue() {
     for bad in [0, 13] {
         let issues = validate_fiscal_year(FiscalYear { start_month: bad });
         assert!(issues.iter().any(|i| i.code == "month_invalid" && i.path == "fiscal_year.start_month"), "{bad}");
+    }
+}
+
+// ---- Review of #39: decompose keeps the scenario, overrides survive edits, validation is total.
+
+fn shared_event_with_scale(first: f64, second: f64, scale: f64) -> (Household, EventOverride) {
+    let mut h = household();
+    h.events = vec![event(
+        "e",
+        StreamBoundary::Date(ym(2030, 1)),
+        Some(EventEnd::For { months: 12 }),
+        vec![flow(first), lump(second, Some("cash"))],
+    )];
+    let over = EventOverride { scale: Some(scale), ..EventOverride::default() };
+    if let Some(s) = h.scenarios.first_mut() {
+        s.event_overrides.insert("e".into(), over.clone());
+    }
+    (h, over)
+}
+
+#[test]
+fn the_returned_household_holds_the_returned_scenario() {
+    let h = household();
+    let mut plan = compose(&h, &base(&h)).expect("composes");
+    plan.name = "Renamed".into();
+    let (back, scenario) = decompose(&plan, &h);
+    assert_eq!(back.scenarios.iter().find(|s| s.id == "base"), Some(&scenario));
+
+    // A scenario the household has not got yet is added, and the others are untouched.
+    plan.scenario = "new".into();
+    let (back, scenario) = decompose(&plan, &h);
+    assert_eq!(back.scenarios.len(), 2);
+    assert_eq!(back.scenarios.iter().find(|s| s.id == "new"), Some(&scenario));
+    assert_eq!(back.scenarios.first(), h.scenarios.first());
+}
+
+/// Editing only an event's start never loses its scale or turns it into a detached copy, whatever
+/// the amounts and the factor are (floating-point ratios used to break this).
+#[test]
+fn an_edit_of_the_start_keeps_the_override_for_any_amounts_and_scale() {
+    let amounts = [0.0, 1.0, 0.1, 5_000.0, 12_345.67, 99_999.99, 1.0 / 3.0];
+    let factors = [0.0, 0.3, 0.95, 1.0, 1.1, 1.5, 3.0, 7.7];
+    for first in amounts {
+        for second in amounts {
+            for factor in factors {
+                let (h, over) = shared_event_with_scale(first, second, factor);
+                let mut plan = compose(&h, &base(&h)).expect("composes");
+                if let Some(e) = plan.events.iter_mut().find(|e| e.id == "e") {
+                    e.start = StreamBoundary::Date(ym(2031, 1));
+                }
+                let (back, scenario) = decompose(&plan, &h);
+                let ctx = format!("{first} {second} {factor}");
+                assert!(scenario.events.is_empty(), "detached: {ctx}");
+                let kept = scenario.event_overrides.get("e").expect("override kept");
+                assert_eq!(kept.scale, over.scale, "{ctx}");
+                assert_eq!(kept.start, Some(StreamBoundary::Date(ym(2031, 1))), "{ctx}");
+                assert_eq!(compose(&back, &scenario).expect("composes").events, plan.events, "{ctx}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edit_keeps_an_explicit_enabled_and_a_scale_on_zero_amounts() {
+    let (mut h, _) = shared_event_with_scale(0.0, 0.0, 3.0);
+    if let Some(over) = h.scenarios.first_mut().and_then(|s| s.event_overrides.get_mut("e")) {
+        over.enabled = Some(true);
+    }
+    let mut plan = compose(&h, &base(&h)).expect("composes");
+    if let Some(e) = plan.events.iter_mut().find(|e| e.id == "e") {
+        e.start = StreamBoundary::Date(ym(2032, 1));
+    }
+    let (_, scenario) = decompose(&plan, &h);
+    let kept = scenario.event_overrides.get("e").expect("override kept");
+    assert_eq!((kept.enabled, kept.scale), (Some(true), Some(3.0)));
+}
+
+#[test]
+fn an_amount_edit_becomes_a_new_scale_and_one_that_matches_the_old_scale_changes_nothing() {
+    let (h, _) = shared_event_with_scale(12_345.67, 5_000.0, 0.95);
+    let mut plan = compose(&h, &base(&h)).expect("composes");
+    let (_, scenario) = decompose(&plan, &h);
+    assert_eq!(scenario.event_overrides.get("e").and_then(|o| o.scale), Some(0.95));
+    // Every amount doubled: a new scale of 1.9.
+    if let Some(e) = plan.events.iter_mut().find(|e| e.id == "e") {
+        for effect in &mut e.effects {
+            match effect {
+                Effect::Flow { annual_amount, .. } => *annual_amount *= 2.0,
+                Effect::LumpSum { amount, .. } => *amount *= 2.0,
+                _ => {}
+            }
+        }
+    }
+    let (back, scenario) = decompose(&plan, &h);
+    let scale = scenario.event_overrides.get("e").and_then(|o| o.scale).expect("a scale");
+    assert!((scale - 1.9).abs() < 1e-9, "{scale}");
+    assert!(scenario.events.is_empty());
+    assert_eq!(compose(&back, &scenario).expect("composes").events.len(), plan.events.len());
+}
+
+#[test]
+fn putting_an_event_back_to_the_shared_one_leaves_no_override() {
+    let h = with_scenario(&household(), |s| {
+        s.event_overrides.insert(
+            "gift".into(),
+            EventOverride { start: Some(StreamBoundary::Date(ym(2035, 1))), ..EventOverride::default() },
+        );
+    });
+    let mut plan = compose(&h, &base(&h)).expect("composes");
+    if let Some(e) = plan.events.iter_mut().find(|e| e.id == "gift") {
+        e.start = StreamBoundary::Date(ym(2030, 1));
+    }
+    let (_, scenario) = decompose(&plan, &h);
+    assert!(!scenario.event_overrides.contains_key("gift"));
+}
+
+#[test]
+fn an_override_of_nothing_survives_the_split() {
+    let h = with_scenario(&household(), |s| {
+        s.event_overrides.insert("ghost".into(), off());
+    });
+    let plan = compose(&h, &base(&h)).expect("composes");
+    let (_, scenario) = decompose(&plan, &h);
+    assert_eq!(scenario, base(&h));
+}
+
+#[test]
+fn compose_and_validation_name_a_missing_policy_the_same_way() {
+    let h = with_scenario(&household(), |s| s.accounts.clear());
+    let from_compose = compose(&h, &base(&h)).expect_err("missing");
+    let from_validation: Vec<Issue> =
+        validate_scenario(&h, &base(&h)).into_iter().filter(|i| i.code == "missing_policy").collect();
+    assert_eq!(from_compose, from_validation);
+}
+
+#[test]
+fn a_missing_stream_of_a_shared_event_is_reported_at_the_shared_event() {
+    let mut h = household();
+    h.events.push(event(
+        "cut",
+        StreamBoundary::PlanStart,
+        Some(EventEnd::For { months: 6 }),
+        vec![Effect::ScaleStream { stream: "nothing".into(), factor: 0.5 }],
+    ));
+    let issues = validate_household(&h);
+    assert!(issues.iter().any(|i| i.path == "events[2].effects[0].stream"), "{issues:?}");
+}
+
+#[test]
+fn a_property_an_event_creates_can_be_used_and_cannot_clash() {
+    use retirecraft_core::model::event::PlannedProperty;
+    let buy = |id: &str| Effect::BuyProperty {
+        property: PlannedProperty {
+            id: id.into(),
+            name: id.into(),
+            usage: PropertyUse::Other,
+            owners: vec![("a".into(), 1.0)],
+            growth: GrowthRule::None,
+            pack: PackData::default(),
+        },
+        price: 1.0,
+        costs: 0.0,
+        from: None,
+        loan: None,
+    };
+    let sell = Effect::SellProperty { property: "flat".into(), share: 1.0, costs: 0.0, proceeds_to: "cash".into() };
+    let mut h = household();
+    h.events.push(event("buy", StreamBoundary::Date(ym(2028, 1)), None, vec![buy("flat")]));
+    h.events.push(event("sell", StreamBoundary::Date(ym(2035, 1)), None, vec![sell]));
+    assert_eq!(validate_household(&h), vec![]);
+
+    h.events.push(event("again", StreamBoundary::Date(ym(2029, 1)), None, vec![buy("flat")]));
+    assert!(validate_household(&h).iter().any(|i| i.code == "duplicate_id"));
+}
+
+#[test]
+fn nothing_may_anchor_to_a_shared_event_the_scenario_switches_off() {
+    let mut h = household();
+    if let Some(s) = h.scenarios.first_mut() {
+        s.event_overrides.insert("gift".into(), off());
+        let mut late = s.streams.first().cloned().expect("a stream");
+        late.id = "late".into();
+        late.end = StreamBoundary::Event {
+            id: "gift".into(),
+            edge: retirecraft_core::model::stream::EventEdge::Start,
+            offset_months: 0,
+        };
+        s.streams.push(late);
+    }
+    assert!(validate_household(&h).iter().any(|i| i.code == "unknown_reference"));
+
+    // With a detached copy of the same id the anchor resolves.
+    if let Some(s) = h.scenarios.first_mut() {
+        s.events.push(event("gift", StreamBoundary::Date(ym(2030, 1)), None, vec![lump(1.0, Some("cash"))]));
+    }
+    assert_eq!(validate_household(&h), vec![]);
+}
+
+#[test]
+fn stress_tests_are_checked() {
+    let h = with_scenario(&household(), |s| {
+        let mut bad = stress("bad", true);
+        bad.start = StressStart::Boundary(StreamBoundary::AtRetirement("nobody".into()));
+        bad.years = 0;
+        bad.inflation = Some(-5.0);
+        s.stress = vec![bad];
+    });
+    let issues = validate_household(&h);
+    for path in ["scenarios[0].stress[0].start", "scenarios[0].stress[0].years", "scenarios[0].stress[0].inflation"] {
+        assert!(issues.iter().any(|i| i.path == path), "{path} missing from {issues:?}");
+    }
+}
+
+#[test]
+fn a_person_listed_twice_as_an_owner_is_an_issue() {
+    let mut h = household();
+    h.properties.push(Property {
+        id: "home".into(),
+        name: "Home".into(),
+        usage: PropertyUse::MainHome,
+        owners: vec![("a".into(), 0.5), ("a".into(), 0.5)],
+        observations: vec![],
+        cost_basis: None,
+        growth: GrowthRule::None,
+        pack: PackData::default(),
+    });
+    assert!(validate_household(&h).iter().any(|i| i.code == "duplicate_id" && i.path == "properties[0].owners[1]"));
+}
+
+#[test]
+fn years_and_ages_that_cannot_be_are_issues() {
+    let mut h = household();
+    h.as_of = ym(i32::MAX, 1);
+    if let Some(p) = h.people.first_mut() {
+        p.birth = Date { year: -5000, month: 1, day: 1 };
+    }
+    h.events.push(event(
+        "old",
+        StreamBoundary::AtAge(Who::Person("a".into()), 200),
+        None,
+        vec![lump(1.0, Some("cash"))],
+    ));
+    let issues = validate_household(&h);
+    let at = |code: &str, path: &str| issues.iter().any(|i| i.code == code && i.path == path);
+    assert!(at("year_out_of_range", "as_of"), "{issues:?}");
+    assert!(at("year_out_of_range", "people[0].birth"), "{issues:?}");
+    assert!(at("age_out_of_range", "events[2].start"), "{issues:?}");
+}
+
+#[test]
+fn the_checks_eelozano_made_that_name_no_country_are_kept() {
+    use retirecraft_core::model::account::{Contribution, ContributionRule};
+    use retirecraft_core::model::drawdown::{DrawdownPhase, PhaseRule, PhaseStart};
+    let h = with_scenario(&household(), |s| {
+        if let Some(p) = s.people.get_mut("a") {
+            p.retirement = ym(1960, 1); // before the birth in 1966
+        }
+        s.assumptions.inflation = -1.5;
+        s.assumptions.reinvest_into = Some("pot".into());
+        let mut orphan = s.streams.first().cloned().expect("a stream");
+        orphan.id = "x".into();
+        orphan.owner = None;
+        orphan.survivor_percentage = Some(0.5);
+        s.streams.push(orphan);
+        if let Some(policy) = s.accounts.get_mut("pot") {
+            policy.contributions = vec![Contribution {
+                id: "c".into(),
+                name: "c".into(),
+                rule: ContributionRule::FlatAmount { amount: 1.0, growth: GrowthRule::None },
+                start: StreamBoundary::PlanStart,
+                end: StreamBoundary::PlanEnd,
+            }];
+            policy.one_time = vec![OneTimeContribution {
+                id: "c".into(),
+                name: "c".into(),
+                amount: 1.0,
+                growth: GrowthRule::None,
+                date: StreamBoundary::PlanStart,
+            }];
+        }
+        s.drawdown = DrawdownPolicy::Phased(vec![DrawdownPhase {
+            id: "p".into(),
+            name: "p".into(),
+            start: PhaseStart::Boundary(StreamBoundary::PlanEnd),
+            rule: PhaseRule::Stack,
+            stack: vec![],
+        }]);
+    });
+    let issues = validate_household(&h);
+    let found = codes(&issues);
+    for code in [
+        "retirement_before_birth",
+        "out_of_range",
+        "reinvest_account_role",
+        "survivor_without_owner",
+        "duplicate_id",
+        "one_time_date",
+        "first_phase_start",
+    ] {
+        assert!(found.contains(&code), "{code} missing from {found:?}");
+    }
+    let empty = with_scenario(&household(), |s| s.drawdown = DrawdownPolicy::Phased(vec![]));
+    assert!(codes(&validate_household(&empty)).contains(&"no_phases"));
+}
+
+/// Every number in the model that can be NaN is reported, so a hostile file can't get one through.
+#[test]
+fn a_nan_anywhere_is_reported() {
+    use retirecraft_core::model::account::{Contribution, ContributionRule, EmployerRule, MatchTier, StepUp};
+    use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, Escalation};
+    use retirecraft_core::spending::{GuardrailMeasure, Restore};
+    let nan = f64::NAN;
+    let h = with_scenario(&household(), |s| {
+        s.assumptions.inflation = nan;
+        s.assumptions.returns.moderate = nan;
+        s.assumptions.volatility.aggressive = nan;
+        s.assumptions.correlation = Correlation::Matrix(vec![vec![nan; 5]; 5]);
+        s.assumptions.survivor_expense_factor = nan;
+        if let Some(stream) = s.streams.first_mut() {
+            stream.growth = GrowthRule::Inflation { floor: Some(nan), cap: Some(nan) };
+        }
+        s.stress =
+            vec![StressSequence { returns: StressReturns::AllTiers(nan), inflation: Some(nan), ..stress("s", true) }];
+        s.spending_rule = SpendingRule::Guardrail {
+            measure: GuardrailMeasure::PlannedPath,
+            trigger: nan,
+            release: nan,
+            cut: nan,
+            restore: Restore::InSteps(nan),
+        };
+        s.annuities = vec![AnnuityEvent {
+            from: "pot".into(),
+            when: StreamBoundary::PlanStart,
+            amount: AnnuityAmount::Share(nan),
+            tax_free_first: false,
+            rate: nan,
+            escalation: Escalation::Fixed(nan),
+            survivor: None,
+            guarantee_years: None,
+        }];
+        if let Some(policy) = s.accounts.get_mut("pot") {
+            policy.employer = Some(EmployerRule {
+                fixed_percent: nan,
+                tiers: vec![MatchTier { employee_percent: nan, match_percent: nan }],
+            });
+            policy.contributions = vec![Contribution {
+                id: "c".into(),
+                name: "c".into(),
+                rule: ContributionRule::PercentOfEarnings {
+                    percent: nan,
+                    step_up: Some(StepUp { points_per_year: nan, cap: nan }),
+                },
+                start: StreamBoundary::PlanStart,
+                end: StreamBoundary::PlanEnd,
+            }];
+        }
+    });
+    let issues = validate_household(&h);
+    let reported: std::collections::BTreeSet<&str> =
+        issues.iter().filter(|i| i.code == "not_finite").map(|i| i.path.as_str()).collect();
+    for path in [
+        "scenarios[0].assumptions.inflation",
+        "scenarios[0].assumptions.returns.moderate",
+        "scenarios[0].assumptions.volatility.aggressive",
+        "scenarios[0].assumptions.correlation[2][3]",
+        "scenarios[0].assumptions.survivor_expense_factor",
+        "scenarios[0].streams[0].growth.Inflation.floor",
+        "scenarios[0].streams[0].growth.Inflation.cap",
+        "scenarios[0].stress[0].returns",
+        "scenarios[0].stress[0].inflation",
+        "scenarios[0].spending_rule.trigger",
+        "scenarios[0].spending_rule.release",
+        "scenarios[0].spending_rule.cut",
+        "scenarios[0].spending_rule.restore",
+        "scenarios[0].annuities[0].amount",
+        "scenarios[0].annuities[0].rate",
+        "scenarios[0].annuities[0].escalation",
+        "scenarios[0].accounts.pot.employer.fixed_percent",
+        "scenarios[0].accounts.pot.employer.tiers[0].employee_percent",
+        "scenarios[0].accounts.pot.employer.tiers[0].match_percent",
+        "scenarios[0].accounts.pot.contributions[0].rule.percent",
+        "scenarios[0].accounts.pot.contributions[0].rule.step_up.points_per_year",
+        "scenarios[0].accounts.pot.contributions[0].rule.step_up.cap",
+    ] {
+        assert!(reported.contains(path), "{path} not reported; got {reported:?}");
     }
 }

@@ -36,6 +36,7 @@ use crate::property::Property;
 use crate::returns::StressSequence;
 use crate::spending::SpendingRule;
 use crate::time::YearMonth;
+use crate::validation::missing_policies;
 
 /// The pack and region a household lives in now (§5.2). A scenario can move it (§7.7).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -195,59 +196,87 @@ pub fn apply_override(event: &Event, over: &EventOverride) -> Option<Event> {
         out.end = Some(end.clone());
     }
     if let Some(factor) = over.scale {
-        for effect in &mut out.effects {
-            match effect {
-                Effect::Flow { annual_amount, .. } => *annual_amount *= factor,
-                Effect::LumpSum { amount, .. } => *amount *= factor,
-                Effect::ScaleStream { .. }
-                | Effect::ScaleContribution { .. }
-                | Effect::Overpay { .. }
-                | Effect::SellProperty { .. }
-                | Effect::BuyProperty { .. } => {}
-            }
-        }
+        map_amounts(&mut out, |amount| amount * factor);
     }
     Some(out)
 }
 
-/// The amounts `scale` multiplies, in effect order.
-fn scaled_amounts(event: &Event) -> Vec<f64> {
-    event
-        .effects
-        .iter()
-        .filter_map(|effect| match effect {
-            Effect::Flow { annual_amount, .. } => Some(*annual_amount),
-            Effect::LumpSum { amount, .. } => Some(*amount),
-            _ => None,
-        })
-        .collect()
+/// Applies `f` to the amounts `scale` multiplies: those of `Flow` and `LumpSum` effects.
+fn map_amounts(event: &mut Event, mut f: impl FnMut(f64) -> f64) {
+    for effect in &mut event.effects {
+        match effect {
+            Effect::Flow { annual_amount, .. } => *annual_amount = f(*annual_amount),
+            Effect::LumpSum { amount, .. } => *amount = f(*amount),
+            Effect::ScaleStream { .. }
+            | Effect::ScaleContribution { .. }
+            | Effect::Overpay { .. }
+            | Effect::SellProperty { .. }
+            | Effect::BuyProperty { .. } => {}
+        }
+    }
 }
 
-/// An override that turns `shared` into `wanted`, if one can: the start, the end and a single scale
-/// factor are all an override can change (§5.9).
-fn derive_override(shared: &Event, wanted: &Event) -> Option<EventOverride> {
-    let scale = scaled_amounts(shared)
+/// The amounts `scale` multiplies, in effect order.
+fn scaled_amounts(event: &Event) -> Vec<f64> {
+    let mut amounts = Vec::new();
+    let mut copy = event.clone();
+    map_amounts(&mut copy, |amount| {
+        amounts.push(amount);
+        amount
+    });
+    amounts
+}
+
+/// Two amounts that differ by no more than rounding.
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-12 * a.abs().max(b.abs())
+}
+
+/// Whether two events are the same apart from amounts that differ by no more than rounding.
+fn same_up_to_rounding(a: &Event, b: &Event) -> bool {
+    let (mut x, mut y) = (a.clone(), b.clone());
+    map_amounts(&mut x, |_| 0.0);
+    map_amounts(&mut y, |_| 0.0);
+    let (p, q) = (scaled_amounts(a), scaled_amounts(b));
+    x == y && p.len() == q.len() && p.iter().zip(&q).all(|(m, n)| close(*m, *n))
+}
+
+/// The override that turns `shared` into `wanted`, if one can, changing only what the edit
+/// changed. It starts from `old`, the scenario's override of this event: `enabled` is kept, and so
+/// is `scale` whenever it still produces the plan's amounts. A new factor is worked out only when
+/// the amounts were edited, and amounts are compared to within rounding, not bit for bit. Start,
+/// end and amounts are all an override can change (§5.9).
+fn derive_override(shared: &Event, wanted: &Event, old: Option<&EventOverride>) -> Option<EventOverride> {
+    let old = old.cloned().unwrap_or_default();
+    let end = if wanted.end == shared.end {
+        None
+    } else {
+        // An override can set an end but not remove one.
+        Some(wanted.end.clone()?)
+    };
+    let mut over = EventOverride {
+        enabled: old.enabled,
+        start: (wanted.start != shared.start).then(|| wanted.start.clone()),
+        end,
+        scale: old.scale,
+    };
+    if apply_override(shared, &over).is_some_and(|made| same_up_to_rounding(&made, wanted)) {
+        return Some(over);
+    }
+    let factor = scaled_amounts(shared)
         .iter()
         .zip(scaled_amounts(wanted))
         .find(|(from, _)| **from != 0.0)
-        .map(|(from, to)| to / from);
-    let over = EventOverride {
-        enabled: None,
-        start: (wanted.start != shared.start).then(|| wanted.start.clone()),
-        end: if wanted.end != shared.end { wanted.end.clone() } else { None },
-        scale: scale.filter(|factor| *factor != 1.0),
-    };
-    (apply_override(shared, &over).as_ref() == Some(wanted)).then_some(over)
-}
-
-fn issue(code: &str, path: String, message: String) -> Issue {
-    Issue { code: code.to_string(), path, message, citation: None }
+        .map(|(from, to)| to / from)?;
+    over.scale = (factor != 1.0).then_some(factor);
+    apply_override(shared, &over).is_some_and(|made| same_up_to_rounding(&made, wanted)).then_some(over)
 }
 
 /// Builds the flat [`Plan`] the engine runs from a household's facts and one scenario's decisions
 /// (docs/07 §5.3). Every person, account and entitlement of the household appears in the plan and
-/// needs a policy in the scenario; one that has none is an [`Issue`] (code `missing_policy`),
-/// because the alternative is to invent a retirement date or drop the person.
+/// needs a policy in the scenario; one that has none is an [`Issue`] (code `missing_policy`, path
+/// `scenario.<people|accounts|entitlements>.<id>`), because the alternative is to invent a
+/// retirement date or drop the person.
 ///
 /// The plan's events are the household's shared events with the scenario's overrides applied and
 /// switched-off ones removed, then the scenario's own events (§5.9). The engine never sees an
@@ -258,6 +287,10 @@ fn issue(code: &str, path: String, message: String) -> Issue {
 /// # Errors
 /// One issue for each person, account or entitlement the scenario has no policy for.
 pub fn compose(household: &Household, scenario: &Scenario) -> Result<Plan, Vec<Issue>> {
+    let issues = missing_policies(household, scenario, "scenario");
+    if !issues.is_empty() {
+        return Err(issues);
+    }
     // Exhaustive on purpose: a new field fails to compile here until it is placed in the plan or
     // consciously left out.
     let Household {
@@ -298,37 +331,21 @@ pub fn compose(household: &Household, scenario: &Scenario) -> Result<Plan, Vec<I
         display,
     } = scenario;
 
-    let mut issues = Vec::new();
-    let mut missing = |what: &str, id: &str, path: String| {
-        issues.push(issue("missing_policy", path, format!("The scenario has no policy for {what} \"{id}\".")));
-    };
-
-    let mut plan_people = Vec::with_capacity(people.len());
-    for person in people {
-        match person_policies.get(&person.id) {
-            Some(policy) => plan_people.push(PlanPerson { person: person.clone(), policy: policy.clone() }),
-            None => missing("person", &person.id, format!("people.{}", person.id)),
-        }
-    }
-    let mut plan_accounts = Vec::with_capacity(accounts.len());
-    for account in accounts {
-        match account_policies.get(&account.id) {
-            Some(policy) => plan_accounts.push(PlanAccount { account: account.clone(), policy: policy.clone() }),
-            None => missing("account", &account.id, format!("accounts.{}", account.id)),
-        }
-    }
-    let mut plan_entitlements = Vec::with_capacity(entitlements.len());
-    for entitlement in entitlements {
-        match entitlement_policies.get(&entitlement.id) {
-            Some(policy) => {
-                plan_entitlements.push(PlanEntitlement { entitlement: entitlement.clone(), policy: policy.clone() });
-            }
-            None => missing("entitlement", &entitlement.id, format!("entitlements.{}", entitlement.id)),
-        }
-    }
-    if !issues.is_empty() {
-        return Err(issues);
-    }
+    // Every policy exists, checked above, so nothing is skipped here.
+    let plan_people = people
+        .iter()
+        .filter_map(|p| Some(PlanPerson { person: p.clone(), policy: person_policies.get(&p.id)?.clone() }))
+        .collect();
+    let plan_accounts = accounts
+        .iter()
+        .filter_map(|a| Some(PlanAccount { account: a.clone(), policy: account_policies.get(&a.id)?.clone() }))
+        .collect();
+    let plan_entitlements = entitlements
+        .iter()
+        .filter_map(|e| {
+            Some(PlanEntitlement { entitlement: e.clone(), policy: entitlement_policies.get(&e.id)?.clone() })
+        })
+        .collect();
 
     let mut plan_events: Vec<Event> = events
         .iter()
@@ -370,18 +387,25 @@ pub fn compose(household: &Household, scenario: &Scenario) -> Result<Plan, Vec<I
 /// Splits an edited [`Plan`] back into the household it describes and the scenario it is.
 ///
 /// `previous` is the household as stored. It supplies what a plan does not carry: the file's schema
-/// version, the household's name, its source links and its scenarios (returned unchanged, the
-/// edited one included, for the caller to replace by id), and the scenario's shared-event
-/// overrides and switched-off stress tests. Everything else comes from the plan, so a deleted
-/// account leaves the household. Unlike eelozano's, a plan carries each account whole, with its
-/// observations, so an edited balance is an edit of the observation and nothing is amended here.
+/// version, the household's name, its source links and its other scenarios, and the scenario's
+/// shared-event overrides and switched-off stress tests. Everything else comes from the plan, so a
+/// deleted account leaves the household. The returned household's `scenarios` already holds the
+/// returned scenario, in place of the one with its id, or appended if there was none, so the two
+/// can't disagree. Unlike eelozano's, a plan carries each account whole, with its observations,
+/// so an edited balance is an edit of the observation and nothing is amended here.
+///
+/// Deleting a person or an account in a plan does not remove references to it in *other*
+/// scenarios. That is the `remove_*` operations' job (§5.2); deletions must not go through here.
 ///
 /// Events are split by comparing the plan with the shared events and the scenario's overrides in
 /// `previous`. An event that is a shared event as the existing override would make it stays
-/// shared. One whose start, end or scale changed gets an override that makes it. One that no
-/// override can express is detached: the shared event is switched off in this scenario and the
-/// plan's version becomes the scenario's own (§5.9). A shared event the plan no longer has is
-/// switched off. `decompose(&compose(h, s)?, h)` is `(h, s)` for a valid `s`.
+/// shared. One whose start, end or amounts changed gets an override that makes it, keeping the
+/// override's `enabled` and `scale` where they still hold, and none at all if the edit puts it
+/// back to the shared event. One that no override can express (a changed name, effect or note, or
+/// an end removed) is detached: the shared event is switched off in this scenario and the plan's
+/// version becomes the scenario's own (§5.9). A shared event the plan no longer has is switched
+/// off. An override of an event that doesn't exist is carried over unchanged, so
+/// `decompose(&compose(h, s)?, h)` is `(h, s)` for any `s` that composes.
 #[must_use]
 pub fn decompose(plan: &Plan, previous: &Household) -> (Household, Scenario) {
     // Exhaustive on purpose: a new `Plan` field fails to compile here until it is decided whether
@@ -418,25 +442,6 @@ pub fn decompose(plan: &Plan, previous: &Household) -> (Household, Scenario) {
     let (own_events, event_overrides) =
         split_events(events, &previous.events, before.map_or(&no_overrides, |s| &s.event_overrides));
 
-    let household_out = Household {
-        schema_version: previous.schema_version,
-        id: household.clone(),
-        name: previous.name.clone(),
-        sample: *sample,
-        jurisdiction: jurisdiction.clone(),
-        currency: currency.clone(),
-        as_of: *start,
-        people: people.iter().map(|p| p.person.clone()).collect(),
-        dependants: dependants.clone(),
-        accounts: accounts.iter().map(|a| a.account.clone()).collect(),
-        liabilities: liabilities.clone(),
-        properties: properties.clone(),
-        events: previous.events.clone(),
-        entitlements: entitlements.iter().map(|e| e.entitlement.clone()).collect(),
-        sources: previous.sources.clone(),
-        scenarios: previous.scenarios.clone(),
-    };
-
     let scenario_out = Scenario {
         id: scenario.clone(),
         name: name.clone(),
@@ -455,6 +460,31 @@ pub fn decompose(plan: &Plan, previous: &Household) -> (Household, Scenario) {
         stress: merge_stress(stress, before.map_or(&[][..], |s| &s.stress)),
         pack: pack.clone(),
         display: *display,
+    };
+
+    let mut scenarios = previous.scenarios.clone();
+    match scenarios.iter_mut().find(|s| s.id == *scenario) {
+        Some(slot) => *slot = scenario_out.clone(),
+        None => scenarios.push(scenario_out.clone()),
+    }
+
+    let household_out = Household {
+        schema_version: previous.schema_version,
+        id: household.clone(),
+        name: previous.name.clone(),
+        sample: *sample,
+        jurisdiction: jurisdiction.clone(),
+        currency: currency.clone(),
+        as_of: *start,
+        people: people.iter().map(|p| p.person.clone()).collect(),
+        dependants: dependants.clone(),
+        accounts: accounts.iter().map(|a| a.account.clone()).collect(),
+        liabilities: liabilities.clone(),
+        properties: properties.clone(),
+        events: previous.events.clone(),
+        entitlements: entitlements.iter().map(|e| e.entitlement.clone()).collect(),
+        sources: previous.sources.clone(),
+        scenarios,
     };
 
     (household_out, scenario_out)
@@ -497,14 +527,19 @@ fn split_events(
             keep_old(&mut overrides);
             continue;
         }
-        let edited = first_unclaimed(plan_events, &claimed, |e| e.id == event.id)
-            .and_then(|i| plan_events.get(i).and_then(|e| derive_override(event, e)).map(|over| (i, over)));
+        let edited = first_unclaimed(plan_events, &claimed, |e| e.id == event.id).and_then(|i| {
+            let over = derive_override(event, plan_events.get(i)?, old_override)?;
+            Some((i, over))
+        });
         match edited {
             Some((i, over)) => {
                 if let Some(slot) = claimed.get_mut(i) {
                     *slot = true;
                 }
-                overrides.insert(event.id.clone(), over);
+                // An override that changes nothing would be marked in the interface for no reason.
+                if over != EventOverride::default() {
+                    overrides.insert(event.id.clone(), over);
+                }
             }
             // Gone from the plan, or edited past what an override says: off here.
             None => {
@@ -513,6 +548,12 @@ fn split_events(
                     EventOverride { enabled: Some(false), ..old_override.cloned().unwrap_or_default() },
                 );
             }
+        }
+    }
+    // Overrides of events that don't exist are not this function's to drop; validation reports them.
+    for (id, over) in old {
+        if !shared.iter().any(|e| e.id == *id) {
+            overrides.insert(id.clone(), over.clone());
         }
     }
     let own = plan_events.iter().zip(&claimed).filter(|(_, taken)| !**taken).map(|(event, _)| event.clone()).collect();

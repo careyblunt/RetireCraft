@@ -3,7 +3,10 @@
 // Changes: only the checks that name no country are here; the checks that turn on an account kind
 // or a plan type belong to the pack (`Jurisdiction::validate`). Each problem is an `Issue` with a
 // stable code and the path of the value at fault, not a message string. Added: references by id,
-// dates and months, and the event rules of docs/07 §5.9.
+// dates and months, every number checked for being finite, and the event rules of docs/07 §5.9.
+// Left out on purpose, because they turn on a country's rules: the cap on what an account takes in
+// a year, a contribution to an employer plan outliving the job, and the one-time-contribution
+// check for accounts that take outside money.
 //
 //! The country-free checks on a household and its scenarios (docs/07 §5.2, §5.6, §6.6). Each
 //! problem is an [`Issue`] with a code and a path. The pack's own checks are
@@ -11,25 +14,34 @@
 //!
 //! A household can reach the core through MCP without passing the store, so the checks cover
 //! everything a file can get wrong: references that name nothing, ids used twice, ownership shares
-//! that don't sum to 1, numbers that aren't finite, and dates and months that don't exist.
+//! that don't sum to 1, numbers that aren't finite or are out of range, years outside 1900 to
+//! 2200, ages over 120, and dates and months that don't exist.
 //!
 //! Codes, all stable: `duplicate_id`, `unknown_reference`, `people_count`, `date_invalid`,
-//! `month_invalid`, `not_finite`, `out_of_range`, `shares_not_one`, `duplicate_observation`,
-//! `missing_policy`, `unknown_policy`, `unknown_override`, `flow_without_end`,
-//! `income_account_missing`, `income_account_role`.
+//! `month_invalid`, `year_out_of_range`, `age_out_of_range`, `not_finite`, `out_of_range`,
+//! `shares_not_one`, `duplicate_observation`, `missing_policy`, `unknown_policy`,
+//! `unknown_override`, `flow_without_end`, `income_account_missing`, `income_account_role`,
+//! `retirement_before_birth`, `one_time_date`, `survivor_without_owner`, `reinvest_account_role`,
+//! `no_phases`, `first_phase_start`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::debt::Repayment;
 use crate::issue::Issue;
 use crate::model::account::{Account, AccountPolicy, AllocationRef, ContributionRule, Role};
+use crate::model::assumptions::{Correlation, StrategyRates};
 use crate::model::drawdown::{DrawdownPolicy, PhaseRule, PhaseStart, StackSource};
 use crate::model::event::{Effect, Event, EventEnd, EventOverride, Overpayment};
 use crate::model::household::{Household, Scenario};
-use crate::model::policy::ConversionRule;
-use crate::model::stream::{StreamBoundary, StreamDirection, Who};
-use crate::spending::{GuardrailMeasure, SpendingRule};
+use crate::model::policy::{AnnuityAmount, ConversionRule, Escalation};
+use crate::model::stream::{GrowthRule, StreamBoundary, StreamDirection, Who};
+use crate::returns::{StressReturns, StressSequence, StressStart};
+use crate::spending::{GuardrailMeasure, Restore, SpendingRule};
 use crate::time::{Date, FiscalYear, YearMonth};
+
+const MIN_YEAR: i32 = 1900;
+const MAX_YEAR: i32 = 2200;
+const MAX_AGE: u8 = 120;
 
 /// Collects issues.
 struct Out(Vec<Issue>);
@@ -39,15 +51,29 @@ impl Out {
         self.0.push(Issue { code: code.to_string(), path: path.to_string(), message, citation: None });
     }
 
+    fn year(&mut self, path: &str, year: i32) {
+        if !(MIN_YEAR..=MAX_YEAR).contains(&year) {
+            self.add("year_out_of_range", path, format!("The year must be between {MIN_YEAR} and {MAX_YEAR}."));
+        }
+    }
+
     fn month(&mut self, path: &str, m: YearMonth) {
         if !(1..=12).contains(&m.month) {
             self.add("month_invalid", path, format!("Month {} is not between 1 and 12.", m.month));
         }
+        self.year(path, m.year);
     }
 
     fn date(&mut self, path: &str, d: Date) {
         if !date_exists(d) {
             self.add("date_invalid", path, format!("{}-{:02}-{:02} is not a date.", d.year, d.month, d.day));
+        }
+        self.year(path, d.year);
+    }
+
+    fn age(&mut self, path: &str, age: u8) {
+        if age > MAX_AGE {
+            self.add("age_out_of_range", path, format!("An age cannot be more than {MAX_AGE}."));
         }
     }
 
@@ -59,17 +85,75 @@ impl Out {
         ok
     }
 
+    fn out_of_range(&mut self, path: &str, message: &str) {
+        self.add("out_of_range", path, message.to_string());
+    }
+
     /// A finite amount that is not negative.
     fn amount(&mut self, path: &str, value: f64) {
         if self.finite(path, value) && value < 0.0 {
-            self.add("out_of_range", path, "This cannot be negative.".to_string());
+            self.out_of_range(path, "This cannot be negative.");
         }
     }
 
     /// A finite fraction from 0 to 1.
     fn fraction(&mut self, path: &str, value: f64) {
         if self.finite(path, value) && !(0.0..=1.0).contains(&value) {
-            self.add("out_of_range", path, "This must be between 0 and 1.".to_string());
+            self.out_of_range(path, "This must be between 0 and 1.");
+        }
+    }
+
+    /// A finite yearly rate above -100%.
+    fn rate(&mut self, path: &str, value: f64) {
+        if self.finite(path, value) && value <= -1.0 {
+            self.out_of_range(path, "A rate cannot be -100% or lower.");
+        }
+    }
+
+    fn growth(&mut self, path: &str, growth: &GrowthRule) {
+        match growth {
+            GrowthRule::Fixed(r) => self.rate(&format!("{path}.Fixed"), *r),
+            GrowthRule::Inflation { floor, cap } => {
+                if let Some(f) = floor {
+                    self.rate(&format!("{path}.Inflation.floor"), *f);
+                }
+                if let Some(c) = cap {
+                    self.rate(&format!("{path}.Inflation.cap"), *c);
+                }
+                if let (Some(f), Some(c)) = (floor, cap)
+                    && f.is_finite()
+                    && c.is_finite()
+                    && f > c
+                {
+                    self.out_of_range(path, "The floor cannot be above the cap.");
+                }
+            }
+            GrowthRule::None => {}
+        }
+    }
+
+    fn tiers(&mut self, path: &str, rates: &StrategyRates, volatility: bool) {
+        let StrategyRates { very_aggressive, aggressive, moderate, conservative, very_conservative } = rates;
+        for (name, v) in [
+            ("very_aggressive", very_aggressive),
+            ("aggressive", aggressive),
+            ("moderate", moderate),
+            ("conservative", conservative),
+            ("very_conservative", very_conservative),
+        ] {
+            let at = format!("{path}.{name}");
+            if volatility {
+                self.fraction(&at, *v);
+            } else {
+                self.rate(&at, *v);
+            }
+        }
+    }
+
+    fn repayment(&mut self, path: &str, repayment: &Repayment) {
+        match repayment {
+            Repayment::Payment { monthly } => self.amount(&format!("{path}.monthly"), *monthly),
+            Repayment::Term { ends } | Repayment::InterestOnly { ends } => self.month(&format!("{path}.ends"), *ends),
         }
     }
 
@@ -86,11 +170,15 @@ impl Out {
         }
     }
 
-    fn owners(&mut self, path: &str, owners: &[(String, f64)], people: &BTreeSet<&str>) {
+    fn owners(&mut self, path: &str, owners: &[(String, f64)], people: &BTreeSet<String>) {
         let mut total = 0.0;
+        let mut seen = BTreeSet::new();
         for (i, (person, share)) in owners.iter().enumerate() {
             if !people.contains(person.as_str()) {
                 self.unknown(&format!("{path}[{i}]"), "person", person);
+            }
+            if !seen.insert(person.as_str()) {
+                self.add("duplicate_id", &format!("{path}[{i}]"), format!("\"{person}\" is listed twice."));
             }
             self.fraction(&format!("{path}[{i}]"), *share);
             total += share;
@@ -115,38 +203,59 @@ fn date_exists(d: Date) -> bool {
     (1..=days).contains(&d.day)
 }
 
-/// The ids a household's facts name.
-struct Ids<'a> {
-    people: BTreeSet<&'a str>,
-    dependants: BTreeSet<&'a str>,
-    accounts: BTreeMap<&'a str, Role>,
-    liabilities: BTreeSet<&'a str>,
-    properties: BTreeSet<&'a str>,
-    entitlements: BTreeSet<&'a str>,
-    shared_events: BTreeSet<&'a str>,
+/// Months since year 0, for comparing two months.
+fn month_index(year: i32, month: u8) -> i64 {
+    i64::from(year) * 12 + i64::from(month)
 }
 
-impl<'a> Ids<'a> {
-    fn of(h: &'a Household) -> Self {
+/// The ids a household's facts name.
+struct Ids {
+    people: BTreeSet<String>,
+    dependants: BTreeSet<String>,
+    accounts: BTreeMap<String, Role>,
+    liabilities: BTreeSet<String>,
+    properties: BTreeSet<String>,
+    entitlements: BTreeSet<String>,
+    shared_events: BTreeSet<String>,
+}
+
+impl Ids {
+    fn of(h: &Household) -> Self {
         Ids {
-            people: h.people.iter().map(|p| p.id.as_str()).collect(),
-            dependants: h.dependants.iter().map(|d| d.id.as_str()).collect(),
-            accounts: h.accounts.iter().map(|a| (a.id.as_str(), a.role)).collect(),
-            liabilities: h.liabilities.iter().map(|l| l.id.as_str()).collect(),
-            properties: h.properties.iter().map(|p| p.id.as_str()).collect(),
-            entitlements: h.entitlements.iter().map(|e| e.id.as_str()).collect(),
-            shared_events: h.events.iter().map(|e| e.id.as_str()).collect(),
+            people: h.people.iter().map(|p| p.id.clone()).collect(),
+            dependants: h.dependants.iter().map(|d| d.id.clone()).collect(),
+            accounts: h.accounts.iter().map(|a| (a.id.clone(), a.role)).collect(),
+            liabilities: h.liabilities.iter().map(|l| l.id.clone()).collect(),
+            properties: h.properties.iter().map(|p| p.id.clone()).collect(),
+            entitlements: h.entitlements.iter().map(|e| e.id.clone()).collect(),
+            shared_events: h.events.iter().map(|e| e.id.clone()).collect(),
         }
     }
 }
 
 /// What a boundary or an effect may refer to.
 struct Scope<'a> {
-    ids: &'a Ids<'a>,
+    ids: &'a Ids,
     /// Events a boundary can anchor to.
-    events: BTreeSet<&'a str>,
+    events: BTreeSet<String>,
     /// Streams an effect can scale; `None` where there are no streams to check against.
-    streams: Option<BTreeSet<&'a str>>,
+    streams: Option<BTreeSet<String>>,
+    /// Properties and debts, with those events create.
+    properties: BTreeSet<String>,
+    liabilities: BTreeSet<String>,
+}
+
+/// The property and debt ids the events create.
+fn planned(events: &[Event]) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut properties = BTreeSet::new();
+    let mut liabilities = BTreeSet::new();
+    for effect in events.iter().flat_map(|e| &e.effects) {
+        if let Effect::BuyProperty { property, loan, .. } = effect {
+            properties.insert(property.id.clone());
+            liabilities.extend(loan.iter().map(|l| l.id.clone()));
+        }
+    }
+    (properties, liabilities)
 }
 
 fn boundary(out: &mut Out, scope: &Scope<'_>, path: &str, b: &StreamBoundary) {
@@ -160,9 +269,12 @@ fn boundary(out: &mut Out, scope: &Scope<'_>, path: &str, b: &StreamBoundary) {
         StreamBoundary::Date(m) => out.month(path, *m),
         StreamBoundary::AtRetirement(id) | StreamBoundary::AtDeath(id) => person(out, id),
         StreamBoundary::BeforeDeath { who, .. } | StreamBoundary::Milestone { who, .. } => person(out, who),
-        StreamBoundary::AtAge(who, _) => who_ref(out, scope.ids, path, who),
+        StreamBoundary::AtAge(who, age) => {
+            who_ref(out, scope.ids, path, who);
+            out.age(path, *age);
+        }
         StreamBoundary::DebtCleared(id) => {
-            if !scope.ids.liabilities.contains(id.as_str()) {
+            if !scope.liabilities.contains(id.as_str()) {
                 out.unknown(path, "debt", id);
             }
         }
@@ -174,7 +286,7 @@ fn boundary(out: &mut Out, scope: &Scope<'_>, path: &str, b: &StreamBoundary) {
     }
 }
 
-fn who_ref(out: &mut Out, ids: &Ids<'_>, path: &str, who: &Who) {
+fn who_ref(out: &mut Out, ids: &Ids, path: &str, who: &Who) {
     match who {
         Who::Person(id) if !ids.people.contains(id.as_str()) => out.unknown(path, "person", id),
         Who::Dependant(id) if !ids.dependants.contains(id.as_str()) => out.unknown(path, "dependant", id),
@@ -182,13 +294,14 @@ fn who_ref(out: &mut Out, ids: &Ids<'_>, path: &str, who: &Who) {
     }
 }
 
-fn account_ref(out: &mut Out, ids: &Ids<'_>, path: &str, id: &str) {
+fn account_ref(out: &mut Out, ids: &Ids, path: &str, id: &str) {
     if !ids.accounts.contains_key(id) {
         out.unknown(path, "account", id);
     }
 }
 
-fn event(out: &mut Out, scope: &Scope<'_>, path: &str, e: &Event) {
+/// `taken` holds the property and debt ids events have created so far, for clashes.
+fn event(out: &mut Out, scope: &Scope<'_>, taken: &mut BTreeSet<String>, path: &str, e: &Event) {
     let ids = scope.ids;
     if let Some(who) = &e.about {
         who_ref(out, ids, &format!("{path}.about"), who);
@@ -201,8 +314,9 @@ fn event(out: &mut Out, scope: &Scope<'_>, path: &str, e: &Event) {
     for (i, effect) in e.effects.iter().enumerate() {
         let at = format!("{path}.effects[{i}]");
         match effect {
-            Effect::Flow { annual_amount, counterparty, .. } => {
+            Effect::Flow { annual_amount, growth, counterparty, .. } => {
                 out.amount(&format!("{at}.annual_amount"), *annual_amount);
+                out.growth(&format!("{at}.growth"), growth);
                 if !lasts {
                     out.add("flow_without_end", &at, "A flow needs an event that has an end.".to_string());
                 }
@@ -245,7 +359,7 @@ fn event(out: &mut Out, scope: &Scope<'_>, path: &str, e: &Event) {
                 account_ref(out, ids, &format!("{at}.account"), account);
             }
             Effect::Overpay { liability, amount, from } => {
-                if !ids.liabilities.contains(liability.as_str()) {
+                if !scope.liabilities.contains(liability.as_str()) {
                     out.unknown(&format!("{at}.liability"), "debt", liability);
                 }
                 if let Overpayment::Fixed(v) = amount {
@@ -256,7 +370,7 @@ fn event(out: &mut Out, scope: &Scope<'_>, path: &str, e: &Event) {
                 }
             }
             Effect::SellProperty { property, share, costs, proceeds_to } => {
-                if !ids.properties.contains(property.as_str()) {
+                if !scope.properties.contains(property.as_str()) {
                     out.unknown(&format!("{at}.property"), "property", property);
                 }
                 out.fraction(&format!("{at}.share"), *share);
@@ -264,34 +378,52 @@ fn event(out: &mut Out, scope: &Scope<'_>, path: &str, e: &Event) {
                 account_ref(out, ids, &format!("{at}.proceeds_to"), proceeds_to);
             }
             Effect::BuyProperty { property, price, costs, from, loan } => {
+                let new_property = format!("property:{}", property.id);
+                if ids.properties.contains(property.id.as_str()) || !taken.insert(new_property) {
+                    out.add(
+                        "duplicate_id",
+                        &format!("{at}.property.id"),
+                        format!("Another property has the id \"{}\".", property.id),
+                    );
+                }
                 out.owners(&format!("{at}.property.owners"), &property.owners, &ids.people);
+                out.growth(&format!("{at}.property.growth"), &property.growth);
                 out.amount(&format!("{at}.price"), *price);
                 out.amount(&format!("{at}.costs"), *costs);
                 if let Some(id) = from {
                     account_ref(out, ids, &format!("{at}.from"), id);
                 }
                 if let Some(loan) = loan {
+                    let new_loan = format!("debt:{}", loan.id);
+                    if ids.liabilities.contains(loan.id.as_str()) || !taken.insert(new_loan) {
+                        out.add(
+                            "duplicate_id",
+                            &format!("{at}.loan.id"),
+                            format!("Another debt has the id \"{}\".", loan.id),
+                        );
+                    }
                     out.amount(&format!("{at}.loan.amount"), loan.amount);
-                    out.finite(&format!("{at}.loan.annual_rate"), loan.annual_rate);
+                    out.rate(&format!("{at}.loan.annual_rate"), loan.annual_rate);
+                    out.repayment(&format!("{at}.loan.repayment"), &loan.repayment);
                 }
             }
         }
     }
 }
 
-fn account(out: &mut Out, path: &str, a: &Account, ids: &Ids<'_>) {
+fn account(out: &mut Out, path: &str, a: &Account, ids: &Ids) {
     if !ids.people.contains(a.owner.as_str()) {
         out.unknown(&format!("{path}.owner"), "person", &a.owner);
     }
     out.fraction(&format!("{path}.fee"), a.fee);
     if let AllocationRef::FixedRate(rate) = a.allocation {
-        out.finite(&format!("{path}.allocation"), rate);
+        out.rate(&format!("{path}.allocation"), rate);
     }
     let mut months = BTreeSet::new();
     for (i, o) in a.observations.iter().enumerate() {
         let at = format!("{path}.observations[{i}]");
         out.month(&format!("{at}.as_of"), o.as_of);
-        out.finite(&format!("{at}.balance"), o.balance);
+        out.amount(&format!("{at}.balance"), o.balance);
         if let Some(basis) = o.cost_basis {
             out.amount(&format!("{at}.cost_basis"), basis);
         }
@@ -312,11 +444,18 @@ fn account(out: &mut Out, path: &str, a: &Account, ids: &Ids<'_>) {
 #[must_use]
 pub fn validate_fiscal_year(fiscal: FiscalYear) -> Vec<Issue> {
     let mut out = Out(Vec::new());
-    out.month("fiscal_year.start_month", YearMonth { year: 0, month: fiscal.start_month });
+    if !(1..=12).contains(&fiscal.start_month) {
+        out.add(
+            "month_invalid",
+            "fiscal_year.start_month",
+            format!("Month {} is not between 1 and 12.", fiscal.start_month),
+        );
+    }
     out.0
 }
 
-/// Checks a household's facts, then each of its scenarios (paths start `scenarios[i]`).
+/// Checks a household's facts, then each of its scenarios (paths start `scenarios[i]`). A scenario
+/// is checked against the household's own facts; shared events are checked once, at `events[i]`.
 #[must_use]
 pub fn validate_household(h: &Household) -> Vec<Issue> {
     let mut out = Out(Vec::new());
@@ -358,18 +497,14 @@ pub fn validate_household(h: &Household) -> Vec<Issue> {
         }
         for (j, step) in l.rate.iter().enumerate() {
             out.month(&format!("{at}.rate[{j}].from"), step.from);
-            out.finite(&format!("{at}.rate[{j}].annual_rate"), step.annual_rate);
+            out.rate(&format!("{at}.rate[{j}].annual_rate"), step.annual_rate);
         }
-        match &l.repayment {
-            Repayment::Payment { monthly } => out.amount(&format!("{at}.repayment.monthly"), *monthly),
-            Repayment::Term { ends } | Repayment::InterestOnly { ends } => {
-                out.month(&format!("{at}.repayment.ends"), *ends);
-            }
-        }
+        out.repayment(&format!("{at}.repayment"), &l.repayment);
     }
     for (i, p) in h.properties.iter().enumerate() {
         let at = format!("properties[{i}]");
         out.owners(&format!("{at}.owners"), &p.owners, &ids.people);
+        out.growth(&format!("{at}.growth"), &p.growth);
         for (j, o) in p.observations.iter().enumerate() {
             out.month(&format!("{at}.observations[{j}].as_of"), o.as_of);
             out.amount(&format!("{at}.observations[{j}].value"), o.value);
@@ -385,9 +520,17 @@ pub fn validate_household(h: &Household) -> Vec<Issue> {
     }
     // A shared event may anchor only to shared events: another scenario has no such event. Streams
     // belong to a scenario, so a shared event's stream references are checked in each of them.
-    let shared = Scope { ids: &ids, events: ids.shared_events.clone(), streams: None };
+    let (planned_properties, planned_liabilities) = planned(&h.events);
+    let shared = Scope {
+        ids: &ids,
+        events: ids.shared_events.clone(),
+        streams: None,
+        properties: ids.properties.union(&planned_properties).cloned().collect(),
+        liabilities: ids.liabilities.union(&planned_liabilities).cloned().collect(),
+    };
+    let mut taken = BTreeSet::new();
     for (i, e) in h.events.iter().enumerate() {
-        event(&mut out, &shared, &format!("events[{i}]"), e);
+        event(&mut out, &shared, &mut taken, &format!("events[{i}]"), e);
     }
     for (i, s) in h.scenarios.iter().enumerate() {
         scenario_into(&mut out, h, &ids, s, &format!("scenarios[{i}]"));
@@ -396,7 +539,8 @@ pub fn validate_household(h: &Household) -> Vec<Issue> {
 }
 
 /// Checks one scenario against its household's facts (paths start `scenario`). It does not repeat
-/// the household's own checks.
+/// the household's own checks or those of its shared events, except for what a shared event
+/// refers to in this scenario: the streams it scales.
 #[must_use]
 pub fn validate_scenario(h: &Household, s: &Scenario) -> Vec<Issue> {
     let mut out = Out(Vec::new());
@@ -404,23 +548,28 @@ pub fn validate_scenario(h: &Household, s: &Scenario) -> Vec<Issue> {
     out.0
 }
 
-fn scenario_into(out: &mut Out, h: &Household, ids: &Ids<'_>, s: &Scenario, base: &str) {
-    let missing = |out: &mut Out, what: &str, id: &str, key: &str| {
-        out.add(
-            "missing_policy",
-            &format!("{base}.{key}.{id}"),
-            format!("The scenario has no policy for {what} \"{id}\"."),
-        );
+/// The policies `h` needs that `s` doesn't have, with paths under `base` (`scenario` or
+/// `scenarios[i]`). `compose` returns these, and validation reports the same ones.
+pub(crate) fn missing_policies(h: &Household, s: &Scenario, base: &str) -> Vec<Issue> {
+    let issue = |what: &str, key: &str, id: &str| Issue {
+        code: "missing_policy".to_string(),
+        path: format!("{base}.{key}.{id}"),
+        message: format!("The scenario has no policy for {what} \"{id}\"."),
+        citation: None,
     };
-    for p in h.people.iter().filter(|p| !s.people.contains_key(&p.id)) {
-        missing(out, "person", &p.id, "people");
-    }
-    for a in h.accounts.iter().filter(|a| !s.accounts.contains_key(&a.id)) {
-        missing(out, "account", &a.id, "accounts");
-    }
-    for e in h.entitlements.iter().filter(|e| !s.entitlements.contains_key(&e.id)) {
-        missing(out, "entitlement", &e.id, "entitlements");
-    }
+    let people = h.people.iter().filter(|p| !s.people.contains_key(&p.id)).map(|p| issue("person", "people", &p.id));
+    let accounts =
+        h.accounts.iter().filter(|a| !s.accounts.contains_key(&a.id)).map(|a| issue("account", "accounts", &a.id));
+    let entitlements = h
+        .entitlements
+        .iter()
+        .filter(|e| !s.entitlements.contains_key(&e.id))
+        .map(|e| issue("entitlement", "entitlements", &e.id));
+    people.chain(accounts).chain(entitlements).collect()
+}
+
+fn scenario_into(out: &mut Out, h: &Household, ids: &Ids, s: &Scenario, base: &str) {
+    out.0.extend(missing_policies(h, s, base));
     let stray = |out: &mut Out, what: &str, id: &str, key: &str| {
         out.add(
             "unknown_policy",
@@ -438,18 +587,27 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids<'_>, s: &Scenario, base
         stray(out, "entitlement", id, "entitlements");
     }
 
-    let own: BTreeSet<&str> = s.events.iter().map(|e| e.id.as_str()).collect();
-    let streams: BTreeSet<&str> = s.streams.iter().map(|x| x.id.as_str()).collect();
-    let scope =
-        Scope { ids, events: ids.shared_events.iter().chain(&own).copied().collect(), streams: Some(streams.clone()) };
+    let is_off = |id: &str| s.event_overrides.get(id).is_some_and(|o| o.enabled == Some(false));
+    // Shared events this scenario keeps, and its own events (a detached copy takes the place of the
+    // shared event it switched off).
+    let mut events: BTreeSet<String> = ids.shared_events.iter().filter(|id| !is_off(id)).cloned().collect();
+    events.extend(s.events.iter().map(|e| e.id.clone()));
+    let (shared_properties, shared_liabilities) = planned(&h.events);
+    let (own_properties, own_liabilities) = planned(&s.events);
+    let scope = Scope {
+        ids,
+        events,
+        streams: Some(s.streams.iter().map(|x| x.id.clone()).collect()),
+        properties: [&ids.properties, &shared_properties, &own_properties].into_iter().flatten().cloned().collect(),
+        liabilities: [&ids.liabilities, &shared_liabilities, &own_liabilities].into_iter().flatten().cloned().collect(),
+    };
     let scope = &scope;
 
     // A scenario's own event may share an id with a shared event only when this scenario switches
     // the shared one off: that is a detached copy (§5.9).
     let mut seen = BTreeSet::new();
     for (i, e) in s.events.iter().enumerate() {
-        let off = s.event_overrides.get(&e.id).is_some_and(|o| o.enabled == Some(false));
-        if !seen.insert(e.id.as_str()) || (ids.shared_events.contains(e.id.as_str()) && !off) {
+        if !seen.insert(e.id.as_str()) || (ids.shared_events.contains(e.id.as_str()) && !is_off(&e.id)) {
             out.add(
                 "duplicate_id",
                 &format!("{base}.events[{i}].id"),
@@ -458,19 +616,29 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids<'_>, s: &Scenario, base
         }
     }
     out.duplicates(&format!("{base}.streams"), "streams", s.streams.iter().map(|x| &x.id));
+    // The property and debt ids shared events create are already taken.
+    let mut taken: BTreeSet<String> = shared_properties
+        .iter()
+        .map(|id| format!("property:{id}"))
+        .chain(shared_liabilities.iter().map(|id| format!("debt:{id}")))
+        .collect();
     for (i, e) in s.events.iter().enumerate() {
-        event(out, scope, &format!("{base}.events[{i}]"), e);
+        event(out, scope, &mut taken, &format!("{base}.events[{i}]"), e);
     }
     // Streams a shared event scales must exist in this scenario, unless it switches the event off.
-    for (i, e) in h.events.iter().enumerate() {
-        if s.event_overrides.get(&e.id).is_some_and(|o| o.enabled == Some(false)) {
-            continue;
-        }
-        for (j, effect) in e.effects.iter().enumerate() {
-            if let Effect::ScaleStream { stream, .. } = effect
-                && !streams.contains(stream.as_str())
-            {
-                out.unknown(&format!("{base}.events[{i}].effects[{j}].stream"), "stream", stream);
+    // The path is the shared event's, at the household level.
+    if let Some(streams) = &scope.streams {
+        for (i, e) in h.events.iter().enumerate().filter(|(_, e)| !is_off(&e.id)) {
+            for (j, effect) in e.effects.iter().enumerate() {
+                if let Effect::ScaleStream { stream, .. } = effect
+                    && !streams.contains(stream.as_str())
+                {
+                    out.add(
+                        "unknown_reference",
+                        &format!("events[{i}].effects[{j}].stream"),
+                        format!("There is no stream \"{stream}\" in scenario \"{}\".", s.id),
+                    );
+                }
             }
         }
     }
@@ -479,7 +647,18 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids<'_>, s: &Scenario, base
     }
 
     for (id, p) in &s.people {
-        out.month(&format!("{base}.people.{id}.retirement"), p.retirement);
+        let at = format!("{base}.people.{id}");
+        out.month(&format!("{at}.retirement"), p.retirement);
+        out.age(&format!("{at}.life_expectancy_age"), p.life_expectancy_age);
+        if let Some(person) = h.people.iter().find(|x| x.id == *id)
+            && month_index(p.retirement.year, p.retirement.month) <= month_index(person.birth.year, person.birth.month)
+        {
+            out.add(
+                "retirement_before_birth",
+                &format!("{at}.retirement"),
+                "Retirement must be after the birth.".to_string(),
+            );
+        }
     }
     for (id, policy) in &s.accounts {
         account_policy(out, scope, &format!("{base}.accounts.{id}"), policy);
@@ -492,43 +671,23 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids<'_>, s: &Scenario, base
             out.unknown(&format!("{at}.owner"), "person", owner);
         }
         out.amount(&format!("{at}.annual_amount"), x.annual_amount);
+        out.growth(&format!("{at}.growth"), &x.growth);
         if let Some(share) = x.survivor_percentage {
             out.fraction(&format!("{at}.survivor_percentage"), share);
+            if x.owner.is_none() {
+                out.add(
+                    "survivor_without_owner",
+                    &format!("{at}.survivor_percentage"),
+                    "A survivor's share needs a stream with an owner.".to_string(),
+                );
+            }
         }
         boundary(out, scope, &format!("{at}.start"), &x.start);
         boundary(out, scope, &format!("{at}.end"), &x.end);
     }
 
-    let a = &s.assumptions;
-    out.finite(&format!("{base}.assumptions.inflation"), a.inflation);
-    out.fraction(&format!("{base}.assumptions.survivor_expense_factor"), a.survivor_expense_factor);
-    if let Some(b) = &a.sweep_surplus_from {
-        boundary(out, scope, &format!("{base}.assumptions.sweep_surplus_from"), b);
-    }
-    if let Some(id) = &a.reinvest_into {
-        account_ref(out, ids, &format!("{base}.assumptions.reinvest_into"), id);
-    }
-
-    if let DrawdownPolicy::Phased(phases) = &s.drawdown {
-        out.duplicates(&format!("{base}.drawdown"), "drawdown phases", phases.iter().map(|p| &p.id));
-        for (i, phase) in phases.iter().enumerate() {
-            let at = format!("{base}.drawdown[{i}]");
-            if let PhaseStart::Boundary(b) = &phase.start {
-                boundary(out, scope, &format!("{at}.start"), b);
-            }
-            if let PhaseRule::FillTarget { person: Some(id), .. } = &phase.rule
-                && !ids.people.contains(id.as_str())
-            {
-                out.unknown(&format!("{at}.rule.person"), "person", id);
-            }
-            for (j, entry) in phase.stack.iter().enumerate() {
-                out.amount(&format!("{at}.stack[{j}].floor"), entry.floor);
-                if let StackSource::Account(id) = &entry.source {
-                    account_ref(out, ids, &format!("{at}.stack[{j}].source"), id);
-                }
-            }
-        }
-    }
+    assumptions(out, scope, &format!("{base}.assumptions"), s);
+    drawdown(out, scope, &format!("{base}.drawdown"), &s.drawdown);
     for (i, m) in s.moves.iter().enumerate() {
         boundary(out, scope, &format!("{base}.moves[{i}].from"), &m.from);
     }
@@ -536,7 +695,14 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids<'_>, s: &Scenario, base
         let at = format!("{base}.annuities[{i}]");
         account_ref(out, ids, &format!("{at}.from"), &x.from);
         boundary(out, scope, &format!("{at}.when"), &x.when);
+        match x.amount {
+            AnnuityAmount::Share(v) => out.fraction(&format!("{at}.amount"), v),
+            AnnuityAmount::Fixed(v) => out.amount(&format!("{at}.amount"), v),
+        }
         out.amount(&format!("{at}.rate"), x.rate);
+        if let Escalation::Fixed(r) = x.escalation {
+            out.rate(&format!("{at}.escalation"), r);
+        }
         if let Some((id, share)) = &x.survivor {
             if !ids.people.contains(id.as_str()) {
                 out.unknown(&format!("{at}.survivor"), "person", id);
@@ -557,15 +723,133 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids<'_>, s: &Scenario, base
             ConversionRule::FillTarget { person: Some(id), .. } if !ids.people.contains(id.as_str()) => {
                 out.unknown(&format!("{at}.rule.person"), "person", id);
             }
-            ConversionRule::Fixed { amount, .. } => out.amount(&format!("{at}.rule.amount"), *amount),
+            ConversionRule::Fixed { amount, growth } => {
+                out.amount(&format!("{at}.rule.amount"), *amount);
+                out.growth(&format!("{at}.rule.growth"), growth);
+            }
             ConversionRule::Spread { total, .. } => out.amount(&format!("{at}.rule.total"), *total),
             ConversionRule::FillTarget { .. } => {}
         }
     }
-    if let SpendingRule::Guardrail { measure: GuardrailMeasure::WithdrawalRate { until: Some(b) }, .. } =
-        &s.spending_rule
-    {
-        boundary(out, scope, &format!("{base}.spending_rule.measure.until"), b);
+    spending_rule(out, scope, &format!("{base}.spending_rule"), &s.spending_rule);
+    for (i, x) in s.stress.iter().enumerate() {
+        stress(out, scope, &format!("{base}.stress[{i}]"), x);
+    }
+}
+
+fn assumptions(out: &mut Out, scope: &Scope<'_>, path: &str, s: &Scenario) {
+    let a = &s.assumptions;
+    out.rate(&format!("{path}.inflation"), a.inflation);
+    out.tiers(&format!("{path}.returns"), &a.returns, false);
+    out.tiers(&format!("{path}.volatility"), &a.volatility, true);
+    out.fraction(&format!("{path}.survivor_expense_factor"), a.survivor_expense_factor);
+    let correlation = |out: &mut Out, at: &str, v: f64| {
+        if out.finite(at, v) && !(-1.0..=1.0).contains(&v) {
+            out.out_of_range(at, "A correlation is between -1 and 1.");
+        }
+    };
+    match &a.correlation {
+        Correlation::Uniform(v) => correlation(out, &format!("{path}.correlation"), *v),
+        Correlation::Matrix(rows) => {
+            if rows.len() != 5 || rows.iter().any(|r| r.len() != 5) {
+                out.out_of_range(&format!("{path}.correlation"), "The matrix must be 5 by 5, one row for each tier.");
+            }
+            for (i, row) in rows.iter().enumerate() {
+                for (j, v) in row.iter().enumerate() {
+                    correlation(out, &format!("{path}.correlation[{i}][{j}]"), *v);
+                }
+            }
+        }
+    }
+    if let Some(b) = &a.sweep_surplus_from {
+        boundary(out, scope, &format!("{path}.sweep_surplus_from"), b);
+    }
+    if let Some(id) = &a.reinvest_into {
+        let at = format!("{path}.reinvest_into");
+        match scope.ids.accounts.get(id.as_str()) {
+            Some(Role::Cash | Role::Taxable) => {}
+            Some(_) => out.add(
+                "reinvest_account_role",
+                &at,
+                "Leftover income can only be reinvested in a cash or taxable account.".to_string(),
+            ),
+            None => out.unknown(&at, "account", id),
+        }
+    }
+}
+
+fn drawdown(out: &mut Out, scope: &Scope<'_>, path: &str, policy: &DrawdownPolicy) {
+    let DrawdownPolicy::Phased(phases) = policy else {
+        return;
+    };
+    let Some(first) = phases.first() else {
+        out.add("no_phases", path, "A phased drawdown needs at least one phase.".to_string());
+        return;
+    };
+    if first.start != PhaseStart::Boundary(StreamBoundary::PlanStart) {
+        out.add(
+            "first_phase_start",
+            &format!("{path}[0].start"),
+            "The first phase must start at the plan's start.".to_string(),
+        );
+    }
+    out.duplicates(path, "drawdown phases", phases.iter().map(|p| &p.id));
+    for (i, phase) in phases.iter().enumerate() {
+        let at = format!("{path}[{i}]");
+        if let PhaseStart::Boundary(b) = &phase.start {
+            boundary(out, scope, &format!("{at}.start"), b);
+        }
+        if let PhaseRule::FillTarget { person: Some(id), .. } = &phase.rule
+            && !scope.ids.people.contains(id.as_str())
+        {
+            out.unknown(&format!("{at}.rule.person"), "person", id);
+        }
+        let mut sources = BTreeSet::new();
+        for (j, entry) in phase.stack.iter().enumerate() {
+            let here = format!("{at}.stack[{j}]");
+            out.amount(&format!("{here}.floor"), entry.floor);
+            if let StackSource::Account(id) = &entry.source {
+                account_ref(out, scope.ids, &format!("{here}.source"), id);
+            }
+            if !sources.insert(format!("{:?}", entry.source)) {
+                out.add("duplicate_id", &format!("{here}.source"), "The phase lists this source twice.".to_string());
+            }
+        }
+    }
+}
+
+fn spending_rule(out: &mut Out, scope: &Scope<'_>, path: &str, rule: &SpendingRule) {
+    let SpendingRule::Guardrail { measure, trigger, release, cut, restore } = rule else {
+        return;
+    };
+    for (name, v) in [("trigger", trigger), ("release", release)] {
+        if out.finite(&format!("{path}.{name}"), *v) && *v <= 0.0 {
+            out.out_of_range(&format!("{path}.{name}"), "This must be more than zero.");
+        }
+    }
+    out.fraction(&format!("{path}.cut"), *cut);
+    if let Restore::InSteps(share) = restore {
+        out.fraction(&format!("{path}.restore"), *share);
+    }
+    if let GuardrailMeasure::WithdrawalRate { until: Some(b) } = measure {
+        boundary(out, scope, &format!("{path}.measure.until"), b);
+    }
+}
+
+fn stress(out: &mut Out, scope: &Scope<'_>, path: &str, x: &StressSequence) {
+    match &x.start {
+        StressStart::Boundary(b) => boundary(out, scope, &format!("{path}.start"), b),
+        StressStart::Offset(_) => {}
+    }
+    if x.years == 0 {
+        out.out_of_range(&format!("{path}.years"), "A stress test lasts at least one year.");
+    }
+    match &x.returns {
+        StressReturns::AllTiers(r) => out.rate(&format!("{path}.returns"), *r),
+        StressReturns::PerTier(rates) => out.tiers(&format!("{path}.returns"), rates, false),
+    }
+    if let Some(i) = x.inflation {
+        out.rate(&format!("{path}.inflation"), i);
     }
 }
 
@@ -585,20 +869,69 @@ fn override_checks(out: &mut Out, scope: &Scope<'_>, path: &str, id: &str, over:
 }
 
 fn account_policy(out: &mut Out, scope: &Scope<'_>, path: &str, p: &AccountPolicy) {
+    let mut ids = BTreeSet::new();
     for (i, c) in p.contributions.iter().enumerate() {
         let at = format!("{path}.contributions[{i}]");
+        if !ids.insert(c.id.as_str()) {
+            out.add("duplicate_id", &format!("{at}.id"), format!("Two contributions have the id \"{}\".", c.id));
+        }
         match &c.rule {
-            ContributionRule::PercentOfEarnings { percent, .. } => {
-                out.fraction(&format!("{at}.rule.percent"), *percent)
+            ContributionRule::PercentOfEarnings { percent, step_up } => {
+                out.fraction(&format!("{at}.rule.percent"), *percent);
+                if let Some(step) = step_up {
+                    let up = format!("{at}.rule.step_up");
+                    if out.finite(&format!("{up}.points_per_year"), step.points_per_year) && step.points_per_year <= 0.0
+                    {
+                        out.out_of_range(&format!("{up}.points_per_year"), "A step-up must be more than zero.");
+                    }
+                    out.fraction(&format!("{up}.cap"), step.cap);
+                    if step.cap.is_finite() && percent.is_finite() && step.cap < *percent {
+                        out.out_of_range(&format!("{up}.cap"), "The cap cannot be below the starting percentage.");
+                    }
+                }
             }
-            ContributionRule::FlatAmount { amount, .. } => out.amount(&format!("{at}.rule.amount"), *amount),
+            ContributionRule::FlatAmount { amount, growth } => {
+                out.amount(&format!("{at}.rule.amount"), *amount);
+                out.growth(&format!("{at}.rule.growth"), growth);
+            }
         }
         boundary(out, scope, &format!("{at}.start"), &c.start);
         boundary(out, scope, &format!("{at}.end"), &c.end);
     }
     for (i, o) in p.one_time.iter().enumerate() {
         let at = format!("{path}.one_time[{i}]");
+        if !ids.insert(o.id.as_str()) {
+            out.add("duplicate_id", &format!("{at}.id"), format!("Two contributions have the id \"{}\".", o.id));
+        }
         out.amount(&format!("{at}.amount"), o.amount);
+        out.growth(&format!("{at}.growth"), &o.growth);
         boundary(out, scope, &format!("{at}.date"), &o.date);
+        // The plan start moves each time balances are refreshed, so the same lump sum would land
+        // again; the plan end is never projected, so it would never land.
+        if matches!(o.date, StreamBoundary::PlanStart | StreamBoundary::PlanEnd) {
+            out.add(
+                "one_time_date",
+                &format!("{at}.date"),
+                "A one-time contribution needs a month or an event to land on.".to_string(),
+            );
+        }
+    }
+    if let Some(e) = &p.employer {
+        let at = format!("{path}.employer");
+        out.fraction(&format!("{at}.fixed_percent"), e.fixed_percent);
+        let mut covered = 0.0;
+        for (i, t) in e.tiers.iter().enumerate() {
+            let tier = format!("{at}.tiers[{i}]");
+            if out.finite(&format!("{tier}.employee_percent"), t.employee_percent)
+                && !(t.employee_percent > 0.0 && t.employee_percent <= 1.0)
+            {
+                out.out_of_range(&format!("{tier}.employee_percent"), "This must be more than 0 and at most 1.");
+            }
+            out.amount(&format!("{tier}.match_percent"), t.match_percent);
+            covered += t.employee_percent;
+        }
+        if covered.is_finite() && covered > 1.0 + 1e-9 {
+            out.out_of_range(&format!("{at}.tiers"), "The tiers cover more than all of the earnings.");
+        }
     }
 }
