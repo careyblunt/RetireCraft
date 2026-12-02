@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
-# Cargo refuses a glob that matches nothing: the PR that adds the first crate under `crates/`
-# or `apps/` adds "crates/*" or "apps/*" here (layout: docs/07 §4.1).
-members = ["xtask"]
+# Layout: docs/07 §4.1. `crates/.gitkeep` and `apps/.gitkeep` keep the globs matching while a
+# folder has no crate yet: Cargo refuses a glob that matches nothing.
+members = ["crates/*", "apps/*", "xtask"]
 
 # The version is set here and nowhere else (docs/07 §4.1).
 [workspace.package]
@@ -31,3 +31,29 @@ dbg_macro = "warn"
 # Each crate added to the workspace is listed here, and each new dependency gets an
 # ATTRIBUTION.md row in the same PR. storytold/craft-libs crates all use one `rev`.
 [workspace.dependencies]
+
+# storytold/craft-libs, all crates at one `rev` merged on its `main` (AGENTS.md rule 10).
+# Moving the `rev` is its own PR, which also moves the fork revs in [patch.crates-io] below to
+# the ones craft-libs pins at the new `rev`. Crates turn on the facade's features they use.
+craft = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
+craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
+
+# The storytold forks of egui and winit that craft-libs builds against, at the revs it pins at
+# the `rev` above. Patches apply only from the root workspace, so every app using craft-ui
+# needs them here.
+[patch.crates-io]
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "861d60a65c50850e995bbb3dcee7c1f3b06815f6" }
+winit = { git = "https://github.com/storytold/winit.git", rev = "0dfcec0eb62fda5904137a63a6dd0c3d83295f45" }
