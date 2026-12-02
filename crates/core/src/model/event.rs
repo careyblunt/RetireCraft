@@ -140,7 +140,10 @@ pub enum Effect {
         /// The factor.
         factor: f64,
     },
-    /// Multiplies the contributions to one account, the employer's share included.
+    /// Multiplies the member's own contributions to one account: a flat amount, or a percentage-of-earnings
+    /// rate applied to the salary after any `ScaleStream`. The employer's share is not scaled: it follows the
+    /// salary, and a match follows what the member pays. 0 pauses the member's contributions and the match
+    /// (#50).
     ScaleContribution {
         /// The account.
         account: AccountId,
