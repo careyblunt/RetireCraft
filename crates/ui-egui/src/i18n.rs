@@ -2,7 +2,7 @@
 //! English is the key (docs/07 §12.2). The catalogues are `i18n/<locale>/retirecraft.tsv`, embedded by `build.rs`.
 
 use craft::i18n::{Digits, I18n, Lang, Region};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::sync::{Arc, LazyLock};
 
 include!(concat!(env!("OUT_DIR"), "/craft_i18n.rs"));
@@ -20,6 +20,8 @@ pub fn catalogue_problems() -> Vec<String> {
 thread_local! {
     /// The language of this thread: the interface runs on one thread, and a test sets its own without disturbing the others.
     static LANG: Cell<Lang> = const { Cell::new(Lang::EN) };
+    /// The formatting region of this thread, which money is written for; `None` until it is set.
+    static REGION: RefCell<Option<Region>> = const { RefCell::new(None) };
 }
 
 /// The catalogues, shared with the framework's own words (`Host`).
@@ -40,11 +42,23 @@ pub fn set_lang(lang: Lang) {
 /// Writes numbers and dates for `region`. This is the formatting region only: it never changes the language.
 pub fn set_region(region: &Region) {
     I18N.set_region(region, Digits::Locale);
+    REGION.with(|cell| *cell.borrow_mut() = Some(region.clone()));
+}
+
+/// The formatting region set last on this thread, else the system's: what money amounts are written for.
+pub fn region() -> Region {
+    REGION.with(|cell| cell.borrow().clone()).unwrap_or_else(Region::system)
 }
 
 /// The text in the language in use; the English itself when it has no translation.
 pub fn tr(english: &'static str) -> &'static str {
     I18N.t(lang(), english)
+}
+
+/// [`tr`] for English that comes as data rather than from the sources: a pack's field labels, the operations'
+/// disclaimer and the problems the engine reports, whose English is their key (rule 16).
+pub fn tr_text(english: &str) -> String {
+    I18N.t(lang(), english).to_owned()
 }
 
 /// [`tr`] with each `{name}` replaced by its value, in whatever order the language needs.

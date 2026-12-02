@@ -1,0 +1,1 @@
+- The thin slice (#34): `retirecraft-ops` with the `project` operation and its schema, `retirecraft-cli project` (a table, or `--json`), the `retirecraft-charts` fan chart and the `retirecraft-ui` projection screen of the flat pack's sample, which shows one deterministic path until Monte Carlo is wired.

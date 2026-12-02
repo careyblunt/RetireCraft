@@ -1,0 +1,7 @@
+//! `retirecraft-ui`: RetireCraft's screens in craft-ui (docs/07 §11), and the translation system every word of the
+//! desktop app goes through (§12.2). The screens reach the core and the packs only through `retirecraft-ops` (R1).
+
+pub mod i18n;
+pub mod projection;
+
+pub use projection::ProjectionScreen;

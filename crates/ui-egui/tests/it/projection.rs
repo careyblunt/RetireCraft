@@ -1,0 +1,126 @@
+//! The projection screen: the result it shows, the form that changes it, and what a keyboard and a screen reader reach
+//! (docs/07 §11.2, §11.4; rules 15, 21).
+
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::{Session, sample};
+use retirecraft_ui::ProjectionScreen;
+use retirecraft_ui::i18n::set_lang;
+use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn screen() -> ProjectionScreen {
+    set_lang(craft::i18n::Lang::EN);
+    let mut session = Session::without_store();
+    if let Ok(household) = sample::household() {
+        session.hold(household);
+    }
+    ProjectionScreen::new(session, sample::ID, sample::SCENARIO)
+}
+
+/// The screen in a window, drawn for a few frames, and a handle to it.
+fn window() -> (Fixture, Rc<RefCell<ProjectionScreen>>) {
+    let screen = Rc::new(RefCell::new(screen()));
+    let shown = screen.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.window(vec2(1000.0, 1400.0)).idle(4);
+    (fixture, screen)
+}
+
+fn names(fixture: &Fixture, role: AccessRole) -> Vec<String> {
+    let tree = fixture.tree();
+    tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+}
+
+fn total_tax(screen: &Rc<RefCell<ProjectionScreen>>) -> f64 {
+    screen.borrow().output().map_or(f64::NAN, |o| o.summary.total_tax)
+}
+
+#[test]
+fn the_chart_is_named_in_words_and_says_it_is_one_path_not_a_fan() {
+    let (window, _) = window();
+    let images = names(&window, AccessRole::Image);
+    assert!(
+        images.iter().any(|name| name.contains("one deterministic path") && name.contains("tax year")),
+        "the chart's name says what it shows: {images:?}"
+    );
+    let labels = names(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l.contains("no spread")), "the screen says the result has no spread (rule 15)");
+    assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer is shown (R18)");
+    assert!(labels.iter().any(|l| l.contains("test data")), "the figures name their source (R18)");
+}
+
+#[test]
+fn every_control_has_a_name_and_the_runtime_finds_nothing_wrong() {
+    let (window, _) = window();
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+}
+
+#[test]
+fn the_keyboard_reaches_the_form_and_the_year_and_moves_the_focus() {
+    let (mut window, _) = window();
+    let mut reached = Vec::new();
+    for _ in 0..4 {
+        window.key(Key::Tab, Modifiers::NONE);
+        assert!(window.focused().is_some(), "egui's own focus moves with Tab");
+        let tree = window.tree();
+        reached.extend(tree.name_of(tree.focused_key()).map(str::to_owned));
+    }
+    assert!(reached.iter().any(|name| name.starts_with("Flat tax rate")), "the pack's field is reached: {reached:?}");
+    assert!(reached.iter().any(|name| name.starts_with("Tax year")), "the year slider is reached: {reached:?}");
+}
+
+#[test]
+fn the_year_slider_speaks_the_values_of_the_year_it_is_on() {
+    let (mut window, _) = window();
+    assert_eq!(window.by_role(Role::Node(AccessRole::Slider)).len(), 1, "one year slider");
+    let focused = |window: &Fixture| {
+        let tree = window.tree();
+        (tree.name_of(tree.focused_key()).map(str::to_owned), tree.value_of(tree.focused_key()).map(str::to_owned))
+    };
+    for _ in 0..4 {
+        window.key(Key::Tab, Modifiers::NONE);
+        if focused(&window).0.is_some_and(|name| name.starts_with("Tax year")) {
+            break;
+        }
+    }
+    let (name, before) = focused(&window);
+    assert!(name.is_some_and(|n| n.starts_with("Tax year")), "Tab reaches the year slider");
+    assert!(before.as_deref().is_some_and(|v| v.contains("net worth")), "{before:?}");
+    window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    let (_, after) = focused(&window);
+    assert_ne!(after, before, "a step to the next year changes what is spoken");
+}
+
+#[test]
+fn a_committed_edit_of_the_rate_projects_again_and_is_announced() {
+    let (mut window, screen) = window();
+    let before = total_tax(&screen);
+    let field = window.by_label("Flat tax rate");
+    assert!(field.is_some(), "the form has the pack's rate field");
+    if let Some(field) = field {
+        window.click(&field);
+    }
+    window.key(Key::A, Modifiers::COMMAND).type_text("35");
+    let _ = take_output(window.ctx());
+    window.key(Key::Enter, Modifiers::NONE);
+    let said = take_output(window.ctx()).announcements;
+    assert!(said.iter().any(|s| s.contains("Projection updated")), "the new result is announced: {said:?}");
+    let after = total_tax(&screen);
+    assert!(after > before, "a higher rate takes more tax: {before} then {after}");
+}
+
+#[test]
+fn a_value_the_pack_refuses_is_said_with_its_path_and_the_last_result_stays() {
+    let mut screen = screen();
+    let before = screen.output().map(|o| o.summary.total_tax);
+    screen.set_field("no_such_field", json!(1));
+    assert_eq!(screen.failure().map(|f| f.code.as_str()), Some("invalid_plan"));
+    assert!(screen.failure().is_some_and(|f| f.issues.iter().any(|(path, _)| path.contains("no_such_field"))));
+    assert_eq!(screen.output().map(|o| o.summary.total_tax), before, "the last good result stays on screen");
+}

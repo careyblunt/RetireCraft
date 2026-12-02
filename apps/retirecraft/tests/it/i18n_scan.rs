@@ -1,6 +1,6 @@
 //! The scan for user-facing text that skipped the translation system (docs/07 §12.2, R14; AGENTS.md rule 16).
 //!
-//! Every string literal in `src/` that holds a letter must be the English key of a call of `tr`, `trf` or `trn` (its first
+//! Every string literal in `src/`, and in `crates/ui-egui/src`, that holds a letter must be the English key of a call of `tr`, `trf` or `trn` (its first
 //! argument; the two forms after the count of `trn`), the argument of a macro that reads a build-time value (`env!`, `include!`), the name of
 //! a `trf` placeholder, or one of the names in [`NOT_TEXT`]: file names, option names and the other words no person is meant
 //! to read as the app's own text. The scan stops at a `#[cfg(test)] mod`, so test modules go last in a file.
@@ -21,6 +21,7 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_START_VIEW",
     // The values those variables and `config.toml` take.
     "start",
+    "projection",
     "light",
     "dark",
     "system",
@@ -38,6 +39,26 @@ const NOT_TEXT: &[&str] = &[
     "selected",
     "disabled",
     "focused",
+    // The operations' JSON (crates/ops): argument names, the kinds and comparisons of a pack's fields, and the stable
+    // codes of errors and warnings, which the screen turns into words.
+    "household",
+    "scenario",
+    "scenario_pack",
+    "eq",
+    "ne",
+    "lt",
+    "le",
+    "gt",
+    "ge",
+    "rate",
+    "money",
+    "integer",
+    "bool",
+    "invalid_plan",
+    "household_not_found",
+    "scenario_not_found",
+    "unknown_pack",
+    "depleted",
 ];
 
 /// A string literal and where it stands.
@@ -279,10 +300,13 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Every literal of `src/`, with the file it is in.
+/// Every literal of the app's `src/` and of the screens' crate, whose words share the app's catalogue, with the file it
+/// is in.
 fn source_literals() -> Vec<(PathBuf, Literal)> {
     let mut files = Vec::new();
-    rust_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"));
+    rust_files(&app.join("src"), &mut files);
+    rust_files(&app.join("../../crates/ui-egui/src"), &mut files);
     assert!(!files.is_empty(), "the scan found no sources");
     files
         .into_iter()

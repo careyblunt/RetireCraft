@@ -12,7 +12,7 @@ use craft::settings::{LoadReport, SaveStatus, SettingsStore};
 use craft::theme::variant::Tone;
 use craft::theme::{ModeChoice, TypeRole};
 use craft::ui::buttons::ToggleButton;
-use craft::ui::contract::{Bind, Gap, Pad, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Pad, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
@@ -21,6 +21,8 @@ use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::embed::CloseDecision;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
+use retirecraft_ops::{Session, sample};
+use retirecraft_ui::ProjectionScreen;
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
@@ -41,8 +43,21 @@ pub struct App {
     view: View,
     mode: ModeChoice,
     lang: Lang,
+    /// The projection screen, over the sample household held in memory.
+    projection: ProjectionScreen,
     /// Set in screenshot mode: takes the picture and closes the window.
     capture: Option<Capture>,
+}
+
+/// The projection screen of the flat pack's sample, held in memory: nothing is read from or written to the data folder.
+/// Choosing a household of your own comes with the household operations (M2).
+fn sample_projection() -> ProjectionScreen {
+    let mut session = Session::without_store();
+    // A sample that does not read is a bug the screen reports: it runs and says the household was not found.
+    if let Ok(household) = sample::household() {
+        session.hold(household);
+    }
+    ProjectionScreen::new(session, sample::ID, sample::SCENARIO)
 }
 
 impl App {
@@ -61,6 +76,7 @@ impl App {
             view: launch.view,
             mode,
             lang,
+            projection: sample_projection(),
             capture: None,
         }
     }
@@ -82,30 +98,49 @@ impl App {
         self.view
     }
 
-    /// The sidebar: one entry for each screen that exists.
-    fn sidebar(&self, ui: &mut Ui) {
-        Stack::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
-            for view in View::ALL {
-                ToggleButton::new(view.title(), Bind::given(*view == self.view)).show(ui);
-            }
-        });
+    /// The projection screen.
+    pub fn projection(&mut self) -> &mut ProjectionScreen {
+        &mut self.projection
     }
 
-    /// The content area. The start view says what is true: nothing is built yet.
-    fn content(&self, ui: &mut Ui) {
-        Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| match self.view {
-            View::Start => {
-                Text::new(tr("Start")).role(TypeRole::Title).show(ui);
-                Text::new(tr("RetireCraft is in early development and has no households yet.")).show(ui);
-                Text::new(tr("There is nothing to organize yet. Households, scenarios and projections will appear here as they are built."))
-                    .shade(Shade::Muted)
-                    .show(ui);
-                for note in &self.notes {
-                    Notice::new(Tone::Warn, note.clone()).show(ui);
+    /// The sidebar: one entry for each screen that exists. Pressing one shows its screen.
+    fn sidebar(&mut self, ui: &mut Ui) {
+        let mut chosen = None;
+        Stack::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
+            for view in View::ALL {
+                if ToggleButton::new(view.title(), Bind::given(*view == self.view)).show(ui).clicks > 0 {
+                    chosen = Some(*view);
                 }
-                if self.save_failed {
-                    Notice::new(Tone::Warn, tr("Your latest changes to the settings could not be saved. The app will try again.")).show(ui);
-                }
+            }
+        });
+        if let Some(view) = chosen {
+            self.view = view;
+        }
+    }
+
+    /// The content area: the screen the sidebar chose.
+    fn content(&mut self, ui: &mut Ui) {
+        match self.view {
+            View::Start => self.start(ui),
+            View::Projection => {
+                Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| self.projection.show(ui));
+            }
+        }
+    }
+
+    /// The start view says what is true: there are no households of your own yet.
+    fn start(&self, ui: &mut Ui) {
+        Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
+            Text::new(tr("Start")).role(TypeRole::Title).show(ui);
+            Text::new(tr("RetireCraft is in early development and has no households of your own yet. The Projection screen shows a sample household.")).show(ui);
+            Text::new(tr("There is nothing to organize yet. Households, scenarios and projections will appear here as they are built."))
+                .shade(Shade::Muted)
+                .show(ui);
+            for note in &self.notes {
+                Notice::new(Tone::Warn, note.clone()).show(ui);
+            }
+            if self.save_failed {
+                Notice::new(Tone::Warn, tr("Your latest changes to the settings could not be saved. The app will try again.")).show(ui);
             }
         });
     }

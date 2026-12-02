@@ -4,23 +4,25 @@ use crate::i18n::{language_named, region_is_readable, tr, trf};
 use craft::theme::ModeChoice;
 use std::path::{Path, PathBuf};
 
-/// A screen of the app. Only the start view exists in M0; each later screen adds a variant here, and
-/// `RETIRECRAFT_START_VIEW` accepts only the ones that exist.
+/// A screen of the app. Each screen adds a variant here, and `RETIRECRAFT_START_VIEW` accepts only the ones that exist.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum View {
     /// Where the households will be listed.
     #[default]
     Start,
+    /// A scenario's projection: the sample household's until households can be chosen.
+    Projection,
 }
 
 impl View {
     /// Every screen that exists.
-    pub const ALL: &'static [View] = &[View::Start];
+    pub const ALL: &'static [View] = &[View::Start, View::Projection];
 
     /// The name `RETIRECRAFT_START_VIEW` takes.
     pub fn key(self) -> &'static str {
         match self {
             View::Start => "start",
+            View::Projection => "projection",
         }
     }
 
@@ -28,6 +30,7 @@ impl View {
     pub fn title(self) -> &'static str {
         match self {
             View::Start => tr("Start"),
+            View::Projection => tr("Projection"),
         }
     }
 

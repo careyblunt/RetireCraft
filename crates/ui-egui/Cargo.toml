@@ -1,0 +1,29 @@
+[package]
+name = "retirecraft-ui"
+description = "RetireCraft's screens in craft-ui (docs/07 §11): the projection screen, and the translation system the app's words go through."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Core and the packs only through ops (docs/07 §4.2, R1).
+[dependencies]
+craft = { workspace = true, features = ["ui"] }
+retirecraft-charts = { workspace = true }
+retirecraft-money = { workspace = true }
+retirecraft-ops = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+# Embeds the catalogues (build.rs).
+craft = { workspace = true, features = ["i18n-build"] }
+
+[dev-dependencies]
+craft = { workspace = true, features = ["ui-testing"] }
+# The tests show the flat pack's sample, so they turn the feature on for themselves.
+retirecraft-ops = { workspace = true, features = ["flat"] }
