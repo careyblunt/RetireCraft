@@ -129,6 +129,9 @@ pub struct DebtSchedule {
     pub months: Vec<DebtMonth>,
     /// The month the balance reaches zero; `None` if the payment never clears it.
     pub cleared: Option<YearMonth>,
+    /// Set when the payment does not cover the interest, so the debt may never clear (code
+    /// `debt.never_clears`). The pipeline reports it (rule 15).
+    pub warning: Option<Issue>,
 }
 
 /// A schedule's figures summed over one period.
@@ -185,13 +188,37 @@ fn issue(code: &str, id: &LiabilityId, message: &str) -> Issue {
     Issue { code: code.to_string(), path: format!("liabilities.{id}"), message: message.to_string(), citation: None }
 }
 
+/// The highest yearly rate a debt may carry: 100%. Anything above is a typing mistake or hostile.
+pub const MAX_ANNUAL_RATE: f64 = 1.0;
+
+/// What pays a debt down beyond its regular payment, in one month (§5.7). The first two are an
+/// `Overpay` effect's amounts; the third is how a part sale repays its share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DebtPayoff {
+    /// A fixed amount, capped at the balance.
+    Fixed(f64),
+    /// The whole balance.
+    ClearInFull,
+    /// This share of the balance as it stands after that month's regular payment and any payoff
+    /// before it, so two half-sales together repay three quarters and not all of it.
+    ShareOfBalance(f64),
+}
+
+impl From<Overpayment> for DebtPayoff {
+    fn from(o: Overpayment) -> Self {
+        match o {
+            Overpayment::Fixed(a) => DebtPayoff::Fixed(a),
+            Overpayment::ClearInFull => DebtPayoff::ClearInFull,
+        }
+    }
+}
+
 /// The yearly rate in force in `month`: the last step that has begun, or the first step before any
 /// has (the first applies from the observation, §5.7). No steps means no interest.
 fn annual_rate_at(steps: &[RateStep], month: YearMonth) -> f64 {
     let mut sorted: Vec<&RateStep> = steps.iter().collect();
     sorted.sort_by_key(|s| s.from);
-    let rate = sorted.iter().rev().find(|s| s.from <= month).or_else(|| sorted.first()).map_or(0.0, |s| s.annual_rate);
-    if rate.is_finite() { rate.max(0.0) } else { 0.0 }
+    sorted.iter().rev().find(|s| s.from <= month).or_else(|| sorted.first()).map_or(0.0, |s| s.annual_rate)
 }
 
 /// The level payment that clears `balance` in `n` payments at monthly rate `r`.
@@ -206,34 +233,60 @@ fn annuity(balance: f64, r: f64, n: i64) -> f64 {
 }
 
 /// Works out a debt's schedule from its latest observation, its rate steps and its repayment, and
-/// applies `overpayments` (a month and an amount each) after that month's regular payment (§5.7).
+/// applies `payoffs` (a month and a [`DebtPayoff`] each) after that month's regular payment, in
+/// the order given (§5.7). The schedule stops at `horizon` (the end of the plan's grid), so a debt
+/// that outlasts the plan has no cleared month.
 ///
 /// - `Payment { monthly }` pays that amount until the balance is gone.
 /// - `Term { ends }` solves the level payment that clears the balance with the payment in `ends`,
-///   and solves it again where the rate steps. An overpayment keeps the payment and so clears the
-///   debt earlier; a later rate step never lowers a payment once the debt has been overpaid.
-/// - `InterestOnly { ends }` pays the interest each month, and the balance falls due in `ends`
-///   as a `balloon` (the pipeline pays it, §5.7).
+///   and solves it again from the current balance and the remaining term wherever the rate steps,
+///   even after an overpayment, so a rate cut lowers the payment. Between rate steps an
+///   overpayment keeps the payment, so the debt clears earlier.
+/// - `InterestOnly { ends }` pays the interest each month. In `ends` the payoffs come first, and
+///   what remains falls due as a `balloon` (the pipeline pays it: from a property sale in that
+///   period if there is one, otherwise through the drawdown order, §5.7). A sale in a later month
+///   of the same period finds nothing to repay, so the pipeline must net the balloon against a
+///   sale anywhere in the period it falls due in.
 ///
-/// A `Fixed` overpayment is capped at the balance; `ClearInFull` pays what is left. Overpayments
-/// before the schedule starts or after the debt is cleared do nothing.
+/// A `Fixed` payoff is capped at the balance. Payoffs before the schedule starts or after the debt
+/// is cleared do nothing. A rate is refused if it is not finite, is negative, or is above
+/// [`MAX_ANNUAL_RATE`] (100% a year).
+///
+/// The result's `warning` is set when the payment does not cover a month's interest (for
+/// `Payment`, a payment of at most the interest), so the balance does not fall and may never
+/// clear. The schedule is still returned; the caller must surface the warning (rule 15).
 ///
 /// # Errors
-/// An [`Issue`] when the debt has no observation, or its `ends` is before its first month.
-pub fn debt_schedule(l: &Liability, overpayments: &[(YearMonth, Overpayment)]) -> Result<DebtSchedule, Issue> {
+/// An [`Issue`] when the debt has no observation, has a balance, payment or rate that is not a
+/// usable number, ends before its first month, or its figures overflow.
+pub fn debt_schedule(
+    l: &Liability,
+    payoffs: &[(YearMonth, DebtPayoff)],
+    horizon: YearMonth,
+) -> Result<DebtSchedule, Issue> {
     let Some(latest) = l.observations.iter().max_by_key(|o| o.as_of) else {
         return Err(issue("debt_no_balance", &l.id, "A debt needs a balance on a date"));
     };
     let start = latest.as_of;
-    let opening = if latest.balance.is_finite() { latest.balance.max(0.0) } else { 0.0 };
-    let ends = match l.repayment {
-        Repayment::Term { ends } | Repayment::InterestOnly { ends } => Some(ends),
-        Repayment::Payment { .. } => None,
-    };
-    if ends.is_some_and(|e| e < start) {
+    if !latest.balance.is_finite() || latest.balance < 0.0 {
+        return Err(issue("debt_balance_invalid", &l.id, "A debt balance must be zero or more"));
+    }
+    if l.rate.iter().any(|s| !s.annual_rate.is_finite() || s.annual_rate < 0.0 || s.annual_rate > MAX_ANNUAL_RATE) {
+        return Err(issue("debt_rate_invalid", &l.id, "A debt rate must be between 0% and 100% a year"));
+    }
+    if let Repayment::Payment { monthly } = l.repayment
+        && (!monthly.is_finite() || monthly < 0.0)
+    {
+        return Err(issue("debt_payment_invalid", &l.id, "A debt payment must be zero or more"));
+    }
+    if let Repayment::Term { ends } | Repayment::InterestOnly { ends } = l.repayment
+        && ends < start
+    {
         return Err(issue("debt_ends_before_balance", &l.id, "A debt cannot end before its balance date"));
     }
-    let mut schedule = DebtSchedule { id: l.id.clone(), start, opening, months: Vec::new(), cleared: None };
+    let opening = latest.balance;
+    let mut schedule =
+        DebtSchedule { id: l.id.clone(), start, opening, months: Vec::new(), cleared: None, warning: None };
     if opening <= CLEARED {
         schedule.cleared = Some(start);
         return Ok(schedule);
@@ -241,27 +294,22 @@ pub fn debt_schedule(l: &Liability, overpayments: &[(YearMonth, Overpayment)]) -
 
     let mut balance = opening;
     let mut payment = 0.0;
-    let mut overpaid = false;
     let mut previous_rate = f64::NAN;
-    for step in 0..MAX_SCHEDULE_MONTHS {
+    let months = usize::try_from(start.months_until(horizon)).unwrap_or(0).min(MAX_SCHEDULE_MONTHS);
+    for step in 0..months {
         let month = start.add_months(step as i64);
         let annual = annual_rate_at(&l.rate, month);
         let r = annual / 12.0;
         let interest = balance * r;
         let due = balance + interest;
-        let mut balloon = 0.0;
+        if !due.is_finite() {
+            return Err(issue("debt_not_finite", &l.id, "A debt's figures are too large to schedule"));
+        }
         let mut pay = match l.repayment {
-            Repayment::Payment { monthly } => {
-                if monthly.is_finite() {
-                    monthly.max(0.0)
-                } else {
-                    0.0
-                }
-            }
+            Repayment::Payment { monthly } => monthly,
             Repayment::Term { ends } => {
                 if annual != previous_rate {
-                    let solved = annuity(balance, r, month.months_until(ends) + 1);
-                    payment = if overpaid { solved.max(payment) } else { solved };
+                    payment = annuity(balance, r, month.months_until(ends) + 1);
                 }
                 if month >= ends { due } else { payment }
             }
@@ -269,24 +317,37 @@ pub fn debt_schedule(l: &Liability, overpayments: &[(YearMonth, Overpayment)]) -
         };
         previous_rate = annual;
         pay = pay.min(due);
+        if schedule.warning.is_none()
+            && matches!(l.repayment, Repayment::Payment { .. })
+            && pay < due
+            && pay <= interest
+        {
+            schedule.warning = Some(issue(
+                "debt.never_clears",
+                &l.id,
+                "The payment does not cover the interest, so the debt never clears",
+            ));
+        }
         let mut closing = due - pay;
+        let mut overpayment = 0.0;
+        for (_, what) in payoffs.iter().filter(|(when, _)| *when == month) {
+            let amount = match *what {
+                DebtPayoff::Fixed(a) if a.is_finite() => a.max(0.0).min(closing),
+                DebtPayoff::Fixed(_) => 0.0,
+                DebtPayoff::ClearInFull => closing,
+                DebtPayoff::ShareOfBalance(s) if s.is_finite() => closing * s.clamp(0.0, 1.0),
+                DebtPayoff::ShareOfBalance(_) => 0.0,
+            };
+            closing -= amount;
+            overpayment += amount;
+        }
+        let mut balloon = 0.0;
         if let Repayment::InterestOnly { ends } = l.repayment
             && month >= ends
         {
             balloon = closing;
             closing = 0.0;
         }
-        let mut overpayment = 0.0;
-        for (_, what) in overpayments.iter().filter(|(when, _)| *when == month) {
-            let amount = match what {
-                Overpayment::Fixed(a) if a.is_finite() => a.max(0.0).min(closing),
-                Overpayment::Fixed(_) => 0.0,
-                Overpayment::ClearInFull => closing,
-            };
-            closing -= amount;
-            overpayment += amount;
-        }
-        overpaid |= overpayment > 0.0;
         if closing <= CLEARED {
             closing = 0.0;
         }
@@ -300,18 +361,21 @@ pub fn debt_schedule(l: &Liability, overpayments: &[(YearMonth, Overpayment)]) -
     Ok(schedule)
 }
 
-/// The schedule of every debt, with each debt's overpayments from `overpayments`. A debt that
-/// cannot be scheduled is reported and left out.
+/// The schedule of every debt, with each debt's payoffs from `payoffs`, up to `horizon`. A debt
+/// that cannot be scheduled is reported and left out; a schedule's `warning` is reported too, and
+/// the schedule is kept.
 pub fn debt_schedules(
     liabilities: &[Liability],
-    overpayments: &BTreeMap<LiabilityId, Vec<(YearMonth, Overpayment)>>,
+    payoffs: &BTreeMap<LiabilityId, Vec<(YearMonth, DebtPayoff)>>,
+    horizon: YearMonth,
 ) -> (BTreeMap<LiabilityId, DebtSchedule>, Vec<Issue>) {
     let mut schedules = BTreeMap::new();
     let mut issues = Vec::new();
     for l in liabilities {
-        let own = overpayments.get(&l.id).map_or(&[][..], Vec::as_slice);
-        match debt_schedule(l, own) {
+        let own = payoffs.get(&l.id).map_or(&[][..], Vec::as_slice);
+        match debt_schedule(l, own, horizon) {
             Ok(s) => {
+                issues.extend(s.warning.clone());
                 schedules.insert(l.id.clone(), s);
             }
             Err(i) => issues.push(i),

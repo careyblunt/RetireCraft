@@ -54,10 +54,11 @@ pub struct Property {
 // The growth and sale arithmetic below is new in this crate (#30). eelozano has no property; it
 // follows docs/07 §5.7.
 
-use crate::debt::{DebtObservation, Liability, LiabilityKind, RateStep};
+use crate::debt::{DebtObservation, DebtPayoff, Liability, LiabilityKind, RateStep};
 use crate::grid::Period;
+use crate::issue::Issue;
 use crate::juris::PropertySale;
-use crate::model::event::{Overpayment, PlannedLoan, PlannedProperty};
+use crate::model::event::{PlannedLoan, PlannedProperty};
 use crate::model::ids::LiabilityId;
 use crate::model::price_level::PriceCurve;
 use crate::model::stream::growth_factor;
@@ -71,18 +72,22 @@ impl Property {
 
 /// The value of `p` at the start of `month`: its latest observation grown by its own rule (§5.7).
 /// It is the same on every Monte Carlo path (property returns are not drawn at 1.0). An
-/// observation dated before `plan_start` is read as the value at `plan_start`, since price curves
-/// start there; a month before the observation gives the observed value. No observation is worth
-/// nothing.
+/// observation dated before `plan_start` grows from its own date under `Fixed` and `None`, as a
+/// debt amortises from its own date. `Inflation` has no price data before the plan start, so it
+/// grows from `plan_start` (a stated limitation: the value is then the plan-start value). A month
+/// before the observation gives the observed value. No observation is worth nothing.
 pub fn property_value_at(p: &Property, month: YearMonth, plan_start: YearMonth, prices: &PriceCurve) -> f64 {
     let Some(obs) = p.latest() else {
         return 0.0;
     };
-    let from_month = obs.as_of.max(plan_start);
+    let from_month = match p.growth {
+        GrowthRule::Inflation { .. } => obs.as_of.max(plan_start),
+        GrowthRule::Fixed(_) | GrowthRule::None => obs.as_of,
+    };
     if month <= from_month {
         return obs.value;
     }
-    let from = plan_start.months_until(from_month) as f64 / 12.0;
+    let from = plan_start.months_until(from_month).max(0) as f64 / 12.0;
     let years = from_month.months_until(month) as f64 / 12.0;
     obs.value * growth_factor(p.growth, prices, from, years)
 }
@@ -109,26 +114,14 @@ pub struct SaleOutcome {
     pub net_proceeds: f64,
 }
 
-/// The overpayments that clear the debt secured on a property sold in `month`, to give to
-/// [`crate::debt::debt_schedule`]: the whole debt when all of the property is sold
-/// (`ClearInFull`), the sold share of its balance otherwise. `balance_at` gives a debt's balance
-/// at the start of the month.
-pub fn sale_overpayments(
-    share: f64,
-    secured: &[&Liability],
-    balance_at: impl Fn(&LiabilityId) -> f64,
-) -> Vec<(LiabilityId, Overpayment)> {
-    secured
-        .iter()
-        .map(|l| {
-            let what = if share >= 1.0 {
-                Overpayment::ClearInFull
-            } else {
-                Overpayment::Fixed(balance_at(&l.id) * share.max(0.0))
-            };
-            (l.id.clone(), what)
-        })
-        .collect()
+/// The payoffs that repay the debt secured on a property sold in some month, to give to
+/// [`crate::debt::debt_schedule`] dated that month: the whole debt when all of the property is
+/// sold (`ClearInFull`), the sold share of the balance as the schedule then stands otherwise
+/// (`ShareOfBalance`), so the schedule works the amount out itself and two part sales never repay
+/// more than the debt.
+pub fn sale_payoffs(share: f64, secured: &[&Liability]) -> Vec<(LiabilityId, DebtPayoff)> {
+    let what = if share >= 1.0 { DebtPayoff::ClearInFull } else { DebtPayoff::ShareOfBalance(share) };
+    secured.iter().map(|l| (l.id.clone(), what)).collect()
 }
 
 /// The sale of `share` of `p` in `month` for `costs`. `debt_repaid` is what the secured debts'
@@ -175,13 +168,37 @@ pub struct Purchase {
 }
 
 /// The purchase of `planned` for `price` and `costs` in `month`, with `loan` if one starts with it.
+///
+/// # Errors
+/// An [`Issue`] (`purchase_loan_exceeds_cost`) when the loan is larger than price plus costs:
+/// that would pay cash out of the purchase, which is equity release, not modelled (§5.7). A price,
+/// costs or loan that is negative or not finite is refused too (`purchase_amount_invalid`).
 pub fn purchase(
     planned: &PlannedProperty,
     price: f64,
     costs: f64,
     month: YearMonth,
     loan: Option<&PlannedLoan>,
-) -> Purchase {
+) -> Result<Purchase, Issue> {
+    let at = format!("properties.{}", planned.id);
+    let amounts = [price, costs, loan.map_or(0.0, |l| l.amount)];
+    if amounts.iter().any(|a| !a.is_finite() || *a < 0.0) {
+        return Err(Issue {
+            code: "purchase_amount_invalid".to_string(),
+            path: at,
+            message: "A price, costs and loan must be zero or more".to_string(),
+            citation: None,
+        });
+    }
+    if amounts[2] > price + costs {
+        return Err(Issue {
+            code: "purchase_loan_exceeds_cost".to_string(),
+            path: at,
+            message: "A loan cannot be larger than the price and costs; borrowing against a home is not modelled"
+                .to_string(),
+            citation: None,
+        });
+    }
     let property = Property {
         id: planned.id.clone(),
         name: planned.name.clone(),
@@ -203,5 +220,5 @@ pub fn purchase(
         secured_on: Some(planned.id.clone()),
     });
     let borrowed = loan.map_or(0.0, |l| l.amount);
-    Purchase { property, loan: liability, cash_out: price + costs - borrowed }
+    Ok(Purchase { property, loan: liability, cash_out: price + costs - borrowed })
 }
