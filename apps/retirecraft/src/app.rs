@@ -1,0 +1,172 @@
+//! The window: a sidebar of screens, the content area and a status bar, in the craft-ui shell.
+
+use crate::i18n::{catalogues, language_of, set_lang, set_region, tr, trf, trn};
+use crate::launch::{Launch, View};
+use crate::screenshot::Capture;
+use crate::settings::Prefs;
+use craft::behavior::placement::Defaults;
+use craft::egui::{Context, Ui};
+use craft::host::{AppInfo, Host};
+use craft::i18n::{Direction, Lang, Region};
+use craft::settings::{LoadReport, SaveStatus, SettingsStore};
+use craft::theme::variant::Tone;
+use craft::theme::{ModeChoice, TypeRole};
+use craft::ui::buttons::ToggleButton;
+use craft::ui::contract::{Bind, Gap, Pad, Show as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::notices::Notice;
+use craft::ui::runtime::env::{RootEnv, WindowKey};
+use craft::ui::runtime::frame::FrameInput;
+use craft::ui::shell::app::{AppSpec, ShellApp};
+use craft::ui::shell::embed::CloseDecision;
+use craft::ui::shell::{AppShell, Slot, SlotSize};
+use std::sync::{Arc, PoisonError};
+use std::time::Instant;
+
+/// The window's first size and its smallest, in points.
+const WINDOW: [f32; 2] = [1000.0, 640.0];
+const WINDOW_MIN: [f32; 2] = [640.0, 420.0];
+
+/// The app's name, which is a name and not a translation.
+const NAME: &str = "RetireCraft";
+
+/// The state of the window.
+pub struct App {
+    store: SettingsStore<Prefs>,
+    /// Whether the settings could not be read, or cannot be saved: the window says so (rule 15).
+    settings_trouble: bool,
+    view: View,
+    mode: ModeChoice,
+    lang: Lang,
+    /// Set in screenshot mode: takes the picture and closes the window.
+    capture: Option<Capture>,
+}
+
+impl App {
+    /// The app over its settings, in the language, region and mode the run asks for, else the saved ones.
+    pub fn new(store: SettingsStore<Prefs>, report: &LoadReport, launch: &Launch) -> Self {
+        let prefs = store.get().clone();
+        // Language and region are decided apart: neither is read from the other (docs/07 §12.1, R15).
+        let lang = language_of(launch.language.as_deref().unwrap_or(&prefs.general.language));
+        set_lang(lang);
+        set_region(&Region::from_setting(launch.region.as_deref().unwrap_or(&prefs.general.region)));
+        let mode = launch.mode.unwrap_or_else(|| prefs.appearance.mode_choice());
+        App { store, settings_trouble: report.has_problems(), view: launch.view, mode, lang, capture: None }
+    }
+
+    /// The root values of every frame: the theme's mode and the text direction of the language.
+    pub fn root(&self) -> RootEnv {
+        let direction = if catalogues().rtl(self.lang) { Direction::Rtl } else { Direction::Ltr };
+        RootEnv::new().mode(self.mode).direction(direction)
+    }
+
+    /// The services the framework's own words and components read: who the app is and the catalogues in use.
+    pub fn host(&self) -> Arc<Host> {
+        let info = AppInfo { id: "retirecraft", name: NAME, version: env!("CARGO_PKG_VERSION") };
+        Arc::new(Host::builder(info).i18n(catalogues().clone()).lang(self.lang).build())
+    }
+
+    /// The screen shown.
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// The sidebar: one entry for each screen that exists.
+    fn sidebar(&self, ui: &mut Ui) {
+        Stack::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
+            for view in View::ALL {
+                ToggleButton::new(view.title(), Bind::given(*view == self.view)).show(ui);
+            }
+        });
+    }
+
+    /// The content area. The start view says what is true: nothing is built yet.
+    fn content(&self, ui: &mut Ui) {
+        Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| match self.view {
+            View::Start => {
+                Text::new(tr("Start")).role(TypeRole::Title).show(ui);
+                Text::new(tr("RetireCraft is in early development and has no households yet.")).show(ui);
+                Text::new(tr("There is nothing to organize yet. Households, scenarios and projections will appear here as they are built."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                if self.settings_trouble {
+                    Notice::new(Tone::Warn, tr("Your settings could not be fully read, or cannot be saved, so changes to them will not be kept."))
+                        .show(ui);
+                }
+            }
+        });
+    }
+
+    /// The status bar: what is true of the app now. The household, scenario and tax year of docs/07 §11.1 come with
+    /// households.
+    fn status(&self, ui: &mut Ui) {
+        Row::new().pad(Pad::Control).gap(Gap::Section).show(ui, |ui, _| {
+            Text::new(trn(0, "{n} household", "{n} households")).show(ui);
+            Text::new(trf("Version {version}", &[("version", env!("CARGO_PKG_VERSION"))])).shade(Shade::Muted).show(ui);
+        });
+    }
+}
+
+impl ShellApp for App {
+    fn frame_input(&mut self) -> FrameInput {
+        FrameInput::new(self.root()).host(self.host())
+    }
+
+    fn logic(&mut self, ctx: &Context) {
+        if let Some(capture) = &mut self.capture {
+            capture.step(ctx);
+        }
+    }
+
+    fn tick(&mut self, now: Instant) -> Option<Instant> {
+        let tick = self.store.tick(now);
+        if matches!(tick.status, SaveStatus::Failed(_)) {
+            self.settings_trouble = true;
+        }
+        tick.next_deadline
+    }
+
+    fn close_requested(&mut self) -> CloseDecision {
+        // A failed save leaves the old file as it was; there is no one to ask at close, and nothing else is unsaved.
+        let _saved = self.store.flush();
+        CloseDecision::Close
+    }
+
+    fn ui(&mut self, ui: &mut Ui) {
+        AppShell::new(WindowKey::main())
+            .window_title(tr(NAME))
+            .body_label(self.view.title())
+            .start(
+                Slot::new("sidebar").size(SlotSize::Content).label(tr("Screens")),
+                |_| None,
+                |ui, _, app: &mut App| app.sidebar(ui),
+            )
+            .status(true, |_| None, |ui, _, app| app.status(ui))
+            .body(|ui, _, app| app.content(ui))
+            .show(ui, self);
+    }
+}
+
+/// Opens the window and runs the app until it closes. In screenshot mode it takes a picture of the window and closes it.
+///
+/// # Errors
+/// Why the window could not open or the picture could not be made, as a message for the person who started the app.
+pub fn run(launch: Launch) -> Result<(), String> {
+    // A picture reads and writes none of the user's settings: it is the same on every machine.
+    let (store, report) = crate::settings::open(launch.screenshot.is_none());
+    let (capture, outcome) = match launch.screenshot.clone().map(Capture::new) {
+        Some((capture, outcome)) => (Some(capture), Some(outcome)),
+        None => (None, None),
+    };
+    let spec = AppSpec::new("retirecraft", tr(NAME), Defaults::new(WINDOW, WINDOW_MIN));
+    craft::ui::shell::app::run(spec, move |_| App { capture, ..App::new(store, &report, &launch) })
+        .map_err(|e| trf("The window could not open: {error}", &[("error", &e.to_string())]))?;
+    match outcome {
+        Some(outcome) => {
+            let ended = outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
+            ended.unwrap_or_else(|| Err(trf("The window closed before the picture was taken.", &[])))
+        }
+        None => Ok(()),
+    }
+}

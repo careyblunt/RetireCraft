@@ -37,6 +37,8 @@ dbg_macro = "warn"
 # the ones craft-libs pins at the new `rev`. Crates turn on the facade's features they use.
 craft = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
 craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
+# Settings types (apps/retirecraft).
+serde = { version = "1", features = ["derive"] }
 
 # The storytold forks of egui and winit that craft-libs builds against, at the revs it pins at
 # the `rev` above. Patches apply only from the root workspace, so every app using craft-ui

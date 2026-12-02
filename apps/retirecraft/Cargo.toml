@@ -1,0 +1,25 @@
+[package]
+name = "retirecraft"
+description = "RetireCraft desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# The craft-libs crates this app uses: the shell with its eframe entry point (whose close path ends in craft-quit),
+# the settings store and the PNG writer of screenshot mode. craft-i18n and craft-theme are always in the facade.
+craft = { workspace = true, features = ["ui", "ui-app", "settings", "png"] }
+serde.workspace = true
+
+[build-dependencies]
+# Embeds the catalogues (build.rs).
+craft = { workspace = true, features = ["i18n-build"] }
+
+[dev-dependencies]
+craft = { workspace = true, features = ["ui-testing"] }
