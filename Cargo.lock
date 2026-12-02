@@ -5409,6 +5409,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "retirecraft-flat"
+version = "0.0.0"
+dependencies = [
+ "craft-testkit",
+ "retirecraft-core",
+ "serde_json",
+]
+
+[[package]]
 name = "retirecraft-icon"
 version = "0.0.0"
 dependencies = [
