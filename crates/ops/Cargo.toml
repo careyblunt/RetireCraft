@@ -1,0 +1,31 @@
+[package]
+name = "retirecraft-ops"
+description = "RetireCraft's operations: one registry of commands, JSON in and out, each with its schema, that the desktop app, the CLI and the MCP server all call (docs/07 §9.1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The flat test pack in the pack registry (docs/07 §6.5, §12.7). It is the only pack until M2, so both apps turn it
+# on; a release build leaves it off once the US and UK packs exist.
+flat = ["dep:retirecraft-flat"]
+
+[dependencies]
+retirecraft-core = { workspace = true }
+retirecraft-flat = { workspace = true, optional = true }
+retirecraft-money = { workspace = true }
+retirecraft-store = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+# The tests project the flat pack's sample, so they turn the feature on for themselves.
+retirecraft-ops = { workspace = true, features = ["flat"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

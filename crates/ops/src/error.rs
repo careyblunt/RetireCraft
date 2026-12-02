@@ -1,0 +1,85 @@
+//! What can go wrong in an operation (docs/07 §9.1): one enum with a stable code for each kind, and English text for
+//! the CLI and MCP. The GUI translates by code.
+
+use retirecraft_core::Issue;
+use retirecraft_store::StoreError;
+
+/// An operation failed.
+#[derive(Debug, thiserror::Error)]
+pub enum OpError {
+    /// No operation has that name.
+    #[error("there is no operation `{0}`")]
+    UnknownOp(String),
+    /// The arguments do not match the operation's schema.
+    #[error("the arguments are not valid: {0}")]
+    BadArgs(String),
+    /// The household could not be read, or no household has that id.
+    #[error("{0}")]
+    Store(#[from] StoreError),
+    /// The operation needs the data root, and this session has none.
+    #[error("there is no data folder to read households from")]
+    NoDataRoot,
+    /// The household has no scenario of that id.
+    #[error("the household {household:?} has no scenario {scenario:?}; its scenarios are: {known}")]
+    NoScenario {
+        /// The household's id.
+        household: String,
+        /// The scenario asked for.
+        scenario: String,
+        /// The ids it has, comma-separated.
+        known: String,
+    },
+    /// The household plans under a pack this build does not have.
+    #[error("the household plans under the pack {0:?}, which this build does not have")]
+    UnknownPack(String),
+    /// The household's currency is not an ISO 4217 code this build knows.
+    #[error("the household's currency {0:?} is not a currency this build knows")]
+    UnknownCurrency(String),
+    /// The household and scenario cannot be projected: each problem with its path.
+    #[error("the plan can't be projected: {}", describe(.0))]
+    Invalid(Vec<Issue>),
+    /// The engine gave an amount that is not a number. This is a bug, reported rather than shown as a result.
+    #[error("the projection gave an amount that is not a number in tax year {0}; this is a bug in RetireCraft")]
+    NotFinite(i32),
+}
+
+impl OpError {
+    /// The stable code, for scripts, MCP clients and the GUI's translations.
+    pub fn code(&self) -> &'static str {
+        match self {
+            OpError::UnknownOp(_) => "unknown_operation",
+            OpError::BadArgs(_) => "bad_arguments",
+            OpError::Store(StoreError::NotFound { .. }) => "household_not_found",
+            OpError::Store(StoreError::BadId(_)) => "bad_household_id",
+            OpError::Store(_) => "store",
+            OpError::NoDataRoot => "no_data_root",
+            OpError::NoScenario { .. } => "scenario_not_found",
+            OpError::UnknownPack(_) => "unknown_pack",
+            OpError::UnknownCurrency(_) => "unknown_currency",
+            OpError::Invalid(_) => "invalid_plan",
+            OpError::NotFinite(_) => "not_finite",
+        }
+    }
+
+    /// The problems behind an [`OpError::Invalid`]; empty for every other error.
+    pub fn issues(&self) -> &[Issue] {
+        match self {
+            OpError::Invalid(issues) => issues,
+            _ => &[],
+        }
+    }
+}
+
+fn describe(issues: &[Issue]) -> String {
+    let lines: Vec<String> = issues
+        .iter()
+        .map(|issue| {
+            if issue.path.is_empty() {
+                format!("{} ({})", issue.message, issue.code)
+            } else {
+                format!("{}: {} ({})", issue.path, issue.message, issue.code)
+            }
+        })
+        .collect();
+    lines.join("; ")
+}

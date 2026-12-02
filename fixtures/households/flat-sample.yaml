@@ -1,0 +1,174 @@
+# An invented household for the flat test pack (docs/07 §6.5): no real person, and no country's law.
+# The thin slice (#34) projects it in the CLI's tests and shows it in the desktop app's screenshot mode.
+# The flat pack ignores the character of an expense (CashFlowStream::character).
+schema_version: 1
+id: flat-sample
+name: Sample household
+sample: true
+jurisdiction:
+  pack: flat
+  region: null
+currency: USD
+as_of:
+  year: 2026
+  month: 1
+people:
+- id: alex
+  name: Alex
+  birth:
+    year: 1966
+    month: 5
+    day: 15
+  pack: {}
+dependants: []
+accounts:
+- id: pension
+  owner: alex
+  name: Workplace pension
+  kind: flat.pretax
+  role: PreTaxPension
+  fee: 0.003
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 310000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: wrapper
+  owner: alex
+  name: Tax-free savings
+  kind: flat.tax_free
+  role: TaxFreeWrapper
+  fee: 0.003
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 85000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: savings
+  owner: alex
+  name: Savings
+  kind: flat.cash
+  role: Cash
+  fee: 0.003
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 1
+    balance: 25000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+liabilities: []
+properties: []
+events: []
+entitlements:
+- id: fixed
+  owner: alex
+  name: Fixed pension
+  kind: flat.fixed_amount
+  pack:
+    annual_amount: 9000.0
+sources: []
+scenarios:
+- id: base
+  name: Retire at 65
+  people:
+    alex:
+      retirement:
+        year: 2031
+        month: 6
+      life_expectancy_age: 92
+  accounts:
+    pension:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    savings:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    wrapper:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+  entitlements:
+    fixed:
+      pack:
+        claim_age: 67
+  streams:
+  - id: pay
+    name: Pay
+    owner: alex
+    direction: Income
+    annual_amount: 52000.0
+    start: PlanStart
+    end:
+      AtRetirement: alex
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: living
+    name: Living costs
+    owner: null
+    direction: Expense
+    annual_amount: 34000.0
+    start: PlanStart
+    end: PlanEnd
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  events: []
+  event_overrides: {}
+  assumptions:
+    inflation: 0.025
+    returns:
+      very_aggressive: 0.08
+      aggressive: 0.07
+      moderate: 0.055
+      conservative: 0.04
+      very_conservative: 0.03
+    volatility:
+      very_aggressive: 0.2
+      aggressive: 0.16
+      moderate: 0.11
+      conservative: 0.07
+      very_conservative: 0.04
+    shape: LogNormal
+    deterministic_rate: Median
+    correlation:
+      Uniform: 1.0
+    sweep_surplus_from: null
+    reinvest_into: null
+    survivor_expense_factor: 0.7
+  drawdown: Proportional
+  moves: []
+  annuities: []
+  conversions: []
+  spending_rule: None
+  stress: []
+  pack:
+    rate: 0.2
+  display:
+    real: true

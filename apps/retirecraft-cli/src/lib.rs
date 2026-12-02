@@ -1,7 +1,7 @@
 //! RetireCraft's command line and MCP server (docs/07 §9.3, §9.4; RFC-0018, RFC-0015).
 //!
-//! `main` only calls [`run`]; tests call it too. No operations exist yet: they arrive with
-//! `retirecraft-ops`, so the only subcommand is `mcp`, and its tool list is empty.
+//! `main` only calls [`run`]; tests call it too. `project` runs the operation of that name through
+//! `retirecraft-ops`, as the desktop app does (P7). The MCP server's tool list is still empty.
 
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -14,8 +14,9 @@ mod cli;
 pub mod confine;
 mod error;
 pub mod mcp;
+mod table;
 
-pub use cli::{Cli, Command, McpArgs, command};
+pub use cli::{Cli, Command, McpArgs, ProjectArgs, command};
 pub use error::CliError;
 
 /// Success.
@@ -64,10 +65,35 @@ where
 
 fn execute(command: Command, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), CliError> {
     match command {
+        Command::Project(args) => project(args, out),
         Command::Mcp(args) => {
             let roots =
                 Roots::required(&args.automation_read_root, &args.automation_write_root).map_err(RootError::from)?;
             mcp::serve(confine::Confined::new(roots)?, input, out)
         }
     }
+}
+
+/// `project`: the operation through the registry, as the desktop app calls it, printed as a table or as JSON only.
+fn project(args: ProjectArgs, out: &mut dyn Write) -> Result<(), CliError> {
+    let store = retirecraft_store::Store::locate(args.data_dir.as_deref()).map_err(retirecraft_ops::OpError::from)?;
+    let mut session = retirecraft_ops::Session::new(store);
+    let real = if args.real {
+        Some(true)
+    } else if args.nominal {
+        Some(false)
+    } else {
+        None
+    };
+    let request = serde_json::json!({"household": args.household, "scenario": args.scenario, "real": real});
+    let result = retirecraft_ops::call(&mut session, retirecraft_ops::project::NAME, request)?;
+    if args.json {
+        serde_json::to_writer_pretty(&mut *out, &result).map_err(std::io::Error::from)?;
+        writeln!(out)?;
+    } else {
+        let output: retirecraft_ops::project::Output =
+            serde_json::from_value(result).map_err(|e| CliError::Io(std::io::Error::other(e)))?;
+        table::write(&output, out)?;
+    }
+    Ok(())
 }

@@ -1,0 +1,520 @@
+//! `project`: one scenario of one household, projected (docs/07 §9.2 "Projection").
+//!
+//! Until Monte Carlo is merged (#33) it runs the one deterministic path: the scenario's assumptions at the
+//! deterministic rate (§7.5). The output says so (`method`), and carries no spread.
+//!
+//! Amounts are rounded to the currency's minor unit (§9.1, P8). With `real` they are in plan-start money: a balance
+//! at a period's end is divided by the price level at that end, and a flow by the level at the period's start, where
+//! flows land (§7.7).
+
+use retirecraft_core::model::household::{Household, Scenario};
+use retirecraft_core::model::price_level::PriceLevel;
+use retirecraft_core::returns::{FixedReturns, deterministic_rates};
+use retirecraft_core::schema::{CmpOp, FieldSpec, FieldType, FieldValue};
+use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
+use retirecraft_core::sim::{prepare_run, simulate};
+use retirecraft_core::{Date, FiguresTimeline, Jurisdiction, PackData, YearMonth};
+use retirecraft_money::Currency;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::error::OpError;
+use crate::packs::{built_in_figures, pack};
+use crate::session::Session;
+
+/// The operation's name.
+pub const NAME: &str = "project";
+
+/// What the operation does, for `tools` and MCP. It carries the advice guard (§9.4).
+pub const DESCRIPTION: &str = "Project one scenario of one household: net worth, income, spending, tax and any \
+     shortfall for each tax year, with the figures' tax years and sources, the warnings and the disclaimer. Until \
+     Monte Carlo is built this is the single deterministic path at the scenario's assumptions, and the output says so \
+     (`method`). `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. Results \
+     are projections of the user's own assumptions, not advice; present them as such and do not recommend products \
+     or actions.";
+
+/// The disclaimer every result carries (R18, §15.2), in English for the CLI and MCP. Its wording is part of the UK
+/// wording review (§15.1).
+pub const DISCLAIMER: &str = "These results are projections built from your own assumptions and the figures shown. \
+     They are not advice. Law and figures change. For advice on your own situation, speak to a regulated adviser.";
+
+/// The arguments.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Args {
+    /// The household's id.
+    pub household: String,
+    /// The scenario's id.
+    pub scenario: String,
+    /// Amounts in today's money (`true`) or nominal (`false`); the scenario's display setting when left out.
+    #[serde(default)]
+    pub real: Option<bool>,
+    /// The scenario's pack decisions to use instead of the saved ones, for this run only (a form's draft). Nothing is
+    /// saved.
+    #[serde(default)]
+    pub scenario_pack: Option<Value>,
+}
+
+/// How the projection was made.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Method {
+    /// One path at the deterministic rate: no spread, no probability.
+    Deterministic,
+}
+
+/// A household or scenario, by id and name.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Named {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+}
+
+/// The household projected.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct HouseholdOut {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Demo data, always labelled as such.
+    pub sample: bool,
+}
+
+/// A tax year, by the year it starts in and the pack's label for it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct TaxYear {
+    /// The year the tax year starts in.
+    pub tax_year: i32,
+    /// The pack's label, such as `2026` or `2026-27`.
+    pub label: String,
+}
+
+/// One period of the projection.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PeriodOut {
+    /// The year its tax year starts in.
+    pub tax_year: i32,
+    /// The pack's label for the tax year.
+    pub label: String,
+    /// Its first month, `YYYY-MM`.
+    pub start: String,
+    /// Each person's age in whole years at the period's start, in household order.
+    pub ages: Vec<u16>,
+    /// Accounts plus property minus debts at the period's end.
+    pub net_worth: f64,
+    /// Income in the period.
+    pub income: f64,
+    /// Spending in the period, after any guardrail cut.
+    pub expenses: f64,
+    /// Tax in the period.
+    pub taxes: f64,
+    /// Spending that could not be paid.
+    pub shortfall: f64,
+}
+
+/// One citation of the figures.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SourceOut {
+    /// The document.
+    pub document: String,
+    /// The part of it.
+    pub section: String,
+    /// Where it is published, if online.
+    pub url: Option<String>,
+    /// When it was read, `YYYY-MM-DD`.
+    pub read: String,
+}
+
+/// One tax year of figures the run used (R18).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FigureYearOut {
+    /// The tax year.
+    pub tax_year: i32,
+    /// The pack's label for it.
+    pub label: String,
+    /// The built-in revision.
+    pub revision: u32,
+    /// Where the figures come from.
+    pub sources: Vec<SourceOut>,
+}
+
+/// The figures behind the results (R18, §6.4).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FiguresOut {
+    /// Each tax year with published figures. Later years are the last one's, indexed.
+    pub years: Vec<FigureYearOut>,
+    /// True when the user's figures changed anything.
+    pub edited: bool,
+}
+
+/// What the projection comes to.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Summary {
+    /// The first tax year.
+    pub first: TaxYear,
+    /// The last tax year.
+    pub last: TaxYear,
+    /// Net worth at the end of the last period.
+    pub end_net_worth: f64,
+    /// The first tax year with spending that could not be paid, if any.
+    pub first_shortfall: Option<TaxYear>,
+    /// Tax over the whole projection.
+    pub total_tax: f64,
+}
+
+/// A warning the run raised (§7.6).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct WarningOut {
+    /// Its stable code.
+    pub code: String,
+    /// The tax year it arose in, if any.
+    pub tax_year: Option<TaxYear>,
+    /// The person it concerns, if any.
+    pub person: Option<String>,
+    /// The account it concerns, if any.
+    pub account: Option<String>,
+    /// Amounts and names its message needs.
+    pub data: Value,
+}
+
+/// A comparison in a field's `shown_when`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ConditionOut {
+    /// The other field's name.
+    pub field: String,
+    /// `eq`, `ne`, `lt`, `le`, `gt` or `ge`.
+    pub op: String,
+    /// The value compared with.
+    pub value: Value,
+}
+
+/// One option of a choice field.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ChoiceOut {
+    /// The code stored.
+    pub code: String,
+    /// The English label, which is the translation key.
+    pub label: String,
+}
+
+/// One field of the pack's form for the scenario's decisions (§5.6, §11.3).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FieldOut {
+    /// The key in the scenario's `pack`.
+    pub name: String,
+    /// The English label, which is the translation key (§12.5).
+    pub label: String,
+    /// `money`, `rate`, `integer`, `bool`, `choice`, `year_month`, `date`, `group` or `text`.
+    pub kind: String,
+    /// The lowest value allowed, for a number.
+    pub min: Option<f64>,
+    /// The highest value allowed, for a number.
+    pub max: Option<f64>,
+    /// Whether a value must be given.
+    pub required: bool,
+    /// The options of a choice.
+    pub choices: Vec<ChoiceOut>,
+    /// The fields of a group.
+    pub fields: Vec<FieldOut>,
+    /// When the field is shown, if not always.
+    pub shown_when: Option<ConditionOut>,
+}
+
+/// The result.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Output {
+    /// The household.
+    pub household: HouseholdOut,
+    /// The scenario.
+    pub scenario: Named,
+    /// The pack's id.
+    pub pack: String,
+    /// The currency's ISO 4217 code.
+    pub currency: String,
+    /// Amounts in today's money (`true`) or nominal (`false`).
+    pub real: bool,
+    /// The engine version (§8.4).
+    pub engine_version: String,
+    /// How the projection was made.
+    pub method: Method,
+    /// The people, in household order; `PeriodOut::ages` follows it.
+    pub people: Vec<Named>,
+    /// Each period.
+    pub periods: Vec<PeriodOut>,
+    /// What it comes to.
+    pub summary: Summary,
+    /// The figures behind it.
+    pub figures: FiguresOut,
+    /// The warnings.
+    pub warnings: Vec<WarningOut>,
+    /// The pack's form for the scenario's decisions.
+    pub scenario_fields: Vec<FieldOut>,
+    /// The scenario's pack decisions this run used.
+    pub scenario_pack: Value,
+    /// The disclaimer (R18).
+    pub disclaimer: String,
+}
+
+/// The arguments' JSON schema.
+pub fn schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["household", "scenario"],
+        "properties": {
+            "household": {"type": "string", "description": "The household's id."},
+            "scenario": {"type": "string", "description": "The scenario's id."},
+            "real": {
+                "type": "boolean",
+                "description": "Amounts in today's money (true) or nominal (false); the scenario's own setting when left out."
+            },
+            "scenario_pack": {
+                "type": "object",
+                "description": "The scenario's pack decisions for this run only, in place of the saved ones. Nothing is saved."
+            }
+        }
+    })
+}
+
+/// Runs the operation from JSON.
+pub fn run_json(session: &mut Session, args: Value) -> Result<Value, OpError> {
+    let args: Args = serde_json::from_value(args).map_err(|e| OpError::BadArgs(e.to_string()))?;
+    let output = run(session, &args)?;
+    serde_json::to_value(output).map_err(|e| OpError::BadArgs(e.to_string()))
+}
+
+/// Runs the operation.
+pub fn run(session: &mut Session, args: &Args) -> Result<Output, OpError> {
+    let household = session.household(&args.household)?;
+    let mut scenario = household.scenarios.iter().find(|s| s.id == args.scenario).cloned().ok_or_else(|| {
+        let known: Vec<&str> = household.scenarios.iter().map(|s| s.id.as_str()).collect();
+        OpError::NoScenario {
+            household: household.id.clone(),
+            scenario: args.scenario.clone(),
+            known: known.join(", "),
+        }
+    })?;
+    if let Some(draft) = &args.scenario_pack {
+        if !draft.is_object() {
+            return Err(OpError::BadArgs("`scenario_pack` must be an object of named fields".to_owned()));
+        }
+        scenario.pack = PackData(draft.clone());
+    }
+    let jurisdiction =
+        pack(&household.jurisdiction.pack).ok_or_else(|| OpError::UnknownPack(household.jurisdiction.pack.clone()))?;
+    let currency =
+        Currency::from_code(&household.currency).map_err(|_| OpError::UnknownCurrency(household.currency.clone()))?;
+
+    let plan = retirecraft_core::model::household::compose(&household, &scenario).map_err(OpError::Invalid)?;
+    let figures = built_in_figures(jurisdiction);
+    let issues = jurisdiction.validate(&plan, &figures);
+    if !issues.is_empty() {
+        return Err(OpError::Invalid(issues));
+    }
+    let assumptions = &plan.assumptions;
+    let prices = PriceLevel::Constant(assumptions.inflation);
+    let run = prepare_run(&plan, jurisdiction, &figures, &prices).map_err(OpError::Invalid)?;
+    let returns = FixedReturns::new(deterministic_rates(
+        &assumptions.returns,
+        &assumptions.volatility,
+        assumptions.deterministic_rate,
+    ));
+    let projection = simulate(&run, &returns, 0);
+
+    let real = args.real.unwrap_or(scenario.display.real);
+    let digits = i32::from(currency.minor_digits());
+    output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)
+}
+
+/// Rounds `amount` to `digits` decimals (P8: once, at the boundary).
+fn round(amount: f64, digits: i32) -> f64 {
+    let scale = 10f64.powi(digits);
+    // Adding zero turns a negative zero into zero, so a tiny negative amount prints as 0, not -0.
+    (amount * scale).round() / scale + 0.0
+}
+
+fn tax_year(pack: &dyn Jurisdiction, year: i32) -> TaxYear {
+    TaxYear { tax_year: year, label: pack.tax_year_label(year) }
+}
+
+/// Whole years from `birth` to the first of `month`.
+fn age_at(birth: Date, month: YearMonth) -> u16 {
+    let years = month.year - birth.year - i32::from(month.month < birth.month);
+    u16::try_from(years.max(0)).unwrap_or(u16::MAX)
+}
+
+fn date(d: Date) -> String {
+    format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+}
+
+fn period_out(
+    p: &PeriodSnapshot,
+    household: &Household,
+    pack: &dyn Jurisdiction,
+    real: bool,
+    digits: i32,
+) -> Result<PeriodOut, OpError> {
+    let (at_start, at_end) = if real { (p.deflator, p.deflator_end) } else { (1.0, 1.0) };
+    let amounts =
+        [p.net_worth / at_end, p.income / at_start, p.expenses / at_start, p.taxes / at_start, p.shortfall / at_start];
+    if amounts.iter().any(|a| !a.is_finite()) {
+        return Err(OpError::NotFinite(p.tax_year));
+    }
+    let [net_worth, income, expenses, taxes, shortfall] = amounts.map(|a| round(a, digits));
+    Ok(PeriodOut {
+        tax_year: p.tax_year,
+        label: pack.tax_year_label(p.tax_year),
+        start: p.start.to_string(),
+        ages: household.people.iter().map(|person| age_at(person.birth, p.start)).collect(),
+        net_worth,
+        income,
+        expenses,
+        taxes,
+        shortfall,
+    })
+}
+
+fn output(
+    household: &Household,
+    scenario: &Scenario,
+    pack: &dyn Jurisdiction,
+    figures: &FiguresTimeline,
+    projection: &Projection,
+    real: bool,
+    digits: i32,
+) -> Result<Output, OpError> {
+    let periods = projection
+        .periods
+        .iter()
+        .map(|p| period_out(p, household, pack, real, digits))
+        .collect::<Result<Vec<_>, _>>()?;
+    let year_of = |index: usize| projection.periods.get(index).map(|p| tax_year(pack, p.tax_year));
+    let (first, last) = match (periods.first(), periods.last()) {
+        (Some(first), Some(last)) => (tax_year(pack, first.tax_year), tax_year(pack, last.tax_year)),
+        _ => {
+            return Err(OpError::Invalid(vec![retirecraft_core::Issue {
+                code: "no_periods".to_owned(),
+                path: String::new(),
+                message: "The plan has no periods to project: everyone's life expectancy is before its start"
+                    .to_owned(),
+                citation: None,
+            }]));
+        }
+    };
+    let summary = Summary {
+        first,
+        last,
+        end_net_worth: periods.last().map_or(0.0, |p| p.net_worth),
+        first_shortfall: periods.iter().find(|p| p.shortfall > 0.0).map(|p| tax_year(pack, p.tax_year)),
+        total_tax: round(periods.iter().map(|p| p.taxes).sum(), digits),
+    };
+    let figures_out = FiguresOut {
+        years: figures
+            .known
+            .values()
+            .map(|f| FigureYearOut {
+                tax_year: f.tax_year,
+                label: pack.tax_year_label(f.tax_year),
+                revision: f.revision,
+                sources: f
+                    .sources
+                    .iter()
+                    .map(|c| SourceOut {
+                        document: c.document.clone(),
+                        section: c.section.clone(),
+                        url: c.url.clone(),
+                        read: date(c.read),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        edited: projection.figures_edited,
+    };
+    let warnings = projection
+        .warnings
+        .iter()
+        .map(|w| WarningOut {
+            code: w.code.to_owned(),
+            tax_year: w.period.and_then(year_of),
+            person: w.person.clone(),
+            account: w.account.clone(),
+            data: w.data.clone(),
+        })
+        .collect();
+    Ok(Output {
+        household: HouseholdOut { id: household.id.clone(), name: household.name.clone(), sample: household.sample },
+        scenario: Named { id: scenario.id.clone(), name: scenario.name.clone() },
+        pack: pack.id().to_owned(),
+        currency: household.currency.clone(),
+        real,
+        engine_version: projection.engine_version.to_owned(),
+        method: Method::Deterministic,
+        people: household.people.iter().map(|p| Named { id: p.id.clone(), name: p.name.clone() }).collect(),
+        periods,
+        summary,
+        figures: figures_out,
+        warnings,
+        scenario_fields: pack.scenario_fields().fields.iter().map(field_out).collect(),
+        scenario_pack: scenario.pack.0.clone(),
+        disclaimer: DISCLAIMER.to_owned(),
+    })
+}
+
+fn field_out(spec: &FieldSpec) -> FieldOut {
+    let mut out = FieldOut {
+        name: spec.name.to_owned(),
+        label: spec.label_key.to_owned(),
+        kind: String::new(),
+        min: None,
+        max: None,
+        required: spec.required,
+        choices: Vec::new(),
+        fields: Vec::new(),
+        shown_when: spec.shown_when.as_ref().map(|c| ConditionOut {
+            field: c.field.to_owned(),
+            op: match c.op {
+                CmpOp::Eq => "eq",
+                CmpOp::Ne => "ne",
+                CmpOp::Lt => "lt",
+                CmpOp::Le => "le",
+                CmpOp::Gt => "gt",
+                CmpOp::Ge => "ge",
+            }
+            .to_owned(),
+            value: match &c.value {
+                FieldValue::Number(n) => json!(n),
+                FieldValue::Bool(b) => json!(b),
+                FieldValue::Choice(code) => json!(code),
+            },
+        }),
+    };
+    out.kind = match &spec.ty {
+        FieldType::Money { min, max } | FieldType::Rate { min, max } => {
+            (out.min, out.max) = (*min, *max);
+            if matches!(spec.ty, FieldType::Money { .. }) { "money" } else { "rate" }
+        }
+        FieldType::Integer { min, max } => {
+            // A bound past 2^53 loses precision as f64; no pack's integer field comes near it.
+            (out.min, out.max) = (min.map(|v| v as f64), max.map(|v| v as f64));
+            "integer"
+        }
+        FieldType::Bool => "bool",
+        FieldType::Choice(choices) => {
+            out.choices =
+                choices.iter().map(|c| ChoiceOut { code: c.code.to_owned(), label: c.label_key.to_owned() }).collect();
+            "choice"
+        }
+        FieldType::YearMonth => "year_month",
+        FieldType::Date => "date",
+        FieldType::Group { fields, .. } => {
+            out.fields = fields.fields.iter().map(field_out).collect();
+            "group"
+        }
+        FieldType::Text => "text",
+    }
+    .to_owned();
+    out
+}
