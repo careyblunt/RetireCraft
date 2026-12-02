@@ -1342,12 +1342,12 @@ A test reads `crates/core/src` and fails on any term from a deny-list of country
 - The test has its own cases for both lists: terms that must fail and near-misses that must pass.
 
 ### 14.7 Performance targets
-These are first targets, on the 4-core reference machine (§16.3). M1 measures them, and the lead confirms or changes them then.
+These are first targets, on the 4-core reference machine (§16.3). M1 measured them (#35, #59) and the lead confirmed them on 2026-12-02. The `what_if` target applies to the single path: an edit redraws it at once, and the fan bands follow (#58).
 
 | Operation | Target |
 |---|---|
 | `project`, one scenario of 60 periods | 10 ms |
-| `what_if` from a slider, to the redrawn chart | 100 ms |
+| `what_if` from a slider, to the redrawn single path (the fan follows when its Monte Carlo lands, measured against the `monte_carlo` target; #58) | 100 ms |
 | `monte_carlo`, 1,000 paths | 2 s |
 | `sustainable_spending`, default settings | 30 s |
 
