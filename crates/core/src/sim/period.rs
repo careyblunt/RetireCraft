@@ -23,7 +23,7 @@ use crate::grid::Period;
 use crate::income::{Character, IncomeBreakdown};
 use crate::issue::Warning;
 use crate::juris::{AccountView, ContributionRequest, Growth, IncomeParts, PeriodCtx};
-use crate::model::account::{ContributionRule, MatchTier, StepUp};
+use crate::model::account::{ContributionRule, MatchTier, Role, StepUp};
 use crate::model::ids::{AccountId, PersonId, StreamId};
 use crate::model::policy::{AnnuityAmount, ConversionRule, Escalation};
 use crate::model::stream::{CashFlowStream, GrowthRule, StreamDirection, StreamKind, compound, overlap_fraction};
@@ -251,6 +251,52 @@ pub(crate) fn run_path(run: &PreparedRun, returns: &dyn ReturnModel, path: u64) 
     }
 }
 
+/// Step 1 for one stream: what it pays or costs in the period, over the months it runs, with the
+/// event factors in force each month (overlapping factors multiply) and the household step-down
+/// after a death. Also used for an annuity bought in step 7, for its months left in the period.
+fn accrue(run: &PreparedRun, co: &Coord, rs: &ResolvedStream, acc: &mut Acc, warnings: &mut Vec<Warning>) {
+    let p = co.period;
+    let (from, to) = (rs.start.max(p.start), rs.end.min(p.end));
+    if from >= to {
+        return;
+    }
+    let s = &rs.stream;
+    let steps_down = s.direction == StreamDirection::Expense && s.owner.is_none() && rs.continues.is_none();
+    let mut active = 0.0;
+    for m in months(from, to) {
+        let factors =
+            run.stream_factors.iter().filter(|f| f.stream == s.id || rs.continues.as_ref() == Some(&f.stream));
+        let mut mult = product(factors.map(|f| (f.from, f.until, f.factor)), m);
+        if let Some((from_month, factor)) = run.step_down
+            && steps_down
+            && m >= from_month
+        {
+            mult *= factor;
+        }
+        active += mult;
+    }
+    active /= p.months().max(1) as f64;
+    let from_years = run.plan.start.months_until(rs.growth_from).max(0) as f64 / 12.0;
+    let years = rs.growth_from.months_until(p.start).max(0) as f64 / 12.0;
+    let amount = s.annual_amount * grown(s.growth, &run.prices, from_years, years) * active * p.fraction;
+    if amount == 0.0 {
+        return;
+    }
+    match s.direction {
+        StreamDirection::Income => {
+            acc.income_line(&s.id, amount);
+            let parts = owned(s.owner.as_ref(), co.alive, &s.character, amount);
+            add(&mut acc.income, parts, p.index, None, warnings);
+            if s.character == Character::Earnings
+                && let Some(owner) = &s.owner
+            {
+                *acc.salary.entry(owner.clone()).or_insert(0.0) += amount;
+            }
+        }
+        StreamDirection::Expense => acc.expense_line(&s.id, amount),
+    }
+}
+
 /// One period, steps 1–11 of §7.1.
 fn run_period(
     run: &PreparedRun,
@@ -271,61 +317,28 @@ fn run_period(
         .or_else(|| plan.jurisdiction.region.clone());
     let co = Coord { period: p, region: region.as_deref(), alive: &alive };
     let years_elapsed = plan.start.months_until(p.start) as f64 / 12.0;
-    let period_months = p.months().max(1) as f64;
     let rates = returns.returns_for(p.index, path);
     let mut acc = Acc::default();
 
     // Step 1: streams, event flows and scaling, and debt payments.
     let streams: Vec<ResolvedStream> = run.streams.iter().chain(st.annuity_streams.iter()).cloned().collect();
     for rs in &streams {
-        let (from, to) = (rs.start.max(p.start), rs.end.min(p.end));
-        if from >= to {
-            continue;
-        }
-        let s = &rs.stream;
-        let steps_down = s.direction == StreamDirection::Expense && s.owner.is_none() && rs.continues.is_none();
-        let mut active = 0.0;
-        for m in months(from, to) {
-            let factors =
-                run.stream_factors.iter().filter(|f| f.stream == s.id || rs.continues.as_ref() == Some(&f.stream));
-            let mut mult = product(factors.map(|f| (f.from, f.until, f.factor)), m);
-            if let Some((from_month, factor)) = run.step_down
-                && steps_down
-                && m >= from_month
-            {
-                mult *= factor;
-            }
-            active += mult;
-        }
-        active /= period_months;
-        let from_years = plan.start.months_until(rs.growth_from).max(0) as f64 / 12.0;
-        let years = rs.growth_from.months_until(p.start).max(0) as f64 / 12.0;
-        let amount = s.annual_amount * grown(s.growth, &run.prices, from_years, years) * active * p.fraction;
-        if amount == 0.0 {
-            continue;
-        }
-        match s.direction {
-            StreamDirection::Income => {
-                acc.income_line(&s.id, amount);
-                let parts = owned(s.owner.as_ref(), &alive, &s.character, amount);
-                add(&mut acc.income, parts, p.index, None, &mut st.warnings);
-                if s.character == Character::Earnings
-                    && let Some(owner) = &s.owner
-                {
-                    *acc.salary.entry(owner.clone()).or_insert(0.0) += amount;
-                }
-            }
-            StreamDirection::Expense => acc.expense_line(&s.id, amount),
-        }
+        accrue(run, &co, rs, &mut acc, &mut st.warnings);
     }
+    // Only the months before the plan's end are paid: nobody is alive to pay after it, the same
+    // cut streams take.
     for d in &run.debts {
-        let dp = d.schedule.period(p);
-        let balloon = if d.balloon_sold_in == Some(p.index) { 0.0 } else { dp.balloon };
+        let (mut payment, mut due) = (0.0, 0.0);
+        for m in d.schedule.months.iter().filter(|m| p.contains(m.month) && m.month < run.timeline.end) {
+            payment += m.payment;
+            due += m.balloon;
+        }
+        let balloon = if d.balloon_sold_in == Some(p.index) { 0.0 } else { due };
         if balloon > 0.0 {
             let w = warning("interest_only_balance_due", Some(p.index), serde_json::json!({ "debt": d.liability.id }));
             st.once(format!("balloon:{}", d.liability.id), w);
         }
-        let amount = dp.payment + balloon;
+        let amount = payment + balloon;
         if amount > 0.0 {
             acc.expense_line(&d.liability.id, amount);
         }
@@ -342,7 +355,17 @@ fn run_period(
         if amount <= 0.0 {
             continue;
         }
+        // A one-time contribution does not pass through `contribute`, so a wrapper's limits and
+        // relief do not see it (rule 15): say so.
+        let wrapper = matches!(account.role, Role::PreTaxPension | Role::TaxFreeWrapper | Role::HealthWrapper);
+        let id = account.id.clone();
         deposit(account, amount);
+        if wrapper {
+            let mut w = warning("lump_into_wrapper", Some(p.index), serde_json::json!({ "contribution": o.id }));
+            w.account = Some(id.clone());
+            st.once(format!("lump_into_wrapper:{id}:{}", o.id), w);
+        }
+        let Some(account) = st.accounts.get(o.account) else { continue };
         acc.one_time_contributions += amount;
         st.one_time.push(OneTimeInfo {
             account: account.id.clone(),
@@ -393,7 +416,12 @@ fn run_period(
         rules.required_withdrawals(&co.ctx(&st.state), &views)
     };
     for (id, amount) in required {
-        let Some(i) = st.accounts.iter().position(|a| a.id == id) else { continue };
+        let Some(i) = st.accounts.iter().position(|a| a.id == id) else {
+            let mut w = warning("required_withdrawal_unknown_account", Some(p.index), serde_json::Value::Null);
+            w.account = Some(id);
+            push_warning(&mut st.warnings, w);
+            continue;
+        };
         let before: f64 = acc.withdrawals.values().sum();
         forced_withdrawal(run, &co, i, amount, &mut acc, st);
         let taken = acc.withdrawals.values().sum::<f64>() - before;
@@ -416,8 +444,14 @@ fn run_period(
         rules.apply(&mut st.state, &parts.effects);
         let taxed_now: f64 = parts.parts.iter().map(|(_, _, x)| x.max(0.0)).sum();
         if let Some(a) = st.accounts.get_mut(i) {
-            if let Some(basis) = a.cost_basis.as_mut() {
-                *basis += taxed_now;
+            // The raise stops at the balance the growth leaves, so a pack that reports more taxed
+            // growth than there is cannot lift the basis above the balance. A basis already above
+            // it (an unrealised loss) is kept.
+            let ceiling = a.balance * (1.0 + rate);
+            if let Some(basis) = a.cost_basis.as_mut()
+                && taxed_now.is_finite()
+            {
+                *basis = (*basis + taxed_now).min(ceiling.max(*basis));
             }
             let id = a.id.clone();
             add(&mut acc.income, parts, p.index, Some(&id), &mut st.warnings);
@@ -674,13 +708,16 @@ fn forced_withdrawal(run: &PreparedRun, co: &Coord, i: usize, amount: f64, acc: 
     }
 }
 
-/// Step 2: each account's contributions for the period, scaled by event factors, through the
-/// pack's `contribute` (ported `allowed_contributions` and `employer_match`, without the limits,
-/// which are the pack's).
+/// Step 2: each account's contributions for the period, through the pack's `contribute` (ported
+/// `allowed_contributions` and `employer_match`, without the limits, which are the pack's).
+///
+/// A `ScaleContribution` factor scales flat amounts only. A percentage of earnings already follows
+/// the earnings, scaled or not, and so does the employer's share, which is a percentage of the
+/// salary; the match reads the member's percentage after the factor (§5.9, Appendix E 16). An
+/// owner who has retired gets no employer share, as in eelozano.
 fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc: &mut Acc, st: &mut PathState) {
     let plan = &run.plan;
     let n = plan.accounts.len();
-    let mut raw = vec![0.0; n];
     let mut employee = vec![0.0; n];
     let mut span: Vec<Option<(YearMonth, YearMonth)>> = vec![None; n];
     let factor = |account: &AccountId, from: YearMonth, to: YearMonth| -> f64 {
@@ -698,6 +735,11 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
             .sum::<f64>()
             / count
     };
+    // The share of the period the owner works: up to their retirement.
+    let working = |owner: &PersonId| {
+        let retired = run.retirements.get(owner).copied().unwrap_or(plan.start);
+        overlap_fraction(p.start, p.end, plan.start, retired)
+    };
     for c in &run.contributions {
         let (from, to) = (c.start.max(p.start), c.end.min(p.end));
         let Some(owner_account) = plan.accounts.get(c.account) else { continue };
@@ -708,11 +750,14 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
         let active = overlap_fraction(p.start, p.end, c.start, c.end);
         let amount = match &c.rule {
             ContributionRule::FlatAmount { amount, growth } => {
-                amount.max(0.0) * grown(*growth, &run.prices, 0.0, years_elapsed) * active * p.fraction
+                amount.max(0.0)
+                    * grown(*growth, &run.prices, 0.0, years_elapsed)
+                    * active
+                    * p.fraction
+                    * factor(&account.id, from, to)
             }
             ContributionRule::PercentOfEarnings { percent, step_up } => {
-                let retired = run.retirements.get(&account.owner).copied().unwrap_or(plan.start);
-                let working = overlap_fraction(p.start, p.end, plan.start, retired);
+                let working = working(&account.owner);
                 if working <= 0.0 {
                     0.0
                 } else {
@@ -721,11 +766,8 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
                 }
             }
         };
-        if let (Some(r), Some(e), Some(s)) =
-            (raw.get_mut(c.account), employee.get_mut(c.account), span.get_mut(c.account))
-        {
-            *r += amount;
-            *e += amount * factor(&account.id, from, to);
+        if let (Some(e), Some(s)) = (employee.get_mut(c.account), span.get_mut(c.account)) {
+            *e += amount;
             let last = to.add_months(-1);
             *s = Some(s.map_or((from, last), |(a, b)| (a.min(from), b.max(last))));
         }
@@ -737,11 +779,10 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
         let mut employer = 0.0;
         if let Some(rule) = &a.policy.employer {
             let salary = acc.salary.get(&a.account.owner).copied().unwrap_or(0.0);
-            if salary > 0.0 {
-                let paid = raw.get(i).copied().unwrap_or(0.0) / salary;
+            if salary > 0.0 && working(&a.account.owner) > 0.0 {
+                let paid = employee_amount / salary;
                 let share = rule.fixed_percent.max(0.0) + matched_fraction(&rule.tiers, paid);
-                let (from, last) = window.unwrap_or((p.start, p.end.add_months(-1)));
-                employer = share * salary * factor(&a.account.id, from, last.add_months(1));
+                employer = share * salary;
             }
         }
         if employee_amount + employer > 0.0 {
@@ -766,7 +807,12 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
         for w in r.warnings {
             push_warning(&mut st.warnings, w);
         }
-        let Some(a) = st.accounts.iter_mut().find(|a| a.id == r.account) else { continue };
+        let Some(a) = st.accounts.iter_mut().find(|a| a.id == r.account) else {
+            let mut w = warning("contribution_unknown_account", Some(p.index), serde_json::Value::Null);
+            w.account = Some(r.account.clone());
+            push_warning(&mut st.warnings, w);
+            continue;
+        };
         let to_pot = r.to_pot.max(0.0);
         deposit(a, to_pot);
         acc.contributions += to_pot;
@@ -800,6 +846,15 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
             push_warning(&mut st.warnings, w);
             continue;
         }
+        let asked = match a.amount {
+            AnnuityAmount::Share(s) | AnnuityAmount::Fixed(s) => s,
+        };
+        if !asked.is_finite() || !a.rate.is_finite() || !source.balance.is_finite() {
+            let mut w = warning("annuity.non_finite", Some(p.index), serde_json::json!({ "annuity": index }));
+            w.account = Some(source.id.clone());
+            push_warning(&mut st.warnings, w);
+            continue;
+        }
         let amount = match a.amount {
             AnnuityAmount::Share(s) => source.balance * s.clamp(0.0, 1.0),
             AnnuityAmount::Fixed(x) => x.max(0.0).min(source.balance),
@@ -814,10 +869,18 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
                 continue;
             }
         };
+        // A pack value that is not a number refuses the purchase, as `solve.non_finite` refuses a
+        // trial, rather than reach a clamp (R19).
+        if !funding.premium.is_finite() || !funding.tax_free_cash.is_finite() {
+            let mut w = warning("annuity.non_finite", Some(p.index), serde_json::json!({ "annuity": index }));
+            w.account = Some(source.id.clone());
+            push_warning(&mut st.warnings, w);
+            continue;
+        }
         run.rules.apply(&mut st.state, &funding.effects);
         let owner = source.owner.clone();
-        let premium = funding.premium.clamp(0.0, amount);
-        let cash = funding.tax_free_cash.clamp(0.0, amount - premium);
+        let premium = funding.premium.max(0.0).min(amount);
+        let cash = funding.tax_free_cash.max(0.0).min((amount - premium).max(0.0));
         if let Some(s) = st.accounts.get_mut(i) {
             debit(s, premium);
             let taken = debit(s, cash);
@@ -832,12 +895,12 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
             Escalation::Fixed(r) => GrowthRule::Fixed(r),
             Escalation::Inflation => GrowthRule::Inflation { floor: None, cap: None },
         };
-        let id = format!("annuity-{index}");
-        let name = format!("Annuity {}", index + 1);
+        // A language-free id, also the name: the display translates core-built labels (docs/gaps.d).
+        let id = format!("annuity.{}.{index}", a.from);
         let make = |id: String, owner: Option<PersonId>, annual: f64, from: YearMonth, to: YearMonth| ResolvedStream {
             stream: CashFlowStream {
+                name: id.clone(),
                 id,
-                name: name.clone(),
                 owner,
                 direction: StreamDirection::Income,
                 annual_amount: annual,
@@ -876,6 +939,8 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
                 name: b.stream.name.clone(),
                 direction: b.stream.direction,
             });
+            // Step 1 has run, so the months left in this period are paid here (§7.11).
+            accrue(run, co, &b, acc, &mut st.warnings);
             st.annuity_streams.push(b);
         }
     }
@@ -931,12 +996,14 @@ fn conversions(run: &PreparedRun, co: &Coord, years_elapsed: f64, acc: &mut Acc,
             ConversionRule::Fixed { amount, growth } => {
                 amount.max(0.0) * grown(*growth, &run.prices, 0.0, years_elapsed)
             }
+            // A leading stub is not one of the years: it converts the yearly slice times its
+            // fraction, and the spread then runs `years` whole fiscal years.
             ConversionRule::Spread { total, years } => {
-                if p.index - rc.first < *years as usize && *years > 0 {
-                    total.max(0.0) / f64::from(*years)
-                } else {
-                    0.0
-                }
+                let stub = run.periods.get(rc.first).is_some_and(|f| f.fraction < 1.0);
+                let k = p.index.saturating_sub(rc.first);
+                let whole_years_before = if stub { k.saturating_sub(1) } else { k };
+                let in_spread = (stub && k == 0) || whole_years_before < *years as usize;
+                if in_spread && *years > 0 { total.max(0.0) / f64::from(*years) * p.fraction } else { 0.0 }
             }
             ConversionRule::FillTarget { target, person } => {
                 let fill = Fill { from: &from, to: &to, target, person: person.as_ref() };
