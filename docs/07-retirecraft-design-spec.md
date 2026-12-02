@@ -42,6 +42,7 @@
 > - **Growth with a floor or a cap (§5.4).** `GrowthRule::Inflation` takes an optional floor and cap, applied to each period's inflation, so capped DB indexation and the triple lock follow a Monte Carlo price path.
 > - **Losses and cost basis.** `IncomeParts` may carry a negative gain (a loss), and `SurvivorChanges` can reset an inherited account's cost basis.
 > - **Pipeline (§7.1).** One-time outflows that name an account now come after annuity purchases and conversions, and deaths are handled at the end of the period.
+> - **The seam PR (#23, `crates/core`).** The core types and traits are code; §6.6 lists what that PR defined where this document had left a type open, and the signatures of the core's main functions. Three Orchestrator decisions are recorded in §16.3: agents in one wave may share `retirecraft-core` when each owns separate module files; the thin slice runs after the pipeline; the history file's parser is in `ops`.
 > - **UK.** The crystallised part of a pension is kept as a share in pack state (§5.6); one conversion pair takes tax-free cash on a date (§7.8); new limitations on the list (§15.3). Appendix E case 6 no longer contradicts §5.9 and §15.3.
 
 ---
@@ -316,7 +317,7 @@ pub struct Household {
     pub scenarios: Vec<Scenario>,
 }
 
-pub struct Person { id, name, birth: NaiveDate, pack: PackData } // full date of birth (§5.1); per-person pack facts (§5.6)
+pub struct Person { id, name, birth: Date, pack: PackData } // full date of birth (§5.1); per-person pack facts (§5.6)
 
 pub struct Account {
     pub id: AccountId,
@@ -463,7 +464,7 @@ A dependant is someone the household supports who is not one of its one or two p
 pub struct Dependant {
     pub id: DependantId,
     pub name: String,
-    pub birth: NaiveDate,           // may be in the future, for a child who is planned
+    pub birth: Date,                // may be in the future, for a child who is planned
     pub relationship: Relationship, // Child | Parent | Other
     pub pack: PackData,             // empty at 1.0; kept so that tax and benefit rules need no schema change later
 }
@@ -583,16 +584,18 @@ pub trait Rules: Send + Sync {
     fn initial_state(&self) -> PackState;
     /// The only way pack state changes. The core calls it with the effects of settled amounts.
     fn apply(&self, state: &mut PackState, effects: &PackEffects);
+    /// The pack's labelled view of its state, for each snapshot (§6.6).
+    fn state_view(&self, state: &PackState) -> Vec<StateLine>;
     fn entitlement_streams(&self) -> EntitlementOutput; // streams, one-time lump sums (commutation), effects
     /// One-time lump sums from entitlements (a DB commutation), taxed with the state on the day they are paid.
     fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts;
-    fn contribute(&self, ctx: &PeriodCtx, req: &[ContributionRequest]) -> Vec<ContributionResult>; // limits, relief, employer
+    fn contribute(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, accts: &[AccountView], req: &[ContributionRequest]) -> Vec<ContributionResult>; // limits, relief, employer
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access; // Open | Penalised{rate} | Closed
     fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts;      // how a withdrawal is taxed
     fn characterise_growth(&self, ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts; // interest, dividends
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult;
-    fn on_death(&self, ctx: &PeriodCtx, who: PersonId) -> SurvivorChanges; // what happens to each of the deceased's accounts, and filing status (below)
+    fn on_death(&self, ctx: &PeriodCtx, who: &PersonId, accts: &[AccountView]) -> SurvivorChanges; // what happens to each of the deceased's accounts, and filing status (below)
     fn conversions(&self) -> &[ConversionSpec];  // allowed (from kind, to kind) pairs; empty = none (§7.8)
     fn characterise_conversion(&self, ctx: &PeriodCtx, from: &AccountView, to: &AccountView, amount: f64)
         -> Result<IncomeParts, Issue>;           // how the moved amount is taxed; refusal names the rule
@@ -602,7 +605,7 @@ pub trait Rules: Send + Sync {
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts; // main-residence relief, or a gain per owner (§5.7)
     fn targets(&self) -> &[TargetSpec];   // bands/allowances a drawdown phase may fill (§7.4)
     /// How much more PensionTaxable income `person` (None: the household) can have before reaching `target`, given `income` so far. Never negative.
-    fn target_room(&self, ctx: &PeriodCtx, target: &TargetId, person: Option<PersonId>, income: &IncomeBreakdown) -> f64;
+    fn target_room(&self, ctx: &PeriodCtx, target: &TargetId, person: Option<&PersonId>, income: &IncomeBreakdown) -> f64;
     /// After charge and grow, with closing balances and the period's settled income: tests that need the whole year
     /// (the MPAA in its trigger year, the annual allowance taper), year-end records, and losses carried forward.
     fn end_period(&self, ctx: &PeriodCtx, accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd; // income: the period's settled income
@@ -623,7 +626,7 @@ pub struct PeriodCtx<'a> {
     pub state: &'a PackState,             // as it stands at this point in the period (below)
 }
 pub struct AccountView<'a> {
-    pub id: AccountId, pub owner: PersonId, pub kind: &'a KindId, pub role: Role,
+    pub id: &'a AccountId, pub owner: &'a PersonId, pub kind: &'a KindId, pub role: Role,
     pub balance: f64,                     // at this point in the period
     pub cost_basis: Option<f64>,
     pub pack: &'a PackData,
@@ -664,7 +667,7 @@ pub enum Succession {
 
 #### Pack state
 Some rules carry state through a run. Examples are the UK's crystallised amounts, lump sum allowance used and MPAA trigger, and the US's prior year-end balances for required withdrawals. One `Rules` value is shared by every Monte Carlo path, so it holds none of this.
-- `initial_state` builds a `PackState` from the `PackData` of the people, accounts and scenario. The type is opaque to the core and is `Clone + Send`.
+- `initial_state` builds a `PackState` from the `PackData` of the people, accounts and scenario. The type is opaque to the core and is `Clone + Send + Sync`.
 - The core keeps one copy in each path's run state. `PeriodCtx` lends it, read-only, to every hook.
 - A hook that changes state returns `PackEffects` inside its result type (`ContributionResult`, `IncomeParts`, `AnnuityFunding`, `SurvivorChanges`, `EntitlementOutput`, `PeriodEnd`). The core passes them to `apply`, in pipeline order (below, "State within a period").
 - **Hooks are pure functions of their arguments (R3).** The solver calls `characterise` and `tax` many times while it searches. The effects of trial calls are thrown away, and only the effects of the settled amounts are applied.
@@ -749,6 +752,55 @@ pub struct FiguresTimeline { pub known: BTreeMap<i32, Figures>, pub scheduled: V
 
 It exists so that the core's tests and the hand-computed micro cases (§14.2) have no country in them, and so that agents can build the core before either real pack exists. It is never shown to users.
 
+### 6.6 What the seam PR defined
+The seam PR (#23) wrote the types and traits of §5–§7 as code in `crates/core`. From its merge, that code is the contract, and R22 covers all of it. Where this document had left a type open, the PR defined the minimum:
+- **Ids are strings** (`model::ids`), so hooks take them by reference: `AccountView`'s `id` and `owner`, `on_death`'s `who`, and `target_room`'s `person`.
+- **Dates are `Date { year, month, day }`,** plain data with no calendar maths, for dates of birth and the date a source was read. `chrono` is not used in the core: RUSTSEC-2026-0543 marks it unmaintained, and `cargo deny` refuses it as a direct dependency. The engine steps in months (§5.1). The shared helpers on `Date` (whether a date exists, the month an age is reached, an anniversary, with an explicit rule for 29 February) belong to #24; #26's validation checks every date and month in a household.
+- **`Character::Other` holds a `String`,** not a `&'static str`, so a household file that uses one can be read back.
+- **`Rules::state_view`** returns the labelled lines (`StateLine`) each snapshot carries. §6.1 asked for the view but named no hook.
+- **`CashFlowStream::character`** says what a stream's income is, so the pack can tax it. eelozano treated all stream income as earnings.
+- **`EntitlementOutput`** carries its one-time lump sums with the month each is paid.
+- **`Issue`** is `{ code, path, message, citation }`, with the English message as its translation key (rule 16). **`Warning`** is §7.6's shape, each field optional.
+- **The schema types** for pack data (§5.6): `FieldSet`, `FieldSpec`, `FieldType`, `Condition`, `KindSpec` and `EntitlementSpec`. A kind and an entitlement kind each have fact fields and policy fields.
+- **Smaller types:** `RegionSpec`, `Milestone` (with the later changes a scheduled change of law makes), `Growth`, `PropertySale`, `TargetSpec`, `FigureValue`, `FigureOverrides`, `Citation`, `PlannedProperty`, `PlannedLoan`, `Timeline` and `Period`.
+- **`Plan`** keeps each fact beside the scenario's decision about it (`PlanPerson`, `PlanAccount`, `PlanEntitlement`), and holds only the stress tests that are switched on.
+- **Hooks see what they decide on.** `contribute` takes the period's `IncomeBreakdown` and the account views, because limits depend on earnings and on what is already in each account. `on_death` takes the account views, because what happens to an account depends on its balance and kind. `PackState` and `PackEffects` are `Send + Sync`, so a `PreparedRun` holding them can be shared across Monte Carlo threads.
+- **Household files refuse unknown fields** (`deny_unknown_fields` on every file-model type), so a misspelt field is an error, not a silent default. `Character` is written as a string (`"Earnings"`, `"other:<code>"`), so it can be a JSON map key and an `IncomeBreakdown` reads back. `PlannedProperty` and `PropertySale` carry `PackData`, as `Property` does.
+- **Smaller departures from the sketches:** `CurrencyCode` is a `String`; `CashFlowStream` has `name` and `owner`; `TargetScope` says whose room a target is; `ConversionPolicy::pay_tax_from` is an `Option` (`None` pays the tax through the drawdown order); the schema's `FieldType` has `Date` and `Group`. The round-trip test is JSON only; #27 repeats it through the store's format.
+
+Semantics the seam fixes:
+- **Who owner-less income is taxed on.** A stream with no `owner` is split evenly among the people alive in the period. A survivor's continuation of a stream is the survivor's. An event `Flow` is taxed on the person its `about` names; when `about` is not a person, it is split evenly among the people alive.
+- **Negative parts.** `IncomeParts` may be negative only for gains. The core zeroes any other negative part and raises the `negative_income_part` warning.
+- **`on_death`** is called only while someone survives. After the last death no one is left to inherit under the pack's rules, so the hook is not called.
+- **A conversion's `end` is inclusive:** it runs in every period from the one holding `start` to the one holding `end`.
+- **Stress inflation.** `prepare_run` takes the base price level, resolves the timeline, then lays each enabled stress sequence's inflation over that price level. #28 provides the pure helper that does it; `ScriptedReturns` carries returns only.
+
+Who adds what:
+- **An issue may add new public items in its own files** without a contract change. Changing an item this PR defined needs R22's contract-change issue.
+- **#29** adds, in its own files, `Timeline::resolve(&self, plan: &Plan, b: &StreamBoundary) -> Result<YearMonth, Issue>` and the lowered-event types it hands to #32: `lower_events` turns each enabled event into dated stream factors, contribution factors and one-time items.
+- **#32** adds the `EntitlementStart` entries from `entitlement_streams()` to the timeline before the run.
+- **#24** adds the `Date` helpers above. Each of #24 and #26–#33 has an empty test module waiting in `crates/core/tests/it/`.
+
+The core's main functions, each added by the issue that owns its module:
+
+```rust
+pub fn compose(household: &Household, scenario: &Scenario) -> Result<Plan, Vec<Issue>>;            // #26
+pub fn decompose(plan: &Plan, previous: &Household) -> (Household, Scenario);                         // #26
+pub fn grid(start: YearMonth, last_death: YearMonth, fiscal: FiscalYear) -> Vec<Period>;              // #24
+pub fn resolve_timeline(plan: &Plan, milestones: &[Milestone],
+    debts_cleared: &BTreeMap<LiabilityId, YearMonth>) -> Result<Timeline, Vec<Issue>>;               // #29
+pub fn prepare_run(plan: &Plan, pack: &dyn Jurisdiction, figures: &FiguresTimeline,
+    prices: &PriceLevel) -> Result<PreparedRun, Vec<Issue>>;                                          // #32
+pub fn simulate(run: &PreparedRun, returns: &dyn ReturnModel, path: u64) -> Projection;              // #32
+pub fn monte_carlo(run: &PreparedRun, returns: &dyn ReturnModel, paths: u32,
+    control: Option<&RunControl>) -> Result<MonteCarloResult, Cancelled>;                             // #33
+pub struct RunControl { pub progress: AtomicU32, pub cancel: AtomicBool }                             // ported
+```
+
+- `resolve_timeline` takes the month each debt is cleared, because `DebtCleared` boundaries need it (§5.4). §5.9 first wrote it without that argument.
+- `prepare_run` does the work that happens once per run rather than once per path (§7.1 "Before the first period"). `PreparedRun` is `Sync`, so Monte Carlo shares one across paths, and each path keeps its own copy of pack state.
+- `bracket_tax` and `index_to` (Appendix A) arrive with the first pack that needs them, in M2.
+
 ---
 
 ## 7. Simulation
@@ -825,7 +877,7 @@ The ported phases and stack entries carry two changes:
 - **History.** The back-test mechanism is ported. **No historical data ships at 1.0.** Embedded data is an asset under the clean-room rules, and needs a licence on the allowlist that can be shown from the original source:
   - Shiller's series has no licence that can be shown.
   - The Open Government Licence v3.0 (used for ONS data) is assumed acceptable but not yet confirmed by storytold (§19 q11). Whether any ONS series ships is still for the data RFC (§19 q6).
-  - Users may load their own CSV file from the read root, or through a file dialog. It is validated, and its source is shown on every back-test result.
+  - Users may load their own CSV file from the read root, or through a file dialog. It is validated, and its source is shown on every back-test result. The parser lives in `ops` (M2); the core takes the series already parsed (`historical::HistoricalYear`) (Orchestrator decision, 2026-12-02).
   - An RFC to settle open data sources (CPI from the BLS is public domain) runs in parallel (§19).
 
 ### 7.6 Warnings
@@ -1381,7 +1433,7 @@ The two keys catch a wrong implementation. They don't catch a wrong rule spec, b
 ### 16.3 How work flows
 1. **Seams first, single-threaded.** The Orchestrator writes the core types and traits as compiling stubs, with documentation, in one PR the project lead reviews. Agreeing on these comes before any work is done in parallel.
    - **Walk-through gate.** The traits are generalised from one implementation, the US one. Before the seam PR is approved, the Orchestrator walks each case in Appendix E through the traits on paper: which hook is called, with what state, returning what. A case the traits can't express changes the traits. This needs the decumulation sections of the UK rule spec, which is why the Researcher starts in M0.
-   - **Thin slice.** Straight after the seam PR, one end-to-end slice is built on the flat pack: `project` as an operation, called from the CLI and from one egui screen with a generated form and one fan chart. It tests the seams, the `craft-libs` integration and the cost of charts in egui before the parallel work depends on them.
+   - **Thin slice.** One end-to-end slice is built on the flat pack: `project` as an operation, called from the CLI and from one egui screen with a generated form and one fan chart. It tests the seams, the `craft-libs` integration and the cost of charts in egui before M2 and M3 depend on them. It runs after the pipeline (#32) rather than straight after the seam PR, so that it exercises the real `simulate` instead of a stand-in (Orchestrator decision, 2026-12-02).
 2. **Issues with briefs.**
    - Each issue names its crate(s), its inputs (spec sections, Appendix A rows, rule-spec sections), what done means (tests, CI green, docs), and what it must not touch.
    - One issue per PR (rule 8). Moving code and changing behaviour go in separate PRs.
@@ -1390,7 +1442,7 @@ The two keys catch a wrong implementation. They don't catch a wrong rule spec, b
    - Implementers run in isolated worktrees (`isolation: "worktree"`), with **at most four at once** on the main development machine. That limits cost and how much the Orchestrator has to review.
    - **Development machines.** Most build work runs on the main, higher-specification machine. The second machine (4 cores, 8 GB RAM) is for planning, research, specs and reviews. If build work runs there, the limit is **two** Implementers, because each worktree has its own build folder of several GB and parallel builds on 8 GB swap heavily.
    - Both machines use the same pinned toolchain (`rust-toolchain.toml`), so results match.
-   - Two agents never work on the same crate at the same time, except ui screens that live in separate modules.
+   - Two agents never work on the same crate at the same time, except ui screens that live in separate modules, and `retirecraft-core` in M1: the seam PR gave each M1 issue its own module files, and agents in one wave may work in the crate at once when each touches only the files its issue owns (Orchestrator decision, 2026-12-02).
 4. **Gate.** Each PR needs:
    - `cargo xtask ci` green;
    - the brief's tests present;

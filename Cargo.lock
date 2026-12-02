@@ -5394,6 +5394,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "retirecraft-core"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "retirecraft-icon"
 version = "0.0.0"
 dependencies = [

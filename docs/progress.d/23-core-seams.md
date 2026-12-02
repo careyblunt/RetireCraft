@@ -1,0 +1,1 @@
+- The core seams: `retirecraft-core` with every type and trait of docs/07 §5–§7 as compiling, documented code, one module file per M1 issue, and the neutrality scan (#23).

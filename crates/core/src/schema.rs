@@ -1,0 +1,151 @@
+//! The schemas a pack declares for its data, from which the interface builds its forms with no
+//! country-specific code (docs/07 §5.6, §11.3). Seam-owned; the field list below is defined in
+//! the seam PR (#23) from §5.6's description.
+
+use serde::Serialize;
+
+use crate::model::account::Role;
+use crate::model::ids::{EntitlementKindId, KindId};
+
+/// A value a condition compares a field with (§5.6).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub enum FieldValue {
+    /// A number.
+    Number(f64),
+    /// A yes or no.
+    Bool(bool),
+    /// A choice's code.
+    Choice(&'static str),
+}
+
+/// A comparison in a `shown_when` condition (§5.6): equality and comparison on one field only.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CmpOp {
+    /// Equal.
+    Eq,
+    /// Not equal.
+    Ne,
+    /// Less than.
+    Lt,
+    /// Less than or equal.
+    Le,
+    /// Greater than.
+    Gt,
+    /// Greater than or equal.
+    Ge,
+}
+
+/// When a field is shown, from another field of the same schema (§5.6). Anything richer is a pack
+/// validation `Issue`, not form logic.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Condition {
+    /// The other field's name.
+    pub field: &'static str,
+    /// The comparison.
+    pub op: CmpOp,
+    /// The value compared with.
+    pub value: FieldValue,
+}
+
+/// One option of a choice field.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct ChoiceSpec {
+    /// The code stored in `PackData`.
+    pub code: &'static str,
+    /// The translatable label.
+    pub label_key: &'static str,
+}
+
+/// A field's type and range (§5.6).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub enum FieldType {
+    /// An amount of money.
+    Money {
+        /// The lowest value allowed.
+        min: Option<f64>,
+        /// The highest value allowed.
+        max: Option<f64>,
+    },
+    /// A rate or share, as a fraction.
+    Rate {
+        /// The lowest value allowed.
+        min: Option<f64>,
+        /// The highest value allowed.
+        max: Option<f64>,
+    },
+    /// A whole number, such as an age or a count of years.
+    Integer {
+        /// The lowest value allowed.
+        min: Option<i64>,
+        /// The highest value allowed.
+        max: Option<i64>,
+    },
+    /// Yes or no.
+    Bool,
+    /// One of a list.
+    Choice(Vec<ChoiceSpec>),
+    /// A month.
+    YearMonth,
+    /// A calendar date.
+    Date,
+    /// A nested group of fields, stored as a map under this field's name, such as facts known
+    /// to date in the tax year (§5.6, §7.7). `shown_when` inside it names fields of the group.
+    Group {
+        /// The group's fields.
+        fields: FieldSet,
+        /// Whether the whole group may be left out.
+        optional: bool,
+    },
+    /// Free text.
+    Text,
+}
+
+/// One field of a pack schema (§5.6).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FieldSpec {
+    /// The key in `PackData`.
+    pub name: &'static str,
+    /// The translatable label.
+    pub label_key: &'static str,
+    /// Its type and range.
+    pub ty: FieldType,
+    /// Whether a value must be given.
+    pub required: bool,
+    /// When the field is shown, if not always.
+    pub shown_when: Option<Condition>,
+}
+
+/// The fields of one place pack data appears (§5.6).
+#[derive(Serialize, Clone, Debug, PartialEq, Default)]
+pub struct FieldSet {
+    /// The fields, in form order.
+    pub fields: Vec<FieldSpec>,
+}
+
+/// An account kind a pack offers, with its fields (§5.6, §6.1).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct KindSpec {
+    /// The pack-namespaced kind.
+    pub id: KindId,
+    /// Its neutral role (§5.2).
+    pub role: Role,
+    /// The translatable label.
+    pub label_key: &'static str,
+    /// Facts on an account of this kind.
+    pub fields: FieldSet,
+    /// Decisions on a scenario's account policy for this kind.
+    pub policy_fields: FieldSet,
+}
+
+/// An entitlement kind a pack offers, with its fields (§5.5, §6.1).
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct EntitlementSpec {
+    /// The pack-namespaced kind.
+    pub id: EntitlementKindId,
+    /// The translatable label.
+    pub label_key: &'static str,
+    /// Facts on an entitlement of this kind.
+    pub fields: FieldSet,
+    /// Decisions on a scenario's entitlement policy, such as when to claim.
+    pub policy_fields: FieldSet,
+}
