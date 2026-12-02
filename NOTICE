@@ -3,3 +3,7 @@ Copyright (c) 2026 careyblunt and the RetireCraft contributors
 
 Licensed under the MIT License (see LICENSE).
 Third-party material, its source and its licence are listed in ATTRIBUTION.md.
+
+The desktop app includes option-ext 0.2.0, unmodified, under the Mozilla Public License 2.0
+(https://mozilla.org/MPL/2.0/). Its source is at https://github.com/soc/option-ext and on
+https://crates.io/crates/option-ext.

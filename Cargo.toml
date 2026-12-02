@@ -48,6 +48,8 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 # the ones craft-libs pins at the new `rev`. Crates turn on the facade's features they use.
 craft = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
 craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
+# Settings types (apps/retirecraft).
+serde = { version = "1", features = ["derive"] }
 
 # Currency patterns and symbols (CLDR) are not in craft-i18n; see crates/money. Versions match the
 # ICU4X 2.3 line craft-i18n uses, so no second copy of an `icu_*` crate is built.
