@@ -22,12 +22,16 @@ use retirecraft_core::model::account::{
     ObservationSource, Role,
 };
 use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
-use retirecraft_core::model::drawdown::DrawdownPolicy;
-use retirecraft_core::model::event::{Effect, Event, EventCategory, Overpayment, PlannedProperty};
+use retirecraft_core::model::drawdown::{
+    DrawdownPhase, DrawdownPolicy, PhaseRule, PhaseStart, StackEntry, StackSource,
+};
+use retirecraft_core::model::event::{
+    Effect, Event, EventCategory, EventEnd, Overpayment, PlannedLoan, PlannedProperty,
+};
 use retirecraft_core::model::household::{DisplayPrefs, JurisRef, PersonPolicy};
 use retirecraft_core::model::person::Person;
 use retirecraft_core::model::plan::{Plan, PlanAccount, PlanPerson};
-use retirecraft_core::model::policy::{ConversionPolicy, ConversionRule};
+use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, ConversionPolicy, ConversionRule, Escalation};
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::model::stream::{
     CashFlowStream, GrowthRule, SpendingClass, StreamBoundary, StreamDirection, StreamKind, Who,
@@ -608,8 +612,24 @@ fn check_period(s: &PeriodSnapshot, inflation: f64, label: &str) {
 /// `end_period` saw (C2), a count of deaths `on_death` handled (C5), and a second conversion pair,
 /// pre-tax pension to cash, paid out untaxed like a tax-free lump sum (C6, Appendix E 14). Its
 /// `on_death` moves the deceased's accounts into the survivor's first account.
+///
+/// Its [`Knobs`] switch on more pack behaviour a test needs: annuities from the pre-tax pension,
+/// a pre-tax pension closed until a month, a required withdrawal, and an entitlement lump sum.
 struct Ledger {
     flat: FlatPack,
+    knobs: Knobs,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Knobs {
+    /// Annuities from a pre-tax pension: the premium and the tax-free cash, as shares of the amount.
+    annuity: Option<(f64, f64)>,
+    /// The month a pre-tax pension opens; closed before it.
+    pretax_opens: Option<YearMonth>,
+    /// The share of each pre-tax pension's balance that must come out each period.
+    required: f64,
+    /// An entitlement lump sum: its month, its owner and its amount.
+    lump: Option<(YearMonth, &'static str, f64)>,
 }
 
 /// The relief rate on what a member pays in: a test figure.
@@ -633,6 +653,8 @@ enum Fx {
 struct LedgerRules {
     inner: Box<dyn Rules>,
     pairs: Vec<ConversionSpec>,
+    sources: Vec<KindId>,
+    knobs: Knobs,
 }
 
 impl Jurisdiction for Ledger {
@@ -674,8 +696,10 @@ impl Jurisdiction for Ledger {
     }
     fn prepare(&self, plan: &Plan, figs: &FiguresTimeline, prices: &PriceLevel) -> Result<Box<dyn Rules>, Vec<Issue>> {
         let inner = self.flat.prepare(plan, figs, prices)?;
-        let pairs = vec![ConversionSpec { from: PRETAX.into(), to: CASH.into(), label_key: "Tax-free cash" }];
-        Ok(Box::new(LedgerRules { inner, pairs }))
+        let mut pairs = inner.conversions().to_vec();
+        pairs.push(ConversionSpec { from: PRETAX.into(), to: CASH.into(), label_key: "Tax-free cash" });
+        let sources = if self.knobs.annuity.is_some() { vec![PRETAX.into()] } else { vec![] };
+        Ok(Box::new(LedgerRules { inner, pairs, sources, knobs: self.knobs.clone() }))
     }
 }
 
@@ -713,7 +737,12 @@ impl Rules for LedgerRules {
         ]
     }
     fn entitlement_streams(&self) -> EntitlementOutput {
-        self.inner.entitlement_streams()
+        let mut out = self.inner.entitlement_streams();
+        if let Some((when, person, amount)) = self.knobs.lump {
+            let lump = EntitlementLump { entitlement: "ent".into(), person: person.into(), amount, tag: "lump" };
+            out.lumps.push((when, lump));
+        }
+        out
     }
     fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts {
         self.inner.characterise_entitlement_lump(ctx, lump)
@@ -731,11 +760,18 @@ impl Rules for LedgerRules {
         }
         out
     }
-    fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)> {
-        self.inner.required_withdrawals(ctx, accts)
+    fn required_withdrawals(&self, _ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)> {
+        accts
+            .iter()
+            .filter(|a| a.kind == PRETAX && self.knobs.required > 0.0)
+            .map(|a| (a.id.clone(), a.balance * self.knobs.required))
+            .collect()
     }
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access {
-        self.inner.access(ctx, acct)
+        match self.knobs.pretax_opens {
+            Some(opens) if acct.kind == PRETAX && ctx.start < opens => Access::Closed,
+            _ => self.inner.access(ctx, acct),
+        }
     }
     fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts {
         self.inner.characterise(ctx, acct, gross)
@@ -779,7 +815,7 @@ impl Rules for LedgerRules {
         self.inner.characterise_conversion(ctx, from, to, amount)
     }
     fn annuity_sources(&self) -> &[KindId] {
-        self.inner.annuity_sources()
+        &self.sources
     }
     fn annuity_purchase(
         &self,
@@ -788,7 +824,15 @@ impl Rules for LedgerRules {
         amount: f64,
         tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {
-        self.inner.annuity_purchase(ctx, from, amount, tax_free_first)
+        let Some((premium, cash)) = self.knobs.annuity else {
+            return self.inner.annuity_purchase(ctx, from, amount, tax_free_first);
+        };
+        Ok(AnnuityFunding {
+            premium: amount * premium,
+            tax_free_cash: amount * cash,
+            income_character: Character::Annuity,
+            effects: PackEffects::none(),
+        })
     }
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {
         self.inner.property_sale(ctx, sale)
@@ -814,7 +858,11 @@ impl Rules for LedgerRules {
 }
 
 fn ledger() -> Ledger {
-    Ledger { flat: FlatPack::new() }
+    with_knobs(Knobs::default())
+}
+
+fn with_knobs(knobs: Knobs) -> Ledger {
+    Ledger { flat: FlatPack::new(), knobs }
 }
 
 /// C1: the relief `contribute` returns reaches `tax` in the same period.
@@ -928,9 +976,10 @@ fn conversion_cash_pays_a_named_outflow_in_the_same_period() {
 // Appendix E 16, 17 and 18 with the flat pack
 // ---------------------------------------------------------------------------------------------
 
-/// E16: part-time work from 60. One event scales the salary and the pension contributions by
-/// half; the employer's share is scaled with them, and the pack's `contribute` sees the scaled
-/// amounts with no event code.
+/// E16: part-time work from 60. One event scales the salary and the pension's flat contribution
+/// by half. The employer's share is a percentage of the salary, so it follows the halved salary
+/// with no factor of its own (§5.9, the Orchestrator's ruling on #48), and the pack's `contribute`
+/// sees the scaled amounts with no event code.
 #[test]
 fn part_time_work_scales_earnings_and_contributions() {
     // Born January 1967: 60 in January 2027.
@@ -960,15 +1009,108 @@ fn part_time_work_scales_earnings_and_contributions() {
     assert_close(p0.surplus, 10_000.0, "full-time surplus");
 
     // 2027, half time: salary 20,000; the member pays 4,000 × 0.5 = 2,000, and the employer
-    // 5% of the halved salary, scaled by the event's half too: 5% × 20,000 × 0.5 = 500. Tax
-    // 20% × 10,000 = 2,000; cash 20,000 − 2,000 − 2,000 − 20,000 = −4,000, drawn from the pension
-    // at 20%: G = 5,000. The pension is 106,000 + 2,500 − 5,000 = 103,500.
+    // 5% × 20,000 = 1,000. Tax 20% × 10,000 = 2,000; cash 20,000 − 2,000 − 2,000 − 20,000 =
+    // −4,000, drawn from the pension at 20%: G = 5,000. The pension is
+    // 106,000 + 3,000 − 5,000 = 104,000.
     let p1 = &projection.periods[1];
     assert_close(p1.income_by_stream["salary"], 20_000.0, "half-time salary");
-    assert_close(p1.contributions, 2_500.0, "half-time contributions");
-    assert_close(p1.employer, 500.0, "half-time employer");
+    assert_close(p1.contributions, 3_000.0, "half-time contributions");
+    assert_close(p1.employer, 1_000.0, "half-time employer");
     assert_close(withdrawn(p1, "pension"), 5_000.0, "half-time gross");
-    assert_close(p1.balances["pension"], 103_500.0, "half-time pension");
+    assert_close(p1.balances["pension"], 104_000.0, "half-time pension");
+}
+
+/// 8% of earnings into a pension with a 5% employer share and a match of half the member's
+/// percentage up to `match_up_to`, on a salary of 40,000, with `effects` from the plan's start.
+fn percent_plan(match_up_to: f64, effects: Vec<Effect>) -> Plan {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2030, 1), 70)]);
+    let mut pension = account("pension", "a", PRETAX, 0.0, None, AllocationRef::FixedRate(0.0));
+    pension.policy.contributions.push(Contribution {
+        id: "c".into(),
+        name: "c".into(),
+        rule: ContributionRule::PercentOfEarnings { percent: 0.08, step_up: None },
+        start: StreamBoundary::PlanStart,
+        end: StreamBoundary::PlanEnd,
+    });
+    let tiers =
+        if match_up_to > 0.0 { vec![MatchTier { employee_percent: match_up_to, match_percent: 0.5 }] } else { vec![] };
+    pension.policy.employer = Some(EmployerRule { fixed_percent: 0.05, tiers });
+    plan.accounts.push(pension);
+    plan.streams.push(salary("a", 40_000.0, StreamBoundary::PlanEnd));
+    plan.events.push(event("change", StreamBoundary::PlanStart, effects));
+    plan
+}
+
+fn halve_salary() -> Effect {
+    Effect::ScaleStream { stream: "salary".into(), factor: 0.5 }
+}
+
+fn scale_pension(factor: f64) -> Effect {
+    Effect::ScaleContribution { account: "pension".into(), factor }
+}
+
+/// Part-time work on a percentage of earnings needs only `ScaleStream`: the contribution and the
+/// employer's share follow the halved salary, and the relief reaches tax on the scaled amount.
+#[test]
+fn part_time_on_a_percentage_of_earnings_follows_the_salary() {
+    let projection = run(&ledger(), &percent_plan(0.0, vec![halve_salary()])).expect("the plan runs");
+
+    // Salary 40,000 × 0.5 = 20,000. The member pays 8% × 20,000 = 1,600 and the employer
+    // 5% × 20,000 = 1,000. Relief 20% × 1,600 = 320, so tax is 20% × (20,000 − 10,000) − 320 =
+    // 1,680.
+    let p0 = &projection.periods[0];
+    assert_close(p0.contributions - p0.employer, 1_600.0, "the member's 8%");
+    assert_close(p0.employer, 1_000.0, "the employer's 5%");
+    assert_close(p0.taxes, 1_680.0, "tax after 320 of relief");
+}
+
+/// `ScaleContribution` scales the member's percentage on top of a scaled salary; the employer's
+/// fixed share is not scaled by it.
+#[test]
+fn scale_contribution_scales_a_percentage_on_top() {
+    let projection =
+        run(&ledger(), &percent_plan(0.0, vec![halve_salary(), scale_pension(0.5)])).expect("the plan runs");
+
+    // Salary 20,000. The member pays 8% × 0.5 × 20,000 = 800; the employer 5% × 20,000 = 1,000.
+    // Relief 20% × 800 = 160, so tax is 2,000 − 160 = 1,840.
+    let p0 = &projection.periods[0];
+    assert_close(p0.contributions - p0.employer, 800.0, "the member's scaled 8%");
+    assert_close(p0.employer, 1_000.0, "the employer's 5%, unscaled");
+    assert_close(p0.taxes, 1_840.0, "tax after 160 of relief");
+}
+
+/// A pause (factor 0) stops the member's contribution and the match; the employer's fixed share
+/// goes on (rule 15: the factor is never silently ignored).
+#[test]
+fn a_contribution_pause_stops_the_member_and_the_match() {
+    let projection = run(&FlatPack::new(), &percent_plan(0.05, vec![scale_pension(0.0)])).expect("the plan runs");
+
+    // The member pays 8% × 40,000 × 0 = 0, so the match (half of up to 5%) is 0. The fixed share
+    // is 5% × 40,000 = 2,000.
+    let p0 = &projection.periods[0];
+    assert_close(p0.contributions - p0.employer, 0.0, "the member pauses");
+    assert_close(p0.employer, 2_000.0, "only the fixed share");
+}
+
+/// An owner past retirement gets no employer share, even with earnings from a bridge job (ported
+/// from eelozano's `prorate(owner) <= 0`).
+#[test]
+fn no_employer_share_after_retirement() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2027, 1), 70)]);
+    let mut pension = account("pension", "a", PRETAX, 0.0, None, AllocationRef::FixedRate(0.0));
+    pension.policy.employer = Some(EmployerRule { fixed_percent: 0.05, tiers: vec![] });
+    plan.accounts.push(pension);
+    plan.streams.push(salary("a", 40_000.0, StreamBoundary::AtRetirement("a".into())));
+    let mut bridge = salary("a", 20_000.0, StreamBoundary::PlanEnd);
+    bridge.id = "bridge".into();
+    bridge.start = StreamBoundary::AtRetirement("a".into());
+    plan.streams.push(bridge);
+    let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
+
+    // 2026, working: 5% × 40,000 = 2,000. 2027, retired with 20,000 from the bridge job: nothing.
+    assert_close(projection.periods[0].employer, 2_000.0, "while working");
+    assert_close(projection.periods[1].income_by_stream["bridge"], 20_000.0, "the bridge job pays");
+    assert_close(projection.periods[1].employer, 0.0, "after retirement");
 }
 
 fn home(id: &str, usage: PropertyUse, owners: Vec<(PersonId, f64)>, value: f64, basis: f64) -> Property {
@@ -1082,4 +1224,413 @@ fn a_second_property_sold_at_a_gain_is_taxed_by_owner_share() {
     assert_close(p1.taxes, 14_000.0, "tax on the gain");
     assert_close(withdrawn(p1, "cash"), 14_000.0, "the tax paid in settle");
     assert_close(p1.balances["cash"], 276_000.0, "cash after tax");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Annuities, debts, conversions and the other pack hooks (review of #48)
+// ---------------------------------------------------------------------------------------------
+
+fn annuity_plan(amount: AnnuityAmount) -> Plan {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 70)]);
+    plan.accounts.push(account("pension", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.annuities.push(AnnuityEvent {
+        from: "pension".into(),
+        when: StreamBoundary::Date(ym(2026, 3)),
+        amount,
+        tax_free_first: false,
+        rate: 0.05,
+        escalation: Escalation::Level,
+        survivor: None,
+        guarantee_years: None,
+    });
+    plan
+}
+
+fn annuities_from_pretax(premium: f64, cash: f64) -> Ledger {
+    with_knobs(Knobs { annuity: Some((premium, cash)), ..Knobs::default() })
+}
+
+/// An annuity bought in March pays from April, so for the nine months left in its period.
+#[test]
+fn an_annuity_bought_mid_period_pays_for_the_rest_of_it() {
+    let projection =
+        run(&annuities_from_pretax(1.0, 0.0), &annuity_plan(AnnuityAmount::Share(1.0))).expect("the plan runs");
+
+    // 100,000 at 5% is 5,000 a year. Bought in March 2026, it pays April to December:
+    // 5,000 × 9/12 = 3,750. In 2027 it pays the whole 5,000. The pension is spent on it.
+    let p0 = &projection.periods[0];
+    assert_close(p0.income_by_stream["annuity.pension.0"], 3_750.0, "April to December");
+    assert_close(p0.balances["pension"], 0.0, "the premium");
+    assert_close(projection.periods[1].income_by_stream["annuity.pension.0"], 5_000.0, "a whole year");
+    assert!(projection.streams.iter().any(|s| s.id == "annuity.pension.0"), "the line is listed");
+}
+
+/// A pack value or an amount that is not a number refuses the purchase with a warning; nothing
+/// panics (R19) and no balance becomes NaN.
+#[test]
+fn hostile_annuity_values_are_refused_without_a_panic() {
+    let cases = [
+        ((f64::NAN, 0.0), AnnuityAmount::Share(1.0)),
+        ((1.0, f64::NAN), AnnuityAmount::Share(1.0)),
+        ((f64::INFINITY, 0.0), AnnuityAmount::Share(1.0)),
+        ((0.5, f64::NEG_INFINITY), AnnuityAmount::Share(1.0)),
+        ((1.0, 0.0), AnnuityAmount::Share(f64::NAN)),
+        ((1.0, 0.0), AnnuityAmount::Share(f64::NEG_INFINITY)),
+        ((1.0, 0.0), AnnuityAmount::Fixed(f64::INFINITY)),
+    ];
+    for ((premium, cash), amount) in cases {
+        let label = format!("premium {premium}, cash {cash}, amount {amount:?}");
+        let projection = run(&annuities_from_pretax(premium, cash), &annuity_plan(amount)).expect("the plan runs");
+        assert!(codes(&projection).contains(&"annuity.non_finite"), "{label}: {:?}", codes(&projection));
+        for s in &projection.periods {
+            assert!(s.balances.values().all(|b| b.is_finite()), "{label}: {:?}", s.balances);
+        }
+    }
+}
+
+fn cash_and(plan: &mut Plan) {
+    plan.accounts.push(account("cash", "a", CASH, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+}
+
+fn windfall_at(id: &str, start: StreamBoundary) -> Event {
+    event(
+        id,
+        start,
+        vec![Effect::LumpSum {
+            direction: StreamDirection::Income,
+            amount: 1_000.0,
+            real: false,
+            character: Character::Windfall,
+            account: None,
+            counterparty: None,
+        }],
+    )
+}
+
+fn zero_rate_debt(id: &str, balance: f64, monthly: f64) -> Liability {
+    Liability {
+        id: id.into(),
+        name: id.into(),
+        kind: LiabilityKind::Mortgage,
+        owners: vec![("a".into(), 1.0)],
+        observations: vec![DebtObservation { as_of: ym(2026, 1), balance }],
+        rate: vec![RateStep { from: ym(2026, 1), annual_rate: 0.0 }],
+        repayment: Repayment::Payment { monthly },
+        secured_on: None,
+    }
+}
+
+/// An event anchored on the clearing of a loan that a purchase starts: the loan has no schedule
+/// until the purchase is placed, so the dates take more than one round to settle.
+#[test]
+fn an_event_can_wait_for_a_loan_a_purchase_starts() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 70)]);
+    cash_and(&mut plan);
+    plan.events.push(event(
+        "buy",
+        StreamBoundary::Date(ym(2027, 1)),
+        vec![Effect::BuyProperty {
+            property: PlannedProperty {
+                id: "flat".into(),
+                name: "flat".into(),
+                usage: PropertyUse::MainHome,
+                owners: vec![("a".into(), 1.0)],
+                growth: GrowthRule::None,
+                pack: PackData::default(),
+            },
+            price: 50_000.0,
+            costs: 0.0,
+            from: Some("cash".into()),
+            loan: Some(PlannedLoan {
+                id: "loan".into(),
+                name: "loan".into(),
+                amount: 24_000.0,
+                annual_rate: 0.0,
+                repayment: Repayment::Payment { monthly: 1_000.0 },
+            }),
+        }],
+    ));
+    plan.events.push(windfall_at("paid-off", StreamBoundary::DebtCleared("loan".into())));
+    let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
+
+    // The loan starts in January 2027 with its first payment that month: 24 payments of 1,000 clear
+    // it in December 2028, so the windfall lands in 2028, period 2, and nowhere else.
+    let paid: Vec<f64> =
+        projection.periods.iter().map(|s| s.income_by_stream.get("paid-off").copied().unwrap_or(0.0)).collect();
+    assert_eq!(paid.get(..4), Some(&[0.0, 0.0, 1_000.0, 0.0][..]), "{paid:?}");
+}
+
+/// A debt whose payments never clear it in the plan, cleared by a dated overpayment: an event
+/// anchored on its clearing lands in the overpayment's month.
+#[test]
+fn an_event_can_wait_for_a_debt_an_overpayment_clears() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 70)]);
+    cash_and(&mut plan);
+    // 100 a month on 60,000 takes 600 months, long after the plan.
+    plan.liabilities.push(zero_rate_debt("mortgage", 60_000.0, 100.0));
+    plan.events.push(event(
+        "clear",
+        StreamBoundary::Date(ym(2027, 3)),
+        vec![Effect::Overpay {
+            liability: "mortgage".into(),
+            amount: Overpayment::ClearInFull,
+            from: Some("cash".into()),
+        }],
+    ));
+    plan.events.push(windfall_at("free", StreamBoundary::DebtCleared("mortgage".into())));
+    let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
+
+    // Cleared in March 2027, so the windfall is in 2027, period 1.
+    let p1 = &projection.periods[1];
+    assert_close(p1.income_by_stream.get("free").copied().unwrap_or(0.0), 1_000.0, "the windfall");
+    assert_close(p1.liabilities["mortgage"], 0.0, "cleared");
+    assert!(!projection.periods[0].income_by_stream.contains_key("free"), "not before");
+}
+
+/// With no overpayment the same debt never clears, and what is anchored on it is still refused
+/// once the dates have settled.
+#[test]
+fn an_event_anchored_on_a_debt_that_never_clears_is_refused() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 70)]);
+    cash_and(&mut plan);
+    plan.liabilities.push(zero_rate_debt("mortgage", 60_000.0, 100.0));
+    plan.events.push(windfall_at("free", StreamBoundary::DebtCleared("mortgage".into())));
+    let issues = run(&FlatPack::new(), &plan).err().unwrap_or_default();
+    assert!(issues.iter().any(|i| i.code == "debt_not_cleared"), "{issues:?}");
+}
+
+/// Nobody pays a debt after the last death: the final period charges only the months before the
+/// plan's end, though the period runs to the end of its fiscal year.
+#[test]
+fn debt_payments_stop_at_the_end_of_the_plan() {
+    // Born February 1960, dies at 67 in February 2027: the plan ends in March 2027.
+    let mut plan = plan(0.2, vec![person("a", date(1960, 2, 15), ym(2026, 1), 67)]);
+    cash_and(&mut plan);
+    plan.liabilities.push(zero_rate_debt("mortgage", 60_000.0, 1_000.0));
+    let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
+
+    // 2026 pays twelve months; 2027 pays January and February only.
+    assert_close(projection.periods[0].expenses_by_stream["mortgage"], 12_000.0, "a whole year");
+    assert_close(projection.periods[1].expenses_by_stream["mortgage"], 2_000.0, "two months");
+    // The balance stops with the payments: 60,000 − 12,000 − 2,000 = 46,000 owed at the end, not
+    // the 36,000 a full year of 2027 payments would leave.
+    assert_close(projection.periods[1].liabilities["mortgage"], 46_000.0, "the balance at the end");
+}
+
+/// A spread converts pro rata on time across exactly its years from its start, so one that starts
+/// mid-year ends mid-year and adds up to its total. A conversion that ends before it starts is
+/// reported.
+#[test]
+fn a_spread_conversion_is_pro_rata_over_its_years() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 7), 75)]);
+    plan.start = ym(2026, 7);
+    plan.accounts.push(account("pension", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.accounts.push(account("wrapper", "a", TAX_FREE, 0.0, None, AllocationRef::FixedRate(0.0)));
+    let conversion = |rule, start, end| ConversionPolicy {
+        from: "pension".into(),
+        to: "wrapper".into(),
+        rule,
+        start,
+        end,
+        pay_tax_from: None,
+    };
+    plan.conversions.push(conversion(
+        ConversionRule::Spread { total: 30_000.0, years: 3 },
+        StreamBoundary::PlanStart,
+        StreamBoundary::PlanEnd,
+    ));
+    plan.conversions.push(conversion(
+        ConversionRule::Fixed { amount: 1.0, growth: GrowthRule::None },
+        StreamBoundary::Date(ym(2028, 1)),
+        StreamBoundary::Date(ym(2027, 1)),
+    ));
+    let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
+
+    // The yearly slice is 30,000 / 3 = 10,000 over July 2026 to June 2029. July to December 2026
+    // is half a year: 5,000. Then 10,000 in 2027 and 2028, January to June 2029 is 5,000, and
+    // nothing after.
+    let converted: Vec<f64> = projection.periods.iter().map(|s| s.converted).collect();
+    for (got, want) in converted.iter().zip([5_000.0, 10_000.0, 10_000.0, 5_000.0, 0.0]) {
+        assert_close(*got, want, &format!("{converted:?}"));
+    }
+    assert_close(converted.iter().sum(), 30_000.0, "the spread adds up to its total");
+    assert!(codes(&projection).contains(&"conversion_ends_before_start"), "{:?}", codes(&projection));
+}
+
+/// A phase that starts when the pack opens an account kind starts in the first month `access`
+/// says every account of the kind is open.
+#[test]
+fn a_phase_starts_when_access_opens() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 75)]);
+    cash_and(&mut plan);
+    plan.accounts.push(account("pension", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.streams.push(spending(20_000.0));
+    let phase = |id: &str, start, from: &str| DrawdownPhase {
+        id: id.into(),
+        name: id.into(),
+        start,
+        rule: PhaseRule::Stack,
+        stack: vec![StackEntry { source: StackSource::Account(from.into()), floor: 0.0 }],
+    };
+    plan.drawdown = DrawdownPolicy::Phased(vec![
+        phase("early", PhaseStart::Boundary(StreamBoundary::PlanStart), "cash"),
+        phase("late", PhaseStart::AccessOpens(PRETAX.into()), "pension"),
+    ]);
+    let pack = with_knobs(Knobs { pretax_opens: Some(ym(2028, 1)), ..Knobs::default() });
+    let projection = run(&pack, &plan).expect("the plan runs");
+
+    // The pension opens in January 2028, the start of period 2.
+    let phases: Vec<Option<&str>> = projection.periods.iter().take(3).map(|s| s.drawdown_phase.as_deref()).collect();
+    assert_eq!(phases, [Some("early"), Some("early"), Some("late")]);
+    assert!(withdrawn(&projection.periods[1], "pension") == 0.0, "closed in 2027");
+    let p2 = &projection.periods[2];
+    assert!(withdrawn(p2, "pension") > 0.0 && withdrawn(p2, "cash") == 0.0, "{:?}", p2.withdrawals);
+}
+
+/// An entitlement lump sum is characterised by the pack, taxed, and listed under its id.
+#[test]
+fn an_entitlement_lump_is_income_in_its_month() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 75)]);
+    cash_and(&mut plan);
+    let pack = with_knobs(Knobs { lump: Some((ym(2027, 5), "a", 12_000.0)), ..Knobs::default() });
+    let projection = run(&pack, &plan).expect("the plan runs");
+
+    // 12,000 in May 2027, taxed by the flat pack: 20% × (12,000 − 10,000) = 400.
+    let p1 = &projection.periods[1];
+    assert_close(p1.income_by_stream["ent"], 12_000.0, "the lump");
+    assert_close(p1.taxes, 400.0, "its tax");
+    assert!(!projection.periods[0].income_by_stream.contains_key("ent"), "only in its period");
+    assert!(projection.streams.iter().any(|s| s.id == "ent"), "the line is listed");
+}
+
+/// A required withdrawal nobody needs is reinvested, even with the sweep off.
+#[test]
+fn a_required_withdrawal_is_reinvested() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 75)]);
+    plan.accounts.push(account("pension", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.accounts.push(account("taxable", "a", TAXABLE, 0.0, Some(0.0), AllocationRef::FixedRate(0.0)));
+    let pack = with_knobs(Knobs { required: 0.05, ..Knobs::default() });
+    let projection = run(&pack, &plan).expect("the plan runs");
+
+    // 5% of 100,000 = 5,000 must come out. It is under the band, so untaxed, and nothing is spent:
+    // all 5,000 is surplus and goes to the taxable account.
+    let p0 = &projection.periods[0];
+    assert_close(p0.required_withdrawals, 5_000.0, "required");
+    assert_close(p0.surplus, 5_000.0, "surplus");
+    assert_close(p0.balances["taxable"], 5_000.0, "reinvested");
+    assert_close(p0.balances["pension"], 95_000.0, "the pension");
+}
+
+/// The invariant plan's household with events, debts, a sale netted against an interest-only
+/// balloon, a conversion that pays its tax from cash, and an annuity with tax-free cash.
+fn busy_plan(inflation: f64) -> Plan {
+    let mut plan = invariant_plan(inflation, false, 60_000.0);
+    plan.accounts.push(account("a_cash", "a", CASH, 50_000.0, None, AllocationRef::FixedRate(0.01)));
+    plan.accounts.push(account("a_wrapper", "a", TAX_FREE, 0.0, None, AllocationRef::Moderate));
+    plan.properties.push(home("rental", PropertyUse::Other, vec![("a".into(), 1.0)], 250_000.0, 150_000.0));
+    plan.properties.push(home(
+        "home",
+        PropertyUse::MainHome,
+        vec![("a".into(), 0.5), ("b".into(), 0.5)],
+        400_000.0,
+        200_000.0,
+    ));
+    plan.liabilities.push(Liability {
+        id: "io".into(),
+        name: "io".into(),
+        kind: LiabilityKind::Loan,
+        owners: vec![("a".into(), 1.0)],
+        observations: vec![DebtObservation { as_of: ym(2026, 1), balance: 100_000.0 }],
+        rate: vec![RateStep { from: ym(2026, 1), annual_rate: 0.04 }],
+        repayment: Repayment::InterestOnly { ends: ym(2030, 6) },
+        secured_on: Some("rental".into()),
+    });
+    let mut mortgage = zero_rate_debt("mortgage", 80_000.0, 800.0);
+    mortgage.rate = vec![RateStep { from: ym(2026, 1), annual_rate: 0.03 }];
+    mortgage.secured_on = Some("home".into());
+    plan.liabilities.push(mortgage);
+    plan.events.push(event(
+        "sell",
+        StreamBoundary::Date(ym(2030, 6)),
+        vec![Effect::SellProperty {
+            property: "rental".into(),
+            share: 1.0,
+            costs: 5_000.0,
+            proceeds_to: "a_cash".into(),
+        }],
+    ));
+    let mut uni = event(
+        "uni",
+        StreamBoundary::Date(ym(2027, 9)),
+        vec![Effect::Flow {
+            direction: StreamDirection::Expense,
+            annual_amount: 10_000.0,
+            growth: GrowthRule::None,
+            class: SpendingClass::Essential,
+            character: Character::Earnings,
+            counterparty: None,
+        }],
+    );
+    uni.end = Some(EventEnd::For { months: 36 });
+    plan.events.push(uni);
+    let lump = |direction, amount, character, account: &str| Effect::LumpSum {
+        direction,
+        amount,
+        real: false,
+        character,
+        account: Some(account.into()),
+        counterparty: None,
+    };
+    plan.events.push(event(
+        "gift",
+        StreamBoundary::Date(ym(2029, 1)),
+        vec![lump(StreamDirection::Expense, 20_000.0, Character::Earnings, "a_cash")],
+    ));
+    plan.events.push(event(
+        "inherit",
+        StreamBoundary::Date(ym(2028, 6)),
+        vec![lump(StreamDirection::Income, 50_000.0, Character::Windfall, "a_invest")],
+    ));
+    plan.conversions.push(ConversionPolicy {
+        from: "a_pension".into(),
+        to: "a_wrapper".into(),
+        rule: ConversionRule::Fixed { amount: 15_000.0, growth: GrowthRule::None },
+        start: StreamBoundary::Date(ym(2028, 1)),
+        end: StreamBoundary::Date(ym(2031, 1)),
+        pay_tax_from: Some("a_cash".into()),
+    });
+    plan.annuities.push(AnnuityEvent {
+        from: "a_pension".into(),
+        when: StreamBoundary::Date(ym(2029, 4)),
+        amount: AnnuityAmount::Share(0.3),
+        tax_free_first: true,
+        rate: 0.06,
+        escalation: Escalation::Inflation,
+        survivor: Some(("b".into(), 0.5)),
+        guarantee_years: Some(5),
+    });
+    plan
+}
+
+#[test]
+fn invariants_hold_with_events_debts_conversions_and_annuities() {
+    let pack = annuities_from_pretax(0.75, 0.25);
+    for inflation in [0.0, 0.025] {
+        for rate in [0.05, -0.2] {
+            let label = format!("busy plan, inflation {inflation}, return {rate}");
+            let projection = run_on(&pack, &busy_plan(inflation), tiers(rate)).expect("the plan runs");
+            let found = codes(&projection);
+            for refused in ["annuity_refused", "conversion_not_allowed", "conversion_refused", "unknown_account"] {
+                assert!(!found.contains(&refused), "{label}: {found:?}");
+            }
+            assert!(projection.periods.iter().any(|s| s.converted > 0.0), "{label}: a conversion ran");
+            assert!(
+                projection.periods.iter().any(|s| s.income_by_stream.keys().any(|k| k.starts_with("annuity."))),
+                "{label}: the annuity pays"
+            );
+            for s in &projection.periods {
+                check_period(s, inflation, &label);
+            }
+        }
+    }
 }

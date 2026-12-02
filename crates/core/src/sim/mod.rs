@@ -19,8 +19,9 @@
 //! path and is deterministic for a given run, return model and path (R26).
 //!
 //! Conventions fixed here, each user-visible (§7.7):
-//! - Nobody is alive after `Timeline::end`, so no stream accrues there, even in the months of the
-//!   last period that run on to the end of its fiscal year.
+//! - Nobody is alive after `Timeline::end`, so no stream accrues there, and no debt payment falls
+//!   due there, even in the months of the last period that run on to the end of its fiscal year.
+//!   Fees and growth still run to the period's end; they move balances, not cash.
 //! - Every income and spending line has an id: a stream's own id, a debt's id for its payments,
 //!   an event's id for its one-time cash, an entitlement's id for its lump sum. Every id is
 //!   listed in `Projection::streams`.
@@ -41,7 +42,7 @@ use crate::issue::{Issue, Warning};
 use crate::juris::{Access, EntitlementLump, Jurisdiction, Milestone, PeriodCtx, Rules};
 use crate::model::account::{AllocationRef, ContributionRule, Role};
 use crate::model::drawdown::PhaseStart;
-use crate::model::event::{ContributionFactor, LoweredEvents, OneTimeEffect, StreamFactor, lower_events};
+use crate::model::event::{ContributionFactor, Effect, LoweredEvents, OneTimeEffect, StreamFactor, lower_events};
 use crate::model::ids::{AccountId, ContributionId, EventId, KindId, LiabilityId, PersonId, RegionId, StreamId};
 use crate::model::plan::Plan;
 use crate::model::price_level::{PriceCurve, PriceLevel};
@@ -155,6 +156,8 @@ pub(crate) struct DebtTrack {
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedConversion {
     pub(crate) index: usize,
+    /// The month its start resolved to.
+    pub(crate) start: YearMonth,
     pub(crate) first: usize,
     pub(crate) last: usize,
     pub(crate) from: Option<usize>,
@@ -366,18 +369,43 @@ struct Settled {
 /// schedules, and an overpayment or a sale moves a schedule, so they are resolved in turn until
 /// the cleared months stop moving. An event that feeds a debt and is anchored on its clearing is a
 /// cycle the timeline reports, so the chain settles within a round per debt or event.
+///
+/// A debt with no cleared month yet (a loan a purchase starts, or one only an overpayment clears)
+/// gets a provisional month, the horizon, so the first rounds can resolve what is anchored on it;
+/// the rounds then correct it. Only in the settled round is a debt that never clears an error
+/// (`debt_not_cleared`).
 fn settle_dates(plan: &Plan, milestones: &[Milestone], horizon: YearMonth) -> Result<Settled, Vec<Issue>> {
     let (mut schedules, _) = debt_schedules(&plan.liabilities, &BTreeMap::new(), horizon);
+    let mut debt_ids: Vec<LiabilityId> = plan.liabilities.iter().map(|l| l.id.clone()).collect();
+    for e in &plan.events {
+        for effect in &e.effects {
+            if let Effect::BuyProperty { loan: Some(loan), .. } = effect {
+                debt_ids.push(loan.id.clone());
+            }
+        }
+    }
+    let seeded = |real: BTreeMap<LiabilityId, YearMonth>| {
+        let mut all = real;
+        for id in &debt_ids {
+            all.entry(id.clone()).or_insert(horizon);
+        }
+        all
+    };
     let rounds = plan.liabilities.len() + plan.events.len() + 2;
     for _ in 0..rounds {
-        let cleared = cleared_dates(&schedules);
+        let cleared = seeded(cleared_dates(&schedules));
         let resolution = resolve_timeline_with_warnings(plan, milestones, &cleared)?;
         let lowered = lower_events(plan, &resolution.timeline)?;
         let mut warnings = resolution.warnings;
         warnings.extend(lowered.warnings.iter().cloned());
         let payoffs = payoffs_of(plan, &lowered, &mut warnings);
         let (next, debt_issues) = debt_schedules(&payoffs.liabilities, &payoffs.by_debt, horizon);
-        if cleared_dates(&next) == cleared {
+        let real = cleared_dates(&next);
+        if seeded(real.clone()) == cleared {
+            if real.len() < cleared.len() {
+                // Settled with a debt that never clears: anything anchored on it is an error now.
+                resolve_timeline_with_warnings(plan, milestones, &real)?;
+            }
             let paid = replay(&next, &payoffs.sources, lowered.items.len());
             return Ok(Settled {
                 timeline: resolution.timeline,
@@ -756,15 +784,22 @@ pub fn prepare_run(
     for (i, c) in plan.conversions.iter().enumerate() {
         match (timeline.resolve(plan, &c.start), timeline.resolve(plan, &c.end)) {
             (Ok(start), Ok(end)) => {
-                if let Some((first, last)) = conversion_periods(&periods, start, end) {
-                    conversions.push(ResolvedConversion {
+                // Validation cannot see resolved dates, so a conversion that never runs is reported
+                // here.
+                match conversion_periods(&periods, start, end) {
+                    Some((first, last)) => conversions.push(ResolvedConversion {
                         index: i,
+                        start,
                         first,
                         last,
                         from: named_account(plan, Some(&c.from), &mut warnings),
                         to: named_account(plan, Some(&c.to), &mut warnings),
                         pay_tax_from: named_account(plan, c.pay_tax_from.as_ref(), &mut warnings),
-                    });
+                    }),
+                    None => {
+                        let code = if end < start { "conversion_ends_before_start" } else { "conversion_outside_plan" };
+                        push_warning(&mut warnings, warning(code, None, serde_json::json!({ "conversion": i })));
+                    }
                 }
             }
             (Err(issue), _) | (_, Err(issue)) => {
@@ -779,11 +814,12 @@ pub fn prepare_run(
     rules.apply(&mut opening_state, &entitlements.effects);
     let alive_at =
         |m: YearMonth| -> Vec<PersonId> { deaths.iter().filter(|(_, d)| *d >= m).map(|(p, _)| p.clone()).collect() };
-    let region_at = |m: YearMonth| -> Option<RegionId> {
+    // The region in force at a period's end, the rule the period loop uses (§7.7).
+    let region_for = |period_end: YearMonth| -> Option<RegionId> {
         moves
             .iter()
             .rev()
-            .find(|(when, _)| *when <= m)
+            .find(|(when, _)| *when < period_end)
             .map(|(_, r)| r.clone())
             .or_else(|| plan.jurisdiction.region.clone())
     };
@@ -801,7 +837,7 @@ pub fn prepare_run(
                 let of_kind: Vec<&DrawAccount> = accounts.iter().filter(|a| &a.kind == kind).collect();
                 let Some(period) = periods.iter().find(|p| p.contains(m)) else { return false };
                 let alive = alive_at(m);
-                let region = region_at(m);
+                let region = region_for(period.end);
                 let ctx = PeriodCtx {
                     period: period.index,
                     tax_year: period.tax_year,
@@ -842,8 +878,11 @@ pub fn prepare_run(
     }
     for item in &items {
         let name = plan.events.iter().find(|e| e.id == item.event).map_or_else(String::new, |e| e.name.clone());
-        let direction = match item.kind {
+        // A sale is spending only when it does not cover its debt; otherwise its proceeds are money
+        // in, recorded as income when they have no account to land in (§5.7).
+        let direction = match &item.kind {
             ItemKind::LumpIn { .. } => StreamDirection::Income,
+            ItemKind::Sale { outcome, .. } if outcome.net_proceeds >= 0.0 => StreamDirection::Income,
             _ => StreamDirection::Expense,
         };
         if !lines.iter().any(|l| l.id == item.event && l.direction == direction) {
