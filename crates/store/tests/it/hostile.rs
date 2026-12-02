@@ -1,0 +1,46 @@
+//! The sweep over household YAML (docs/07 §14.5, R9): truncations and damaged copies of a valid file come back as a
+//! household or an error, never a panic or a hang. A crash fix adds its input here (AGENTS.md rule 29).
+
+use std::path::Path;
+
+use craft_testkit::hostile::{HammerConfig, hammer};
+use retirecraft_store::format::{decode, encode};
+
+use crate::support::household;
+
+fn parse(bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    let _ = decode(&text, Path::new("hostile.yaml"));
+}
+
+#[test]
+fn damaged_household_files_never_panic() {
+    let seed = encode(&household()).unwrap_or_default();
+    assert!(!seed.is_empty(), "the seed household did not encode");
+    hammer(&HammerConfig::new("retirecraft-store household yaml", 400), seed.as_bytes(), parse);
+}
+
+#[test]
+fn a_small_household_survives_the_same_sweep() {
+    let mut small = household();
+    small.accounts.clear();
+    small.scenarios.clear();
+    small.events.clear();
+    let seed = encode(&small).unwrap_or_default();
+    hammer(&HammerConfig::new("retirecraft-store small household", 600), seed.as_bytes(), parse);
+}
+
+#[test]
+fn deep_nesting_and_alias_bombs_are_refused_not_followed() {
+    let deep = format!("schema_version: 1\nid: x\nname: {}", "[".repeat(5000));
+    parse(deep.as_bytes());
+    let nested = format!("schema_version: 1\npeople: {}", "{a: ".repeat(2000));
+    parse(nested.as_bytes());
+
+    let mut bomb = String::from("schema_version: 1\nl0: &l0 [x, x, x, x, x, x, x, x, x]\n");
+    for i in 1..12 {
+        let refs = vec![format!("*l{}", i - 1); 9].join(", ");
+        bomb.push_str(&format!("l{i}: &l{i} [{refs}]\n"));
+    }
+    assert!(decode(&bomb, Path::new("bomb.yaml")).is_err(), "an alias bomb read as a household");
+}

@@ -1,0 +1,28 @@
+[package]
+name = "retirecraft-store"
+description = "Saves and loads households as YAML in the data root: atomic writes, change detection, history and a refusal of newer files (docs/07 §8)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+retirecraft-core = { workspace = true }
+# craft-atomic: every write goes through it (docs/07 §8.2).
+craft = { workspace = true, default-features = false, features = ["atomic"] }
+serde = { workspace = true }
+serde_yaml_ng = { workspace = true }
+serde_path_to_error = { workspace = true }
+sha2 = { workspace = true }
+dirs = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
