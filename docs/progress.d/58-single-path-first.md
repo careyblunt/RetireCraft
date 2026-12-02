@@ -1,0 +1,1 @@
+- The projection screen draws the single path of an edit at once and the Monte Carlo fan when it lands, with no fan from the old input in between; the `what_if` bench times the edit to the single path and adds a line for the fan (#58).

@@ -31,13 +31,28 @@ impl Measure {
     ///
     /// # Errors
     /// The first error `work` returns.
-    pub fn run<T, E>(&self, mut work: impl FnMut(u32) -> Result<T, E>) -> Result<(), E> {
+    pub fn run<T, E>(&self, work: impl FnMut(u32) -> Result<T, E>) -> Result<(), E> {
+        self.run_after(|_| (), work)
+    }
+
+    /// As [`Measure::run`], with `setup` called before each run, outside its time: to let work the last run left going
+    /// finish, so it does not compete with the next one.
+    ///
+    /// # Errors
+    /// The first error `work` returns.
+    pub fn run_after<T, E>(
+        &self,
+        mut setup: impl FnMut(u32),
+        mut work: impl FnMut(u32) -> Result<T, E>,
+    ) -> Result<(), E> {
         let (warmup, reps) = if quick() { (0, 1) } else { (self.warmup, self.reps) };
         for i in 0..warmup {
+            setup(i);
             black_box(work(i)?);
         }
         let mut millis = Vec::new();
         for i in 0..reps {
+            setup(warmup + i);
             let start = Instant::now();
             let done = work(warmup + i);
             let elapsed = start.elapsed();

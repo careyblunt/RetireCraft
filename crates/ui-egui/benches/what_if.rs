@@ -46,15 +46,28 @@ fn main() -> Result<(), Box<dyn Error>> {
         fixture.frame(Vec::new());
         Ok::<_, String>(())
     })?;
-    // An edit to the redrawn chart: the run, its landing in the screen, and the frame that draws it.
-    Measure { name: "what_if", target_ms: Some(100.0), warmup: 5, reps: 50 }.run(|i| {
+    // An edit to the single path redrawn. The Monte Carlo run it starts is let finish before the next edit, outside the
+    // time, so it does not compete with the frame.
+    Measure { name: "what_if", target_ms: Some(100.0), warmup: 5, reps: 50 }.run_after(
+        |_| screen.borrow_mut().wait(),
+        |i| {
+            screen.borrow_mut().set_field("rate", json!(0.15 + f64::from(i % 20) / 100.0));
+            fixture.frame(Vec::new());
+            match screen.borrow().output() {
+                Some(output) if output.monte_carlo.is_none() => Ok(()),
+                _ => Err("the edit did not draw its single path alone".to_owned()),
+            }
+        },
+    )?;
+    // The same edit, on to the frame that draws the fan.
+    Measure { name: "what_if, until the fan lands", target_ms: None, warmup: 2, reps: 20 }.run(|i| {
         screen.borrow_mut().set_field("rate", json!(0.15 + f64::from(i % 20) / 100.0));
         screen.borrow_mut().wait();
         fixture.frame(Vec::new());
-        if screen.borrow().output().is_none() {
-            return Err("the edited run failed".to_owned());
+        match screen.borrow().output() {
+            Some(output) if output.monte_carlo.is_some() => Ok(()),
+            _ => Err("the edited run did not draw its fan".to_owned()),
         }
-        Ok(())
     })?;
     Ok(())
 }
