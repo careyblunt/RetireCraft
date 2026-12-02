@@ -101,16 +101,26 @@ fn shortfalls(t: &craft_theme::Tokens, surface: Rgba) -> Vec<String> {
             (least < LINE_CONTRAST).then(|| format!("{name} {least:.2}"))
         })
         .collect();
-    // The axis text holds 4.5:1, unless no text token in the theme does on this surface: then it is the best there is,
-    // and the theme's own text fails there too (a craft-theme report, not something the chart can fix with tokens).
+    // The axis text holds 4.5:1. Where it can't, it must at least be the best text token the theme has.
     let text = contrast_ratio(rgba(style.text), surface);
     let best =
         [t.color.text.normal, t.color.text.muted].iter().map(|c| contrast_ratio(*c, surface)).fold(0.0, f64::max);
     if text < TEXT_CONTRAST && text < best {
         out.push(format!("axis text {text:.2}, though a text token gives {best:.2}"));
+    } else if text < TEXT_CONTRAST {
+        out.push(format!("{AXIS_TEXT_SHORT} {text:.2}"));
     }
     out
 }
+
+const AXIS_TEXT_SHORT: &str = "axis text, best token short";
+
+/// Where no text token of the theme reaches 4.5:1 on the surface, so the axis text can't either: theme, mode,
+/// contrast and surface. Reported to craft-theme; a new case fails the test, and a fixed one must leave this list.
+const TEXT_TOKEN_LIMITS: &[(&str, Mode, Contrast, &str)] = &[
+    ("craft.solarized-dark", Mode::Light, Contrast::Standard, "panel"),
+    ("craft.solarized-dark", Mode::Dark, Contrast::Standard, "panel"),
+];
 
 #[test]
 fn every_mark_holds_its_contrast_over_each_fill_it_crosses_in_every_built_in_theme() {
@@ -129,7 +139,13 @@ fn every_mark_holds_its_contrast_over_each_fill_it_crosses_in_every_built_in_the
                 };
                 let t = resolve(theme, appearance, None).tokens;
                 for (name, surface) in [("background", t.color.surface.background), ("panel", t.color.surface.panel)] {
-                    for short in shortfalls(&t, surface) {
+                    let known = TEXT_TOKEN_LIMITS.contains(&(theme.id.as_str(), mode, contrast, name));
+                    let shorts = shortfalls(&t, surface);
+                    let limited = shorts.iter().any(|s| s.starts_with(AXIS_TEXT_SHORT));
+                    if known && !limited {
+                        failures.push(format!("{} {mode:?} {contrast:?} on {name}: listed as a text-token limit but passes; take it off the list", theme.id.as_str()));
+                    }
+                    for short in shorts.into_iter().filter(|s| !(known && s.starts_with(AXIS_TEXT_SHORT))) {
                         failures.push(format!("{} {mode:?} {contrast:?} on {name}: {short}", theme.id.as_str()));
                     }
                 }

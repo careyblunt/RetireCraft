@@ -211,3 +211,18 @@ fn the_chart_s_name_starts_with_its_visible_heading() {
     let images = names(&window, AccessRole::Image);
     assert!(images.iter().any(|name| name.starts_with(&heading)), "{heading:?} then {images:?}");
 }
+
+#[test]
+fn a_value_typed_and_tabbed_away_from_is_the_one_projected() {
+    // Leaving the field commits what was typed, so the field and the result never disagree.
+    let (mut window, screen) = window();
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("42").key(Key::Tab, Modifiers::NONE);
+    until_landed(&mut window, &screen);
+    window.idle(2);
+    assert_eq!(rate(&screen), Some(json!(0.42)), "the result ran with the value left in the field");
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
+    let value = window.tree().value_of(field.node).map(str::to_owned);
+    assert!(value.as_deref().is_some_and(|v| v.contains("42")), "{value:?}");
+}

@@ -590,7 +590,7 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
         tr("The line is the one path at the scenario's own assumptions.")
     } else {
         tr(
-            "Shaded bands: the middle 80% and, darker, the middle 50% of simulated paths. Solid line: their median. Dashed line: one path at the scenario's own assumptions.",
+            "Shaded bands: the outer band holds the middle 80% of simulated paths, the inner band the middle 50%. Solid line: their median. Dashed line: one path at the scenario's own assumptions.",
         )
     };
     Text::new(key).shade(Shade::Muted).show(ui);

@@ -83,6 +83,10 @@ fn family(slot: FontSlot) -> FontFamily {
 /// non-text).
 pub const LINE_CONTRAST: f64 = 3.0;
 
+/// What the colours are picked to hold: [`LINE_CONTRAST`] with some headroom, so a renderer that blends the fills a
+/// little differently (without rounding to 8 bits, say) still keeps every mark at 3:1.
+const PICK_CONTRAST: f64 = 3.1;
+
 /// The fills' opacities to try, the strongest first: (outer band, inner band). A fainter fill leaves its edges and the
 /// lines over it more contrast; the edges, not the fills, show where a band ends.
 const FILL_STEPS: [(f32, f32); 7] =
@@ -105,9 +109,9 @@ pub fn least_contrast(mark: Rgba, backdrops: &[Rgba]) -> f64 {
     backdrops.iter().map(|b| contrast_ratio(mark, *b)).fold(f64::INFINITY, f64::min)
 }
 
-/// The first of `candidates` that holds [`LINE_CONTRAST`] over every backdrop, else the one that comes closest.
+/// The first of `candidates` that holds [`PICK_CONTRAST`] over every backdrop, else the one that comes closest.
 fn pick(candidates: &[Rgba], backdrops: &[Rgba]) -> Rgba {
-    candidates.iter().copied().find(|c| least_contrast(*c, backdrops) >= LINE_CONTRAST).unwrap_or_else(|| {
+    candidates.iter().copied().find(|c| least_contrast(*c, backdrops) >= PICK_CONTRAST).unwrap_or_else(|| {
         candidates
             .iter()
             .copied()
@@ -117,7 +121,7 @@ fn pick(candidates: &[Rgba], backdrops: &[Rgba]) -> Rgba {
 }
 
 /// The data series and fill strength for the bands on `surface`: the first series, at the strongest fills, whose
-/// colour holds [`LINE_CONTRAST`] as an edge over the surface and both fills; else the series and fills that come
+/// colour holds [`PICK_CONTRAST`] as an edge over the surface and both fills; else the series and fills that come
 /// closest.
 fn band_colours(tokens: &Tokens, surface: Rgba) -> (Rgba, [Rgba; 2]) {
     // The data series first, so the bands keep a data colour; normal text last, for a theme whose series are all too
@@ -132,7 +136,7 @@ fn band_colours(tokens: &Tokens, surface: Rgba) -> (Rgba, [Rgba; 2]) {
     let mut best: Option<((Rgba, [Rgba; 2]), f64)> = None;
     for option in options {
         let s = score(&option);
-        if s >= LINE_CONTRAST {
+        if s >= PICK_CONTRAST {
             return option;
         }
         if best.as_ref().is_none_or(|(_, b)| s > *b) {
