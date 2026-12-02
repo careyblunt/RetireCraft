@@ -17,7 +17,7 @@
 //! success rate of N%?" by bisection on a common factor over the plan's expense streams, each step a
 //! Monte Carlo run on the same paths' returns (§7.10).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -26,13 +26,14 @@ use crate::figures::FiguresTimeline;
 use crate::issue::Issue;
 use crate::juris::Jurisdiction;
 use crate::model::assumptions::StrategyRates;
-use crate::model::ids::StreamId;
+use crate::model::event::Effect;
 use crate::model::plan::Plan;
 use crate::model::price_level::PriceLevel;
 use crate::model::stream::{SpendingClass, StreamBoundary, StreamDirection};
 use crate::monte_carlo::{RunControl, RunError, monte_carlo};
 use crate::returns::{FixedReturns, ReturnModel, deterministic_rates};
-use crate::sim::{PreparedRun, issue_warning, prepare_run, push_warning, simulate, warning};
+use crate::sim::period::run_path;
+use crate::sim::{ItemKind, PreparedRun, issue_warning, prepare_run, push_warning, warning};
 use crate::time::YearMonth;
 
 /// What a guardrail measures (§7.9). Both start at the reference point: the first retirement, or
@@ -117,8 +118,6 @@ pub(crate) struct GuardrailRun {
     /// The first period the rule no longer covers (`WithdrawalRate`'s `until`).
     stop: Option<usize>,
     planned: Vec<Planned>,
-    /// The expense lines a cut applies to: discretionary streams, and nothing else.
-    pub(crate) discretionary: BTreeSet<StreamId>,
 }
 
 /// What a path remembers between periods about its rule.
@@ -131,18 +130,14 @@ pub(crate) struct GuardState {
 }
 
 /// The ratio of a period's planned withdrawal to a portfolio. An empty portfolio with money still
-/// to withdraw is an unbounded ratio; with nothing to withdraw there is no ratio.
+/// to withdraw is an unbounded ratio; with nothing planned to withdraw there is no ratio, and the
+/// period leaves the rule as it was (neither cutting nor releasing). A planned portfolio of zero
+/// is treated the same way by the planned-path measure.
 fn withdrawal_ratio(withdrawal: f64, portfolio: f64) -> Option<f64> {
-    if !(withdrawal.is_finite() && portfolio.is_finite()) {
+    if !(withdrawal.is_finite() && portfolio.is_finite()) || withdrawal <= 0.0 {
         return None;
     }
-    if portfolio > 0.0 {
-        Some(withdrawal / portfolio)
-    } else if withdrawal > 0.0 {
-        Some(f64::INFINITY)
-    } else {
-        None
-    }
+    if portfolio > 0.0 { Some(withdrawal / portfolio) } else { Some(f64::INFINITY) }
 }
 
 impl GuardrailRun {
@@ -199,6 +194,21 @@ fn skip(run: &mut PreparedRun, code: &'static str, reason: &str) {
     push_warning(&mut run.warnings, warning(code, None, json!({ "reason": reason })));
 }
 
+/// What the one-time items of `period` take out: lump sums out, overpayments and purchases.
+fn one_time_out(run: &PreparedRun, period: usize) -> f64 {
+    let Some(p) = run.periods.get(period) else { return 0.0 };
+    run.items
+        .iter()
+        .filter(|item| p.contains(item.when))
+        .map(|item| match &item.kind {
+            ItemKind::LumpOut { amount, .. } | ItemKind::Overpay { amount, .. } => *amount,
+            ItemKind::Buy { cash_out, .. } => *cash_out,
+            ItemKind::LumpIn { .. } | ItemKind::Sale { .. } => 0.0,
+        })
+        .filter(|a| a.is_finite() && *a > 0.0)
+        .sum()
+}
+
 /// Builds the run's guardrail, if its scenario has one and the rule can act (§7.9). Called by
 /// `prepare_run` once the rest of the run is built. A rule that cannot act is a warning and the
 /// run goes on without it, so nobody reads a missing cut as the rule's verdict (rule 15).
@@ -230,18 +240,18 @@ pub(crate) fn attach(run: &mut PreparedRun) {
     if !ordered {
         return skip(run, "spending_rule_invalid", "release_on_the_wrong_side");
     }
-    let discretionary: BTreeSet<StreamId> = run
+    let any_discretionary = run
         .streams
         .iter()
-        .filter(|rs| rs.stream.direction == StreamDirection::Expense && rs.stream.class == SpendingClass::Discretionary)
-        .map(|rs| rs.stream.id.clone())
-        .collect();
-    if discretionary.is_empty() {
+        .any(|rs| rs.stream.direction == StreamDirection::Expense && rs.stream.class == SpendingClass::Discretionary);
+    if !any_discretionary {
         return skip(run, "spending_rule_nothing_to_cut", "no_discretionary_expenses");
     }
-    // The reference point: the first retirement, or the plan start if everyone has retired.
+    // The reference point: the first full period at or after the first retirement (or the plan
+    // start, if everyone has retired), the anchor Monte Carlo's diagnostics use. A stub or a part
+    // year of spending would make the withdrawal rate at the reference too small a base.
     let month = run.retirements.values().min().copied().unwrap_or(run.plan.start).max(run.plan.start);
-    let Some(reference) = run.periods.iter().position(|p| p.end > month) else {
+    let Some(reference) = run.periods.iter().position(|p| p.start >= month && p.fraction >= 1.0) else {
         return skip(run, "spending_rule_not_reached", "reference_after_plan_end");
     };
     let mut stop = None;
@@ -253,10 +263,17 @@ pub(crate) fn attach(run: &mut PreparedRun) {
             }
         }
     }
-    // The scenario's deterministic projection, run without the rule: the plan a path is compared with.
+    if stop.is_some_and(|s| s <= reference) {
+        push_warning(
+            &mut run.warnings,
+            warning("spending_rule_until_before_reference", None, json!({ "reason": "until_before_reference" })),
+        );
+    }
+    // The scenario's deterministic projection, run without the rule and without any stress test's
+    // scripted returns, so a stress is a departure from the plan on every path (§7.5, §7.9).
     let a = &run.plan.assumptions;
     let rates = deterministic_rates(&a.returns, &a.volatility, a.deterministic_rate);
-    let deterministic = simulate(run, &FixedReturns::new(rates), 0);
+    let deterministic = run_path(run, &FixedReturns::new(rates), 0);
     let opening: f64 = run.accounts.iter().map(|a| a.balance).sum();
     let planned: Vec<Planned> = deterministic
         .periods
@@ -267,7 +284,9 @@ pub(crate) fn attach(run: &mut PreparedRun) {
                 Some(before) => before.balances.values().sum(),
                 None => opening,
             },
-            withdrawal: p.withdrawals.values().sum(),
+            // What the plan draws for living costs: a one-time outflow (a purchase, an overpayment
+            // or a lump sum out) is not part of the rate, so one does not make every path cut that year.
+            withdrawal: (p.withdrawals.values().sum::<f64>() - one_time_out(run, i)).max(0.0),
         })
         .collect();
     if kind == Kind::WithdrawalRate
@@ -275,7 +294,7 @@ pub(crate) fn attach(run: &mut PreparedRun) {
     {
         return skip(run, "spending_rule_invalid", "no_planned_withdrawal_at_reference");
     }
-    run.guardrail = Some(GuardrailRun { kind, trigger, release, cut, step, reference, stop, planned, discretionary });
+    run.guardrail = Some(GuardrailRun { kind, trigger, release, cut, step, reference, stop, planned });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -287,16 +306,21 @@ pub(crate) fn attach(run: &mut PreparedRun) {
 const MAX_FACTOR: f64 = 4096.0;
 
 /// The most bisection steps for one target, which ends the search however tight the bracket.
-const MAX_STEPS: usize = 48;
+const MAX_STEPS: u32 = 48;
+
+/// The most Monte Carlo runs one target can take: a step up for each doubling to [`MAX_FACTOR`]
+/// (12), then the bisection. It is an upper bound; a search usually takes ten to fifteen.
+pub const MAX_RUNS_PER_TARGET: u32 = 12 + MAX_STEPS;
 
 /// Which expense streams the common factor scales (§7.10).
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(deny_unknown_fields)]
 pub enum SpendingScope {
-    /// Every expense stream of the plan.
+    /// Every expense stream of the plan and every recurring expense of its events.
     #[default]
     All,
-    /// The discretionary expense streams only; essential ones stay as they are.
+    /// The discretionary expense streams and event flows only; essential ones stay as they are
+    /// (the same lines a guardrail cuts).
     DiscretionaryOnly,
 }
 
@@ -315,6 +339,17 @@ pub struct SustainableConfig {
     pub scope: SpendingScope,
     /// How near above the target a success rate must be to end a search (default 0.0025).
     pub tolerance: f64,
+}
+
+impl SustainableConfig {
+    /// The most Monte Carlo runs a search with this config can make: one at the plan as it stands
+    /// and [`MAX_RUNS_PER_TARGET`] for each target. A caller that shows progress as a fraction
+    /// divides the [`RunControl`] progress (paths finished across all runs) by this times
+    /// `paths`; a search usually ends well short of it.
+    pub fn max_runs(&self) -> u32 {
+        let targets = u32::try_from(1 + self.band.len()).unwrap_or(u32::MAX);
+        targets.saturating_mul(MAX_RUNS_PER_TARGET).saturating_add(1)
+    }
 }
 
 impl Default for SustainableConfig {
@@ -350,7 +385,7 @@ pub struct SpendingLevel {
     /// The factor on the scaled expense streams.
     pub factor: f64,
     /// The yearly spending in today's money (plan-start money) at that factor: see
-    /// [`SustainableSpending::first_year`].
+    /// [`SustainableSpending::first_month`].
     pub annual_spending: f64,
     /// The share of the paths that last to the end of the plan at that spending.
     pub success_rate: f64,
@@ -367,9 +402,13 @@ pub struct SustainableSpending {
     pub current_spending: f64,
     /// The plan's own success rate.
     pub current_success_rate: f64,
-    /// The month of the plan's first spending, the one the yearly figures are for: the earliest
-    /// month in which an expense stream of the plan runs.
-    pub first_year: Option<YearMonth>,
+    /// The month the yearly figures are for: the earliest month in which an expense stream of the
+    /// plan runs. The figures add only the plan's own streams running in that month, so a stream
+    /// that starts later, a debt payment and an event's flow are not in them, though the search
+    /// scales the plan's streams, the discretionary event flows (or all of them under
+    /// [`SpendingScope::All`]) as the factor moves. Debt payments and one-time items are never
+    /// scaled.
+    pub first_month: Option<YearMonth>,
     /// Paths in each run.
     pub paths: u32,
     /// Monte Carlo runs the search made.
@@ -411,6 +450,16 @@ fn scaled(plan: &Plan, scope: SpendingScope, factor: f64) -> Plan {
     for stream in &mut plan.streams {
         if scales(stream.direction, stream.class, scope) {
             stream.annual_amount *= factor;
+        }
+    }
+    // An event's recurring expense is a stream once lowered (§7.1), so it scales like one.
+    for event in &mut plan.events {
+        for effect in &mut event.effects {
+            if let Effect::Flow { direction, annual_amount, class, .. } = effect
+                && scales(*direction, *class, scope)
+            {
+                *annual_amount *= factor;
+            }
         }
     }
     plan
@@ -567,8 +616,8 @@ pub fn sustainable_spending(
             return Err(invalid(&path, "A target success rate must be more than zero and at most one."));
         }
     }
-    if !(config.tolerance.is_finite() && (0.0..=1.0).contains(&config.tolerance)) {
-        return Err(invalid("tolerance", "The tolerance must be between zero and one."));
+    if !(config.tolerance.is_finite() && config.tolerance > 0.0 && config.tolerance <= 0.1) {
+        return Err(invalid("tolerance", "The tolerance must be more than zero and at most 0.1."));
     }
     let paths = config.paths.clamp(1, crate::monte_carlo::MAX_PATHS);
     let base = prepare_run(plan, pack, figures, prices).map_err(RunError::Invalid)?;
@@ -600,13 +649,13 @@ pub fn sustainable_spending(
     for target in &config.band {
         band.push(level(&mut search, *target)?);
     }
-    let (current_spending, first_year) = yearly_spending(&base, config.scope, 1.0);
+    let (current_spending, first_month) = yearly_spending(&base, config.scope, 1.0);
     Ok(SustainableSpending {
         chosen,
         band,
         current_spending,
         current_success_rate: current,
-        first_year,
+        first_month,
         paths,
         runs: search.runs,
     })

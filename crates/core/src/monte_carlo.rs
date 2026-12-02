@@ -61,6 +61,28 @@ pub enum RunError {
     Cancelled,
 }
 
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The run was cancelled.")
+    }
+}
+
+impl std::error::Error for Cancelled {}
+
+impl std::fmt::Display for RunError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(issues) => match issues.first() {
+                Some(issue) => write!(f, "The run was refused: {} ({})", issue.message, issue.path),
+                None => f.write_str("The run was refused."),
+            },
+            Self::Cancelled => f.write_str("The run was cancelled."),
+        }
+    }
+}
+
+impl std::error::Error for RunError {}
+
 impl From<Cancelled> for RunError {
     fn from(_: Cancelled) -> Self {
         Self::Cancelled
@@ -178,7 +200,7 @@ pub struct MonteCarloResult {
     /// `succeeded_with_cut` over `succeeded`; `None` when no path succeeded.
     pub cut_share: Option<f64>,
     /// For the successful paths with a cut, the number of periods in which spending was cut
-    /// (§7.9); `None` when there were none.
+    /// (§7.9): periods, a stub counts as one; successful paths only. `None` when there were none.
     pub periods_cut: Option<Spread>,
     /// Net-worth percentiles for each period.
     pub percentiles: Vec<PeriodPercentiles>,
@@ -246,7 +268,7 @@ impl PathSummary {
             depleted_period: projection.depleted_period(),
             min_net_worth: if min_net_worth.is_finite() { min_net_worth } else { 0.0 },
             end_net_worth: periods.last().map_or(0.0, |s| s.net_worth),
-            periods_cut: periods.iter().filter(|s| s.spending_cut > 0.0).count(),
+            periods_cut: projection.periods_cut(),
             early_retirement_return,
             withdrawal_rate_at_retirement,
             timeline: (path == 0).then(|| periods.iter().map(|s| (s.start, s.deflator, s.deflator_end)).collect()),

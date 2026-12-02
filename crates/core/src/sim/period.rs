@@ -26,7 +26,9 @@ use crate::juris::{AccountView, ContributionRequest, Growth, IncomeParts, Period
 use crate::model::account::{ContributionRule, MatchTier, Role, StepUp};
 use crate::model::ids::{AccountId, PersonId, StreamId};
 use crate::model::policy::{AnnuityAmount, ConversionRule, Escalation};
-use crate::model::stream::{CashFlowStream, GrowthRule, StreamDirection, StreamKind, compound, overlap_fraction};
+use crate::model::stream::{
+    CashFlowStream, GrowthRule, SpendingClass, StreamDirection, StreamKind, compound, overlap_fraction,
+};
 use crate::pack_data::PackState;
 use crate::property::property_value_at;
 use crate::returns::ReturnModel;
@@ -75,6 +77,8 @@ struct Acc {
     income_by_stream: BTreeMap<StreamId, f64>,
     expenses: f64,
     expenses_by_stream: BTreeMap<StreamId, f64>,
+    /// What discretionary streams (and no other line) accrued, which a spending rule may cut (§7.9).
+    discretionary: BTreeMap<StreamId, f64>,
     salary: BTreeMap<PersonId, f64>,
     contributions: f64,
     contributions_by_account: BTreeMap<AccountId, f64>,
@@ -297,7 +301,12 @@ fn accrue(run: &PreparedRun, co: &Coord, rs: &ResolvedStream, acc: &mut Acc, war
                 *acc.salary.entry(owner.clone()).or_insert(0.0) += amount;
             }
         }
-        StreamDirection::Expense => acc.expense_line(&s.id, amount),
+        StreamDirection::Expense => {
+            acc.expense_line(&s.id, amount);
+            if s.class == SpendingClass::Discretionary {
+                *acc.discretionary.entry(s.id.clone()).or_insert(0.0) += amount;
+            }
+        }
     }
 }
 
@@ -502,12 +511,14 @@ fn run_period(
     if let Some(rule) = &run.guardrail {
         spending_cut = rule.level(&mut st.guard, p.index, portfolio_start);
         if spending_cut > 0.0 {
-            for (id, amount) in &mut acc.expenses_by_stream {
-                if rule.discretionary.contains(id) {
-                    let less = *amount * spending_cut;
-                    *amount -= less;
-                    acc.expenses -= less;
+            // Only what discretionary streams accrued is cut: a one-time outflow or a debt payment
+            // that shares an id with one, in the same merged line, is not.
+            for (id, accrued) in &acc.discretionary {
+                let less = accrued * spending_cut;
+                if let Some(line) = acc.expenses_by_stream.get_mut(id) {
+                    *line -= less;
                 }
+                acc.expenses -= less;
             }
         }
     }

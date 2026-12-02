@@ -140,3 +140,21 @@ fn a_series_that_cannot_be_used_is_refused_with_the_place_it_goes_wrong() {
     assert_eq!(issue(vec![bad]).path, "years[0].inflation");
     assert!(History::new("file", vec![year(2000, 0.1), year(2001, -0.3)]).is_ok());
 }
+
+#[test]
+fn a_share_in_stocks_outside_zero_to_one_is_refused() {
+    // A share of -1 would turn a 50% fall into a 50% gain.
+    let pack = FlatPack::new();
+    let history = series(&[-0.5, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    for bad in [-1.0, 1.5, f64::NAN, f64::INFINITY] {
+        let mut share = shares();
+        share.aggressive = bad;
+        let result = backtest(&four_years(), &pack, &figures(&pack), &history, share, None);
+        assert!(
+            matches!(result, Err(RunError::Invalid(ref i)) if i[0].code == "stock_share_invalid" && i[0].path == "stock_share.aggressive"),
+            "{bad}: {result:?}"
+        );
+        let one = backtest_cohort(&four_years(), &pack, &figures(&pack), &history, share, 2000);
+        assert!(matches!(one, Err(RunError::Invalid(_))), "{bad}");
+    }
+}

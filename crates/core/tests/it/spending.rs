@@ -223,7 +223,7 @@ fn sustainable_spending_finds_the_level_a_hand_worked_plan_runs_out_at() {
     // The plan as it stands: 20,000 a year, which these returns can pay.
     assert!(close(all.current_spending, 20_000.0));
     assert!(close(all.current_success_rate, 1.0));
-    assert_eq!(all.first_year, Some(ym(2026, 1)));
+    assert_eq!(all.first_month, Some(ym(2026, 1)));
 
     // Scaling only the discretionary 10,000: 10,000 + 10,000 f = 25,000 gives f = 1.5, and the
     // yearly spending is the same 25,000 with the essential 10,000 untouched.
@@ -337,4 +337,176 @@ fn a_cancelled_search_stops_with_cancelled() {
         Some(&control),
     );
     assert_eq!(result, Err(RunError::Cancelled));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reference point, one-time outflows, stress tests and event lines (PR review of #52)
+// ---------------------------------------------------------------------------------------------
+
+use retirecraft_core::Character;
+use retirecraft_core::model::event::{Effect, Event, EventCategory, EventEnd};
+use retirecraft_core::model::stream::{GrowthRule, StreamDirection};
+use retirecraft_core::returns::{ReturnBasis, StressReturns, StressSequence, StressStart};
+
+fn lump_out(id: &str, amount: f64, when: StreamBoundary) -> Event {
+    Event {
+        id: id.into(),
+        name: id.into(),
+        category: EventCategory::Other,
+        about: None,
+        start: when,
+        end: None,
+        effects: vec![Effect::LumpSum {
+            direction: StreamDirection::Expense,
+            amount,
+            real: false,
+            character: Character::Windfall,
+            account: None,
+            counterparty: None,
+        }],
+        note: String::new(),
+    }
+}
+
+/// A withdrawal-rate rule that stops before the last year, with a trigger a calm path's own
+/// planned drawdown does not reach in the years it covers (see each test's arithmetic).
+fn rate_rule(until: StreamBoundary) -> SpendingRule {
+    guardrail(GuardrailMeasure::WithdrawalRate { until: Some(until) }, 1.5, 1.2, 0.5, Restore::AtOnce)
+}
+
+fn calm(plan: &retirecraft_core::model::plan::Plan) -> Projection {
+    simulate(&prepared(plan), &Table(vec![]), 0)
+}
+
+#[test]
+fn a_stub_first_period_is_not_the_reference_for_the_withdrawal_rate() {
+    // The plan starts in July 2026, so period 0 is a half-year stub that spends 10,000 and the
+    // first full period is 2027. With no returns, 2027 opens at 90,000 and withdraws 20,000: a
+    // rate of 0.222, the base. 2028 opens at 70,000: 0.2857, a multiple of 1.29, under the trigger
+    // of 1.5; the rule stops before 2029. Taking the stub as the reference (10,000 of 100,000, a
+    // rate of 0.1) would make 2027 a multiple of 2.2 and cut on a path that follows its plan.
+    let mut plan = four_years();
+    plan.start = ym(2026, 7);
+    plan.spending_rule = rate_rule(StreamBoundary::Date(ym(2029, 1)));
+    let p = calm(&plan);
+    assert_all_close(&cuts(&p), &[0.0; 4], "cut share");
+    assert!(!p.warnings.iter().any(|w| w.code.starts_with("spending_rule")), "{:?}", p.warnings);
+}
+
+#[test]
+fn a_mid_year_retirement_is_not_the_reference_for_the_withdrawal_rate() {
+    // Spending starts at retirement, in July 2026: period 0 spends 10,000 and 2027 is the first
+    // full year, with the same arithmetic as the stub case above.
+    let mut plan = four_years();
+    plan.people[0].policy.retirement = ym(2026, 7);
+    for s in &mut plan.streams {
+        s.start = StreamBoundary::AtRetirement("p".into());
+    }
+    plan.spending_rule = rate_rule(StreamBoundary::Date(ym(2029, 1)));
+    let p = calm(&plan);
+    assert!(close(p.periods[0].expenses, 10_000.0), "half a year of spending");
+    assert_all_close(&cuts(&p), &[0.0; 4], "cut share");
+}
+
+#[test]
+fn a_one_time_outflow_is_not_part_of_the_withdrawal_rate() {
+    // A purchase of 30,000 in 2027 makes that year's withdrawal 50,000, but the rate counts only the
+    // 20,000 of living costs: 2027 opens at 80,000 against a base of 0.2, a multiple of 1.25,
+    // under the trigger of 1.5. Counting the purchase gives 50,000 / 80,000 = 0.625, a multiple of
+    // 3.1, and a cut on every path.
+    let mut plan = four_years();
+    plan.events.push(lump_out("house", 30_000.0, StreamBoundary::Date(ym(2027, 1))));
+    plan.spending_rule = rate_rule(StreamBoundary::Date(ym(2028, 1)));
+    let p = calm(&plan);
+    assert!(close(p.periods[1].expenses, 50_000.0), "the purchase is spending");
+    assert_all_close(&cuts(&p), &[0.0; 4], "cut share");
+}
+
+#[test]
+fn a_stress_test_is_a_departure_from_the_plan_on_every_path() {
+    // A fall of 40% scripted for 2026 is the same fall the table gave before: the planned path does
+    // not include it, so period 1 opens at 0.6 of the plan and cuts, as in the first test.
+    let mut plan = four_years();
+    plan.stress.push(StressSequence {
+        name: "fall".into(),
+        enabled: true,
+        start: StressStart::Offset(0),
+        years: 1,
+        returns: StressReturns::AllTiers(-0.4),
+        basis: ReturnBasis::Nominal,
+        inflation: None,
+    });
+    plan.spending_rule = guardrail(GuardrailMeasure::PlannedPath, 0.8, 0.95, 0.5, Restore::AtOnce);
+    let p = calm(&plan);
+    assert_all_close(&cuts(&p), &[0.0, 0.5, 0.5, 0.5], "cut share");
+    assert_all_close(&net_worths(&p), &[48_000.0, 33_000.0, 18_000.0, 3_000.0], "net worth");
+}
+
+#[test]
+fn only_discretionary_streams_are_cut_when_another_line_shares_their_id() {
+    // A one-time outflow of 5,000 in 2027 has the id of the discretionary stream, so the two share
+    // one line. Period 1 cuts half of the stream's 10,000 and nothing of the 5,000: the line is
+    // 5,000 + 5,000 = 10,000 and spending is 10,000 essential + 10,000 = 20,000. Cutting the
+    // merged line would have given 7,500.
+    let mut plan = four_years();
+    plan.events.push(lump_out("discretionary", 5_000.0, StreamBoundary::Date(ym(2027, 1))));
+    plan.spending_rule = guardrail(GuardrailMeasure::PlannedPath, 0.8, 0.95, 0.5, Restore::AtOnce);
+    let p = simulate(&prepared(&plan), &bad_start(), 0);
+    assert!(close(p.periods[1].spending_cut, 0.5));
+    assert!(close(p.periods[1].expenses_by_stream["discretionary"], 10_000.0));
+    assert!(close(p.periods[1].expenses, 20_000.0));
+}
+
+#[test]
+fn a_rule_that_stops_before_it_starts_says_so() {
+    let mut plan = four_years();
+    plan.spending_rule = rate_rule(StreamBoundary::Date(ym(2026, 1)));
+    let p = calm(&plan);
+    assert!(p.warnings.iter().any(|w| w.code == "spending_rule_until_before_reference"), "{:?}", p.warnings);
+}
+
+#[test]
+fn a_discretionary_event_flow_is_scaled_with_the_discretionary_streams() {
+    // The plan spends 10,000 essential, 10,000 discretionary and, from an event, another 10,000
+    // discretionary a year. With no returns, 100,000 lasts four years when a year costs 25,000:
+    // 10,000 + 20,000 f = 25,000, so f = 0.75. (Leaving the flow unscaled would give 10,000 +
+    // 10,000 f + 10,000 = 25,000, f = 0.5.) Yearly spending in the first month is the streams only.
+    let mut plan = four_years();
+    plan.events.push(Event {
+        id: "care".into(),
+        name: "care".into(),
+        category: EventCategory::Other,
+        about: None,
+        start: StreamBoundary::PlanStart,
+        end: Some(EventEnd::Until(StreamBoundary::PlanEnd)),
+        effects: vec![Effect::Flow {
+            direction: StreamDirection::Expense,
+            annual_amount: 10_000.0,
+            growth: GrowthRule::None,
+            class: SpendingClass::Discretionary,
+            character: Character::Earnings,
+            counterparty: None,
+        }],
+        note: String::new(),
+    });
+    let zero = FixedReturns::new(tiers(0.0));
+    let found = search(&plan, &zero, &config(0.8, 20, SpendingScope::DiscretionaryOnly)).expect("searches");
+    assert!((found.chosen.factor - 0.75).abs() < 1e-4, "factor {}", found.chosen.factor);
+    assert_eq!(found.first_month, Some(ym(2026, 1)));
+}
+
+#[test]
+fn the_search_refuses_a_tolerance_outside_zero_to_a_tenth_and_says_how_many_runs_it_may_take() {
+    let plan = four_years();
+    let zero = FixedReturns::new(tiers(0.0));
+    for bad in [0.0, -0.1, 0.2, f64::NAN] {
+        let config = SustainableConfig { tolerance: bad, ..config(0.8, 5, SpendingScope::All) };
+        let result = search(&plan, &zero, &config);
+        assert!(matches!(result, Err(RunError::Invalid(ref i)) if i[0].path == "tolerance"), "{bad}: {result:?}");
+    }
+    // A search never makes more runs than its config says, and a wider band says more.
+    let narrow = config(0.8, 20, SpendingScope::All);
+    let found = search(&plan, &zero, &narrow).expect("searches");
+    assert!(found.runs <= narrow.max_runs(), "{} against {}", found.runs, narrow.max_runs());
+    assert!(SustainableConfig::default().max_runs() > narrow.max_runs());
 }

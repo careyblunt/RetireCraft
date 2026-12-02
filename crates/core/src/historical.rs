@@ -263,6 +263,29 @@ fn status(projection: &Projection, covered: usize) -> (CohortStatus, Option<usiz
     (status, depleted)
 }
 
+/// Refuses a stock share that is not a fraction from 0 to 1: a share of -1 would turn a crash into a
+/// gain (`stock_share_invalid`).
+fn check_shares(stock_share: &StrategyRates) -> Result<(), RunError> {
+    let tiers = [
+        ("very_aggressive", stock_share.very_aggressive),
+        ("aggressive", stock_share.aggressive),
+        ("moderate", stock_share.moderate),
+        ("conservative", stock_share.conservative),
+        ("very_conservative", stock_share.very_conservative),
+    ];
+    let issues: Vec<Issue> = tiers
+        .iter()
+        .filter(|(_, share)| !(share.is_finite() && (0.0..=1.0).contains(share)))
+        .map(|(tier, _)| Issue {
+            code: "stock_share_invalid".to_owned(),
+            path: format!("stock_share.{tier}"),
+            message: "A share in stocks must be a number from 0 to 1.".to_owned(),
+            citation: None,
+        })
+        .collect();
+    if issues.is_empty() { Ok(()) } else { Err(RunError::Invalid(issues)) }
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -303,6 +326,7 @@ pub fn backtest(
     stock_share: StrategyRates,
     control: Option<&RunControl>,
 ) -> Result<BacktestResult, RunError> {
+    check_shares(&stock_share)?;
     let years = history.years();
     let cancelled = || control.is_some_and(|c| c.cancel.load(Ordering::Relaxed));
     // Every cohort's outcome is kept, and the first refusal in order is the one reported, so which
@@ -374,6 +398,7 @@ pub fn backtest_cohort(
     stock_share: StrategyRates,
     start_year: i32,
 ) -> Result<Option<CohortDetail>, RunError> {
+    check_shares(&stock_share)?;
     let years = history.years();
     let Some(index) = years.iter().position(|y| y.year == start_year) else { return Ok(None) };
     let cohort = years.get(index..).unwrap_or_default();
