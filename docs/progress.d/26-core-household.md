@@ -1,0 +1,1 @@
+- M1: the household model (#26): `compose` and `decompose` with shared-event overrides, and the country-free validation with stable codes and paths.
