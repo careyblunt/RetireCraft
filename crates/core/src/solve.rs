@@ -63,46 +63,71 @@ pub fn solve(net_needed: f64, available: f64, cost: impl FnMut(f64) -> f64) -> f
     solve_from(net_needed, available, net_needed, cost)
 }
 
-/// [`solve`] with a chosen first guess.
+/// [`solve`] with a chosen first guess. The answer does not depend on the guess.
 ///
-/// First the fixed-point iteration `gross = net_needed + cost(gross)`, which converges when the
-/// cost rises more slowly than the gross. A band that pins income can make the cost fall faster
-/// than a unit per unit, and the iteration then oscillates (§6.3): when it exhausts its
-/// rounds, bisection on `[net_needed, available]` finds the one answer, since `gross -
-/// cost(gross)` is continuous and increasing wherever no marginal rate reaches 100%. Bisection
-/// tolerates a taper. It returns the upper end of its bracket: the smallest gross found whose net
-/// covers the need, which is also the defined answer at a discontinuity.
+/// First the fixed-point iteration `gross = net_needed + cost(gross)`, started at the guess held
+/// between 0 and `net_needed`. `cost` never falls as the gross rises (§6.2), so from a start at or
+/// below the least fixed point the iterates climb to that fixed point: the smallest gross whose
+/// net covers the need, even across a declared cliff or a band steeper than 100%, where the net
+/// is not monotone and a start above the answer would settle on a larger one. When the iteration
+/// exhausts its rounds (a taper whose marginal rate is near 100%, §6.3), bisection on the net
+/// takes over from the last iterate, which is still a lower bound; it returns the upper end of
+/// its bracket, the smallest gross found whose net covers the need. Depletion (the net at
+/// `available` still short) returns `available`; that answer assumes the marginal cost stays
+/// under 100% outside a declared cliff.
 ///
-/// The answer is the same from any `first_guess`, up to the tolerance.
-pub fn solve_from(net_needed: f64, available: f64, first_guess: f64, mut cost: impl FnMut(f64) -> f64) -> f64 {
+/// A need, a cap or a cost that is not finite is a failure, not an answer: the result is NaN, and
+/// the caller draws nothing.
+pub fn solve_from(net_needed: f64, available: f64, first_guess: f64, cost: impl FnMut(f64) -> f64) -> f64 {
+    solve_core(net_needed, available, first_guess, cost).0
+}
+
+/// [`solve_from`], also saying whether the bisection fallback ran.
+pub(crate) fn solve_core(
+    net_needed: f64,
+    available: f64,
+    first_guess: f64,
+    mut cost: impl FnMut(f64) -> f64,
+) -> (f64, bool) {
+    let failed = (f64::NAN, false);
+    if !net_needed.is_finite() || !available.is_finite() {
+        return failed;
+    }
+    let mut eval = |gross: f64| {
+        let c = cost(gross);
+        c.is_finite().then_some(c)
+    };
     let tolerance = 1e-12 * net_needed.max(1.0);
-    let mut gross = first_guess;
+    let mut gross = if first_guess.is_nan() { net_needed } else { first_guess.max(0.0).min(net_needed) };
     for _ in 0..100 {
-        let next = (net_needed + cost(gross)).min(available);
+        let Some(c) = eval(gross) else { return failed };
+        let next = (net_needed + c).min(available);
         if (next - gross).abs() < tolerance {
-            return next;
+            return (next, false);
         }
         gross = next;
     }
 
-    let mut lo = net_needed.min(available);
+    let mut lo = gross.min(available);
     let mut hi = available;
-    if hi - cost(hi) < net_needed {
+    let Some(c) = eval(hi) else { return failed };
+    if hi - c < net_needed {
         // Even everything the strategy can supply falls short: depletion.
-        return hi;
+        return (hi, true);
     }
     for _ in 0..200 {
         if hi - lo <= tolerance {
             break;
         }
         let mid = 0.5 * (lo + hi);
-        if mid - cost(mid) < net_needed {
+        let Some(c) = eval(mid) else { return failed };
+        if mid - c < net_needed {
             lo = mid;
         } else {
             hi = mid;
         }
     }
-    hi
+    (hi, true)
 }
 
 /// An account as settle draws on it: the mutable, mid-period view the pipeline lends the
@@ -144,14 +169,20 @@ impl DrawAccount {
 
     /// Whether money can be drawn: funded, and not closed.
     pub fn drawable(&self) -> bool {
-        self.balance > 0.0 && self.access != Access::Closed
+        self.balance > 0.0 && self.access != Access::Closed && !self.unusable_penalty()
+    }
+
+    /// A penalty of 100% or more (or one that is not a number) takes everything and gives
+    /// nothing: the account is left alone, as if closed.
+    pub(crate) fn unusable_penalty(&self) -> bool {
+        matches!(self.access, Access::Penalised { rate } if !rate.is_finite() || rate >= 1.0)
     }
 
     /// The penalty rate a draw bears; zero when none.
     pub(crate) fn penalty_rate(&self) -> f64 {
         match self.access {
-            Access::Penalised { rate } => rate.max(0.0),
-            Access::Open | Access::Closed => 0.0,
+            Access::Penalised { rate } if rate.is_finite() => rate.clamp(0.0, 1.0),
+            Access::Penalised { .. } | Access::Open | Access::Closed => 0.0,
         }
     }
 
@@ -248,9 +279,25 @@ pub struct Withdrawal {
     pub floors_released: Vec<AccountId>,
     /// A fill-target phase drew and the draw still went over its target.
     pub target_missed: Option<TargetMiss>,
+    /// Whether the solver fell back to bisection (a taper too steep for the fixed point).
+    pub used_bisection: bool,
 }
 
 impl Withdrawal {
+    /// Nothing drawn, because a figure was not finite: the accounts are left as they were and a
+    /// `solve.non_finite` warning names the hook (or `need`) the figure came from.
+    pub(crate) fn failed(s: &Settlement, hook: &'static str) -> Self {
+        let mut none = Self::none(s.base, s.ctx.state);
+        none.warnings.push(Warning {
+            code: "solve.non_finite",
+            period: Some(s.ctx.period),
+            person: None,
+            account: None,
+            data: serde_json::json!({ "hook": hook }),
+        });
+        none
+    }
+
     /// A withdrawal of nothing: the income is still the base and the state is unchanged.
     pub fn none(base: &IncomeBreakdown, state: &PackState) -> Self {
         Withdrawal {
@@ -263,6 +310,7 @@ impl Withdrawal {
             warnings: Vec::new(),
             floors_released: Vec::new(),
             target_missed: None,
+            used_bisection: false,
         }
     }
 }
@@ -346,23 +394,36 @@ pub fn gross_up(
     order: &[usize],
     allocate: impl Fn(f64, &mut [f64]),
 ) -> Withdrawal {
+    if !net_needed.is_finite() || !available.is_finite() {
+        return Withdrawal::failed(s, "need");
+    }
     let mut amounts = vec![0.0; accounts.len()];
     let base_tax = s.rules.tax(&s.ctx, s.base).total;
+    let mut bad: Option<&'static str> = None;
 
-    // One trial: allocate, then characterise on a scratch copy, then tax on that copy.
+    // One trial: allocate, then characterise on a scratch copy, then tax on that copy. A figure
+    // that is not finite makes the trial's tax NaN, which the solver treats as a failure.
     let mut trial = |gross: f64| {
         allocate(gross, &mut amounts);
         let done = characterise_all(s, accounts, order, &amounts);
         let tax = s.rules.tax(&s.ctx_on(&done.state), &done.income).total - base_tax;
         let penalty: f64 = accounts.iter().zip(&amounts).map(|(a, &x)| x.max(0.0) * a.penalty_rate()).sum();
-        (tax, penalty, done)
+        if !done.income.by_person.values().flat_map(|p| p.values()).all(|v| v.is_finite()) {
+            bad = Some("characterise");
+        } else if !tax.is_finite() {
+            bad = Some("tax");
+        }
+        (if bad.is_some() { f64::NAN } else { tax }, penalty, done)
     };
 
     let first_guess = s.first_guess.unwrap_or(net_needed);
-    let gross = solve_from(net_needed, available, first_guess, |gross| {
+    let (gross, used_bisection) = solve_core(net_needed, available, first_guess, |gross| {
         let (tax, penalty, _) = trial(gross);
         tax + penalty
     });
+    if !gross.is_finite() {
+        return Withdrawal::failed(s, bad.unwrap_or("need"));
+    }
 
     let (tax, penalty, done) = trial(gross);
     // `trial` has just allocated `gross` itself, so `amounts` holds exactly what is withdrawn.
@@ -376,7 +437,17 @@ pub fn gross_up(
         warnings: done.warnings,
         floors_released: Vec::new(),
         target_missed: None,
+        used_bisection,
     };
+    for account in accounts.iter().filter(|a| a.balance > 0.0 && a.unusable_penalty()) {
+        result.warnings.push(Warning {
+            code: "solve.penalty_unusable",
+            period: Some(s.ctx.period),
+            person: Some(account.owner.clone()),
+            account: Some(account.id.clone()),
+            data: serde_json::Value::Null,
+        });
+    }
     for (account, &amount) in accounts.iter_mut().zip(&amounts) {
         if amount <= 0.0 {
             continue;

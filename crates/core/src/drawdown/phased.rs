@@ -48,7 +48,8 @@
 //! of the first so the period still meets the tax schedule once. A fill-target part draws
 //! **last**, so the room it steers by already counts the year's other draws.
 
-use crate::juris::Access;
+use crate::issue::Issue;
+use crate::juris::{Access, TargetScope, TargetSpec};
 use crate::model::account::Role;
 use crate::model::drawdown::{DrawdownPhase, DrawdownPolicy, PhaseRule, PhaseStart, StackSource};
 use crate::model::ids::{PersonId, PhaseId, TargetId};
@@ -116,27 +117,61 @@ pub struct PhasedDrawdown {
 }
 
 impl PhasedDrawdown {
-    /// `None` for a policy that is not `Phased`.
+    /// `Ok(None)` for a policy that is not `Phased`; otherwise as [`PhasedDrawdown::new`].
     pub fn from_policy(
         policy: &DrawdownPolicy,
+        targets: &[TargetSpec],
         start_of: impl FnMut(&PhaseStart) -> Option<YearMonth>,
-    ) -> Option<Self> {
+    ) -> Result<Option<Self>, Vec<Issue>> {
         match policy {
-            DrawdownPolicy::Proportional => None,
-            DrawdownPolicy::Phased(phases) => Some(Self::new(phases, start_of)),
+            DrawdownPolicy::Proportional => Ok(None),
+            DrawdownPolicy::Phased(phases) => Self::new(phases, targets, start_of).map(Some),
         }
     }
 
-    /// Resolves `phases`. `start_of` turns a phase's start into a month: the caller resolves a
-    /// boundary through the timeline, and `AccessOpens(kind)` through the pack's `access` (see
-    /// [`first_month_where`]). A phase whose start cannot be resolved drops out; validation
-    /// refuses one. Phases then run in the order of their months, and two that start in the same
-    /// month leave the one listed later in force.
+    /// Resolves `phases`. `targets` is the pack's list (`Rules::targets`): a `FillTarget` must
+    /// name one of them, with a person if the target is person-scoped and with none if it is the
+    /// household's, or the policy is refused with an issue for each phase at fault.
+    ///
+    /// `start_of` turns a phase's start into a month: the caller resolves a boundary through the
+    /// timeline, and `AccessOpens(kind)` through the pack's `access` (see [`first_month_where`]).
+    /// A phase whose start cannot be resolved drops out; validation refuses one. Phases then run
+    /// in the order of their months, and two that start in the same month leave the one listed
+    /// later in force.
     ///
     /// A stack's `Account` entry names one account and a `Kind` entry every account of that kind
     /// no earlier entry named, when the withdrawal is made, so an account whose kind changed (a
     /// survivor's) follows its new kind. An account named twice is drawn where it is first named.
-    pub fn new(phases: &[DrawdownPhase], mut start_of: impl FnMut(&PhaseStart) -> Option<YearMonth>) -> Self {
+    pub fn new(
+        phases: &[DrawdownPhase],
+        targets: &[TargetSpec],
+        mut start_of: impl FnMut(&PhaseStart) -> Option<YearMonth>,
+    ) -> Result<Self, Vec<Issue>> {
+        let mut issues = Vec::new();
+        for (i, phase) in phases.iter().enumerate() {
+            let PhaseRule::FillTarget { target, person } = &phase.rule else { continue };
+            let problem = |code: &str, message: &str| Issue {
+                code: format!("drawdown.{code}"),
+                path: format!("drawdown.phases[{i}].rule"),
+                message: message.to_owned(),
+                citation: None,
+            };
+            match targets.iter().find(|t| &t.id == target) {
+                None => issues.push(problem("unknown_target", "The pack has no such target")),
+                Some(spec) => match (spec.scope, person) {
+                    (TargetScope::Person, None) => {
+                        issues.push(problem("target_needs_person", "This target is a person's: name whose"))
+                    }
+                    (TargetScope::Household, Some(_)) => {
+                        issues.push(problem("target_is_household", "This target is the household's: name no person"))
+                    }
+                    _ => {}
+                },
+            }
+        }
+        if !issues.is_empty() {
+            return Err(issues);
+        }
         let mut phases: Vec<Phase> = phases
             .iter()
             .filter_map(|phase| {
@@ -157,7 +192,7 @@ impl PhasedDrawdown {
             })
             .collect();
         phases.sort_by_key(|phase| phase.start);
-        PhasedDrawdown { phases }
+        Ok(PhasedDrawdown { phases })
     }
 
     /// The phase in force in `month`: the last to start on or before it. The first phase also
@@ -237,6 +272,7 @@ impl DrawdownStrategy for PhasedDrawdown {
             total.penalty += result.penalty;
             total.net += result.net;
             total.warnings.extend(result.warnings);
+            total.used_bisection |= result.used_bisection;
             for id in result.floors_released {
                 if !total.floors_released.contains(&id) {
                     total.floors_released.push(id);
@@ -414,6 +450,11 @@ fn spread(members: &[(usize, f64)], amount: f64, out: &mut [f64]) {
     }
 }
 
+/// What a withdrawal took from an account.
+fn drawn_from(result: &Withdrawal, account: &DrawAccount) -> f64 {
+    result.gross_by_account.get(&account.id).copied().unwrap_or(0.0)
+}
+
 fn withdraw_fill(
     phase: &PhaseId,
     target: &TargetId,
@@ -516,6 +557,7 @@ fn withdraw_fill(
 
     fill_order =
         fixed_order(accounts, std::iter::once(fill.as_slice()).chain(rest.iter().map(|t| t.members.as_slice())));
+    let before = accounts.to_vec();
     let mut result = gross_up(s, net_needed, available, accounts, &fill_order, |gross, out| {
         out.fill(0.0);
         let first = gross.min(capacity);
@@ -533,12 +575,30 @@ fn withdraw_fill(
         }
         reached += tranche.capacity;
     }
+    // Did money that is not pension income already use the room stage 1 was sized for? Stage 1
+    // sees pension draws alone, so the other draws are tried on their own against the base.
+    let room_base = s.rules.target_room(&s.ctx, target, person, s.base);
+    if !missed && gross > capacity + ROOM_EPS {
+        let mut other = vec![0.0; before.len()];
+        for (amount, account) in other.iter_mut().zip(&before) {
+            if account.role != Role::PreTaxPension {
+                *amount = drawn_from(&result, account);
+            }
+        }
+        let alone = characterise_all(s, &before, &fill_order, &other);
+        let room_other = s.rules.target_room(&s.ctx_on(&alone.state), target, person, &alone.income);
+        let tax_other = s.rules.tax(&s.ctx_on(&alone.state), &alone.income).total;
+        let tax_base = s.rules.tax(&s.ctx, s.base).total;
+        let pension_used = room_base - room_after(capacity.min(gross), &before, &fill_order);
+        let other_used = room_base - room_other;
+        missed = pension_used + other_used > room_base + ROOM_EPS
+            || (room_base <= ROOM_EPS && tax_other > tax_base + ROOM_EPS);
+    }
     if missed {
-        let room_before = s.rules.target_room(&s.ctx, target, person, s.base);
         result.target_missed = Some(TargetMiss {
             phase: phase.clone(),
             target: target.clone(),
-            reason: if room_before <= ROOM_EPS { TargetOverrun::OtherIncome } else { TargetOverrun::RanOut },
+            reason: if room_base <= ROOM_EPS { TargetOverrun::OtherIncome } else { TargetOverrun::RanOut },
         });
     }
     result

@@ -25,7 +25,7 @@ use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackData,
     PackEffects, PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, Rules, StateLine, SurvivorChanges, TargetId,
-    TargetSpec, TaxResult, YearMonth,
+    TargetScope, TargetSpec, TaxResult, YearMonth,
 };
 use retirecraft_flat::kinds::{CASH, HEALTH, PRETAX, TAX_FREE, TAXABLE};
 use retirecraft_flat::rules::{FlatRules, ZERO_RATE_BAND_TARGET, target_specs};
@@ -92,7 +92,18 @@ enum Mode {
     Taper,
     /// A pension withdrawal comes back as negative taxable income.
     Negative,
+    /// A declared cliff: 500 more tax once income reaches 10 000.
+    Cliff,
+    /// A band steeper than 100%: 150% extra between 100 000 and 110 000 of income.
+    Steep,
+    /// A tax that is not a number.
+    NanTax,
+    /// A pension withdrawal that comes back as a part that is not a number.
+    NanPart,
 }
+
+/// A target that belongs to the household, whose room is everyone's bands less everyone's income.
+const HOUSEHOLD_TARGET: &str = "probe.household";
 
 #[derive(Clone, Debug, Default)]
 struct Used(BTreeMap<PersonId, f64>);
@@ -107,6 +118,7 @@ struct Probe {
     rate: f64,
     calls: AtomicUsize,
     log: Mutex<Vec<String>>,
+    targets: Vec<TargetSpec>,
 }
 
 const TAPER_START: f64 = 100_000.0;
@@ -122,6 +134,15 @@ impl Probe {
             rate,
             calls: AtomicUsize::new(0),
             log: Mutex::new(Vec::new()),
+            targets: {
+                let mut list = target_specs();
+                list.push(TargetSpec {
+                    id: HOUSEHOLD_TARGET.to_owned(),
+                    scope: TargetScope::Household,
+                    label_key: "Household band",
+                });
+                list
+            },
         }
     }
 
@@ -142,10 +163,11 @@ impl Probe {
     }
 
     fn tax_on(&self, x: f64) -> f64 {
-        let taper = if self.mode == Mode::Taper {
-            TAPER_SLOPE * (x - TAPER_START).clamp(0.0, TAPER_END - TAPER_START)
-        } else {
-            0.0
+        let taper = match self.mode {
+            Mode::Taper => TAPER_SLOPE * (x - TAPER_START).clamp(0.0, TAPER_END - TAPER_START),
+            Mode::Cliff if x >= 10_000.0 => 500.0,
+            Mode::Steep => 1.5 * (x - TAPER_START).clamp(0.0, 10_000.0),
+            _ => 0.0,
         };
         self.rate * x + taper
     }
@@ -230,7 +252,10 @@ impl Rules for Probe {
             Mode::Negative => {
                 IncomeParts { parts: vec![(owner, Character::PensionTaxable, -gross)], ..IncomeParts::default() }
             }
-            Mode::Flat | Mode::Taper => self.flat.characterise(ctx, acct, gross),
+            Mode::NanPart => {
+                IncomeParts { parts: vec![(owner, Character::PensionTaxable, f64::NAN)], ..IncomeParts::default() }
+            }
+            _ => self.flat.characterise(ctx, acct, gross),
         }
     }
 
@@ -239,8 +264,11 @@ impl Rules for Probe {
     }
 
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult {
-        if matches!(self.mode, Mode::Flat | Mode::Negative) {
+        if matches!(self.mode, Mode::Flat | Mode::Negative | Mode::NanPart) {
             return self.flat.tax(ctx, income);
+        }
+        if self.mode == Mode::NanTax {
+            return TaxResult { total: f64::NAN, ..TaxResult::default() };
         }
         let mut result = TaxResult::default();
         for (person, parts) in &income.by_person {
@@ -288,7 +316,7 @@ impl Rules for Probe {
     }
 
     fn targets(&self) -> &[TargetSpec] {
-        self.flat.targets()
+        &self.targets
     }
 
     fn target_room(
@@ -298,6 +326,13 @@ impl Rules for Probe {
         person: Option<&PersonId>,
         income: &IncomeBreakdown,
     ) -> f64 {
+        if target == HOUSEHOLD_TARGET {
+            let nothing = IncomeBreakdown::default();
+            let zero_band = ZERO_RATE_BAND_TARGET.to_owned();
+            let bands: f64 = ctx.alive.iter().map(|p| self.flat.target_room(ctx, &zero_band, Some(p), &nothing)).sum();
+            let earned: f64 = income.by_person.values().map(Self::ordinary).sum();
+            return (bands - earned).max(0.0);
+        }
         self.flat.target_room(ctx, target, person, income)
     }
 
@@ -378,8 +413,9 @@ fn resolve(start: &PhaseStart) -> Option<YearMonth> {
     }
 }
 
+#[cfg(test)]
 fn phased(phases: &[DrawdownPhase]) -> PhasedDrawdown {
-    PhasedDrawdown::new(phases, resolve)
+    PhasedDrawdown::new(phases, Probe::new(Mode::Flat, 0.0).targets(), resolve).expect("valid phases")
 }
 
 fn by_account(id: &str) -> (StackSource, f64) {
@@ -428,8 +464,7 @@ fn a_steep_taper_is_solved_by_bisection_on_the_packs_tax() {
     assert!(close(result.net, need), "the net covers the need: {}", result.net);
     let ordinary = 90_000.0 + total(&result);
     assert!(ordinary > TAPER_START && ordinary < TAPER_END, "the answer is inside the taper: {ordinary}");
-    // The fixed point alone is at most 101 trials; the answer took more, so bisection ran.
-    assert!(fx.rules.calls() > 110, "{} trials", fx.rules.calls());
+    assert!(result.used_bisection, "the fixed point alone cannot settle a 95% band");
 }
 
 #[test]
@@ -561,7 +596,7 @@ fn two_withdrawals_in_one_settle_share_the_allowance() {
     assert!(close(used(&fx.state, "a"), 0.0));
 
     // A different first guess means a different number of trials, and the same result.
-    fx.first_guess = Some(5.0e6);
+    fx.first_guess = Some(1.0);
     let other = run(&fx);
     let trials_other = fx.rules.calls() - trials_first;
     assert_ne!(trials_first, trials_other, "the two runs must differ in trials for the test to mean anything");
@@ -809,10 +844,11 @@ fn a_phase_that_opens_with_access_starts_in_the_month_the_pack_opens_the_kind() 
     };
     let phases =
         [stack_phase("bridge", ym(2026, 1), Vec::new()), access_phase("late", PRETAX), access_phase("never", CASH)];
-    let drawdown = PhasedDrawdown::new(&phases, |s| match s {
+    let drawdown = PhasedDrawdown::new(&phases, &[], |s| match s {
         PhaseStart::AccessOpens(kind) if kind == PRETAX => start,
         other => resolve(other),
-    });
+    })
+    .expect("valid phases");
     assert_eq!(drawdown.phase(ym(2027, 1)), Some("bridge"));
     assert_eq!(drawdown.phase(opens), Some("late"));
     assert_eq!(drawdown.phase(ym(2050, 1)), Some("late"), "a phase that never starts drops out");
@@ -895,12 +931,40 @@ fn other_income_that_already_fills_the_target_is_named_when_the_draw_goes_over()
 #[test]
 fn a_household_target_draws_from_every_owner_until_no_room_is_left() {
     let fx = fill_fixture(3_000.0);
-    let drawdown = phased(&[fill_phase(ZERO_RATE_BAND_TARGET, None)]);
+    let drawdown = phased(&[fill_phase(HOUSEHOLD_TARGET, None)]);
     let mut accounts = fill_accounts();
     let result = drawdown.withdraw(&fx.settlement(), 30_000.0, &mut accounts);
     assert!(drawn(&result, "pa") > 0.0 && drawn(&result, "pb") > 0.0);
-    assert!(room(&fx, &result.state, &result.income, None) < 1e-6);
+    let household = HOUSEHOLD_TARGET.to_owned();
+    let ctx = PeriodCtx { state: &result.state, ..fx.settlement().ctx };
+    assert!(fx.rules.target_room(&ctx, &household, None, &result.income) < 1e-6);
     assert!(result.target_missed.is_none());
+}
+
+/// A target's scope says whose it is: a person's needs a person and the household's none.
+#[test]
+fn a_fill_phase_whose_person_does_not_match_its_targets_scope_is_refused() {
+    let pack = Probe::new(Mode::Flat, 0.0);
+    let refused = |phase: DrawdownPhase| {
+        PhasedDrawdown::new(&[phase], pack.targets(), resolve).err().unwrap_or_default().first().map(|i| i.code.clone())
+    };
+    assert_eq!(refused(fill_phase(ZERO_RATE_BAND_TARGET, None)).as_deref(), Some("drawdown.target_needs_person"));
+    assert_eq!(refused(fill_phase(HOUSEHOLD_TARGET, Some("a"))).as_deref(), Some("drawdown.target_is_household"));
+    assert_eq!(refused(fill_phase("probe.nothing", None)).as_deref(), Some("drawdown.unknown_target"));
+    assert!(refused(fill_phase(ZERO_RATE_BAND_TARGET, Some("a"))).is_none());
+    assert!(refused(fill_phase(HOUSEHOLD_TARGET, None)).is_none());
+}
+
+/// Money that is not pension income counts toward the target too: gains taken from a taxable
+/// account use the room the pension draw was sized for, and that is reported.
+#[test]
+fn other_money_that_uses_the_room_is_reported_as_going_over() {
+    let fx = fill_fixture(3_000.0);
+    let drawdown = phased(&[fill_phase(ZERO_RATE_BAND_TARGET, Some("a"))]);
+    let mut accounts = vec![pretax("pa", "a", 100_000.0), account("ta", "a", TAXABLE, Role::Taxable, 50_000.0)];
+    let result = drawdown.withdraw(&fx.settlement(), 20_000.0, &mut accounts);
+    assert!(drawn(&result, "ta") > 0.0);
+    assert_eq!(result.target_missed.map(|m| m.reason), Some(TargetOverrun::RanOut));
 }
 
 /// A fill part of a split period draws after the other part, so the room it sees counts what the
@@ -919,4 +983,90 @@ fn a_fill_part_of_a_split_period_sees_the_other_parts_draws() {
     assert!(room(&fx, &result.state, &result.income, Some("a")) < 1e-6);
     assert!(drawn(&result, "ca") > 0.0);
     assert!(close(result.net, 20_000.0));
+}
+
+// ---- The answer does not depend on where the solver starts (§6.1), and bad figures draw nothing ----
+
+const GUESSES: [Option<f64>; 6] = [None, Some(0.0), Some(9_875.0), Some(11_000.0), Some(10_100.0), Some(1.0e6)];
+
+/// A declared cliff makes the net non-monotone: from a start above the answer the fixed point used
+/// to settle on a larger gross, or at the balance.
+#[test]
+fn a_cliff_gives_the_same_gross_from_every_first_guess_and_never_a_short_net() {
+    for balance in [1_000_000.0, 10_100.0] {
+        let gross: Vec<(f64, f64)> = GUESSES
+            .iter()
+            .map(|guess| {
+                let mut fx = Fx::new(Mode::Cliff, 0.2, IncomeBreakdown::default());
+                fx.first_guess = *guess;
+                let mut accounts = vec![pretax("p", "a", balance)];
+                let result = ProportionalDrawdown.withdraw(&fx.settlement(), 7_900.0, &mut accounts);
+                (total(&result), result.net)
+            })
+            .collect();
+        assert!(gross.iter().all(|(g, _)| close(*g, gross[0].0)), "balance {balance}: {gross:?}");
+        assert!(gross.iter().all(|(_, n)| *n >= 7_900.0 - 1e-6), "never short of the need: {gross:?}");
+    }
+}
+
+/// A band steeper than 100% is allowed by §6.2; a start far above the answer used to drain the
+/// account for a negative net.
+#[test]
+fn a_band_steeper_than_a_hundred_percent_never_yields_a_negative_net() {
+    let outcomes: Vec<(f64, f64)> = GUESSES
+        .iter()
+        .map(|guess| {
+            let mut fx = Fx::new(Mode::Steep, 0.2, income(&[("a", Character::Earnings, 95_000.0)]));
+            fx.first_guess = *guess;
+            let mut accounts = vec![pretax("p", "a", 18_000.0)];
+            let result = ProportionalDrawdown.withdraw(&fx.settlement(), 3_900.0, &mut accounts);
+            (total(&result), result.net)
+        })
+        .collect();
+    assert!(outcomes.iter().all(|(g, n)| close(*g, outcomes[0].0) && close(*n, 3_900.0)), "{outcomes:?}");
+}
+
+/// A pack that returns a figure that is not a number draws nothing and says which hook it was.
+#[test]
+fn a_figure_that_is_not_a_number_draws_nothing_and_names_the_hook() {
+    for (mode, hook) in [(Mode::NanTax, "tax"), (Mode::NanPart, "characterise")] {
+        let fx = Fx::new(mode, 0.2, IncomeBreakdown::default());
+        let stack = phased(&[stack_phase("p", ym(2026, 1), vec![by_account("p")])]);
+        let drawdowns: [&dyn DrawdownStrategy; 2] = [&ProportionalDrawdown, &stack];
+        for drawdown in drawdowns {
+            let mut accounts = vec![pretax("p", "a", 100_000.0)];
+            let result = drawdown.withdraw(&fx.settlement(), 1_000.0, &mut accounts);
+            assert!(result.gross_by_account.is_empty() && close(balance(&accounts, "p"), 100_000.0), "{mode:?}");
+            let warning = result.warnings.iter().find(|w| w.code == "solve.non_finite");
+            assert_eq!(warning.map(|w| w.data["hook"].clone()), Some(serde_json::json!(hook)), "{mode:?}");
+        }
+    }
+    // A need that is not a number, or infinite, is a failure too.
+    for need in [f64::NAN, f64::INFINITY] {
+        let fx = Fx::flat(0.2);
+        let stack = phased(&[stack_phase("p", ym(2026, 1), Vec::new())]);
+        let drawdowns: [&dyn DrawdownStrategy; 2] = [&ProportionalDrawdown, &stack];
+        for drawdown in drawdowns {
+            let mut accounts = vec![pretax("p", "a", 100.0)];
+            let result = drawdown.withdraw(&fx.settlement(), need, &mut accounts);
+            assert!(result.gross_by_account.is_empty() && close(balance(&accounts, "p"), 100.0), "{need}");
+            assert!(result.warnings.iter().any(|w| w.code == "solve.non_finite"), "{need}");
+        }
+    }
+    // The solver alone: a cost that is not a number is not an answer.
+    assert!(solve(100.0, 1_000.0, |_| f64::NAN).is_nan());
+}
+
+/// A penalty of 100% or more takes everything and gives nothing, so the account is left alone.
+#[test]
+fn a_penalty_of_a_hundred_percent_or_more_leaves_the_account_alone() {
+    for rate in [1.0, 1.5, f64::NAN] {
+        let fx = Fx::flat(0.0);
+        let mut accounts = vec![cash("early", "a", 100_000.0), cash("open", "a", 20_000.0)];
+        accounts[0].access = Access::Penalised { rate };
+        let result = ProportionalDrawdown.withdraw(&fx.settlement(), 50_000.0, &mut accounts);
+        assert!(close(balance(&accounts, "early"), 100_000.0), "rate {rate}");
+        assert!(result.net >= 0.0 && close(total(&result), 20_000.0));
+        assert!(result.warnings.iter().any(|w| w.code == "solve.penalty_unusable"));
+    }
 }
