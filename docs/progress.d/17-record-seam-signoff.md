@@ -1,0 +1,1 @@
+- Records the lead's sign-off of the seam walk-through and its six decisions in docs/07, the walk-through and the UK rule spec (#17).
