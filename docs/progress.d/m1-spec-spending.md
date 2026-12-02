@@ -1,0 +1,1 @@
+- Records in docs/07 §7.9 and §7.10 the guardrail's reference point, a planned path without stresses, and what sustainable spending scales (#52).
