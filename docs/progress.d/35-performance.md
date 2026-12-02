@@ -1,0 +1,1 @@
+- Measures the four §14.7 performance targets with `cargo xtask bench` (a 60-period household, a table of min, median, max and spread, optional `--json`); the first figures are in the pull request, and no target is optimised (#35).

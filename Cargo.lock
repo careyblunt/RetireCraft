@@ -5504,6 +5504,7 @@ dependencies = [
  "retirecraft-charts",
  "retirecraft-money",
  "retirecraft-ops",
+ "retirecraft-store",
  "serde_json",
 ]
 

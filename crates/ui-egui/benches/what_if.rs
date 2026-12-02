@@ -1,0 +1,60 @@
+//! Times `what_if` from a form edit to the redrawn chart (docs/07 §14.7, #35).
+//!
+//! `what_if` is not an operation yet (M2). Its stand-in is what the thin slice does when a form field is edited:
+//! [`ProjectionScreen::set_field`] starts `project` with the draft as `scenario_pack` (the deterministic path and
+//! 1,000 Monte Carlo paths) through the registry on a thread of its own, and one frame then draws the screen: the
+//! fan chart, its key, the table and the figures. The frame is drawn headless in craft's test fixture, so it covers
+//! laying the screen out and building every shape and the accessibility tree. It does not cover tessellating the
+//! shapes or the GPU. Run it through `cargo xtask bench`.
+
+#[path = "../../ops/benches/harness/mod.rs"]
+mod harness;
+
+use std::cell::RefCell;
+use std::error::Error;
+use std::rc::Rc;
+
+use craft::egui::vec2;
+use craft::ui::testing::Fixture;
+use harness::Measure;
+use retirecraft_ops::Session;
+use retirecraft_ui::ProjectionScreen;
+use retirecraft_ui::i18n::set_lang;
+use serde_json::json;
+
+const TEXT: &str = include_str!("../../../fixtures/households/bench-60.yaml");
+
+fn main() -> Result<(), Box<dyn Error>> {
+    set_lang(craft::i18n::Lang::EN);
+    let household = retirecraft_store::format::decode(TEXT, std::path::Path::new("bench-60.yaml"))?.household;
+    let (id, scenario) = (household.id.clone(), household.scenarios.first().map(|s| s.id.clone()).unwrap_or_default());
+    let mut session = Session::without_store();
+    session.hold(household);
+    // The screen's first run is not timed.
+    let mut screen = ProjectionScreen::new(session, id, scenario);
+    screen.wait();
+    let screen = Rc::new(RefCell::new(screen));
+    let shown = screen.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.window(vec2(1000.0, 1400.0)).idle(4);
+    if screen.borrow().output().is_none() {
+        return Err("the projection screen has no result to draw".into());
+    }
+
+    // One frame of the finished screen: what the redraw costs on its own.
+    Measure { name: "redraw_frame", target_ms: None, warmup: 5, reps: 50 }.run(|_| {
+        fixture.frame(Vec::new());
+        Ok::<_, String>(())
+    })?;
+    // An edit to the redrawn chart: the run, its landing in the screen, and the frame that draws it.
+    Measure { name: "what_if", target_ms: Some(100.0), warmup: 5, reps: 50 }.run(|i| {
+        screen.borrow_mut().set_field("rate", json!(0.15 + f64::from(i % 20) / 100.0));
+        screen.borrow_mut().wait();
+        fixture.frame(Vec::new());
+        if screen.borrow().output().is_none() {
+            return Err("the edited run failed".to_owned());
+        }
+        Ok(())
+    })?;
+    Ok(())
+}

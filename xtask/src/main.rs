@@ -8,7 +8,7 @@
 
 use std::error::Error;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use image::ExtendedColorType;
 use image::codecs::ico::{IcoEncoder, IcoFrame};
@@ -91,8 +91,168 @@ fn icons() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// A bench target: the package it lives in and its name.
+const BENCHES: &[(&str, &str)] = &[("retirecraft-ops", "targets"), ("retirecraft-ui", "what_if")];
+
+/// One measurement a bench printed, in milliseconds.
+struct Measurement {
+    name: String,
+    target_ms: Option<f64>,
+    reps: u32,
+    min: f64,
+    median: f64,
+    max: f64,
+}
+
+impl Measurement {
+    /// Reads a `RESULT` line the benches print (`crates/ops/benches/harness/mod.rs`).
+    fn parse(line: &str) -> Option<Self> {
+        let mut fields = line.strip_prefix("RESULT\t")?.split('\t');
+        let name = fields.next()?.to_owned();
+        let target_ms = fields.next()?.parse().ok();
+        let reps = fields.next()?.parse().ok()?;
+        let mut number = || fields.next()?.parse::<f64>().ok();
+        Some(Measurement { name, target_ms, reps, min: number()?, median: number()?, max: number()? })
+    }
+
+    /// The spread over the repetitions, as a share of the median.
+    fn spread(&self) -> f64 {
+        if self.median > 0.0 { (self.max - self.min) / self.median } else { 0.0 }
+    }
+
+    /// The median against the target: how many times over it is, if it is over.
+    fn miss(&self) -> Option<f64> {
+        self.target_ms.filter(|target| self.median > *target).map(|target| self.median / target)
+    }
+}
+
+/// What `bench` was asked for.
+struct BenchArgs {
+    json: bool,
+    quick: bool,
+    threads: Option<u32>,
+}
+
+fn bench_args(words: impl Iterator<Item = String>) -> Result<BenchArgs, String> {
+    let mut args = BenchArgs { json: false, quick: false, threads: None };
+    let mut words = words;
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--json" => args.json = true,
+            "--quick" => args.quick = true,
+            "--threads" => {
+                let n = words.next().and_then(|n| n.parse().ok()).filter(|n| *n > 0);
+                args.threads = Some(n.ok_or("--threads needs a number above zero")?);
+            }
+            other => return Err(format!("unknown option `{other}`")),
+        }
+    }
+    Ok(args)
+}
+
+/// Runs each bench in release and collects its measurements. Cargo's own output goes to stderr, so `--json` keeps
+/// stdout clean.
+fn run_benches(args: &BenchArgs) -> Result<Vec<Measurement>, String> {
+    let mut all = Vec::new();
+    for (package, bench) in BENCHES {
+        let mut command = Command::new(env!("CARGO"));
+        command.args(["bench", "--locked", "-p", package, "--bench", bench, "--"]);
+        if args.quick {
+            command.arg("--quick");
+        }
+        if let Some(threads) = args.threads {
+            // The rayon pool the Monte Carlo runs on, set to the reference machine's four cores (docs/07 §16.3).
+            command.env("RAYON_NUM_THREADS", threads.to_string());
+        }
+        eprintln!("$ cargo bench -p {package} --bench {bench}");
+        let output = command.stderr(Stdio::inherit()).output().map_err(|e| format!("{bench} could not start: {e}"))?;
+        if !output.status.success() {
+            return Err(format!("{bench} failed ({})", output.status));
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        all.extend(text.lines().filter_map(Measurement::parse));
+    }
+    Ok(all)
+}
+
+/// The plain table: the four targets first, then the lines that explain them.
+fn bench_table(results: &[Measurement], threads: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!(
+        "{:<22} {:>9} {:>5} {:>10} {:>10} {:>10} {:>7}  {}\n",
+        "measurement", "target", "reps", "min ms", "median ms", "max ms", "spread", "against the target"
+    );
+    for m in results {
+        let target = m.target_ms.map_or_else(|| "-".to_owned(), |t| format!("{t} ms"));
+        let verdict = match (m.target_ms, m.miss()) {
+            (None, _) => String::new(),
+            (Some(_), None) => "within".to_owned(),
+            (Some(_), Some(times)) => format!("misses: {times:.1}x the target"),
+        };
+        let _ = writeln!(
+            out,
+            "{:<22} {:>9} {:>5} {:>10.3} {:>10.3} {:>10.3} {:>6.0}%  {verdict}",
+            m.name,
+            target,
+            m.reps,
+            m.min,
+            m.median,
+            m.max,
+            m.spread() * 100.0
+        );
+    }
+    let _ = write!(out, "{threads} threads for Monte Carlo; the median is compared with the target");
+    out
+}
+
+/// The same results as JSON, with what a later regression check needs to pick the right stored figure.
+fn bench_json(results: &[Measurement], threads: usize) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!(
+        "{{\n  \"os\": \"{}\",\n  \"arch\": \"{}\",\n  \"threads\": {threads},\n  \"results\": [",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    for (i, m) in results.iter().enumerate() {
+        let target = m.target_ms.map_or_else(|| "null".to_owned(), |t| t.to_string());
+        let _ = write!(
+            out,
+            "{}\n    {{\"name\": \"{}\", \"target_ms\": {target}, \"reps\": {}, \"min_ms\": {}, \"median_ms\": {}, \"max_ms\": {}, \"spread\": {:.4}}}",
+            if i == 0 { "" } else { "," },
+            m.name,
+            m.reps,
+            m.min,
+            m.median,
+            m.max,
+            m.spread()
+        );
+    }
+    out.push_str("\n  ]\n}");
+    out
+}
+
+/// Measures the four performance targets of docs/07 §14.7: `project` of 60 periods, `what_if` to the redrawn chart,
+/// `monte_carlo` of 1,000 paths and `sustainable_spending` at its defaults. It never asserts a timing (rule 28); the
+/// regression check against a stored figure is a later, separate change.
+fn bench(words: impl Iterator<Item = String>) -> Result<(), String> {
+    let args = bench_args(words)?;
+    let mut results = run_benches(&args)?;
+    // The four targets first, then the lines that explain them; the order within each is the benches'.
+    results.sort_by_key(|m| m.target_ms.is_none());
+    if results.is_empty() {
+        return Err("the benches printed no measurements".to_owned());
+    }
+    let threads = match args.threads {
+        Some(n) => usize::try_from(n).unwrap_or(1),
+        None => std::thread::available_parallelism().map_or(1, usize::from),
+    };
+    println!("{}", if args.json { bench_json(&results, threads) } else { bench_table(&results, threads) });
+    Ok(())
+}
+
 fn main() -> ExitCode {
-    let task = std::env::args().nth(1).unwrap_or_default();
+    let mut words = std::env::args().skip(1);
+    let task = words.next().unwrap_or_default();
     let ok = match task.as_str() {
         "ci" => ci(),
         "icons" => match icons() {
@@ -102,8 +262,15 @@ fn main() -> ExitCode {
                 false
             }
         },
+        "bench" => match bench(words) {
+            Ok(()) => true,
+            Err(e) => {
+                eprintln!("error: bench: {e}");
+                false
+            }
+        },
         _ => {
-            eprintln!("usage: cargo xtask ci | icons");
+            eprintln!("usage: cargo xtask ci | icons | bench [--json] [--quick] [--threads N]");
             false
         }
     };
