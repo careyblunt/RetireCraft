@@ -12,6 +12,7 @@ under the Open Government Licence v3.0 is marked `OGL-UK-3.0` in the Licence col
 | Shared agent rules | `AGENTS.md`, between the `craft-agents` markers | `standards/app-agents.md` in [storytold/craft-contrib](https://github.com/storytold/craft-contrib) at `716548260dbc716d2e8734ed80e575a0365424fc` | No licence stated in that repository | Copied unchanged, as RFC-0072 requires of every Craft repository |
 | Development task runner | `xtask/src/main.rs` | `xtask/src/main.rs` in [mmazzieri/CashCraft](https://github.com/mmazzieri/CashCraft) at `3246298c2c905d31847c6a1b73b0101da5f7f27d`, Copyright (c) 2026 Mauro Mazzieri and the CashCraft contributors | MIT OR Apache-2.0, used under MIT | Adapted: the `ci` task, with a licence check added; the icon tasks are not taken |
 | Workspace lints and tool settings | `Cargo.toml` (`[workspace.lints]`), `clippy.toml`, `rustfmt.toml`, `deny.toml`, `.cargo/config.toml`, `.gitattributes` | The same files in mmazzieri/CashCraft at the same commit | MIT OR Apache-2.0, used under MIT | Adapted |
+| eelozano engine, reference copy | `vendor/eelozano/` (deleted before 1.0) | [eelozano/retirement](https://github.com/eelozano/retirement) at `9fa123d47e57d1d917932e8ee9ee00bbceecff3b`, Copyright (c) 2026 Enrique Lozano | MIT | Copied unchanged for the port (docs/07 Appendix A); never compiled. `data/historical_us.csv` left out (docs/07 §7.5). **Last eelozano commit checked for upstream fixes: `9fa123d`** (docs/07 §16.7) |
 
 ## Assets
 

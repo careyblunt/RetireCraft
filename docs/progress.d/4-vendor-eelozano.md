@@ -1,0 +1,1 @@
+- **M0: eelozano reference copy (#4).** The eelozano/retirement engine at `9fa123d` is in `vendor/eelozano/`, unchanged and never compiled, with its demo household, golden projections and figures skill, for the port issues to adapt from. Its Shiller history data is left out for licence reasons.
