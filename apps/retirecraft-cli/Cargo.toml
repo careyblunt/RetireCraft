@@ -1,0 +1,31 @@
+[package]
+name = "retirecraft-cli"
+description = "RetireCraft command line and MCP server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "retirecraft-cli"
+path = "src/main.rs"
+
+[dependencies]
+craft = { workspace = true, features = ["mcp", "mcp-server"] }
+clap.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winapi-util.workspace = true
+
+# Generators are development dependencies, not part of the binary (RFC-0018 §1.9).
+[dev-dependencies]
+clap_complete.workspace = true
+clap_mangen.workspace = true
+craft-testkit = { workspace = true, features = ["mcp"] }
