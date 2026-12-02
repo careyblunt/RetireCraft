@@ -1,8 +1,8 @@
 //! What the command line and the environment ask for (docs/07 §11.6).
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{language_named, region_is_readable, tr, trf};
 use craft::theme::ModeChoice;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A screen of the app. Only the start view exists in M0; each later screen adds a variant here, and
 /// `RETIRECRAFT_START_VIEW` accepts only the ones that exist.
@@ -63,6 +63,12 @@ pub enum LaunchError {
     UnknownTheme(String),
     /// A `RETIRECRAFT_START_VIEW` that names no screen.
     UnknownView(String),
+    /// A `RETIRECRAFT_LANG` that no catalogue offers.
+    UnknownLanguage(String),
+    /// A `RETIRECRAFT_REGION` that is not a locale tag.
+    UnknownRegion(String),
+    /// A `--screenshot` file that is not a `.png`.
+    NotPng(String),
 }
 
 impl LaunchError {
@@ -76,6 +82,17 @@ impl LaunchError {
             LaunchError::MissingValue(option) => trf("The option {option} needs a value.", &[("option", option)]),
             LaunchError::UnknownTheme(value) => {
                 trf("RETIRECRAFT_THEME is {value}, but it must be light or dark.", &[("value", value)])
+            }
+            LaunchError::UnknownLanguage(value) => trf(
+                "RETIRECRAFT_LANG is {value}, but no translation for it is installed. Use auto, or a language that is.",
+                &[("value", value)],
+            ),
+            LaunchError::UnknownRegion(value) => trf(
+                "RETIRECRAFT_REGION is {value}, but it is not a locale tag such as de-DE. Use auto, or a tag.",
+                &[("value", value)],
+            ),
+            LaunchError::NotPng(path) => {
+                trf("The picture must be saved as a .png file, but the file is {path}.", &[("path", path)])
             }
             LaunchError::UnknownView(value) => {
                 let known: Vec<&str> = View::ALL.iter().map(|view| view.key()).collect();
@@ -91,7 +108,7 @@ impl LaunchError {
 /// Reads the arguments (without the program name) and the environment, `env` being the lookup of a variable.
 ///
 /// # Errors
-/// An option or a variable the app does not take.
+/// An option or a variable the app does not take, a language or region it cannot read, or a picture that is not a `.png`.
 pub fn parse(
     args: impl IntoIterator<Item = String>,
     env: impl Fn(&str) -> Option<String>,
@@ -99,6 +116,12 @@ pub fn parse(
     let var = |name: &str| env(name).map(|value| value.trim().to_owned()).filter(|value| !value.is_empty());
     let mut launch =
         Launch { language: var("RETIRECRAFT_LANG"), region: var("RETIRECRAFT_REGION"), ..Launch::default() };
+    if let Some(language) = &launch.language {
+        language_named(language).ok_or_else(|| LaunchError::UnknownLanguage(language.clone()))?;
+    }
+    if let Some(region) = &launch.region {
+        region_is_readable(region).then_some(()).ok_or_else(|| LaunchError::UnknownRegion(region.clone()))?;
+    }
     if let Some(theme) = var("RETIRECRAFT_THEME") {
         launch.mode = Some(crate::settings::mode_of(&theme).ok_or(LaunchError::UnknownTheme(theme))?);
     }
@@ -109,7 +132,11 @@ pub fn parse(
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--screenshot" => {
-                let path = args.next().ok_or(LaunchError::MissingValue(arg))?;
+                // A value that starts with `-` is the next option, not a file: nothing is written for it.
+                let path = args.next().filter(|path| !path.starts_with('-')).ok_or(LaunchError::MissingValue(arg))?;
+                if !Path::new(&path).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+                    return Err(LaunchError::NotPng(path));
+                }
                 launch.screenshot = Some(PathBuf::from(path));
             }
             _ => return Err(LaunchError::UnknownOption(arg)),

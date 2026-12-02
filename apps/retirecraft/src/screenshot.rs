@@ -18,6 +18,10 @@ const SETTLE: Duration = Duration::from_millis(1500);
 /// The least number of frames before the picture is taken.
 const SETTLE_FRAMES: u32 = 10;
 
+/// How long the window may take to give a picture before the run is given up with an error (a window that never draws, or a
+/// platform that never answers the request, would otherwise hang a script for ever).
+const LIMIT: Duration = Duration::from_secs(30);
+
 /// What came of the capture: `None` until it ends.
 pub type Outcome = Arc<Mutex<Option<Result<(), String>>>>;
 
@@ -29,6 +33,7 @@ pub struct Capture {
     requested: bool,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
     outcome: Outcome,
+    limit: Duration,
 }
 
 impl Capture {
@@ -43,9 +48,17 @@ impl Capture {
                 requested: false,
                 image: Arc::default(),
                 outcome: outcome.clone(),
+                limit: LIMIT,
             },
             outcome,
         )
+    }
+
+    /// The same capture with another time limit, measured from the first frame.
+    #[must_use]
+    pub fn limit(mut self, limit: Duration) -> Self {
+        self.limit = limit;
+        self
     }
 
     /// Called every frame, before it is drawn.
@@ -62,6 +75,13 @@ impl Capture {
             let tree = WindowHost::of(ctx).access_tree(ViewportId::ROOT);
             let result = save(&self.path, &image, tree.as_deref());
             *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else if started.elapsed() >= self.limit {
+            let seconds = self.limit.as_secs().to_string();
+            let mut outcome = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+            if outcome.is_none() {
+                *outcome = Some(Err(trf("No picture was taken within {seconds} seconds.", &[("seconds", &seconds)])));
+            }
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if !self.requested && self.frames >= SETTLE_FRAMES && started.elapsed() >= SETTLE {
             self.requested = true;
@@ -135,5 +155,22 @@ fn walk(nodes: &HashMap<NodeId, &Node>, id: NodeId, focus: NodeId, depth: usize,
     }
     for child in node.children() {
         walk(nodes, *child, focus, depth + usize::from(shown), out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_that_gives_no_picture_in_time_ends_the_run_with_an_error() {
+        let (mut capture, outcome) = {
+            let (capture, outcome) = Capture::new(PathBuf::from("never-written.png"));
+            (capture.limit(Duration::ZERO), outcome)
+        };
+        capture.step(&Context::default());
+        let ended = outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
+        assert!(matches!(ended, Some(Err(message)) if message.contains('0')), "an error is left, not a silent success");
+        assert!(!Path::new("never-written.png").exists());
     }
 }

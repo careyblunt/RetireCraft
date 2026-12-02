@@ -2,6 +2,7 @@
 // No console window behind the app on Windows (release builds).
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use retirecraft::i18n::trf;
 use retirecraft::launch;
 use std::process::ExitCode;
 
@@ -9,14 +10,14 @@ fn main() -> ExitCode {
     let launch = match launch::parse(std::env::args().skip(1), |name| std::env::var(name).ok()) {
         Ok(launch) => launch,
         Err(error) => {
-            eprintln!("{}", error.message());
+            eprintln!("{}", trf("error: {message}", &[("message", &error.message())]));
             return ExitCode::FAILURE;
         }
     };
     match retirecraft::app::run(launch) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("{message}");
+            eprintln!("{}", trf("error: {message}", &[("message", &message)]));
             ExitCode::FAILURE
         }
     }

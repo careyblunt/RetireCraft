@@ -1,9 +1,9 @@
 //! The scan for user-facing text that skipped the translation system (docs/07 §12.2, R14; AGENTS.md rule 16).
 //!
-//! Every string literal in `src/` that holds a letter must stand inside a call of `tr`, `trf` or `trn`, inside a macro
-//! that reads a build-time value (`env!`, `concat!`, `include!`), or be one of the names in [`NOT_TEXT`]: file names, option
-//! names and the other words no person is meant to read as the app's own text. Code after `#[cfg(test)]` is not scanned,
-//! so test modules go last in a file.
+//! Every string literal in `src/` that holds a letter must be the English key of a call of `tr`, `trf` or `trn` (its first
+//! argument; the two forms after the count of `trn`), the argument of a macro that reads a build-time value (`env!`, `include!`), the name of
+//! a `trf` placeholder, or one of the names in [`NOT_TEXT`]: file names, option names and the other words no person is meant
+//! to read as the app's own text. The scan stops at a `#[cfg(test)] mod`, so test modules go last in a file.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -29,6 +29,12 @@ const NOT_TEXT: &[&str] = &[
     "sidebar",
     // The file beside a screenshot, and the developer's dump of its accessibility tree.
     "a11y.txt",
+    // The generated catalogue module, after `OUT_DIR`.
+    "/craft_i18n.rs",
+    // The extension of a picture, and the names of the C locale in a region setting.
+    "png",
+    "c",
+    "posix",
     "selected",
     "disabled",
     "focused",
@@ -38,24 +44,33 @@ const NOT_TEXT: &[&str] = &[
 struct Literal {
     text: String,
     line: usize,
-    /// Inside a call of `tr`, `trf` or `trn`.
+    /// The English key of a `tr`, `trf` or `trn` call: its first argument (the two forms after the count, for `trn`).
     translated: bool,
-    /// Inside a macro that reads a build-time value.
+    /// The argument of a macro that reads a build-time value (`env!`, `include!`, `include_str!`).
     build_time: bool,
+    /// The name of a `{placeholder}`: the first element of a pair in the list that is the second argument of `trf`.
+    placeholder: bool,
 }
 
-/// What an open parenthesis belongs to.
-#[derive(Clone, Copy, Default)]
-struct Paren {
-    translated: bool,
-    build_time: bool,
+impl Literal {
+    /// Text that no translation call or build-time macro stands behind.
+    fn loose(&self) -> bool {
+        !self.translated && !self.build_time && !self.placeholder
+    }
+}
+
+/// An open `(`, `[` or `{`: the call it belongs to (empty when none) and the argument it is on.
+struct Frame {
+    open: char,
+    name: String,
+    arg: usize,
 }
 
 /// The string literals of a source file, up to its test module.
 fn literals(source: &str) -> Vec<Literal> {
     let chars: Vec<char> = source.chars().collect();
     let at = |i: usize| chars.get(i).copied().unwrap_or('\0');
-    let (mut found, mut parens, mut line, mut i) = (Vec::new(), Vec::<Paren>::new(), 1, 0);
+    let (mut found, mut frames, mut line, mut i) = (Vec::new(), Vec::<Frame>::new(), 1, 0);
     while i < chars.len() {
         let c = at(i);
         match c {
@@ -77,7 +92,7 @@ fn literals(source: &str) -> Vec<Literal> {
                 i += 2;
             }
             '#' if at(i + 1) == '[' || (at(i + 1) == '!' && at(i + 2) == '[') => {
-                if source_from(&chars, i).starts_with("#[cfg(test)]") {
+                if starts_test_module(&chars, i) {
                     break;
                 }
                 // An attribute holds no text for people: skip to its closing bracket.
@@ -120,25 +135,25 @@ fn literals(source: &str) -> Vec<Literal> {
             }
             '"' | 'r' | 'b' if starts_string(&chars, i) => {
                 let (text, end, lines) = read_string(&chars, i);
-                let flags = parens.iter().fold(Paren::default(), |all, p| Paren {
-                    translated: all.translated || p.translated,
-                    build_time: all.build_time || p.build_time,
-                });
-                found.push(Literal { text, line, translated: flags.translated, build_time: flags.build_time });
+                found.push(classify(&frames, text, line));
                 line += lines;
                 i = end;
             }
-            '(' => {
+            '(' | '[' | '{' => {
                 let (name, start) = identifier_before(&chars, i);
                 let method = start > 0 && chars.get(start - 1) == Some(&'.');
-                parens.push(Paren {
-                    translated: !method && matches!(name.as_str(), "tr" | "trf" | "trn"),
-                    build_time: matches!(name.as_str(), "env" | "concat" | "include" | "include_str"),
-                });
+                let name = if c == '(' && !method { name } else { String::new() };
+                frames.push(Frame { open: c, name, arg: 0 });
                 i += 1;
             }
-            ')' => {
-                parens.pop();
+            ')' | ']' | '}' => {
+                frames.pop();
+                i += 1;
+            }
+            ',' => {
+                if let Some(top) = frames.last_mut() {
+                    top.arg += 1;
+                }
                 i += 1;
             }
             _ => i += 1,
@@ -147,8 +162,39 @@ fn literals(source: &str) -> Vec<Literal> {
     found
 }
 
-fn source_from(chars: &[char], i: usize) -> String {
-    chars.iter().skip(i).take(16).collect()
+/// Where a literal stands, from the calls around it.
+fn classify(frames: &[Frame], text: String, line: usize) -> Literal {
+    let mut lit = Literal { text, line, translated: false, build_time: false, placeholder: false };
+    let Some(top) = frames.last() else { return lit };
+    if top.open == '(' {
+        match top.name.as_str() {
+            "tr" | "trf" => lit.translated = top.arg == 0,
+            "trn" => lit.translated = matches!(top.arg, 1 | 2),
+            "env" | "include" | "include_str" => lit.build_time = true,
+            // A pair of the list that is the second argument of `trf`: `trf("…", &[("name", value)])`.
+            "" if top.arg == 0 => {
+                let n = frames.len();
+                if let (Some(list), Some(call)) =
+                    (n.checked_sub(2).and_then(|k| frames.get(k)), n.checked_sub(3).and_then(|k| frames.get(k)))
+                {
+                    lit.placeholder = list.open == '[' && call.name == "trf" && call.arg == 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    lit
+}
+
+/// Whether the attribute at `i` is `#[cfg(test)]` on a module: the one place the scan stops. On any other item the
+/// code after it is scanned like the rest.
+fn starts_test_module(chars: &[char], i: usize) -> bool {
+    const ATTRIBUTE: &str = "#[cfg(test)]";
+    let rest: String = chars.iter().skip(i).take(ATTRIBUTE.len() + 24).collect();
+    let Some(after) = rest.strip_prefix(ATTRIBUTE) else { return false };
+    let after = after.trim_start();
+    let after = after.strip_prefix("pub").map_or(after, str::trim_start);
+    after.starts_with("mod ")
 }
 
 /// The identifier that ends just before `i` (past the `!` of a macro call), and where it starts.
@@ -267,7 +313,7 @@ fn has_letters(text: &str) -> bool {
 fn no_user_facing_text_skips_the_translation_system() {
     let loose: Vec<String> = source_literals()
         .into_iter()
-        .filter(|(_, l)| !l.translated && !l.build_time && has_letters(&l.text) && !NOT_TEXT.contains(&l.text.trim()))
+        .filter(|(_, l)| l.loose() && has_letters(&l.text) && !NOT_TEXT.contains(&l.text.trim()))
         .map(|(file, l)| format!("{}:{}: {:?}", file.display(), l.line, l.text))
         .collect();
     assert!(loose.is_empty(), "text outside tr, trf and trn:\n{}", loose.join("\n"));
@@ -291,13 +337,38 @@ fn the_scan_sees_text_that_skips_the_translation_system() {
         mod tests { fn t() { let _ = "after the tests"; } }
     "#;
     let found = literals(sample);
-    let loose: Vec<&str> = found
-        .iter()
-        .filter(|l| !l.translated && !l.build_time && has_letters(&l.text))
-        .map(|l| l.text.as_str())
-        .collect();
+    let loose: Vec<&str> =
+        found.iter().filter(|l| l.loose() && has_letters(&l.text)).map(|l| l.text.as_str()).collect();
     assert_eq!(loose, ["Bare label"]);
     assert!(found.iter().any(|l| l.translated && l.text == "{n} items"), "a plural key is found inside trn");
+}
+
+fn loose_texts(sample: &str) -> Vec<String> {
+    literals(sample).into_iter().filter(|l| l.loose() && has_letters(&l.text)).map(|l| l.text).collect()
+}
+
+#[test]
+fn the_scan_sees_a_literal_passed_as_a_value_of_trf() {
+    let sample = r#"fn f() { let s = trf("Hello {name}", &[("name", "Bob")]); let t = tr("Fine"); }"#;
+    assert_eq!(loose_texts(sample), ["Bob"]);
+}
+
+#[test]
+fn the_scan_sees_text_inside_concat() {
+    let sample = r#"fn f() { let s = concat!("Some ", "text"); let v = env!("CARGO_PKG_VERSION"); }"#;
+    assert_eq!(loose_texts(sample), ["Some ", "text"]);
+}
+
+#[test]
+fn the_scan_goes_on_after_a_test_item_that_is_not_a_module() {
+    let sample = r#"
+        #[cfg(test)]
+        fn helper() {}
+        fn f() { let _ = "after the helper"; }
+        #[cfg(test)]
+        mod tests { fn t() { let _ = "inside the tests"; } }
+    "#;
+    assert_eq!(loose_texts(sample), ["after the helper"]);
 }
 
 #[test]

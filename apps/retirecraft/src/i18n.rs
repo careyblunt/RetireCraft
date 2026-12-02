@@ -57,13 +57,33 @@ pub fn trn(n: u64, one: &'static str, other: &'static str) -> String {
     I18N.trn(lang(), n, one, other)
 }
 
-/// The language a setting names. `auto` (or nothing) is the system's language; a tag no catalogue offers is English.
-/// The region plays no part: language and region are separate settings (docs/07 §12.1, R15).
-pub fn language_of(setting: &str) -> Lang {
+/// The language a setting names, or `None` when it names none: `auto` (or nothing) is the system's language, and a tag no
+/// catalogue offers is no language. The region plays no part: language and region are separate settings (docs/07 §12.1, R15).
+pub fn language_named(setting: &str) -> Option<Lang> {
     let setting = setting.trim();
     if setting.is_empty() || setting.eq_ignore_ascii_case("auto") {
-        I18N.system_lang()
+        Some(I18N.system_lang())
     } else {
-        I18N.match_tag(setting).unwrap_or(Lang::EN)
+        I18N.match_tag(setting)
     }
+}
+
+/// The language a saved setting names; a tag no catalogue offers shows English, for the setting outlives the catalogues.
+pub fn language_of(setting: &str) -> Lang {
+    language_named(setting).unwrap_or(Lang::EN)
+}
+
+/// Whether `setting` reads as a region: `auto`, nothing, the C locale, or a locale tag (`de-DE`, `en_GB.UTF-8`). The
+/// framework turns an unreadable tag into a default region without saying so, so a run that must not guess asks first.
+pub fn region_is_readable(setting: &str) -> bool {
+    let setting = setting.trim();
+    if setting.is_empty() || ["auto", "c", "posix"].iter().any(|word| setting.eq_ignore_ascii_case(word)) {
+        return true;
+    }
+    let tag = setting.split(['.', '@']).next().unwrap_or_default();
+    let mut parts = tag.split(['-', '_']);
+    let language = parts.next().unwrap_or_default();
+    (2..=3).contains(&language.len())
+        && language.chars().all(|c| c.is_ascii_alphabetic())
+        && parts.all(|part| (1..=8).contains(&part.len()) && part.chars().all(|c| c.is_ascii_alphanumeric()))
 }

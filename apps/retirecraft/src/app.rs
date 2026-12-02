@@ -34,8 +34,10 @@ const NAME: &str = "RetireCraft";
 /// The state of the window.
 pub struct App {
     store: SettingsStore<Prefs>,
-    /// Whether the settings could not be read, or cannot be saved: the window says so (rule 15).
-    settings_trouble: bool,
+    /// What happened when the settings opened, said in the language in use: the window shows each (rule 15).
+    notes: Vec<String>,
+    /// Whether the last save of the settings failed.
+    save_failed: bool,
     view: View,
     mode: ModeChoice,
     lang: Lang,
@@ -52,7 +54,15 @@ impl App {
         set_lang(lang);
         set_region(&Region::from_setting(launch.region.as_deref().unwrap_or(&prefs.general.region)));
         let mode = launch.mode.unwrap_or_else(|| prefs.appearance.mode_choice());
-        App { store, settings_trouble: report.has_problems(), view: launch.view, mode, lang, capture: None }
+        App {
+            store,
+            notes: crate::settings::problems(report),
+            save_failed: false,
+            view: launch.view,
+            mode,
+            lang,
+            capture: None,
+        }
     }
 
     /// The root values of every frame: the theme's mode and the text direction of the language.
@@ -90,9 +100,11 @@ impl App {
                 Text::new(tr("There is nothing to organize yet. Households, scenarios and projections will appear here as they are built."))
                     .shade(Shade::Muted)
                     .show(ui);
-                if self.settings_trouble {
-                    Notice::new(Tone::Warn, tr("Your settings could not be fully read, or cannot be saved, so changes to them will not be kept."))
-                        .show(ui);
+                for note in &self.notes {
+                    Notice::new(Tone::Warn, note.clone()).show(ui);
+                }
+                if self.save_failed {
+                    Notice::new(Tone::Warn, tr("Your latest changes to the settings could not be saved. The app will try again.")).show(ui);
                 }
             }
         });
@@ -121,15 +133,19 @@ impl ShellApp for App {
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         let tick = self.store.tick(now);
-        if matches!(tick.status, SaveStatus::Failed(_)) {
-            self.settings_trouble = true;
+        match tick.status {
+            SaveStatus::Failed(_) => self.save_failed = true,
+            SaveStatus::Saved => self.save_failed = false,
+            _ => {}
         }
         tick.next_deadline
     }
 
     fn close_requested(&mut self) -> CloseDecision {
         // A failed save leaves the old file as it was; there is no one to ask at close, and nothing else is unsaved.
-        let _saved = self.store.flush();
+        if let Err(error) = self.store.flush() {
+            eprintln!("{}", trf("Your settings could not be saved: {error}", &[("error", &error.to_string())]));
+        }
         CloseDecision::Close
     }
 

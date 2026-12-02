@@ -3,6 +3,7 @@
 //! Language and region are two settings, each `auto` (the system's) until the user sets it, and neither is ever derived
 //! from the other (docs/07 §12.1, R15). Jurisdiction and currency belong to a household and come with households.
 
+use crate::i18n::{tr, trf, trn};
 use craft::settings::{DocumentMut, LoadReport, Location, MigrateError, Settings, SettingsStore};
 use craft::theme::ModeChoice;
 use serde::{Deserialize, Serialize};
@@ -79,4 +80,41 @@ impl Settings for Prefs {
 /// craft-settings), or, with `persist` off, in memory only, touching no file.
 pub fn open(persist: bool) -> (SettingsStore<Prefs>, LoadReport) {
     SettingsStore::open(if persist { Location::Auto } else { Location::Memory })
+}
+
+/// What to tell the user about the opening of the settings, one sentence for each thing that happened, in the language in
+/// use. Nothing when the settings opened cleanly. The sentences say what is true (rule 15): a damaged file means every
+/// setting is back at its default, and whether changes are saved depends on `read_only`.
+pub fn problems(report: &LoadReport) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(moved) = &report.broken_moved_to {
+        notes.push(trf(
+            "Your settings file could not be read, so every setting is back at its default. The damaged file was moved to {path}, and changes you make from now on are saved.",
+            &[("path", &moved.display().to_string())],
+        ));
+    } else if let Some(damaged) = &report.damaged {
+        notes.push(trf(
+            "Your settings file {path} could not be read, so every setting is back at its default. The file was left where it is.",
+            &[("path", &damaged.display().to_string())],
+        ));
+    }
+    if !report.section_errors.is_empty() {
+        notes.push(trn(
+            u64::try_from(report.section_errors.len()).unwrap_or(u64::MAX),
+            "{n} setting could not be read and was reset to its default.",
+            "{n} settings could not be read and were reset to their defaults.",
+        ));
+    }
+    if report.read_only.is_some() {
+        notes.push(
+            tr("Your settings cannot be saved, so changes you make to them are lost when the app closes.").to_owned(),
+        );
+    }
+    if let Some(warning) = &report.warning {
+        notes.push(trf(
+            "The folder for your settings could not be used, so the standard one is used instead: {reason}",
+            &[("reason", warning)],
+        ));
+    }
+    notes
 }

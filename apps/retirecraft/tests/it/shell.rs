@@ -66,3 +66,30 @@ fn the_keyboard_reaches_the_sidebar_and_moves_the_focus_not_only_a_highlight() {
     assert_eq!(focused.as_deref(), Some(View::Start.title()), "Tab lands on the entry named by its visible label");
     assert!(window.focused().is_some(), "egui's own focus is on it");
 }
+
+#[test]
+fn a_damaged_settings_file_is_said_in_the_window_with_where_it_went() {
+    let _region = region_guard();
+    let folder = std::env::temp_dir().join(format!("retirecraft-shell-damaged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::create_dir_all(&folder);
+    let _ = std::fs::write(folder.join("config.toml"), "this is [not toml");
+    let (store, report) = craft::settings::SettingsStore::<retirecraft::settings::Prefs>::open(
+        craft::settings::Location::Dir(folder.clone()),
+    );
+    let moved = report
+        .broken_moved_to
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let launch = Launch { language: Some("en-US".to_owned()), region: Some("en-US".to_owned()), ..Launch::default() };
+    let mut app = App::new(store, &report, &launch);
+    let (root, host) = (app.root(), app.host());
+    let mut fixture = Fixture::new(move |ui| app.ui(ui));
+    fixture.root(root).host(host).window(vec2(1000.0, 640.0)).idle(4);
+    let shown = labels(&fixture);
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(!moved.is_empty());
+    assert!(shown.iter().any(|label| label.contains(&moved) && label.contains("default")), "{shown:?}");
+}
