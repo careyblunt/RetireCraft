@@ -1,16 +1,17 @@
-// Type shape ported from `crates/engine/src/model/stream.rs` in eelozano/retirement at
+// Ported from `crates/engine/src/model/stream.rs` in eelozano/retirement at
 // 9fa123d47e57d1d917932e8ee9ee00bbceecff3b. Copyright (c) 2026 Enrique Lozano. MIT licence.
 // Changes: `Pension` becomes `DefinedBenefit`; boundaries gain the event variants of docs/07 §5.4;
 // `GrowthRule::Inflation` gains a floor and a cap (C7); streams gain `character` and `class`.
 //
-//! Cash-flow streams and the boundaries that date them (docs/07 §5.4). Behaviour (overlap with a
-//! period, growth) arrives with issue #24, which owns this file; boundary resolution is the
-//! timeline's (#29).
+//! Cash-flow streams and the boundaries that date them (docs/07 §5.4). This file also holds how a
+//! stream accrues in a period: its overlap with the period and how its amount grows. Boundary
+//! resolution is the timeline's (#29).
 
 use serde::{Deserialize, Serialize};
 
 use crate::income::Character;
 use crate::model::ids::{DependantId, EventId, LiabilityId, MilestoneCode, PersonId, StreamId};
+use crate::model::price_level::PriceCurve;
 use crate::time::YearMonth;
 
 /// Whether money comes in or goes out (§5.4).
@@ -160,4 +161,58 @@ pub struct CashFlowStream {
     pub character: Character,
     /// For expenses: whether a guardrail may cut it.
     pub class: SpendingClass,
+}
+
+/// The share of the period `[period_start, period_end)` that the window `[window_start,
+/// window_end)` covers, which is how much of the period's amount a stream accrues. Zero for an empty period or a window that misses it.
+pub fn overlap_fraction(
+    period_start: YearMonth,
+    period_end: YearMonth,
+    window_start: YearMonth,
+    window_end: YearMonth,
+) -> f64 {
+    let period_len = period_start.months_until(period_end);
+    if period_len <= 0 {
+        return 0.0;
+    }
+    let overlap_start = period_start.max(window_start);
+    let overlap_end = period_end.min(window_end);
+    let overlap = overlap_start.months_until(overlap_end).max(0);
+    overlap as f64 / period_len as f64
+}
+
+/// A period's return, compounded to the share of a year the period covers, so a four-month stub
+/// earns four months of growth rather than a full year of it.
+///
+/// A whole period is returned untouched rather than raised to the power 1: the full-year grid is
+/// then exactly the yearly rate. A rate at or below -100% (reachable only as a wild Monte Carlo
+/// draw) would leave a non-positive base, whose fractional power is `NaN`; it is read as a total
+/// loss.
+pub fn compound(rate: f64, fraction: f64) -> f64 {
+    if fraction == 1.0 {
+        return rate;
+    }
+    (1.0 + rate).max(0.0).powf(fraction) - 1.0
+}
+
+/// How much `rule` grows an amount over `years`, starting `from` years after the plan start.
+/// `Inflation` reads the price curve, with each period's yearly rate held between its `floor` and
+/// `cap` where they are given (C7).
+pub fn growth_factor(rule: GrowthRule, prices: &PriceCurve, from: f64, years: f64) -> f64 {
+    match rule {
+        GrowthRule::Inflation { floor, cap } => prices.growth_held(from, years, floor, cap),
+        GrowthRule::Fixed(rate) => (1.0 + rate).powf(years),
+        GrowthRule::None => 1.0,
+    }
+}
+
+/// The month a stream's `growth` compounds from. A defined-benefit amount is its first payment,
+/// so its growth starts there (`resolved_start`), or at the plan start for a benefit already in
+/// payment. Every other stream is in plan-start money. A start that could not be resolved falls
+/// back to the plan start; the stream itself already warns.
+pub fn growth_anchor(kind: StreamKind, resolved_start: Option<YearMonth>, plan_start: YearMonth) -> YearMonth {
+    match kind {
+        StreamKind::General => plan_start,
+        StreamKind::DefinedBenefit => resolved_start.map_or(plan_start, |first_payment| first_payment.max(plan_start)),
+    }
 }
