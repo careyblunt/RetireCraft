@@ -1,0 +1,1 @@
+- Corrects the meaning of `Timeline.end`: the first month after the last death, so the death month is inside the plan.

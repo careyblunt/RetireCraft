@@ -101,7 +101,9 @@ pub struct EventSpan {
 pub struct Timeline {
     /// The plan's first month.
     pub start: YearMonth,
-    /// The month after the plan's last period.
+    /// The first month after the last death, so `[start, end)` holds every month in which someone
+    /// is alive, the death month included. The grid's last period runs on past it to the end of
+    /// that fiscal year (docs/07 §6.6).
     pub end: YearMonth,
     /// Each event's span, clipped to the plan; events entirely before the start are left out.
     pub events: BTreeMap<EventId, EventSpan>,

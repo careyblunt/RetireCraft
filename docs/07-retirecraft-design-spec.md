@@ -800,6 +800,7 @@ pub struct RunControl { pub progress: AtomicU32, pub cancel: AtomicBool }       
 
 - `resolve_timeline` takes the month each debt is cleared, because `DebtCleared` boundaries need it (§5.4). §5.9 first wrote it without that argument.
 - `prepare_run` does the work that happens once per run rather than once per path (§7.1 "Before the first period"). `PreparedRun` is `Sync`, so Monte Carlo shares one across paths, and each path keeps its own copy of pack state.
+- **`Timeline.end`** is the first month after the last death, so the death month is inside the plan and `PlanEnd` is that month. The grid (#24) includes the whole fiscal year of the last death, and its last period runs past `Timeline.end`. Decided in #29; the field's doc comment said "the month after the plan's last period" before. For the same reason an `AtDeath` boundary resolves to the first month after the death month: a stream that ends `AtDeath` includes the death month, and a survivor's stream that starts `AtDeath` begins the month after.
 - `bracket_tax` (Appendix A) arrives with the first pack that needs it, in M2. `index_to` arrived earlier, with the fiscal-year grid (#24), in `model/price_level.rs`.
 
 ---
