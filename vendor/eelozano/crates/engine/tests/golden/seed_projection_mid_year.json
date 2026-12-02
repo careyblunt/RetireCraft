@@ -1,0 +1,2361 @@
+{
+  "snapshots": [
+    {
+      "period": 0,
+      "period_start": {
+        "year": 2026,
+        "month": 9
+      },
+      "balances": {
+        "alex-401k": 416629.51470444567,
+        "jordan-roth": 84046.57613089551,
+        "taxable-brokerage": 166719.85480210566
+      },
+      "income": 83333.33333333333,
+      "income_by_stream": {
+        "alex-salary": 46666.666666666664,
+        "jordan-salary": 36666.666666666664
+      },
+      "expenses": 32000.0,
+      "expenses_by_stream": {
+        "household-spending": 32000.0
+      },
+      "taxes": 7812.376571876941,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 24000.0,
+      "contributions_by_account": {
+        "alex-401k": 8166.666666666666,
+        "jordan-roth": 2500.0,
+        "taxable-brokerage": 13333.333333333332
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 19520.956761456386,
+      "withdrawals": {},
+      "growth": 13395.945637446808,
+      "magi": 75871.3993680685,
+      "net_worth": 667395.9456374468,
+      "deflator": 1.0,
+      "deflator_end": 1.009901634049961
+    },
+    {
+      "period": 1,
+      "period_start": {
+        "year": 2027,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 469672.9888881779,
+        "jordan-roth": 96792.19494319582,
+        "taxable-brokerage": 219846.56558203936
+      },
+      "income": 252475.40851249022,
+      "income_by_stream": {
+        "alex-salary": 141386.22876699452,
+        "jordan-salary": 111089.1797454957
+      },
+      "expenses": 96950.55686879625,
+      "expenses_by_stream": {
+        "household-spending": 96950.55686879625
+      },
+      "taxes": 43643.23444086098,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 72500.0,
+      "contributions_by_account": {
+        "alex-401k": 25000.0,
+        "jordan-roth": 7500.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 39381.61720283299,
+      "withdrawals": {},
+      "growth": 46415.80377596624,
+      "magi": 230162.7666249176,
+      "net_worth": 786311.7494134131,
+      "deflator": 1.009901634049961,
+      "deflator_end": 1.0401986830714598
+    },
+    {
+      "period": 2,
+      "period_start": {
+        "year": 2028,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 526616.4736825771,
+        "jordan-roth": 110268.13771344093,
+        "taxable-brokerage": 276346.8224964988
+      },
+      "income": 260049.67076786494,
+      "income_by_stream": {
+        "alex-salary": 145627.81563000436,
+        "jordan-salary": 114421.85513786058
+      },
+      "expenses": 99859.07357486014,
+      "expenses_by_stream": {
+        "household-spending": 99859.07357486014
+      },
+      "taxes": 45124.09544860176,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 73000.0,
+      "contributions_by_account": {
+        "alex-401k": 25500.0,
+        "jordan-roth": 7500.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 42066.50174440304,
+      "withdrawals": {},
+      "growth": 53919.68447910383,
+      "magi": 237927.67612043145,
+      "net_worth": 913231.4338925169,
+      "deflator": 1.0401986830714598,
+      "deflator_end": 1.0714046435636038
+    },
+    {
+      "period": 3,
+      "period_start": {
+        "year": 2029,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 588239.3697614208,
+        "jordan-roth": 125044.90200442108,
+        "taxable-brokerage": 336434.84572502645
+      },
+      "income": 267851.16089090094,
+      "income_by_stream": {
+        "alex-salary": 149996.65009890453,
+        "jordan-salary": 117854.51079199642
+      },
+      "expenses": 102854.84578210596,
+      "expenses_by_stream": {
+        "household-spending": 102854.84578210596
+      },
+      "taxes": 46501.74778895647,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 74500.0,
+      "contributions_by_account": {
+        "alex-401k": 26500.0,
+        "jordan-roth": 8000.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 43994.567319838505,
+      "withdrawals": {},
+      "growth": 61987.6835983514,
+      "magi": 245463.66958335543,
+      "net_worth": 1049719.1174908683,
+      "deflator": 1.0714046435636038,
+      "deflator_end": 1.1035467828705119
+    },
+    {
+      "period": 4,
+      "period_start": {
+        "year": 2030,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 654838.819741271,
+        "jordan-roth": 140668.3748892744,
+        "taxable-brokerage": 400338.4584285656
+      },
+      "income": 275886.695717628,
+      "income_by_stream": {
+        "alex-salary": 154496.54960187167,
+        "jordan-salary": 121390.1461157563
+      },
+      "expenses": 105940.49115556914,
+      "expenses_by_stream": {
+        "household-spending": 105940.49115556914
+      },
+      "taxes": 47929.290578804765,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 75500.0,
+      "contributions_by_account": {
+        "alex-401k": 27500.0,
+        "jordan-roth": 8000.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 46516.9139832541,
+      "withdrawals": {},
+      "growth": 70626.53556824267,
+      "magi": 253280.34871205335,
+      "net_worth": 1195845.653059111,
+      "deflator": 1.1035467828705119,
+      "deflator_end": 1.1366531863566272
+    },
+    {
+      "period": 5,
+      "period_start": {
+        "year": 2031,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 726199.0847948416,
+        "jordan-roth": 157715.7227704298,
+        "taxable-brokerage": 468299.95053877943
+      },
+      "income": 284163.2965891568,
+      "income_by_stream": {
+        "alex-salary": 159131.4460899278,
+        "jordan-salary": 125031.85049922898
+      },
+      "expenses": 109118.7058902362,
+      "expenses_by_stream": {
+        "household-spending": 109118.7058902362
+      },
+      "taxes": 49570.91490246587,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 76500.0,
+      "contributions_by_account": {
+        "alex-401k": 28000.0,
+        "jordan-roth": 8500.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 48973.6757964547,
+      "withdrawals": {},
+      "growth": 79869.10504493986,
+      "magi": 261887.69654872813,
+      "net_worth": 1352214.758104051,
+      "deflator": 1.1366531863566272,
+      "deflator_end": 1.170752781947326
+    },
+    {
+      "period": 6,
+      "period_start": {
+        "year": 2032,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 803154.2266793139,
+        "jordan-roth": 175739.88368517542,
+        "taxable-brokerage": 540576.9973979918
+      },
+      "income": 292688.19548683154,
+      "income_by_stream": {
+        "alex-salary": 163905.38947262565,
+        "jordan-salary": 128782.80601420587
+      },
+      "expenses": 112392.2670669433,
+      "expenses_by_stream": {
+        "household-spending": 112392.2670669433
+      },
+      "taxes": 51115.90745933672,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 77500.0,
+      "contributions_by_account": {
+        "alex-401k": 29000.0,
+        "jordan-roth": 8500.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 51680.02096055153,
+      "withdrawals": {},
+      "growth": 89756.34965843034,
+      "magi": 270296.0948438357,
+      "net_worth": 1519471.107762481,
+      "deflator": 1.170752781947326,
+      "deflator_end": 1.205875365405746
+    },
+    {
+      "period": 7,
+      "period_start": {
+        "year": 2033,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 896162.7700734503,
+        "jordan-roth": 195325.47902033594,
+        "taxable-brokerage": 617443.6367327642
+      },
+      "income": 301468.84135143645,
+      "income_by_stream": {
+        "alex-salary": 168822.55115680443,
+        "jordan-salary": 132646.29019463205
+      },
+      "expenses": 115764.03507895161,
+      "expenses_by_stream": {
+        "household-spending": 115764.03507895161
+      },
+      "taxes": 50150.64706927083,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 88500.0,
+      "contributions_by_account": {
+        "alex-401k": 39500.0,
+        "jordan-roth": 9000.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 47054.159203214,
+      "withdrawals": {},
+      "growth": 100960.77806406919,
+      "magi": 269516.34231761034,
+      "net_worth": 1708931.8858265504,
+      "deflator": 1.205875365405746,
+      "deflator_end": 1.2420516263679182
+    },
+    {
+      "period": 8,
+      "period_start": {
+        "year": 2034,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 996672.6059731143,
+        "jordan-roth": 216561.97896820118,
+        "taxable-brokerage": 699191.3076652946
+      },
+      "income": 310512.90659197955,
+      "income_by_stream": {
+        "alex-salary": 173887.22769150854,
+        "jordan-salary": 136625.67890047102
+      },
+      "expenses": 119236.95613132016,
+      "expenses_by_stream": {
+        "household-spending": 119236.95613132016
+      },
+      "taxes": 51701.11267370398,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 90500.0,
+      "contributions_by_account": {
+        "alex-401k": 41000.0,
+        "jordan-roth": 9500.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 49074.83778695541,
+      "withdrawals": {},
+      "growth": 112994.0067800596,
+      "magi": 278059.67386950547,
+      "net_worth": 1912425.89260661,
+      "deflator": 1.2420516263679182,
+      "deflator_end": 1.2793131751589557
+    },
+    {
+      "period": 9,
+      "period_start": {
+        "year": 2035,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1104096.5664524068,
+        "jordan-roth": 239015.3303630791,
+        "taxable-brokerage": 786129.9557020407
+      },
+      "income": 319828.293789739,
+      "income_by_stream": {
+        "alex-salary": 179103.84452225384,
+        "jordan-salary": 140724.44926748515
+      },
+      "expenses": 122814.06481525977,
+      "expenses_by_stream": {
+        "household-spending": 122814.06481525977
+      },
+      "taxes": 53543.71355948469,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 91000.0,
+      "contributions_by_account": {
+        "alex-401k": 41500.0,
+        "jordan-roth": 9500.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 52470.51541499456,
+      "withdrawals": {},
+      "growth": 125815.95991091651,
+      "magi": 287937.7807893879,
+      "net_worth": 2129241.8525175266,
+      "deflator": 1.279313175158956,
+      "deflator_end": 1.3176925704137246
+    },
+    {
+      "period": 10,
+      "period_start": {
+        "year": 2036,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1219937.1984221346,
+        "jordan-roth": 263283.9087928835,
+        "taxable-brokerage": 878589.2078891202
+      },
+      "income": 329423.14260343113,
+      "income_by_stream": {
+        "alex-salary": 184476.95985792144,
+        "jordan-salary": 144946.1827455097
+      },
+      "expenses": 126498.48675971756,
+      "expenses_by_stream": {
+        "household-spending": 126498.48675971756
+      },
+      "taxes": 55216.00763844245,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 93000.0,
+      "contributions_by_account": {
+        "alex-401k": 43000.0,
+        "jordan-roth": 10000.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 54708.64820527112,
+      "withdrawals": {},
+      "growth": 139568.46258661174,
+      "magi": 297162.83202755766,
+      "net_worth": 2361810.3151041386,
+      "deflator": 1.3176925704137246,
+      "deflator_end": 1.3572233475261364
+    },
+    {
+      "period": 11,
+      "period_start": {
+        "year": 2037,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1344728.9605219401,
+        "jordan-roth": 290529.0267667157,
+        "taxable-brokerage": 976919.6225900792
+      },
+      "income": 339305.8368815341,
+      "income_by_stream": {
+        "alex-salary": 190011.2686536591,
+        "jordan-salary": 149294.568227875
+      },
+      "expenses": 130293.4413625091,
+      "expenses_by_stream": {
+        "household-spending": 130293.4413625091
+      },
+      "taxes": 56954.64980695196,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 96000.0,
+      "contributions_by_account": {
+        "alex-401k": 44500.0,
+        "jordan-roth": 11500.0,
+        "taxable-brokerage": 40000.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 56057.745712073025,
+      "withdrawals": {},
+      "growth": 154367.29477459672,
+      "magi": 306747.4965840926,
+      "net_worth": 2612177.6098787347,
+      "deflator": 1.3572233475261364,
+      "deflator_end": 1.3979400479519204
+    },
+    {
+      "period": 12,
+      "period_start": {
+        "year": 2038,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1458346.3120150834,
+        "jordan-roth": 319863.9400004485,
+        "taxable-brokerage": 1063769.0186245493
+      },
+      "income": 267938.5091907847,
+      "income_by_stream": {
+        "alex-salary": 114165.1039160735,
+        "jordan-salary": 153773.40527471123
+      },
+      "expenses": 134202.24460338434,
+      "expenses_by_stream": {
+        "household-spending": 134202.24460338434
+      },
+      "taxes": 43825.23546983898,
+      "withdrawal_taxes": 0.0,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 61875.0,
+      "contributions_by_account": {
+        "alex-401k": 26541.666666666668,
+        "jordan-roth": 12000.0,
+        "taxable-brokerage": 23333.333333333336
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 28036.029117561382,
+      "withdrawals": {},
+      "growth": 167926.660761346,
+      "magi": 254400.1309511224,
+      "net_worth": 2841979.270640081,
+      "deflator": 1.3979400479519204,
+      "deflator_end": 1.439878249390478
+    },
+    {
+      "period": 13,
+      "period_start": {
+        "year": 2039,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1540098.328999145,
+        "jordan-roth": 349054.3601459601,
+        "taxable-brokerage": 1123298.8960050503
+      },
+      "income": 158386.6074329526,
+      "income_by_stream": {
+        "jordan-salary": 158386.6074329526
+      },
+      "expenses": 138228.31194148588,
+      "expenses_by_stream": {
+        "household-spending": 138228.31194148588
+      },
+      "taxes": 27630.337602106418,
+      "withdrawal_taxes": 3672.434380538981,
+      "early_withdrawal_penalty": 1020.4958936432603,
+      "drawdown_phase": null,
+      "contributions": 12600.0,
+      "contributions_by_account": {
+        "jordan-roth": 12600.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 10204.958936432602,
+        "jordan-roth": 2326.4575962489757,
+        "taxable-brokerage": 7540.625577957277
+      },
+      "growth": 177944.3566207131,
+      "magi": 185132.88041737466,
+      "net_worth": 3012451.5851501552,
+      "deflator": 1.439878249390478,
+      "deflator_end": 1.4830745968721926
+    },
+    {
+      "period": 14,
+      "period_start": {
+        "year": 2040,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1626960.3509254048,
+        "jordan-roth": 379824.4896544117,
+        "taxable-brokerage": 1186549.625070402
+      },
+      "income": 163138.2056559412,
+      "income_by_stream": {
+        "jordan-salary": 163138.2056559412
+      },
+      "expenses": 142375.16129973048,
+      "expenses_by_stream": {
+        "household-spending": 142375.16129973048
+      },
+      "taxes": 28455.105415136066,
+      "withdrawal_taxes": 3728.767323619153,
+      "early_withdrawal_penalty": 1028.1355867593502,
+      "drawdown_phase": null,
+      "contributions": 12600.0,
+      "contributions_by_account": {
+        "jordan-roth": 12600.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 10281.355867593502,
+        "jordan-roth": 2414.3245322159587,
+        "taxable-brokerage": 7596.380659114954
+      },
+      "growth": 188574.94155898754,
+      "magi": 190947.3368115286,
+      "net_worth": 3193334.4656502185,
+      "deflator": 1.4830745968721926,
+      "deflator_end": 1.5275668347783584
+    },
+    {
+      "period": 15,
+      "period_start": {
+        "year": 2041,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1718852.4043085906,
+        "jordan-roth": 412802.1656968206,
+        "taxable-brokerage": 1253458.6480015577
+      },
+      "income": 168032.35182561944,
+      "income_by_stream": {
+        "jordan-salary": 168032.35182561944
+      },
+      "expenses": 146646.41613872242,
+      "expenses_by_stream": {
+        "household-spending": 146646.41613872242
+      },
+      "taxes": 29451.113988253284,
+      "withdrawal_taxes": 3922.724817729726,
+      "early_withdrawal_penalty": 1073.8061965751951,
+      "drawdown_phase": null,
+      "contributions": 13200.0,
+      "contributions_by_account": {
+        "jordan-roth": 13200.0
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 10738.061965751951,
+        "jordan-roth": 2593.991501739189,
+        "taxable-brokerage": 7933.124833864061
+      },
+      "growth": 199843.93065810564,
+      "magi": 197439.19217521395,
+      "net_worth": 3385113.218006969,
+      "deflator": 1.5275668347783584,
+      "deflator_end": 1.573393839821709
+    },
+    {
+      "period": 16,
+      "period_start": {
+        "year": 2042,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1782868.0517146839,
+        "jordan-roth": 433921.0515813895,
+        "taxable-brokerage": 1299713.667265686
+      },
+      "income": 100959.43805522635,
+      "income_by_stream": {
+        "jordan-salary": 100959.43805522635
+      },
+      "expenses": 151045.80862288407,
+      "expenses_by_stream": {
+        "household-spending": 151045.80862288407
+      },
+      "taxes": 26096.635259421295,
+      "withdrawal_taxes": 15666.09262090714,
+      "early_withdrawal_penalty": 4243.674684297328,
+      "drawdown_phase": null,
+      "contributions": 7991.666666666667,
+      "contributions_by_account": {
+        "jordan-roth": 7991.666666666667
+      },
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 42436.746842973276,
+        "jordan-roth": 10388.978886338344,
+        "taxable-brokerage": 31348.946764429442
+      },
+      "growth": 207572.55838186466,
+      "magi": 173211.51754833327,
+      "net_worth": 3516502.7705617594,
+      "deflator": 1.573393839821709,
+      "deflator_end": 1.6205956550163605
+    },
+    {
+      "period": 17,
+      "period_start": {
+        "year": 2043,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1807149.5280443926,
+        "jordan-roth": 437266.63892774226,
+        "taxable-brokerage": 1316572.1048529714
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 155577.1828815706,
+      "expenses_by_stream": {
+        "household-spending": 155577.1828815706
+      },
+      "taxes": 10147.590107962045,
+      "withdrawal_taxes": 10147.590107962045,
+      "early_withdrawal_penalty": 696.8394056901243,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 83620.72868281492,
+        "jordan-roth": 20351.92368226689,
+        "taxable-brokerage": 61752.120624434305
+      },
+      "growth": 210210.27425286273,
+      "magi": 128443.42173556089,
+      "net_worth": 3560988.2718251063,
+      "deflator": 1.6205956550163603,
+      "deflator_end": 1.6692135246668511
+    },
+    {
+      "period": 18,
+      "period_start": {
+        "year": 2044,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1830571.1445742971,
+        "jordan-roth": 440351.6275815443,
+        "taxable-brokerage": 1332770.5726145513
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 160244.4983680177,
+      "expenses_by_stream": {
+        "household-spending": 160244.4983680177
+      },
+      "taxes": 9793.548994641546,
+      "withdrawal_taxes": 9793.548994641546,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 85879.05829893195,
+        "jordan-roth": 20779.71224511265,
+        "taxable-brokerage": 63379.27681860243
+      },
+      "growth": 212743.1203079334,
+      "magi": 132895.4133251314,
+      "net_worth": 3603693.3447703924,
+      "deflator": 1.6692135246668511,
+      "deflator_end": 1.7192899304068567
+    },
+    {
+      "period": 19,
+      "period_start": {
+        "year": 2045,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1852548.4511919895,
+        "jordan-roth": 443040.3758506974,
+        "taxable-brokerage": 1347879.238876253
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 165051.83331905823,
+      "expenses_by_stream": {
+        "household-spending": 165051.83331905823
+      },
+      "taxes": 10276.629772070008,
+      "withdrawal_taxes": 10276.629772070008,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 88635.60043514374,
+        "jordan-roth": 21321.668392385633,
+        "taxable-brokerage": 65371.19426358464
+      },
+      "growth": 215103.1842396612,
+      "magi": 138004.05146568507,
+      "net_worth": 3643468.0659189397,
+      "deflator": 1.7192899304068567,
+      "deflator_end": 1.7708686283190624
+    },
+    {
+      "period": 20,
+      "period_start": {
+        "year": 2046,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1872903.5121096598,
+        "jordan-roth": 445297.10697513784,
+        "taxable-brokerage": 1361769.051614941
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 170003.38831863,
+      "expenses_by_stream": {
+        "household-spending": 170003.38831863
+      },
+      "taxes": 10765.204255090794,
+      "withdrawal_taxes": 10765.204255090794,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 91473.21648615011,
+        "jordan-roth": 21875.988283178343,
+        "taxable-brokerage": 67419.38780437586
+      },
+      "growth": 217270.1973545036,
+      "magi": 143207.7885116852,
+      "net_worth": 3679969.6706997384,
+      "deflator": 1.7708686283190624,
+      "deflator_end": 1.8239946871686346
+    },
+    {
+      "period": 21,
+      "period_start": {
+        "year": 2047,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1891444.0624363676,
+        "jordan-roth": 447083.56934014667,
+        "taxable-brokerage": 1374300.8047932282
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 175103.48996818892,
+      "expenses_by_stream": {
+        "household-spending": 175103.48996818892
+      },
+      "taxes": 11260.03914642154,
+      "withdrawal_taxes": 11260.03914642154,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 94394.75570498878,
+        "jordan-roth": 22443.073739398962,
+        "taxable-brokerage": 69525.6996702038
+      },
+      "growth": 219222.29498459518,
+      "magi": 148509.4564121526,
+      "net_worth": 3712828.4365697424,
+      "deflator": 1.8239946871686346,
+      "deflator_end": 1.8787145277836936
+    },
+    {
+      "period": 22,
+      "period_start": {
+        "year": 2048,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1908646.570702473,
+        "jordan-roth": 448519.63682836766,
+        "taxable-brokerage": 1385827.946593623
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 180356.59466723457,
+      "expenses_by_stream": {
+        "household-spending": 180356.59466723457
+      },
+      "taxes": 10493.214520771544,
+      "withdrawal_taxes": 10493.214520771544,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 96759.9338961954,
+        "jordan-roth": 22871.295786408195,
+        "taxable-brokerage": 71218.57950538327
+      },
+      "growth": 221015.5267427079,
+      "magi": 153013.48302152063,
+      "net_worth": 3742994.1541244634,
+      "deflator": 1.8787145277836936,
+      "deflator_end": 1.9350759636172044
+    },
+    {
+      "period": 23,
+      "period_start": {
+        "year": 2049,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1923664.5867687766,
+        "jordan-roth": 449413.41655091656,
+        "taxable-brokerage": 1395729.9652029597
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 185767.2925072516,
+      "expenses_by_stream": {
+        "household-spending": 185767.2925072516
+      },
+      "taxes": 10970.796044226701,
+      "withdrawal_taxes": 10970.796044226701,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 99841.12945303542,
+        "jordan-roth": 23462.02162840869,
+        "taxable-brokerage": 73434.9374700123
+      },
+      "growth": 222551.9029496457,
+      "magi": 158495.73673241635,
+      "net_worth": 3768807.968522653,
+      "deflator": 1.9350759636172044,
+      "deflator_end": 1.9931282425257206
+    },
+    {
+      "period": 24,
+      "period_start": {
+        "year": 2050,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1936272.0054117835,
+        "jordan-roth": 449721.6422407173,
+        "taxable-brokerage": 1403844.1181877523
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 191340.3112824692,
+      "expenses_by_stream": {
+        "household-spending": 191340.3112824692
+      },
+      "taxes": 11435.752691229432,
+      "withdrawal_taxes": 11435.752691229432,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 103004.49705388834,
+        "jordan-roth": 24064.279843532306,
+        "taxable-brokerage": 75707.28707625331
+      },
+      "growth": 223805.8612912741,
+      "magi": 164069.75363175222,
+      "net_worth": 3789837.765840253,
+      "deflator": 1.9931282425257206,
+      "deflator_end": 2.052922089801492
+    },
+    {
+      "period": 25,
+      "period_start": {
+        "year": 2051,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1946211.1476368522,
+        "jordan-roth": 449394.87487281207,
+        "taxable-brokerage": 1409985.0433446274
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 197080.52062094325,
+      "expenses_by_stream": {
+        "household-spending": 197080.52062094325
+      },
+      "taxes": 11914.448472503958,
+      "withdrawal_taxes": 11914.448472503958,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 106266.22484116541,
+        "jordan-roth": 24681.563859167996,
+        "taxable-brokerage": 78047.18039308608
+      },
+      "growth": 224748.26910745786,
+      "magi": 169756.67661042738,
+      "net_worth": 3805591.0658542914,
+      "deflator": 2.052922089801492,
+      "deflator_end": 2.114509752495537
+    },
+    {
+      "period": 26,
+      "period_start": {
+        "year": 2052,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1953206.6927940003,
+        "jordan-roth": 448380.8966384705,
+        "taxable-brokerage": 1413955.0970906036
+      },
+      "income": 0.0,
+      "income_by_stream": {},
+      "expenses": 202992.93623957154,
+      "expenses_by_stream": {
+        "household-spending": 202992.93623957154
+      },
+      "taxes": 12403.499574714559,
+      "withdrawal_taxes": 12403.499574714559,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 109627.51548452472,
+        "jordan-roth": 25313.822533390357,
+        "taxable-brokerage": 80455.09779634005
+      },
+      "growth": 225348.05648303774,
+      "magi": 175556.3181104773,
+      "net_worth": 3815542.6865230743,
+      "deflator": 2.114509752495537,
+      "deflator_end": 2.177945045070403
+    },
+    {
+      "period": 27,
+      "period_start": {
+        "year": 2053,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1975113.7409794205,
+        "jordan-roth": 450766.6172941527,
+        "taxable-brokerage": 1428852.8768999286
+      },
+      "income": 36008.69141183067,
+      "income_by_stream": {
+        "ss-alex-social-security": 36008.69141183067
+      },
+      "expenses": 209082.7243267587,
+      "expenses_by_stream": {
+        "household-spending": 209082.7243267587
+      },
+      "taxes": 15410.329632896683,
+      "withdrawal_taxes": 15410.329632896683,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 96024.04965397126,
+        "jordan-roth": 22043.416931525735,
+        "taxable-brokerage": 70416.89596232068
+      },
+      "growth": 227674.91119824527,
+      "magi": 192866.6847145306,
+      "net_worth": 3854733.2351735015,
+      "deflator": 2.177945045070403,
+      "deflator_end": 2.243283396422515
+    },
+    {
+      "period": 28,
+      "period_start": {
+        "year": 2054,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2021396.785450701,
+        "jordan-roth": 458640.0161043642,
+        "taxable-brokerage": 1461591.0879664654
+      },
+      "income": 89013.4851700454,
+      "income_by_stream": {
+        "ss-alex-social-security": 89013.4851700454
+      },
+      "expenses": 215355.20605656147,
+      "expenses_by_stream": {
+        "household-spending": 215355.20605656147
+      },
+      "taxes": 19583.473428771445,
+      "withdrawal_taxes": 19583.473428771445,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 74411.54497499998,
+        "jordan-roth": 16982.434844172316,
+        "taxable-brokerage": 54531.21449610564
+      },
+      "growth": 232819.8486633068,
+      "magi": 215455.10640501895,
+      "net_worth": 3941627.8895215304,
+      "deflator": 2.243283396422515,
+      "deflator_end": 2.310581898315191
+    },
+    {
+      "period": 29,
+      "period_start": {
+        "year": 2055,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2068119.6368712266,
+        "jordan-roth": 466505.50127282913,
+        "taxable-brokerage": 1494607.1523164676
+      },
+      "income": 91683.88972514679,
+      "income_by_stream": {
+        "ss-alex-social-security": 91683.88972514679
+      },
+      "expenses": 221815.86223825836,
+      "expenses_by_stream": {
+        "household-spending": 221815.86223825836
+      },
+      "taxes": 20270.834222177236,
+      "withdrawal_taxes": 20270.834222177236,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 76761.48985011144,
+        "jordan-roth": 17416.615676075893,
+        "taxable-brokerage": 56224.70120909092
+      },
+      "growth": 238007.20767427128,
+      "magi": 222505.57471343136,
+      "net_worth": 4029232.290460523,
+      "deflator": 2.310581898315191,
+      "deflator_end": 2.3798993552646466
+    },
+    {
+      "period": 30,
+      "period_start": {
+        "year": 2056,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2115237.276477898,
+        "jordan-roth": 474352.2234441507,
+        "taxable-brokerage": 1527867.4184688542
+      },
+      "income": 94434.40641690117,
+      "income_by_stream": {
+        "ss-alex-social-security": 94434.40641690117
+      },
+      "expenses": 228470.33810540606,
+      "expenses_by_stream": {
+        "household-spending": 228470.33810540606
+      },
+      "taxes": 20971.14335224957,
+      "withdrawal_taxes": 20971.14335224957,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 79180.02570254015,
+        "jordan-roth": 17860.62900937436,
+        "taxable-brokerage": 57966.42032882831
+      },
+      "growth": 243231.70297112223,
+      "magi": 229738.36638534075,
+      "net_worth": 4117456.9183909027,
+      "deflator": 2.3798993552646466,
+      "deflator_end": 2.4512963359225863
+    },
+    {
+      "period": 31,
+      "period_start": {
+        "year": 2057,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2162694.9022378274,
+        "jordan-roth": 482167.3999591606,
+        "taxable-brokerage": 1561331.146050635
+      },
+      "income": 97267.43860940823,
+      "income_by_stream": {
+        "ss-alex-social-security": 97267.43860940823
+      },
+      "expenses": 235324.44824856828,
+      "expenses_by_stream": {
+        "household-spending": 235324.44824856828
+      },
+      "taxes": 21693.39761163212,
+      "withdrawal_taxes": 21693.39761163212,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 0.0,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 81673.66365436467,
+        "jordan-roth": 18315.715396141008,
+        "taxable-brokerage": 59761.02820027379
+      },
+      "growth": 248486.93710749963,
+      "magi": 237165.3106910694,
+      "net_worth": 4206193.448247624,
+      "deflator": 2.4512963359225863,
+      "deflator_end": 2.5248352260002638
+    },
+    {
+      "period": 32,
+      "period_start": {
+        "year": 2058,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2161802.816419757,
+        "jordan-roth": 499462.0640847393,
+        "taxable-brokerage": 1626380.3748557954
+      },
+      "income": 100185.46176769046,
+      "income_by_stream": {
+        "ss-alex-social-security": 100185.46176769046
+      },
+      "expenses": 242384.18169602533,
+      "expenses_by_stream": {
+        "household-spending": 242384.18169602533
+      },
+      "taxes": 29604.415669692597,
+      "withdrawal_taxes": 12183.361190744941,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 87914.42692023689,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 129970.1101176987,
+        "jordan-roth": 9773.505998374283,
+        "taxable-brokerage": 32059.519481950952
+      },
+      "growth": 253254.94271069235,
+      "magi": 271300.97250699427,
+      "net_worth": 4287645.255360291,
+      "deflator": 2.5248352260002638,
+      "deflator_end": 2.6005802827802715
+    },
+    {
+      "period": 33,
+      "period_start": {
+        "year": 2059,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2157303.4499467276,
+        "jordan-roth": 517345.75997472677,
+        "taxable-brokerage": 1694035.8655522072
+      },
+      "income": 103191.0256207212,
+      "income_by_stream": {
+        "ss-alex-social-security": 103191.0256207212
+      },
+      "expenses": 249655.70714690612,
+      "expenses_by_stream": {
+        "household-spending": 249655.70714690612
+      },
+      "taxes": 30490.599704224343,
+      "withdrawal_taxes": 12332.434241682542,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 91215.3087096944,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 133308.74030623777,
+        "jordan-roth": 10153.674815159407,
+        "taxable-brokerage": 33492.86610900883
+      },
+      "growth": 257995.10134377598,
+      "magi": 279689.4662321401,
+      "net_worth": 4368685.075473662,
+      "deflator": 2.600580282780272,
+      "deflator_end": 2.6785976912636804
+    },
+    {
+      "period": 34,
+      "period_start": {
+        "year": 2060,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2149158.3851466295,
+        "jordan-roth": 535784.5476578551,
+        "taxable-brokerage": 1764221.3071302755
+      },
+      "income": 106286.75638934285,
+      "income_by_stream": {
+        "ss-alex-social-security": 106286.75638934285
+      },
+      "expenses": 257145.3783613133,
+      "expenses_by_stream": {
+        "household-spending": 257145.3783613133
+      },
+      "taxes": 31360.936930334137,
+      "withdrawal_taxes": 12553.300877763784,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 94205.39082736803,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 136468.10895318782,
+        "jordan-roth": 10597.86660685087,
+        "taxable-brokerage": 35153.58334226294
+      },
+      "growth": 262698.7233634002,
+      "magi": 288180.3954480354,
+      "net_worth": 4449164.23993476,
+      "deflator": 2.6785976912636804,
+      "deflator_end": 2.758955622001591
+    },
+    {
+      "period": 35,
+      "period_start": {
+        "year": 2061,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2136857.841857485,
+        "jordan-roth": 554832.0197219221,
+        "taxable-brokerage": 1837151.8877974951
+      },
+      "income": 109475.35908102313,
+      "income_by_stream": {
+        "ss-alex-social-security": 109475.35908102313
+      },
+      "expenses": 264859.73971215275,
+      "expenses_by_stream": {
+        "household-spending": 264859.73971215275
+      },
+      "taxes": 32289.233481106232,
+      "withdrawal_taxes": 12783.333205138038,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 97689.01750666498,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 139889.14033470183,
+        "jordan-roth": 11021.453245746816,
+        "taxable-brokerage": 36763.02053178449
+      },
+      "growth": 267351.1235543752,
+      "magi": 297032.7024778616,
+      "net_worth": 4528841.749376902,
+      "deflator": 2.758955622001591,
+      "deflator_end": 2.8417242906616385
+    },
+    {
+      "period": 36,
+      "period_start": {
+        "year": 2062,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2120099.031301749,
+        "jordan-roth": 574498.8571098199,
+        "taxable-brokerage": 1912902.3646654906
+      },
+      "income": 112759.61985345381,
+      "income_by_stream": {
+        "ss-alex-social-security": 112759.61985345381
+      },
+      "expenses": 272805.5319035173,
+      "expenses_by_stream": {
+        "household-spending": 272805.5319035173
+      },
+      "taxes": 33234.8495854865,
+      "withdrawal_taxes": 13025.676159186532,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 101272.88350035473,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 143346.7639997046,
+        "jordan-roth": 11467.925226679505,
+        "taxable-brokerage": 38466.072409163455
+      },
+      "growth": 271939.26533570484,
+      "magi": 306123.13447286264,
+      "net_worth": 4607500.253077059,
+      "deflator": 2.8417242906616385,
+      "deflator_end": 2.9269760193814878
+    },
+    {
+      "period": 37,
+      "period_start": {
+        "year": 2063,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2098567.7425070936,
+        "jordan-roth": 594794.4303198879,
+        "taxable-brokerage": 1991544.2170263014
+      },
+      "income": 116142.40844905743,
+      "income_by_stream": {
+        "ss-alex-social-security": 116142.40844905743
+      },
+      "expenses": 280989.69786062284,
+      "expenses_by_stream": {
+        "household-spending": 280989.69786062284
+      },
+      "taxes": 34195.73720357866,
+      "withdrawal_taxes": 13262.404219973643,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 104955.39758919549,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 146833.64107411,
+        "jordan-roth": 11939.100825049181,
+        "taxable-brokerage": 40270.284715982685
+      },
+      "growth": 276449.1633913653,
+      "magi": 315454.0881051722,
+      "net_worth": 4684906.389853283,
+      "deflator": 2.9269760193814878,
+      "deflator_end": 3.0147852999629325
+    },
+    {
+      "period": 38,
+      "period_start": {
+        "year": 2064,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2072292.9899105923,
+        "jordan-roth": 615658.2491703046,
+        "taxable-brokerage": 2072911.6617536852
+      },
+      "income": 119626.68070252916,
+      "income_by_stream": {
+        "ss-alex-social-security": 119626.68070252916
+      },
+      "expenses": 289419.38879644155,
+      "expenses_by_stream": {
+        "household-spending": 289419.38879644155
+      },
+      "taxes": 35120.15414751666,
+      "withdrawal_taxes": 13512.390095706302,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 108173.59497459246,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 150008.27855731215,
+        "jordan-roth": 12501.562476981817,
+        "taxable-brokerage": 42403.02120713314
+      },
+      "growth": 280869.37322272616,
+      "magi": 324845.9164167415,
+      "net_worth": 4760862.900834582,
+      "deflator": 3.0147852999629325,
+      "deflator_end": 3.1052288589618207
+    },
+    {
+      "period": 39,
+      "period_start": {
+        "year": 2065,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2040618.2074887648,
+        "jordan-roth": 637154.4491729258,
+        "taxable-brokerage": 2157262.246716369
+      },
+      "income": 123215.48112360504,
+      "income_by_stream": {
+        "ss-alex-social-security": 123215.48112360504
+      },
+      "expenses": 298101.9704603348,
+      "expenses_by_stream": {
+        "household-spending": 298101.9704603348
+      },
+      "taxes": 36121.05397165113,
+      "withdrawal_taxes": 13747.996681527995,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 112015.83729246445,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 153517.05433112365,
+        "jordan-roth": 13034.160290208267,
+        "taxable-brokerage": 44456.328687047295
+      },
+      "growth": 285179.54585185664,
+      "magi": 334665.9157793273,
+      "net_worth": 4835034.90337806,
+      "deflator": 3.1052288589618207,
+      "deflator_end": 3.198385724730675
+    },
+    {
+      "period": 40,
+      "period_start": {
+        "year": 2066,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 2003635.5010978319,
+        "jordan-roth": 659203.0589505987,
+        "taxable-brokerage": 2244361.6231823093
+      },
+      "income": 126911.94555731319,
+      "income_by_stream": {
+        "ss-alex-social-security": 126911.94555731319
+      },
+      "expenses": 307045.0295741448,
+      "expenses_by_stream": {
+        "household-spending": 307045.0295741448
+      },
+      "taxes": 37068.490278599056,
+      "withdrawal_taxes": 13991.61073886796,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 115289.16426490196,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 156616.79601924695,
+        "jordan-roth": 13676.667133203111,
+        "taxable-brokerage": 46908.111142969974
+      },
+      "growth": 289366.85414810065,
+      "magi": 344510.4838108745,
+      "net_worth": 4907200.18323074,
+      "deflator": 3.198385724730675,
+      "deflator_end": 3.2943372964725954
+    },
+    {
+      "period": 41,
+      "period_start": {
+        "year": 2067,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1960611.6462529262,
+        "jordan-roth": 681875.3749260209,
+        "taxable-brokerage": 2334494.4448732105
+      },
+      "income": 130719.30392403259,
+      "income_by_stream": {
+        "ss-alex-social-security": 130719.30392403259
+      },
+      "expenses": 316256.3804613692,
+      "expenses_by_stream": {
+        "household-spending": 316256.3804613692
+      },
+      "taxes": 38090.01914541962,
+      "withdrawal_taxes": 14205.420203472226,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 119264.01792248999,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 160089.05422154945,
+        "jordan-roth": 14281.679090558093,
+        "taxable-brokerage": 49256.36237063948
+      },
+      "growth": 293408.3785041645,
+      "magi": 354811.14069814637,
+      "net_worth": 4976981.466052158,
+      "deflator": 3.2943372964725954,
+      "deflator_end": 3.3931674153667735
+    },
+    {
+      "period": 42,
+      "period_start": {
+        "year": 2068,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1911725.9019759705,
+        "jordan-roth": 705063.9580522821,
+        "taxable-brokerage": 2427327.7080523665
+      },
+      "income": 134640.88304175358,
+      "income_by_stream": {
+        "ss-alex-social-security": 134640.88304175358
+      },
+      "expenses": 325744.07187521027,
+      "expenses_by_stream": {
+        "household-spending": 325744.07187521027
+      },
+      "taxes": 39049.82556916059,
+      "withdrawal_taxes": 14450.60398450202,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 122538.22789080789,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 163032.0487202786,
+        "jordan-roth": 15022.109010687347,
+        "taxable-brokerage": 52098.856671643436
+      },
+      "growth": 297289.1164310707,
+      "magi": 365095.79657464137,
+      "net_worth": 5044117.568080619,
+      "deflator": 3.3931674153667735,
+      "deflator_end": 3.494962437827777
+    },
+    {
+      "period": 43,
+      "period_start": {
+        "year": 2069,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1856745.2734852904,
+        "jordan-roth": 728737.6349307447,
+        "taxable-brokerage": 2522787.981167828
+      },
+      "income": 138680.10953300618,
+      "income_by_stream": {
+        "ss-alex-social-security": 138680.10953300618
+      },
+      "expenses": 335516.39403146657,
+      "expenses_by_stream": {
+        "household-spending": 335516.39403146657
+      },
+      "taxes": 39999.47623609973,
+      "withdrawal_taxes": 14673.24312269437,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 125771.44091947174,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 165844.12154786484,
+        "jordan-roth": 15820.001813991406,
+        "taxable-brokerage": 55171.63737269715
+      },
+      "growth": 300989.0822377976,
+      "magi": 375578.15783351974,
+      "net_worth": 5108270.889583863,
+      "deflator": 3.494962437827777,
+      "deflator_end": 3.59981131096261
+    },
+    {
+      "period": 44,
+      "period_start": {
+        "year": 2070,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1795451.5587348067,
+        "jordan-roth": 752854.4049749315,
+        "taxable-brokerage": 2620761.538467625
+      },
+      "income": 142840.5128189964,
+      "income_by_stream": {
+        "ss-alex-social-security": 142840.5128189964
+      },
+      "expenses": 345581.8858524106,
+      "expenses_by_stream": {
+        "household-spending": 345581.8858524106
+      },
+      "taxes": 40948.19517636005,
+      "withdrawal_taxes": 14891.649026501073,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 128940.64399203405,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 168497.45144974103,
+        "jordan-roth": 16683.908481362672,
+        "taxable-brokerage": 58508.20827866488
+      },
+      "growth": 304486.18080326857,
+      "magi": 386258.4973371688,
+      "net_worth": 5169067.502177363,
+      "deflator": 3.59981131096261,
+      "deflator_end": 3.7078056502914887
+    },
+    {
+      "period": 45,
+      "period_start": {
+        "year": 2071,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1728362.4019164394,
+        "jordan-roth": 777230.2550019247,
+        "taxable-brokerage": 2720627.9555832
+      },
+      "income": 147125.72820356628,
+      "income_by_stream": {
+        "ss-alex-social-security": 85823.34145208033,
+        "ss-survivor-jordan": 61302.38675148595
+      },
+      "expenses": 355949.3424279829,
+      "expenses_by_stream": {
+        "household-spending": 355949.3424279829
+      },
+      "taxes": 41787.57819825983,
+      "withdrawal_taxes": 15116.185925266916,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 131054.85830181072,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 170287.09995113063,
+        "jordan-roth": 17745.86907979784,
+        "taxable-brokerage": 62578.223391743326
+      },
+      "growth": 307764.3027468725,
+      "magi": 396775.5283876582,
+      "net_worth": 5226220.612501564,
+      "deflator": 3.7078056502914887,
+      "deflator_end": 3.8190398198002335
+    },
+    {
+      "period": 46,
+      "period_start": {
+        "year": 2072,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1654681.2476824343,
+        "jordan-roth": 801923.092209472,
+        "taxable-brokerage": 2822615.483376456
+      },
+      "income": 151539.50004967325,
+      "income_by_stream": {
+        "ss-survivor-jordan": 151539.50004967325
+      },
+      "expenses": 366627.82270082243,
+      "expenses_by_stream": {
+        "household-spending": 366627.82270082243
+      },
+      "taxes": 42705.120296920955,
+      "withdrawal_taxes": 15384.303505278003,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 133981.58154391003,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 172479.70545904903,
+        "jordan-roth": 18767.101488757176,
+        "taxable-brokerage": 66546.63600026008
+      },
+      "growth": 310792.65371486475,
+      "magi": 407790.52941966406,
+      "net_worth": 5279219.823268362,
+      "deflator": 3.8190398198002335,
+      "deflator_end": 3.9336110143942404
+    },
+    {
+      "period": 47,
+      "period_start": {
+        "year": 2073,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1575158.4656921811,
+        "jordan-roth": 826694.7357631093,
+        "taxable-brokerage": 2925895.24537889
+      },
+      "income": 156085.68505116345,
+      "income_by_stream": {
+        "ss-survivor-jordan": 156085.68505116345
+      },
+      "expenses": 377626.6573818471,
+      "expenses_by_stream": {
+        "household-spending": 377626.6573818471
+      },
+      "taxes": 43484.04215999358,
+      "withdrawal_taxes": 15938.282422408673,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 135629.61046577332,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 173573.1464203925,
+        "jordan-roth": 20030.78561426784,
+        "taxable-brokerage": 71421.08245601364
+      },
+      "growth": 313553.63805649255,
+      "magi": 418541.6770911537,
+      "net_worth": 5327748.4468341805,
+      "deflator": 3.9336110143942404,
+      "deflator_end": 4.051619344826068
+    },
+    {
+      "period": 48,
+      "period_start": {
+        "year": 2074,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1489900.5341926804,
+        "jordan-roth": 851427.1125630421,
+        "taxable-brokerage": 3030052.859460347
+      },
+      "income": 160768.25560269837,
+      "income_by_stream": {
+        "ss-survivor-jordan": 160768.25560269837
+      },
+      "expenses": 388955.4571033025,
+      "expenses_by_stream": {
+        "household-spending": 388955.4571033025
+      },
+      "taxes": 44203.21147735643,
+      "withdrawal_taxes": 16535.919719623198,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 136970.3013645375,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 174217.6719049873,
+        "jordan-roth": 21410.41479172734,
+        "taxable-brokerage": 76762.32628124334
+      },
+      "growth": 316022.4723598473,
+      "magi": 429356.99324471655,
+      "net_worth": 5371380.50621607,
+      "deflator": 4.051619344826068,
+      "deflator_end": 4.17316792517085
+    },
+    {
+      "period": 49,
+      "period_start": {
+        "year": 2075,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1399090.5921785063,
+        "jordan-roth": 875980.530740519,
+        "taxable-brokerage": 3134586.28690652
+      },
+      "income": 165591.30327077932,
+      "income_by_stream": {
+        "ss-survivor-jordan": 165591.30327077932
+      },
+      "expenses": 400624.12081640156,
+      "expenses_by_stream": {
+        "household-spending": 400624.12081640156
+      },
+      "taxes": 44862.8238913639,
+      "withdrawal_taxes": 17184.003359955364,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 137953.75316598892,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 174347.55612168237,
+        "jordan-roth": 22920.037238612724,
+        "taxable-brokerage": 82628.04807668892
+      },
+      "growth": 318172.5450464596,
+      "magi": 440214.1116121821,
+      "net_worth": 5409657.409825546,
+      "deflator": 4.17316792517085,
+      "deflator_end": 4.298362962925975
+    },
+    {
+      "period": 50,
+      "period_start": {
+        "year": 2076,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1303001.6696375632,
+        "jordan-roth": 900190.2590364476,
+        "taxable-brokerage": 3238891.125076028
+      },
+      "income": 170559.0423689027,
+      "income_by_stream": {
+        "ss-survivor-jordan": 170559.0423689027
+      },
+      "expenses": 412642.8444408936,
+      "expenses_by_stream": {
+        "household-spending": 412642.8444408936
+      },
+      "taxes": 45465.696800193575,
+      "withdrawal_taxes": 17890.27164496401,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 138523.8210077729,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 173889.21029081184,
+        "jordan-roth": 24575.764792871574,
+        "taxable-brokerage": 89084.5237884867
+      },
+      "growth": 319975.14279666357,
+      "magi": 451088.45008124906,
+      "net_worth": 5442083.053750039,
+      "deflator": 4.298362962925975,
+      "deflator_end": 4.427313851813755
+    },
+    {
+      "period": 51,
+      "period_start": {
+        "year": 2077,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1203236.6712192385,
+        "jordan-roth": 923646.5533306298,
+        "taxable-brokerage": 3341451.5586474086
+      },
+      "income": 175675.81363996983,
+      "income_by_stream": {
+        "ss-survivor-jordan": 175675.81363996983
+      },
+      "expenses": 425022.1297741205,
+      "expenses_by_stream": {
+        "household-spending": 425022.1297741205
+      },
+      "taxes": 45815.214065207496,
+      "withdrawal_taxes": 18879.59810913173,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 137158.07048816455,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 171608.4667985984,
+        "jordan-roth": 26600.404377760526,
+        "taxable-brokerage": 96952.65902298738
+      },
+      "growth": 321413.25964658475,
+      "magi": 461354.1085641781,
+      "net_worth": 5468334.783197277,
+      "deflator": 4.427313851813755,
+      "deflator_end": 4.560133267368168
+    },
+    {
+      "period": 52,
+      "period_start": {
+        "year": 2078,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 1100436.2993640786,
+        "jordan-roth": 946113.665758814,
+        "taxable-brokerage": 3441360.2760106158
+      },
+      "income": 180946.0880491689,
+      "income_by_stream": {
+        "ss-survivor-jordan": 180946.0880491689
+      },
+      "expenses": 437772.79366734414,
+      "expenses_by_stream": {
+        "household-spending": 437772.79366734414
+      },
+      "taxes": 46056.03693343662,
+      "withdrawal_taxes": 19947.643655419746,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 135195.13159766723,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 168505.7832417315,
+        "jordan-roth": 28807.18346511007,
+        "taxable-brokerage": 105569.77584476073
+      },
+      "growth": 322458.20048783324,
+      "magi": 471510.8456579745,
+      "net_worth": 5487910.241133508,
+      "deflator": 4.560133267368168,
+      "deflator_end": 4.696937265389213
+    },
+    {
+      "period": 53,
+      "period_start": {
+        "year": 2079,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 996649.6939272397,
+        "jordan-roth": 967006.1804372598,
+        "taxable-brokerage": 3536394.9169654488
+      },
+      "income": 186374.47069064397,
+      "income_by_stream": {
+        "ss-survivor-jordan": 186374.47069064397
+      },
+      "expenses": 450905.9774773644,
+      "expenses_by_stream": {
+        "household-spending": 450905.9774773644
+      },
+      "taxes": 46395.839201594485,
+      "withdrawal_taxes": 21730.07887459703,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 131004.3213528665,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 163295.07329239094,
+        "jordan-roth": 31514.04366739247,
+        "taxable-brokerage": 116118.22902852882
+      },
+      "growth": 323067.89618475264,
+      "magi": 481151.0665773426,
+      "net_worth": 5500050.791329948,
+      "deflator": 4.696937265389213,
+      "deflator_end": 4.837845383350889
+    },
+    {
+      "period": 54,
+      "period_start": {
+        "year": 2080,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 891548.5176147848,
+        "jordan-roth": 986456.9166775293,
+        "taxable-brokerage": 3626962.283596947
+      },
+      "income": 191965.7048113633,
+      "income_by_stream": {
+        "ss-survivor-jordan": 191965.7048113633
+      },
+      "expenses": 464433.1568016854,
+      "expenses_by_stream": {
+        "household-spending": 464433.1568016854
+      },
+      "taxes": 45869.85129912941,
+      "withdrawal_taxes": 22409.839474742155,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 127775.60178554356,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 158334.20956919098,
+        "jordan-roth": 34009.947884976325,
+        "taxable-brokerage": 125993.14583526792
+      },
+      "growth": 323254.2298487477,
+      "magi": 490666.48412215407,
+      "net_worth": 5504967.7178892605,
+      "deflator": 4.837845383350889,
+      "deflator_end": 4.9829807448514165
+    },
+    {
+      "period": 55,
+      "period_start": {
+        "year": 2081,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 787628.8480625072,
+        "jordan-roth": 1003916.9875273174,
+        "taxable-brokerage": 3710925.5297071612
+      },
+      "income": 197724.6759557042,
+      "income_by_stream": {
+        "ss-survivor-jordan": 197724.6759557042
+      },
+      "expenses": 478366.151505736,
+      "expenses_by_stream": {
+        "household-spending": 478366.151505736
+      },
+      "taxes": 44863.780961361685,
+      "withdrawal_taxes": 22364.271943499836,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 122129.93391983354,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 150947.81421797493,
+        "jordan-roth": 36946.8556472471,
+        "taxable-brokerage": 137610.58664615997
+      },
+      "growth": 323008.9039191071,
+      "magi": 499199.5434448414,
+      "net_worth": 5502471.365296986,
+      "deflator": 4.9829807448514165,
+      "deflator_end": 5.132470167196959
+    },
+    {
+      "period": 56,
+      "period_start": {
+        "year": 2082,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 685948.1307230849,
+        "jordan-roth": 1019081.9812013883,
+        "taxable-brokerage": 3787024.207304847
+      },
+      "income": 203656.41623437533,
+      "income_by_stream": {
+        "ss-survivor-jordan": 203656.41623437533
+      },
+      "expenses": 492717.13605090807,
+      "expenses_by_stream": {
+        "household-spending": 492717.13605090807
+      },
+      "taxes": 43659.626178775274,
+      "withdrawal_taxes": 21685.339110001216,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 115827.77177389813,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 142637.6579138612,
+        "jordan-roth": 40063.794297970635,
+        "taxable-brokerage": 150018.8937834682
+      },
+      "growth": 322303.29992763454,
+      "magi": 507519.480923194,
+      "net_worth": 5492054.31922932,
+      "deflator": 5.132470167196959,
+      "deflator_end": 5.286444272212868
+    },
+    {
+      "period": 57,
+      "period_start": {
+        "year": 2083,
+        "month": 1
+      },
+      "balances": {
+        "alex-401k": 612586.3507154516,
+        "jordan-roth": 1072339.0311667402,
+        "taxable-brokerage": 4008051.477665481
+      },
+      "income": 87402.54530058608,
+      "income_by_stream": {
+        "ss-survivor-jordan": 87402.54530058608
+      },
+      "expenses": 211457.77088851473,
+      "expenses_by_stream": {
+        "household-spending": 211457.77088851473
+      },
+      "taxes": 9028.667384670947,
+      "withdrawal_taxes": 331.08031295332876,
+      "early_withdrawal_penalty": 0.0,
+      "drawdown_phase": null,
+      "contributions": 0.0,
+      "contributions_by_account": {},
+      "employer_match": 0.0,
+      "one_time_contributions": 0.0,
+      "required_distributions": 107179.39542548201,
+      "surplus": 0.0,
+      "withdrawals": {
+        "alex-401k": 109938.3980334264,
+        "jordan-roth": 4857.985016066943,
+        "taxable-brokerage": 18287.50992310623
+      },
+      "growth": 334006.4332909524,
+      "magi": 260377.67017477396,
+      "net_worth": 5692976.859547673,
+      "deflator": 5.286444272212868,
+      "deflator_end": 5.445037600379254
+    }
+  ],
+  "warnings": [
+    {
+      "EarlyWithdrawalPenalty": {
+        "period": 13
+      }
+    }
+  ],
+  "streams": [
+    {
+      "id": "alex-salary",
+      "name": "Alex salary",
+      "direction": "Income"
+    },
+    {
+      "id": "jordan-salary",
+      "name": "Jordan salary",
+      "direction": "Income"
+    },
+    {
+      "id": "household-spending",
+      "name": "Household spending",
+      "direction": "Expense"
+    },
+    {
+      "id": "ss-alex-social-security",
+      "name": "Alex's Social Security",
+      "direction": "Income"
+    },
+    {
+      "id": "ss-survivor-jordan",
+      "name": "Jordan's survivor Social Security",
+      "direction": "Income"
+    }
+  ],
+  "one_time": []
+}
