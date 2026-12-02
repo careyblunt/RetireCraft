@@ -156,6 +156,8 @@ pub(crate) struct DebtTrack {
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedConversion {
     pub(crate) index: usize,
+    /// The month its start resolved to.
+    pub(crate) start: YearMonth,
     pub(crate) first: usize,
     pub(crate) last: usize,
     pub(crate) from: Option<usize>,
@@ -787,6 +789,7 @@ pub fn prepare_run(
                 match conversion_periods(&periods, start, end) {
                     Some((first, last)) => conversions.push(ResolvedConversion {
                         index: i,
+                        start,
                         first,
                         last,
                         from: named_account(plan, Some(&c.from), &mut warnings),

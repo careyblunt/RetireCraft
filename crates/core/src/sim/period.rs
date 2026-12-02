@@ -603,7 +603,8 @@ fn run_period(
     let mut liabilities = BTreeMap::new();
     for d in &run.debts {
         if d.schedule.start < p.end {
-            liabilities.insert(d.liability.id.clone(), d.schedule.balance_at(p.end));
+            // No payment falls after the plan's end, so the balance stops moving there.
+            liabilities.insert(d.liability.id.clone(), d.schedule.balance_at(p.end.min(run.timeline.end)));
         }
     }
     if acc.shortfall > 0.0 {
@@ -711,10 +712,13 @@ fn forced_withdrawal(run: &PreparedRun, co: &Coord, i: usize, amount: f64, acc: 
 /// Step 2: each account's contributions for the period, through the pack's `contribute` (ported
 /// `allowed_contributions` and `employer_match`, without the limits, which are the pack's).
 ///
-/// A `ScaleContribution` factor scales flat amounts only. A percentage of earnings already follows
-/// the earnings, scaled or not, and so does the employer's share, which is a percentage of the
-/// salary; the match reads the member's percentage after the factor (§5.9, Appendix E 16). An
-/// owner who has retired gets no employer share, as in eelozano.
+/// A `ScaleContribution` factor scales the member's contribution, whatever its kind: a flat amount
+/// times the factor, or a percentage of earnings times the factor, on the salary after any
+/// `ScaleStream`. The employer's share is never scaled by it: a fixed share follows the salary,
+/// and a match follows the member's amount after the factor. So a pause (a factor of 0) stops the
+/// member's contribution and the match, while a fixed employer share goes on (§5.9, Appendix E 16,
+/// the Orchestrator's ruling on #49). An owner who has retired gets no employer share, as in
+/// eelozano.
 fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc: &mut Acc, st: &mut PathState) {
     let plan = &run.plan;
     let n = plan.accounts.len();
@@ -748,24 +752,21 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
         }
         let account = &owner_account.account;
         let active = overlap_fraction(p.start, p.end, c.start, c.end);
-        let amount = match &c.rule {
-            ContributionRule::FlatAmount { amount, growth } => {
-                amount.max(0.0)
-                    * grown(*growth, &run.prices, 0.0, years_elapsed)
-                    * active
-                    * p.fraction
-                    * factor(&account.id, from, to)
-            }
-            ContributionRule::PercentOfEarnings { percent, step_up } => {
-                let working = working(&account.owner);
-                if working <= 0.0 {
-                    0.0
-                } else {
-                    let salary = acc.salary.get(&account.owner).copied().unwrap_or(0.0);
-                    escalated(*percent, *step_up, c.start, p.start).max(0.0) * salary * (active / working).min(1.0)
+        let amount = factor(&account.id, from, to)
+            * match &c.rule {
+                ContributionRule::FlatAmount { amount, growth } => {
+                    amount.max(0.0) * grown(*growth, &run.prices, 0.0, years_elapsed) * active * p.fraction
                 }
-            }
-        };
+                ContributionRule::PercentOfEarnings { percent, step_up } => {
+                    let working = working(&account.owner);
+                    if working <= 0.0 {
+                        0.0
+                    } else {
+                        let salary = acc.salary.get(&account.owner).copied().unwrap_or(0.0);
+                        escalated(*percent, *step_up, c.start, p.start).max(0.0) * salary * (active / working).min(1.0)
+                    }
+                }
+            };
         if let (Some(e), Some(s)) = (employee.get_mut(c.account), span.get_mut(c.account)) {
             *e += amount;
             let last = to.add_months(-1);
@@ -996,14 +997,13 @@ fn conversions(run: &PreparedRun, co: &Coord, years_elapsed: f64, acc: &mut Acc,
             ConversionRule::Fixed { amount, growth } => {
                 amount.max(0.0) * grown(*growth, &run.prices, 0.0, years_elapsed)
             }
-            // A leading stub is not one of the years: it converts the yearly slice times its
-            // fraction, and the spread then runs `years` whole fiscal years.
+            // Pro rata on time across exactly `years` years from the conversion's start: each period
+            // converts the yearly slice times the share of a year it holds of that window, so a
+            // spread that starts mid-year ends mid-year and always adds up to `total`.
             ConversionRule::Spread { total, years } => {
-                let stub = run.periods.get(rc.first).is_some_and(|f| f.fraction < 1.0);
-                let k = p.index.saturating_sub(rc.first);
-                let whole_years_before = if stub { k.saturating_sub(1) } else { k };
-                let in_spread = (stub && k == 0) || whole_years_before < *years as usize;
-                if in_spread && *years > 0 { total.max(0.0) / f64::from(*years) * p.fraction } else { 0.0 }
+                let window_end = rc.start.add_months(i64::from(*years) * 12);
+                let inside = p.start.max(rc.start).months_until(p.end.min(window_end)).max(0) as f64;
+                if *years > 0 { total.max(0.0) / f64::from(*years) * inside / 12.0 } else { 0.0 }
             }
             ConversionRule::FillTarget { target, person } => {
                 let fill = Fill { from: &from, to: &to, target, person: person.as_ref() };

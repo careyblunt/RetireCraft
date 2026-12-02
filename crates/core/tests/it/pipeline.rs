@@ -1020,10 +1020,9 @@ fn part_time_work_scales_earnings_and_contributions() {
     assert_close(p1.balances["pension"], 104_000.0, "half-time pension");
 }
 
-/// A percentage of earnings follows the scaled salary once: `ScaleContribution` does not scale it
-/// again, and the relief the pack gives reaches tax on the scaled amount.
-#[test]
-fn a_percentage_of_earnings_is_scaled_once() {
+/// 8% of earnings into a pension with a 5% employer share and a match of half the member's
+/// percentage up to `match_up_to`, on a salary of 40,000, with `effects` from the plan's start.
+fn percent_plan(match_up_to: f64, effects: Vec<Effect>) -> Plan {
     let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2030, 1), 70)]);
     let mut pension = account("pension", "a", PRETAX, 0.0, None, AllocationRef::FixedRate(0.0));
     pension.policy.contributions.push(Contribution {
@@ -1033,18 +1032,28 @@ fn a_percentage_of_earnings_is_scaled_once() {
         start: StreamBoundary::PlanStart,
         end: StreamBoundary::PlanEnd,
     });
-    pension.policy.employer = Some(EmployerRule { fixed_percent: 0.05, tiers: vec![] });
+    let tiers =
+        if match_up_to > 0.0 { vec![MatchTier { employee_percent: match_up_to, match_percent: 0.5 }] } else { vec![] };
+    pension.policy.employer = Some(EmployerRule { fixed_percent: 0.05, tiers });
     plan.accounts.push(pension);
     plan.streams.push(salary("a", 40_000.0, StreamBoundary::PlanEnd));
-    plan.events.push(event(
-        "part-time",
-        StreamBoundary::PlanStart,
-        vec![
-            Effect::ScaleStream { stream: "salary".into(), factor: 0.5 },
-            Effect::ScaleContribution { account: "pension".into(), factor: 0.5 },
-        ],
-    ));
-    let projection = run(&ledger(), &plan).expect("the plan runs");
+    plan.events.push(event("change", StreamBoundary::PlanStart, effects));
+    plan
+}
+
+fn halve_salary() -> Effect {
+    Effect::ScaleStream { stream: "salary".into(), factor: 0.5 }
+}
+
+fn scale_pension(factor: f64) -> Effect {
+    Effect::ScaleContribution { account: "pension".into(), factor }
+}
+
+/// Part-time work on a percentage of earnings needs only `ScaleStream`: the contribution and the
+/// employer's share follow the halved salary, and the relief reaches tax on the scaled amount.
+#[test]
+fn part_time_on_a_percentage_of_earnings_follows_the_salary() {
+    let projection = run(&ledger(), &percent_plan(0.0, vec![halve_salary()])).expect("the plan runs");
 
     // Salary 40,000 × 0.5 = 20,000. The member pays 8% × 20,000 = 1,600 and the employer
     // 5% × 20,000 = 1,000. Relief 20% × 1,600 = 320, so tax is 20% × (20,000 − 10,000) − 320 =
@@ -1053,6 +1062,34 @@ fn a_percentage_of_earnings_is_scaled_once() {
     assert_close(p0.contributions - p0.employer, 1_600.0, "the member's 8%");
     assert_close(p0.employer, 1_000.0, "the employer's 5%");
     assert_close(p0.taxes, 1_680.0, "tax after 320 of relief");
+}
+
+/// `ScaleContribution` scales the member's percentage on top of a scaled salary; the employer's
+/// fixed share is not scaled by it.
+#[test]
+fn scale_contribution_scales_a_percentage_on_top() {
+    let projection =
+        run(&ledger(), &percent_plan(0.0, vec![halve_salary(), scale_pension(0.5)])).expect("the plan runs");
+
+    // Salary 20,000. The member pays 8% × 0.5 × 20,000 = 800; the employer 5% × 20,000 = 1,000.
+    // Relief 20% × 800 = 160, so tax is 2,000 − 160 = 1,840.
+    let p0 = &projection.periods[0];
+    assert_close(p0.contributions - p0.employer, 800.0, "the member's scaled 8%");
+    assert_close(p0.employer, 1_000.0, "the employer's 5%, unscaled");
+    assert_close(p0.taxes, 1_840.0, "tax after 160 of relief");
+}
+
+/// A pause (factor 0) stops the member's contribution and the match; the employer's fixed share
+/// goes on (rule 15: the factor is never silently ignored).
+#[test]
+fn a_contribution_pause_stops_the_member_and_the_match() {
+    let projection = run(&FlatPack::new(), &percent_plan(0.05, vec![scale_pension(0.0)])).expect("the plan runs");
+
+    // The member pays 8% × 40,000 × 0 = 0, so the match (half of up to 5%) is 0. The fixed share
+    // is 5% × 40,000 = 2,000.
+    let p0 = &projection.periods[0];
+    assert_close(p0.contributions - p0.employer, 0.0, "the member pauses");
+    assert_close(p0.employer, 2_000.0, "only the fixed share");
 }
 
 /// An owner past retirement gets no employer share, even with earnings from a bridge job (ported
@@ -1375,12 +1412,16 @@ fn debt_payments_stop_at_the_end_of_the_plan() {
     // 2026 pays twelve months; 2027 pays January and February only.
     assert_close(projection.periods[0].expenses_by_stream["mortgage"], 12_000.0, "a whole year");
     assert_close(projection.periods[1].expenses_by_stream["mortgage"], 2_000.0, "two months");
+    // The balance stops with the payments: 60,000 − 12,000 − 2,000 = 46,000 owed at the end, not
+    // the 36,000 a full year of 2027 payments would leave.
+    assert_close(projection.periods[1].liabilities["mortgage"], 46_000.0, "the balance at the end");
 }
 
-/// A spread that starts in a stub period: the stub converts the yearly slice times its fraction
-/// and is not one of the years. A conversion that ends before it starts is reported.
+/// A spread converts pro rata on time across exactly its years from its start, so one that starts
+/// mid-year ends mid-year and adds up to its total. A conversion that ends before it starts is
+/// reported.
 #[test]
-fn a_spread_conversion_does_not_count_a_leading_stub_as_a_year() {
+fn a_spread_conversion_is_pro_rata_over_its_years() {
     let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 7), 75)]);
     plan.start = ym(2026, 7);
     plan.accounts.push(account("pension", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
@@ -1405,12 +1446,14 @@ fn a_spread_conversion_does_not_count_a_leading_stub_as_a_year() {
     ));
     let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
 
-    // The yearly slice is 30,000 / 3 = 10,000. July to December 2026 is half a year: 5,000. Then
-    // 10,000 in each of 2027, 2028 and 2029, and nothing in 2030.
-    let converted: Vec<f64> = projection.periods.iter().take(5).map(|s| s.converted).collect();
-    for (got, want) in converted.iter().zip([5_000.0, 10_000.0, 10_000.0, 10_000.0, 0.0]) {
+    // The yearly slice is 30,000 / 3 = 10,000 over July 2026 to June 2029. July to December 2026
+    // is half a year: 5,000. Then 10,000 in 2027 and 2028, January to June 2029 is 5,000, and
+    // nothing after.
+    let converted: Vec<f64> = projection.periods.iter().map(|s| s.converted).collect();
+    for (got, want) in converted.iter().zip([5_000.0, 10_000.0, 10_000.0, 5_000.0, 0.0]) {
         assert_close(*got, want, &format!("{converted:?}"));
     }
+    assert_close(converted.iter().sum(), 30_000.0, "the spread adds up to its total");
     assert!(codes(&projection).contains(&"conversion_ends_before_start"), "{:?}", codes(&projection));
 }
 
