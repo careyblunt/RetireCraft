@@ -1,0 +1,1 @@
+- M1: timeline resolution (#29): `resolve_timeline` with every boundary variant, cycle detection, clipping and the `dependants_not_in_tax` warning, `Timeline::resolve`, and `lower_events` turning events into streams, dated factors and one-time items.
