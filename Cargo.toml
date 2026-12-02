@@ -48,6 +48,10 @@ retirecraft-core = { path = "crates/core" }
 retirecraft-money = { path = "crates/money" }
 retirecraft-flat = { path = "crates/juris-test" }
 retirecraft-icon = { path = "crates/icon" }
+retirecraft-store = { path = "crates/store" }
+retirecraft-ops = { path = "crates/ops" }
+retirecraft-charts = { path = "crates/charts" }
+retirecraft-ui = { path = "crates/ui-egui" }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # storytold/craft-libs, all crates at one `rev` merged on its `main` (AGENTS.md rule 10).
@@ -55,6 +59,11 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 # the ones craft-libs pins at the new `rev`. Crates turn on the facade's features they use.
 craft = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
 craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
+# The theme's tokens on their own, for `retirecraft-charts`, which depends on egui and craft-theme only so it can move
+# to craft-libs unchanged (docs/07 §4.2, §11.4). The same crate the facade re-exports as `craft::theme`.
+craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
+# egui itself, for `retirecraft-charts`: the storytold fork through `[patch.crates-io]` below.
+egui = { version = "0.37", default-features = false }
 # Settings types (apps/retirecraft); the household model (crates/core).
 serde = { version = "1", features = ["derive"] }
 # Household files (crates/store): YAML (enums as one-key maps), errors that name the YAML path, a hash of each file for

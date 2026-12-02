@@ -1,0 +1,17 @@
+[package]
+name = "retirecraft-charts"
+description = "Chart widgets on egui, drawn in craft-theme's tokens: the fan of percentile bands over time (docs/07 §11.4). Written to move to craft-libs unchanged."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# egui and craft-theme only (docs/07 §4.2, R1): no RetireCraft crate, and nothing from craft-ui.
+[dependencies]
+craft-theme = { workspace = true }
+egui = { workspace = true }
+
+[lints]
+workspace = true

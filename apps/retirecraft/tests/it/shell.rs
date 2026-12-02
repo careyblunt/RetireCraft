@@ -93,3 +93,25 @@ fn a_damaged_settings_file_is_said_in_the_window_with_where_it_went() {
     assert!(!moved.is_empty());
     assert!(shown.iter().any(|label| label.contains(&moved) && label.contains("default")), "{shown:?}");
 }
+
+#[test]
+fn the_sidebar_opens_the_projection_screen() {
+    let _region = region_guard();
+    let mut window = window("en-US");
+    let entry = window.by_label(View::Projection.title());
+    assert!(entry.is_some(), "the sidebar has an entry for the projection");
+    if let Some(entry) = entry {
+        window.click(&entry).idle(4);
+    }
+    // The projection runs on its own thread while the window keeps drawing.
+    for _ in 0..600 {
+        if !window.tree().with_role(Role::Node(AccessRole::Image)).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.idle(1);
+    }
+    let images = window.tree().with_role(Role::Node(AccessRole::Image));
+    assert!(!images.is_empty(), "the projection screen shows its chart");
+    assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");
+}

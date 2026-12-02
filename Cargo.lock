@@ -5393,7 +5393,17 @@ name = "retirecraft"
 version = "0.0.0"
 dependencies = [
  "craft",
+ "retirecraft-ops",
+ "retirecraft-ui",
  "serde",
+]
+
+[[package]]
+name = "retirecraft-charts"
+version = "0.0.0"
+dependencies = [
+ "craft-theme",
+ "egui",
 ]
 
 [[package]]
@@ -5405,7 +5415,10 @@ dependencies = [
  "clap_mangen",
  "craft",
  "craft-testkit",
+ "retirecraft-money",
+ "retirecraft-ops",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "winapi-util",
 ]
@@ -5451,6 +5464,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "retirecraft-ops"
+version = "0.0.0"
+dependencies = [
+ "retirecraft-core",
+ "retirecraft-flat",
+ "retirecraft-money",
+ "retirecraft-ops",
+ "retirecraft-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "retirecraft-store"
 version = "0.0.0"
 dependencies = [
@@ -5466,6 +5494,17 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "retirecraft-ui"
+version = "0.0.0"
+dependencies = [
+ "craft",
+ "retirecraft-charts",
+ "retirecraft-money",
+ "retirecraft-ops",
+ "serde_json",
 ]
 
 [[package]]

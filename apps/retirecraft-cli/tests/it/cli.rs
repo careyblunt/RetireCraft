@@ -40,8 +40,8 @@ fn usage_errors_exit_2_with_the_message_on_stderr_only() {
 }
 
 #[test]
-fn json_is_refused_until_a_command_has_json_output() {
-    // No command prints a result yet, so `--json` is a flag nothing takes: refused, stdout empty.
+fn json_is_refused_where_no_result_is_printed() {
+    // `--json` belongs to `project`; before a subcommand, or on `mcp`, it is refused, with stdout empty.
     for words in [&["--json", "mcp"][..], &["mcp", "--json"]] {
         let outcome = run(&args(words), b"");
         assert_eq!(outcome.code, 2, "{words:?}");
