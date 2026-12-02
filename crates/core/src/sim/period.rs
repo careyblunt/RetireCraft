@@ -31,6 +31,7 @@ use crate::pack_data::PackState;
 use crate::property::property_value_at;
 use crate::returns::ReturnModel;
 use crate::solve::{DrawAccount, Settlement, add_parts};
+use crate::spending::GuardState;
 use crate::time::YearMonth;
 
 use super::projection::{OneTimeInfo, PeriodSnapshot, Projection, StreamInfo};
@@ -53,6 +54,8 @@ struct PathState {
     reported: BTreeSet<String>,
     one_time: Vec<OneTimeInfo>,
     lines: Vec<StreamInfo>,
+    /// What the spending rule remembers on this path (§7.9).
+    guard: GuardState,
 }
 
 impl PathState {
@@ -234,6 +237,7 @@ pub(crate) fn run_path(run: &PreparedRun, returns: &dyn ReturnModel, path: u64) 
         reported: BTreeSet::new(),
         one_time: Vec::new(),
         lines: run.lines.clone(),
+        guard: GuardState::default(),
     };
     let mut periods = Vec::with_capacity(run.periods.len());
     for p in &run.periods {
@@ -319,6 +323,8 @@ fn run_period(
     let years_elapsed = plan.start.months_until(p.start) as f64 / 12.0;
     let rates = returns.returns_for(p.index, path);
     let mut acc = Acc::default();
+    // The portfolio the spending rule measures: the balances as the period opens (§7.9).
+    let portfolio_start: f64 = st.accounts.iter().map(|a| a.balance).sum();
 
     // Step 1: streams, event flows and scaling, and debt payments.
     let streams: Vec<ResolvedStream> = run.streams.iter().chain(st.annuity_streams.iter()).cloned().collect();
@@ -489,7 +495,22 @@ fn run_period(
         }
     }
 
-    // Step 8: the spending rule is #33's; a plan with one was warned about when it was prepared.
+    // Step 8: the spending rule cuts the discretionary expense lines by the level its measure
+    // gives for this period (§7.9). Essential lines, debt payments and one-time outflows are not
+    // discretionary streams, so they are never cut.
+    let mut spending_cut = 0.0;
+    if let Some(rule) = &run.guardrail {
+        spending_cut = rule.level(&mut st.guard, p.index, portfolio_start);
+        if spending_cut > 0.0 {
+            for (id, amount) in &mut acc.expenses_by_stream {
+                if rule.discretionary.contains(id) {
+                    let less = *amount * spending_cut;
+                    *amount -= less;
+                    acc.expenses -= less;
+                }
+            }
+        }
+    }
 
     // Step 9: settle.
     let base_tax = rules.tax(&co.ctx(&st.state), &acc.income).total;
@@ -655,7 +676,7 @@ fn run_period(
         withdrawals: acc.withdrawals,
         converted: acc.converted,
         conversion_tax: acc.conversion_tax,
-        spending_cut: 0.0,
+        spending_cut,
         shortfall: acc.shortfall,
         fees: acc.fees,
         growth: acc.growth,

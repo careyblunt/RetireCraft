@@ -51,7 +51,7 @@ use crate::pack_data::{PackEffects, PackState};
 use crate::property::{Property, Purchase, SaleOutcome, purchase, sale_outcome, sale_payoffs, secured_on};
 use crate::returns::{ResolvedStress, ReturnModel, ScriptedReturns, StressStart, stress_price_level};
 use crate::solve::DrawAccount;
-use crate::spending::SpendingRule;
+use crate::spending::{self, GuardrailRun};
 use crate::time::{FiscalYear, YearMonth};
 use crate::timeline::{Timeline, TimelineEntry, TimelineItem, resolve_timeline_with_warnings};
 
@@ -214,6 +214,9 @@ pub struct PreparedRun {
     pub(crate) warnings: Vec<Warning>,
     /// Every income and spending line known before the first period.
     pub(crate) lines: Vec<StreamInfo>,
+    /// The scenario's spending rule, ready to act (§7.9); `None` with no rule, or one that cannot
+    /// act, which is a warning.
+    pub(crate) guardrail: Option<GuardrailRun>,
 }
 
 impl PreparedRun {
@@ -754,9 +757,6 @@ pub fn prepare_run(
         Some(id) => named_account(plan, Some(id), &mut warnings),
         None => plan.accounts.iter().position(|a| a.account.role == Role::Taxable),
     };
-    if !matches!(plan.spending_rule, SpendingRule::None) {
-        push_warning(&mut warnings, warning("spending_rule_not_applied", None, serde_json::Value::Null));
-    }
 
     // Moves, annuity purchases and conversions.
     let mut moves = Vec::new();
@@ -907,7 +907,7 @@ pub fn prepare_run(
         _ => RangeInclusive::new(1, 0),
     };
     let roles = pack.kinds().iter().map(|k| (k.id.clone(), k.role)).collect();
-    Ok(PreparedRun {
+    let mut run = PreparedRun {
         plan: plan.clone(),
         pack: pack.id(),
         rules,
@@ -943,7 +943,12 @@ pub fn prepare_run(
         roles,
         warnings,
         lines,
-    })
+        guardrail: None,
+    };
+    // The spending rule measures a path against the deterministic projection of this run, which
+    // needs the rest of the run built (§7.9).
+    spending::attach(&mut run);
+    Ok(run)
 }
 
 /// A borrowed return model, so a caller's `&dyn ReturnModel` can sit inside `ScriptedReturns`.
