@@ -1,0 +1,93 @@
+//! A hostile-input sweep over MCP messages (docs/07 §14.5): damaged and adversarial input never
+//! panics, never hangs, and gets only JSON on stdout.
+
+use std::io::Cursor;
+use std::sync::Arc;
+
+use craft::mcp::roots::Roots;
+use craft_testkit::hostile::{HammerConfig, hammer};
+use craft_testkit::temp::TempDir;
+use serde_json::{Value, json};
+
+use crate::support::request;
+
+fn serve(dir: &std::path::Path, input: &[u8]) -> Vec<u8> {
+    let roots = Roots::required(&[dir.to_path_buf()], &[dir.to_path_buf()]).unwrap();
+    let mut out = Vec::new();
+    retirecraft_cli::mcp::serve(roots, &mut Cursor::new(input.to_vec()), &mut out).unwrap();
+    out
+}
+
+/// Every line out is one JSON-RPC reply or a batch of them.
+fn assert_only_json_rpc(out: &[u8]) {
+    for line in String::from_utf8_lossy(out).lines() {
+        let value: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("not JSON ({e}): {line}"));
+        let replies = value.as_array().cloned().unwrap_or_else(|| vec![value]);
+        for reply in replies {
+            assert_eq!(reply["jsonrpc"], "2.0", "{line}");
+            assert!(reply.get("result").is_some() || reply.get("error").is_some(), "{line}");
+        }
+    }
+}
+
+fn seed() -> String {
+    [
+        request(1, "initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}})),
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".to_owned(),
+        request(2, "tools/list", json!({})),
+        request(3, "tools/call", json!({"name": "project", "arguments": {"path": "../../etc/passwd"}})),
+        request(4, "resources/read", json!({"uri": "file:///etc/passwd"})),
+        "[{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"prompts/list\"}]\n".to_owned(),
+    ]
+    .concat()
+}
+
+#[test]
+fn damaged_messages_never_panic_and_only_json_comes_back() {
+    let dir = Arc::new(TempDir::new("sweep").unwrap());
+    let shared = Arc::clone(&dir);
+    hammer(&HammerConfig::new("mcp messages", 1500), seed().as_bytes(), move |bytes| {
+        let out = serve(shared.path(), bytes);
+        assert_only_json_rpc(&out);
+    });
+}
+
+#[test]
+fn adversarial_messages_are_answered_or_refused() {
+    let dir = TempDir::new("adversarial").unwrap();
+    let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let huge = format!("{}\n", "x".repeat(3 << 20));
+    let many_batch = format!("[{}]\n", vec!["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}"; 1001].join(","));
+    let cases: Vec<Vec<u8>> = vec![
+        format!("{deep}\n").into_bytes(),
+        huge.into_bytes(),
+        many_batch.into_bytes(),
+        b"\xff\xfe\x00 not utf-8\n".to_vec(),
+        b"\n\n\n   \n".to_vec(),
+        b"null\n".to_vec(),
+        b"{}\n".to_vec(),
+        b"[]\n".to_vec(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":{\"a\":1},\"method\":\"ping\"}\n".to_vec(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":1.5e999,\"method\":\"ping\"}\n".to_vec(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":42}\n".to_vec(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":{\"x\":1}}}\n".to_vec(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"..\\\\..\\\\x\",\"arguments\":[1]}}\n".to_vec(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"completion/complete\",\"params\":{}}\n".to_vec(),
+    ];
+    for case in &cases {
+        assert_only_json_rpc(&serve(dir.path(), case));
+    }
+}
+
+#[test]
+fn a_valid_request_after_hostile_ones_is_still_answered() {
+    let dir = TempDir::new("after").unwrap();
+    let mut input = b"\xff\xff\n{\"broken\n[[[[\n".to_vec();
+    input.extend_from_slice(request(7, "tools/list", json!({})).as_bytes());
+    let out = serve(dir.path(), &input);
+    let answered = String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .any(|v| v["id"] == 7 && v["result"]["tools"] == json!([]));
+    assert!(answered, "{}", String::from_utf8_lossy(&out));
+}

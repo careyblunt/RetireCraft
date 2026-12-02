@@ -31,6 +31,14 @@ dbg_macro = "warn"
 # Each crate added to the workspace is listed here, and each new dependency gets an
 # ATTRIBUTION.md row in the same PR. storytold/craft-libs crates all use one `rev`.
 [workspace.dependencies]
+# CLI conventions (RFC-0018): clap derive, thiserror, generated completions and man pages.
+clap = { version = "4", features = ["derive"] }
+clap_complete = "4"
+clap_mangen = "0.2"
+serde_json = "1"
+thiserror = "2"
+# A safe wrapper over a file's link count, which `std` does not offer on Windows (RFC-0015 §1.8).
+winapi-util = "0.1"
 
 # storytold/craft-libs, all crates at one `rev` merged on its `main` (AGENTS.md rule 10).
 # Moving the `rev` is its own PR, which also moves the fork revs in [patch.crates-io] below to
