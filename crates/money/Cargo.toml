@@ -1,0 +1,24 @@
+[package]
+name = "retirecraft-money"
+description = "Currencies, and writing and reading money amounts for a formatting region, on CLDR data."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+craft = { workspace = true, default-features = false }
+# Currency symbols, patterns, compact forms and minor-unit digits: CLDR through ICU4X, which
+# craft-i18n has no data for. Unstable crate: it stays behind this crate's own types.
+icu_experimental = { workspace = true, features = ["compiled_data"] }
+icu_locale_core = { workspace = true }
+icu_provider = { workspace = true }
+fixed_decimal = { workspace = true, features = ["ryu"] }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+
+[lints]
+workspace = true
