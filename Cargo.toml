@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+# Cargo refuses a glob that matches nothing: the PR that adds the first crate under `crates/`
+# or `apps/` adds "crates/*" or "apps/*" here (layout: docs/07 §4.1).
+members = ["xtask"]
+
+# The version is set here and nowhere else (docs/07 §4.1).
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.95"
+repository = "https://github.com/careyblunt/RetireCraft"
+publish = false
+
+# docs/07 §3 (rule 13) and R19. Fix what a lint reports; no `allow` attributes.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+unimplemented = "deny"
+todo = "deny"
+indexing_slicing = "warn"
+wildcard_imports = "deny"
+dbg_macro = "warn"
+
+# Each crate added to the workspace is listed here, and each new dependency gets an
+# ATTRIBUTION.md row in the same PR. storytold/craft-libs crates all use one `rev`.
+[workspace.dependencies]
