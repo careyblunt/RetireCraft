@@ -1,6 +1,10 @@
 # UK rule specification
 
-**Part 1: decumulation and the income tax structure.** Issue #9, first of two PRs. Part 2 is listed at the end (§11).
+**Parts 1 and 2.** Issue #9. Part 1 (PR #12) covers decumulation and the income tax structure (§1–§6). Part 2 covers the rest of docs/07 Appendix C (§11–§20). The shared back matter is §7 (Appendix E), §8 (where the traits fall short), §9 (open questions) and §10 (what the pack doesn't model).
+
+**Contents.** §0 Sources · §1 The tax year · §2 Income tax structure · §3 Pension access · §4 Taxable withdrawals and the bands · §5 Contributions: relief at source and net pay · §6 On death · **§11 State Pension** · **§12 Defined benefit schemes** · **§13 ISAs and the Lifetime ISA** · **§14 Capital gains tax, accounts with a cost basis, and property sales** · **§15 Pension contributions: limits, the annual allowance and its taper, employer contributions** · **§16 Savings, dividends, Marriage Allowance and property income** · **§17 National Insurance** · **§18 Milestones** · **§19 Targets** · **§20 Scheduled changes and proposals found in part 2** · §7 Appendix E · §8 Seams · §9 Open questions · §10 What it doesn't model.
+
+Part 1's section numbers are kept, so that references to "uk.md §8 S1" or "§9 Q5" from docs/07 and from issues stay valid. Part 2's rule sections are numbered from §11 and placed before the back matter.
 
 This is the cited source of truth for the UK pack (docs/07 P4, R4, R21, Appendix C). It contains no code and no figures file. Every rule and figure carries a citation `[Sn]` to the source list in §0, with the section or paragraph read. **Every source was read on 2026-12-02.** Nothing here is taken from memory. Where a source could not be fetched, or a point could not be confirmed, the item is left open and listed in §9.
 
@@ -10,7 +14,8 @@ This is the cited source of truth for the UK pack (docs/07 P4, R4, R21, Appendix
 - **Law / proposed.** "Law" means enacted legislation, or HMRC guidance describing enacted legislation. "Proposed" means announced (for example in Budget 2026) but not law on 2026-12-02. Proposed items are **not** scheduled changes (§6.4) and are listed as open questions.
 - **Amounts.** "Taxable income" means income after allowances (ITA 2007 s.23 Step 3). Band limits below are always limits on taxable income. gov.uk's tables that show bands as total income (for example "£12,571 to £50,270") assume the standard personal allowance, which is wrong above £100,000; a Verifier must use the limits on taxable income.
 - **Rounding.** The only statutory rounding found for part 1 is the personal allowance after the taper, rounded **up** to a whole pound [S12 s.35(3)]. No rounding rule for tax itself was read; the model computes tax in `f64` without rounding (P8).
-- **Open Government Licence.** Rules are stated in our own words. One phrase of legislation is quoted, in §5.2, because its exact wording matters; it carries the attribution statement and an `ATTRIBUTION.md` row (R24). Rates and thresholds are facts and are cited, not quoted.
+- **Open Government Licence.** Rules are stated in our own words. One phrase of legislation is quoted, in §5.2, because its exact wording matters; it carries the attribution statement and an `ATTRIBUTION.md` row (R24). Rates and thresholds are facts and are cited, not quoted. Part 2 quotes nothing, so it adds no `ATTRIBUTION.md` row.
+- **How part 2's sources were read.** Pages were fetched on 2026-12-02 and read through a text extractor. Where a statutory formula is printed only as an image, the spec says so and takes the formula from the XML of the same page or from HMRC's manual, naming which. The Citation Checker should open each formula against the printed page.
 
 ---
 
@@ -90,6 +95,61 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 | S68 | gov.uk, "Tax on dividends" and "How dividends are taxed" | https://www.gov.uk/tax-on-dividends ; https://www.gov.uk/tax-on-dividends/how-dividends-are-taxed | none shown |
 | S69 | gov.uk, "Tax on savings interest: how much is tax free" | https://www.gov.uk/apply-tax-free-interest-on-savings/how-much-is-tax-free | none shown |
 | S70 | HM Treasury/HMRC policy paper, "Pensions relief relating to net pay arrangements" | https://www.gov.uk/government/publications/low-earners-anomaly-pensions-relief-relating-to-net-pay-arrangements/pensions-relief-relating-to-net-pay-arrangements | published 20 July 2022 |
+| | **Part 2** | | |
+| S71 | gov.uk, "The new State Pension: what you'll get" | https://www.gov.uk/new-state-pension/what-youll-get | none shown |
+| S72 | DWP, "Proposed benefit and pension rates 2027 to 2028" | https://www.gov.uk/government/publications/benefit-and-pension-rates-2027-to-2028/proposed-benefit-and-pension-rates-2027-to-2028 | published 11 November 2026 |
+| S73 | Government Actuary's Department, "Budget 2026: a GAD technical bulletin" | https://www.gov.uk/government/publications/budget-2026-a-gad-technical-bulletin/budget-2026-a-gad-technical-bulletin | published 30 October 2026 |
+| S74 | Pensions Act 1995 Schedule 4 Part 1 para 1, pensionable age (as amended) | https://www.legislation.gov.uk/ukpga/1995/26/schedule/4 | up to date to 27 November 2026; no outstanding effects on para 1 |
+| S75 | Pensions Act 2014 s.26, increase in pensionable age to 67 (amends S74) | https://www.legislation.gov.uk/ukpga/2014/19/section/26 | no outstanding effects |
+| S76 | Pensions Act 2014 s.3, full and reduced rate (formula read from the page's XML, `/data.xml`) | https://www.legislation.gov.uk/ukpga/2014/19/section/3 | in force 6 April 2016 |
+| S77 | Pensions Act 2014 s.4, transitional rate | https://www.legislation.gov.uk/ukpga/2014/19/section/4 | no outstanding effects |
+| S78 | Pensions Act 2014 s.17, effect of deferral | https://www.legislation.gov.uk/ukpga/2014/19/section/17 | no outstanding effects |
+| S79 | State Pension Regulations 2015 (SI 2015/173) reg 10 (deferral percentage) and reg 13 (minimum qualifying years) | https://www.legislation.gov.uk/uksi/2015/173/regulation/10 ; https://www.legislation.gov.uk/uksi/2015/173/regulation/13 | no outstanding effects |
+| S80 | gov.uk, "Delay (defer) your State Pension: if you reach State Pension age on or after 6 April 2016" | https://www.gov.uk/deferring-state-pension/if-you-reach-state-pension-age-on-or-after-6-april-2016 | none shown |
+| S81 | DWP, "Your State Pension explained" | https://www.gov.uk/government/publications/your-new-state-pension-explained/your-state-pension-explained | updated 6 April 2026 (its own disclaimer says "correct as of April 2019") |
+| S82 | gov.uk, "The new State Pension: inheriting or increasing State Pension from a spouse or civil partner" | https://www.gov.uk/new-state-pension/inheriting-or-increasing-state-pension-from-a-spouse-or-civil-partner | none shown |
+| S83 | Social Security Administration Act 1992 s.150A, annual up-rating of basic pension etc. | https://www.legislation.gov.uk/ukpga/1992/5/section/150A | up to date to 27 November 2026 |
+| S84 | DWP collection, "Third State Pension age review" | https://www.gov.uk/government/collections/third-state-pension-age-review | last updated 18 August 2025 |
+| S85 | ITEPA 2003 s.577, UK social security pensions | https://www.legislation.gov.uk/ukpga/2003/1/section/577 | up to date to 2 December 2026 |
+| S86 | gov.uk, "Tax when you get a pension" | https://www.gov.uk/tax-on-pension | none shown |
+| S87 | gov.uk, "National Insurance and tax after State Pension age" | https://www.gov.uk/tax-national-insurance-after-state-pension-age | none shown |
+| S88 | PTM062340, scheme pensions: stopping or reducing (bridging pensions) | https://www.gov.uk/hmrc-internal-manuals/pensions-tax-manual/ptm062340 | 30 November 2026 |
+| S89 | Pensions Act 1995 s.51, annual increase in rate of pension | https://www.legislation.gov.uk/ukpga/1995/26/section/51 | up to date to 27 November 2026; outstanding effects from Pensions Act 2015 listed |
+| S90 | Pension Schemes Act 1993 Schedule 3 para 2, revaluation percentages | https://www.legislation.gov.uk/ukpga/1993/48/schedule/3/paragraph/2 | up to date to 27 November 2026 |
+| S91 | Occupational Pensions (Revaluation) Order 2026 (SI 2026/1243) | https://www.legislation.gov.uk/uksi/2026/1243/made | made 24 November 2026 |
+| S92 | gov.uk, "Lifetime ISA" (overview) and "Who can open a Lifetime ISA" | https://www.gov.uk/lifetime-isa ; https://www.gov.uk/lifetime-isa/who-can-open-a-lifetime-isa | none shown |
+| S93 | HMRC guidance, "Making Lifetime ISA withdrawal charges and charge-free withdrawals" | https://www.gov.uk/guidance/lifetime-isa-withdrawal-charges-and-charge-free-withdrawals | updated 28 October 2026 |
+| S94 | Individual Savings Account Regulations 1998 (SI 1998/1870), Schedule (Lifetime ISA) | https://www.legislation.gov.uk/uksi/1998/1870/schedule | revised text |
+| S95 | Individual Savings Account (Amendment) (No. 3) Regulations 2026 (SI 2026/1130) | https://www.legislation.gov.uk/uksi/2026/1130/made | made 27 October 2026, in force 29 October 2026 |
+| S96 | Individual Savings Account (Amendment) (No. 2) Regulations 2026 (SI 2026/1018), and its Explanatory Memorandum | https://www.legislation.gov.uk/uksi/2026/1018/made ; https://www.legislation.gov.uk/uksi/2026/1018/pdfs/uksiem_20261018_en_001.pdf | made 10 September 2026; the page lists its revocation by SI 2026/1218 reg 12 as an effect yet to be applied |
+| S97 | Individual Savings Account (Amendment and Revocation) Regulations 2026 (SI 2026/1218) | https://www.legislation.gov.uk/uksi/2026/1218/made | made 18 November 2026, in force 6 April 2027 |
+| S98 | HMRC, "Tax-free savings newsletter 24 — October 2026" | https://www.gov.uk/government/publications/tax-free-savings-newsletter-24/tax-free-savings-newsletter-24-october-2026 | published 29 October 2026 |
+| S99 | Taxation of Chargeable Gains Act 1992 (TCGA 1992) s.1H, rates for individuals | https://www.legislation.gov.uk/ukpga/1992/12/section/1H | up to date to 1 December 2026 |
+| S100 | TCGA 1992 s.1I, gains above the unused basic rate band | https://www.legislation.gov.uk/ukpga/1992/12/section/1I | up to date to 1 December 2026 |
+| S101 | TCGA 1992 s.1J, definitions for s.1I | https://www.legislation.gov.uk/ukpga/1992/12/section/1J | up to date to 1 December 2026 |
+| S102 | TCGA 1992 s.1K, annual exempt amount | https://www.legislation.gov.uk/ukpga/1992/12/section/1K | up to date to 1 December 2026 |
+| S103 | gov.uk, "Capital Gains Tax: rates" | https://www.gov.uk/capital-gains-tax/rates | none shown |
+| S104 | HMRC Capital Gains Manual CG21204, available basic rate band | https://www.gov.uk/hmrc-internal-manuals/capital-gains-manual/cg21204 | 30 November 2026 (the page says it is not yet updated for the rates from 30 October 2024) |
+| S105 | CG10246, rates of tax | https://www.gov.uk/hmrc-internal-manuals/capital-gains-manual/cg10246 | 30 November 2026 |
+| S106 | TCGA 1992 s.104, pooling of securities | https://www.legislation.gov.uk/ukpga/1992/12/section/104 | up to date to 1 December 2026 |
+| S107 | TCGA 1992 s.62 (death) and s.58 (spouses and civil partners) | https://www.legislation.gov.uk/ukpga/1992/12/section/62 ; https://www.legislation.gov.uk/ukpga/1992/12/section/58 | revised text |
+| S108 | gov.uk, "Tax when you sell your home" | https://www.gov.uk/tax-sell-home | none shown |
+| S109 | TCGA 1992 s.223, amount of private residence relief | https://www.legislation.gov.uk/ukpga/1992/12/section/223 | up to date to 1 December 2026 |
+| S110 | gov.uk, "Tax when you sell property" and "Work out your gain" | https://www.gov.uk/tax-sell-property ; https://www.gov.uk/tax-sell-property/work-out-your-gain | none shown |
+| S111 | FA 2004 s.228, annual allowance | https://www.legislation.gov.uk/ukpga/2004/12/section/228 | no outstanding effects |
+| S112 | FA 2004 s.228ZA, tapered annual allowance | https://www.legislation.gov.uk/ukpga/2004/12/section/228ZA | no outstanding effects |
+| S113 | PTM057100, tapered annual allowance | https://www.gov.uk/hmrc-internal-manuals/pensions-tax-manual/ptm057100 | 30 November 2026 |
+| S114 | FA 2004 s.227B, the alternative chargeable amount (formula read from the page's XML) | https://www.legislation.gov.uk/ukpga/2004/12/section/227B | no outstanding effects |
+| S115 | FA 2004 ss.188, 189, 190, relief for contributions | https://www.legislation.gov.uk/ukpga/2004/12/section/188 ; https://www.legislation.gov.uk/ukpga/2004/12/section/189 ; https://www.legislation.gov.uk/ukpga/2004/12/section/190 | no outstanding effects |
+| S116 | gov.uk, "Tax on your private pension contributions: tax relief" | https://www.gov.uk/tax-on-your-private-pension/pension-tax-relief | none shown |
+| S117 | gov.uk, "Tax on your private pension contributions: annual allowance" | https://www.gov.uk/tax-on-your-private-pension/annual-allowance | none shown (the page still says "£60,000 this tax year" and refers to 2025/26 in places) |
+| S118 | ITEPA 2003 s.308, employer contributions to registered schemes | https://www.legislation.gov.uk/ukpga/2003/1/section/308 | up to date to 1 December 2026 |
+| S119 | National Insurance Contributions (Employer Pensions Contributions) Act 2026 (c. 15) | https://www.legislation.gov.uk/ukpga/2026/15/enacted | 29 April 2026 |
+| S120 | ITA 2007 s.55B and s.55C, transferable allowance (Marriage Allowance) | https://www.legislation.gov.uk/ukpga/2007/3/section/55B ; https://www.legislation.gov.uk/ukpga/2007/3/section/55C | no outstanding effects |
+| S121 | gov.uk, "Marriage Allowance" | https://www.gov.uk/marriage-allowance | none shown |
+| S122 | Income Tax (Trading and Other Income) Act 2005 (ITTOIA 2005) ss.274A and 274AA, finance costs of residential lets | https://www.legislation.gov.uk/ukpga/2005/5/section/274A ; https://www.legislation.gov.uk/ukpga/2005/5/section/274AA | up to date to 26 November 2026 |
+| S123 | HMRC guidance, "Tax-free allowances on property and trading income" | https://www.gov.uk/guidance/tax-free-allowances-on-property-and-trading-income | none shown |
+| S124 | gov.uk, "National Insurance: how much you pay" | https://www.gov.uk/national-insurance/how-much-you-pay | none shown |
 
 **Not used, and why.** HMRC's developer "tax calculation" guide (developer.service.hmrc.gov.uk) returned no readable text, so its allocation order is not relied on. The UK Parliament bills site is not on the allowed source list, so the status of Finance Bill 2026-27 is taken only from what [S32] says about it (§9 Q2).
 
@@ -116,7 +176,7 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 ## 2. Income tax structure
 
 ### 2.1 The individual is the unit
-Each person is taxed on their own income, with their own personal allowance and bands (docs/07 §6.2). Nothing in part 1 joins a couple's income. Marriage Allowance is in part 2.
+Each person is taxed on their own income, with their own personal allowance and bands (docs/07 §6.2). Nothing in part 1 joins a couple's income. Marriage Allowance, the one rule that links them, is in §16.3.
 
 **Model at 1.0.** `tax` is per person inside one call, with `margins` per person. Pack state: per-person, per-tax-year accumulators (gross relief-at-source contributions, §5.2).
 
@@ -220,7 +280,7 @@ Scottish rates apply only to a Scottish taxpayer's NSND income [S3 s.11A; S26; S
 - No HMRC worked example of a Scottish taxpayer with savings or dividends was found. The reading above combines s.11A, s.12B(8) and s.16, and should be confirmed (§9 Q5, Q6).
 
 ### 2.10 Proposed, not law: the Pension Tax Allowance
-Budget 2026 proposes, for 2027-28 to 2029-30, a tax reduction for people who are above State Pension age, or reach it within the tax year, and whose total income is at most the full new State Pension (£13,036.40 in 2027-28). The reduction equals 20% of the gap between the full new State Pension and the personal allowance (up to £94 in 2027-28), withdrawn at £1 for every £3 of income above that level, and gone at £13,319. It applies to Scottish taxpayers at 20%, gives no refund, and is delivered without a claim [S35; S32 measure 1.4; S33]. It is to be legislated in Finance Bill 2026-27 [S32]. **Not a scheduled change**; listed as §9 Q13. If enacted it is a Step 6 tax reduction in `tax`, and needs to know whether the person is above State Pension age or reaches it within the year, which is a part 2 rule.
+Budget 2026 proposes, for 2027-28 to 2029-30, a tax reduction for people who are above State Pension age, or reach it within the tax year, and whose total income is at most the full new State Pension (£13,036.40 in 2027-28). The reduction equals 20% of the gap between the full new State Pension and the personal allowance (up to £94 in 2027-28), withdrawn at £1 for every £3 of income above that level, and gone at £13,319. It applies to Scottish taxpayers at 20%, gives no refund, and is delivered without a claim [S35; S32 measure 1.4; S33]. It is to be legislated in Finance Bill 2026-27 [S32]. **Not a scheduled change**; listed as §9 Q13. If enacted it is a Step 6 tax reduction in `tax`, and needs to know whether the person is above State Pension age or reaches it within the year (State Pension age, §11.2).
 
 ### 2.11 Computing a person's tax: the order of operations for a Verifier
 For one person, one tax year *y*, after the period's streams, contributions and withdrawals have been settled:
@@ -264,7 +324,7 @@ The "afterwards, by law" column is what the statute says will happen; whether a 
 | 2028/29 | normal minimum pension age | 57 | [S36 s.279(1)(a)(iii)] (§3.1) |
 | 2027/28 | inheritance tax on unused pension funds (deaths from 6 April 2027) | not modelled | [S23 s.71] (§6.3) |
 
-The savings and property rates for 2027/28 are tagged with the open question §9 Q1, because Budget 2026 proposes different figures for the same year.
+The savings and property rates for 2027/28 are tagged with the open question §9 Q1, because Budget 2026 proposes different figures for the same year. Part 2's scheduled changes and frozen figures are in §20.
 
 ---
 
@@ -344,10 +404,10 @@ The pack test in docs/07 §6.1 (milestone date = first period in which `access` 
 - **Amount.** £10,000 from 2023-24 [S54]; £10,000 for 2026/27 and 2027/28 [S33]. No unused MPAA can be carried forward [S54].
 - **Triggers** (the earliest is when the person "first flexibly accesses") [S55]: the first payment from a newly designated flexi-access drawdown fund; the first UFPLS; the first payment of a lifetime annuity that can decrease; and others not modelled (pre-2015 drawdown conversions, stand-alone lump sums with primary protection, scheme pensions from schemes with fewer than 12 pensioners, overseas schemes).
 - **Not triggers** [S56]: a PCLS; a trivial commutation or small-pot lump sum; a lifetime annuity that cannot decrease; a scheme pension from a scheme with at least 11 other pensioners; capped drawdown within the cap; payments from a **beneficiary's** flexi-access drawdown fund.
-- **How it applies.** It applies from the tax year of the first flexible access and in **every later year** [S54]. In the trigger year only money purchase inputs **after** the trigger count against it [S54]. The charge is worked out two ways (the "alternative" with the MPAA, and the "default" with the full annual allowance) and the higher chargeable amount applies [S54]. The detail of the annual allowance and its charge is in part 2.
+- **How it applies.** It applies from the tax year of the first flexible access and in **every later year** [S54]. In the trigger year only money purchase inputs **after** the trigger count against it [S54]. The charge is worked out two ways (the "alternative" with the MPAA, and the "default" with the full annual allowance) and the higher chargeable amount applies [S54]. The annual allowance, its taper and the full test are in §15.
 - **The trigger is per person, across all schemes** (it is a status of the individual) [S54; S55].
 
-**Model at 1.0.** Set by effects from `characterise` (§3.5) and `annuity_purchase` (§3.6): `mpaa_triggered: Option<YearMonth>` in person state, seeded from `UkPersonFacts::mpaa_triggered` (docs/07 §5.6). Read by `contribute`, which compares the year's money purchase contributions (employee + employer, gross) with £10,000 and raises a warning above it (Appendix E case 2; part 2 adds the full annual-allowance test). **⚠ Seam:** in the pipeline `contribute` (step 2) runs before settle (step 9), so in the trigger period the contributions are checked before the trigger is known. And contributions are a yearly amount with no month, so the pack can't count only the part after the trigger month. The pack can raise the warning only from the next period, or approximate the trigger year by apportioning the contributions by months. §8 S3.
+**Model at 1.0.** Set by effects from `characterise` (§3.5) and `annuity_purchase` (§3.6): `mpaa_triggered: Option<YearMonth>` in person state, seeded from `UkPersonFacts::mpaa_triggered` (docs/07 §5.6). Read by `contribute`, which compares the year's money purchase contributions (employee + employer, gross) with £10,000 and raises a warning above it (Appendix E case 2; the full annual-allowance test is §15.3). **⚠ Seam:** in the pipeline `contribute` (step 2) runs before settle (step 9), so in the trigger period the contributions are checked before the trigger is known. And contributions are a yearly amount with no month, so the pack can't count only the part after the trigger month. The pack can raise the warning only from the next period, or approximate the trigger year by apportioning the contributions by months. §8 S3.
 
 ---
 
@@ -367,7 +427,7 @@ The method is fixed by the scheme, not chosen by the member [S58]. Net pay is de
 ### 5.2 Relief at source, and extending the bands
 - **At source.** The member pays the contribution net of "the relevant rate", and the scheme claims that tax from HMRC and adds it to the pot [S57; S59 s.192(1)–(3)]. The relevant rate is the Scottish basic rate for a Scottish taxpayer, the Welsh basic rate for a Welsh taxpayer, and the basic rate otherwise [S59 s.192(1A); S57]. All are 20% for 2026/27 (§2.6, §2.7). So a gross contribution *g* costs the member 0.8*g*; HMRC example £100 gross, £80 paid [S57].
 - **Starter-rate Scottish taxpayers and non-taxpayers** still get relief at the Scottish basic rate; HMRC does not recover the difference between the starter and basic rates [S57].
-- **Low earners.** A member may get relief on contributions up to the higher of their relevant UK earnings and the basic amount of £3,600; where earnings are below £3,600, relief at source is the only way to get relief on the excess up to £3,600 [S57; S58]. Whether the £3,600 is gross is not stated in what was read (part 2 settles contribution limits).
+- **Low earners.** A member may get relief on contributions up to the higher of their relevant UK earnings and the basic amount of £3,600; where earnings are below £3,600, relief at source is the only way to get relief on the excess up to £3,600 [S57; S58]. Whether the £3,600 is gross: see §15.1.
 - **Higher and additional rate relief: extending the limits.** If, apart from this rule, any of the person's income would be charged at the higher or additional rate, then, on a claim, the basic rate limit and the higher rate limit for the year are each increased by the contribution [S59 s.192(4)]. For a Scottish taxpayer with income at a Scottish rate above the Scottish basic rate, the Scottish basic rate limit and every Scottish rate limit above it are each increased instead [S59 s.192(4A)]. For a Welsh taxpayer the rUK limits are increased [S59 s.192(4B)]. The statute's words are that the limits "are increased by the amount of the contribution" [S59 s.192(4), (4A), (4B)].¹ The contribution here is the **gross** amount: s.192(2) treats the member as having paid the tax deducted [S59], and HMRC's examples give the extra relief as the rate difference on the gross [S57, £1,000 example]. The model assumes the claim is made.
 - **Effect.** A Scottish intermediate-rate taxpayer gets the extra 1% through the extension of the Scottish basic limit [S59 s.192(4A); S57 on claiming via Self Assessment].
 - **Adjusted net income** is reduced by *g* (§2.5) [S14 s.58 Step 3].
@@ -423,7 +483,320 @@ The treatment of DC death benefits turns on whether the member (or, for a succes
 
 ---
 
-## 7. How part 1 maps onto Appendix E
+## 11. State Pension
+
+### 11.1 The new State Pension: amount
+- **Who it is for.** The new State Pension (Pensions Act 2014 Part 1) is for people who reach State Pension age on or after 6 April 2016 [S81; S82]. People who reached it earlier are in §11.6.
+- **Full rate.** £241.30 a week in 2026/27 [S71; S81; S72]. **£250.70 a week in 2027/28** [S72], which DWP publishes as "proposed" rates [S72]; GAD says the Secretary of State formally confirmed the 2027-28 increase on 28 October 2026, a rise of 3.9% to £13,036.40 a year [S73]. £250.70 × 52 = £13,036.40, so the two agree. The rate is set by an up-rating order, and none was found for 2027-28. Listed as §9 Q20.
+- **Yearly amount.** The model uses weekly rate × 52. gov.uk's own example of 52 weeks of arrears gives £12,547.60 = £241.30 × 52 [S80].
+- **Qualifying years** (records starting on or after 6 April 2016) [S76; S79 reg 13]:
+  - fewer than **10** qualifying years: no new State Pension [S79 reg 13, for both s.2(3) and s.4(2)];
+  - *N* qualifying years, 10 ≤ *N* < 35: the reduced rate, **(*N*/35) × full rate** [S76 s.3(2), formula read from the XML of the page: 1/35 × N × full rate];
+  - 35 or more: the full rate [S81].
+  - Example (Verifier): 20 qualifying years in 2026/27 gives 20/35 × £241.30 = £137.8857… a week. Whether the weekly amount is rounded, and how, was not read; the model does not round (P8).
+- **People with National Insurance records before 6 April 2016** get a **starting amount**, the higher of the old-rules amount and the new-rules amount at 5 April 2016, each with a deduction for any contracting out [S81; S77 is the transitional rate in law]. If it is above the full rate the excess is a **protected payment**, paid on top and uprated each year by CPI [S71; S81; S72 shows the protected payment uprated 3.80% for 2026-27 and 3.50% for 2027-28]. If it is below, each further qualifying year after 5 April 2016 adds 1/35 of the full rate until the full rate or State Pension age is reached [S81]. **Source discrepancy (immaterial):** [S81] values one year at about £6.89 a week and works it out from £230.25 (the 2025/26 rate) divided by 35, in a page updated for 2026/27; at £241.30 it is £6.894…, which rounds to the same £6.89. The starting amount cannot be computed from anything the model holds; the user enters it (§11.5).
+- **Taxable.** The State Pension is pension income within ITEPA 2003 Part 9 [S85 s.577, which includes pensions under Pensions Act 2014 Part 1] and taxable [S86]. How tax on it is collected was not read; it doesn't change the amount.
+
+**Model at 1.0.** An `EntitlementSpec` `uk.state_pension`. Facts on the entitlement: either the **forecast weekly amount at State Pension age** (in today's money, as DWP's forecast gives it), or **qualifying years** to date plus expected further years (the pack applies *N*/35), plus an optional **protected payment**. Decisions on the scenario: the claim date (§11.3) and the uprating assumption (§11.4). `entitlement_streams` yields a `Character::StatePension` stream from the claim date. Pack state: none.
+
+### 11.2 State Pension age †
+The law sets pensionable age by date of birth [S74 Sch.4 para 1, as amended by S75]. For a person born on date *d*:
+
+| Born | Pensionable age |
+|---|---|
+| 6 October 1954 – 5 April 1960 | the 66th birthday [S74 para 1(6)] |
+| 6 April 1960 – 5 March 1961 | 66 years and *m* months, where *m* = 1 for births 6 April – 5 May 1960, rising by one month for each later band running from the 6th of one month to the 5th of the next, to *m* = 11 for 6 February – 5 March 1961 [S74 para 1(7), Table 3; S75] |
+| 6 March 1961 – 5 April 1977 | the 67th birthday [S74 para 1(8)] |
+| 6 April 1977 – 5 April 1978 | a fixed date by band [S74 para 1(9), Table 4]: 6 Apr–5 May 1977 → 6 May 2044; 6 May–5 Jun → 6 Jul 2044; 6 Jun–5 Jul → 6 Sep 2044; 6 Jul–5 Aug → 6 Nov 2044; 6 Aug–5 Sep → 6 Jan 2045; 6 Sep–5 Oct → 6 Mar 2045; 6 Oct–5 Nov → 6 May 2045; 6 Nov–5 Dec 1977 → 6 Jul 2045; 6 Dec 1977–5 Jan 1978 → 6 Sep 2045; 6 Jan–5 Feb 1978 → 6 Nov 2045; 6 Feb–5 Mar 1978 → 6 Jan 2046; 6 Mar–5 Apr 1978 → 6 Mar 2046 |
+| 6 April 1978 or later | the 68th birthday [S74 para 1(10)] |
+
+- **Days that don't exist.** For the 66-and-months band, three dates of birth would land on a day the month lacks. The statute fixes them: born 31 July 1960 → 30 November 2026; born 31 December 1960 → 30 September 2027; born 31 January 1961 → 30 November 2027 [S74 para 1(7A); S75]. No other date in that band lands on a missing day (checked by the spec author by working through each band; the Verifier should repeat it).
+- **Born before 6 October 1954.** Everyone born then reached pensionable age before 2020, so the pack only needs to know that they have reached it. The earlier rules were not read.
+- **The rises to 67 and 68 are law**, not estimates; they are dated, so they are part of the table above rather than `ScheduledChange` values (§20).
+- **Review in progress, not law.** The third State Pension age review under the Pensions Act 2014 started in July 2025. The DWP collection lists only its terms of reference and a call for evidence, closed 24 October 2025; no outcome was published by 2026-12-02 [S84]. Any change would be a future law. Not a scheduled change (§9 Q21).
+- **Northern Ireland.** S74 extends to Great Britain. Northern Ireland has its own legislation, which was not read. The spec assumes the same timetable for `nir` (§9 Q21).
+- **Births on 29 February** and the general rule for when a person "attains" an age were not read (§9 Q11 covers the month convention).
+
+**Model at 1.0.** `milestones()` emits `uk.state_pension_age` for each person, with the day-level date in its label (§18). The stream in §11.1 starts at the claim date, which is State Pension age unless deferred. The pack test (docs/07 §6.1) compares the milestone with the first period of the stream for an undeferred claim.
+
+### 11.3 Deferral
+- **Increment.** For each whole week of deferral, an increment of **1/9 of 1%** of the weekly rate the person would otherwise have received [S78 s.17(3)–(4); S79 reg 10]. No increase is given if it would be less than 1% of the weekly rate [S78 s.17(2)], so deferral of fewer than 9 weeks gives nothing [S80]. So *w* whole weeks give *w*/900 of the weekly rate. The increments are uprated by the up-rating order [S78 s.17(6)]; DWP shows them uprated at 3.80% for 2026-27 and 3.50% for 2027-28, the same as the protected payment [S72], and gov.uk says the extra usually rises with CPI [S80].
+- **Source discrepancy †.** [S80] says 52 weeks gives a little under 5.8% and an extra £13.99 a week on £241.30. The statute gives 52/900 = 5.777…%, which is £13.94. 104 weeks: [S80] says £27.99 (11.6%); the statute gives 104/900 × £241.30 = £27.88. gov.uk appears to round the rate to 5.8% a year before multiplying. The model follows the statute (§9 Q22).
+- **Arrears instead of an increase.** [S80] says a person can take up to 52 weeks of arrears as a one-off payment, with no interest, instead of the increase for those weeks. The claims rules behind this were not read. Not modelled: a deferral in the model always gives the increase.
+- **Weeks from months.** The model has months, and deferral is counted in whole weeks from a day-level State Pension age. The pack needs a convention (§9 Q22).
+- **No deferral credit while on certain benefits** [S81]; not modelled.
+
+**Model at 1.0.** Scenario decision: claim date (`EntitlementPolicy`). `entitlement_streams` yields the base stream from the claim date with the §11.4 uprating assumption, plus a second stream for the increment that is uprated by prices (CPI), since the base and the increment are uprated differently [S72; S80].
+
+### 11.4 Uprating, and the triple lock as an assumption
+- **The law.** Each year the Secretary of State must review the full rate of the new State Pension (and the basic pension) against the general level of earnings, and if earnings have risen, must propose an increase of **at least** that percentage [S83 s.150A]. Neither prices nor 2.5% appears in the section [S83]. So the only floor in law is earnings growth.
+- **The triple lock is policy**, not law. Budget 2026 confirmed an "Adjusted State Pension Triple Lock" from April 2030: a rise each year by the highest of 2.5%, inflation, or the increase that keeps the State Pension at the ratio to earnings reached in April 2029 [S73]. [S73] does not say it is, or will be, legislated. **Not a scheduled change** (§9 Q23).
+- **Protected payments and increments** rise with prices [S71; S72; S80].
+
+**Model at 1.0.** A scenario assumption with choices: prices (CPI); a fixed rate; or "triple lock", the higher of prices and a floor of 2.5% (earnings are not modelled, so the earnings leg can't be computed). **⚠ Seam:** `GrowthRule` has `Inflation`, `Fixed` and `None`, so "the higher of inflation and 2.5%" can't be written on a Monte Carlo price path (§8 S9).
+
+### 11.5 What the user enters
+- The DWP forecast (weekly, today's money) is the simplest fact to enter. What DWP's forecast assumes about future years was not read, so the form says that the pack takes the figure as the amount at State Pension age in today's money, uprated from today by the scenario's assumption.
+- Or qualifying years, for someone with no record before 6 April 2016 (§11.1).
+
+### 11.6 People who reached State Pension age before 6 April 2016
+They have the old State Pension (basic pension £184.90 a week in 2026/27 and £192.10 in 2027/28, proposed [S72]) and any additional pension. The model takes the **amount in payment**, entered by the user, with its own uprating assumption, and models nothing more (Appendix C). Additional pension is uprated by the percentages in the up-rating order, 3.80% for 2026-27 and 3.50% for 2027-28 [S72], the same as the protected payment, which [S71] says rises with CPI.
+
+### 11.7 On death
+- **The new State Pension is the person's own** and is not passed on [S82: based on the person's own National Insurance record]. It stops at death.
+- **Exceptions, not modelled at 1.0** [S82]: a surviving spouse or civil partner may inherit part of an additional State Pension, **half of a protected payment**, and extra State Pension or a lump sum from deferral, each under conditions about when the marriage began (before 6 April 2016) and when the deceased reached State Pension age or died; remarriage before State Pension age ends it. Also a married woman's reduced-rate election, which can let her use her partner's record.
+
+**Model at 1.0.** The stream has no survivor percentage (`survivor_percentage = 0`). The exceptions are on the limitations list (§10).
+
+### 11.8 Proposed: the Pension Tax Allowance
+Part 1 §2.10. If Finance Bill 2026-27 enacts it, it needs to know whether the person has reached State Pension age by the end of the tax year, which §11.2 gives.
+
+---
+
+## 12. Defined benefit schemes
+
+A DB pension is a promise whose amount the **scheme rules** set. The law sets only a few minimum terms and the tax treatment. So most of a DB entitlement is user input, and the pack applies the law around it.
+
+### 12.1 What the scheme sets (user input)
+Accrued pension (or a forecast at normal pension age); normal pension age; the accrual basis (final salary or career-average (CARE)), with the accrual rate and pay for active members; revaluation in deferment and indexation in payment where they beat the statutory minimum; early and late retirement factors; the commutation factor and any automatic lump sum; the spouse's or dependant's pension fraction; any bridging pension. None of these is in statute, so none has a citation; they are labelled as the user's.
+
+### 12.2 Revaluation before payment (statutory minimum)
+- Each year the Secretary of State makes an order giving a **higher** and a **lower** revaluation percentage for each revaluation period [S90 Sch.3 para 2(1)]. Each is the lesser of the rise in prices over the reference period and a cap: **5% a year compound** for the higher, **2.5% a year compound** for the lower [S90 para 2(3), (3A), (6)]. The member's percentage is the one in the order made in the last calendar year before they reach normal pension age, for the number of complete years in their deferment [S90 para 2(7)].
+- **2026 order** [S91]: for the year 1 January – 31 December 2026, higher 3.5% and lower 2.5% for a one-year period (each order sets a percentage for every period length).
+- Which accrual takes the lower cap (the 2009 amendment that introduced it [S90 amendment note]) and how the percentages are applied under Schedule 3 para 1 were not read (§9 Q24).
+
+**Model at 1.0.** A deferred DB entitlement grows from the observation date to its start by a scenario rule: a fixed rate, prices, or **prices capped at 5% or 2.5%** (the statutory minimum). The capped options hit the same seam as §11.4 (§8 S9). An active member's future accrual is the scheme's rule and is entered as a forecast.
+
+### 12.3 Indexation in payment (statutory minimum, "LPI")
+- A registered occupational scheme that is not a public service scheme must increase a pension in payment each year, for the part attributable to service on or after **6 April 1997**, by at least the lower of CPI over the reference period and a default percentage [S89 s.51(1)–(4)]: **5% a year** for a "category X" pension (in payment before the commencement day, or wholly from service before it) and **2.5% a year** for a "category Y" pension (in payment from that day and wholly from service on or after it); a pension from both is treated as two [S89 s.51(4A)–(4C), (4ZF)]. "Commencement day" is not defined in the text read; the amendment notes put the change into force on 6 April 2005 (§9 Q24). An RPI-linked rule can satisfy it [S89 s.51(4ZA)–(4ZD)].
+- Not required for service before 6 April 1997 (outside s.51(1)), for voluntary contributions, or for pension credits [S89 s.51(1), (6)]; schemes often pay more by their rules.
+- **Public service schemes** are outside s.51; their increases follow other legislation, which was not read. The user chooses the rule.
+
+**Model at 1.0.** `DefinedBenefit` stream with a growth rule from the scenario: fixed, prices, none, or prices capped at 5% or 2.5% (§8 S9).
+
+### 12.4 Tax-free lump sum from a DB scheme (commutation) †
+- A DB lump sum taken when the pension starts is a PCLS, within the same permitted maximum as §3.4: the lowest of the **applicable amount**, the available LSA and the available LSDBA [S48; S49].
+- **Applicable amount for a DB arrangement** [S49, FA 2004 Sch.29 para 2C]: (*A* + 20 × *C* − *D*) / 4, where *A* is the lump sum, *C* the pension payable in the first 12 months, 20 the valuation factor, and *D* a deduction for disqualifying pension credits (not modelled, so *D* = 0). HMRC example: £40,000 lump sum and £10,000 pension give (£40,000 + £200,000)/4 = £60,000, so a lump sum of £40,000 is within it [S49 example 4].
+- **Commutation.** Where the lump sum is bought by giving up pension at a commutation factor *f* (£ of lump sum per £1 a year of pension given up) from a pre-commutation pension *g*, the largest PCLS is **20*fg* / (20 + 3*f*)** [S49]. HMRC example: *f* = 15, *g* = £30,000 gives £138,461 [S49 example 7]. (The spec author derived the same expression from the applicable amount with *C* = *g* − *A*/*f*; the Verifier should repeat it.)
+- **Allowance cap.** If the available LSA is lower, the lump sum above it is not a PCLS [S49 example 8: £105,000 lump sum and £15,000 pension give an applicable amount of £101,250, the available allowance was £100,000, and £3,750 was not a PCLS]. The model never commutes beyond the permitted maximum.
+- Uses the LSA and LSDBA like any other relevant lump sum (§3.3). Does **not** trigger the MPAA: a scheme pension from a scheme with at least 11 other pensioners doesn't, and a PCLS doesn't [S56].
+- **Access age.** A DB pension can't be paid before NMPA (55, 57 from 6 April 2028), except on ill health or with a protected pension age (§3.1) [S37]. The 2028 rise applies to DB schemes too.
+
+**Model at 1.0.** Scenario decision on the entitlement: no lump sum, a chosen lump sum, or the maximum, with the scheme's factor *f*. `entitlement_streams` returns the reduced pension stream, a one-time `PensionTaxFree` lump sum, and effects `lsa_used += T`, `lsdba_used += T`. **⚠ Seam:** `entitlement_streams` takes no `PeriodCtx` and no state, so it can't see how much LSA earlier DC withdrawals on this path have used, and DC withdrawals vary by Monte Carlo path (§8 S10).
+
+### 12.5 Bridging pensions
+- A scheme may pay a higher pension before State Pension age and reduce it at that age. HMRC allows the reduction for members reaching State Pension age on or after 6 April 2016 if it takes effect between the member's 60th birthday and the later of their 65th birthday and State Pension age, and if the total reductions in that period do not exceed **200% of the full rate of the State Pension** at the time (Pensions Act 2014 s.3(1)) [S88]. At 2026/27 rates that is 2 × £241.30 = £482.60 a week. HMRC example: State Pension £8,500 a year, limit £17,000, reduction £10,000 allowed [S88]. Otherwise a scheme pension may not be reduced, apart from listed cases [S88].
+
+**Model at 1.0.** Two `DefinedBenefit` streams from the same entitlement: the bridging part ends at the `uk.state_pension_age` milestone (docs/07 Appendix E case 19). The pack **validates** that the step-down falls in the permitted window and does not exceed 200% of the full rate (annualised at weekly × 52) and raises an `Issue` otherwise.
+
+### 12.6 Tax and death
+- DB pensions, including a dependant's scheme pension, are taxable pension income at any age of death [S61]. `Character::DefinedBenefit`, NSND (§2.4).
+- Spouse's or dependant's pension: the scheme's fraction, as the stream's `survivor_percentage`.
+- DB transfers out are not modelled (docs/07 §15.3).
+
+### 12.7 Proposed: DB surplus paid to members
+Budget 2026 proposes letting schemes pay surplus to members from 6 April 2027, taxed as pension income [S32 measure 1.19]. Not law; not modelled.
+
+---
+
+## 13. ISAs and the Lifetime ISA
+
+### 13.1 The annual subscription limit
+- **£20,000** per person in 2026/27 [S66; S33] and **£20,000 in 2027/28** [S33]. It covers all of a person's ISAs together; Lifetime ISA subscriptions count towards it [S92].
+- 18 or over to open an ISA [S66]. Junior ISAs (£9,000 [S33]) belong to dependants and are not modelled (docs/07 §5.8).
+- **Tax.** Interest, dividends and gains inside an ISA are free of income tax and capital gains tax, and withdrawals are not income [S66 overview: saving in an ISA is tax-free]. The pack's `characterise_growth` returns `TaxFree`; `characterise` returns `TaxFree`.
+- **Flexible ISAs** (money withdrawn and replaced in the same year without using the limit) are not modelled.
+
+### 13.2 The Cash ISA limit from April 2027 †
+- **Made and then revoked.** SI 2026/1018, made 10 September 2026 and in force on 6 April 2027, would have limited cash ISA subscriptions to **£12,000** a year for anyone aged 64 or under at the end of the tax year, and stopped such people transferring stocks and shares ISA money into cash [S96]. SI 2026/1218, made 18 November 2026, **revokes** SI 2026/1018 (reg 12), and comes into force on the same day, 6 April 2027 [S97]. HMRC says the £20,000 cash limit is kept from 6 April 2027 and the reduction and its anti-circumvention rules will not take effect [S98]; Budget 2026 says the same [S32 measure 2.5].
+- **So, by law, there is no separate cash ISA limit in 2027/28**: cash can take the whole £20,000. The spec reads the revocation as preventing SI 2026/1018 from ever operating, though both come into force on 6 April 2027; legislation.gov.uk lists the revocation as an effect yet to be applied [S96] (§9 Q25).
+
+**Model at 1.0.** `contribute` checks the year's subscriptions to all of a person's ISA accounts (ISA and Lifetime ISA, before the bonus) against £20,000, and Lifetime ISA subscriptions against §13.3, and reduces any excess with a warning. A cash ISA is the `uk.isa` kind with a cash allocation; no separate kind is needed.
+
+### 13.3 Lifetime ISA †
+- **Opening.** Aged 18 or over and under 40, resident in the UK (or a Crown servant or armed forces member, or their spouse) [S92].
+- **Subscriptions.** Up to **£4,000** a year, counting towards the £20,000 [S92], from opening until the holder is **50** [S92]. The first payment must be made before 40 [S92]. After 50 the account stays open and keeps its growth [S92].
+- **Bonus.** **25%** of qualifying subscriptions, so up to £1,000 a year [S94 Sch. para 1(1); S92], claimed by the manager for each monthly claim period (6th to 5th) and paid by HMRC within 14 days after the due date [S94 para 1–2]. The model credits it in the period of the subscription.
+- **Withdrawals without a charge** [S94 paras 4, 6; S93]: on or after the holder's **60th** birthday [S94 para 4(1)]; on terminal illness (expected to live less than one year) [S94 para 4(2)]; on death [S93]; a transfer to another Lifetime ISA [S94 para 4(3)]; and for a **first-time residential purchase** of a property costing no more than **£450,000**, at least 12 months after the first payment [S94 para 6(3), (11)].
+- **Withdrawal charge** on any other withdrawal: **25%** of the amount withdrawn [S94 para 5(b); S93]. HMRC's example takes the charge as 25% of the gross withdrawal: to receive £4,000, £5,333.33 is withdrawn and £1,333.33 charged [S93]. Consequence (Verifier): £4,000 paid in, £1,000 bonus, £5,000 withdrawn before 60 with no growth, £1,250 charged, £3,750 received, which is 6.25% less than was paid in.
+- **20% for a home over the price cap** (from 29 October 2026): a withdrawal that would be a first-time purchase but for the price exceeding £450,000 is charged at **20%** [S95 reg 5, new Sch. paras 5(a) and 6A; S93; S32 measure 2.4]. In force 29 October 2026 for withdrawals on or after that date [S95 reg 1(3)]. Law, already in force, so not a scheduled change.
+- **Proposed, not law:** a First Time Buyer ISA from April 2029 that would replace the Lifetime ISA for new savers [S32 measure 2.3]. Existing holders keep the current rules [S32]. Not modelled (§20).
+
+**Model at 1.0.** Kind `uk.lifetime_isa` (`Role::TaxFreeWrapper`). `contribute`: £4,000 limit, nothing after the 50th birthday or if the first subscription was not made before 40 (an `Issue` on the account), bonus credited at 25%. `access`: `Open` from the 60th birthday; before that `Penalised { rate: 0.25 }`, where the rate is a fraction of the amount withdrawn. Withdrawals are `TaxFree`. **⚠ Seam:** a first home bought with Lifetime ISA money is a `BuyProperty` effect with `from` the Lifetime ISA, but no pack hook sees a property purchase, so the pack can't apply the exemption or the 20% rate (§8 S11). On death, an ISA's value passes as in §6.3, with no charge [S93].
+
+### 13.4 On death
+Part 1 §6.3. The surviving spouse's additional permitted subscription may go into a Lifetime ISA only within that product's own limits [S67].
+
+---
+
+## 14. Capital gains tax, accounts with a cost basis, and property sales
+
+### 14.1 Rates and the annual exempt amount †
+- **Annual exempt amount** £3,000 a year for an individual [S102 s.1K(2); S103; S33 for 2026/27 and 2027/28]. No indexation provision; s.1K(3) is omitted [S102]. It is deducted after allowable losses of the same year and before losses brought forward, and may be set against gains in whatever way is most beneficial, regardless of rate [S102 s.1K(4)–(5)]. It never makes a loss [S102 s.1K(1)].
+- **Rates.** 18% and 24% [S99 s.1H(3); S103; S33]. The same two rates apply to all an individual's gains, residential property included, for disposals on or after 30 October 2024. Before then residential property had its own rates (18% and 24% from 6 April 2024, when other gains were 10% and 20%) [S105]. So the "residential property rates" in docs/07 Appendix C are now the main rates; the pack needs no separate residential rate for 2026/27 or 2027/28. Business asset disposal relief and investors' relief (18%) and the proposed Founders' relief are not modelled [S99; S32 measures 1.32–1.33; S33].
+- **Which rate** [S100 s.1I; S101 s.1J]:
+  - If **any** of the person's income for the year is charged at a "higher income tax rate", **all** their gains are charged at 24% [S100 s.1I(1)]. The higher income tax rates are the higher (or default higher) rate, the savings higher rate, the dividend upper rate, and from 2027/28 the property higher rate [S101 s.1J(1)]; the additional rates are not in that list as read. The spec assumes income at an additional rate is impossible without income at the higher rate below it, so it makes no difference.
+  - Otherwise, gains up to the **unused part of the basic rate band** are charged at 18% and the rest at 24% [S100 s.1I(2), (7)–(9)]. The unused part is the basic rate limit **minus Step 3 income**, which is total income after allowances (s.23 Step 3) [S101 s.1J(1), (7)].
+  - **Scottish and Welsh taxpayers** are treated as if they were not [S101 s.1J(6)]. So a Scottish taxpayer's gains use the **UK** basic rate limit (£37,700) and the UK higher rate test, not the Scottish bands [S104].
+  - The basic rate band is **extended** for this purpose by relief-at-source pension contributions (FA 2004 s.192(4)) and Gift Aid [S104]. Because s.1J(6) treats a Scottish taxpayer as not Scottish, the spec reads that s.192(4) (the rUK extension) applies to their gains; this bears on §9 Q5.
+  - **Nil-rate income.** Step 3 income includes income charged at the starting rate for savings and the savings and dividend nil rates, because those remain part of total income (§2.8). So that income uses up the CGT band too. No source read says so in terms (§9 Q6).
+  - **Examples (Verifier)** [S103]: taxable income £20,000, gains £12,600: £9,600 after the exempt amount, all within £37,700 − £20,000 = £17,700, so tax £1,728. Gains £52,600: £49,600 taxable, £17,700 at 18% and £31,900 at 24%, tax £10,842.
+- **The exempt amount and the rates.** Since the exempt amount may be set where it is most beneficial [S102 s.1K(5)], the model sets it against gains that would otherwise be charged at 24% first.
+
+### 14.2 General investment accounts (cost basis)
+- Shares and units of the same class held by one person in the same capacity are pooled as one asset (a "section 104 holding"), and a disposal of part is a part disposal [S106]. The part-disposal formula itself (TCGA s.42) and the same-day and 30-day matching rules were not read.
+- **Model at 1.0:** average cost. A withdrawal of *X* from an account with value *V* and pooled cost *B* realises a gain of *X* × (1 − *B*/*V*) as `Character::RealisedGain`, and reduces the cost to *B* × (1 − *X*/*V*). A loss is a negative gain (§8 S13). Each person's gains and losses for the year are netted, then the exempt amount, then §14.1. Reading to confirm (§9 Q26).
+- **Income while invested.** Interest is savings income and dividends are dividend income of the owner, each year, through `characterise_growth` (§2.8, §16.1). Accumulation units and notional distributions are not modelled.
+- **Death and spouses.** On death the deceased is not treated as disposing of anything; whoever receives the assets acquires them at their market value at death [S107 s.62(1)]. Between spouses or civil partners living together, a transfer is at no gain and no loss [S107 s.58(1A)–(1B)]. **Model:** when an account passes to the survivor (§6.4), its cost basis becomes its value at death. **⚠ Seam:** that needs `SurvivorChanges` to set a cost basis (§8 S12).
+
+### 14.3 Property sales †
+- **Main home: private residence relief.** No tax if the person has one home, has lived in it as the main home for all the time they owned it, has not let part of it out, has not used part exclusively for business, the grounds are under 5,000 m², and it was not bought just to make a gain [S108]. Where it was the main home for only part of the period of ownership, the exempt fraction is the time it was the main home, **always counting the last 9 months**, over the whole period of ownership [S109 s.223(1)–(2)]; some absences count as residence [S109 s.223(3)].
+  - **Model at 1.0** (docs/07 Appendix C): a property whose `usage` is `MainHome` gets **full** relief. Partial relief (lettings, absences, grounds over 5,000 m², business use, a second home that was once the main home) is not modelled (§10).
+- **Any other property.** The gain for each owner is their share of: the sale price, less selling costs, less the purchase price, buying costs and improvement costs (not maintenance) [S110 "Work out your gain"]. Each joint owner works out the gain on their own share [S110]. Market value replaces the price for a gift, an inheritance (where the inheritance tax value is not known), or ownership since before April 1982 [S110]. The gain is taxed under §14.1 with the person's other gains, after the exempt amount.
+  - **Model at 1.0:** for a sale of a fraction *q* of a property worth *V*, with selling costs *k* and `cost_basis` *B* (purchase price, buying costs and improvements, for the whole property), `property_sale` returns for each owner with share *s* a `PropertyGain` of *s* × (*q*·*V* − *k* − *q*·*B*). (The debt secured on it is cleared from the proceeds by the core; it doesn't change the gain.) `tax` adds it to the owner's gains for the year.
+- **Reporting.** Tax on most UK property sales must be reported and paid within 60 days [S110]. The model pays tax in the period, so this changes nothing.
+- **Purchase taxes** (stamp duty, LBTT, LTT) are part of the costs the user enters (docs/07 §5.9).
+
+### 14.4 Model at 1.0
+`tax` taxes `RealisedGain` and `PropertyGain` per person after income tax, using that person's Step 3 income and extended UK basic rate limit (§14.1). It adds a `cgt` tax line. `margins` are on `PensionTaxable` income, which can change the CGT rate (a pound of pension income that reaches the basic rate limit moves a pound of gains from 18% to 24%); the finite difference in `margins` includes that effect. **The 24% cliff:** s.1I(1) charges **all** gains at 24% once any income is at a higher rate. Under the stacking of §2.8 income below the basic rate limit leaves gains in the band, and income above it means the band is used up anyway, so the spec reads this as continuous, not a cliff. The pack test of docs/07 §6.2 checks it.
+
+---
+
+## 15. Pension contributions: limits, the annual allowance and its taper, employer contributions
+
+### 15.1 Relief: who, how much, until when
+- Relief is given on a member's contributions to a registered scheme if the member is a **relevant UK individual** for the year [S115 s.188(1), s.189]: they have relevant UK earnings chargeable to tax (employment income, trading income, and some patent income), or are UK resident at some time in the year, or meet other residence or Crown tests [S115 s.189(1)–(2)]. Pension income, rental income, savings and dividends are not relevant UK earnings [S115 s.189(2)].
+- **Limit.** Relief for a year is limited to the member's relevant UK earnings, or the **basic amount of £3,600** if that is higher [S115 s.190(1)–(2), (4)]. gov.uk says a person with no earnings can get relief on up to **£2,880 a year** paid, which is £3,600 gross with 20% relief at source [S116]. So the £3,600 is gross. The increase to £3,600 is subject to s.191(7), which limits how the relief is given (not read; gov.uk ties it to relief at source [S57; S116]).
+- **Age 75.** Contributions paid after the member has reached **75** get no relief [S115 s.188(3)(a)].
+- **Employer contributions** are not the member's contributions and get no member relief [S115 s.188(3)(b)], and are not taxable earnings of the employee [S118 s.308].
+- **Salary sacrifice** is entered as a lower salary and a higher employer contribution (Appendix C). For income tax this is exact. National Insurance is not modelled (§17), so its saving isn't shown.
+
+**Model at 1.0.** `contribute` takes the person's year's `Earnings` (from streams), limits gross personal contributions with relief to max(earnings, £3,600), and after the 75th birthday gives no relief: relief at source gets no top-up and net pay gets no deduction. Contributions above the limit raise a warning and are credited without relief.
+
+### 15.2 The annual allowance †
+- **£60,000** for 2023-24 and later years [S111 s.228(1)], unless the Treasury sets another amount by order [S111 s.228(2)]. No indexation, no freeze. [S33] shows £60,000 for 2026/27 and 2027/28.
+- **What counts.** Everything paid into a DC scheme in the year by the member or anyone else, the employer included, and any increase in a DB scheme's benefits [S117]. The spec reads "the member or anyone else" as including the basic-rate relief the scheme claims, so the gross amount counts (§9 Q27). The DB "pension input amount" formula was not read; the model can't compute it (§15.5).
+- **Taper.** For a "high-income individual" the allowance is reduced by **£1 for every £2** of adjusted income above **£260,000**, rounded down to a whole pound, to no less than **£10,000** [S112 s.228ZA(1)–(2); S113]. A person is high-income if **adjusted income > £260,000 and threshold income > £260,000 − £60,000 = £200,000** [S112 s.228ZA(3); S113]. (The reduction is printed as an image in [S112]; the rate is from [S113].)
+  - **Threshold income** [S112 s.228ZA(5)]: net income (s.23 Step 2) + salary given up under salary sacrifice or flexible remuneration arrangements made on or after **9 July 2015** − gross relief-at-source contributions − any lump sum death benefit taxed as pension income.
+  - **Adjusted income** [S112 s.228ZA(4)]: net income + any net-pay or similar relief deducted at Step 2 (s.193(4), s.194(1), and the employment-income deductions named) + the total pension input amount (which includes employer contributions) − the member's own contributions to registered schemes (as read; whether this deducts the employer's contributions too is §9 Q27) − any lump sum death benefit taxed as pension income.
+  - Example (Verifier): adjusted income £300,000, threshold income above £200,000: reduction (£300,000 − £260,000)/2 = £20,000, allowance £40,000 [S113]. Adjusted income £360,000 or more: £10,000.
+- **No indexation** of £260,000, £200,000 or £10,000 in [S112].
+
+### 15.3 The MPAA test in full (completes §3.7) †
+- Once the MPAA applies (§3.7), money purchase inputs after the trigger are tested against **£10,000** [S114 s.227B(1)(b)].
+- **Alternative chargeable amount** [S114 s.227B(1)]: (money purchase inputs − £10,000, if positive) + (DB inputs − the **alternative annual allowance**, if positive). The alternative annual allowance is **X − £10,000**, where X is the person's annual allowance for the year (with carry-forward) [S114 s.227B(2), formula read from the page's XML], so **£50,000** without taper or carry-forward.
+- **Default chargeable amount**: total inputs − the annual allowance [S54]. The **higher** of the two applies [S54].
+- **Taper and MPAA.** With a tapered allowance the alternative allowance is the tapered allowance less £10,000, and is nil at the £10,000 minimum [S113].
+- **Source conflict †.** [S54] still states the alternative annual allowance for 2023-24 onwards as **£30,000** or less, and its examples use an annual allowance of £40,000. The statute gives X − £10,000, which is £50,000 at the current £60,000 allowance. The spec follows the statute (§9 Q28).
+- **No carry-forward of unused MPAA** [S54].
+
+### 15.4 Carry-forward (limitation)
+Unused annual allowance from the previous **3** tax years may be carried forward [S117; S54]. Not modelled at 1.0 (Appendix C): contributions above the allowance raise `uk.annual_allowance_exceeded`, whose text names carry-forward as a reason they may still be allowed.
+
+### 15.5 Model at 1.0
+- `contribute` adds up, per person and tax year, the gross money purchase inputs (member gross + employer) and compares them with the allowance (tapered if threshold and adjusted income allow, §15.2) and, once the MPAA applies, with £10,000 (§15.3). Above either it raises a warning; **the annual allowance charge itself is not modelled** (it is a charge on the person, usually paid through Self Assessment or by the scheme [S117]), and the contribution is still credited.
+- DB inputs: the model doesn't know a DB scheme's accrual for an active member, so the allowance test ignores DB inputs. A DB member is told so in the warning text (§10).
+- The taper needs the year's threshold and adjusted income, which include withdrawals settled later in the period. **⚠ Seam:** same shape as S3 (§8 S14).
+- Pack state: `pension_inputs[person][tax_year]`, `mpaa_inputs[person][tax_year]`.
+
+### 15.6 National Insurance on salary sacrifice from 2029-30 (law, not modelled)
+From 2029-30 the National Insurance exemption for pension contributions made through salary sacrifice is limited: amounts above a contributions limit, which the first regulations must set at **£2,000** a year, are to be treated as earnings for National Insurance [S119 ss.1–2]. National Insurance is not modelled (§17), so this has no effect in the model, but it is recorded as law (docs/07 §19 q16) and on the limitations list.
+
+---
+
+## 16. Savings, dividends, Marriage Allowance and property income
+
+### 16.1 Savings and dividend allowances (in full)
+Figures and the order of the bands are in §2.6 and §2.8: the starting rate for savings (0% on up to £5,000, reduced by other taxable income), the savings allowance (£1,000 / £500 / nil), and the dividend allowance (£500), for 2026/27 and 2027/28. Kinds that produce them:
+
+| Kind | Interest | Dividends | Gains | Withdrawals |
+|---|---|---|---|---|
+| `uk.cash` (bank or building society) | savings income | — | — | not income |
+| `uk.gia` (general investment account) | savings income | dividend income | `RealisedGain`, §14.2 | the gain part only |
+| `uk.isa`, `uk.lifetime_isa` | tax-free | tax-free | tax-free | tax-free (Lifetime ISA charge, §13.3) |
+| `uk.dc_workplace`, `uk.sipp` | not income while invested | not income while invested | — | §3, §4 |
+
+A joint account is two accounts, one per owner (docs/07 §5.2).
+
+### 16.2 Interest and dividends: who pays tax on what
+Each person on their own savings and dividends, with their own allowances (§2.1, §2.8).
+
+### 16.3 Marriage Allowance †
+- **What it is.** A person may elect to give up **10% of the personal allowance**, rounded up to a multiple of £10 (so **£1,260** while the allowance is £12,570 [S120 s.55B(4)–(5); S121; S33]), to their spouse or civil partner. The giver's allowance falls by that amount [S120 s.55B(6)], and the receiver gets a **tax reduction** of the transferable amount at their basic rate: 20% (rUK), the Scottish basic rate (20%) or the Welsh basic rate (20%), so **£252** [S120 s.55B(1), (3); S121].
+- **Conditions on the receiver** [S120 s.55B(2)]: the election is in force; they are not liable to tax at any rate other than the basic rate (the section lists the rates that are allowed: the basic and default basic rates, the savings and dividend nil rates, the starting rate for savings, and the Scottish and Welsh rates, as read; the full list is † for the lead); if they have dividends at the nil rate they must not be liable at the dividend upper or additional rate; residence; and neither of them claims the married couple's allowance. gov.uk puts it as a receiver paying the basic rate, usually on income of £12,571 to £50,270, or in Scotland the starter, basic or intermediate rate, usually £12,571 to £43,662 [S121].
+- **Conditions on the giver** [S120 s.55C(1)]: married to or in a civil partnership with the receiver for all or part of the year; entitled to a personal allowance; and, assuming the allowance is reduced, not liable at any rate above the basic rate. s.55C(2)–(3) also set an income test (hypothetical net income below the personal allowance); as read, that test is tied to the residence route in s.55C(1)(d), so it may apply only to people who meet residence through s.56(3) (§9 Q29). gov.uk says the giver's income should normally be below the personal allowance [S121].
+- **Death.** If the receiver dies in the year, they keep the reduction [S120 s.55B(7)].
+- From 2027-28 Finance Act 2026 adds the new property rates to the rate lists [S120 note].
+- The reduction is a Step 6 tax reduction (§2.3), so it never makes tax negative (it is limited to the tax due, as Step 6 reductions are; s.26 was not read for this, §9 Q29).
+
+**Researcher's advice: model it.** It is common, it is the only couple rule in UK income tax, it changes a couple's tax by up to £252 a year, and `tax` already sees both people in one call (docs/07 §6.2). It needs: a scenario decision "elect Marriage Allowance from A to B" (the household doesn't record marriage), a check each year of the receiver's and giver's conditions (if not met, no transfer that year, with a warning), and a Step 6 reduction. The election is kept in later years in law until withdrawn; the model applies it each year the conditions are met. If the lead prefers, list it as a limitation instead; nothing else depends on it.
+
+### 16.4 Property income in detail
+- **What it is.** Profits of a UK property business (ITTOIA 2005 Part 3) [S19 new ITA s.17A]; from 2027/28 a class of its own with its own rates (§2.4, §2.6). The model takes a rental stream entered net of costs as the profit (docs/07 §5.7).
+- **Finance costs on residential lets are not a deduction.** For an individual, finance costs of letting residential property (mortgage interest, for example) give a **tax reduction** instead: the rate times the lowest of the finance costs (with any carried forward), the property profits, and the person's adjusted total income (net income excluding savings and dividends, less allowances); the rate is the basic rate up to 2026/27 and the **property basic rate** from 2027/28 [S122 s.274A, s.274AA(2)–(6)]. Unrelieved costs carry forward [S122 s.274AA(4)].
+  - **Model at 1.0:** not modelled. A user who enters rent net of mortgage interest gets more relief than the law allows; the form says to enter rent net of costs **other than** finance costs, and the finance-cost reduction is on the limitations list (§10, §9 Q30).
+- **Property allowance.** Up to **£1,000** of gross property income is exempt, or £1,000 may be deducted instead of actual expenses; it can't be used with the finance-cost reduction, or under Rent a Room [S123]. Not modelled at 1.0 (§10).
+- **Losses** of a property business are carried forward against later profits of the same business; not modelled.
+- Scottish and Welsh property rates from 2027/28: §2.7, §9 Q3.
+
+---
+
+## 17. National Insurance (limitation)
+- **Not modelled at 1.0** (docs/07 §15.3, Appendix C). Take-home pay in working years is overstated, so working-year surplus is not reinvested by default (docs/07 §7.7).
+- For scale, from [S124] and [S33]: employees pay Class 1 at 8% on weekly earnings from £242 to £967 and 2% above, in 2026/27; the thresholds are unchanged in 2027/28 except the lower earnings limit (£129 to £133) [S33; S32 measure 2.1, which says other limits stay at 2026-27 levels until 2030-31]. The self-employed pay Class 4 at 6% on profits from £12,570 to £50,270 and 2% above [S124].
+- Most people stop paying after State Pension age; Class 4 stops from the 6 April after [S87].
+- The salary sacrifice change from 2029-30 (§15.6) is National Insurance only.
+
+---
+
+## 18. Milestones (docs/07 §6.1, Appendix C)
+Each is per person, carries the day-level date in its label and a citation, and resolves to a month by the convention in §9 Q11.
+
+| Code | Date | Hook it must agree with | Source |
+|---|---|---|---|
+| `uk.min_pension_age` | §3.1: the 55th birthday (with the April 2028 closure note and a second milestone at 57 where it applies) or the 57th birthday | `access` on DC and SIPP accounts; a DB entitlement's earliest start | [S36; S37] |
+| `uk.state_pension_age` | §11.2 table | `entitlement_streams` for `uk.state_pension`, undeferred | [S74; S75] |
+| `uk.age_75` | the 75th birthday | `contribute` (no relief after it, §15.1); `on_death` (death benefits change, §6.1) | [S115 s.188(3)(a); S61; S63; S64] |
+| `uk.lisa_age_60` (only for a person with a Lifetime ISA) | the 60th birthday | `access` on `uk.lifetime_isa` | [S94 para 4(1)] |
+
+`uk.lisa_age_60` is not in Appendix C. It is proposed because the pack test needs a milestone for every age at which `access` changes; the lead may instead exempt it (§9 Q31).
+
+---
+
+## 19. Targets (docs/07 §7.4, Appendix C)
+Each target belongs to a person (`TargetSpec` per person) and is a level of that person's **taxable non-savings, non-dividend income** (where pension withdrawals land, §4), except where stated. Savings and dividends sit above it (§2.8), so filling a target pushes them up; `margins` show the effect.
+
+| Id | Level | rUK | Scottish taxpayer |
+|---|---|---|---|
+| `uk.personal_allowance` | income up to the person's personal allowance (after any taper and any Marriage Allowance given up) | PA | PA |
+| `uk.basic_rate_top` | top of the basic-rate band | PA + BRL (+ relief-at-source *g*, §5.2) | **ambiguous**: the Scottish basic band ends at £16,956 of taxable income; the pack offers `uk.scottish_basic_top` (PA + £16,956), `uk.scottish_intermediate_top` (PA + £31,092, where 42% starts) and `uk.uk_basic_rate_limit` (PA + £37,700, which governs savings, dividends and gains) by name |
+| `uk.higher_rate_top` | top of the higher-rate band | taxable income of £125,140, where PA is nil | `uk.scottish_higher_top` (taxable £62,430, where 45% starts) and taxable £125,140 (48%) |
+| `uk.taper_start` | adjusted net income of £100,000 | same | same |
+| `uk.tax_free_only` | the remaining tax-free cash of a drawdown account (not a level of income) | §3.4 | §3.4 |
+
+Scottish figures are 2026/27 (§2.7); later years follow the figures timeline. `uk.tax_free_only` is offered only for an account under drawdown (§8 S7).
+
+---
+
+## 20. Scheduled changes and proposals found in part 2
+
+**Law on 2026-12-02** (adds to §2.12):
+
+| From | Figure or rule | Value | Source | Note |
+|---|---|---|---|---|
+| dated by birth (2026–2028, 2044–2046) | State Pension age | §11.2 table | [S74; S75] | a table in the pack, not a `ScheduledChange` value |
+| 2027/28 | new State Pension full rate | £250.70 a week | [S72; S73] | "proposed" by DWP, "confirmed" by GAD; the up-rating order was not found (§9 Q20). A known-year figure, not a scheduled change, if the lead accepts it |
+| 29 October 2026 | Lifetime ISA charge for a first home over £450,000 | 20% | [S95] | already in force; in the 2026/27 figures |
+| 2027/28 | cash ISA limit | none (the £12,000 limit is revoked) | [S96; S97; S98] | §13.2, §9 Q25 |
+| 2029/30 | National Insurance on salary sacrifice above £2,000 | not modelled | [S119] | §15.6 |
+
+Frozen or fixed figures found in part 2: annual allowance £60,000, taper limits £260,000 / £200,000 / £10,000, MPAA £10,000, ISA £20,000, Lifetime ISA £4,000, CGT exempt amount £3,000, bridging limit (follows the State Pension). None has an indexation provision in the sources read [S102; S111; S112; S114]; each changes only by new law. They are frozen figures with no end date to the freeze, so "what happens when a freeze ends" (docs/07 §5.6) doesn't arise; the pack holds them flat.
+
+**Proposed, not law** (not scheduled changes): Adjusted State Pension Triple Lock from April 2030 [S73] (§9 Q23); First Time Buyer ISA from April 2029 [S32 measure 2.3]; DB surplus to members from 6 April 2027 [S32 measure 1.19]; business asset disposal relief limit and Founders' relief from 6 April 2027 [S32 measures 1.32–1.33] (not modelled anyway); and part 1's list (§2.10, §6.2, §9 Q1).
+
+---
+
+## 7. How this spec maps onto Appendix E
 
 | Case | Expressible? | Note |
 |---|---|---|
@@ -431,11 +804,15 @@ The treatment of DC death benefits turns on whether the member (or, for a succes
 | 2. MPAA, then a contribution next year | Yes | The trigger year itself is the problem, §3.7, §8 S3 |
 | 3. Scottish taxpayer with savings and dividends | Yes, within `tax` | Reading to confirm, §2.9, §9 Q5, Q6 |
 | 4. Relief at source, higher-rate taxpayer | Yes, if `contribute`'s effects reach `tax` in the same period | §5.2, §8 S5 |
-| 5. DB with commutation and bridging | Part 2 (DB). The lump sum uses the LSA and LSDBA as in §3.3 | |
-| 6. Death before 75 with a surviving partner | ISA yes; pension conflicts with §5.9/§15.3 | §6.4, §8 S6 |
+| 5. DB with commutation and bridging | Stream and step-down yes; the lump sum's allowance cap **only** if no earlier withdrawal on the path has used LSA; capped indexation no | §12.4, §12.5; §8 S9, S10 |
+| 6. Death before 75 with a surviving partner | ISA yes; pension conflicts with §5.9/§15.3; the State Pension stops (§11.7); a general investment account passes at market value, which needs a cost-basis reset | §6.4, §14.2; §8 S6, S12 |
 | 7. A couple filling bands | Yes | §4 |
 | 8. A scheduled change inside the plan | Yes | §3.1. Note the access can close again in April 2028 |
-| 17, 18. Property sales | Part 2 (CGT) | |
+| 14. A mortgage cleared from a tax-free lump sum | The lump sum into cash: **no** (S2). The later rise in contributions: yes, within §15's limits | §8 S2, §15 |
+| 16. Part-time work from 60 | Yes. `contribute` applies relief, the £3,600/earnings limit and the annual allowance to the scaled contributions; the employer's share follows the scaled stream | §15.1, §15.5 |
+| 17. Downsizing | Yes. `property_sale` on a `MainHome` returns no gain (full private residence relief); the secured debt is cleared by the core; purchase taxes are in the costs | §14.3 |
+| 18. A second property sold at a gain | Yes. A `PropertyGain` per owner by share; `tax` applies the £3,000 exempt amount and 18%/24% by the owner's unused UK basic rate band. Only after a death does the single `cost_basis` per property fall short | §14.1, §14.3; §8 S12 |
+| 19. A milestone as an anchor | Yes. A bridging stream ends at `uk.state_pension_age`; the month follows the §9 Q11 convention | §11.2, §12.5, §18 |
 
 ---
 
@@ -449,6 +826,12 @@ The treatment of DC death benefits turns on whether the member (or, for a succes
 - **S6. Inherited pensions.** Appendix E case 6 and §5.9/§15.3 disagree. If pensions pass on death, `SurvivorChanges` must be able to create an account of a beneficiary kind with its own pack data (§6.4).
 - **S7. Targets that depend on the access method.** "Tax-free amount only" means something for a drawdown account and nothing for a UFPLS account. `targets()` returns a fixed list for the pack, not per account (§3.5, §4).
 - **S8. Region per household, status per person.** Scottish status is per individual for a whole year (§2.2). Rare in practice; a limitation rather than a change.
+- **S9. Growth with a cap or a floor.** `GrowthRule` is `Inflation`, `Fixed` or `None`. The State Pension "triple lock" assumption (the higher of prices and 2.5%, §11.4), DB indexation at the statutory minimum (prices capped at 5% or 2.5%, §12.3) and DB revaluation in deferment (the same caps, §12.2) are each a function of the period's inflation. Under a fixed price level they can be turned into a `Fixed` rate, but on a Monte Carlo `PriceLevel::Path` they can't. Option: `GrowthRule::Inflation { floor: Option<f64>, cap: Option<f64> }`. Without it, these streams take plain prices, which overstates LPI pensions in high-inflation paths and understates the triple lock in low-inflation ones.
+- **S10. `entitlement_streams` can't see pack state.** It takes no `PeriodCtx` and no state, and its effects are computed once for the run. A DB lump sum (§12.4) is capped by the LSA and LSDBA **available when it is paid**, which depends on DC withdrawals earlier on the same path, and those differ between Monte Carlo paths. So the cap is right only if no earlier withdrawal used the allowance. Options: pay one-time entitlement lump sums through a per-period hook with `PeriodCtx` (as `annuity_purchase` is), or let `entitlement_streams` return a request that the core settles in the period it falls due. The same applies to any entitlement amount that depends on state.
+- **S11. No pack hook for a property purchase.** A first home bought with Lifetime ISA money (§13.3) is a `BuyProperty` with `from` a Lifetime ISA. `access` gives one answer per account per period, so a withdrawal before 60 is always charged 25%, and the pack can't see the purchase to apply the exemption (price ≤ £450,000) or the 20% rate. Options: a `property_purchase` hook, or list a Lifetime ISA-funded first home as not modelled.
+- **S12. Cost basis after death.** On death the survivor acquires the deceased's investments at market value (§14.2). `SurvivorChanges` must be able to reset a transferred account's cost basis to its value. For property, `Property::cost_basis` is one number for the whole property, not per owner, so after a death the survivor's inherited share (market value) and their own share (original cost) can't both be held. Options: a basis per owner, or a `SurvivorChanges` effect that rewrites the property's basis as a weighted figure (exact only for a later sale of the whole property).
+- **S13. Losses.** A withdrawal from a general investment account or a property sale can realise a loss. docs/07 doesn't say whether `IncomeParts` may carry a negative `RealisedGain` or `PropertyGain`. Losses of the same year are set against gains before the exempt amount, and unused losses carry forward (§14.1), which needs pack state per person. Option: allow negative gains in `IncomeParts` and let `tax` return an effect for losses carried forward (as `contribute` does), or list losses carried forward as not modelled.
+- **S14. Limits that depend on the whole year's income.** The annual allowance taper (§15.2) needs threshold and adjusted income, which include the period's pension withdrawals and gains, settled in step 9 after `contribute` (step 2). Same shape as S3. The pack can use the income known at step 2 (streams) and say so in the warning, or test the allowance after settle if the seam adds a hook there.
 
 ---
 
@@ -473,31 +856,82 @@ The treatment of DC death benefits turns on whether the member (or, for a succes
 - **Q17. Low Earner's Pension Payment** [S60]: the current page gives no amount; a 2022 policy paper gives a formula (relief not already received at the basic rate) [S70]. Recommend listing as not modelled.
 - **Q18. Scottish status for part of a year.** [S30] and [S31] give status "for" a tax year; the spec reads that as one status for the whole year with no apportionment, but no source read says so in terms (§2.2).
 - **Q19. ITEPA section numbers: the statute and PTM disagree.** On legislation.gov.uk, s.637P is headed "Individual's lump sum allowance" (£268,275) [S44], s.637Q "Availability of individual's lump sum allowance" [S45] and s.637R "Individual's lump sum and death benefit allowance" (£1,073,100) [S46]. PTM173000 instead cites s.636Q for the LSA, s.637R for relevant benefit crystallisation events and s.637S for the LSDBA [S41]; PTM171000 cites ss.637P and 637Q [S39]; PTM172000 cites s.637S for the relevant lump sums [S40]. The spec follows the statute, because the section headings and amounts on legislation.gov.uk are the law and the manual is guidance; s.637S itself was not read. No figure depends on which numbering is right.
+- **Q20. The 2027/28 State Pension rate.** DWP publishes £250.70 a week as "proposed" [S72]; GAD says the Secretary of State formally confirmed the increase on 28 October 2026 [S73]. The 2027 up-rating order was not found. Ship £250.70 in the 2027/28 built-in year now, or only once the order is made? (Same question as Q2 for the tax figures.)
+- **Q21. State Pension age: what is not settled.** (a) The third State Pension age review has published no outcome [S84]; the spec models only the timetable in law. (b) Northern Ireland's own pensionable-age legislation was not read; the spec assumes the Great Britain timetable [S74] for `nir`. Confirm both.
+- **Q22. Deferral arithmetic.** The statute gives 1/9 of 1% per whole week [S78; S79 reg 10], which is 5.777…% for 52 weeks; gov.uk gives 5.8% and £13.99 a week on £241.30 where the statute gives £13.94 [S80]. The spec follows the statute. And the model has months: how many whole weeks does a deferral from a day-level State Pension age to a claim month count? Proposed: whole weeks from the State Pension age date to the first day of the claim month.
+- **Q23. The triple lock.** It is not law: s.150A requires only an increase of at least earnings growth [S83], and the Adjusted Triple Lock from April 2030 is an announcement [S73]. Which uprating should a new UK scenario default to (prices, or the higher of prices and 2.5%)? The default is a setting, not advice (docs/07 §15.1), and the higher-of option needs S9.
+- **Q24. DB statutory minimums.** (a) Pensions Act 1995 s.51 uses "the commencement day" for the 5%/2.5% split, which the text read doesn't define; the amendment notes put it at 6 April 2005 [S89]. (b) Which accrual takes the lower (2.5%) revaluation cap, and how Schedule 3 para 1 applies the percentages, was not read [S90]. Confirm before the pack offers "statutory minimum" as a choice.
+- **Q25. The cash ISA limit in 2027/28.** SI 2026/1018 (£12,000 for under-65s from 6 April 2027) is revoked by SI 2026/1218 reg 12, and both come into force on 6 April 2027 [S96; S97]; HMRC says the £20,000 cash limit is kept [S98]. The spec reads this as: no separate cash limit in 2027/28. Confirm.
+- **Q26. Cost basis of a general investment account.** The model uses average cost over the whole account (§14.2), which matches a single section 104 pool of one holding [S106] but not an account holding several different investments, each its own pool, nor the same-day and 30-day matching rules. Accept as the 1.0 simplification and list it?
+- **Q27. What counts in the annual allowance test and adjusted income.** (a) The spec reads gov.uk's description of what counts, payments by the member or anyone else [S117], as counting the gross relief-at-source contribution (member's net payment plus the basic-rate relief); the DC pension input amount section (FA 2004 s.233) was not read. (b) The adjusted income definition deducts contributions paid by or on behalf of the individual after adding the pension input amount [S112 s.228ZA(4)]; whether that deduction includes the employer's contributions was not settled from the text read. The taper examples in PTM057200 were not read.
+- **Q28. The alternative annual allowance.** Statute: X − £10,000, so £50,000 at the current £60,000 allowance [S114 s.227B(2)]. PTM056510: £30,000 or a lesser amount for 2023-24 onwards [S54]. The spec follows the statute; the lead should confirm, and the conflict may be worth reporting to HMRC.
+- **Q29. Marriage Allowance.** (a) Model it (the Researcher's advice, §16.3) or list it? (b) As read, the giver's income test in s.55C(2) may apply only to people who meet residence through s.56(3); gov.uk says the giver's income should normally be below the personal allowance [S120; S121]. Which does the pack check? (c) The reduction is a Step 6 reduction; ITA 2007 s.26 (how reductions are limited to the tax due) was not read.
+- **Q30. Finance costs on residential lets.** Not modelled at 1.0 (§16.4). Recommended: the rental form asks for rent net of costs other than mortgage interest, and the limitations list names the finance-cost reduction. Or model the reduction at the basic rate (the property basic rate from 2027/28) as a Step 6 reduction from a "finance costs" field on the stream?
+- **Q31. A milestone for Lifetime ISA access at 60.** The pack test needs a milestone for each age at which `access` changes (docs/07 §6.1). Add `uk.lisa_age_60` (§18), or exempt it from the test?
 
 ---
 
-## 10. What part 1 doesn't model (for the "What it doesn't model" section in part 2)
-- The 1–5 April overlap (§1).
+## 10. What it doesn't model
+
+The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each names where the rule is. The items in docs/07 §15.3's "both packs" list (payroll taxes in working years, joint accounts entered as two, part-year residence, two countries' tax, stub years, flows at period start, fixed life expectancy, events without probabilities, dependants in tax and benefits, property values and borrowing, debt interest and gifts, inherited pensions, a partner joining or leaving) apply too and aren't repeated.
+
+**Time and residence**
+- The 1–5 April overlap: the tax year is modelled as April to March (§1).
+- Days: ages and State Pension age resolve to months (§1, §11.2, §9 Q11, Q22).
+- Part-year Scottish or Welsh status, and a different status for two people in one household (§2.2, §8 S8).
+
+**Income tax**
+- Gift Aid (it would extend the bands and reduce adjusted net income like relief at source).
+- Blind Person's Allowance, and Married Couple's Allowance for those born before 6 April 1935 [S33].
+- The property allowance, the finance-cost reduction on residential lets, property losses and Rent a Room (§16.4).
+- Accumulation units and notional distributions in a general investment account (§14.2).
+- The Pension Tax Allowance, unless enacted (§2.10).
+- Marriage Allowance, if the lead decides not to model it (§16.3).
+
+**National Insurance**
+- All of it (§17), so salary sacrifice shows no saving on it; and the salary sacrifice limit from 2029-30 (§15.6).
+
+**Pensions: access and allowances**
 - Protected pension ages, uniformed services schemes and ill-health early access (§3.1).
 - Protections of the LSA and LSDBA, enhancement factors, and pre-2006 lump sum rights (§3.3).
 - The PCLS timing window; PAYE emergency coding of a first withdrawal (§3.4, §3.5).
 - Scheme pensions from small schemes, capped drawdown, short-term annuities, stand-alone lump sums, trivial commutation and small-pot lump sums (§3.7).
+- Disqualifying pension credits and pension sharing on divorce (§3.4, §12.4).
+
+**Pensions: contributions**
 - The Low Earner's Pension Payment (§5.3).
-- Gift Aid (it would extend the bands and reduce ANI like relief at source).
-- The special lump sum death benefits charge, the continuing-account phase of an inherited ISA and the APS time limits, and inheritance tax on pensions from 6 April 2027 and on ISAs (§6).
-- Part-year Scottish or Welsh status (§2.2).
+- Carry-forward of unused annual allowance; contributions above the allowance raise a warning that names it (§15.4).
+- The annual allowance charge itself, and Scheme Pays (§15.5).
+- DB pension input amounts in the annual allowance test (§15.5).
+- The MPAA test in its trigger year, which counts only inputs after the trigger (§3.7, §8 S3).
 
----
+**Defined benefit schemes**
+- Scheme rules are the user's: accrual, revaluation and indexation above the statutory minimum, early and late retirement factors, commutation factors (§12.1).
+- Capped or floored growth on a Monte Carlo path, unless the seam adds it (§8 S9).
+- DB transfers out (docs/07 §15.3), DB surplus payments (§12.7), and the Pension Protection Fund.
 
-## 11. Part 2 will cover
-Everything else in Appendix C, from primary sources, in the same form:
-- State Pension: forecast amount or qualifying years, State Pension age by date of birth and the rises in progress †, deferral, the triple lock as an assumption, pre-2016 pensions entered as an amount, no inheritance in most cases.
-- Defined benefit schemes as entitlements: final salary and CARE, revaluation, indexation, spouse's pension, commutation (using §3.3), bridging pensions.
-- ISAs: the subscription limit, the Cash ISA limit from April 2027 (Budget 2026 says it stays at £20,000 by secondary legislation [S32 measure 2.5], to verify), and the Lifetime ISA † (bonus, age limits, withdrawal charge, including the Budget 2026 change for properties over the cap [S32 measure 2.4]).
-- Capital gains tax: the annual exempt amount and rates, general investment accounts with cost basis, property sales (private residence relief; residential rates †).
-- Pension contributions: the annual allowance and its taper †, the full MPAA test with the alternative annual allowance (§3.7), carry-forward as a limitation, the end of relief at 75, employer contributions and salary sacrifice.
-- Savings and dividend allowances in full (the figures are used in §2 already), Marriage Allowance (model or limit), and the property income rules in detail.
-- Milestones: NMPA (§3.1), State Pension age, age 75.
-- Targets in full.
-- National Insurance as a limitation.
-- The complete "What it doesn't model" section, including §10.
+**State Pension**
+- The pre-2016 State Pension beyond an amount the user enters (§11.6).
+- The starting amount computed from a record; the user enters a forecast or qualifying years (§11.1, §11.5).
+- Arrears instead of the deferral increase; no deferral credit while on certain benefits (§11.3).
+- Earnings growth in uprating; the triple lock is an assumption (§11.4).
+- Inheriting State Pension: additional State Pension, half a protected payment, deferred extra State Pension or lump sums, and the married woman's reduced-rate election (§11.7).
+- Pension Credit and other benefits.
+
+**ISAs**
+- Flexible ISAs and Junior ISAs (§13.1, docs/07 §5.8).
+- A first home bought with Lifetime ISA money, unless the seam adds a hook (§13.3, §8 S11).
+- The First Time Buyer ISA, unless enacted (§13.3).
+- The continuing-account phase of an ISA after death and the time limits on the additional permitted subscription (§6.3).
+
+**Capital gains tax**
+- Partial private residence relief (lettings, absences, grounds over 5,000 m², business use, more than one home) (§14.3).
+- Share matching rules other than average cost over the account (§14.2, §9 Q26).
+- Losses carried forward, unless the seam allows them (§8 S13).
+- Business asset disposal relief, investors' relief and Founders' relief (§14.1).
+- The 60-day reporting rule for property (§14.3).
+
+**Death and estates**
+- Inheritance tax: on pensions from 6 April 2027, and on ISAs and everything else (§6.2, §6.3, docs/07 §15.3).
+- The special lump sum death benefits charge (§6.2).
+- Inherited pensions, while docs/07 says they are not modelled (§6.4, §8 S6).
