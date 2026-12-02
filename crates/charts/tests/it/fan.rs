@@ -3,7 +3,7 @@
 
 use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, builtins, contrast_ratio, resolve};
 use egui::{Context, LayerId, Painter, RawInput, Rect, pos2};
-use retirecraft_charts::{Band, Fan, FanStyle};
+use retirecraft_charts::{Band, Fan, FanStyle, LINE_CONTRAST};
 
 fn tokens(mode: Mode) -> craft_theme::Tokens {
     let appearance = Appearance {
@@ -80,15 +80,22 @@ fn any_input_paints_without_panicking() {
 }
 
 #[test]
-fn lines_and_text_hold_their_contrast_on_the_window_in_both_themes() {
-    // The chart sits on the window's background, as craft-ui's shell body is. (On `surface.panel` the first data series
-    // is below 3:1 in the dark theme, so a chart in a panel would need another colour.)
+fn lines_and_band_edges_hold_their_contrast_on_the_surface_they_are_drawn_on_in_both_themes() {
+    // On the window's background, where the shell body is, and on a panel, whose dark surface the first data series
+    // misses: the style picks a series that holds 3:1 on the surface it is given.
     for mode in [Mode::Light, Mode::Dark] {
         let t = tokens(mode);
-        let ratio = |c| contrast_ratio(c, t.color.surface.background);
-        assert!(ratio(t.color.text.muted) >= 4.5, "{mode:?}: axis text");
-        assert!(ratio(t.color.text.normal) >= 3.0, "{mode:?}: the single line");
-        assert!(ratio(t.color.data.series[0]) >= 3.0, "{mode:?}: the median");
-        assert!(ratio(t.color.line.focus) >= 3.0, "{mode:?}: the selected period's marker");
+        for (name, surface) in [("background", t.color.surface.background), ("panel", t.color.surface.panel)] {
+            let style = FanStyle::on_surface(&t, surface);
+            let ratio = |c: egui::Color32| {
+                let [r, g, b, a] = c.to_srgba_unmultiplied();
+                contrast_ratio(craft_theme::Rgba([r, g, b, a]), surface)
+            };
+            assert!(ratio(style.text) >= 4.5, "{mode:?} {name}: axis text");
+            assert!(ratio(style.line) >= LINE_CONTRAST, "{mode:?} {name}: the single line");
+            assert!(ratio(style.median) >= LINE_CONTRAST, "{mode:?} {name}: the median");
+            assert!(ratio(style.band_edge) >= LINE_CONTRAST, "{mode:?} {name}: the bands' edges");
+            assert!(ratio(style.focus) >= LINE_CONTRAST, "{mode:?} {name}: the selected period's marker");
+        }
     }
 }

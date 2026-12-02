@@ -18,7 +18,7 @@ pub struct Cli {
 pub enum Command {
     /// Project one scenario of a household: a table of each tax year, or JSON with `--json`.
     ///
-    /// Until Monte Carlo is built this is one deterministic path at the scenario's assumptions, and the output says so.
+    /// Monte Carlo runs 1,000 simulated paths from a fixed seed unless asked otherwise; the table is the deterministic path.
     /// Results are projections of your own assumptions, not advice.
     Project(ProjectArgs),
     /// Serve MCP (JSON-RPC over stdio), confined to the given folders (RFC-0015).
@@ -43,6 +43,15 @@ pub struct ProjectArgs {
     /// Amounts in the money of each year.
     #[arg(long)]
     pub nominal: bool,
+    /// The number of Monte Carlo paths, from 1 to 10,000. Without it, 1,000.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10_000), conflicts_with = "deterministic")]
+    pub paths: Option<u32>,
+    /// The Monte Carlo seed. Without it, 0: the same input and seed always give the same result.
+    #[arg(long, value_name = "N", conflicts_with = "deterministic")]
+    pub seed: Option<u64>,
+    /// Run the one deterministic path only, without Monte Carlo.
+    #[arg(long)]
+    pub deterministic: bool,
     /// Print the result as JSON, and nothing else.
     #[arg(long)]
     pub json: bool,

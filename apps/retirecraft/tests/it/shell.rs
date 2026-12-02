@@ -103,6 +103,14 @@ fn the_sidebar_opens_the_projection_screen() {
     if let Some(entry) = entry {
         window.click(&entry).idle(4);
     }
+    // The projection runs on its own thread while the window keeps drawing.
+    for _ in 0..600 {
+        if !window.tree().with_role(Role::Node(AccessRole::Image)).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.idle(1);
+    }
     let images = window.tree().with_role(Role::Node(AccessRole::Image));
     assert!(!images.is_empty(), "the projection screen shows its chart");
     assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");

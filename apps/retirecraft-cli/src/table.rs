@@ -20,11 +20,17 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
     let sample = if output.household.sample { " (a sample, not a real household)" } else { "" };
     writeln!(out, "Household: {}{sample}", output.household.name)?;
     writeln!(out, "Scenario:  {}", output.scenario.name)?;
-    match output.method {
-        Method::Deterministic => writeln!(
-            out,
-            "Method:    one deterministic path at the scenario's assumptions; no spread or probability (Monte Carlo is not built yet)"
-        )?,
+    match (&output.method, &output.monte_carlo) {
+        (Method::MonteCarlo, Some(mc)) => {
+            writeln!(
+                out,
+                "Method:    Monte Carlo, {} simulated paths (seed {}); the table is the deterministic path",
+                mc.paths, mc.seed
+            )?;
+        }
+        _ => {
+            writeln!(out, "Method:    one deterministic path at the scenario's assumptions; no spread or probability")?
+        }
     }
     let basis = if output.real { "today's money" } else { "the money of each year" };
     writeln!(out, "Amounts:   {} in {basis}", output.currency)?;
@@ -87,6 +93,28 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
     }
     writeln!(out)?;
 
+    if let Some(mc) = &output.monte_carlo {
+        writeln!(out, "{}% of simulated paths last to the end of the plan.", percent(mc.success_rate))?;
+        // No cut on any path is left unsaid: for a scenario without a spending rule it would only puzzle.
+        if let Some(cut) = mc.cut_share.filter(|share| *share > 0.0) {
+            writeln!(
+                out,
+                "Of those, {}% had spending cut at least once by the scenario's spending rule.",
+                percent(cut)
+            )?;
+        }
+        if let Some(last) = mc.bands.last() {
+            writeln!(
+                out,
+                "Net worth across the paths, tax year {}: 10th percentile {}, median {}, 90th percentile {}.",
+                last.label,
+                money(last.p10),
+                money(last.p50),
+                money(last.p90)
+            )?;
+        }
+        writeln!(out, "On the deterministic path:")?;
+    }
     match &output.summary.first_shortfall {
         Some(year) => writeln!(out, "Spending can't be paid in full from tax year {}.", year.label)?,
         None => writeln!(out, "Spending is paid in full in every tax year.")?,
@@ -106,4 +134,9 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
     }
     writeln!(out)?;
     writeln!(out, "{}", output.disclaimer)
+}
+
+/// A share as a whole percentage, rounded down so that a share short of all paths never reads as 100%.
+fn percent(share: f64) -> String {
+    format!("{}", (share * 100.0).floor().clamp(0.0, 100.0) as u32)
 }

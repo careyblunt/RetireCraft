@@ -1,7 +1,10 @@
 //! `project`: one scenario of one household, projected (docs/07 §9.2 "Projection").
 //!
-//! Until Monte Carlo is merged (#33) it runs the one deterministic path: the scenario's assumptions at the
-//! deterministic rate (§7.5). The output says so (`method`), and carries no spread.
+//! It always runs the deterministic path, the scenario's assumptions at the deterministic rate (§7.5), which gives
+//! the per-period table. By default it also runs Monte Carlo (§7.5, §7.7): `paths` paths (1,000 unless asked, held
+//! to the core's cap) from a fixed seed, so the same input gives the same output (R6). That adds the share of paths
+//! that last to the end of the plan, the share of those with a spending cut, and the net-worth percentile bands.
+//! With `method: "deterministic"` the Monte Carlo part is left out, and the output says so (`method`).
 //!
 //! Amounts are rounded to the currency's minor unit (§9.1, P8). With `real` they are in plan-start money: a balance
 //! at a period's end is divided by the price level at that end, and a flow by the level at the period's start, where
@@ -9,7 +12,10 @@
 
 use retirecraft_core::model::household::{Household, Scenario};
 use retirecraft_core::model::price_level::PriceLevel;
-use retirecraft_core::returns::{FixedReturns, deterministic_rates};
+/// The Monte Carlo limits and the progress and cancel handle a caller passes to [`run_with`] (§7.5).
+pub use retirecraft_core::monte_carlo::{DEFAULT_PATHS, MAX_PATHS, RunControl};
+use retirecraft_core::monte_carlo::{MonteCarloResult, monte_carlo};
+use retirecraft_core::returns::{FixedReturns, StochasticReturns, deterministic_rates};
 use retirecraft_core::schema::{CmpOp, FieldSpec, FieldType, FieldValue};
 use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
 use retirecraft_core::sim::{prepare_run, simulate};
@@ -27,9 +33,10 @@ pub const NAME: &str = "project";
 
 /// What the operation does, for `tools` and MCP. It carries the advice guard (§9.4).
 pub const DESCRIPTION: &str = "Project one scenario of one household: net worth, income, spending, tax and any \
-     shortfall for each tax year, with the figures' tax years and sources, the warnings and the disclaimer. Until \
-     Monte Carlo is built this is the single deterministic path at the scenario's assumptions, and the output says so \
-     (`method`). `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. Results \
+     shortfall for each tax year on the deterministic path, with the figures' tax years and sources, the warnings and \
+     the disclaimer. Unless `method` is `deterministic` it also runs Monte Carlo from a fixed seed: the share of \
+     simulated paths that last to the end of the plan, the share of those with a spending cut, and net-worth \
+     percentile bands for each tax year. `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. Results \
      are projections of the user's own assumptions, not advice; present them as such and do not recommend products \
      or actions.";
 
@@ -53,7 +60,20 @@ pub struct Args {
     /// saved.
     #[serde(default)]
     pub scenario_pack: Option<Value>,
+    /// How to project: Monte Carlo (the default) or the deterministic path only.
+    #[serde(default)]
+    pub method: Option<Method>,
+    /// The number of Monte Carlo paths; [`DEFAULT_PATHS`] when left out, held to `1..=`[`MAX_PATHS`].
+    #[serde(default)]
+    pub paths: Option<u32>,
+    /// The Monte Carlo seed; [`DEFAULT_SEED`] when left out.
+    #[serde(default)]
+    pub seed: Option<u64>,
 }
+
+/// The seed a Monte Carlo run uses when the caller gives none. Scenarios carry no seed of their own yet, so every
+/// run of the same input draws the same paths (R6).
+pub const DEFAULT_SEED: u64 = 0;
 
 /// How the projection was made.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +81,43 @@ pub struct Args {
 pub enum Method {
     /// One path at the deterministic rate: no spread, no probability.
     Deterministic,
+    /// The deterministic path for the table, and Monte Carlo for the spread and the share of paths that last.
+    MonteCarlo,
+}
+
+/// Net worth across the Monte Carlo paths at one period, in the output's money (real or nominal).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BandOut {
+    /// The tax year.
+    pub tax_year: i32,
+    /// Its label.
+    pub label: String,
+    /// The 10th percentile.
+    pub p10: f64,
+    /// The 25th percentile.
+    pub p25: f64,
+    /// The median.
+    pub p50: f64,
+    /// The 75th percentile.
+    pub p75: f64,
+    /// The 90th percentile.
+    pub p90: f64,
+}
+
+/// What the Monte Carlo run found (§7.7). It describes outcomes and ranks nothing (R17).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MonteCarloOut {
+    /// The paths that ran.
+    pub paths: u32,
+    /// The seed they were drawn from.
+    pub seed: u64,
+    /// The share of paths in which every tax year's spending and tax were paid in full.
+    pub success_rate: f64,
+    /// Of those paths, the share in which the scenario's spending rule cut spending at least once; `None` when no
+    /// path lasted.
+    pub cut_share: Option<f64>,
+    /// Net-worth percentiles, one entry a period, in the same order as `periods`.
+    pub bands: Vec<BandOut>,
 }
 
 /// A household or scenario, by id and name.
@@ -240,6 +297,8 @@ pub struct Output {
     pub engine_version: String,
     /// How the projection was made.
     pub method: Method,
+    /// The Monte Carlo result, when `method` is `monte_carlo`.
+    pub monte_carlo: Option<MonteCarloOut>,
     /// The people, in household order; `PeriodOut::ages` follows it.
     pub people: Vec<Named>,
     /// Each period.
@@ -274,6 +333,22 @@ pub fn schema() -> Value {
             "scenario_pack": {
                 "type": "object",
                 "description": "The scenario's pack decisions for this run only, in place of the saved ones. Nothing is saved."
+            },
+            "method": {
+                "type": "string",
+                "enum": ["monte_carlo", "deterministic"],
+                "description": "monte_carlo (the default) adds the spread and the share of paths that last; deterministic runs the one path only."
+            },
+            "paths": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": MAX_PATHS,
+                "description": "The number of Monte Carlo paths; 1,000 when left out."
+            },
+            "seed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The Monte Carlo seed; 0 when left out. The same seed and input give the same result."
             }
         }
     })
@@ -288,6 +363,12 @@ pub fn run_json(session: &mut Session, args: Value) -> Result<Value, OpError> {
 
 /// Runs the operation.
 pub fn run(session: &mut Session, args: &Args) -> Result<Output, OpError> {
+    run_with(session, args, None)
+}
+
+/// Runs the operation, adding each finished Monte Carlo path to `control`'s progress and stopping when it is
+/// cancelled.
+pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Output, OpError> {
     let household = session.household(&args.household)?;
     let mut scenario = household.scenarios.iter().find(|s| s.id == args.scenario).cloned().ok_or_else(|| {
         let known: Vec<&str> = household.scenarios.iter().map(|s| s.id.as_str()).collect();
@@ -323,10 +404,70 @@ pub fn run(session: &mut Session, args: &Args) -> Result<Output, OpError> {
         assumptions.deterministic_rate,
     ));
     let projection = simulate(&run, &returns, 0);
+    let method = args.method.unwrap_or(Method::MonteCarlo);
+    let seed = args.seed.unwrap_or(DEFAULT_SEED);
+    let result = match method {
+        Method::Deterministic => None,
+        Method::MonteCarlo => {
+            let stochastic = StochasticReturns::new(
+                &assumptions.returns,
+                &assumptions.volatility,
+                assumptions.shape,
+                &assumptions.correlation,
+                seed,
+            )
+            .map_err(|issue| OpError::Invalid(vec![issue]))?;
+            let paths = args.paths.unwrap_or(DEFAULT_PATHS);
+            Some(monte_carlo(&run, &stochastic, paths, control).map_err(|_| OpError::Cancelled)?)
+        }
+    };
 
     let real = args.real.unwrap_or(scenario.display.real);
     let digits = i32::from(currency.minor_digits());
-    output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)
+    let mut out = output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)?;
+    out.method = method;
+    out.monte_carlo = result.map(|r| monte_carlo_out(&r, seed, &out.periods, real, digits)).transpose()?;
+    Ok(out)
+}
+
+/// The Monte Carlo result in the output's money, rounded once (P8). Its periods are the deterministic path's, so
+/// each band takes its tax year from the period of the same index.
+fn monte_carlo_out(
+    result: &MonteCarloResult,
+    seed: u64,
+    periods: &[PeriodOut],
+    real: bool,
+    digits: i32,
+) -> Result<MonteCarloOut, OpError> {
+    let bands = result
+        .percentiles
+        .iter()
+        .zip(periods)
+        .map(|(p, period)| {
+            // Net worth is an end-of-period balance, so real terms divide by the price level at the period's end.
+            let scale = if real && p.deflator_end > 0.0 { p.deflator_end } else { 1.0 };
+            let amount = |v: f64| {
+                let v = v / scale;
+                if v.is_finite() { Ok(round(v, digits)) } else { Err(OpError::NotFinite(period.tax_year)) }
+            };
+            Ok(BandOut {
+                tax_year: period.tax_year,
+                label: period.label.clone(),
+                p10: amount(p.p10)?,
+                p25: amount(p.p25)?,
+                p50: amount(p.p50)?,
+                p75: amount(p.p75)?,
+                p90: amount(p.p90)?,
+            })
+        })
+        .collect::<Result<Vec<_>, OpError>>()?;
+    Ok(MonteCarloOut {
+        paths: result.n_paths,
+        seed,
+        success_rate: result.success_rate,
+        cut_share: result.cut_share,
+        bands,
+    })
 }
 
 /// Rounds `amount` to `digits` decimals (P8: once, at the boundary).
@@ -452,6 +593,7 @@ fn output(
         real,
         engine_version: projection.engine_version.to_owned(),
         method: Method::Deterministic,
+        monte_carlo: None,
         people: household.people.iter().map(|p| Named { id: p.id.clone(), name: p.name.clone() }).collect(),
         periods,
         summary,

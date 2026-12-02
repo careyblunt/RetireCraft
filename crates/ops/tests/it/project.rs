@@ -51,9 +51,41 @@ fn every_result_carries_its_figures_years_with_sources_and_the_disclaimer() {
 }
 
 #[test]
-fn until_monte_carlo_exists_the_result_says_it_is_one_deterministic_path() {
+fn by_default_monte_carlo_gives_ordered_bands_for_every_tax_year_and_a_share_of_paths() {
     let out = project(&mut session(), sample_args()).unwrap();
-    assert_eq!(serde_json::to_value(out.method).unwrap(), json!("deterministic"));
+    assert_eq!(serde_json::to_value(out.method).unwrap(), json!("monte_carlo"));
+    let mc = out.monte_carlo.expect("a Monte Carlo result");
+    assert!((0.0..=1.0).contains(&mc.success_rate));
+    let years: Vec<i32> = mc.bands.iter().map(|b| b.tax_year).collect();
+    let table: Vec<i32> = out.periods.iter().map(|p| p.tax_year).collect();
+    assert_eq!(years, table, "one band a tax year, the table's years");
+    for b in &mc.bands {
+        assert!(b.p10 <= b.p25 && b.p25 <= b.p50 && b.p50 <= b.p75 && b.p75 <= b.p90, "{b:?}");
+    }
+    assert!(mc.bands.iter().any(|b| b.p90 > b.p10), "the paths spread");
+}
+
+#[test]
+fn the_same_input_and_seed_give_the_same_result_and_another_seed_other_paths() {
+    let mut session = session();
+    let mut args = sample_args();
+    args["paths"] = json!(200);
+    let first = project(&mut session, args.clone()).unwrap();
+    assert_eq!(project(&mut session, args.clone()).unwrap(), first, "R6");
+    args["seed"] = json!(7);
+    let other = project(&mut session, args).unwrap();
+    assert_eq!(other.monte_carlo.as_ref().map(|m| m.paths), Some(200));
+    assert_ne!(other.monte_carlo.map(|m| m.bands), first.monte_carlo.map(|m| m.bands));
+}
+
+#[test]
+fn the_deterministic_method_runs_the_one_path_and_no_monte_carlo() {
+    let mut args = sample_args();
+    let both = project(&mut session(), args.clone()).unwrap();
+    args["method"] = json!("deterministic");
+    let one = project(&mut session(), args).unwrap();
+    assert!(one.monte_carlo.is_none());
+    assert_eq!(one.periods, both.periods, "the table is the same path either way");
 }
 
 #[test]

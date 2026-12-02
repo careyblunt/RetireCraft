@@ -10,5 +10,5 @@
 pub mod fan;
 pub mod ticks;
 
-pub use fan::{Band, Fan, FanLayout, FanStyle};
+pub use fan::{Band, Fan, FanLayout, FanStyle, LINE_CONTRAST, series_on};
 pub use ticks::nice_ticks;

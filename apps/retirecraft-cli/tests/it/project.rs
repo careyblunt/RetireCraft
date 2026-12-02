@@ -32,7 +32,26 @@ fn json_prints_one_json_document_and_nothing_else() {
     assert!(outcome.err.is_empty(), "{}", outcome.err);
     let value: Value = serde_json::from_slice(&outcome.out).expect("stdout is JSON only");
     assert!(value["periods"].as_array().is_some_and(|periods| !periods.is_empty()));
-    assert_eq!(value["method"], "deterministic", "it says it is one path until Monte Carlo exists");
+    assert_eq!(value["method"], "monte_carlo", "Monte Carlo is the default");
+    assert_eq!(value["monte_carlo"]["paths"], 1000, "the default path count");
+}
+
+#[test]
+fn paths_and_deterministic_change_what_runs_and_the_table_says_which() {
+    let root = data_root();
+    let few = run(&project(root.path(), &["--json", "--paths", "50"]), b"");
+    let few: Value = serde_json::from_slice(&few.out).unwrap();
+    assert_eq!(few["monte_carlo"]["paths"], 50);
+    let one = run(&project(root.path(), &["--json", "--deterministic"]), b"");
+    let one: Value = serde_json::from_slice(&one.out).unwrap();
+    assert_eq!(one["method"], "deterministic");
+    assert!(one["monte_carlo"].is_null());
+    let table = String::from_utf8(run(&project(root.path(), &["--paths", "50"]), b"").out).unwrap();
+    assert!(table.contains("of simulated paths last to the end of the plan"), "{table}");
+    let table = String::from_utf8(run(&project(root.path(), &["--deterministic"]), b"").out).unwrap();
+    assert!(!table.contains("simulated paths"), "{table}");
+    let refused = run(&project(root.path(), &["--paths", "0"]), b"");
+    assert_eq!(refused.code, 2, "a path count outside 1 to 10,000 is refused");
 }
 
 #[test]

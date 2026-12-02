@@ -43,7 +43,6 @@ const NOT_TEXT: &[&str] = &[
     // codes of errors and warnings, which the screen turns into words.
     "household",
     "scenario",
-    "scenario_pack",
     "eq",
     "ne",
     "lt",
@@ -59,6 +58,7 @@ const NOT_TEXT: &[&str] = &[
     "scenario_not_found",
     "unknown_pack",
     "depleted",
+    "stopped",
 ];
 
 /// A string literal and where it stands.

@@ -1,17 +1,18 @@
 //! The projection screen (docs/07 §11.2, §11.4): a scenario's assumptions as a form generated from the pack's fields,
 //! and the result as a chart, a year-by-year readout and the figures behind it, with the disclaimer (R18).
 //!
-//! The screen holds a draft of the scenario's pack values. A committed edit runs `project` again through the ops
-//! registry with the draft as its `scenario_pack`; nothing is saved (docs/07 §9.1). Until Monte Carlo is wired the
-//! result is one deterministic path, and the screen says so rather than drawing it as a fan (rule 15).
+//! The screen holds a draft of the scenario's pack values. A committed edit runs `project` again with the draft as
+//! its `scenario_pack`; nothing is saved (docs/07 §9.1). `project` runs Monte Carlo, which takes a moment, so it runs
+//! on a thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run
+//! that is still going (§7.5 `RunControl`).
 
 use crate::i18n::{region, tr, tr_text, trf};
-use craft::egui::Ui;
+use craft::egui::{Context, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Picture, PictureSize, Shade, Text};
+use craft::ui::display::{Picture, PictureSize, Progress, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
@@ -20,12 +21,22 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::text::NumberField;
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{Fan, FanStyle};
+use retirecraft_charts::{Band, Fan, FanStyle};
 use retirecraft_money::{Currency, Money, Style};
-use retirecraft_ops::project::{FieldOut, Method, Output, PeriodOut};
+use retirecraft_ops::project::{Args, BandOut, FieldOut, Method, MonteCarloOut, Output, PeriodOut, RunControl};
 use retirecraft_ops::{OpError, Session};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+/// The failure code of a run whose thread stopped before it gave a result: a bug, not an input the run refused.
+const STOPPED: &str = "stopped";
+
+/// How often the window redraws while a run is going, to show its progress.
+const PROGRESS_REPAINT: Duration = Duration::from_millis(100);
 
 /// Why the last run gave no result: the operation's stable code, and each problem with its path.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,9 +56,19 @@ impl Failure {
     }
 }
 
+/// A run of `project` on its own thread.
+struct Job {
+    handle: JoinHandle<Result<Output, OpError>>,
+    control: Arc<RunControl>,
+    /// The paths it runs, for its progress.
+    paths: u32,
+    /// Whether its result is announced when it lands: a run an edit started, not the first.
+    announce: bool,
+}
+
 /// The projection screen of one scenario of one household.
 pub struct ProjectionScreen {
-    session: Session,
+    session: Arc<Session>,
     household: String,
     scenario: String,
     /// The pack values edited and not saved, by field name.
@@ -61,13 +82,16 @@ pub struct ProjectionScreen {
     failure: Option<Failure>,
     /// The period the year slider is on.
     selected: f64,
+    /// The run going now, if any.
+    job: Option<Job>,
 }
 
 impl ProjectionScreen {
-    /// The screen of `scenario` of `household`, which `session` holds or reads from its data folder, run once.
+    /// The screen of `scenario` of `household`, which `session` holds or reads from its data folder. Its first run
+    /// starts at once, off the calling thread.
     pub fn new(session: Session, household: impl Into<String>, scenario: impl Into<String>) -> Self {
         let mut screen = ProjectionScreen {
-            session,
+            session: Arc::new(session),
             household: household.into(),
             scenario: scenario.into(),
             draft: Map::new(),
@@ -75,8 +99,9 @@ impl ProjectionScreen {
             output: None,
             failure: None,
             selected: 0.0,
+            job: None,
         };
-        screen.run();
+        screen.start(false);
         screen
     }
 
@@ -90,27 +115,62 @@ impl ProjectionScreen {
         self.failure.as_ref()
     }
 
-    /// Sets the pack field `name` of the draft to `value` and runs the projection again: what a committed edit of
-    /// the form does, and what an automation script calls in its place.
-    pub fn set_field(&mut self, name: &str, value: Value) {
-        self.draft.insert(name.to_owned(), value);
-        self.run();
+    /// Whether a run is going.
+    pub fn running(&self) -> bool {
+        self.job.is_some()
     }
 
-    /// Runs `project` through the ops registry with the draft. A failure keeps the last result on screen beside it.
-    fn run(&mut self) {
-        let mut args = json!({ "household": self.household, "scenario": self.scenario });
-        if !self.draft.is_empty() {
+    /// Sets the pack field `name` of the draft to `value` and starts the projection again: what a committed edit of
+    /// the form does, and what an automation script calls in its place. The result lands in a later frame, or at
+    /// [`ProjectionScreen::wait`].
+    pub fn set_field(&mut self, name: &str, value: Value) {
+        self.draft.insert(name.to_owned(), value);
+        self.start(true);
+    }
+
+    /// Waits for the run going now, if any, and takes its result: for scripts and tests, which have no frames to
+    /// wait through.
+    pub fn wait(&mut self) {
+        if let Some(job) = self.job.take() {
+            self.land(job.handle.join());
+        }
+    }
+
+    /// Starts `project` with the draft on a thread of its own, cancelling a run that is still going: its result would
+    /// be for values the form no longer holds.
+    fn start(&mut self, announce: bool) {
+        if let Some(old) = self.job.take() {
+            old.control.cancel.store(true, Ordering::Relaxed);
+        }
+        let scenario_pack = (!self.draft.is_empty()).then(|| {
             let mut pack = self.output.as_ref().map(|o| o.scenario_pack.clone()).unwrap_or_else(|| json!({}));
             if let Value::Object(fields) = &mut pack {
                 fields.extend(self.draft.clone());
             }
-            if let Value::Object(object) = &mut args {
-                object.insert("scenario_pack".to_owned(), pack);
-            }
-        }
-        let result = retirecraft_ops::call(&mut self.session, retirecraft_ops::project::NAME, args)
-            .and_then(|value| serde_json::from_value::<Output>(value).map_err(|e| OpError::BadArgs(e.to_string())));
+            pack
+        });
+        let args = Args {
+            household: self.household.clone(),
+            scenario: self.scenario.clone(),
+            real: None,
+            scenario_pack,
+            method: Some(Method::MonteCarlo),
+            paths: None,
+            seed: None,
+        };
+        let control = Arc::new(RunControl::default());
+        let (session, shared) = (self.session.clone(), control.clone());
+        let handle = std::thread::spawn(move || retirecraft_ops::project::run_with(&session, &args, Some(&shared)));
+        self.job = Some(Job { handle, control, paths: retirecraft_ops::project::DEFAULT_PATHS, announce });
+    }
+
+    /// Takes a finished run's result. A failure keeps the last result on screen beside it.
+    fn land(&mut self, joined: std::thread::Result<Result<Output, OpError>>) {
+        // A run whose thread panicked is a bug; it is shown as a failure rather than taking the window down.
+        let Ok(result) = joined else {
+            self.failure = Some(Failure { code: STOPPED.to_owned(), issues: Vec::new() });
+            return;
+        };
         match result {
             Ok(output) => {
                 let last = output.periods.len().saturating_sub(1) as f64;
@@ -124,26 +184,50 @@ impl ProjectionScreen {
         }
     }
 
+    /// Takes the run's result if it has finished, and announces it if an edit started it. Asks for frames while it
+    /// goes.
+    fn poll(&mut self, ctx: &Context) {
+        let finished = self.job.as_ref().is_some_and(|job| job.handle.is_finished());
+        if !finished {
+            if self.job.is_some() {
+                ctx.request_repaint_after(PROGRESS_REPAINT);
+            }
+            return;
+        }
+        if let Some(job) = self.job.take() {
+            let announced = job.announce;
+            self.land(job.handle.join());
+            if announced {
+                // The result changed away from the field that has the focus, so a screen reader is told (rule 21).
+                let text = if self.failure.is_some() {
+                    tr("The projection could not run with these values.")
+                } else {
+                    tr("Projection updated.")
+                };
+                announce(ctx, text, Politeness::Polite);
+            }
+        }
+    }
+
     /// Shows the screen.
     pub fn show(&mut self, ui: &mut Ui) {
+        self.poll(ui.ctx());
+        let progress = self.job.as_ref().map(|job| (job.control.progress.load(Ordering::Relaxed), job.paths));
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
             // The body may run twice in a pass, measuring and then real: the edits are each run's own.
             let mut edits: Vec<(String, Value)> = Vec::new();
-            match &self.output {
-                Some(output) => {
-                    heading(ui, output);
-                    form(ui, output, &self.draft, &mut self.inputs, &mut edits);
-                    if let Some(failure) = &self.failure {
-                        failure_notice(ui, failure);
-                    }
-                    result(ui, output, &mut self.selected);
-                }
-                None => match &self.failure {
-                    Some(failure) => failure_notice(ui, failure),
-                    None => {
-                        Text::new(tr("No projection has run.")).show(ui);
-                    }
-                },
+            if let Some(output) = &self.output {
+                heading(ui, output);
+                form(ui, output, &self.draft, &mut self.inputs, &mut edits);
+            }
+            if let Some((done, paths)) = progress {
+                running(ui, done, paths);
+            }
+            if let Some(failure) = &self.failure {
+                failure_notice(ui, failure);
+            }
+            if let Some(output) = &self.output {
+                result(ui, output, &mut self.selected);
             }
             edits
         });
@@ -153,16 +237,26 @@ impl ProjectionScreen {
             return;
         }
         for (name, value) in edits {
-            self.set_field(&name, value);
+            self.draft.insert(name, value);
         }
-        // The result changed away from the field that has the focus, so a screen reader is told (rule 21).
-        let text = if self.failure.is_some() {
-            tr("The projection could not run with these values.")
-        } else {
-            tr("Projection updated.")
-        };
-        announce(ui.ctx(), text, Politeness::Polite);
+        self.start(true);
     }
+}
+
+/// A run going: how many of its paths have finished.
+fn running(ui: &mut Ui, done: u32, paths: u32) {
+    let share = if paths > 0 { f64::from(done.min(paths)) / f64::from(paths) } else { 0.0 };
+    let text = trf(
+        "Running the projection: {done} of {paths} simulated paths.",
+        &[("done", &done.min(paths).to_string()), ("paths", &paths.to_string())],
+    );
+    Text::new(text).show(ui);
+    Progress::new(share as f32).label(tr("Projection progress")).show(ui);
+}
+
+/// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%.
+fn percent(share: f64) -> String {
+    ((share * 100.0).floor().clamp(0.0, 100.0) as u32).to_string()
 }
 
 /// The household and the scenario, with what kind of result this is.
@@ -176,15 +270,33 @@ fn heading(ui: &mut Ui, output: &Output) {
     if output.household.sample {
         Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
     }
-    match output.method {
-        Method::Deterministic => {
+    match (&output.method, &output.monte_carlo) {
+        (Method::MonteCarlo, Some(mc)) => monte_carlo_notice(ui, mc),
+        _ => {
             Notice::new(
                 Tone::Info,
-                tr("This is one path at the scenario's own assumptions: it shows no spread and no chance of any outcome. The range of outcomes needs Monte Carlo, which is not built yet."),
+                tr("This is one path at the scenario's own assumptions: it shows no spread and no chance of any outcome."),
             )
             .show(ui);
         }
     }
+}
+
+/// What the simulated paths came to, as outcomes: it ranks nothing and recommends nothing (R17).
+fn monte_carlo_notice(ui: &mut Ui, mc: &MonteCarloOut) {
+    let mut text = trf(
+        "{share}% of {paths} simulated paths last to the end of the plan.",
+        &[("share", &percent(mc.success_rate)), ("paths", &mc.paths.to_string())],
+    );
+    // No cut on any path is left unsaid: for a scenario without a spending rule, "0% cut" would only puzzle.
+    if let Some(cut) = mc.cut_share.filter(|share| *share > 0.0) {
+        text.push(' ');
+        text.push_str(&trf(
+            "In {share}% of those, the scenario's spending rule cut spending at least once.",
+            &[("share", &percent(cut))],
+        ));
+    }
+    Notice::new(Tone::Info, text).show(ui);
 }
 
 /// The value a pack field has: the draft's, else the result's.
@@ -304,6 +416,7 @@ fn failure_notice(ui: &mut Ui, failure: &Failure) {
         "household_not_found" => tr("The household was not found.").to_owned(),
         "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
+        STOPPED => tr("The projection stopped before it finished. This is a bug in RetireCraft.").to_owned(),
         code => trf("The projection could not run ({code}).", &[("code", code)]),
     };
     Notice::new(Tone::Warn, text).show(ui);
@@ -317,11 +430,12 @@ fn money(output: &Output, amount: f64, style: Style) -> String {
     }
 }
 
-/// What a screen reader hears for one period, and what the year slider says.
-fn point_text(output: &Output, period: &PeriodOut) -> String {
+/// What a screen reader hears for one period, and what the year slider says: the deterministic path's figures, then
+/// where the simulated paths are that year.
+fn point_text(output: &Output, period: &PeriodOut, band: Option<&BandOut>) -> String {
     let ages: Vec<String> = period.ages.iter().map(u16::to_string).collect();
     let mut text = trf(
-        "Tax year {year}, age {age}: net worth {net_worth}, income {income}, spending {spending}, tax {tax}.",
+        "Tax year {year}, age {age}. One path at the scenario's assumptions: net worth {net_worth}, income {income}, spending {spending}, tax {tax}.",
         &[
             ("year", &period.label),
             ("age", &ages.join(", ")),
@@ -335,7 +449,43 @@ fn point_text(output: &Output, period: &PeriodOut) -> String {
         text.push(' ');
         text.push_str(&trf("Shortfall {amount}.", &[("amount", &money(output, period.shortfall, Style::NoMinor))]));
     }
+    if let Some(band) = band {
+        text.push(' ');
+        text.push_str(&trf(
+            "Simulated paths: net worth {p10} at the 10th percentile, {p50} at the median, {p90} at the 90th.",
+            &[
+                ("p10", &money(output, band.p10, Style::NoMinor)),
+                ("p50", &money(output, band.p50, Style::NoMinor)),
+                ("p90", &money(output, band.p90, Style::NoMinor)),
+            ],
+        ));
+    }
     text
+}
+
+/// The chart's name: what it shows, in words, so a screen reader gets the picture's content (rule 21).
+fn chart_summary(output: &Output, first: &PeriodOut, last: &PeriodOut, bands: &[BandOut]) -> String {
+    match bands.last() {
+        Some(end) => trf(
+            "Chart of net worth from tax year {first} to {last}: bands for the middle 80% and middle 50% of simulated paths, their median, and one path at the scenario's assumptions. In tax year {last}, the 10th percentile is {p10}, the median {p50} and the 90th percentile {p90}.",
+            &[
+                ("first", &first.label),
+                ("last", &last.label),
+                ("p10", &money(output, end.p10, Style::NoMinor)),
+                ("p50", &money(output, end.p50, Style::NoMinor)),
+                ("p90", &money(output, end.p90, Style::NoMinor)),
+            ],
+        ),
+        None => trf(
+            "Chart of net worth on one path at the scenario's assumptions, from tax year {first} to {last}: {start} at the start and {end} at the end.",
+            &[
+                ("first", &first.label),
+                ("last", &last.label),
+                ("start", &money(output, first.net_worth, Style::NoMinor)),
+                ("end", &money(output, last.net_worth, Style::NoMinor)),
+            ],
+        ),
+    }
 }
 
 /// The chart, the year slider, the summary, the figures and the disclaimer.
@@ -349,28 +499,46 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
     let basis = if output.real { tr("in today's money") } else { tr("in the money of each year") };
     Text::new(trf("Net worth, {basis}", &[("basis", basis)])).role(TypeRole::Heading).show(ui);
 
+    let bands_out: &[BandOut] = output.monte_carlo.as_ref().map_or(&[], |mc| mc.bands.as_slice());
+    // The outer band first: the middle 80% of paths, then the middle 50%.
+    let bands: Vec<Band> = if bands_out.is_empty() {
+        Vec::new()
+    } else {
+        vec![
+            Band { low: bands_out.iter().map(|b| b.p10).collect(), high: bands_out.iter().map(|b| b.p90).collect() },
+            Band { low: bands_out.iter().map(|b| b.p25).collect(), high: bands_out.iter().map(|b| b.p75).collect() },
+        ]
+    };
+    let median: Vec<f64> = bands_out.iter().map(|b| b.p50).collect();
+
     let index = (selected.round().max(0.0) as usize).min(path.len().saturating_sub(1));
-    let peak = path.iter().copied().fold(f64::MIN, f64::max);
-    // The chart's name says what it shows in words, so a screen reader gets the picture's content (rule 21).
-    let summary = trf(
-        "Chart of net worth on one deterministic path, from tax year {first} to {last}: {start} at the start, highest {peak}, {end} at the end.",
-        &[
-            ("first", &first.label),
-            ("last", &last.label),
-            ("start", &money(output, first.net_worth, Style::NoMinor)),
-            ("peak", &money(output, peak, Style::NoMinor)),
-            ("end", &money(output, last.net_worth, Style::NoMinor)),
-        ],
-    );
     let axis = |v: f64| money(output, v, Style::Compact);
-    Picture::painter(summary, ThumbAspect::new(3, 1), |cx: &ContentPainterCx<'_>, rect| {
-        let style = FanStyle::from_tokens(cx.style_cx().tokens);
-        Fan::new(&labels).line(&path).paint(&cx.painter, rect, &style, &axis, Some(index));
-    })
+    Picture::painter(
+        chart_summary(output, first, last, bands_out),
+        ThumbAspect::new(3, 1),
+        |cx: &ContentPainterCx<'_>, rect| {
+            // The shell body draws on the window's background, so the lines are picked to hold 3:1 there.
+            let style = FanStyle::from_tokens(cx.style_cx().tokens);
+            let mut fan = Fan::new(&labels).line(&path);
+            if !bands.is_empty() {
+                fan = fan.bands(&bands).median(&median);
+            }
+            fan.paint(&cx.painter, rect, &style, &axis, Some(index));
+        },
+    )
     .extent(PictureSize::Fill)
     .show(ui);
+    // What each mark is, in words, so colour is not the only signal (rule 21).
+    let key = if bands.is_empty() {
+        tr("The line is the one path at the scenario's own assumptions.")
+    } else {
+        tr(
+            "Shaded bands: the middle 80% and, darker, the middle 50% of simulated paths. Solid line: their median. Dashed line: one path at the scenario's own assumptions.",
+        )
+    };
+    Text::new(key).shade(Shade::Muted).show(ui);
 
-    let current = output.periods.get(index).map(|p| point_text(output, p)).unwrap_or_default();
+    let current = output.periods.get(index).map(|p| point_text(output, p, bands_out.get(index))).unwrap_or_default();
     let top = path.len().saturating_sub(1) as f64;
     Field::new(tr("Tax year")).show(ui, |ui, _| {
         Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
@@ -378,12 +546,15 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
     Text::new(current).show(ui);
 
     match &output.summary.first_shortfall {
-        Some(year) => Text::new(trf("Spending can't be paid in full from tax year {year}.", &[("year", &year.label)])),
-        None => Text::new(tr("Spending is paid in full in every tax year.")),
+        Some(year) => Text::new(trf(
+            "On the path at the scenario's assumptions, spending can't be paid in full from tax year {year}.",
+            &[("year", &year.label)],
+        )),
+        None => Text::new(tr("On the path at the scenario's assumptions, spending is paid in full in every tax year.")),
     }
     .show(ui);
     Text::new(trf(
-        "Tax over the whole plan: {amount}.",
+        "Tax over the whole plan on that path: {amount}.",
         &[("amount", &money(output, output.summary.total_tax, Style::NoMinor))],
     ))
     .show(ui);
@@ -391,7 +562,7 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
     for warning in &output.warnings {
         let year = warning.tax_year.as_ref().map(|y| y.label.as_str()).unwrap_or_default();
         let text = match warning.code.as_str() {
-            "depleted" => trf("The savings run out in tax year {year}.", &[("year", year)]),
+            "depleted" => trf("On that path, the savings run out in tax year {year}.", &[("year", year)]),
             code if year.is_empty() => trf("Warning: {code}", &[("code", code)]),
             code => trf("Warning: {code}, tax year {year}", &[("code", code), ("year", year)]),
         };

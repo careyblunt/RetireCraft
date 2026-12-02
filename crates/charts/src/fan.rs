@@ -5,7 +5,7 @@
 //! the painting in its toolkit's component, which owns the focus, the keys and the accessibility node: the chart has
 //! no interaction of its own, so a host that checks for widgets made around its runtime finds none here.
 
-use craft_theme::{FontSlot, Rgba, Tokens};
+use craft_theme::{FontSlot, Rgba, Tokens, contrast_ratio};
 use egui::epaint::{Mesh, PathStroke, Vertex, WHITE_UV};
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
@@ -32,8 +32,11 @@ pub struct Fan<'a> {
 /// The colours, widths and font of a fan, from theme tokens.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FanStyle {
-    /// The bands, the outermost first; a band past the last takes the last.
+    /// The bands' fills, the outermost first; a band past the last takes the last. A fill is faint, so it is not what
+    /// shows where a band ends: its edges are.
     pub bands: Vec<Color32>,
+    /// The line along each band's edges, which holds the non-text contrast on the surface.
+    pub band_edge: Color32,
     /// The median line.
     pub median: Color32,
     /// The single line.
@@ -46,7 +49,7 @@ pub struct FanStyle {
     pub focus: Color32,
     /// The width of the median and the single line.
     pub line_width: f32,
-    /// The width of a grid line.
+    /// The width of a grid line and of a band's edge.
     pub grid_width: f32,
     /// The width of the selected period's marker.
     pub focus_width: f32,
@@ -54,7 +57,7 @@ pub struct FanStyle {
     pub dash: (f32, f32),
     /// The axes' font.
     pub font: FontId,
-    /// The room between the axes' text and the plot.
+    /// Half the room between the axes' text and the plot.
     pub gap: f32,
 }
 
@@ -70,16 +73,30 @@ fn family(slot: FontSlot) -> FontFamily {
     }
 }
 
+/// The contrast a line or a band's edge needs against the surface it is drawn on (WCAG 1.4.11, non-text).
+pub const LINE_CONTRAST: f64 = 3.0;
+
+/// The first of the theme's data series that holds [`LINE_CONTRAST`] on `surface`, or `None` when none does.
+pub fn series_on(tokens: &Tokens, surface: Rgba) -> Option<Rgba> {
+    tokens.color.data.series.iter().copied().find(|c| contrast_ratio(*c, surface) >= LINE_CONTRAST)
+}
+
 impl FanStyle {
-    /// The style a theme's resolved tokens give: the first data series for the fan, the divider for the grid, muted
-    /// text in the caption role for the axes and the focus ring's colour for the selected period.
+    /// [`FanStyle::on_surface`] on the window's background, where craft-ui's shell body draws.
     pub fn from_tokens(tokens: &Tokens) -> FanStyle {
-        let data = &tokens.color.data;
-        let series = data.series[0];
+        FanStyle::on_surface(tokens, tokens.color.surface.background)
+    }
+
+    /// The style a theme's resolved tokens give on `surface`: the first data series that holds 3:1 on it for the
+    /// median and the bands' edges (normal text's colour when no series does), the divider for the grid, muted text in
+    /// the caption role for the axes and the focus ring's colour for the selected period.
+    pub fn on_surface(tokens: &Tokens, surface: Rgba) -> FanStyle {
+        let series = series_on(tokens, surface).unwrap_or(tokens.color.text.normal);
         let caption = tokens.typography.caption;
         FanStyle {
             // The inner bands are the more likely, so they are the stronger.
             bands: vec![color(series.faded(0.18)), color(series.faded(0.3)), color(series.faded(0.45))],
+            band_edge: color(series),
             median: color(series),
             line: color(tokens.color.text.normal),
             grid: color(tokens.color.line.divider),
@@ -203,11 +220,11 @@ impl<'a> Fan<'a> {
             _ => (low, high.max(low + 1.0)),
         };
         let measure = |text: String| painter.layout_no_wrap(text, style.font.clone(), style.text).size();
-        let gutter = ticks.iter().map(|v| measure(value_label(*v)).x).fold(0.0, f32::max) + style.gap;
+        let gutter = ticks.iter().map(|v| measure(value_label(*v)).x).fold(0.0, f32::max) + style.gap * 2.0;
         let line_height = measure("0".to_owned()).y;
         let plot = Rect::from_min_max(
             pos2(rect.left() + gutter, rect.top() + line_height / 2.0),
-            pos2(rect.right() - style.gap, rect.bottom() - line_height - style.gap),
+            pos2(rect.right() - style.gap, rect.bottom() - line_height - style.gap * 2.0),
         );
         FanLayout { plot, low, high, ticks, periods: self.len() }
     }
@@ -232,7 +249,7 @@ impl<'a> Fan<'a> {
             let y = layout.y(*tick);
             painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], grid);
             painter.text(
-                pos2(plot.left() - style.gap, y),
+                pos2(plot.left() - style.gap * 2.0, y),
                 Align2::RIGHT_CENTER,
                 value_label(*tick),
                 style.font.clone(),
@@ -241,9 +258,13 @@ impl<'a> Fan<'a> {
         }
         self.paint_labels(painter, &layout, style);
 
+        let edge = PathStroke::new(style.grid_width, style.band_edge);
         for (i, band) in self.bands.iter().enumerate() {
             let fill = style.bands.get(i).or(style.bands.last()).copied().unwrap_or(style.median);
             painter.add(band_mesh(&layout, band, fill));
+            for side in [&band.low, &band.high] {
+                painter.add(Shape::line(points(&layout, side), edge.clone()));
+            }
         }
         if let Some(median) = self.median {
             painter.add(Shape::line(points(&layout, median), PathStroke::new(style.line_width, style.median)));
@@ -281,7 +302,7 @@ impl<'a> Fan<'a> {
         let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
         let step = if self.len() > 1 { layout.plot.width() / (self.len() - 1) as f32 } else { layout.plot.width() };
         let every = ((widest + style.gap * 2.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
-        let y = layout.plot.bottom() + style.gap;
+        let y = layout.plot.bottom() + style.gap * 2.0;
         for (i, galley) in galleys.into_iter().enumerate().step_by(every) {
             let width = galley.size().x;
             let left = (layout.x(i) - width / 2.0).min(layout.plot.right() - width).max(layout.plot.left());

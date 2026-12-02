@@ -145,11 +145,15 @@ impl App {
         });
     }
 
-    /// The status bar: what is true of the app now. The household, scenario and tax year of docs/07 §11.1 come with
-    /// households.
+    /// The status bar: what is true of the app now: the households of your own, and the sample when it is shown. The
+    /// scenario and tax year of docs/07 §11.1 come with households.
     fn status(&self, ui: &mut Ui) {
         Row::new().pad(Pad::Control).gap(Gap::Section).show(ui, |ui, _| {
+            // The sample is not a household of your own, so the count stays at none and the sample is named apart.
             Text::new(trn(0, "{n} household", "{n} households")).show(ui);
+            if let Some(output) = self.projection.output().filter(|o| o.household.sample) {
+                Text::new(trf("Showing the sample: {household}", &[("household", &output.household.name)])).show(ui);
+            }
             Text::new(trf("Version {version}", &[("version", env!("CARGO_PKG_VERSION"))])).shade(Shade::Muted).show(ui);
         });
     }

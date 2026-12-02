@@ -20,7 +20,10 @@ fn screen() -> ProjectionScreen {
     if let Ok(household) = sample::household() {
         session.hold(household);
     }
-    ProjectionScreen::new(session, sample::ID, sample::SCENARIO)
+    let mut screen = ProjectionScreen::new(session, sample::ID, sample::SCENARIO);
+    // The run goes on its own thread; a test has no frames to wait through.
+    screen.wait();
+    screen
 }
 
 /// The screen in a window, drawn for a few frames, and a handle to it.
@@ -42,15 +45,16 @@ fn total_tax(screen: &Rc<RefCell<ProjectionScreen>>) -> f64 {
 }
 
 #[test]
-fn the_chart_is_named_in_words_and_says_it_is_one_path_not_a_fan() {
+fn the_chart_is_named_in_words_with_its_bands_and_the_share_of_paths_is_said_as_an_outcome() {
     let (window, _) = window();
     let images = names(&window, AccessRole::Image);
     assert!(
-        images.iter().any(|name| name.contains("one deterministic path") && name.contains("tax year")),
+        images.iter().any(|name| name.contains("simulated paths") && name.contains("median")),
         "the chart's name says what it shows: {images:?}"
     );
     let labels = names(&window, AccessRole::Label);
-    assert!(labels.iter().any(|l| l.contains("no spread")), "the screen says the result has no spread (rule 15)");
+    assert!(labels.iter().any(|l| l.contains("simulated paths last to the end of the plan")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("Dashed line")), "a key says what each mark is, not colour alone");
     assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer is shown (R18)");
     assert!(labels.iter().any(|l| l.contains("test data")), "the figures name their source (R18)");
 }
@@ -106,10 +110,18 @@ fn a_committed_edit_of_the_rate_projects_again_and_is_announced() {
     if let Some(field) = field {
         window.click(&field);
     }
-    window.key(Key::A, Modifiers::COMMAND).type_text("35");
-    let _ = take_output(window.ctx());
-    window.key(Key::Enter, Modifiers::NONE);
-    let said = take_output(window.ctx()).announcements;
+    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE);
+    assert!(screen.borrow().running(), "the edit starts a run off the window's thread");
+    // The window keeps drawing while the run goes, and the frame that takes its result announces it.
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..600 {
+        if !screen.borrow().running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
     assert!(said.iter().any(|s| s.contains("Projection updated")), "the new result is announced: {said:?}");
     let after = total_tax(&screen);
     assert!(after > before, "a higher rate takes more tax: {before} then {after}");
@@ -120,6 +132,7 @@ fn a_value_the_pack_refuses_is_said_with_its_path_and_the_last_result_stays() {
     let mut screen = screen();
     let before = screen.output().map(|o| o.summary.total_tax);
     screen.set_field("no_such_field", json!(1));
+    screen.wait();
     assert_eq!(screen.failure().map(|f| f.code.as_str()), Some("invalid_plan"));
     assert!(screen.failure().is_some_and(|f| f.issues.iter().any(|(path, _)| path.contains("no_such_field"))));
     assert_eq!(screen.output().map(|o| o.summary.total_tax), before, "the last good result stays on screen");

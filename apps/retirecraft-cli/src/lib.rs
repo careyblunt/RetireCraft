@@ -85,7 +85,15 @@ fn project(args: ProjectArgs, out: &mut dyn Write) -> Result<(), CliError> {
     } else {
         None
     };
-    let request = serde_json::json!({"household": args.household, "scenario": args.scenario, "real": real});
+    let method = if args.deterministic { "deterministic" } else { "monte_carlo" };
+    let request = serde_json::json!({
+        "household": args.household,
+        "scenario": args.scenario,
+        "real": real,
+        "method": method,
+        "paths": args.paths,
+        "seed": args.seed,
+    });
     let result = retirecraft_ops::call(&mut session, retirecraft_ops::project::NAME, request)?;
     if args.json {
         serde_json::to_writer_pretty(&mut *out, &result).map_err(std::io::Error::from)?;

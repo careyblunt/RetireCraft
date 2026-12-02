@@ -38,6 +38,9 @@ pub enum OpError {
     /// The household and scenario cannot be projected: each problem with its path.
     #[error("the plan can't be projected: {}", describe(.0))]
     Invalid(Vec<Issue>),
+    /// The caller cancelled the run.
+    #[error("the run was cancelled")]
+    Cancelled,
     /// The engine gave an amount that is not a number. This is a bug, reported rather than shown as a result.
     #[error("the projection gave an amount that is not a number in tax year {0}; this is a bug in RetireCraft")]
     NotFinite(i32),
@@ -57,6 +60,7 @@ impl OpError {
             OpError::UnknownPack(_) => "unknown_pack",
             OpError::UnknownCurrency(_) => "unknown_currency",
             OpError::Invalid(_) => "invalid_plan",
+            OpError::Cancelled => "cancelled",
             OpError::NotFinite(_) => "not_finite",
         }
     }
