@@ -35,7 +35,7 @@
 >   - **After 1.0:** ready-made event templates, dependants in tax and benefits, and a partner joining or leaving the household (§17.2).
 >   - The choices made on the lead's behalf while writing this are listed in §19 q17.
 >
-> **Changes in draft 4 (the seam walk-through, `docs/seam-walkthrough.md`, issue #17):**
+> **Changes in draft 4 (the seam walk-through, `docs/seam-walkthrough.md`, issue #17), signed off by the lead, 2026-12-02:**
 > - **State within a period (§6.1).** Each hook's effects are applied as soon as it returns, so later hooks in the same period see them. Inside settle, each solver trial works on a scratch copy of the state. This lets two pots share one person's lump sum allowance, and relief at source reach `tax`.
 > - **Three new hooks (§6.1).** `end_period` runs after growth with the period's settled income, for tests that need the whole year (the MPAA in its trigger year, the annual allowance taper), for year-end balances (US required withdrawals) and for losses carried forward. `target_room` tells the core how far a fill target is (§7.4, §7.8). `characterise_entitlement_lump` taxes a DB commutation lump sum against the allowance left on the day it is paid.
 > - **The supporting types are written down (§6.1),** including `PeriodCtx`, `AccountView`, `ContributionRequest` (now with the months a contribution accrued) and `SurvivorChanges`, which can retitle or move each of the deceased's accounts.
@@ -525,7 +525,7 @@ pub enum Effect {
 - Money coming in names the account that receives it, and that account must have the role `Cash` or `Taxable`. A lump sum never enters a tax wrapper directly, because that would pass around the pack's contribution limits. Moving it into a wrapper afterwards is a contribution like any other.
 - Money going out names the account it leaves. With no account named, it leaves through the drawdown order.
 - A `Flow` needs an event with an end. `ScaleStream` and `ScaleContribution` on an event with no end apply from its start onwards.
-- `Character::Windfall` is untaxed for the person who receives it in both packs at 1.0. An inherited pension or retirement account is not a windfall and is not modelled (§15.3).
+- `Character::Windfall` is untaxed for the person who receives it in both packs at 1.0. An inherited pension or retirement account is not a windfall. The UK pack models a pension inherited by the surviving partner as a beneficiary's drawdown account, tax-free if the member died before 75 (decided by the lead, 2026-12-02; §19 q19); other inherited accounts are simplified as each pack's `on_death` states (§15.3).
 - A gift paid out is recorded with its date and recipient and has no tax effect at 1.0. The estate work after 1.0 will read those records.
 - Retirement stays in `PersonPolicy`. An event doesn't retire a person.
 
@@ -867,7 +867,7 @@ These are choices, and each is user-visible. They are listed on the limitations 
   - There is **no optimiser** that searches for the best policy at 1.0 (§15.1). The user tries policies and compares them.
 - **Packs:**
   - US: traditional to Roth (IRA, 401(k) types), taxed as ordinary income.
-  - UK: one pair, from a DC pension or SIPP to a `Cash` account, for **tax-free cash only** (Appendix E case 14). `characterise_conversion` returns the amount as `PensionTaxFree` within the lump sum allowances, designates three times that amount to drawdown, and refuses an amount above what the pot and the allowances allow. With the "tax-free lump sum only" target it expresses "take my tax-free cash at 60". The panel is labelled by the pack ("Take tax-free cash"), not "Conversions". Designating to drawdown without taking any cash is not offered (§15.3).
+  - UK: one pair, from a DC pension or SIPP to a `Cash` account, for **tax-free cash only** (Appendix E case 14) (decided by the lead, 2026-12-02). `characterise_conversion` returns the amount as `PensionTaxFree` within the lump sum allowances, designates three times that amount to drawdown, and refuses an amount above what the pot and the allowances allow. With the "tax-free lump sum only" target it expresses "take my tax-free cash at 60". The panel is labelled by the pack ("Take tax-free cash"), not "Conversions". Designating to drawdown without taking any cash is not offered (§15.3).
 
 ### 7.9 Spending rules (guardrails)
 - `SpendingRule` on the scenario:
@@ -1332,10 +1332,10 @@ Each pack's rule spec has a "What it doesn't model" section, carrying on eelozan
   - dependants in tax and benefits (§5.8);
   - property values that grow at a set rate and don't vary in Monte Carlo, and no borrowing against a home (§5.7);
   - no tax relief on debt interest, and no tax effect of gifts paid out;
-  - inherited pensions and retirement accounts, which are not ordinary windfalls; each pack says in `on_death` what happens to each of the deceased's accounts (§6.1), and any simplification raises a warning;
+  - inherited retirement accounts, except the UK beneficiary's drawdown account (§5.9); each pack says in `on_death` what happens to each of the deceased's accounts (§6.1), and any simplification raises a warning;
   - a partner joining or leaving the household part-way through a plan.
 - **US:** FICA, ACA subsidies, spousal benefits while both are alive (eelozano #152; the most material gap for couples, and first on the US list after 1.0), IRMAA (warning only), Medicare premiums (entered as an expense), states outside the verified set (a rate the user enters, §19 q7), filing statuses other than single and married filing jointly.
-- **UK:** National Insurance (so salary sacrifice shows no saving on it), the pre-2016 State Pension beyond an amount the user enters, protected lump sum allowances, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year, Scottish taxpayer status set for the household rather than for each person, designating a pension to drawdown without taking cash, and the month of a withdrawal within a year (a flexible access that triggers the MPAA is dated to the first month in that year in which the account is open and the owner has retired); a first home bought with Lifetime ISA money (a withdrawal before 60 always bears the 25% charge); the original cost basis kept on a survivor's inherited share of a property other than the main home, which overstates the gain on a later sale; carry-forward of unused annual allowance and Scheme Pays; Gift Aid, Blind Person's Allowance and Married Couple's Allowance; the property allowance, finance-cost restriction and Rent a Room; partial private residence relief; share matching other than average cost; State Pension worked out from a National Insurance record, uprating by earnings, and Pension Credit and other benefits; flexible and Junior ISAs. The full list is the UK rule spec's "What it doesn't model" (§10).
+- **UK:** National Insurance (so salary sacrifice shows no saving on it), the pre-2016 State Pension beyond an amount the user enters, protected lump sum allowances, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year, Scottish taxpayer status set for the household rather than for each person, designating a pension to drawdown without taking cash, and the month of a withdrawal within a year (a flexible access that triggers the MPAA is dated to the first month in that year in which the account is open and the owner has retired (decided by the lead, 2026-12-02)); a first home bought with Lifetime ISA money (a withdrawal before 60 always bears the 25% charge); the original cost basis kept on a survivor's inherited share of a property other than the main home, which overstates the gain on a later sale; carry-forward of unused annual allowance, the annual allowance charge (an excess raises a warning only (decided by the lead, 2026-12-02)) and Scheme Pays; Gift Aid, Blind Person's Allowance and Married Couple's Allowance; the property allowance, finance-cost restriction and Rent a Room; partial private residence relief; share matching other than average cost; State Pension worked out from a National Insurance record, uprating by earnings, and Pension Credit and other benefits; flexible and Junior ISAs. The full list is the UK rule spec's "What it doesn't model" (§10).
 
 ### 15.4 Privacy
 - Everything stays on the user's computer. The one exception is a data folder that the user's own sync service copies elsewhere, and the app says so when it detects one (§8.1).
@@ -1561,7 +1561,7 @@ The port is taken at `9fa123d`, and eelozano will go on fixing bugs and updating
     - **Property in Monte Carlo.** A property grows at its own set rate on every path, inflation by default (§5.7).
     - **Taxed property sales.** 1.0 taxes the gain on a property that isn't the main home, which adds a rule to each pack (Appendices B and C). It is third on the cut order.
     - **Lump sums land in cash or a taxable account,** never directly in a tax wrapper (§5.9).
-    - **Inheritances** are untaxed for the person receiving them, and inherited pensions are not modelled (§5.9).
+    - **Inheritances** are untaxed for the person receiving them. Inherited pensions were not modelled; superseded on 2026-12-02 for the UK by q19 (§5.9).
     - **What a scenario may change in a shared event:** on or off, start, end and a scale on its amounts. Anything else needs a detached copy (§5.9).
     - **The milestone lists** in Appendices B and C.
     - **Unpaid debts.** A period that can't make a debt payment records a shortfall like any other essential spending. Arrears, repossession and default are not modelled.
@@ -1571,6 +1571,13 @@ The port is taken at `9fa123d`, and eelozano will go on fixing bugs and updating
     - Decided 2026-12-01: the project assumes storytold accepts generated artwork for a community app's icon, and does not ask in advance. If the launcher request is refused on this point, the icon is redrawn then.
     - Accepted 2026-12-01: a generated image may carry little or no copyright of its own, so the project may not be able to stop others copying it. No action is planned.
     - Who adds the rounded corners, and whether a simpler drawing is wanted for the smallest sizes (§13.4).
+19. **Seam walk-through decisions.** Decided by the lead on 2026-12-02, signing off PR #18 with every recommendation (`docs/seam-walkthrough.md`):
+    - the walk-through and the seam changes C1–C9 are approved;
+    - **inherited pensions:** the UK pack models a pension inherited by the surviving partner as a beneficiary's drawdown account (`Succession::Retitle` to a `uk.beneficiary_drawdown` kind), tax-free when the member died before 75 and taxable from 75, never triggering the MPAA. This answers UK rule spec §9 Q15, which is updated when the UK pack work starts;
+    - **tax-free cash on a date** is a UK conversion pair, DC pension or SIPP to cash (§7.8);
+    - **the MPAA trigger month** is the first month in the year in which the account is open and the owner has retired, listed as a limitation (§15.3);
+    - **US required withdrawals** are taken in the first period, from a prior year-end balance the user enters or else the observation with a warning; the port-equivalence tests record the difference from eelozano (§14.2);
+    - **UK capital losses** are set against gains and carried forward at 1.0; an **annual allowance excess** raises a warning only, with no charge.
 
 ---
 
@@ -1658,7 +1665,7 @@ To be written as `docs/rules/uk.md` from primary sources **before code**. Every 
   - Marriage Allowance: model it or list it as a limitation (the Researcher advises).
   - The order in which kinds of income use the bands, including for a Scottish taxpayer, whose savings and dividend income use the rest-of-UK bands.
 - National Insurance: **not modelled at 1.0**, and listed as a limitation (§15.3). Working-year surplus is therefore not reinvested by default (§7.7).
-- Capital gains tax: the annual exempt amount and rates; a general investment account with cost basis.
+- Capital gains tax: the annual exempt amount and rates; a general investment account with cost basis; losses set against gains of the same year and unused losses carried forward (decided by the lead, 2026-12-02).
 - Kinds and their rules:
   - Workplace DC pension: relief at source vs net pay, employer contributions. Salary sacrifice is entered as a lower salary and a higher employer contribution; its National Insurance saving isn't shown at 1.0.
   - SIPP.
@@ -1721,13 +1728,13 @@ The Orchestrator walks each case through the traits in §6 on paper before the s
 3. **A Scottish taxpayer with savings and dividend income.** Earnings and pension use Scottish bands. Savings and dividends use the rest-of-UK bands and allowances. The margins come out per person.
 4. **Relief at source for a higher-rate taxpayer.** The contribution is grossed up in the pot, and the basic-rate band is extended in `tax`.
 5. **A defined-benefit pension with commutation and a bridging amount.** The entitlement yields a stream, a one-time tax-free lump sum that uses allowance, and a step-down at State Pension age.
-6. **Death before 75 with a surviving partner.** `on_death` moves the deceased's ISAs to the survivor as an additional permitted subscription, outside the survivor's own limit, and says what happens to each pension account: whether 1.0 models an inherited pension is the lead's decision (UK rule spec §9 Q15), and either answer must be expressible in `SurvivorChanges`. The survivor's tax changes from the next period.
+6. **Death before 75 with a surviving partner.** `on_death` moves the deceased's ISAs to the survivor as an additional permitted subscription, outside the survivor's own limit, and says what happens to each pension account: a pension becomes the survivor's beneficiary's drawdown account, whose withdrawals are tax-free because the member died before 75 and never trigger the MPAA (decided by the lead, 2026-12-02; §19 q19). The survivor's tax changes from the next period.
 7. **A couple filling bands.** A drawdown phase fills one person's personal allowance from their own pension while the other person is still earning.
 8. **A scheduled change inside the plan.** A plan that runs across April 2028 uses the higher minimum pension age from that date, without indexing it.
 
 **US**
 9. **A Roth conversion to a bracket, with the tax paid from a chosen account.** The solver's trial calls leave no trace in pack state.
-10. **A required withdrawal in the first period.** It needs the prior year-end balance, which comes from the account's observation and afterwards from pack state.
+10. **A required withdrawal in the first period.** It needs the prior year-end balance, which comes from a balance the user enters for the account (or, failing that, its observation, with a warning) and afterwards from pack state. Taking one in the first period is a difference from eelozano that the port-equivalence tests record (decided by the lead, 2026-12-02).
 11. **A move between states in retirement.** The region changes at a dated move, and state tax follows it.
 12. **A stub first period with year-to-date facts, and one without.** The same household, taxed both ways (§7.7).
 
