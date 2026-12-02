@@ -1,0 +1,107 @@
+// Type shape ported from `crates/engine/src/model/plan.rs` in eelozano/retirement at
+// 9fa123d47e57d1d917932e8ee9ee00bbceecff3b. Copyright (c) 2026 Enrique Lozano. MIT licence.
+// Changes: built by `compose` from a household and a scenario, with each fact beside the
+// scenario's decision about it; the benefit list becomes entitlements; the jurisdiction,
+// currency, dependants, debts, property and events are added.
+//
+//! The flat plan the engine runs (docs/07 §5.3). `compose` builds it (#26, which owns this file);
+//! the engine never sees a household, a scenario or an event override.
+
+use serde::{Deserialize, Serialize};
+
+use crate::debt::Liability;
+use crate::model::account::{Account, AccountPolicy};
+use crate::model::assumptions::Assumptions;
+use crate::model::dependant::Dependant;
+use crate::model::drawdown::DrawdownPolicy;
+use crate::model::event::Event;
+use crate::model::household::{DisplayPrefs, Entitlement, EntitlementPolicy, JurisRef, PersonPolicy};
+use crate::model::ids::{CurrencyCode, HouseholdId, ScenarioId};
+use crate::model::person::Person;
+use crate::model::policy::{AnnuityEvent, ConversionPolicy, RegionMove};
+use crate::model::stream::CashFlowStream;
+use crate::pack_data::PackData;
+use crate::property::Property;
+use crate::returns::StressSequence;
+use crate::spending::SpendingRule;
+use crate::time::YearMonth;
+
+/// A person with the scenario's decisions about them.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlanPerson {
+    /// The facts.
+    pub person: Person,
+    /// The decisions.
+    pub policy: PersonPolicy,
+}
+
+/// An account with the scenario's decisions about it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlanAccount {
+    /// The facts.
+    pub account: Account,
+    /// The decisions.
+    pub policy: AccountPolicy,
+}
+
+/// An entitlement with the scenario's decisions about it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlanEntitlement {
+    /// The facts.
+    pub entitlement: Entitlement,
+    /// The decisions.
+    pub policy: EntitlementPolicy,
+}
+
+/// One household under one scenario, flattened for the engine (§5.3).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Plan {
+    /// The household it came from.
+    pub household: HouseholdId,
+    /// The scenario it came from.
+    pub scenario: ScenarioId,
+    /// The scenario's name.
+    pub name: String,
+    /// Demo data.
+    pub sample: bool,
+    /// Where the household lives at the start.
+    pub jurisdiction: JurisRef,
+    /// The currency.
+    pub currency: CurrencyCode,
+    /// The plan's first month: the household's `as_of`.
+    pub start: YearMonth,
+    /// The people.
+    pub people: Vec<PlanPerson>,
+    /// The dependants.
+    pub dependants: Vec<Dependant>,
+    /// The accounts.
+    pub accounts: Vec<PlanAccount>,
+    /// The debts.
+    pub liabilities: Vec<Liability>,
+    /// The property.
+    pub properties: Vec<Property>,
+    /// The entitlements.
+    pub entitlements: Vec<PlanEntitlement>,
+    /// The streams.
+    pub streams: Vec<CashFlowStream>,
+    /// Shared and scenario events, with overrides applied and switched-off events removed.
+    pub events: Vec<Event>,
+    /// The assumptions.
+    pub assumptions: Assumptions,
+    /// The drawdown policy.
+    pub drawdown: DrawdownPolicy,
+    /// Moves between regions.
+    pub moves: Vec<RegionMove>,
+    /// Annuity purchases.
+    pub annuities: Vec<AnnuityEvent>,
+    /// Conversion policies.
+    pub conversions: Vec<ConversionPolicy>,
+    /// The spending rule.
+    pub spending_rule: SpendingRule,
+    /// Stress tests that are switched on.
+    pub stress: Vec<StressSequence>,
+    /// The scenario's pack decisions.
+    pub pack: PackData,
+    /// Real or nominal display.
+    pub display: DisplayPrefs,
+}
