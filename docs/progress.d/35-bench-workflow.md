@@ -1,0 +1,1 @@
+- Adds a manually started `bench.yml` that runs `cargo xtask bench --json` on the Ubuntu and Windows runners and uploads the figures; nothing runs it on a pull request or a push (#35).
