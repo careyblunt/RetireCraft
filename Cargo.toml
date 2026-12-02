@@ -41,6 +41,7 @@ thiserror = "2"
 winapi-util = "0.1"
 retirecraft-core = { path = "crates/core" }
 retirecraft-money = { path = "crates/money" }
+retirecraft-flat = { path = "crates/juris-test" }
 retirecraft-icon = { path = "crates/icon" }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
