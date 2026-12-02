@@ -27,3 +27,10 @@ craft = { workspace = true, features = ["i18n-build"] }
 craft = { workspace = true, features = ["ui-testing"] }
 # The tests show the flat pack's sample, so they turn the feature on for themselves.
 retirecraft-ops = { workspace = true, features = ["flat"] }
+# The what_if bench reads its household file as the store does.
+retirecraft-store = { workspace = true }
+
+# The screen half of the `what_if` measurement (docs/07 §14.7). `cargo xtask bench` runs it; `cargo test` never does.
+[[bench]]
+name = "what_if"
+harness = false

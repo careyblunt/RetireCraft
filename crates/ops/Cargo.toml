@@ -29,3 +29,8 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
+
+# The performance benches (docs/07 §14.7). `cargo xtask bench` runs them; `cargo test` never does.
+[[bench]]
+name = "targets"
+harness = false
