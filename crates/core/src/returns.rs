@@ -1,6 +1,8 @@
 // Type shape ported from `crates/engine/src/strategies/returns.rs` in eelozano/retirement at
 // 9fa123d47e57d1d917932e8ee9ee00bbceecff3b. Copyright (c) 2026 Enrique Lozano. MIT licence.
-// Changes: the seed is `u64` (the engine already took one; the TypeScript limit is gone);
+// Changes: the seed is hashed on its own before the path and period (nearby seeds shared paths);
+// the generator is the named `ChaCha12Rng`, not `StdRng`; the seed is `u64` (the engine already
+// took one; the TypeScript limit is gone);
 // `LogNormal` beside the ported arithmetic normal; a correlation matrix applied through its
 // Cholesky factor, where eelozano drew one shock for every tier; `deterministic_rate`; no
 // `months_per_period` (periods are fiscal years and the loop takes a stub's share, §5.1); stress
@@ -12,7 +14,7 @@
 //! rate a model returns is a yearly rate: a stub period takes its share of the year in the loop.
 
 use rand::SeedableRng;
-use rand::rngs::StdRng;
+use rand::rngs::ChaCha12Rng;
 use rand_distr::{Distribution, StandardNormal};
 use serde::{Deserialize, Serialize};
 
@@ -153,6 +155,11 @@ impl ReturnModel for FixedReturns {
 /// from (seed, path, period) through SplitMix64 (R26), so paths can run on any thread in any
 /// order and give the same draws.
 ///
+/// Correlation is applied to the standard normals, so under `LogNormal` it is the correlation of
+/// the tiers' log returns `ln(1+r)`, not of the returns: a value of 1.0 makes the tiers move
+/// together exactly in log terms, and their return correlation is slightly below 1 when spreads
+/// differ a lot (under 1% for spreads up to 0.2). Under `Normal` the two are the same.
+///
 /// Each (path, period) draws one standard normal per tier, in [`StrategyRates`] order, and mixes
 /// them through the Cholesky factor of the correlation matrix. With every correlation 1.0 the
 /// factor is the first column of ones, so every tier moves on the first draw, which is what
@@ -184,7 +191,7 @@ impl StochasticReturns {
 
 impl ReturnModel for StochasticReturns {
     fn returns_for(&self, period: usize, path: u64) -> StrategyRates {
-        let mut rng = StdRng::seed_from_u64(mix_seed(self.seed, path, period as u64));
+        let mut rng = ChaCha12Rng::seed_from_u64(mix_seed(self.seed, path, period as u64));
         let draws: [f64; 5] = std::array::from_fn(|_| StandardNormal.sample(&mut rng));
         let mut out = [0.0; 5];
         for (((slot, row), mean), stddev) in out.iter_mut().zip(&self.factor).zip(self.mean).zip(self.stddev) {
@@ -300,8 +307,11 @@ fn splitmix64(mut x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
+/// The generator's seed for one (seed, path, period). The seed is hashed on its own first:
+/// eelozano's `splitmix64(splitmix64(seed ^ path) ^ period)` makes path `p` under seed `a` the same
+/// stream as path `p ^ a ^ b` under seed `b`, so nearby seeds would share most of their paths.
 fn mix_seed(seed: u64, path: u64, period: u64) -> u64 {
-    splitmix64(splitmix64(seed ^ path) ^ period)
+    splitmix64(splitmix64(splitmix64(seed) ^ path) ^ period)
 }
 
 /// A stress sequence whose start has been resolved to a month (§6.6): `Timeline::resolve` turns
@@ -357,10 +367,17 @@ impl<M: ReturnModel> ScriptedReturns<M> {
         Self { inner, plan_start, fiscal, stresses, prices }
     }
 
+    /// The yearly inflation in `period`. A path indexes its rates from its own start, which may
+    /// be before the plan's, so the period is offset by the fiscal years between the two.
     fn inflation_in(&self, period: usize) -> f64 {
         match &self.prices {
             PriceLevel::Constant(rate) => *rate,
-            PriceLevel::Path(path) => path.rates.get(period).copied().unwrap_or(path.assumed),
+            PriceLevel::Path(path) => {
+                let offset = i64::from(self.fiscal.tax_year_of(self.plan_start))
+                    - i64::from(self.fiscal.tax_year_of(path.start));
+                let index = i64::try_from(period).unwrap_or(i64::MAX).saturating_add(offset);
+                usize::try_from(index).ok().and_then(|i| path.rates.get(i)).copied().unwrap_or(path.assumed)
+            }
         }
     }
 }

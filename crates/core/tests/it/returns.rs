@@ -7,7 +7,7 @@
 #[cfg(test)]
 mod support {
     use rand::SeedableRng;
-    use rand::rngs::StdRng;
+    use rand::rngs::ChaCha12Rng;
     use rand_distr::{Distribution, StandardNormal};
     use retirecraft_core::model::assumptions::{Correlation, ReturnShape, StrategyRates};
     use retirecraft_core::returns::{
@@ -66,8 +66,8 @@ mod support {
         a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum::<f64>() / (n - 1.0) / (sa * sb)
     }
 
-    /// eelozano's draw, written out: one standard normal from a generator seeded by SplitMix64 of
-    /// (seed, path, period).
+    /// The standard normal the model draws first: a generator seeded by SplitMix64 of (seed, path,
+    /// period), with the seed hashed on its own first (eelozano's mix did not, see `returns.rs`).
     pub fn eelozano_shock(seed: u64, path: u64, period: u64) -> f64 {
         fn splitmix64(mut x: u64) -> u64 {
             x = x.wrapping_add(0x9E3779B97F4A7C15);
@@ -76,7 +76,7 @@ mod support {
             z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
             z ^ (z >> 31)
         }
-        let mut rng = StdRng::seed_from_u64(splitmix64(splitmix64(seed ^ path) ^ period));
+        let mut rng = ChaCha12Rng::seed_from_u64(splitmix64(splitmix64(splitmix64(seed) ^ path) ^ period));
         StandardNormal.sample(&mut rng)
     }
 
@@ -108,6 +108,7 @@ use support::{
 };
 
 const SAMPLES: u64 = 40_000;
+const PINNED: [f64; 3] = [-0.7150667417793783, -0.9123125308586888, -0.39897230482480317];
 
 #[test]
 fn both_shapes_keep_the_inputs_mean_and_spread() {
@@ -163,7 +164,8 @@ fn full_correlation_moves_every_tier_on_the_shock_eelozano_drew() {
             let got = array(&m.returns_for(period, path));
             let shock = eelozano_shock(42, path, period as u64);
             for tier in 0..5 {
-                let eelozano = mu[tier] + sigma[tier] * shock;
+                // eelozano's annual draw: `(1+μ)^1 − 1 + σ·√1·shock`. Equal to ours within rounding.
+                let eelozano = (1.0 + mu[tier]).powf(1.0) - 1.0 + sigma[tier] * 1.0_f64.sqrt() * shock;
                 assert!((got[tier] - eelozano).abs() < 1e-12, "path {path} period {period} tier {tier}");
             }
         }
@@ -251,6 +253,63 @@ fn draws_depend_only_on_seed_path_and_period() {
         model(ReturnShape::LogNormal, &c, 1 << 40).returns_for(3, 5),
         model(ReturnShape::LogNormal, &c, 0).returns_for(3, 5)
     );
+}
+
+#[test]
+fn seeds_do_not_share_paths() {
+    // Nearby seeds must not draw the same set of paths in another order.
+    let c = Correlation::Uniform(0.3);
+    let sorted = |seed: u64| {
+        let m = model(ReturnShape::Normal, &c, seed);
+        let mut v: Vec<u64> = (0..1_000).map(|p| m.returns_for(0, p).moderate.to_bits()).collect();
+        v.sort_unstable();
+        v
+    };
+    for (a, b) in [(0, 1), (0, 7), (5, 6), (1, 1025)] {
+        let (a, b) = (sorted(a), sorted(b));
+        let shared = a.iter().filter(|x| b.binary_search(x).is_ok()).count();
+        assert_eq!(shared, 0, "seeds share {shared} draws");
+    }
+}
+
+#[test]
+fn draws_are_pinned_to_the_named_generator() {
+    // Pins the library's output (ChaCha12 through `seed_from_u64`, and the standard normal), so a
+    // dependency bump that changes saved seeds' results fails here. Each tier moves on the first
+    // draw with correlation 1.0 and σ = 1 would be the shock itself; read it back from tier 0.
+    let unit = rates([1.0; 5]);
+    let m = StochasticReturns::new(&rates([0.0; 5]), &unit, ReturnShape::Normal, &Correlation::Uniform(1.0), 12345)
+        .expect("valid");
+    let shocks: Vec<f64> = (0..3).map(|p| m.returns_for(p, 2).very_aggressive).collect();
+    let expected = PINNED;
+    for (got, want) in shocks.iter().zip(expected) {
+        assert!((got - want).abs() < 1e-12, "{shocks:?}");
+    }
+}
+
+#[test]
+fn log_normal_correlation_is_between_log_returns() {
+    // Correlation applies to ln(1+r): with very different spreads the correlation of the returns
+    // themselves comes out below the input.
+    let wide = rates([0.9, 0.9, 0.2, 0.2, 0.05]);
+    let m =
+        StochasticReturns::new(&means(), &wide, ReturnShape::LogNormal, &Correlation::Uniform(0.5), 1).expect("valid");
+    let (a, b) = (draws(&m, 0, SAMPLES), draws(&m, 1, SAMPLES));
+    assert!(correlation(&a, &b) < 0.5);
+    let logs = |xs: &[f64]| xs.iter().map(|r| r.ln_1p()).collect::<Vec<_>>();
+    assert!((correlation(&logs(&a), &logs(&b)) - 0.5).abs() < 0.03);
+}
+
+#[test]
+fn real_stress_reads_inflation_from_a_base_path_that_starts_before_the_plan() {
+    let mut sequence = stress(ym(2030, 1), 1, StressReturns::AllTiers(0.0), ReturnBasis::Real);
+    sequence.sequence.inflation = Some(0.09);
+    let base = PriceLevel::Path(PricePath { start: ym(2028, 1), assumed: 0.02, rates: vec![0.10, 0.20, 0.30, 0.40] });
+    let laid = stress_price_level(&base, ym(2030, 1), JANUARY, std::slice::from_ref(&sequence));
+    let scripted = ScriptedReturns::new(FixedReturns::new(means()), ym(2030, 1), JANUARY, vec![sequence], laid);
+    // Period 0 is 2030, which is index 2 of the path: the scripted 9%, not the 10% of 2028.
+    assert!((scripted.returns_for(0, 0).moderate - 0.09).abs() < 1e-12);
+    assert_eq!(scripted.returns_for(1, 0), means());
 }
 
 #[test]
