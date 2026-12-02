@@ -1,6 +1,6 @@
 # 07 — RetireCraft design specification
 
-> **Status: draft 3, 2026-12-01.** It follows a private assessment (doc 06) kept in the gitignored `plan/` folder. This document stands on its own: nothing below depends on reading doc 06, which agents' worktrees don't contain. Draft 2 applied the pre-development review, and draft 3 applies the lead's review of draft 2; the changes of each are listed at the end of this header. This document records the decisions taken on 2026-12-01:
+> **Status: draft 4, 2026-12-02.** It follows a private assessment (doc 06) kept in the gitignored `plan/` folder. This document stands on its own: nothing below depends on reading doc 06, which agents' worktrees don't contain. Draft 2 applied the pre-development review, draft 3 applies the lead's review of draft 2, and draft 4 applies the seam walk-through (Appendix E); the changes of each are listed at the end of this header. This document records the decisions taken on 2026-12-01:
 > - **Engine: hybrid.** A new jurisdiction-neutral core. It ports the neutral parts of `eelozano/retirement` (MIT, attributed). The US rules are ported into a US pack. The UK pack is new, written from HMRC, DWP and gov.uk publications.
 > - **Launcher status: community app.** RetireCraft lives in its own repository, with its own publisher identity and updater, as CashCraft does. Identity is kept in one place so that a later move to official status is a configuration change (§13.3).
 > - **Launch: US and UK together, core first.** The two country packs are built in parallel, and 1.0 ships when both pass their rule tests.
@@ -34,6 +34,13 @@
 >   - **Event dates are fixed on every Monte Carlo path (R26).** Uncertain events are explored by comparing scenarios.
 >   - **After 1.0:** ready-made event templates, dependants in tax and benefits, and a partner joining or leaving the household (§17.2).
 >   - The choices made on the lead's behalf while writing this are listed in §19 q17.
+>
+> **Changes in draft 4 (the seam walk-through, `docs/seam-walkthrough.md`, issue #17):**
+> - **State within a period (§6.1).** Each hook's effects are applied as soon as it returns, so later hooks in the same period see them. Inside settle, each solver trial works on a scratch copy of the state. This lets two pots share one person's lump sum allowance, and relief at source reach `tax`.
+> - **Three new hooks (§6.1).** `end_period` runs after growth, for tests that need the whole year (the MPAA in its trigger year) and for year-end balances (US required withdrawals). `target_room` tells the core how far a fill target is (§7.4, §7.8). `characterise_entitlement_lump` taxes a DB commutation lump sum against the allowance left on the day it is paid.
+> - **The supporting types are written down (§6.1),** including `PeriodCtx`, `AccountView`, `ContributionRequest` (now with the months a contribution accrued) and `SurvivorChanges`, which can retitle or move each of the deceased's accounts.
+> - **Pipeline (§7.1).** One-time outflows that name an account now come after annuity purchases and conversions, and deaths are handled at the end of the period.
+> - **UK.** The crystallised part of a pension is kept as a share in pack state (§5.6); one conversion pair takes tax-free cash on a date (§7.8); new limitations on the list (§15.3). Appendix E case 6 no longer contradicts §5.9 and §15.3.
 
 ---
 
@@ -99,7 +106,7 @@ It is a Craft app: pure Rust and egui. Every feature can be reached from a comma
 | Tax | Income tax by band, with the marginal rate and the next threshold. Capital gains. Pension tax-free amounts. Each figure is shown with its tax year and its source. |
 | Stress tests | Return sequences the user writes, such as a fall in the first years of retirement or a decade of low returns. They apply to the projection and to every Monte Carlo path (§7.5). |
 | Withdrawal strategy | Order of drawdown, phased policies, and filling a tax band or allowance to a target. |
-| Conversions | A yearly policy the user chooses for moving money between wrappers, with tax paid on the move. Examples are the US Roth conversion, up to a target, a fixed amount, or over a span of years (§7.8). The pack decides whether conversions exist; the UK pack has none at 1.0. |
+| Conversions | A yearly policy the user chooses for moving money between wrappers, with tax paid on the move. Examples are the US Roth conversion, up to a target, a fixed amount, or over a span of years (§7.8). The pack decides which conversions exist; the UK pack has one at 1.0, for taking tax-free cash from a pension on a date. |
 | Spending | Expenses marked essential or discretionary. Optional guardrails cut discretionary spending when the portfolio falls and restore it when it recovers (§7.9). A **sustainable spending** figure gives the spending level that reaches a chosen success rate, with the levels at other rates beside it (§7.10). |
 | Scenarios | Several per household, compared side by side, with what-if sliders. |
 | Life events | Named events on one timeline, before and after retirement: education costs, work changes, inheritances and gifts, care, a home sold or bought. Each has a date, which may follow someone's age, a death or another event, and a set of effects on income, spending, contributions, debts and property (§5.9). Events are shared across scenarios, and a scenario may switch one off, move it or scale it. Retirements, deaths and survivors, and the ages the law sets, such as State Pension age, appear on the same timeline. |
@@ -391,7 +398,7 @@ Holds pack-specific facts and decisions with no change to the core schema. It ap
 - It is stored as a serde value. The pack parses it into its own typed struct.
 - **A fact goes where the law attaches it.** Allowances that belong to an individual across all their accounts go on the person, not the account. For example:
   - `UkPersonFacts { lump_sum_allowance_used: f64, mpaa_triggered: Option<YearMonth>, year_to_date: Option<UkYearToDate>, ... }`;
-  - `UkAccountFacts { crystallised: f64, relief: ReliefMethod, ... }`.
+  - `UkAccountFacts { crystallised: f64, relief: ReliefMethod, ... }`. `crystallised` is the amount in drawdown on the date of the account's observation, which is what a user knows. `initial_state` turns it into a share of the balance, and pack state keeps the share, so growth and fees fall on both parts in proportion (UK rule spec §3.2).
 - A pack MUST reject unknown fields and report each problem with a path. It never ignores one.
 - The pack declares a schema for each place its data appears: a `KindSpec` for each account kind, an `EntitlementSpec` for each entitlement kind, and one `FieldSet` each for person facts and scenario decisions (filing status, the triple-lock assumption, what happens when a freeze ends). A schema lists fields, types, ranges and translatable labels. The interface builds its forms from them, so a new country needs no UI code (§11.3).
 - A field may carry a `shown_when` condition on another field of the same schema (for example, "crystallised amount" only once drawdown has started). Conditions are limited to equality and comparison on one field. Anything richer is a pack validation `Issue`, not form logic.
@@ -575,13 +582,15 @@ pub trait Rules: Send + Sync {
     /// The only way pack state changes. The core calls it with the effects of settled amounts.
     fn apply(&self, state: &mut PackState, effects: &PackEffects);
     fn entitlement_streams(&self) -> EntitlementOutput; // streams, one-time lump sums (commutation), effects
+    /// One-time lump sums from entitlements (a DB commutation), taxed with the state on the day they are paid.
+    fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts;
     fn contribute(&self, ctx: &PeriodCtx, req: &[ContributionRequest]) -> Vec<ContributionResult>; // limits, relief, employer
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access; // Open | Penalised{rate} | Closed
     fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts;      // how a withdrawal is taxed
     fn characterise_growth(&self, ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts; // interest, dividends
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult;
-    fn on_death(&self, ctx: &PeriodCtx, who: PersonId) -> SurvivorChanges; // filing status, transfers, inherited wrappers
+    fn on_death(&self, ctx: &PeriodCtx, who: PersonId) -> SurvivorChanges; // what happens to each of the deceased's accounts, and filing status (below)
     fn conversions(&self) -> &[ConversionSpec];  // allowed (from kind, to kind) pairs; empty = none (§7.8)
     fn characterise_conversion(&self, ctx: &PeriodCtx, from: &AccountView, to: &AccountView, amount: f64)
         -> Result<IncomeParts, Issue>;           // how the moved amount is taxed; refusal names the rule
@@ -590,12 +599,60 @@ pub trait Rules: Send + Sync {
         -> Result<AnnuityFunding, Issue>;        // { premium, tax_free_cash, income_character, effects }
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts; // main-residence relief, or a gain per owner (§5.7)
     fn targets(&self) -> &[TargetSpec];   // bands/allowances a drawdown phase may fill (§7.4)
+    /// How much more PensionTaxable income `person` (None: the household) can have before reaching `target`, given `income` so far. Never negative.
+    fn target_room(&self, ctx: &PeriodCtx, target: &TargetId, person: Option<PersonId>, income: &IncomeBreakdown) -> f64;
+    /// After charge and grow, with closing balances: tests that need the whole period, and year-end records.
+    fn end_period(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> PeriodEnd;
 }
 ```
 
+#### Supporting types
+The field lists are binding. The seam PR may rename a field or add a private helper, through the contract-change process if an Implementer finds it wrong (R22).
+
+```rust
+pub struct PeriodCtx<'a> {
+    pub period: usize,
+    pub tax_year: i32,                    // the fiscal year the period belongs to; keys per-year accumulators in pack state
+    pub start: YearMonth, pub end: YearMonth, // [start, end)
+    pub fraction: f64,                    // share of a full fiscal year; below 1 only for a stub (§7.7)
+    pub region: Option<&'a str>,          // in force for this period (§7.7)
+    pub alive: &'a [PersonId],
+    pub state: &'a PackState,             // as it stands at this point in the period (below)
+}
+pub struct AccountView<'a> {
+    pub id: AccountId, pub owner: PersonId, pub kind: &'a KindId, pub role: Role,
+    pub balance: f64,                     // at this point in the period
+    pub cost_basis: Option<f64>,
+    pub pack: &'a PackData,
+}
+pub struct IncomeParts { pub parts: Vec<(PersonId, Character, f64)>, pub effects: PackEffects, pub warnings: Vec<Warning> }
+pub struct ContributionRequest {
+    pub account: AccountId,
+    pub employee: f64, pub employer: f64, // gross requested for the period, after event scaling
+    pub months: (YearMonth, YearMonth),   // the months in this period in which it accrued, [first, last]
+}
+pub struct ContributionResult {
+    pub account: AccountId,
+    pub to_pot: f64, pub cost_to_member: f64, pub refused: f64, // refused: above a limit the pack enforces
+    pub effects: PackEffects, pub warnings: Vec<Warning>,
+}
+pub struct EntitlementLump { pub entitlement: EntitlementId, pub person: PersonId, pub amount: f64, pub tag: &'static str }
+pub struct PeriodEnd { pub effects: PackEffects, pub warnings: Vec<Warning> }
+pub struct SurvivorChanges {
+    pub accounts: Vec<(AccountId, Succession)>, // every account the deceased owned; a pack test checks none is missing
+    pub effects: PackEffects, pub warnings: Vec<Warning>,
+}
+pub enum Succession {
+    Retitle { owner: PersonId, kind: KindId, pack: PackData }, // stays a separate account, now the survivor's, of this kind
+    MoveInto(AccountId),                                       // added to one of the survivor's accounts; not a contribution
+}
+```
+
+`on_death` is called at the end of the period in which the death falls, after `end_period`. Its changes apply from the next period, so the deceased's allowances and bands stay theirs for the period of death.
+
 #### Milestones
 - A milestone is information. The rule it stands for is applied by the hooks (`access`, `required_withdrawals`, `entitlement_streams`), not by the milestone.
-- The two must agree. A pack test checks, for each milestone code, that its date is the first period in which the matching hook changes its answer.
+- The two must agree. A pack test checks, for each milestone code, that its date is the first period in which the matching hook changes its answer. A milestone may note a later change made by a scheduled change of law (the UK access age closing again in April 2028 for some people); the test then checks each change against a milestone or a note.
 - A milestone that depends on a scheduled change of law (§6.4), such as a rising pension access age, takes it into account and says so in its label.
 - The 1.0 lists are in Appendices B and C.
 
@@ -603,8 +660,15 @@ pub trait Rules: Send + Sync {
 Some rules carry state through a run. Examples are the UK's crystallised amounts, lump sum allowance used and MPAA trigger, and the US's prior year-end balances for required withdrawals. One `Rules` value is shared by every Monte Carlo path, so it holds none of this.
 - `initial_state` builds a `PackState` from the `PackData` of the people, accounts and scenario. The type is opaque to the core and is `Clone + Send`.
 - The core keeps one copy in each path's run state. `PeriodCtx` lends it, read-only, to every hook.
-- A hook that changes state returns `PackEffects` inside its result type (`ContributionResult`, `IncomeParts`, `AnnuityFunding`, `SurvivorChanges`, `EntitlementOutput`). The core passes them to `apply`, in pipeline order.
+- A hook that changes state returns `PackEffects` inside its result type (`ContributionResult`, `IncomeParts`, `AnnuityFunding`, `SurvivorChanges`, `EntitlementOutput`, `PeriodEnd`). The core passes them to `apply`, in pipeline order (below, "State within a period").
 - **Hooks are pure functions of their arguments (R3).** The solver calls `characterise` and `tax` many times while it searches. The effects of trial calls are thrown away, and only the effects of the settled amounts are applied.
+
+#### State within a period
+- The core applies a hook's effects as soon as the hook returns, in pipeline order (§7.1). Every later hook in the same period sees them through `PeriodCtx::state`. So `contribute`'s relief reaches `tax` in the same period, and a person's allowance used by one withdrawal is seen by the next.
+- **Inside settle,** each solver trial starts from a scratch copy of the state as it stood when settle began. The trial calls `characterise` for each withdrawal in a fixed order (the drawdown order, then account id), applying each result's effects to the copy before the next call, then calls `tax` with the copy. A trial that is not the final one is thrown away with its copy. The final trial's copy becomes the state.
+- Conversions and annuity purchases (step 7) are applied once, with their settled amounts, before settle starts. A `FillTarget` conversion works out its amount with pure `target_room` and `tax` calls first.
+- Per-year accumulators (contributions, relief at source, allowances used in a year) are keyed by `PeriodCtx::tax_year`, so no start-of-year hook is needed.
+- A pack test checks the result doesn't depend on how many trials the solver ran: the same period settled with a different starting guess gives the same state.
 - Each snapshot carries the pack's labelled view of its state (for example "lump sum allowance remaining"), for the Tax year inspector.
 
 ### 6.2 Income and tax types
@@ -686,21 +750,21 @@ It exists so that the core's tests and the hand-computed micro cases (§14.2) ha
 ### 7.1 Pipeline
 **Before the first period**, once for a run and not once for each path: the pack's milestones are read, the debt schedules are computed, and the timeline is resolved (§5.9). Event effects are then turned into what the pipeline already understands: a `Flow` becomes a stream, a scaling becomes a dated factor on a stream or a contribution, and the rest become dated one-time items.
 
-For each period, the core runs these steps in order. The pack hooks named in brackets come from §6.1.
+For each period, the core runs these steps in order. The pack hooks named in brackets come from §6.1, and each hook's effects are applied as soon as it returns ("State within a period", §6.1).
 
 1. **Streams.** Accrue income and expenses in proportion to the overlap with the period (ported `overlap_fraction`). Entitlement streams come from `prepare`. Event flows, event scaling and debt payments are part of this step.
 2. **Contributions.** The pack applies limits, tax relief and the employer's share (`contribute`), after any event scaling.
-3. **One-time** inflows and outflows: event lump sums, debt overpayments, and property sales (`property_sale`) and purchases.
+3. **One-time inflows:** event lump sums in, entitlement lump sums (`characterise_entitlement_lump`), and property sales (`property_sale`), whose proceeds clear any secured debt first. One-time outflows wait for step 7.
 4. **Required withdrawals** (`required_withdrawals`).
 5. **Interest and dividends** (`characterise_growth`). A tier's return is a total return. This step only says how much of it is taxable income this period. It adds nothing to the balance, so step 10 doesn't count the yield twice.
 6. **Access.** Mark each account open, penalised or closed (`access`).
-7. **Annuity purchases and conversions.** Run any annuity purchase due this period (§7.11), then the scenario's conversion policy (§7.8). The moved amount joins the period's income through `characterise_conversion`.
+7. **Annuity purchases, conversions, then one-time outflows.** Run any annuity purchase due this period (§7.11), then the scenario's conversion policy (§7.8). The moved amount joins the period's income through `characterise_conversion`. Then debit the one-time outflows that name an account: debt overpayments, property purchases and lump sums out. They come after conversions so that tax-free cash taken in a period can pay a debt in the same period (Appendix E case 14). A named account that is short pays what it holds, and the rest is taken through the drawdown order in settle. An outflow that names no account is spending in settle.
 8. **Spending rule.** Apply the guardrail (§7.9) to this period's discretionary expenses, based on the portfolio at the start of the period.
 9. **Settle.**
    1. Work out the base tax (`tax`). This includes the conversion income, so the tax on a conversion is paid from the withdrawals.
    2. If there's a surplus, apply the scenario's surplus rule (§7.7): before the sweep date it counts as spending, and from that date it is reinvested.
    3. Otherwise withdraw what's needed, grossed up for tax, using the drawdown policy and the ported solver. Each withdrawal is taxed through `characterise`.
-10. **Charge and grow.** Take each account's fee (§7.7), then grow the balances by the period's returns. Property grows by its own rule, and each debt takes its balance from its schedule (§5.7).
+10. **Charge, grow and close.** Take each account's fee (§7.7), then grow the balances by the period's returns. Property grows by its own rule, and each debt takes its balance from its schedule (§5.7). Then call `end_period` with the closing balances, and `on_death` for each person whose death falls in this period; their changes apply from the next period (§6.1).
 11. **Snapshot.** This includes the amount converted and the spending cut applied, if any.
 
 ### 7.2 Ported unchanged (apart from the fiscal-year grid)
@@ -730,7 +794,8 @@ The ported phases and stack entries carry two changes:
 - **`PhaseRule::FillTarget { target: TargetId, person: Option<PersonId> }`** replaces the US-only `MagiTarget`.
   - Each `TargetSpec` says whether it belongs to a person or to the household. A UK band belongs to a person, so the phase names whose band to fill and draws from that person's accounts. A US joint-filing bracket belongs to the household, and `person` is `None`.
   - The pack lists its targets (`targets()`). Examples: US, "top of the 12% bracket" and "ACA MAGI ceiling"; UK, "personal allowance", "top of the basic-rate band" and "tax-free lump sum only".
-  - The phase draws pension income until it reaches the chosen target.
+  - The phase draws pension income until it reaches the chosen target. The core asks the pack how far away the target is (`target_room`, §6.1), because where a band or a ceiling sits is law.
+  - A pack's `validate` rejects a target that can't apply to the accounts a phase draws from, with an issue that names the account. The UK's "tax-free lump sum only" means nothing for an account set to UFPLS, where every withdrawal is part taxable (UK rule spec §3.5).
   - This is a policy the user chooses. RetireCraft compares outcomes and never ranks or recommends a policy (§15.1).
 
 ### 7.5 Returns, Monte Carlo and history
@@ -786,7 +851,7 @@ These are choices, and each is user-visible. They are listed on the limitations 
 ### 7.8 Conversions
 - **The policy** is on the scenario: `ConversionPolicy { from: AccountId, to: AccountId, rule, start, end }`. It runs once per period, after access and before settle.
 - **Rules:**
-  - `FillTarget { target, person }`: convert until taxable income reaches the target, using the same targets as drawdown (§7.4);
+  - `FillTarget { target, person }`: convert until taxable income reaches the target, using the same targets and the same `target_room` as drawdown (§7.4);
   - `Fixed(amount, GrowthRule)`;
   - `Spread { total, years }`.
 - **Limits:** a conversion never takes the source account below zero. The pack may refuse it, for example when a pair isn't allowed. The pack applies any access rule to the converted money (for the US, the Roth five-year clock is **not modelled** at 1.0 and is listed as a limitation).
@@ -796,7 +861,7 @@ These are choices, and each is user-visible. They are listed on the limitations 
   - There is **no optimiser** that searches for the best policy at 1.0 (§15.1). The user tries policies and compares them.
 - **Packs:**
   - US: traditional to Roth (IRA, 401(k) types), taxed as ordinary income.
-  - UK: no conversions at 1.0, so the Conversions panel isn't shown for UK households.
+  - UK: one pair, from a DC pension or SIPP to a `Cash` account, for **tax-free cash only** (Appendix E case 14). `characterise_conversion` returns the amount as `PensionTaxFree` within the lump sum allowances, designates three times that amount to drawdown, and refuses an amount above what the pot and the allowances allow. With the "tax-free lump sum only" target it expresses "take my tax-free cash at 60". The panel is labelled by the pack ("Take tax-free cash"), not "Conversions". Designating to drawdown without taking any cash is not offered (§15.3).
 
 ### 7.9 Spending rules (guardrails)
 - `SpendingRule` on the scenario:
@@ -1261,10 +1326,10 @@ Each pack's rule spec has a "What it doesn't model" section, carrying on eelozan
   - dependants in tax and benefits (§5.8);
   - property values that grow at a set rate and don't vary in Monte Carlo, and no borrowing against a home (§5.7);
   - no tax relief on debt interest, and no tax effect of gifts paid out;
-  - inherited pensions and retirement accounts, which are not ordinary windfalls;
+  - inherited pensions and retirement accounts, which are not ordinary windfalls; each pack says in `on_death` what happens to each of the deceased's accounts (§6.1), and any simplification raises a warning;
   - a partner joining or leaving the household part-way through a plan.
 - **US:** FICA, ACA subsidies, spousal benefits while both are alive (eelozano #152; the most material gap for couples, and first on the US list after 1.0), IRMAA (warning only), Medicare premiums (entered as an expense), states outside the verified set (a rate the user enters, §19 q7), filing statuses other than single and married filing jointly.
-- **UK:** National Insurance (so salary sacrifice shows no saving on it), the pre-2016 State Pension beyond an amount the user enters, protected lump sum allowances, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year.
+- **UK:** National Insurance (so salary sacrifice shows no saving on it), the pre-2016 State Pension beyond an amount the user enters, protected lump sum allowances, the April 1–5 approximation, inheritance tax, defined-benefit transfers, Scottish tax changes in the middle of a year, Scottish taxpayer status set for the household rather than for each person, designating a pension to drawdown without taking cash, and the month of a withdrawal within a year (a flexible access that triggers the MPAA is dated to the first month in that year in which the account is open and the owner has retired).
 
 ### 15.4 Privacy
 - Everything stays on the user's computer. The one exception is a data folder that the user's own sync service copies elsewhere, and the app says so when it detects one (§8.1).
@@ -1650,7 +1715,7 @@ The Orchestrator walks each case through the traits in §6 on paper before the s
 3. **A Scottish taxpayer with savings and dividend income.** Earnings and pension use Scottish bands. Savings and dividends use the rest-of-UK bands and allowances. The margins come out per person.
 4. **Relief at source for a higher-rate taxpayer.** The contribution is grossed up in the pot, and the basic-rate band is extended in `tax`.
 5. **A defined-benefit pension with commutation and a bridging amount.** The entitlement yields a stream, a one-time tax-free lump sum that uses allowance, and a step-down at State Pension age.
-6. **Death before 75 with a surviving partner.** `on_death` passes on the pension and the inherited ISA allowance, and the survivor's tax changes from the next period.
+6. **Death before 75 with a surviving partner.** `on_death` moves the deceased's ISAs to the survivor as an additional permitted subscription, outside the survivor's own limit, and says what happens to each pension account: whether 1.0 models an inherited pension is the lead's decision (UK rule spec §9 Q15), and either answer must be expressible in `SurvivorChanges`. The survivor's tax changes from the next period.
 7. **A couple filling bands.** A drawdown phase fills one person's personal allowance from their own pension while the other person is still earning.
 8. **A scheduled change inside the plan.** A plan that runs across April 2028 uses the higher minimum pension age from that date, without indexing it.
 
