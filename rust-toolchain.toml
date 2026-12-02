@@ -1,0 +1,6 @@
+# Every machine and CI build with the same compiler, so results match (docs/07 §16.3).
+# Moving it is its own PR.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

@@ -7,3 +7,7 @@
 # Agent tool files (Craft app-agents rule 35)
 /.claude/
 /.cursor/
+
+# Release builds and screenshots (screenshots go in PR descriptions, not the repository)
+/dist/
+/shots/

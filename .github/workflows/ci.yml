@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # `cargo xtask ci` on the three desktop platforms (docs/07 §17.1, M0 exit criteria).
+  # The compiler comes from rust-toolchain.toml.
+  gate:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04","windows-latest","macos-latest"]'
+      command: cargo xtask ci
+      tools: cargo-deny@0.22.2
+      targets: ""
+      craft-fonts-ref: ""
+      require-craft-fonts: false
