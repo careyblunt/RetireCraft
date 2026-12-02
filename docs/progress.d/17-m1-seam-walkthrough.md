@@ -1,0 +1,1 @@
+- **M1: seam walk-through (#17).** The 19 Appendix E cases are walked through the §6 traits in `docs/seam-walkthrough.md`. docs/07 draft 4 adds state within a period, three hooks (`end_period`, `target_room`, `characterise_entitlement_lump`), the supporting types and a reordered pipeline, and rewords case 6.
