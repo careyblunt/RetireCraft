@@ -39,12 +39,22 @@ serde_json = "1"
 thiserror = "2"
 # A safe wrapper over a file's link count, which `std` does not offer on Windows (RFC-0015 §1.8).
 winapi-util = "0.1"
+retirecraft-money = { path = "crates/money" }
+retirecraft-icon = { path = "crates/icon" }
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 
 # storytold/craft-libs, all crates at one `rev` merged on its `main` (AGENTS.md rule 10).
 # Moving the `rev` is its own PR, which also moves the fork revs in [patch.crates-io] below to
 # the ones craft-libs pins at the new `rev`. Crates turn on the facade's features they use.
 craft = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
 craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
+
+# Currency patterns and symbols (CLDR) are not in craft-i18n; see crates/money. Versions match the
+# ICU4X 2.3 line craft-i18n uses, so no second copy of an `icu_*` crate is built.
+icu_experimental = { version = "0.6", default-features = false }
+icu_locale_core = { version = "~2.3", default-features = false }
+icu_provider = { version = "~2.3", default-features = false }
+fixed_decimal = { version = "0.7", default-features = false }
 
 # The storytold forks of egui and winit that craft-libs builds against, at the revs it pins at
 # the `rev` above. Patches apply only from the root workspace, so every app using craft-ui
