@@ -44,10 +44,10 @@ pub struct ProjectArgs {
     #[arg(long)]
     pub nominal: bool,
     /// The number of Monte Carlo paths, from 1 to 10,000. Without it, 1,000.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=10_000), conflicts_with = "deterministic")]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(retirecraft_ops::project::MAX_PATHS)), conflicts_with = "deterministic")]
     pub paths: Option<u32>,
-    /// The Monte Carlo seed. Without it, 0: the same input and seed always give the same result.
-    #[arg(long, value_name = "N", conflicts_with = "deterministic")]
+    /// The Monte Carlo seed, from 0 to 2^53 - 1. Without it, 0: the same input and seed always give the same result.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(0..=retirecraft_ops::project::MAX_SEED), conflicts_with = "deterministic")]
     pub seed: Option<u64>,
     /// Run the one deterministic path only, without Monte Carlo.
     #[arg(long)]

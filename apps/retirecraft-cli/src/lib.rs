@@ -56,10 +56,21 @@ where
     };
     match execute(cli.command, input, out) {
         Ok(()) => EXIT_OK,
+        // The reader closed early, as `| head` does: what it read was written, and there is nobody to tell.
+        Err(CliError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => EXIT_OK,
         Err(e) => {
             let _ = writeln!(err, "error: {e}");
-            EXIT_FAILED
+            exit_code(&e)
         }
+    }
+}
+
+/// A request refused before any work, such as a household id that is a path, is a usage error (exit 2); any other
+/// failure exits 1.
+fn exit_code(e: &CliError) -> u8 {
+    match e {
+        CliError::Op(op) if matches!(op.code(), "bad_household_id" | "bad_arguments") => EXIT_USAGE,
+        _ => EXIT_FAILED,
     }
 }
 
@@ -76,8 +87,7 @@ fn execute(command: Command, input: &mut dyn BufRead, out: &mut dyn Write) -> Re
 
 /// `project`: the operation through the registry, as the desktop app calls it, printed as a table or as JSON only.
 fn project(args: ProjectArgs, out: &mut dyn Write) -> Result<(), CliError> {
-    let store = retirecraft_store::Store::locate(args.data_dir.as_deref()).map_err(retirecraft_ops::OpError::from)?;
-    let mut session = retirecraft_ops::Session::new(store);
+    let mut session = retirecraft_ops::Session::open(args.data_dir.as_deref())?;
     let real = if args.real {
         Some(true)
     } else if args.nominal {
@@ -99,8 +109,9 @@ fn project(args: ProjectArgs, out: &mut dyn Write) -> Result<(), CliError> {
         serde_json::to_writer_pretty(&mut *out, &result).map_err(std::io::Error::from)?;
         writeln!(out)?;
     } else {
-        let output: retirecraft_ops::project::Output =
-            serde_json::from_value(result).map_err(|e| CliError::Io(std::io::Error::other(e)))?;
+        let output: retirecraft_ops::project::Output = serde_json::from_value(result).map_err(|e| {
+            retirecraft_ops::OpError::Internal(format!("the result could not be read back for the table: {e}"))
+        })?;
         table::write(&output, out)?;
     }
     Ok(())

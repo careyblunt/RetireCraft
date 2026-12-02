@@ -5417,7 +5417,6 @@ dependencies = [
  "craft-testkit",
  "retirecraft-money",
  "retirecraft-ops",
- "retirecraft-store",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

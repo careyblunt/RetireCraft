@@ -23,7 +23,11 @@ use craft::ui::text::NumberField;
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{Band, Fan, FanStyle};
 use retirecraft_money::{Currency, Money, Style};
-use retirecraft_ops::project::{Args, BandOut, FieldOut, Method, MonteCarloOut, Output, PeriodOut, RunControl};
+use retirecraft_ops::packs::LaterYears;
+use retirecraft_ops::project::{
+    Args, BandOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, Method, MonteCarloOut, Output, PeriodOut, RunControl,
+    TextOut,
+};
 use retirecraft_ops::{OpError, Session};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -76,6 +80,12 @@ pub struct ProjectionScreen {
     /// What each number field holds as shown (a rate as a percentage), kept between frames: a field writes what is
     /// typed as it is typed, and the projection runs again when the edit commits.
     inputs: BTreeMap<String, Option<f64>>,
+    /// The fields whose committed edits went into a run that has not landed yet, with what each showed when it was
+    /// committed. When a run lands, a field that still shows that is reset to the value the run used; one typed in
+    /// since keeps what it holds.
+    sent: BTreeMap<String, Option<f64>>,
+    /// The Monte Carlo paths a run asks for; the operation's default unless set.
+    paths: Option<u32>,
     /// The last result that ran.
     output: Option<Output>,
     /// Why the last run failed, while it stands.
@@ -96,6 +106,8 @@ impl ProjectionScreen {
             scenario: scenario.into(),
             draft: Map::new(),
             inputs: BTreeMap::new(),
+            sent: BTreeMap::new(),
+            paths: None,
             output: None,
             failure: None,
             selected: 0.0,
@@ -125,7 +137,16 @@ impl ProjectionScreen {
     /// [`ProjectionScreen::wait`].
     pub fn set_field(&mut self, name: &str, value: Value) {
         self.draft.insert(name.to_owned(), value);
+        // The field shows the value set, not what it held before.
+        self.inputs.remove(name);
         self.start(true);
+    }
+
+    /// Asks for `paths` Monte Carlo paths from the next run on, and starts one: for scripts and tests that want a
+    /// quicker or a longer run than the default.
+    pub fn set_paths(&mut self, paths: u32) {
+        self.paths = Some(paths);
+        self.start(false);
     }
 
     /// Waits for the run going now, if any, and takes its result: for scripts and tests, which have no frames to
@@ -155,13 +176,19 @@ impl ProjectionScreen {
             real: None,
             scenario_pack,
             method: Some(Method::MonteCarlo),
-            paths: None,
+            paths: self.paths,
             seed: None,
         };
+        let paths = args.paths.unwrap_or(DEFAULT_PATHS);
         let control = Arc::new(RunControl::default());
         let (session, shared) = (self.session.clone(), control.clone());
-        let handle = std::thread::spawn(move || retirecraft_ops::project::run_with(&session, &args, Some(&shared)));
-        self.job = Some(Job { handle, control, paths: retirecraft_ops::project::DEFAULT_PATHS, announce });
+        // Through the registry as JSON, as the CLI and MCP call it (P7), so the window shows what they would print.
+        let handle = std::thread::spawn(move || {
+            let request = serde_json::to_value(&args).map_err(|e| OpError::Internal(e.to_string()))?;
+            let result = retirecraft_ops::call_with(&session, retirecraft_ops::project::NAME, request, Some(&shared))?;
+            serde_json::from_value(result).map_err(|e| OpError::Internal(e.to_string()))
+        });
+        self.job = Some(Job { handle, control, paths, announce });
     }
 
     /// Takes a finished run's result. A failure keeps the last result on screen beside it.
@@ -177,8 +204,12 @@ impl ProjectionScreen {
                 self.selected = self.selected.clamp(0.0, last);
                 self.output = Some(output);
                 self.failure = None;
-                // The fields show the values the result ran with.
-                self.inputs.clear();
+                // The fields whose edits ran show the values the result ran with; one still being typed in is kept.
+                for (name, at_commit) in std::mem::take(&mut self.sent) {
+                    if self.inputs.get(&name) == Some(&at_commit) {
+                        self.inputs.remove(&name);
+                    }
+                }
             }
             Err(error) => self.failure = Some(Failure::of(&error)),
         }
@@ -237,7 +268,9 @@ impl ProjectionScreen {
             return;
         }
         for (name, value) in edits {
-            self.draft.insert(name, value);
+            self.draft.insert(name.clone(), value);
+            let shown = self.inputs.get(&name).copied().flatten();
+            self.sent.insert(name, shown);
         }
         self.start(true);
     }
@@ -254,9 +287,11 @@ fn running(ui: &mut Ui, done: u32, paths: u32) {
     Progress::new(share as f32).label(tr("Projection progress")).show(ui);
 }
 
-/// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%.
+/// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%; a share above
+/// none that rounds down to 0 reads as "less than 1%", not as none.
 fn percent(share: f64) -> String {
-    ((share * 100.0).floor().clamp(0.0, 100.0) as u32).to_string()
+    let whole = (share * 100.0).floor().clamp(0.0, 100.0) as u32;
+    if whole == 0 && share > 0.0 { tr("less than 1%").to_owned() } else { trf("{n}%", &[("n", &whole.to_string())]) }
 }
 
 /// The household and the scenario, with what kind of result this is.
@@ -285,14 +320,14 @@ fn heading(ui: &mut Ui, output: &Output) {
 /// What the simulated paths came to, as outcomes: it ranks nothing and recommends nothing (R17).
 fn monte_carlo_notice(ui: &mut Ui, mc: &MonteCarloOut) {
     let mut text = trf(
-        "{share}% of {paths} simulated paths last to the end of the plan.",
+        "{share} of {paths} simulated paths last to the end of the plan.",
         &[("share", &percent(mc.success_rate)), ("paths", &mc.paths.to_string())],
     );
-    // No cut on any path is left unsaid: for a scenario without a spending rule, "0% cut" would only puzzle.
-    if let Some(cut) = mc.cut_share.filter(|share| *share > 0.0) {
+    // With a spending rule, even no cut is a finding; without one, "0% cut" would only puzzle.
+    if let Some(cut) = mc.cut_share.filter(|share| mc.spending_rule || *share > 0.0) {
         text.push(' ');
         text.push_str(&trf(
-            "In {share}% of those, the scenario's spending rule cut spending at least once.",
+            "In {share} of those, the scenario's spending rule cut spending at least once.",
             &[("share", &percent(cut))],
         ));
     }
@@ -417,6 +452,7 @@ fn failure_notice(ui: &mut Ui, failure: &Failure) {
         "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
         STOPPED => tr("The projection stopped before it finished. This is a bug in RetireCraft.").to_owned(),
+        "internal" => tr("Something went wrong inside RetireCraft. This is a bug in RetireCraft.").to_owned(),
         code => trf("The projection could not run ({code}).", &[("code", code)]),
     };
     Notice::new(Tone::Warn, text).show(ui);
@@ -463,11 +499,12 @@ fn point_text(output: &Output, period: &PeriodOut, band: Option<&BandOut>) -> St
     text
 }
 
-/// The chart's name: what it shows, in words, so a screen reader gets the picture's content (rule 21).
-fn chart_summary(output: &Output, first: &PeriodOut, last: &PeriodOut, bands: &[BandOut]) -> String {
-    match bands.last() {
+/// The chart's name: its visible heading, then what it shows in words, so a screen reader gets the picture's content
+/// (rule 21).
+fn chart_summary(heading: &str, output: &Output, first: &PeriodOut, last: &PeriodOut, bands: &[BandOut]) -> String {
+    let summary = match bands.last() {
         Some(end) => trf(
-            "Chart of net worth from tax year {first} to {last}: bands for the middle 80% and middle 50% of simulated paths, their median, and one path at the scenario's assumptions. In tax year {last}, the 10th percentile is {p10}, the median {p50} and the 90th percentile {p90}.",
+            "Chart from tax year {first} to {last}: bands for the middle 80% and middle 50% of simulated paths, their median, and one path at the scenario's assumptions. In tax year {last}, the 10th percentile is {p10}, the median {p50} and the 90th percentile {p90}.",
             &[
                 ("first", &first.label),
                 ("last", &last.label),
@@ -477,7 +514,7 @@ fn chart_summary(output: &Output, first: &PeriodOut, last: &PeriodOut, bands: &[
             ],
         ),
         None => trf(
-            "Chart of net worth on one path at the scenario's assumptions, from tax year {first} to {last}: {start} at the start and {end} at the end.",
+            "Chart of one path at the scenario's assumptions, from tax year {first} to {last}: {start} at the start and {end} at the end.",
             &[
                 ("first", &first.label),
                 ("last", &last.label),
@@ -485,6 +522,25 @@ fn chart_summary(output: &Output, first: &PeriodOut, last: &PeriodOut, bands: &[
                 ("end", &money(output, last.net_worth, Style::NoMinor)),
             ],
         ),
+    };
+    trf("{heading}: {summary}", &[("heading", heading), ("summary", &summary)])
+}
+
+/// How tax years after the last one with published figures get theirs (R18, P6).
+fn later_years_text(rule: LaterYears, last: &str) -> String {
+    match rule {
+        LaterYears::Indexed => trf("Later tax years use {last}'s figures, indexed for inflation.", &[("last", last)]),
+        LaterYears::Held => trf("Later tax years use {last}'s figures, unchanged.", &[("last", last)]),
+    }
+}
+
+/// The disclaimer in the language in use: the app's own translation of the one it knows by code, else the
+/// operation's English.
+pub fn disclaimer_text(disclaimer: &TextOut) -> String {
+    if disclaimer.code == DISCLAIMER_CODE {
+        tr("These results are projections built from your own assumptions and the figures shown. They are not advice. Law and figures change. For advice on your own situation, speak to a regulated adviser.").to_owned()
+    } else {
+        tr_text(&disclaimer.text)
     }
 }
 
@@ -497,7 +553,8 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
         return;
     };
     let basis = if output.real { tr("in today's money") } else { tr("in the money of each year") };
-    Text::new(trf("Net worth, {basis}", &[("basis", basis)])).role(TypeRole::Heading).show(ui);
+    let heading = trf("Net worth, {basis}", &[("basis", basis)]);
+    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
 
     let bands_out: &[BandOut] = output.monte_carlo.as_ref().map_or(&[], |mc| mc.bands.as_slice());
     // The outer band first: the middle 80% of paths, then the middle 50%.
@@ -514,7 +571,7 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
     let index = (selected.round().max(0.0) as usize).min(path.len().saturating_sub(1));
     let axis = |v: f64| money(output, v, Style::Compact);
     Picture::painter(
-        chart_summary(output, first, last, bands_out),
+        chart_summary(&heading, output, first, last, bands_out),
         ThumbAspect::new(3, 1),
         |cx: &ContentPainterCx<'_>, rect| {
             // The shell body draws on the window's background, so the lines are picked to hold 3:1 there.
@@ -579,8 +636,11 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
         ))
         .show(ui);
     }
+    if let Some(later) = &output.figures.later_years {
+        Text::new(later_years_text(later.rule, &later.last.label)).show(ui);
+    }
     if output.figures.edited {
         Text::new(tr("Some of these figures were changed by you.")).show(ui);
     }
-    Text::new(tr_text(&output.disclaimer)).shade(Shade::Muted).show(ui);
+    Text::new(disclaimer_text(&output.disclaimer)).shade(Shade::Muted).show(ui);
 }

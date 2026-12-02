@@ -1,6 +1,7 @@
 //! The session an operation runs in (docs/07 §9.1): the data root, and households held in memory only.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use retirecraft_core::model::household::Household;
 use retirecraft_store::Store;
@@ -20,6 +21,14 @@ impl Session {
     /// A session over the households in `store`.
     pub fn new(store: Store) -> Self {
         Session { store: Some(store), held: BTreeMap::new() }
+    }
+
+    /// A session over the data root: `data_dir` if given, else the one [`Store::locate`] finds. Nothing is created.
+    ///
+    /// # Errors
+    /// No data root can be found, as when there is no Documents folder and no `RETIRECRAFT_DATA_DIR`.
+    pub fn open(data_dir: Option<&Path>) -> Result<Self, OpError> {
+        Ok(Session::new(Store::locate(data_dir)?))
     }
 
     /// A session with no data root: only households given to [`Session::hold`] can be read.

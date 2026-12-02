@@ -59,6 +59,7 @@ const NOT_TEXT: &[&str] = &[
     "unknown_pack",
     "depleted",
     "stopped",
+    "internal",
 ];
 
 /// A string literal and where it stands.

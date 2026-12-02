@@ -137,3 +137,77 @@ fn a_value_the_pack_refuses_is_said_with_its_path_and_the_last_result_stays() {
     assert!(screen.failure().is_some_and(|f| f.issues.iter().any(|(path, _)| path.contains("no_such_field"))));
     assert_eq!(screen.output().map(|o| o.summary.total_tax), before, "the last good result stays on screen");
 }
+
+/// The flat tax rate the shown result ran with.
+fn rate(screen: &Rc<RefCell<ProjectionScreen>>) -> Option<serde_json::Value> {
+    screen.borrow().output().and_then(|o| o.scenario_pack.get("rate").cloned())
+}
+
+/// Draws frames until the screen's run lands, collecting what was announced and each scenario value the screen showed.
+fn until_landed(window: &mut Fixture, screen: &Rc<RefCell<ProjectionScreen>>) -> (Vec<String>, Vec<serde_json::Value>) {
+    let (mut said, mut shown) = (take_output(window.ctx()).announcements, Vec::new());
+    for _ in 0..1000 {
+        if !screen.borrow().running() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+        shown.extend(rate(screen));
+    }
+    (said, shown)
+}
+
+#[test]
+fn of_two_edits_in_a_row_only_the_second_lands_and_is_announced_once() {
+    let (mut window, screen) = window();
+    let before = rate(&screen);
+    // The first run is still going when the second edit comes: a thousand paths take far longer than one call. Its
+    // result would be for a value the form no longer holds.
+    screen.borrow_mut().set_field("rate", json!(0.31));
+    screen.borrow_mut().set_field("rate", json!(0.37));
+    let (said, shown) = until_landed(&mut window, &screen);
+    assert!(!screen.borrow().running());
+    let rate = rate(&screen);
+    assert_eq!(rate, Some(json!(0.37)), "the second edit's result is the one shown");
+    assert!(shown.iter().all(|v| Some(v) == before.as_ref() || *v == json!(0.37)), "the first never landed: {shown:?}");
+    let updates = said.iter().filter(|s| s.contains("Projection updated")).count();
+    assert_eq!(updates, 1, "one announcement for the result that landed: {said:?}");
+}
+
+#[test]
+fn a_field_typed_in_while_a_run_goes_keeps_what_was_typed_when_the_run_lands() {
+    let (mut window, screen) = window();
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE);
+    assert!(screen.borrow().running());
+    // A second value, typed and not yet committed.
+    window.key(Key::A, Modifiers::COMMAND).type_text("42");
+    until_landed(&mut window, &screen);
+    window.idle(2);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
+    let value = window.tree().value_of(field.node).map(str::to_owned);
+    assert!(value.as_deref().is_some_and(|v| v.contains("42")), "the draft being typed is kept: {value:?}");
+    assert_eq!(rate(&screen), Some(json!(0.35)));
+}
+
+#[test]
+fn the_disclaimer_shown_is_the_operation_s_in_english() {
+    // The window shows its own translation of the disclaimer it knows by code; in English it must be the operation's
+    // own words (R18).
+    let (window, _) = window();
+    let labels = names(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l == retirecraft_ops::project::DISCLAIMER), "{labels:?}");
+    assert!(labels.iter().any(|l| l.starts_with("Later tax years use")), "how later years get figures (P6)");
+}
+
+#[test]
+fn the_chart_s_name_starts_with_its_visible_heading() {
+    let (window, _) = window();
+    let labels = names(&window, AccessRole::Label);
+    let heading = labels.iter().find(|l| l.starts_with("Net worth, ")).cloned();
+    let Some(heading) = heading else { panic!("the chart has a heading: {labels:?}") };
+    let images = names(&window, AccessRole::Image);
+    assert!(images.iter().any(|name| name.starts_with(&heading)), "{heading:?} then {images:?}");
+}

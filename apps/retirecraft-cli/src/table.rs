@@ -94,12 +94,12 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
     writeln!(out)?;
 
     if let Some(mc) = &output.monte_carlo {
-        writeln!(out, "{}% of simulated paths last to the end of the plan.", percent(mc.success_rate))?;
-        // No cut on any path is left unsaid: for a scenario without a spending rule it would only puzzle.
-        if let Some(cut) = mc.cut_share.filter(|share| *share > 0.0) {
+        writeln!(out, "{} of simulated paths last to the end of the plan.", percent(mc.success_rate))?;
+        // With a spending rule, even no cut is a finding; without one, a cut share would only puzzle.
+        if let Some(cut) = mc.cut_share.filter(|share| mc.spending_rule || *share > 0.0) {
             writeln!(
                 out,
-                "Of those, {}% had spending cut at least once by the scenario's spending rule.",
+                "Of those, {} had spending cut at least once by the scenario's spending rule.",
                 percent(cut)
             )?;
         }
@@ -123,6 +123,9 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
         let sources: Vec<String> = year.sources.iter().map(|s| format!("{}, {}", s.document, s.section)).collect();
         writeln!(out, "Figures: tax year {} (revision {}): {}", year.label, year.revision, sources.join("; "))?;
     }
+    if let Some(later) = &output.figures.later_years {
+        writeln!(out, "Figures: {}", later.text)?;
+    }
     if output.figures.edited {
         writeln!(out, "Figures: some were changed by you.")?;
     }
@@ -133,10 +136,12 @@ pub fn write(output: &Output, out: &mut dyn Write) -> io::Result<()> {
         }
     }
     writeln!(out)?;
-    writeln!(out, "{}", output.disclaimer)
+    writeln!(out, "{}", output.disclaimer.text)
 }
 
-/// A share as a whole percentage, rounded down so that a share short of all paths never reads as 100%.
+/// A share as a whole percentage, rounded down so that a share short of all paths never reads as 100%, and a share
+/// above none that rounds down to 0 reads as "less than 1%", not as none.
 fn percent(share: f64) -> String {
-    format!("{}", (share * 100.0).floor().clamp(0.0, 100.0) as u32)
+    let whole = (share * 100.0).floor().clamp(0.0, 100.0) as u32;
+    if whole == 0 && share > 0.0 { "less than 1%".to_owned() } else { format!("{whole}%") }
 }

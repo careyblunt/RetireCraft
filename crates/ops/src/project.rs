@@ -19,13 +19,14 @@ use retirecraft_core::returns::{FixedReturns, StochasticReturns, deterministic_r
 use retirecraft_core::schema::{CmpOp, FieldSpec, FieldType, FieldValue};
 use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
 use retirecraft_core::sim::{prepare_run, simulate};
+use retirecraft_core::spending::SpendingRule;
 use retirecraft_core::{Date, FiguresTimeline, Jurisdiction, PackData, YearMonth};
 use retirecraft_money::Currency;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::OpError;
-use crate::packs::{built_in_figures, pack};
+use crate::packs::{LaterYears, built_in_figures, later_years, pack};
 use crate::session::Session;
 
 /// The operation's name.
@@ -39,6 +40,9 @@ pub const DESCRIPTION: &str = "Project one scenario of one household: net worth,
      percentile bands for each tax year. `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. Results \
      are projections of the user's own assumptions, not advice; present them as such and do not recommend products \
      or actions.";
+
+/// The disclaimer's stable code. The desktop app shows its own translation of [`DISCLAIMER`] for it.
+pub const DISCLAIMER_CODE: &str = "not_advice";
 
 /// The disclaimer every result carries (R18, §15.2), in English for the CLI and MCP. Its wording is part of the UK
 /// wording review (§15.1).
@@ -66,10 +70,14 @@ pub struct Args {
     /// The number of Monte Carlo paths; [`DEFAULT_PATHS`] when left out, held to `1..=`[`MAX_PATHS`].
     #[serde(default)]
     pub paths: Option<u32>,
-    /// The Monte Carlo seed; [`DEFAULT_SEED`] when left out.
+    /// The Monte Carlo seed; [`DEFAULT_SEED`] when left out, at most [`MAX_SEED`].
     #[serde(default)]
     pub seed: Option<u64>,
 }
+
+/// The largest seed accepted: 2^53 − 1, the largest integer every JSON reader holds exactly, so a seed read back from a
+/// result gives the same run.
+pub const MAX_SEED: u64 = (1 << 53) - 1;
 
 /// The seed a Monte Carlo run uses when the caller gives none. Scenarios carry no seed of their own yet, so every
 /// run of the same input draws the same paths (R6).
@@ -116,6 +124,8 @@ pub struct MonteCarloOut {
     /// Of those paths, the share in which the scenario's spending rule cut spending at least once; `None` when no
     /// path lasted.
     pub cut_share: Option<f64>,
+    /// Whether the scenario has a spending rule that can cut spending, so a cut share of 0 is a finding.
+    pub spending_rule: bool,
     /// Net-worth percentiles, one entry a period, in the same order as `periods`.
     pub bands: Vec<BandOut>,
 }
@@ -198,11 +208,33 @@ pub struct FigureYearOut {
     pub sources: Vec<SourceOut>,
 }
 
+/// How tax years after the last known one get their figures (R18, P6).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LaterYearsOut {
+    /// The rule, as a stable code: `indexed` or `held`.
+    pub rule: LaterYears,
+    /// The last tax year with published figures.
+    pub last: TaxYear,
+    /// The rule in English, for the CLI and MCP. The desktop app translates by `rule`.
+    pub text: String,
+}
+
+/// A fixed text with a stable code: English for the CLI and MCP, and the code for the desktop app's translation.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TextOut {
+    /// The stable code.
+    pub code: String,
+    /// The English text.
+    pub text: String,
+}
+
 /// The figures behind the results (R18, §6.4).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct FiguresOut {
-    /// Each tax year with published figures. Later years are the last one's, indexed.
+    /// Each tax year with published figures.
     pub years: Vec<FigureYearOut>,
+    /// How later tax years get theirs; `None` only when the pack has no known year.
+    pub later_years: Option<LaterYearsOut>,
     /// True when the user's figures changed anything.
     pub edited: bool,
 }
@@ -314,7 +346,7 @@ pub struct Output {
     /// The scenario's pack decisions this run used.
     pub scenario_pack: Value,
     /// The disclaimer (R18).
-    pub disclaimer: String,
+    pub disclaimer: TextOut,
 }
 
 /// The arguments' JSON schema.
@@ -348,17 +380,33 @@ pub fn schema() -> Value {
             "seed": {
                 "type": "integer",
                 "minimum": 0,
+                "maximum": MAX_SEED,
                 "description": "The Monte Carlo seed; 0 when left out. The same seed and input give the same result."
             }
         }
     })
 }
 
-/// Runs the operation from JSON.
-pub fn run_json(session: &mut Session, args: Value) -> Result<Value, OpError> {
+/// Runs the operation from JSON, as the registry does.
+pub fn run_json(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let args: Args = serde_json::from_value(args).map_err(|e| OpError::BadArgs(e.to_string()))?;
-    let output = run(session, &args)?;
-    serde_json::to_value(output).map_err(|e| OpError::BadArgs(e.to_string()))
+    let output = run_with(session, &args, control)?;
+    serde_json::to_value(output).map_err(|e| OpError::Internal(format!("the result could not be written as JSON: {e}")))
+}
+
+/// The checks the schema states and serde does not make: the path count and the seed's range.
+fn check(args: &Args) -> Result<(), OpError> {
+    if let Some(paths) = args.paths
+        && !(1..=MAX_PATHS).contains(&paths)
+    {
+        return Err(OpError::BadArgs(format!("`paths` must be from 1 to {MAX_PATHS}, not {paths}")));
+    }
+    if let Some(seed) = args.seed
+        && seed > MAX_SEED
+    {
+        return Err(OpError::BadArgs(format!("`seed` must be from 0 to {MAX_SEED}, not {seed}")));
+    }
+    Ok(())
 }
 
 /// Runs the operation.
@@ -369,6 +417,7 @@ pub fn run(session: &mut Session, args: &Args) -> Result<Output, OpError> {
 /// Runs the operation, adding each finished Monte Carlo path to `control`'s progress and stopping when it is
 /// cancelled.
 pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Output, OpError> {
+    check(args)?;
     let household = session.household(&args.household)?;
     let mut scenario = household.scenarios.iter().find(|s| s.id == args.scenario).cloned().ok_or_else(|| {
         let known: Vec<&str> = household.scenarios.iter().map(|s| s.id.as_str()).collect();
@@ -427,6 +476,9 @@ pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) ->
     let mut out = output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)?;
     out.method = method;
     out.monte_carlo = result.map(|r| monte_carlo_out(&r, seed, &out.periods, real, digits)).transpose()?;
+    if let Some(mc) = &mut out.monte_carlo {
+        mc.spending_rule = !matches!(scenario.spending_rule, SpendingRule::None);
+    }
     Ok(out)
 }
 
@@ -466,6 +518,7 @@ fn monte_carlo_out(
         seed,
         success_rate: result.success_rate,
         cut_share: result.cut_share,
+        spending_rule: false,
         bands,
     })
 }
@@ -572,6 +625,15 @@ fn output(
                     .collect(),
             })
             .collect(),
+        later_years: figures.known.keys().next_back().map(|last| {
+            let rule = later_years(pack);
+            let label = pack.tax_year_label(*last);
+            let text = match rule {
+                LaterYears::Indexed => format!("Later tax years use {label}'s figures, indexed for inflation."),
+                LaterYears::Held => format!("Later tax years use {label}'s figures, unchanged."),
+            };
+            LaterYearsOut { rule, last: tax_year(pack, *last), text }
+        }),
         edited: projection.figures_edited,
     };
     let warnings = projection
@@ -601,7 +663,7 @@ fn output(
         warnings,
         scenario_fields: pack.scenario_fields().fields.iter().map(field_out).collect(),
         scenario_pack: scenario.pack.0.clone(),
-        disclaimer: DISCLAIMER.to_owned(),
+        disclaimer: TextOut { code: DISCLAIMER_CODE.to_owned(), text: DISCLAIMER.to_owned() },
     })
 }
 

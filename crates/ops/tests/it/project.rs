@@ -2,7 +2,8 @@
 //! between runs or between parts of one result: no figure here is one we chose (rule 28, R20).
 
 use retirecraft_ops::project::Output;
-use retirecraft_ops::{OpError, Session, call, sample};
+use retirecraft_ops::project::{MAX_PATHS, MAX_SEED, RunControl};
+use retirecraft_ops::{OpError, Session, call, call_with, sample};
 use retirecraft_store::Store;
 use serde_json::{Value, json};
 
@@ -47,7 +48,32 @@ fn every_result_carries_its_figures_years_with_sources_and_the_disclaimer() {
     let out = project(&mut session(), sample_args()).unwrap();
     assert!(!out.figures.years.is_empty());
     assert!(out.figures.years.iter().all(|y| !y.sources.is_empty() && !y.label.is_empty()), "R18: {:?}", out.figures);
-    assert!(!out.disclaimer.is_empty());
+    assert!(!out.disclaimer.code.is_empty() && !out.disclaimer.text.is_empty());
+    // Later tax years' figures are accounted for too, from the last year listed (P6).
+    let later = out.figures.later_years.expect("the rule for later years");
+    assert_eq!(Some(later.last.tax_year), out.figures.years.last().map(|y| y.tax_year));
+    assert!(later.text.contains(&later.last.label), "{}", later.text);
+}
+
+#[test]
+fn the_gui_s_path_through_the_registry_gives_what_call_gives() {
+    // The desktop app runs the operation on a worker thread with a run control; the result must not depend on it.
+    let mut session = session();
+    let mut args = sample_args();
+    args["paths"] = json!(100);
+    let plain = call(&mut session, "project", args.clone()).unwrap();
+    let control = RunControl::default();
+    let with_control = call_with(&session, "project", args, Some(&control)).unwrap();
+    assert_eq!(with_control, plain);
+    assert!(control.progress.load(std::sync::atomic::Ordering::Relaxed) > 0, "progress reached the control");
+}
+
+#[test]
+fn a_cancelled_run_is_refused_as_cancelled() {
+    let control = RunControl::default();
+    control.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let error = call_with(&session(), "project", sample_args(), Some(&control)).unwrap_err();
+    assert_eq!(error.code(), "cancelled");
 }
 
 #[test]
@@ -143,6 +169,10 @@ fn refusals_have_stable_codes() {
         (json!({"household": sample::ID}), "bad_arguments"),
         (json!({"household": sample::ID, "scenario": "base", "extra": true}), "bad_arguments"),
         (json!({"household": sample::ID, "scenario": "base", "scenario_pack": 3}), "bad_arguments"),
+        // The schema's ranges hold in the operation too, not only in a client that reads the schema.
+        (json!({"household": sample::ID, "scenario": "base", "paths": 0}), "bad_arguments"),
+        (json!({"household": sample::ID, "scenario": "base", "paths": MAX_PATHS + 1}), "bad_arguments"),
+        (json!({"household": sample::ID, "scenario": "base", "seed": MAX_SEED + 1}), "bad_arguments"),
     ];
     for (args, code) in cases {
         let error = project(&mut session, args.clone()).unwrap_err();

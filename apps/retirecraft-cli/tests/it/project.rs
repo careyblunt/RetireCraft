@@ -70,7 +70,9 @@ fn the_table_has_a_row_for_every_tax_year_with_the_figures_and_the_disclaimer() 
     for year in value["figures"]["years"].as_array().unwrap() {
         assert!(table.contains(year["label"].as_str().unwrap()));
     }
-    assert!(table.contains(value["disclaimer"].as_str().unwrap()), "R18: the disclaimer is printed");
+    let later = value["figures"]["later_years"]["text"].as_str().unwrap();
+    assert!(table.contains(later), "P6: how later tax years get their figures is printed");
+    assert!(table.contains(value["disclaimer"]["text"].as_str().unwrap()), "R18: the disclaimer is printed");
     assert!(table.contains("sample"), "a sample is labelled as one");
 }
 
@@ -97,6 +99,45 @@ fn a_household_that_is_not_there_fails_with_the_error_on_stderr_only() {
     assert_eq!(outcome.code, 1);
     assert!(outcome.out.is_empty());
     assert!(outcome.err.starts_with("error: ") && outcome.err.contains("nobody"), "{}", outcome.err);
+}
+
+#[test]
+fn a_household_id_that_is_a_path_is_a_usage_error() {
+    let root = data_root();
+    let mut words = args(&["project", "--household", "../flat-sample", "--scenario", "base", "--data-dir"]);
+    words.push(root.path().into());
+    let outcome = run(&words, b"");
+    assert_eq!(outcome.code, 2, "{}", outcome.err);
+    assert!(outcome.out.is_empty());
+}
+
+/// A reader that stops after its first write, as `| head -1` does.
+struct ClosesEarly {
+    written: usize,
+}
+
+impl std::io::Write for ClosesEarly {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.written > 0 {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.written += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_reader_that_closes_early_ends_the_run_quietly() {
+    let root = data_root();
+    let (mut out, mut err) = (ClosesEarly { written: 0 }, Vec::new());
+    let words = project(root.path(), &["--paths", "10"]);
+    let code = retirecraft_cli::run_with_input(words, &mut std::io::Cursor::new(Vec::new()), &mut out, &mut err);
+    assert_eq!(code, 0);
+    assert!(err.is_empty(), "{}", String::from_utf8_lossy(&err));
 }
 
 #[test]
