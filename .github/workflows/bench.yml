@@ -1,0 +1,28 @@
+name: Bench
+
+# Measures the performance targets of docs/07 §14.7 on the CI runners (#35). It runs only when a person starts it
+# (Actions tab, or `gh workflow run bench.yml`): never on a pull request or a push, so it spends no minutes unasked.
+# Each runner uploads its figures as the artifact `bench-<runner>`. It needs `cargo xtask bench`, from the benchmark
+# pull request.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  bench:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["ubuntu-24.04","windows-latest"]'
+      command: cargo xtask bench --json > bench-results.json && cat bench-results.json
+      tools: ""
+      targets: ""
+      craft-fonts-ref: ""
+      require-craft-fonts: false
+      artifact-name: bench
+      artifact-path: bench-results.json
