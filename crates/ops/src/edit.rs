@@ -13,7 +13,7 @@
 
 use retirecraft_core::Jurisdiction;
 use retirecraft_core::YearMonth;
-use retirecraft_core::model::account::{Account, AccountPolicy, Observation, ObservationSource};
+use retirecraft_core::model::account::{Account, AccountPolicy, Observation, ObservationSource, Role};
 use retirecraft_core::model::dependant::Dependant;
 use retirecraft_core::model::household::{Entitlement, EntitlementPolicy, Household, PersonPolicy};
 use retirecraft_core::model::person::Person;
@@ -408,6 +408,13 @@ pub fn record_balance(session: &Session, args: Value, _: Option<&RunControl>) ->
             .iter_mut()
             .find(|x| x.id == a.account)
             .ok_or_else(|| OpError::BadArgs(format!("there is no account with the id {:?}", a.account)))?;
+        // Only an account whose role has a cost basis takes one (§5.2).
+        if a.cost_basis.is_some() && account.role != Role::Taxable {
+            return Err(OpError::BadArgs(format!(
+                "the account {:?} has no cost basis: its role is {:?}",
+                a.account, account.role
+            )));
+        }
         let observation = Observation {
             as_of: a.as_of,
             balance: a.balance,
@@ -505,7 +512,7 @@ fn remove_schema(what: &str) -> Value {
             "household": {"type": "string", "description": "The household's id."},
             "id": {"type": "string", "description": format!("The {what}'s id.")},
             "confirm": {
-                "type": "boolean",
+                "const": true,
                 "description": "Must be true. Destructive: ask the user first. It can be undone with `undo` until the session ends."
             }
         }

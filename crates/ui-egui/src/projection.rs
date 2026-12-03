@@ -78,7 +78,7 @@ fn call(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<
 
 /// The projection screen of one scenario of one household.
 pub struct ProjectionScreen {
-    session: Arc<Session>,
+    session: Session,
     household: String,
     scenario: String,
     /// The pack values edited and not saved, by field name.
@@ -109,7 +109,7 @@ impl ProjectionScreen {
     /// starts at once, off the calling thread.
     pub fn new(session: Session, household: impl Into<String>, scenario: impl Into<String>) -> Self {
         let mut screen = ProjectionScreen {
-            session: Arc::new(session),
+            session,
             household: household.into(),
             scenario: scenario.into(),
             draft: Map::new(),

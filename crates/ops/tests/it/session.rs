@@ -59,9 +59,9 @@ fn a_new_write_clears_what_could_be_redone() {
     let session = session();
     add_account(&session, "first").unwrap();
     call(&session, "undo", json!({})).unwrap();
-    assert_eq!(session.can_undo_redo().unwrap(), (false, true));
+    assert_eq!(session.can_undo_redo(), (false, true));
     add_account(&session, "second").unwrap();
-    assert_eq!(session.can_undo_redo().unwrap(), (true, false));
+    assert_eq!(session.can_undo_redo(), (true, false));
     assert_eq!(call(&session, "redo", json!({})).unwrap_err().code(), "nothing_to_redo");
     // Undo walks back through the journal one change at a time.
     call(&session, "undo", json!({})).unwrap();
@@ -92,7 +92,7 @@ fn bad_arguments_give_bad_args_and_leave_the_household_unchanged() {
         assert!(matches!(error, OpError::BadArgs(_)), "{op} {args}: {error}");
         assert_eq!(household(&session), before, "{op} {args}");
     }
-    assert_eq!(session.can_undo_redo().unwrap(), (false, false), "a refused write is not journalled");
+    assert_eq!(session.can_undo_redo(), (false, false), "a refused write is not journalled");
 }
 
 #[test]
@@ -190,21 +190,21 @@ fn save_then_reopen_round_trips_and_the_session_is_dirty_until_it_is_saved() {
     store.save(&sample::household().unwrap(), None).unwrap();
 
     let session = Session::new(store.clone());
-    assert!(!session.is_dirty().unwrap());
+    assert!(!session.is_dirty());
     add_account(&session, "extra").unwrap();
-    assert!(session.is_dirty().unwrap());
+    assert!(session.is_dirty());
     // Nothing is on disk until the save.
     assert_ne!(store.load(sample::ID).unwrap().household, household(&session));
 
     let saved = call(&session, "save", json!({})).unwrap();
     assert_eq!(saved["saved"][0]["household"], sample::ID);
-    assert!(!session.is_dirty().unwrap());
+    assert!(!session.is_dirty());
     let reopened = Session::new(store);
     assert_eq!(household(&reopened), household(&session));
 
     // Undo after a save is a new unsaved change, and a second save writes it.
     call(&session, "undo", json!({})).unwrap();
-    assert!(session.is_dirty().unwrap());
+    assert!(session.is_dirty());
     call(&session, "save", json!({})).unwrap();
     assert_eq!(reopened.household(sample::ID).unwrap(), household(&session));
 }
@@ -224,14 +224,23 @@ fn a_save_is_refused_when_the_file_changed_since_it_was_loaded() {
     store.save(&elsewhere, Some(&on_disk.hash)).unwrap();
 
     let error = call(&session, "save", json!({})).unwrap_err();
-    assert_eq!(error.code(), "store", "{error}");
-    assert!(session.is_dirty().unwrap(), "the edit is kept, not lost");
+    assert_eq!(error.code(), "changed_on_disk", "{error}");
+    assert!(session.is_dirty(), "the edit is kept, not lost");
+    assert_eq!(store.load(sample::ID).unwrap().household.name, "Changed in another program", "the other version stays");
 }
 
 #[test]
 fn a_household_held_in_memory_is_never_saved() {
-    let error = call(&session(), "save", json!({"household": sample::ID})).unwrap_err();
-    assert!(matches!(error, OpError::NoDataRoot), "{error}");
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let session = Session::new(store.clone());
+    session.hold(sample::household().unwrap()).unwrap();
+    add_account(&session, "extra").unwrap();
+    let error = call(&session, "save", json!({"household": sample::ID})).unwrap_err();
+    assert_eq!(error.code(), "bad_arguments", "{error}");
+    let saved = call(&session, "save", json!({})).unwrap();
+    assert_eq!(saved["saved"], json!([]));
+    assert!(store.list().unwrap().is_empty(), "nothing was written");
 }
 
 #[test]
@@ -246,6 +255,13 @@ fn recording_a_balance_is_journalled_replaces_its_month_and_is_listed() {
             json!({"household": sample::ID, "account": "pension", "as_of": month, "balance": balance}),
         )
     };
+    let earlier = json!({"year": 2025, "month": 6});
+    call(
+        &session,
+        "record_balance",
+        json!({"household": sample::ID, "account": "pension", "as_of": earlier, "balance": 1.0}),
+    )
+    .unwrap();
     record(1000.0).unwrap();
     record(2000.0).unwrap();
     let listed = call(&session, "list_balances", json!({"household": sample::ID, "account": "pension"})).unwrap();
@@ -253,15 +269,18 @@ fn recording_a_balance_is_journalled_replaces_its_month_and_is_listed() {
     let in_month: Vec<_> = rows.iter().filter(|r| r["as_of"] == month).collect();
     assert_eq!(in_month.len(), 1, "one observation a month");
     assert_eq!(in_month[0]["balance"], 2000.0);
-    assert!(rows.windows(2).all(|w| w[0]["as_of"]["year"].as_i64() <= w[1]["as_of"]["year"].as_i64()));
+    let key = |r: &Value| (r["as_of"]["year"].as_i64(), r["as_of"]["month"].as_i64());
+    assert!(rows.iter().any(|r| r["as_of"] == earlier));
+    assert!(rows.windows(2).all(|w| key(&w[0]) <= key(&w[1])), "oldest first: {rows:?}");
     let bad = call(
         &session,
         "record_balance",
         json!({"household": sample::ID, "account": "nope", "as_of": month, "balance": 1.0}),
     );
     assert!(matches!(bad, Err(OpError::BadArgs(_))));
-    call(&session, "undo", json!({})).unwrap();
-    call(&session, "undo", json!({})).unwrap();
+    for _ in 0..3 {
+        call(&session, "undo", json!({})).unwrap();
+    }
     assert_eq!(household(&session), before);
 }
 
@@ -273,4 +292,100 @@ fn the_pack_s_kinds_are_listed_and_include_those_the_sample_uses() {
     for account in &sample::household().unwrap().accounts {
         assert!(kinds.contains(&account.kind.as_str()), "{kinds:?}");
     }
+}
+
+#[test]
+fn removing_an_earlier_item_is_not_refused_over_a_problem_that_was_already_there() {
+    use retirecraft_core::model::account::AccountPolicy;
+    use retirecraft_core::validation::validate_household;
+    let mut h = sample::household().unwrap();
+    let mut first = h.accounts[0].clone();
+    first.id = "unref1".to_owned();
+    let mut second = first.clone();
+    second.id = "unref2".to_owned();
+    second.fee = 5.0;
+    h.accounts.insert(0, second);
+    h.accounts.insert(0, first);
+    for scenario in &mut h.scenarios {
+        scenario.accounts.insert("unref1".to_owned(), AccountPolicy::default());
+        scenario.accounts.insert("unref2".to_owned(), AccountPolicy::default());
+    }
+    assert!(!validate_household(&h).is_empty(), "the household has a problem to begin with");
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    // The second account's problem moves from `accounts[1]` to `accounts[0]`: it is the same problem.
+    call(&session, "remove_account", json!({"household": sample::ID, "id": "unref1", "confirm": true})).unwrap();
+    assert!(!household(&session).accounts.iter().any(|a| a.id == "unref1"));
+    // Adding a second problem of the same kind is still refused.
+    let mut worse = new_account("worse");
+    worse["fee"] = json!(5.0);
+    let error = call(&session, "add_account", json!({"household": sample::ID, "account": worse})).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan");
+}
+
+#[test]
+fn undoing_back_to_the_saved_state_leaves_the_session_clean() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store);
+    add_account(&session, "extra").unwrap();
+    call(&session, "save", json!({})).unwrap();
+    add_account(&session, "more").unwrap();
+    assert!(session.is_dirty());
+    call(&session, "undo", json!({})).unwrap();
+    assert!(!session.is_dirty(), "the saved state is back");
+    call(&session, "redo", json!({})).unwrap();
+    assert!(session.is_dirty());
+}
+
+#[test]
+fn a_clean_household_is_read_from_the_file_each_time_so_it_is_never_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let original = sample::household().unwrap();
+    store.save(&original, None).unwrap();
+    let session = Session::new(store.clone());
+    add_account(&session, "extra").unwrap();
+    call(&session, "save", json!({})).unwrap();
+
+    let mut elsewhere = store.load(sample::ID).unwrap();
+    elsewhere.household.name = "Renamed elsewhere".to_owned();
+    store.save(&elsewhere.household, Some(&elsewhere.hash)).unwrap();
+    assert_eq!(household(&session).name, "Renamed elsewhere");
+    // The next edit builds on the file, and the journal made against the old file is dropped.
+    add_account(&session, "later").unwrap();
+    let edited = household(&session);
+    assert_eq!(edited.name, "Renamed elsewhere");
+    assert!(edited.accounts.iter().any(|a| a.id == "later"));
+    call(&session, "undo", json!({})).unwrap();
+    assert_eq!(call(&session, "undo", json!({})).unwrap_err().code(), "nothing_to_undo");
+}
+
+#[test]
+fn a_store_refusal_of_the_household_s_checks_lists_its_problems_and_the_codes_are_distinct() {
+    use retirecraft_core::Issue;
+    use retirecraft_store::StoreError;
+    let issue = Issue { code: "x".to_owned(), path: "p".to_owned(), message: "m".to_owned(), citation: None };
+    let error = OpError::from(StoreError::Invalid(vec![issue.clone()]));
+    assert_eq!(error.issues(), [issue]);
+    let path = std::path::PathBuf::from("a.yaml");
+    let codes: Vec<&str> = [
+        StoreError::ChangedOnDisk { path: path.clone() },
+        StoreError::NewerSchema { path: path.clone(), found: 9, supported: 1 },
+        StoreError::Locked { path },
+    ]
+    .into_iter()
+    .map(|e| OpError::from(e).code())
+    .collect();
+    assert_eq!(codes, ["changed_on_disk", "newer_schema", "locked"]);
+}
+
+#[test]
+fn a_cost_basis_is_refused_for_an_account_whose_role_has_none() {
+    let session = session();
+    let before = household(&session);
+    let args = json!({"household": sample::ID, "account": "pension", "as_of": {"year": 2026, "month": 2}, "balance": 1.0, "cost_basis": 1.0});
+    assert!(matches!(call(&session, "record_balance", args), Err(OpError::BadArgs(_))));
+    assert_eq!(household(&session), before);
 }

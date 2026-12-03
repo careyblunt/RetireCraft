@@ -3,22 +3,27 @@
 //!
 //! A [`Session`] is a handle: cloning it gives another handle on the same state, so the desktop window, a worker
 //! thread and an MCP server all see one model (rule 14). The state sits behind a lock that is held only to read or
-//! swap a household, never while a projection runs: a read hands out a copy (a snapshot), so a Monte Carlo run is not
-//! blocked by an edit and does not see one half done.
+//! swap in-memory values, never across disk access or a projection: a read hands out a copy (a snapshot), so a Monte
+//! Carlo run is not blocked by an edit and does not see one half done, and a slow disk does not stall the window.
 //!
-//! Every write goes through [`Session::edit`], which checks the result, swaps it in, and records a [`Entry`] holding
+//! Every write goes through [`Session::edit`], which checks the result, swaps it in, and records an `Entry` holding
 //! the household before and after. `undo` and `redo` replay those entries (§9.1); a new write clears what could be
-//! redone. A household that has been edited stays open, with the hash of the file it was loaded from, until it is
-//! saved (R7, R8).
+//! redone. Each state of a household has a version number, so the household is unsaved exactly when its version is not
+//! the one last saved: undoing back to the saved state leaves it clean.
+//!
+//! A household enters the open set only when an edit of it succeeds, and stays there, with the hash of the file it was
+//! loaded from, until the session ends (R7, R8). While it has unsaved changes the session's copy is the household;
+//! while it has none, the file is, and every read and edit loads it again, so a long-lived session never shows a copy
+//! a user's other edit has made stale.
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use retirecraft_core::Issue;
 use retirecraft_core::model::household::Household;
 use retirecraft_core::validation::validate_household;
-use retirecraft_store::{FiguresFile, FileHash, Store};
+use retirecraft_store::{FiguresFile, FileHash, Loaded, Store};
 
 use crate::error::OpError;
 
@@ -32,22 +37,30 @@ struct Entry {
     op: &'static str,
     /// The household it changed.
     household: String,
-    /// The household before the change.
-    before: Household,
-    /// The household after it.
-    after: Household,
+    /// The household before the change, and its version.
+    before: (Household, u64),
+    /// The household after it, and its version.
+    after: (Household, u64),
 }
 
 /// A household open in the session.
 #[derive(Debug, Clone)]
 struct Open {
     household: Household,
-    /// The hash of the file as it was loaded or last saved; `None` for a household with no file yet (R8).
+    /// The hash of the file as it was loaded or last saved; `None` for a household with no file (R8).
     base: Option<FileHash>,
     /// Held in memory only: never saved.
     held: bool,
-    /// Changed since it was loaded or saved.
-    dirty: bool,
+    /// The version of `household`.
+    version: u64,
+    /// The version last loaded or saved.
+    saved: u64,
+}
+
+impl Open {
+    fn dirty(&self) -> bool {
+        self.version != self.saved
+    }
 }
 
 #[derive(Debug, Default)]
@@ -55,6 +68,20 @@ struct State {
     open: BTreeMap<String, Open>,
     undo: Vec<Entry>,
     redo: Vec<Entry>,
+    /// The last version number given out.
+    versions: u64,
+}
+
+impl State {
+    fn next_version(&mut self) -> u64 {
+        self.versions += 1;
+        self.versions
+    }
+
+    fn forget(&mut self, id: &str) {
+        self.undo.retain(|e| e.household != id);
+        self.redo.retain(|e| e.household != id);
+    }
 }
 
 #[derive(Debug, Default)]
@@ -89,6 +116,15 @@ pub struct Session {
     inner: Arc<Inner>,
 }
 
+/// The problems `after` has more of than `before`, by code. Counting by code, not by path, because removing an earlier
+/// item shifts the paths of the problems after it, and those are not new.
+fn new_problems(before: &[Issue], after: Vec<Issue>) -> Vec<Issue> {
+    let count = |issues: &[Issue], code: &str| issues.iter().filter(|i| i.code == code).count();
+    let worse: Vec<String> =
+        after.iter().filter(|i| count(&after, &i.code) > count(before, &i.code)).map(|i| i.code.clone()).collect();
+    after.into_iter().filter(|i| worse.contains(&i.code)).collect()
+}
+
 impl Session {
     /// A session over the households in `store`.
     pub fn new(store: Store) -> Self {
@@ -109,40 +145,36 @@ impl Session {
     }
 
     /// Keeps `household` in memory under its id, in place of any file of that id. It can be edited, and is never
-    /// written.
+    /// written. Changes already journalled for that id are forgotten.
     ///
     /// # Errors
-    /// The session's lock was poisoned by a panic on another thread.
+    /// A household of that id is open with unsaved changes: they would be lost.
     pub fn hold(&self, household: Household) -> Result<(), OpError> {
-        let mut state = self.lock()?;
+        let mut state = self.lock();
         let id = household.id.clone();
-        state.open.insert(id, Open { household, base: None, held: true, dirty: false });
+        if state.open.get(&id).is_some_and(Open::dirty) {
+            return Err(OpError::BadArgs(format!("the household {id:?} has unsaved changes in this session")));
+        }
+        state.forget(&id);
+        let version = state.next_version();
+        state.open.insert(id, Open { household, base: None, held: true, version, saved: version });
         Ok(())
     }
 
     /// Whether any open household has changes that are not saved.
-    ///
-    /// # Errors
-    /// The session's lock was poisoned.
-    pub fn is_dirty(&self) -> Result<bool, OpError> {
-        Ok(self.lock()?.open.values().any(|open| open.dirty && !open.held))
+    pub fn is_dirty(&self) -> bool {
+        self.lock().open.values().any(|open| open.dirty() && !open.held)
     }
 
     /// The ids of the households with unsaved changes.
-    ///
-    /// # Errors
-    /// The session's lock was poisoned.
-    pub fn dirty_households(&self) -> Result<Vec<String>, OpError> {
-        Ok(self.lock()?.open.iter().filter(|(_, open)| open.dirty && !open.held).map(|(id, _)| id.clone()).collect())
+    pub fn dirty_households(&self) -> Vec<String> {
+        self.lock().open.iter().filter(|(_, open)| open.dirty() && !open.held).map(|(id, _)| id.clone()).collect()
     }
 
     /// Whether there is a change to undo, and whether there is one to redo.
-    ///
-    /// # Errors
-    /// The session's lock was poisoned.
-    pub fn can_undo_redo(&self) -> Result<(bool, bool), OpError> {
-        let state = self.lock()?;
-        Ok((!state.undo.is_empty(), !state.redo.is_empty()))
+    pub fn can_undo_redo(&self) -> (bool, bool) {
+        let state = self.lock();
+        (!state.undo.is_empty(), !state.redo.is_empty())
     }
 
     /// The user's figures files for the pack `pack` (§8.1). A session with no data root has none, so a run uses the
@@ -154,58 +186,76 @@ impl Session {
         }
     }
 
-    /// A snapshot of the household `id`: the open one with its unsaved changes, else the data root's file.
+    /// A snapshot of the household `id`: the session's copy while it has unsaved changes or is held, else the file as
+    /// it is now.
     ///
     /// # Errors
     /// No such household, or its file does not read.
     pub fn household(&self, id: &str) -> Result<Household, OpError> {
-        let state = self.lock()?;
-        if let Some(open) = state.open.get(id) {
+        if let Some(open) = self.lock().open.get(id)
+            && (open.held || open.dirty())
+        {
             return Ok(open.household.clone());
         }
-        let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
-        Ok(store.load(id)?.household)
+        Ok(self.load(id)?.household)
     }
 
-    /// Applies one change to the household `id` and journals it. `change` works on a copy; if it fails, or leaves the
-    /// household with a problem it did not have before (country-free checks, §5.2), nothing is swapped in and nothing
-    /// is journalled.
+    fn load(&self, id: &str) -> Result<Loaded, OpError> {
+        let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
+        Ok(store.load(id)?)
+    }
+
+    /// Applies one change to the household `id` and journals it. `change` works on a copy and runs with the session's
+    /// lock held, so it must not call back into the `Session`. If it fails, or leaves the household with more problems
+    /// of some kind than it had (country-free checks, §5.2), nothing is swapped in and nothing is journalled.
     pub(crate) fn edit<R>(
         &self,
         op: &'static str,
         id: &str,
         change: impl FnOnce(&mut Household) -> Result<R, OpError>,
     ) -> Result<R, OpError> {
-        let mut state = self.lock()?;
-        if !state.open.contains_key(id) {
-            let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
-            let loaded = store.load(id)?;
-            state.open.insert(
-                id.to_owned(),
-                Open { household: loaded.household, base: Some(loaded.hash), held: false, dirty: false },
-            );
-        }
-        let open = state.open.get(id).ok_or_else(|| OpError::Internal("an open household is missing".to_owned()))?;
-        let before = open.household.clone();
+        // The file is read before the lock is taken; it is used only if the session has no unsaved copy by then.
+        let needs_file = self.lock().open.get(id).is_none_or(|open| !open.held && !open.dirty());
+        let loaded = if needs_file { Some(self.load(id)?) } else { None };
+
+        let mut state = self.lock();
+        let current = state.open.get(id).cloned();
+        let (before, base, version, held, saved) = match (current, loaded) {
+            (Some(open), _) if open.held || open.dirty() => {
+                (open.household, open.base, open.version, open.held, open.saved)
+            }
+            (existing, Some(loaded)) => {
+                // The file is the household. If it is not the one the journal was made against, the journal is stale.
+                let version = match existing {
+                    Some(open) if open.base.as_ref() == Some(&loaded.hash) => open.version,
+                    Some(_) => {
+                        state.forget(id);
+                        state.next_version()
+                    }
+                    None => state.next_version(),
+                };
+                (loaded.household, Some(loaded.hash), version, false, version)
+            }
+            (_, None) => return Err(OpError::Internal("an open household is missing".to_owned())),
+        };
         let mut after = before.clone();
         let result = change(&mut after)?;
-        let known = validate_household(&before);
-        let new: Vec<Issue> = validate_household(&after)
-            .into_iter()
-            .filter(|issue| !known.iter().any(|k| k.code == issue.code && k.path == issue.path))
-            .collect();
+        let new = new_problems(&validate_household(&before), validate_household(&after));
         if !new.is_empty() {
             return Err(OpError::Invalid(new));
         }
         if after == before {
             return Ok(result);
         }
-        if let Some(open) = state.open.get_mut(id) {
-            open.household = after.clone();
-            open.dirty = true;
-        }
+        let after_version = state.next_version();
+        state.open.insert(id.to_owned(), Open { household: after.clone(), base, held, version: after_version, saved });
         state.redo.clear();
-        state.undo.push(Entry { op, household: id.to_owned(), before, after });
+        state.undo.push(Entry {
+            op,
+            household: id.to_owned(),
+            before: (before, version),
+            after: (after, after_version),
+        });
         if state.undo.len() > JOURNAL_LIMIT {
             state.undo.remove(0);
         }
@@ -217,12 +267,12 @@ impl Session {
     /// # Errors
     /// [`OpError::NothingToUndo`] when the journal is empty.
     pub fn undo(&self) -> Result<Replayed, OpError> {
-        let mut state = self.lock()?;
+        let mut state = self.lock();
         let entry = state.undo.pop().ok_or(OpError::NothingToUndo)?;
         let replayed = Replayed { op: entry.op, household: entry.household.clone() };
         if let Some(open) = state.open.get_mut(&entry.household) {
-            open.household = entry.before.clone();
-            open.dirty = true;
+            open.household = entry.before.0.clone();
+            open.version = entry.before.1;
         }
         state.redo.push(entry);
         Ok(replayed)
@@ -233,52 +283,63 @@ impl Session {
     /// # Errors
     /// [`OpError::NothingToRedo`] when nothing has been undone since the last write.
     pub fn redo(&self) -> Result<Replayed, OpError> {
-        let mut state = self.lock()?;
+        let mut state = self.lock();
         let entry = state.redo.pop().ok_or(OpError::NothingToRedo)?;
         let replayed = Replayed { op: entry.op, household: entry.household.clone() };
         if let Some(open) = state.open.get_mut(&entry.household) {
-            open.household = entry.after.clone();
-            open.dirty = true;
+            open.household = entry.after.0.clone();
+            open.version = entry.after.1;
         }
         state.undo.push(entry);
         Ok(replayed)
     }
 
     /// Writes the household `only`, or every household with unsaved changes, through the store (atomic, and refused
-    /// if the file changed since it was loaded: R7, R8). A household that is saved stays open and clean.
+    /// if the file changed since it was loaded: R7, R8). A household that is saved stays open and clean, unless it
+    /// was changed again while the file was being written.
     ///
     /// # Errors
     /// No data root, a household held in memory only, or the store refuses the write. Households saved before the
     /// failing one stay saved.
     pub fn save(&self, only: Option<&str>) -> Result<Vec<SavedHousehold>, OpError> {
         let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
-        let mut state = self.lock()?;
-        let ids: Vec<String> = match only {
-            Some(id) => {
-                let open = state.open.get(id).ok_or_else(|| {
-                    OpError::BadArgs(format!("the household {id:?} has no changes in this session to save"))
-                })?;
-                if open.held {
-                    return Err(OpError::BadArgs(format!(
-                        "the household {id:?} is held in memory only and is never saved"
-                    )));
+        let ids: Vec<String> = {
+            let state = self.lock();
+            match only {
+                Some(id) => {
+                    let open = state.open.get(id).ok_or_else(|| {
+                        OpError::BadArgs(format!("the household {id:?} has no changes in this session to save"))
+                    })?;
+                    if open.held {
+                        return Err(OpError::BadArgs(format!(
+                            "the household {id:?} is held in memory only and is never saved"
+                        )));
+                    }
+                    vec![id.to_owned()]
                 }
-                vec![id.to_owned()]
+                None => state.open.iter().filter(|(_, o)| o.dirty() && !o.held).map(|(id, _)| id.clone()).collect(),
             }
-            None => state.open.iter().filter(|(_, open)| open.dirty && !open.held).map(|(id, _)| id.clone()).collect(),
         };
         let mut saved = Vec::new();
         for id in ids {
-            let Some(open) = state.open.get_mut(&id) else { continue };
-            let result = store.save_checked(&open.household, open.base.as_ref(), &|h| validate_household(h))?;
-            open.base = Some(result.hash);
-            open.dirty = false;
+            // Copy what is to be written, write with the lock released, then record the result.
+            let (household, base, version) = match self.lock().open.get(&id) {
+                Some(open) => (open.household.clone(), open.base.clone(), open.version),
+                None => continue,
+            };
+            let result = store.save_checked(&household, base.as_ref(), &|h| validate_household(h))?;
+            if let Some(open) = self.lock().open.get_mut(&id) {
+                open.base = Some(result.hash);
+                open.saved = version;
+            }
             saved.push(SavedHousehold { household: id, written: result.written, warnings: result.warnings });
         }
         Ok(saved)
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, State>, OpError> {
-        self.inner.state.lock().map_err(|_| OpError::Internal("the session's lock was poisoned".to_owned()))
+    /// The lock, recovered if a thread panicked while holding it: the state changes only by whole swaps under the
+    /// lock, so what a panic leaves is a state that was valid.
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

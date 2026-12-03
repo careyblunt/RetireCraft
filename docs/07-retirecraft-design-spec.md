@@ -345,7 +345,7 @@ The pack decides everything that depends on the law.
 
 **Jointly held accounts.** Every account has one owner. A joint account is entered as two accounts, one for each owner's share, and the interface offers that split when an account is created. This matters for tax where each person is taxed on their own share of interest, as in the UK. It is listed as a limitation (§15.3).
 
-**Removing a person or an account.** Scenarios refer to people and accounts by id, in policies, drawdown stacks, conversions, annuity events and source links. Events refer to people, dependants, accounts, streams, debts, property and one another. `remove_person`, `remove_account`, `remove_dependant`, `remove_liability`, `remove_property`, `remove_stream` and `remove_event` are destructive operations (§9.4). Their preview lists every reference in every scenario, and applying them removes those references in the same write, so no scenario is left unable to project (eelozano issue #202). An event left with no effects is removed with them, and the preview says so. A test removes each object of each sample household in turn and projects every scenario.
+**Removing a person or an account.** Scenarios refer to people and accounts by id, in policies, drawdown stacks, conversions, annuity events and source links. Events refer to people, dependants, accounts, streams, debts, property and one another. `remove_person`, `remove_account`, `remove_dependant`, `remove_entitlement`, `remove_liability`, `remove_property`, `remove_stream` and `remove_event` are destructive operations (§9.4). Their preview lists every reference in every scenario, and applying them removes those references in the same write, so no scenario is left unable to project (eelozano issue #202). An event left with no effects is removed with them, and the preview says so. A test removes each object of each sample household in turn and projects every scenario.
 
 ### 5.3 Scenario (decisions)
 
@@ -1019,7 +1019,8 @@ RetireCraft/
 - **Change detection (R8).** The GUI and an agent's MCP server can have the same household open at once. Each session remembers the hash of the file it loaded.
   - Before a write, the session compares that hash with the file on disk. If they differ, the write is refused with `OpError::changed_on_disk`.
   - The GUI checks the file when its window gains focus and every few seconds. With no unsaved changes it reloads quietly. With unsaved changes it asks the user which version to keep, and the other goes to `.history`.
-  - The CLI and the MCP server load, change and write within one call, so they see the refusal only in a true race, and they report it.
+  - A `Session` is shared by every holder of it (the window, its worker threads, an MCP server in the same process). A household with unsaved changes lives in the session, with the hash of the file it was loaded from; one without is read from its file each time, so a session never shows or builds on a stale copy and never rewrites a file the user did not change. Saving takes a copy, writes with the session's lock released, and keeps the household dirty if it changed meanwhile.
+  - A CLI run makes one session per call and loads, changes and writes within it, so it sees the refusal only in a true race, and it reports it.
 
 ### 8.3 eelozano households (test converter at 1.0; import after 1.0)
 - **Not a 1.0 feature.** eelozano's product is new and has few users, so an import serves almost nobody yet. The lead will discuss it with eelozano's author before any work starts (§19 q5). There is no `import_eelozano` operation, no menu entry and no documentation for it at 1.0.
@@ -1040,9 +1041,9 @@ This is the mechanism behind P5.
 ## 9. Operations, command line and MCP
 
 ### 9.1 `retirecraft-ops`
-- One registry of operations, each `fn(&mut Session, Value) -> Result<Value, OpError>` with a JSON schema. This is CashCraft's `ops.rs` pattern.
-- The GUI's panels call the same operations (rule 14). The GUI holds one `Session` (the open household and caches) and sends commands. Undo and redo work on these commands.
-- `OpError` is a `thiserror` enum with a stable code and English text for the CLI and MCP. The GUI translates it by code.
+- One registry of operations, each `fn(&Session, Value, Option<&RunControl>) -> Result<Value, OpError>` with a JSON schema. This is CashCraft's `ops.rs` pattern.
+- The GUI's panels call the same operations (rule 14). The GUI holds one `Session`, a cloneable handle on shared state with interior mutability: the open households, and a journal of every write (the household before and after, 200 entries). Undo and redo replay the journal; a new write clears redo; undoing back to the saved state leaves the session clean. A running projection works on a snapshot, so an edit does not block it.
+- `OpError` is a `thiserror` enum with a stable code and English text for the CLI and MCP. The GUI translates it by code. Codes include `invalid_plan` (with the problems, also for a household the store refuses to save), `changed_on_disk` (R8), `newer_schema` (R7), `locked`, `nothing_to_undo` and `nothing_to_redo`; any other store failure is `store`.
 - **Amounts** come out as numbers rounded to the currency's minor unit, with the currency code beside them. In output, `"real": true` means in today's money; `false` means nominal.
 
 ### 9.2 Catalogue at 1.0
