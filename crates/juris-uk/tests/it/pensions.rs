@@ -168,7 +168,8 @@ fn a_ufpls_is_a_quarter_tax_free_and_uses_the_lump_sum_allowance() {
 #[test]
 fn the_pre_2024_lifetime_allowance_percentage_comes_off_both_allowances() {
     // PTM174100 "George" [S42]: £100,000 of lifetime allowance used leaves £268,275 − 25% ×
-    // £100,000 = £243,275. Entered as a share of the standard lifetime allowance of £1,073,100.
+    // £100,000 = £243,275. Entered as a share of the standard lifetime allowance of £1,073,100
+    // (FA 2024 Sch 9 para 129(4A) [S127]).
     let r = rules_for(
         retired(),
         json!({ "lifetime_allowance_used_before_2024": 100_000.0 / 1_073_100.0 }),
@@ -181,6 +182,38 @@ fn the_pre_2024_lifetime_allowance_percentage_comes_off_both_allowances() {
     let remaining =
         r.state_view(&state).into_iter().find(|l| l.label_key == "Lump sum allowance remaining").map(|l| l.value);
     close(remaining.unwrap(), 243_275.0);
+}
+
+#[test]
+fn a_lifetime_allowance_used_in_full_leaves_both_allowances_at_nil() {
+    // §3.3: FA 2024 Sch 9 para 128(3)(b), (5)(b), (6) [S127]. 120% of the lifetime allowance used
+    // is 1.2 × £1,073,100 = £1,287,720. The LSA counts 25% of it as used, £321,930, more than
+    // £268,275: none is left, never less than nil. The LSDBA counts 100% of it once it is at least
+    // the lifetime allowance (para 128(6)(a)(zi)), £1,287,720, more than £1,073,100: none is left.
+    // So no withdrawal is tax-free.
+    let r = rules_for(
+        retired(),
+        json!({ "lifetime_allowance_used_before_2024": 1.2 }),
+        vec![pension("dc", "uk.sipp", json!({}), "ufpls")],
+    )
+    .unwrap();
+    let mut state = r.initial_state();
+    close(uk(&state).unwrap().lsa_used.get("a").copied().unwrap(), 321_930.0);
+    close(uk(&state).unwrap().lsdba_used.get("a").copied().unwrap(), 1_287_720.0);
+    for line in r.state_view(&state).into_iter().filter(|l| l.person.is_some()) {
+        close(line.value, 0.0);
+    }
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let parts = withdraw(r.as_ref(), &mut state, 2026, &pot, 10_000.0);
+    close(amount(&parts, &Character::PensionTaxFree), 0.0);
+    close(amount(&parts, &Character::PensionTaxable), 10_000.0);
+
+    // Below 100% the LSDBA takes 25% too (para 128(6)(b)): 50% used is £536,550, a quarter of it
+    // £134,137.50 against each allowance.
+    let r = rules_for(retired(), json!({ "lifetime_allowance_used_before_2024": 0.5 }), Vec::new()).unwrap();
+    let state = r.initial_state();
+    close(uk(&state).unwrap().lsa_used.get("a").copied().unwrap(), 134_137.5);
+    close(uk(&state).unwrap().lsdba_used.get("a").copied().unwrap(), 134_137.5);
 }
 
 #[test]

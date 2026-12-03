@@ -132,6 +132,11 @@ fn has_rental(plan: &Plan) -> bool {
         })
 }
 
+/// The standard lifetime allowance immediately before 6 April 2024, at which a share of it used is
+/// turned into an amount (uk.md §3.3; FA 2024 Sch 9 para 129(4A); FA 2004 s.219(4)-(5)). Fixed by
+/// that date, so not a yearly figure a user can override.
+const STANDARD_LIFETIME_ALLOWANCE: f64 = 1_073_100.0;
+
 /// A number from pack data, if present and finite.
 fn number(data: &PackData, field: &str) -> Option<f64> {
     data.0.get(field).and_then(Value::as_f64).filter(|n| n.is_finite())
@@ -404,23 +409,27 @@ impl Jurisdiction for UkPack {
         let used = |field: &str| -> BTreeMap<String, f64> {
             plan.people.iter().filter_map(|p| Some((p.person.id.clone(), number(&p.person.pack, field)?))).collect()
         };
-        // uk.md §3.3 [S42, S43]: the standard transitional rule takes 25% of the lifetime allowance
-        // used before 6 April 2024 off each allowance, to no less than nil. The form takes it as a
-        // share of the standard lifetime allowance, which the pack reads as the £1,073,100 the
-        // lump sum and death benefit allowance carries over.
-        let lta = book.get(plan.start.year, "lump_sum_and_death_benefit_allowance").unwrap_or(0.0);
+        // uk.md §3.3 [S42, S43, S127]: the standard transitional rule (FA 2024 Sch 9 para 125,
+        // para 128(3)(b), (5)(b)) counts 25% of the lifetime allowance used before 6 April 2024 as
+        // already used of each allowance; what is left is never below nil (`UkRules::left`). The form
+        // takes the share of the lifetime allowance used, turned into an amount at the standard
+        // lifetime allowance immediately before 6 April 2024 (para 129(4A); FA 2004 s.219(4)-(5)
+        // [S128]; PTM174200, "Justin" [S43]). For the LSDBA the share is 100% instead once the
+        // amount used is at least the lifetime allowance (para 128(6)(a)(zi)).
         let pre_2024 = used(LIFETIME_ALLOWANCE_USED);
-        let seed = |field: &str| -> BTreeMap<String, f64> {
+        let seed = |field: &str, lsdba: bool| -> BTreeMap<String, f64> {
             let mut out = used(field);
             for (person, share) in &pre_2024 {
-                *out.entry(person.clone()).or_insert(0.0) += 0.25 * share * lta;
+                let share = share.max(0.0);
+                let rate = if lsdba && share >= 1.0 { 1.0 } else { 0.25 };
+                *out.entry(person.clone()).or_insert(0.0) += rate * share * STANDARD_LIFETIME_ALLOWANCE;
             }
             out
         };
         let people = People {
             retirements: plan.people.iter().map(|p| (p.person.id.clone(), p.policy.retirement)).collect(),
-            lsa_used: seed("lump_sum_allowance_used"),
-            lsdba_used: seed("lump_sum_and_death_benefit_allowance_used"),
+            lsa_used: seed("lump_sum_allowance_used", false),
+            lsdba_used: seed("lump_sum_and_death_benefit_allowance_used", true),
             mpaa_triggered: plan
                 .people
                 .iter()
