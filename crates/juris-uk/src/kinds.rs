@@ -101,7 +101,8 @@ pub fn person_fields() -> FieldSet {
                 help_key: Some(
                     "If you took pension benefits before 6 April 2024: the percentage of the lifetime allowance \
                      they used, from your scheme's statements. A quarter of the allowance this used comes off both \
-                     allowances above.",
+                     allowances above. At 100% or more, the lump sum and death benefit allowance counts as used \
+                     in full.",
                 ),
                 ..field(
                     LIFETIME_ALLOWANCE_USED,

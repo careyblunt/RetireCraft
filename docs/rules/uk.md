@@ -681,7 +681,7 @@ Part 1 §6.3. The surviving spouse's additional permitted subscription may go in
 - **Employer contributions** are not the member's contributions and get no member relief [S115 s.188(3)(b)], and are not taxable earnings of the employee [S118 s.308].
 - **Salary sacrifice** is entered as a lower salary and a higher employer contribution (Appendix C). For income tax this is exact. National Insurance is not modelled (§17), so its saving isn't shown.
 
-**Model at 1.0.** `contribute` takes the person's year's `Earnings` (from streams), limits gross personal contributions with relief to max(earnings, £3,600), and after the 75th birthday gives no relief: relief at source gets no top-up and net pay gets no deduction. Contributions above the limit raise a warning and are credited without relief.
+**Model at 1.0.** `contribute` takes the person's year's `Earnings` (from streams), limits gross personal contributions with relief to max(earnings, £3,600), and after the 75th birthday gives no relief: relief at source gets no top-up and net pay gets no deduction. Contributions above the limit raise a warning and are credited without relief. In the year of the 75th birthday, the limit is taken as spread evenly over the months, and a contribution as paid in the months before the birthday first. Relief goes on up to the limit's share for those months, and that share is the most `contribution_maximum` offers.
 
 ### 15.2 The annual allowance †
 - **£60,000** for 2023-24 and later years [S111 s.228(1)], unless the Treasury sets another amount by order [S111 s.228(2)]. No indexation, no freeze. [S33] shows £60,000 for 2026/27 and 2027/28.

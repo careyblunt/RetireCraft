@@ -2,8 +2,8 @@
 //! is computed (#75; uk.md §2, §5.2, §16.3, in [`crate::income_tax`]), and so are the pension rules
 //! (#76; uk.md §3, §5, §15, in [`crate::pensions`]): tax-free cash within the lump sum allowances,
 //! UFPLS and drawdown, the MPAA, relief at source and net pay with their limits, the annual
-//! allowance as a warning, and the tax-free cash conversion. Capital gains tax, annuity purchase,
-//! the State Pension, defined benefit schemes and the rules on death come with #77. Until then each
+//! allowance as a warning, and the tax-free cash conversion. Capital gains tax, the State Pension,
+//! defined benefit schemes and the rules on death come with #77, and annuity purchase with #112. Until then each
 //! hook that stands in for them says so with a warning, and gains carry a tax line labelled as not
 //! computed, so no result looks like a real UK one (AGENTS.md rule 15, docs/07 R5). Every hook is a
 //! pure function of its arguments (R3).
@@ -23,7 +23,9 @@ use crate::book::Book;
 use crate::income_tax::{self, Marriage, MarriageOutcome, PersonIncome, YearFigures};
 use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, LIFETIME_ISA, SCOTLAND, SIPP};
 use crate::milestones::{FISCAL, lisa_open_for_period, pension_open, pension_open_for_period};
-use crate::pensions::{Allowances, AnnualAllowance, Method, share_after, share_before, tax_free_room, withdraw};
+use crate::pensions::{
+    Allowances, AnnualAllowance, Method, relief_before_75, share_after, share_before, tax_free_room, withdraw,
+};
 
 /// One contribution to a defined contribution pension, as accepted (uk.md §15.5): what counts as a
 /// money purchase input, and when it accrued (C2).
@@ -107,9 +109,9 @@ pub struct People {
     pub deaths: BTreeMap<PersonId, YearMonth>,
     /// A Marriage Allowance election: who gives, who receives (uk.md §16.3).
     pub marriage: Option<(PersonId, PersonId)>,
-    /// The month each person retires (docs/07 §5.2): the MPAA trigger month is the first month of
-    /// the period in which the account is open and the owner has retired (seam walk-through
-    /// decision 4).
+    /// The month each person retires (docs/07 §5.2). It sets the MPAA trigger month (seam
+    /// walk-through decision 4): the retirement month if it falls inside the period, otherwise the
+    /// period's first month.
     pub retirements: BTreeMap<PersonId, YearMonth>,
     /// Lump sum allowance each person had used at the start (uk.md §3.3): the amount entered, plus
     /// the standard transitional deduction for benefits taken before 6 April 2024.
@@ -464,25 +466,25 @@ impl UkRules {
             .get(owner)
             .and_then(|b| b.month_reaching_age(75))
             .map_or(1.0, |m| share_before(r.months, m));
-        let eligible = member * before_75;
         let room = self.relief_room(ctx, owner, earnings, net_pay, relieved_before);
-        let given = eligible.min(room);
-        if member - eligible > 1e-9 {
+        let relief = relief_before_75(member, room, before_75);
+        let given = relief.given;
+        if relief.after_75 > 1e-9 {
             warnings.push(at(
                 ctx,
                 "uk.no_relief_after_75",
                 owner,
                 Some(acct.id),
-                json!({ "unrelieved": member - eligible }),
+                json!({ "unrelieved": relief.after_75 }),
             ));
         }
-        if eligible - given > 1e-9 {
+        if relief.over_limit > 1e-9 {
             warnings.push(at(
                 ctx,
                 "uk.relief_limit_exceeded",
                 owner,
                 Some(acct.id),
-                json!({ "unrelieved": eligible - given, "relievable": room, "earnings": earnings }),
+                json!({ "unrelieved": relief.over_limit, "relievable": room, "earnings": earnings }),
             ));
         }
         this_call.insert(owner.clone(), (relieved_before + given, mpaa_before + counted_now));
@@ -716,8 +718,8 @@ impl Rules for UkRules {
     }
 
     /// The most a member can pay into a workplace pension or SIPP this period with relief: their
-    /// relievable earnings left (uk.md §15.1), nil once 75, and within the MPAA once it applies
-    /// (§3.7). Employer money is left to `contribute`. Other kinds have no maximum yet (#77).
+    /// relievable earnings left (uk.md §15.1), only their share for the months before 75 in the
+    /// year of 75 and nil after, and within the MPAA once it applies (§3.7). Employer money is left to `contribute`. Other kinds have no maximum yet (#77).
     fn contribution_maximum(
         &self,
         ctx: &PeriodCtx,
@@ -739,7 +741,8 @@ impl Rules for UkRules {
             return Some(0.0);
         }
         let earnings = of(income, owner, &Character::Earnings);
-        let mut most = self.relief_room(ctx, owner, earnings, !relief_at_source(acct), 0.0);
+        let room = self.relief_room(ctx, owner, earnings, !relief_at_source(acct), 0.0);
+        let mut most = relief_before_75(room, room, before_75).given;
         if let Some(t) = ctx.state.get::<UkState>().and_then(|s| s.mpaa_triggered.get(owner)).copied() {
             let counts = share_after(months, t);
             if counts > 0.0 {
@@ -956,7 +959,7 @@ impl Rules for UkRules {
         Ok(parts)
     }
 
-    /// None yet: annuity purchase comes with #76.
+    /// None yet: annuity purchase comes with #112.
     fn annuity_sources(&self) -> &[KindId] {
         &[]
     }

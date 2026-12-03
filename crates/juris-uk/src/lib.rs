@@ -4,8 +4,8 @@
 //! The skeleton (#74) gives the regions, account and entitlement kinds with their schemas, the
 //! built-in figures for 2026/27 and the scheduled changes already in law, the milestones, and the
 //! access ages that go with them. Income tax (#75) is in [`income_tax`], pensions (#76) in
-//! [`pensions`]. Capital gains tax, annuity purchase, the State Pension, defined benefit schemes,
-//! ISAs and death (#77) follow. Until they do, the pack says so in every run (AGENTS.md rule 15):
+//! [`pensions`]. Capital gains tax, the State Pension, defined benefit schemes, ISAs and death
+//! (#77) and annuity purchase (#112) follow. Until they do, the pack says so in every run (AGENTS.md rule 15):
 //! see [`rules`].
 #![warn(missing_docs)]
 
@@ -302,7 +302,7 @@ impl UkPack {
             out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
         }
         // The pension rules are applied (#76; uk.md §3, §5, §15); buying an annuity is not yet
-        // (§3.6), and the core refuses each purchase too.
+        // (§3.6, #112), and the core refuses each purchase too.
         if !plan.annuities.is_empty() {
             out.push(warning("uk.pension_rules_not_applied", None, json!({ "not_applied": ["annuity_purchase"] })));
         }

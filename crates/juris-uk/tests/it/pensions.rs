@@ -37,9 +37,22 @@ fn pension(id: &str, kind: &str, facts: Value, method: &str) -> PlanAccount {
 
 /// Rules for one person "a", born on `birth`, with the person facts and accounts given.
 fn rules_for(birth: Date, facts: Value, accounts: Vec<PlanAccount>) -> Result<Box<dyn Rules>, Vec<Issue>> {
+    rules_retiring(birth, None, facts, accounts)
+}
+
+/// As [`rules_for`], with "a" retiring in `retirement` when given.
+fn rules_retiring(
+    birth: Date,
+    retirement: Option<YearMonth>,
+    facts: Value,
+    accounts: Vec<PlanAccount>,
+) -> Result<Box<dyn Rules>, Vec<Issue>> {
     let uk = UkPack::new();
     let mut a = person("a", birth);
     a.person.pack = PackData(facts);
+    if let Some(month) = retirement {
+        a.policy.retirement = month;
+    }
     let mut p: Plan = plan(Some("eng"), vec![a]);
     p.accounts = accounts;
     uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02))
@@ -217,6 +230,22 @@ fn a_lifetime_allowance_used_in_full_leaves_both_allowances_at_nil() {
 }
 
 #[test]
+fn exactly_the_whole_lifetime_allowance_used_takes_all_of_the_lsdba() {
+    // §3.3: FA 2024 Sch 9 para 128(6)(a)(zi) [S127] applies when the amount used is "equal to or
+    // greater than" the lifetime allowance. At exactly 100%, 1.0 × £1,073,100: the LSDBA counts all
+    // £1,073,100 as used, the LSA a quarter, £268,275, which is all of it. Just below, at 99%, both
+    // count a quarter: 0.25 × 0.99 × £1,073,100 = £265,592.25.
+    let r = rules_for(retired(), json!({ "lifetime_allowance_used_before_2024": 1.0 }), Vec::new()).unwrap();
+    let state = r.initial_state();
+    close(uk(&state).unwrap().lsa_used.get("a").copied().unwrap(), 268_275.0);
+    close(uk(&state).unwrap().lsdba_used.get("a").copied().unwrap(), 1_073_100.0);
+    let r = rules_for(retired(), json!({ "lifetime_allowance_used_before_2024": 0.99 }), Vec::new()).unwrap();
+    let state = r.initial_state();
+    close(uk(&state).unwrap().lsa_used.get("a").copied().unwrap(), 265_592.25);
+    close(uk(&state).unwrap().lsdba_used.get("a").copied().unwrap(), 265_592.25);
+}
+
+#[test]
 fn drawdown_takes_tax_free_cash_first_by_designating_three_times_it() {
     // PTM063240 example 1 [S49]: from a £400,000 pot, designating £300,000 gives a PCLS of
     // £100,000, a third of it. Asking £100,000 of drawdown: £100,000 tax-free, £300,000 designated,
@@ -352,6 +381,24 @@ fn inputs_paid_before_the_trigger_in_its_year_are_tested_at_the_year_end() {
 }
 
 #[test]
+fn the_mpaa_trigger_month_is_the_retirement_month_when_it_falls_inside_the_period() {
+    // Seam walk-through decision 4: retiring in October 2026, inside 2026/27, puts the trigger in
+    // October. Only November to March count: 5 of 12 months. £24,000 over the year counts
+    // £24,000 × 5/12 = £10,000, within £10,000; £36,000 counts £15,000, over by £5,000.
+    let pension = || pension("dc", "uk.sipp", json!({}), "ufpls");
+    let r = rules_retiring(retired(), Some(ym(2026, 10)), json!({}), vec![pension()]).unwrap();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let mut state = r.initial_state();
+    withdraw(r.as_ref(), &mut state, 2026, &pot, 10_000.0);
+    assert_eq!(uk(&state).unwrap().mpaa_triggered.get("a"), Some(&ym(2026, 10)));
+    let within = contribute(r.as_ref(), &mut state.clone(), 2026, &pot, 50_000.0, 24_000.0, 0.0);
+    assert!(!codes(&within.warnings).contains(&"uk.mpaa_exceeded"));
+    let over = contribute(r.as_ref(), &mut state, 2026, &pot, 50_000.0, 36_000.0, 0.0);
+    let by = over.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
+    close(by.flatten().unwrap(), 5_000.0);
+}
+
+#[test]
 fn relief_at_source_grosses_up_eighty_pounds_to_one_hundred() {
     // PTM044220 [S57]: £100 gross costs the member £80; the scheme claims £20 at the basic rate.
     let r = rules_for(retired(), json!({}), vec![pension("sipp", "uk.sipp", json!({}), "drawdown")]).unwrap();
@@ -475,6 +522,31 @@ fn the_pack_maximum_is_relievable_earnings() {
     close(most(date(1950, 5, 15), json!({}), "uk.sipp", json!({}), 20_000.0).unwrap(), 0.0);
     let triggered = json!({ "mpaa_triggered": { "year": 2025, "month": 6 } });
     close(most(retired(), triggered, "uk.sipp", json!({}), 20_000.0).unwrap(), 10_000.0);
+}
+
+#[test]
+fn in_the_year_of_75_the_pack_maximum_is_the_relief_room_before_75() {
+    // §15.1: no relief from 75 (§9 Q11: an age is reached in the birthday month). Born October
+    // 1951, so 75 in October 2026: April to September 2026 are before 75, 6 of 12 months. With
+    // £20,000 of earnings the maximum is £20,000 × 6/12 = £10,000, and paying it in is relieved in
+    // full with no warning: £10,000 gross costs £8,000 at relief at source. £12,000 would leave
+    // £2,000 without relief.
+    let born = date(1951, 10, 15);
+    let r = rules_for(born, json!({}), vec![pension("dc", "uk.sipp", json!({}), "drawdown")]).unwrap();
+    let alive = vec!["a".to_owned()];
+    let sipp = View::new("dc", "uk.sipp", 0.0, json!({}));
+    let mut state = r.initial_state();
+    let pay = income(&[(Character::Earnings, 20_000.0)]);
+    let most =
+        r.contribution_maximum(&ctx(2026, &alive, &state), &pay, &sipp.view(), (ym(2026, 4), ym(2027, 3))).unwrap();
+    close(most, 10_000.0);
+    let paid = contribute(r.as_ref(), &mut state.clone(), 2026, &sipp, 20_000.0, most, 0.0);
+    close(paid.cost_to_member, 8_000.0);
+    assert!(paid.warnings.is_empty(), "{:?}", codes(&paid.warnings));
+    let more = contribute(r.as_ref(), &mut state, 2026, &sipp, 20_000.0, 12_000.0, 0.0);
+    let unrelieved =
+        more.warnings.iter().find(|w| w.code == "uk.no_relief_after_75").map(|w| w.data["unrelieved"].as_f64());
+    close(unrelieved.flatten().unwrap(), 2_000.0);
 }
 
 #[test]
