@@ -2,29 +2,39 @@
 //! is computed (#75; uk.md §2, §5.2, §16.3, in [`crate::income_tax`]), and so are the pension rules
 //! (#76; uk.md §3, §5, §15, in [`crate::pensions`]): tax-free cash within the lump sum allowances,
 //! UFPLS and drawdown, the MPAA, relief at source and net pay with their limits, the annual
-//! allowance as a warning, and the tax-free cash conversion. Capital gains tax, the State Pension,
-//! defined benefit schemes and the rules on death come with #77, and annuity purchase with #112. Until then each
-//! hook that stands in for them says so with a warning, and gains carry a tax line labelled as not
-//! computed, so no result looks like a real UK one (AGENTS.md rule 15, docs/07 R5). Every hook is a
-//! pure function of its arguments (R3).
+//! allowance as a warning, and the tax-free cash conversion. #77 adds the State Pension and
+//! defined benefit schemes ([`crate::entitlements`], §11, §12), the ISA and Lifetime ISA limits and
+//! bonus ([`crate::isas`], §13), what happens on death (§6) and the fill targets
+//! ([`crate::targets`], §19). Capital gains tax and property sales come with the second part of
+//! #77, and annuity purchase with #112. Until then each hook that stands in for them says so with a
+//! warning, and gains carry a tax line labelled as not computed, so no result looks like a real UK
+//! one (AGENTS.md rule 15, docs/07 R5). Every hook is a pure function of its arguments (R3).
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use retirecraft_core::model::account::Role;
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
-    Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackEffects,
-    PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, PropertyUse, Rules, StateLine, Succession,
+    Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackData,
+    PackEffects, PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, PropertyUse, Rules, StateLine, Succession,
     SurvivorChanges, TargetId, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
 };
 use serde_json::{Value, json};
 
 use crate::book::Book;
+use crate::entitlements::DB_LUMP_SUM;
+use crate::income_tax::room_to;
 use crate::income_tax::{self, Marriage, MarriageOutcome, PersonIncome, YearFigures};
-use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, LIFETIME_ISA, SCOTLAND, SIPP};
+use crate::isas::{Lifetime, subscribe};
+use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, GIA, ISA, LIFETIME_ISA, SCOTLAND, SIPP};
 use crate::milestones::{FISCAL, lisa_open_for_period, pension_open, pension_open_for_period};
 use crate::pensions::{
     Allowances, AnnualAllowance, Method, relief_before_75, share_after, share_before, tax_free_room, withdraw,
+};
+use crate::targets::{
+    BASIC_RATE_TOP, HIGHER_RATE_TOP, Level, PERSONAL_ALLOWANCE, SCOTTISH_BASIC_TOP, SCOTTISH_HIGHER_TOP,
+    SCOTTISH_INTERMEDIATE_TOP, ScottishFill, TAPER_START, TAX_FREE_ONLY, UK_BASIC_RATE_LIMIT, is_scottish,
+    rest_of_uk_equivalent,
 };
 
 /// One contribution to a defined contribution pension, as accepted (uk.md §15.5): what counts as a
@@ -63,6 +73,14 @@ pub struct UkState {
     pub mpaa_triggered: BTreeMap<PersonId, YearMonth>,
     /// The share of each pension's balance in drawdown (§3.2; seam walk-through S4).
     pub drawdown_share: BTreeMap<AccountId, f64>,
+    /// Subscriptions to all of a person's ISAs, Lifetime ISA before the bonus included, by person
+    /// and tax year (§13.1, §13.2).
+    pub isa_subscribed: BTreeMap<(PersonId, i32), f64>,
+    /// Lifetime ISA subscriptions, by person and tax year (§13.3).
+    pub lisa_subscribed: BTreeMap<(PersonId, i32), f64>,
+    /// Taxable pension income each person has drawn in the latest period: the period's index and
+    /// the amount (§19 `uk.tax_free_only`).
+    pub pension_taxable_drawn: BTreeMap<PersonId, (usize, f64)>,
 }
 
 /// Changes to [`UkState`].
@@ -84,6 +102,12 @@ pub struct UkEffects {
     pub mpaa_triggered: Vec<(PersonId, YearMonth)>,
     /// New drawdown shares, replacing the old.
     pub drawdown_share: Vec<(AccountId, f64)>,
+    /// ISA subscriptions to add, by person and tax year.
+    pub isa_subscribed: Vec<(PersonId, i32, f64)>,
+    /// Lifetime ISA subscriptions to add, by person and tax year.
+    pub lisa_subscribed: Vec<(PersonId, i32, f64)>,
+    /// Taxable pension income drawn, by person, in the period with this index.
+    pub pension_taxable_drawn: Vec<(PersonId, usize, f64)>,
 }
 
 /// What the pack reads about a defined contribution pension, fixed for the run.
@@ -132,9 +156,13 @@ pub struct UkRules {
     people: People,
     /// The defined contribution pensions by account.
     accounts: BTreeMap<AccountId, PensionAccount>,
-    /// Warnings raised once for the run: what the pack does not compute.
-    warnings: Vec<Warning>,
+    /// The entitlements' streams and lump sums (uk.md §11, §12), with the warnings raised once for
+    /// the run: what the pack does not compute.
+    entitlements: EntitlementOutput,
     conversions: Vec<ConversionSpec>,
+    targets: Vec<TargetSpec>,
+    /// The plan's phases and conversions that fill a Scottish target (uk.md §19).
+    scottish_fills: Vec<ScottishFill>,
 }
 
 /// The one conversion pair (docs/07 §7.8; seam walk-through S2): tax-free cash from a workplace
@@ -241,14 +269,23 @@ struct Year {
 
 impl UkRules {
     /// Rules from the run's figures, the household's facts, the defined contribution pensions and
-    /// the run-level warnings.
+    /// the entitlements' output, whose warnings include the run-level ones.
     pub fn new(
         book: Book,
         people: People,
         accounts: BTreeMap<AccountId, PensionAccount>,
-        warnings: Vec<Warning>,
+        entitlements: EntitlementOutput,
+        scottish_fills: Vec<ScottishFill>,
     ) -> Self {
-        Self { book, people, accounts, warnings, conversions: conversion_pairs() }
+        Self {
+            book,
+            people,
+            accounts,
+            entitlements,
+            conversions: conversion_pairs(),
+            targets: crate::targets::specs(),
+            scottish_fills,
+        }
     }
 
     /// Figure `id` in the period's tax year, unscaled.
@@ -388,6 +425,7 @@ impl UkRules {
             fx.lsdba_used.push((owner.clone(), split.tax_free));
         }
         fx.drawdown_share.push((acct.id.clone(), split.share_after(acct.balance, share, gross)));
+        fx.pension_taxable_drawn.push((owner.clone(), ctx.period, split.taxable));
         // §3.7: a UFPLS, or income from a flexi-access drawdown fund, is a first flexible access;
         // a PCLS alone is not (§3.4).
         let triggered = ctx.state.get::<UkState>().is_some_and(|s| s.mpaa_triggered.contains_key(owner));
@@ -595,6 +633,160 @@ impl UkRules {
         }
         out
     }
+
+    /// The overall ISA limit left for `owner` this tax year, and the Lifetime ISA limit left,
+    /// before this call's earlier requests (uk.md §13.1-§13.3).
+    fn isa_rooms(&self, ctx: &PeriodCtx, owner: &PersonId) -> (f64, f64) {
+        let state = ctx.state.get::<UkState>();
+        let key = (owner.clone(), ctx.tax_year);
+        let used = |m: Option<&BTreeMap<(PersonId, i32), f64>>| m.and_then(|m| m.get(&key)).copied().unwrap_or(0.0);
+        (
+            (self.limit(ctx, "isa_subscription_limit") - used(state.map(|s| &s.isa_subscribed))).max(0.0),
+            (self.limit(ctx, "lifetime_isa_subscription_limit") - used(state.map(|s| &s.lisa_subscribed))).max(0.0),
+        )
+    }
+
+    /// The share of `months` before the owner's 50th birthday: a Lifetime ISA takes no
+    /// subscription after it (uk.md §13.3 [S92]).
+    fn before_50(&self, owner: &PersonId, months: (YearMonth, YearMonth)) -> f64 {
+        self.people.births.get(owner).and_then(|b| b.month_reaching_age(50)).map_or(1.0, |m| share_before(months, m))
+    }
+
+    /// One subscription to an ISA or a Lifetime ISA (uk.md §13.1-§13.3): within the overall
+    /// £20,000 for all of the owner's ISAs and, for a Lifetime ISA, its £4,000 and nothing after
+    /// the 50th birthday, with the 25% bonus on what it takes. uk.md §13.2 "Model at 1.0": an
+    /// excess is reduced with a warning, so it is refused, the member's part last.
+    fn isa_contribution(
+        &self,
+        ctx: &PeriodCtx,
+        acct: &AccountView,
+        r: &ContributionRequest,
+        this_call: &mut BTreeMap<PersonId, (f64, f64)>,
+    ) -> ContributionResult {
+        let owner = acct.owner;
+        let lifetime = acct.kind.as_str() == LIFETIME_ISA;
+        let (isa_before, lisa_before) = this_call.get(owner).copied().unwrap_or((0.0, 0.0));
+        let (isa_room, lisa_room) = self.isa_rooms(ctx, owner);
+        let member = r.employee.max(0.0);
+        let employer = r.employer.max(0.0);
+        let asked = member + employer;
+        let sub = subscribe(
+            asked,
+            isa_room - isa_before,
+            lifetime.then(|| Lifetime {
+                room: lisa_room - lisa_before,
+                before_50: self.before_50(owner, r.months),
+                bonus_rate: self.figure(ctx, "lifetime_isa_bonus_rate"),
+            }),
+        );
+        this_call.insert(
+            owner.clone(),
+            (isa_before + sub.accepted, lisa_before + if lifetime { sub.accepted } else { 0.0 }),
+        );
+        let mut warnings = Vec::new();
+        if sub.after_50 > 1e-9 {
+            warnings.push(at(
+                ctx,
+                "uk.lifetime_isa_after_50",
+                owner,
+                Some(acct.id),
+                json!({ "refused": sub.after_50 }),
+            ));
+        }
+        if sub.over_limit > 1e-9 {
+            warnings.push(at(
+                ctx,
+                "uk.isa_subscription_limit_exceeded",
+                owner,
+                Some(acct.id),
+                json!({
+                    "asked": asked,
+                    "accepted": sub.accepted,
+                    "refused": sub.over_limit,
+                    "isa_limit_left": isa_room - isa_before,
+                    "lifetime_isa_limit_left": if lifetime { Some(lisa_room - lisa_before) } else { None },
+                }),
+            ));
+        }
+        let year = ctx.tax_year;
+        let mut fx = UkEffects::default();
+        if sub.accepted > 0.0 {
+            fx.isa_subscribed.push((owner.clone(), year, sub.accepted));
+            if lifetime {
+                fx.lisa_subscribed.push((owner.clone(), year, sub.accepted));
+            }
+        }
+        // The employer's money is refused first, so the member keeps as much of their own as fits.
+        let member_paid = member.min(sub.accepted);
+        ContributionResult {
+            account: r.account.clone(),
+            // §13.3: the bonus is credited in the period of the subscription.
+            to_pot: sub.accepted + sub.bonus,
+            cost_to_member: member_paid,
+            refused: sub.refused(),
+            effects: PackEffects::new(fx),
+            warnings,
+        }
+    }
+
+    /// How old the deceased was at death against 75 (uk.md §6.1): under 75 if they died before the
+    /// month of their 75th birthday (§1 point 3, §9 Q11: an age is reached in the birthday month).
+    fn died_under_75(&self, ctx: &PeriodCtx, who: &PersonId) -> bool {
+        let died = self.people.deaths.get(who).copied().unwrap_or_else(|| ctx.end.add_months(-1));
+        self.people.births.get(who).and_then(|b| b.month_reaching_age(75)).is_none_or(|m75| died < m75)
+    }
+
+    /// uk.md §19: a warning for each Scottish target that may be filled in a period outside
+    /// Scotland, naming the rest-of-UK target it holds at, or saying it is paused.
+    fn scottish_target_warnings(&self, ctx: &PeriodCtx) -> Vec<Warning> {
+        if ctx.region == Some(SCOTLAND) {
+            return Vec::new();
+        }
+        self.scottish_fills
+            .iter()
+            .filter(|f| is_scottish(&f.target) && f.overlaps(ctx.start, ctx.end))
+            .map(|f| {
+                let held_at = rest_of_uk_equivalent(&f.target).flatten();
+                Warning {
+                    code: "uk.scottish_target_outside_scotland",
+                    period: Some(ctx.period),
+                    person: f.person.clone(),
+                    account: None,
+                    data: json!({ "target": f.target, "held_at": held_at, "paused": held_at.is_none() }),
+                }
+            })
+            .collect()
+    }
+
+    /// The level a target sets on a person's income this period (uk.md §19): the allowance, a
+    /// limit on taxable income above it, or adjusted net income for the taper. `None` for
+    /// `uk.tax_free_only`, which is not a level, and for a Scottish target with no
+    /// rest-of-UK equivalent outside Scotland, which is paused.
+    fn target_level(&self, ctx: &PeriodCtx, target: &str) -> Option<Level> {
+        let scottish = ctx.region == Some(SCOTLAND);
+        // uk.md §19: outside Scotland a Scottish target holds at its rest-of-UK equivalent, or
+        // is paused (no room) where there is none.
+        let target = match rest_of_uk_equivalent(target) {
+            Some(equivalent) if !scottish => equivalent?,
+            _ => target,
+        };
+        let limit = |id: &str| self.limit(ctx, id);
+        let above = match target {
+            PERSONAL_ALLOWANCE => return Some(Level::Allowance),
+            // The Scottish basic band runs to where the intermediate rate starts (§2.7).
+            BASIC_RATE_TOP if scottish => limit("scottish_intermediate_threshold"),
+            BASIC_RATE_TOP | UK_BASIC_RATE_LIMIT => limit("basic_rate_limit"),
+            // Where the top rate (Scotland) or the additional rate starts.
+            HIGHER_RATE_TOP if scottish => limit("scottish_top_threshold"),
+            HIGHER_RATE_TOP => limit("higher_rate_limit"),
+            SCOTTISH_BASIC_TOP => limit("scottish_intermediate_threshold"),
+            SCOTTISH_INTERMEDIATE_TOP => limit("scottish_higher_threshold"),
+            SCOTTISH_HIGHER_TOP => limit("scottish_advanced_threshold"),
+            TAPER_START => return Some(Level::AdjustedNetIncome(limit("taper_threshold"))),
+            _ => return None,
+        };
+        Some(Level::AboveAllowance(above))
+    }
 }
 
 impl Rules for UkRules {
@@ -641,6 +833,15 @@ impl Rules for UkRules {
         for (account, share) in &effects.drawdown_share {
             state.drawdown_share.insert(account.clone(), *share);
         }
+        add(&mut state.isa_subscribed, &effects.isa_subscribed);
+        add(&mut state.lisa_subscribed, &effects.lisa_subscribed);
+        for (person, period, amount) in &effects.pension_taxable_drawn {
+            let entry = state.pension_taxable_drawn.entry(person.clone()).or_insert((*period, 0.0));
+            if entry.0 != *period {
+                *entry = (*period, 0.0);
+            }
+            entry.1 += amount;
+        }
     }
 
     /// Each person's lump sum allowances remaining (uk.md §3.3) and each pension's share in
@@ -665,7 +866,7 @@ impl Rules for UkRules {
                 value: (total("lump_sum_and_death_benefit_allowance") - used(&state.lsdba_used)).max(0.0),
             });
         }
-        for (account, share) in &state.drawdown_share {
+        for (account, share) in state.drawdown_share.iter().filter(|(_, share)| **share > 0.0) {
             lines.push(StateLine {
                 label_key: "Share of the pension in drawdown",
                 person: None,
@@ -676,20 +877,52 @@ impl Rules for UkRules {
         lines
     }
 
-    /// No entitlement is turned into a stream yet (#77); the run-level warnings name each one,
-    /// along with everything else the skeleton does not compute.
+    /// The State Pension and defined benefit streams, and DB lump sums, worked out in `prepare`
+    /// (uk.md §11, §12; [`crate::entitlements`]), with the run-level warnings: what the pack does not
+    /// compute.
     fn entitlement_streams(&self) -> EntitlementOutput {
-        EntitlementOutput { warnings: self.warnings.clone(), ..EntitlementOutput::default() }
+        self.entitlements.clone()
     }
 
-    fn characterise_entitlement_lump(&self, _ctx: &PeriodCtx, _lump: &EntitlementLump) -> IncomeParts {
-        IncomeParts::default()
+    /// A DB commutation lump sum (uk.md §12.4) is a PCLS: tax-free within the lump sum allowance
+    /// and the lump sum and death benefit allowance left on the day it is paid (§3.3; seam
+    /// walk-through C4), using both. The amount was already held to the applicable amount; any
+    /// part above what the allowances leave is taxed at the member's marginal rate (§3.3
+    /// "Excess"), with a warning that names the allowance. It does not trigger the MPAA (§12.4).
+    fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts {
+        let person = &lump.person;
+        let amount = if lump.amount.is_finite() { lump.amount.max(0.0) } else { 0.0 };
+        if lump.tag != DB_LUMP_SUM {
+            return parts_for(person, &[(Character::PensionTaxable, amount)]);
+        }
+        let left = self.left(ctx, person);
+        let tax_free = amount.min(left.cap());
+        let taxable = amount - tax_free;
+        let mut parts =
+            parts_for(person, &[(Character::PensionTaxFree, tax_free), (Character::PensionTaxable, taxable)]);
+        if tax_free > 0.0 {
+            parts.effects = PackEffects::new(UkEffects {
+                lsa_used: vec![(person.clone(), tax_free)],
+                lsdba_used: vec![(person.clone(), tax_free)],
+                ..UkEffects::default()
+            });
+        }
+        if taxable > 1e-9 {
+            parts.warnings.push(at(
+                ctx,
+                "uk.lump_sum_allowance_reached",
+                person,
+                None,
+                json!({ "allowance": left.binding(), "withheld": taxable, "entitlement": lump.entitlement }),
+            ));
+        }
+        parts
     }
 
     /// A workplace pension or SIPP applies the pension rules (uk.md §3.7, §5, §15; see
-    /// [`UkRules::pension_contribution`]). Other accounts take what is asked; the ISA and Lifetime
-    /// ISA rules come with #77, and the run-level warning `uk.contribution_rules_not_applied` says
-    /// so.
+    /// [`UkRules::pension_contribution`]); an ISA or Lifetime ISA its limits and bonus (§13; see
+    /// [`UkRules::isa_contribution`]). Cash savings and a general investment account have no
+    /// limits and take what is asked.
     fn contribute(
         &self,
         ctx: &PeriodCtx,
@@ -697,12 +930,17 @@ impl Rules for UkRules {
         accts: &[AccountView],
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult> {
-        // Relief given and MPAA inputs counted by earlier requests of this call, per person.
+        // Relief given and MPAA inputs counted by earlier requests of this call, per person, and
+        // ISA subscriptions the same way.
         let mut this_call = BTreeMap::new();
+        let mut isa_call = BTreeMap::new();
         req.iter()
-            .map(|r| match accts.iter().find(|a| *a.id == r.account).filter(|a| is_dc(a)) {
-                Some(acct) => self.pension_contribution(ctx, income, acct, r, &mut this_call),
-                None => {
+            .map(|r| match accts.iter().find(|a| *a.id == r.account) {
+                Some(acct) if is_dc(acct) => self.pension_contribution(ctx, income, acct, r, &mut this_call),
+                Some(acct) if matches!(acct.kind.as_str(), ISA | LIFETIME_ISA) => {
+                    self.isa_contribution(ctx, acct, r, &mut isa_call)
+                }
+                _ => {
                     let employee = r.employee.max(0.0);
                     ContributionResult {
                         account: r.account.clone(),
@@ -719,7 +957,10 @@ impl Rules for UkRules {
 
     /// The most a member can pay into a workplace pension or SIPP this period with relief: their
     /// relievable earnings left (uk.md §15.1), only their share for the months before 75 in the
-    /// year of 75 and nil after, and within the MPAA once it applies (§3.7). Employer money is left to `contribute`. Other kinds have no maximum yet (#77).
+    /// year of 75 and nil after, and within the MPAA once it applies (§3.7). Employer money is
+    /// left to `contribute`. For an ISA, the overall limit left this tax year (§13.1); for a
+    /// Lifetime ISA, the lower of that and its own limit left, and nil once the whole period is
+    /// after the 50th birthday (§13.3). Cash and a general investment account have no maximum.
     fn contribution_maximum(
         &self,
         ctx: &PeriodCtx,
@@ -727,10 +968,16 @@ impl Rules for UkRules {
         acct: &AccountView,
         months: (YearMonth, YearMonth),
     ) -> Option<f64> {
-        if !is_dc(acct) {
-            return None;
-        }
         let owner = acct.owner;
+        match acct.kind.as_str() {
+            ISA => return Some(self.isa_rooms(ctx, owner).0),
+            LIFETIME_ISA => {
+                let (isa, lisa) = self.isa_rooms(ctx, owner);
+                return Some(if self.before_50(owner, months) > 0.0 { isa.min(lisa) } else { 0.0 });
+            }
+            _ if !is_dc(acct) => return None,
+            _ => {}
+        }
         let before_75 = self
             .people
             .births
@@ -798,7 +1045,14 @@ impl Rules for UkRules {
                 let tax_free = acct.kind.as_str() == BENEFICIARY_DRAWDOWN
                     && acct.pack.0.get("tax_free").and_then(Value::as_bool) == Some(true);
                 let character = if tax_free { Character::TaxFree } else { Character::PensionTaxable };
-                parts_for(owner, &[(character, gross)])
+                let mut parts = parts_for(owner, &[(character, gross)]);
+                if !tax_free {
+                    parts.effects = PackEffects::new(UkEffects {
+                        pension_taxable_drawn: vec![(owner.clone(), ctx.period, gross.max(0.0))],
+                        ..UkEffects::default()
+                    });
+                }
+                parts
             }
             Role::Taxable => {
                 let gain_share = match acct.cost_basis {
@@ -877,29 +1131,76 @@ impl Rules for UkRules {
         result
     }
 
-    /// Stub (#77): every account of the deceased passes to the survivor as it is, with
-    /// `uk.death_rules_not_applied`.
+    /// What passes to the survivor (uk.md §6.4). A pension, the deceased's own or one they had
+    /// inherited, becomes the survivor's beneficiary's drawdown fund: its withdrawals tax-free when
+    /// the deceased died under 75, taxable as the survivor's pension income from 75, and never a
+    /// trigger of the MPAA (§6.1, §6.2; §9 Q15). It is drawdown, not a lump sum death benefit, so
+    /// no lump sum and death benefit allowance is tested (§6.2: a beneficiary's drawdown under 75
+    /// is tax-free [S61; S65]). An ISA or Lifetime ISA passes into the survivor's first ISA, or
+    /// becomes one, as an additional permitted subscription that uses none of the survivor's own
+    /// limit and bears no Lifetime ISA charge (§6.3, §13.3 [S93]); the continuing-account phase
+    /// and the time limits are not modelled (§6.4, §10). Cash and a general investment account
+    /// pass as they are; the general investment account's cost basis at death belongs to capital
+    /// gains tax and is named as not applied. The State Pension stops at death (§11.7), and a DB
+    /// pension's survivor fraction is its stream's (§12.6).
     fn on_death(&self, ctx: &PeriodCtx, who: &PersonId, accts: &[AccountView]) -> SurvivorChanges {
-        let survivor = ctx.alive.iter().find(|p| *p != who);
-        let warnings = vec![Warning {
-            period: Some(ctx.period),
-            ..warning("uk.death_rules_not_applied", Some(who.clone()), Value::Null)
-        }];
-        let Some(survivor) = survivor else { return SurvivorChanges { warnings, ..SurvivorChanges::default() } };
+        let Some(survivor) = ctx.alive.iter().find(|p| *p != who) else { return SurvivorChanges::default() };
+        let tax_free = self.died_under_75(ctx, who);
+        let survivor_isa = accts.iter().find(|a| a.owner == survivor && a.kind.as_str() == ISA).map(|a| a.id.clone());
+        let mut fx = UkEffects::default();
+        let mut isa_passed = 0.0;
+        let mut gia = false;
         let accounts = accts
             .iter()
             .filter(|a| a.owner == who)
             .map(|a| {
-                let succession = Succession::Retitle {
+                let retitle = |kind: &str, pack: PackData| Succession::Retitle {
                     owner: survivor.clone(),
-                    kind: a.kind.clone(),
-                    pack: a.pack.clone(),
+                    kind: kind.to_owned(),
+                    pack,
                     cost_basis: None,
+                };
+                let succession = match a.kind.as_str() {
+                    DC_WORKPLACE | SIPP | BENEFICIARY_DRAWDOWN => {
+                        // The whole fund is now in the beneficiary's drawdown (§6.2).
+                        fx.drawdown_share.push((a.id.clone(), 0.0));
+                        retitle(BENEFICIARY_DRAWDOWN, PackData(json!({ "tax_free": tax_free })))
+                    }
+                    ISA | LIFETIME_ISA => {
+                        isa_passed += a.balance.max(0.0);
+                        match &survivor_isa {
+                            Some(target) => Succession::MoveInto(target.clone()),
+                            None => retitle(ISA, PackData(json!({}))),
+                        }
+                    }
+                    kind => {
+                        gia |= kind == GIA;
+                        retitle(kind, a.pack.clone())
+                    }
                 };
                 (a.id.clone(), succession)
             })
             .collect();
-        SurvivorChanges { accounts, warnings, ..SurvivorChanges::default() }
+        let mut warnings = Vec::new();
+        if isa_passed > 0.0 {
+            warnings.push(at(
+                ctx,
+                "uk.isa_passed_as_additional_subscription",
+                survivor,
+                None,
+                json!({ "from": who, "additional_permitted_subscription": isa_passed }),
+            ));
+        }
+        if gia {
+            warnings.push(at(
+                ctx,
+                "uk.death_rules_not_applied",
+                who,
+                None,
+                json!({ "not_applied": ["general_investment_account_cost_basis"] }),
+            ));
+        }
+        SurvivorChanges { accounts, effects: PackEffects::new(fx), warnings }
     }
 
     /// One pair: tax-free cash from a workplace pension or SIPP into cash savings (docs/07 §7.8;
@@ -997,19 +1298,44 @@ impl Rules for UkRules {
         }
     }
 
-    /// None yet: the targets of uk.md §19 come with #77.
+    /// The targets of uk.md §19, each a person's ([`crate::targets`]).
     fn targets(&self) -> &[TargetSpec] {
-        &[]
+        &self.targets
     }
 
+    /// How much more pension income `person` can have before reaching `target` (uk.md §19): the
+    /// level on their NSND income less what they have now, solved through the taper (§2.5), with
+    /// their gross relief-at-source contributions extending the limits and lowering adjusted net
+    /// income (§5.2) and any Marriage Allowance they transfer lowering their allowance (§16.3).
+    /// `uk.tax_free_only` is the tax-free cash the lump sum allowances leave (§3.3, §3.4) until a
+    /// withdrawal this period has paid taxable pension income, when it is nil: a drawdown pays its
+    /// tax-free cash first, so the first taxable pound marks the end of it. Every target is a
+    /// person's; asked for the household, there is no room.
     fn target_room(
         &self,
-        _ctx: &PeriodCtx,
-        _target: &TargetId,
-        _person: Option<&PersonId>,
-        _income: &IncomeBreakdown,
+        ctx: &PeriodCtx,
+        target: &TargetId,
+        person: Option<&PersonId>,
+        income: &IncomeBreakdown,
     ) -> f64 {
-        0.0
+        let Some(person) = person else { return 0.0 };
+        if target.as_str() == TAX_FREE_ONLY {
+            let drawn = ctx
+                .state
+                .get::<UkState>()
+                .and_then(|s| s.pension_taxable_drawn.get(person))
+                .filter(|(period, _)| *period == ctx.period)
+                .map_or(0.0, |(_, amount)| *amount);
+            return if drawn > 1e-9 { 0.0 } else { self.left(ctx, person).cap() };
+        }
+        let Some(level) = self.target_level(ctx, target) else { return 0.0 };
+        let year = self.year(ctx, income);
+        let Some(i) = year.people.iter().position(|p| p == person) else { return 0.0 };
+        let Some(inc) = year.incomes.get(i) else { return 0.0 };
+        // The Marriage Allowance the person transfers this year, as the tax computes it.
+        let household = income_tax::household(&year.figures, &year.incomes, year.marriage);
+        let transferred = household.people.get(i).map_or(0.0, |t| t.marriage_transferred);
+        room_to(&year.figures, inc, transferred, level)
     }
 
     /// The cliffs of the period's settled income (docs/07 §6.3), each with the amount by which
@@ -1061,6 +1387,7 @@ impl Rules for UkRules {
             }
         }
         warnings.extend(self.pension_tests(ctx, &year));
+        warnings.extend(self.scottish_target_warnings(ctx));
         PeriodEnd { warnings, ..PeriodEnd::default() }
     }
 }

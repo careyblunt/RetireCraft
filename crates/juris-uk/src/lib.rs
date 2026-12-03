@@ -4,24 +4,30 @@
 //! The skeleton (#74) gives the regions, account and entitlement kinds with their schemas, the
 //! built-in figures for 2026/27 and the scheduled changes already in law, the milestones, and the
 //! access ages that go with them. Income tax (#75) is in [`income_tax`], pensions (#76) in
-//! [`pensions`]. Capital gains tax, the State Pension, defined benefit schemes, ISAs and death
-//! (#77) and annuity purchase (#112) follow. Until they do, the pack says so in every run (AGENTS.md rule 15):
-//! see [`rules`].
+//! [`pensions`]; the State Pension and defined benefit schemes (#77) in [`entitlements`], ISAs in
+//! [`isas`], the fill targets in [`targets`], and death in [`rules`]. Capital gains tax and
+//! property sales (the rest of #77) and annuity purchase (#112) follow. Until they do, the pack
+//! says so in every run (AGENTS.md rule 15): see [`rules`].
 #![warn(missing_docs)]
 
 pub mod book;
 pub mod data;
+pub mod entitlements;
 pub mod figures;
 pub mod income_tax;
+pub mod isas;
 pub mod kinds;
 pub mod milestones;
 pub mod pensions;
 pub mod rules;
+pub mod targets;
 
+use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule};
 use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::plan::{Plan, PlanAccount};
+use retirecraft_core::model::policy::ConversionRule;
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::model::stream::StreamBoundary;
+use retirecraft_core::model::stream::{StreamBoundary, Who};
 use retirecraft_core::{Character, YearMonth};
 use retirecraft_core::{
     EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
@@ -34,7 +40,7 @@ use crate::data::{check, issue};
 use crate::figures::BUILT_IN_YEAR;
 pub use crate::figures::{PACK_ID, UkFigures};
 use crate::kinds::{
-    DC_WORKPLACE, DEFINED_BENEFIT, GIA, LIFETIME_ALLOWANCE_USED, MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
+    DC_WORKPLACE, DEFINED_BENEFIT, GIA, LIFETIME_ALLOWANCE_USED, LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
 };
 use crate::milestones::{FISCAL, MIN_PENSION_AGE};
 use crate::pensions::Method;
@@ -162,6 +168,64 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
         .collect()
 }
 
+/// When a Lifetime ISA that holds nothing at the plan's start first takes a payment, against its
+/// holder's 40th birthday month (uk.md §13.3 [S92]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LisaFirstPayment {
+    /// Not a Lifetime ISA, not empty, no payments, or a payment before 40.
+    Allowed,
+    /// Every planned payment is on or after the 40th birthday month.
+    AtOrAfter40,
+    /// None is known to be before 40, and some payment's month rests on the timeline: an
+    /// employer's contributions, a boundary such as retirement or a milestone, or regular
+    /// contributions an event scales, which a pause could move to 40 or later.
+    Unknown,
+}
+
+fn lisa_first_payment(plan: &Plan, a: &PlanAccount) -> LisaFirstPayment {
+    if a.account.kind != LIFETIME_ISA {
+        return LisaFirstPayment::Allowed;
+    }
+    let Some(person) = plan.people.iter().find(|p| p.person.id == a.account.owner) else {
+        return LisaFirstPayment::Allowed;
+    };
+    let balance = a.account.observations.iter().filter(|o| o.as_of <= plan.start).max_by_key(|o| o.as_of);
+    let Some(forty) = person.person.birth.month_reaching_age(40) else { return LisaFirstPayment::Allowed };
+    if balance.is_some_and(|o| o.balance > 0.0) {
+        return LisaFirstPayment::Allowed;
+    }
+    let month_of = |b: &StreamBoundary| match b {
+        StreamBoundary::PlanStart => Some(plan.start),
+        StreamBoundary::Date(m) => Some((*m).max(plan.start)),
+        StreamBoundary::AtAge(Who::Person(who), age) if *who == a.account.owner => {
+            person.person.birth.month_reaching_age(*age).map(|m| m.max(plan.start))
+        }
+        _ => None,
+    };
+    // An event that scales this account's contributions may pause them, so their first payment
+    // is known only on the timeline.
+    let scaled = plan
+        .events
+        .iter()
+        .flat_map(|e| &e.effects)
+        .any(|f| matches!(f, Effect::ScaleContribution { account, .. } if *account == a.account.id));
+    let starts: Vec<Option<YearMonth>> = a
+        .policy
+        .contributions
+        .iter()
+        .map(|c| if scaled { None } else { month_of(&c.start) })
+        .chain(a.policy.one_time.iter().map(|o| month_of(&o.date)))
+        .chain(a.policy.employer.iter().map(|_| None))
+        .collect();
+    if starts.is_empty() || starts.iter().flatten().any(|m| *m < forty) {
+        LisaFirstPayment::Allowed
+    } else if starts.iter().any(Option::is_none) {
+        LisaFirstPayment::Unknown
+    } else {
+        LisaFirstPayment::AtOrAfter40
+    }
+}
+
 /// Whether the plan is ever in Scotland (uk.md §2.7).
 fn ever_scottish(plan: &Plan) -> bool {
     plan.jurisdiction.region.as_deref() == Some(SCOTLAND) || plan.moves.iter().any(|m| m.region == SCOTLAND)
@@ -257,8 +321,87 @@ impl UkPack {
                 }
             }
         }
-        if let Err(found) = Book::new(figs, |_| 1.0, false, plan.start.year) {
-            issues.extend(found);
+        match Book::new(figs, |_| 1.0, false, plan.start.year) {
+            Err(found) => issues.extend(found),
+            // uk.md §11.3, §12.4, §12.5: what the law refuses in the entitlements.
+            Ok(_) => issues.extend(entitlements::problems(plan, &Self::age_book(plan, figs))),
+        }
+        issues.extend(Self::lisa_problems(plan));
+        issues.extend(Self::tax_free_only_problems(plan));
+        issues.extend(Self::scottish_target_problems(plan));
+        issues
+    }
+
+    /// A Lifetime ISA that holds nothing at the plan's start and whose first planned payment is on
+    /// or after its holder's 40th birthday month: the first payment must be made before 40
+    /// (uk.md §13.3 [S92]), so it can't be opened. Where the first payment can't be placed
+    /// without the timeline, `run_warnings` says so instead.
+    fn lisa_problems(plan: &Plan) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        for (i, a) in plan.accounts.iter().enumerate() {
+            if lisa_first_payment(plan, a) == LisaFirstPayment::AtOrAfter40 {
+                issues.push(issue(
+                    "lifetime_isa_opened_after_40",
+                    &format!("accounts[{i}].account"),
+                    "A Lifetime ISA needs its first payment before its holder is 40".to_owned(),
+                ));
+            }
+        }
+        issues
+    }
+
+    /// uk.md §19: a Scottish target needs a Scottish taxpayer in some period of the plan.
+    fn scottish_target_problems(plan: &Plan) -> Vec<Issue> {
+        if ever_scottish(plan) {
+            return Vec::new();
+        }
+        let mut rules = Vec::new();
+        if let DrawdownPolicy::Phased(phases) = &plan.drawdown {
+            for (i, phase) in phases.iter().enumerate() {
+                if let PhaseRule::FillTarget { target, .. } = &phase.rule {
+                    rules.push((format!("drawdown.phases[{i}].rule"), target));
+                }
+            }
+        }
+        for (i, c) in plan.conversions.iter().enumerate() {
+            if let ConversionRule::FillTarget { target, .. } = &c.rule {
+                rules.push((format!("conversions[{i}].rule"), target));
+            }
+        }
+        rules
+            .into_iter()
+            .filter(|(_, target)| targets::is_scottish(target))
+            .map(|(path, target)| {
+                let message = format!("`{target}` applies only to a Scottish taxpayer, and no one in this plan is one");
+                issue("scottish_target_not_scottish_taxpayer", &path, message)
+            })
+            .collect()
+    }
+
+    /// A phase that fills `uk.tax_free_only` from a pension taken as uncrystallised funds pension
+    /// lump sums: a quarter of each is tax-free and the rest taxable, so no withdrawal is tax-free
+    /// only (uk.md §3.5, §19; seam walk-through S7).
+    fn tax_free_only_problems(plan: &Plan) -> Vec<Issue> {
+        let DrawdownPolicy::Phased(phases) = &plan.drawdown else { return Vec::new() };
+        let mut issues = Vec::new();
+        for (i, phase) in phases.iter().enumerate() {
+            let PhaseRule::FillTarget { target, person } = &phase.rule else { continue };
+            if target != targets::TAX_FREE_ONLY {
+                continue;
+            }
+            for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
+                let ufpls = a.policy.pack.0.get("access_method").and_then(Value::as_str) == Some("ufpls");
+                if ufpls && person.as_ref().is_none_or(|p| *p == a.account.owner) {
+                    issues.push(issue(
+                        "tax_free_only_with_ufpls",
+                        &format!("drawdown.phases[{i}].rule"),
+                        format!(
+                            "`{}` pays uncrystallised funds pension lump sums, which are never tax-free only",
+                            a.account.id
+                        ),
+                    ));
+                }
+            }
         }
         issues
     }
@@ -306,29 +449,18 @@ impl UkPack {
         if !plan.annuities.is_empty() {
             out.push(warning("uk.pension_rules_not_applied", None, json!({ "not_applied": ["annuity_purchase"] })));
         }
-        // Contributions are credited as asked: no ISA subscription limit (uk.md §13.1) and no
-        // Lifetime ISA bonus or limit (§13.3) yet.
-        let asks = |a: &PlanAccount| {
-            !a.policy.contributions.is_empty() || !a.policy.one_time.is_empty() || a.policy.employer.is_some()
-        };
-        if plan.accounts.iter().any(asks) {
-            out.push(warning(
-                "uk.contribution_rules_not_applied",
-                None,
-                json!({ "not_applied": ["isa_annual_limit", "lifetime_isa_bonus", "lifetime_isa_limits"] }),
-            ));
-        }
         // R18: the scenario assumes frozen thresholds stay frozen after the freeze in law ends
         // (uk.md §2.12).
         if held_after_freeze(plan) {
             out.push(warning("uk.thresholds_held_after_freeze", None, json!({})));
         }
-        for e in &plan.entitlements {
-            out.push(warning(
-                "uk.entitlement_not_modelled",
-                Some(e.entitlement.owner.clone()),
-                json!({ "entitlement": e.entitlement.id, "kind": e.entitlement.kind }),
-            ));
+        // uk.md §13.3 [S92]: an empty Lifetime ISA whose first payment the pack can't place
+        // without the timeline, so can't tell whether it comes before its holder is 40.
+        for a in plan.accounts.iter().filter(|a| lisa_first_payment(plan, a) == LisaFirstPayment::Unknown) {
+            out.push(Warning {
+                account: Some(a.account.id.clone()),
+                ..warning("uk.lifetime_isa_first_payment_unknown", Some(a.account.owner.clone()), json!({}))
+            });
         }
         // uk.md §3.1, §9 Q7: someone aged 55 or 56 on 6 April 2028.
         for m in milestones.iter().filter(|m| m.code == MIN_PENSION_AGE && !m.changes.is_empty()) {
@@ -454,7 +586,11 @@ impl Jurisdiction for UkPack {
                 .collect(),
             marriage: marriage(plan),
         };
-        let warnings = Self::run_warnings(plan, figs, &milestones::milestones(plan, &book));
-        Ok(Box::new(UkRules::new(book, people, pension_accounts(plan), warnings)))
+        // uk.md §11, §12: the entitlements as streams and lump sums, after the run's warnings.
+        let mut entitlements = entitlements::build(plan, &book, &curve);
+        let mut warnings = Self::run_warnings(plan, figs, &milestones::milestones(plan, &book));
+        warnings.append(&mut entitlements.warnings);
+        entitlements.warnings = warnings;
+        Ok(Box::new(UkRules::new(book, people, pension_accounts(plan), entitlements, targets::scottish_fills(plan))))
     }
 }
