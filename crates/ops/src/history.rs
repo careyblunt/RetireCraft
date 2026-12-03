@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use crate::error::OpError;
 use crate::project::RunControl;
 use crate::session::Session;
+use crate::warning::{OpWarning, with_warnings};
 
 /// `undo`.
 pub const UNDO: &str = "undo";
@@ -62,16 +63,27 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
         .map(|s| json!({ "household": s.household, "written": s.written, "warnings": s.warnings }))
         .collect();
     // Saving everything also writes the figures files changed in the session (§8.1); saving one household does not.
-    let figures: Vec<Value> = if args.household.is_none() {
-        session
-            .save_figures()?
-            .into_iter()
-            .map(|f| json!({ "pack": f.pack, "tax_year": f.tax_year, "exists": f.exists }))
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Ok(if figures.is_empty() { json!({ "saved": saved }) } else { json!({ "saved": saved, "figures": figures }) })
+    // Households already written stay written if a figures file then fails, so the result says what was saved and
+    // carries the failure as the warning `figures_not_saved`; the failure is the error only when nothing was saved.
+    let (figures, failed) = if args.household.is_none() { session.save_figures_partly() } else { (Vec::new(), None) };
+    let figures: Vec<Value> =
+        figures.into_iter().map(|f| json!({ "pack": f.pack, "tax_year": f.tax_year, "exists": f.exists })).collect();
+    let mut warnings = Vec::new();
+    if let Some(error) = failed {
+        if saved.is_empty() && figures.is_empty() {
+            return Err(error);
+        }
+        warnings.push(
+            OpWarning::new(
+                "figures_not_saved",
+                format!("The changes to figures were not all saved ({error}); what is listed was saved."),
+            )
+            .with_data(json!({ "code": error.code() })),
+        );
+    }
+    let result =
+        if figures.is_empty() { json!({ "saved": saved }) } else { json!({ "saved": saved, "figures": figures }) };
+    Ok(with_warnings(result, warnings))
 }
 
 /// The schema of `undo` and `redo`.

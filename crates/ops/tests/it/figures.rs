@@ -152,6 +152,83 @@ fn a_changed_figure_is_written_by_save_and_read_by_the_next_session_and_undo_mak
     assert!(!session.is_dirty());
 }
 
+/// A store holding the sample household, and a session over it.
+fn on_disk() -> (tempfile::TempDir, Store, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+    (dir, store, session)
+}
+
+/// Writes the year's figures file by hand, as another program would, with `zero_rate_band` set to `value`.
+fn write_band_by_hand(store: &Store, year: i64, value: &Value) {
+    let revision = pack("flat").unwrap().figures().built_in(year as i32).unwrap().revision;
+    let changes = json!({"years": {year.to_string(): {"revision": revision, "zero_rate_band": value}}});
+    store.save_figures("flat", year as i32, Some(&changes)).unwrap();
+}
+
+#[test]
+fn once_saved_a_year_is_its_file_again_and_a_change_made_by_hand_is_seen() {
+    let (_dir, store, session) = on_disk();
+    let shown = figures(&session);
+    let year = first_year(&shown);
+    let built_in = shown["years"][0]["built_in"]["zero_rate_band"].clone();
+    set_band(&session, json!(0.0)).unwrap();
+    let with_zero = project(&session);
+    call(&session, "save", json!({})).unwrap();
+
+    write_band_by_hand(&store, year, &built_in);
+    let shown = figures(&session);
+    assert_eq!(shown["years"][0]["changes"]["zero_rate_band"], built_in, "the file, not the session's copy");
+    let run = project(&session);
+    assert_ne!(run, with_zero);
+    assert_eq!(run, project(&Session::new(store.clone())), "as a new session sees it");
+
+    // The journal was made against the file as saved, so it is dropped rather than replayed over the new one.
+    assert!(matches!(call(&session, "undo", json!({})), Err(OpError::NothingToUndo)));
+    // An edit starts from the new file, and its save is not refused as changed on disk.
+    set_band(&session, json!(0.0)).unwrap();
+    call(&session, "save", json!({})).unwrap();
+    assert_eq!(project(&Session::new(store)), with_zero);
+}
+
+#[test]
+fn a_year_undone_back_to_no_file_reads_a_file_made_afterwards() {
+    let (_dir, store, session) = on_disk();
+    let year = first_year(&figures(&session));
+    set_band(&session, json!(0.0)).unwrap();
+    let with_zero = project(&session);
+    call(&session, "undo", json!({})).unwrap();
+    assert!(!session.is_dirty());
+
+    write_band_by_hand(&store, year, &json!(0.0));
+    assert_eq!(figures(&session)["years"][0]["changes"]["zero_rate_band"], 0.0);
+    assert_eq!(project(&session), with_zero, "the run reads the new file");
+    assert!(matches!(call(&session, "redo", json!({})), Err(OpError::NothingToRedo)), "the journal is stale");
+}
+
+#[test]
+fn a_save_that_fails_on_figures_after_saving_a_household_says_what_was_saved() {
+    let (_dir, store, session) = on_disk();
+    let year = first_year(&figures(&session));
+    let before = sample::household().unwrap();
+    let mut account = serde_json::to_value(&before.accounts[0]).unwrap();
+    account["id"] = json!("another");
+    call(&session, "add_account", json!({"household": sample::ID, "account": account})).unwrap();
+    set_band(&session, json!(0.0)).unwrap();
+    write_band_by_hand(&store, year, &json!(1.0));
+
+    let saved = call(&session, "save", json!({})).unwrap();
+    assert_eq!(saved["saved"][0]["household"], sample::ID, "the household that was written is listed");
+    let warning = saved["warnings"].as_array().unwrap().iter().find(|w| w["code"] == "figures_not_saved").unwrap();
+    assert_eq!(warning["data"]["code"], "changed_on_disk");
+    assert!(session.is_dirty(), "the figures change is still unsaved");
+    assert!(Session::new(store).household(sample::ID).unwrap().accounts.len() > before.accounts.len());
+    // With nothing saved, the failure is the error.
+    assert_eq!(call(&session, "save", json!({})).unwrap_err().code(), "changed_on_disk");
+}
+
 #[test]
 fn a_figures_file_that_changed_on_disk_is_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
@@ -199,8 +276,26 @@ fn a_history_imports_from_text_or_a_file_as_what_backtest_takes() {
     let file = dir.path().join("returns.csv");
     std::fs::write(&file, CSV).unwrap();
     let from_file = call(&session, "import_history", json!({"path": file, "source": "my returns"})).unwrap();
-    assert_eq!(from_file["years"], text["years"]);
-    assert_eq!(from_file["source"], "my returns");
+    assert_eq!(from_file["history"]["years"], text["history"]["years"]);
+    assert_eq!(from_file["history"]["source"], "my returns");
+}
+
+#[test]
+fn an_imported_history_goes_to_backtest_as_it_is() {
+    let session = session();
+    let imported = call(&session, "import_history", json!({"csv": CSV, "source": "my returns"})).unwrap();
+    let share = 0.6;
+    let shares = json!({
+        "very_aggressive": share, "aggressive": share, "moderate": share, "conservative": share, "very_conservative": share
+    });
+    let tested = call(
+        &session,
+        "backtest",
+        json!({"household": sample::ID, "scenario": sample::SCENARIO, "history": imported["history"], "stock_share": shares}),
+    )
+    .unwrap();
+    assert_eq!(tested["result"]["source"], "my returns");
+    assert_eq!(tested["result"]["cohorts"].as_array().unwrap().len() as u64, imported["count"].as_u64().unwrap());
 }
 
 #[test]
