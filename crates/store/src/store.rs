@@ -60,7 +60,8 @@ pub struct FiguresFile {
     pub tax_year: i32,
     /// Where it is.
     pub path: PathBuf,
-    /// Its text, for the pack to read (`FiguresSource::parse_overrides`): the store knows no pack's figures.
+    /// Its content as JSON text, `schema_version` left out, for the pack to read (`FiguresSource::parse_overrides`):
+    /// the store knows no pack's figures.
     pub text: String,
 }
 
@@ -285,12 +286,21 @@ impl Store {
         Ok(existing.into_iter().take(surplus).map(|(_, path)| path).collect())
     }
 
-    /// The user's figures files for the pack `pack`, in tax-year order. Each is read as a household file is, at most
-    /// [`MAX_FILE_BYTES`] and never through a link. A folder that does not exist yet holds none, and a file whose name
-    /// is not `<pack>-<year>.yaml` is not one of them.
+    /// The user's figures files for the pack `pack`, in tax-year order. Each is read with the household reader's
+    /// guards ([`format::decode_figures`]), at most [`MAX_FILE_BYTES`] and never through a link, and a `figures` folder
+    /// that is a link is refused. A folder that does not exist yet holds none, and a file whose name is not
+    /// `<pack>-<year>.yaml`, with the year in digits and no leading zero, is not one of them.
     pub fn figures_files(&self, pack: &str) -> Result<Vec<FiguresFile>, StoreError> {
         check_id(pack)?;
         let dir = self.root.join("figures");
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if guard::is_link(&meta) || !meta.is_dir() => {
+                return Err(StoreError::NotRegular { path: dir });
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(StoreError::io(dir, e)),
+        }
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -302,7 +312,7 @@ impl Store {
             .filter_map(|entry| {
                 let path = entry.path();
                 let year = path.file_name()?.to_str()?.strip_prefix(&prefix)?.strip_suffix(".yaml")?;
-                if year.is_empty() || !year.bytes().all(|b| b.is_ascii_digit()) {
+                if year.is_empty() || year.starts_with('0') || !year.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
                 Some((year.parse::<i32>().ok()?, path))
@@ -320,6 +330,7 @@ impl Store {
                 column: None,
                 message: "the file is not UTF-8 text".to_owned(),
             })?;
+            let text = format::decode_figures(&text, &path)?;
             files.push(FiguresFile { tax_year, path, text });
         }
         Ok(files)

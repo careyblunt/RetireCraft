@@ -1092,6 +1092,60 @@ fn a_contribution_pause_stops_the_member_and_the_match() {
     assert_close(p0.employer, 2_000.0, "only the fixed share");
 }
 
+/// A `PackMaximum` rule into a pension with a match of half the member's percentage up to 5%, on a
+/// salary of 40,000, starting at `start`, with `effects` from the plan's start (#69).
+fn pack_maximum_plan(start: StreamBoundary, effects: Vec<Effect>) -> Plan {
+    let mut plan = percent_plan(0.05, effects);
+    if let Some(pension) = plan.accounts.first_mut() {
+        pension.policy.employer = Some(EmployerRule {
+            fixed_percent: 0.0,
+            tiers: vec![MatchTier { employee_percent: 0.05, match_percent: 0.5 }],
+        });
+        pension.policy.contributions = vec![Contribution {
+            id: "most".into(),
+            name: "most".into(),
+            rule: ContributionRule::PackMaximum,
+            start,
+            end: StreamBoundary::PlanEnd,
+        }];
+    }
+    plan
+}
+
+fn member(s: &PeriodSnapshot) -> f64 {
+    s.contributions - s.employer
+}
+
+/// `PackMaximum` asks the pack for the member's maximum (the flat pack: the owner's earnings) and
+/// treats it as the member's amount: it lands, the match follows it, a pause stops it and a rule
+/// that starts mid-year asks for less (#69).
+#[test]
+fn a_pack_maximum_rule_pays_in_the_pack_s_maximum_like_any_other_amount() {
+    let pack = FlatPack::new();
+    let whole = run(&pack, &pack_maximum_plan(StreamBoundary::PlanStart, vec![])).expect("the plan runs");
+    let p0 = &whole.periods[0];
+    assert!(member(p0) > 0.0, "the member pays in");
+    assert!(p0.balances["pension"] > 0.0, "and it lands");
+    assert!(p0.employer > 0.0, "the match follows the member's amount");
+    assert!(!codes(&whole).contains(&"contribution.pack_maximum_unsupported"));
+
+    let paused = run(&pack, &pack_maximum_plan(StreamBoundary::PlanStart, vec![scale_pension(0.0)])).expect("runs");
+    assert_eq!(member(&paused.periods[0]), 0.0, "a pause stops it");
+    assert_eq!(paused.periods[0].employer, 0.0, "and the match");
+
+    let later = run(&pack, &pack_maximum_plan(StreamBoundary::Date(ym(2026, 7)), vec![])).expect("the plan runs");
+    let part = member(&later.periods[0]);
+    assert!(part > 0.0 && part < member(p0), "half a year asks for less: {part} of {}", member(p0));
+}
+
+/// A pack with no maximum for the account says so, and the rule pays nothing (R5).
+#[test]
+fn a_pack_maximum_the_pack_cannot_give_is_a_warning_not_a_contribution() {
+    let projection = run(&ledger(), &pack_maximum_plan(StreamBoundary::PlanStart, vec![])).expect("the plan runs");
+    assert!(codes(&projection).contains(&"contribution.pack_maximum_unsupported"), "{:?}", codes(&projection));
+    assert_eq!(member(&projection.periods[0]), 0.0);
+}
+
 /// An owner past retirement gets no employer share, even with earnings from a bridge job (ported
 /// from eelozano's `prorate(owner) <= 0`).
 #[test]

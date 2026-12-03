@@ -13,6 +13,8 @@ retirecraft-core = { workspace = true }
 # craft-atomic: every write goes through it (docs/07 §8.2).
 craft = { workspace = true, default-features = false, features = ["atomic"] }
 serde = { workspace = true }
+# A figures file is handed to its pack as JSON text (docs/07 §8.2).
+serde_json = { workspace = true }
 serde_yaml_ng = { workspace = true }
 # Walks a file as YAML events to refuse anchors and aliases before anything is expanded.
 saphyr-parser = { workspace = true }
@@ -23,7 +25,6 @@ thiserror = { workspace = true }
 
 [dev-dependencies]
 craft-testkit = { workspace = true }
-serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use craft_testkit::hostile::{HammerConfig, hammer};
-use retirecraft_store::format::{decode, encode};
+use retirecraft_store::format::{decode, decode_figures, encode};
 
 use crate::support::household;
 
@@ -51,4 +51,16 @@ fn deep_nesting_and_alias_bombs_are_refused_not_followed() {
     assert_ne!(planted, small, "the bomb was not planted");
     assert!(decode(&planted, Path::new("bomb.yaml")).is_err(), "an alias bomb in a pack value was read");
     parse(planted.as_bytes());
+}
+
+#[test]
+fn damaged_figures_files_never_panic() {
+    let seed =
+        "schema_version: 1\nyears:\n  2026:\n    revision: 1\n    zero_rate_band: 5000.5\n  2027: {revision: 2}\n";
+    hammer(&HammerConfig::new("retirecraft-store figures yaml", 400), seed.as_bytes(), |bytes| {
+        let text = String::from_utf8_lossy(bytes);
+        if let Ok(json) = decode_figures(&text, Path::new("flat-2026.yaml")) {
+            assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok(), "the pack is handed JSON");
+        }
+    });
 }

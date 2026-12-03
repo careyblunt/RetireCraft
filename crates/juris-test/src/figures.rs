@@ -102,7 +102,8 @@ impl FiguresSource for FlatFigures {
 
     /// The built-in year with the user's zero-rate band in place of its own. Changes made against
     /// another revision keep the user's value, with a `flat.figures_revised` warning that carries
-    /// both values.
+    /// both values, unless the user's value is the built-in one. A year with no change to its band
+    /// comes back with the built-in data as it is.
     fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>> {
         let path = format!("years.{}", built.tax_year);
         let own = FigureData::parse(&built.data, "figures");
@@ -113,9 +114,9 @@ impl FiguresSource for FlatFigures {
                 return Err(own.err().into_iter().flatten().chain(change.err().into_iter().flatten()).collect());
             }
         };
-        let band = change.zero_rate_band.unwrap_or(own.zero_rate_band);
+        let Some(band) = change.zero_rate_band else { return Ok((built.clone(), Vec::new())) };
         let mut warnings = Vec::new();
-        if change.revision != built.revision && change.zero_rate_band.is_some() {
+        if change.revision != built.revision && band != own.zero_rate_band {
             warnings.push(Warning {
                 code: "flat.figures_revised",
                 period: None,
@@ -131,7 +132,10 @@ impl FiguresSource for FlatFigures {
                 }),
             });
         }
-        let data = PackData(json!({ "zero_rate_band": band }));
+        let mut data = built.data.clone();
+        if let Some(map) = data.0.as_object_mut() {
+            map.insert("zero_rate_band".to_owned(), json!(band));
+        }
         Ok((Figures { data, ..built.clone() }, warnings))
     }
 

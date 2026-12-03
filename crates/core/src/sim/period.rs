@@ -787,7 +787,7 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
         let active = overlap_fraction(p.start, p.end, c.start, c.end);
         let scale = factor(&account.id, from, to);
         if let (ContributionRule::PackMaximum, Some(m)) = (&c.rule, maximum.get_mut(c.account)) {
-            // The pack knows the amount; the request carries the share of the period asked for.
+            // The pack knows the amount; the share of it asked for is worked out below.
             *m += scale * active;
         }
         let amount = scale
@@ -812,10 +812,31 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
             *s = Some(s.map_or((from, last), |(a, b)| (a.min(from), b.max(last))));
         }
     }
+    // `PackMaximum` rules: the pack's maximum for the account, its owner and the months the rules
+    // were active, times the share asked for, joins the member's amount before the match.
+    for (i, a) in plan.accounts.iter().enumerate() {
+        let share = maximum.get(i).copied().unwrap_or(0.0);
+        let Some(window) = span.get(i).copied().flatten() else { continue };
+        if share <= 0.0 || !share.is_finite() {
+            continue;
+        }
+        let Some(view) = st.accounts.iter().find(|d| d.id == a.account.id).map(DrawAccount::view) else { continue };
+        match run.rules.contribution_maximum(&co.ctx(&st.state), &acc.income, &view, window) {
+            Some(most) if most.is_finite() => {
+                if let Some(e) = employee.get_mut(i) {
+                    *e += share * most.max(0.0);
+                }
+            }
+            _ => {
+                let mut w = warning("contribution.pack_maximum_unsupported", Some(p.index), serde_json::Value::Null);
+                w.account = Some(a.account.id.clone());
+                push_warning(&mut st.warnings, w);
+            }
+        }
+    }
     let mut requests = Vec::new();
     for (i, a) in plan.accounts.iter().enumerate() {
         let employee_amount = employee.get(i).copied().unwrap_or(0.0);
-        let pack_maximum = maximum.get(i).copied().unwrap_or(0.0).max(0.0);
         let window = span.get(i).copied().flatten();
         let mut employer = 0.0;
         if let Some(rule) = &a.policy.employer {
@@ -826,12 +847,11 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
                 employer = share * salary;
             }
         }
-        if employee_amount + employer > 0.0 || pack_maximum > 0.0 {
+        if employee_amount + employer > 0.0 {
             requests.push(ContributionRequest {
                 account: a.account.id.clone(),
                 employee: employee_amount,
                 employer,
-                pack_maximum,
                 months: window.unwrap_or((p.start, p.end.add_months(-1))),
             });
         }

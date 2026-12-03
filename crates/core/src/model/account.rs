@@ -127,10 +127,11 @@ pub enum ContributionRule {
         /// How it grows.
         growth: GrowthRule,
     },
-    /// The most the pack's law allows for this account and its owner (#69). The core asks for it
-    /// through `ContributionRequest::pack_maximum`; the pack's `contribute` starts the request at
-    /// its maximum, then applies its limits and relief as usual. An employer match takes no
-    /// account of it, since the core does not know the amount.
+    /// The most the pack's law lets the member pay into this account (#69). The core asks the pack
+    /// for it (`Rules::contribution_maximum`) and adds it to the member's amount before the
+    /// employer match, so events and the match apply as to any other rule; `contribute` then
+    /// applies the pack's limits and relief as usual. A pack with no maximum for the account gives
+    /// a warning, and the rule contributes nothing.
     PackMaximum,
 }
 

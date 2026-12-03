@@ -144,12 +144,6 @@ pub struct ContributionRequest {
     pub employee: f64,
     /// The employer's gross amount for the period, after event scaling.
     pub employer: f64,
-    /// The share of the pack's maximum the member asks for on top of `employee`, from a
-    /// `PackMaximum` rule (#69): 1 for the whole period, less when the rule starts or ends inside
-    /// it or an event scales it, and 0 when no such rule applies. The pack works out its maximum
-    /// for the account, its owner and the period, adds this share of it to `employee`, then
-    /// applies its limits and relief as usual.
-    pub pack_maximum: f64,
     /// The first and last months of the period in which it accrued (C2).
     pub months: (YearMonth, YearMonth),
 }
@@ -371,6 +365,25 @@ pub trait Rules: Send + Sync {
         accts: &[AccountView],
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult>;
+    /// The member's own maximum contribution to `acct` for the months `months` (first and last) of
+    /// this period, not counting employer money, for a `PackMaximum` rule (#69). Pure (R3). The core
+    /// asks only for an account with a `PackMaximum` rule active in the period, and adds the
+    /// rule's share of it to the member's amount before the employer match and `contribute`. The
+    /// share is 1 for a whole period, less when the rule covers part of it, and scaled by any
+    /// `ScaleContribution` factor; shares of two rules add, so the sum can exceed 1. Limits that
+    /// cover employer money too, and every other limit, stay in `contribute`, which refuses any
+    /// excess. `None`, the default, means the pack has no maximum for the account: the core warns
+    /// (`contribution.pack_maximum_unsupported`) and the rule contributes nothing.
+    fn contribution_maximum(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        acct: &AccountView,
+        months: (YearMonth, YearMonth),
+    ) -> Option<f64> {
+        let _ = (ctx, income, acct, months);
+        None
+    }
     /// Withdrawals the law requires this period (§7.1 step 4).
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     /// Whether money can come out of an account (§7.1 step 6).

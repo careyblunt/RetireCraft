@@ -113,6 +113,37 @@ pub fn decode_with(text: &str, file: &Path, current: u32, chain: &[Migration]) -
     Ok(Decoded { household, migrated_from: Some(found) })
 }
 
+/// Reads a user's figures file (docs/07 §8.1, §8.2) with the household reader's guards: the size cap, the refusal of
+/// anchors and aliases, one document, and a `schema_version` that must be there and must not be newer than this
+/// build's. Figures files have had one version so far, so an older one is refused too. Returns the rest of the file as
+/// JSON text, `schema_version` left out, for the pack's `parse_overrides`: the store knows no pack's figures.
+pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(StoreError::TooLarge { path: file.to_path_buf(), limit: MAX_FILE_BYTES });
+    }
+    refuse_anchors(text, file)?;
+    let found = peek_version(text, file)?;
+    if found > CURRENT_SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema { path: file.to_path_buf(), found, supported: CURRENT_SCHEMA_VERSION });
+    }
+    if found < CURRENT_SCHEMA_VERSION {
+        return Err(StoreError::Migration {
+            path: file.to_path_buf(),
+            from: found,
+            to: CURRENT_SCHEMA_VERSION,
+            message: format!("there is no figures file of version {found}"),
+        });
+    }
+    let value: Value = read_one(text, file, |de| typed(de, file))?;
+    let mut json = serde_json::to_value(&value).map_err(|_| {
+        parse_error(file, ".", None, "the file holds a key or value JSON cannot hold, such as a decimal key".to_owned())
+    })?;
+    if let Some(map) = json.as_object_mut() {
+        map.remove("schema_version");
+    }
+    serde_json::to_string(&json).map_err(|_| parse_error(file, ".", None, "the file cannot be read".to_owned()))
+}
+
 /// Runs the migrations from version `from` up to `to` on `value`, setting `schema_version` after each.
 pub fn migrate_value(value: &mut Value, from: u32, to: u32, chain: &[Migration]) -> Result<(), String> {
     for version in from..to {

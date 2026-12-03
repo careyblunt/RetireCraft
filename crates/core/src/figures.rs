@@ -122,7 +122,9 @@ pub trait FiguresSource: Send + Sync {
     /// One year's built-in figures with the user's changes for that year applied (#55). Issues for
     /// a figure the pack doesn't have or a value out of range. A change recorded against a revision
     /// other than `built.revision` keeps the user's value and gives a warning, so the Figures
-    /// screen can show both values (§8.2).
+    /// screen can show both values (§8.2); no warning is needed when the user's value is the
+    /// built-in one. Figures not changed come back as the same JSON as in `built.data`, so
+    /// [`figures_timeline`] can tell an edit by comparing the two.
     fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>>;
     /// How years after the last built-in year are filled (§6.4, #57).
     fn later_years(&self) -> LaterYears {
