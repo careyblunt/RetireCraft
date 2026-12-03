@@ -165,6 +165,9 @@ fn month(m: Month) -> Value {
 }
 
 /// The JSON an argument stands for: inline, or read from the file after `@`.
+///
+/// Constraint for the MCP server (#90): `@file` reads any path the process can, with no root check. MCP gets its
+/// arguments as JSON directly and must never pass them through here; a path it reads goes through its confinement.
 pub fn value(arg: &JsonArg) -> Result<Value, CliError> {
     let not_text = || CliError::Usage("a JSON argument must be UTF-8 text".to_owned());
     let text = arg.0.to_str().ok_or_else(not_text)?;

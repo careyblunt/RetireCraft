@@ -87,7 +87,7 @@ pub enum Command {
         #[command(flatten)]
         basis: Basis,
         /// `monte_carlo` (the default) or `deterministic`.
-        #[arg(long, value_name = "METHOD", value_parser = ["monte_carlo", "deterministic"])]
+        #[arg(long, value_name = "METHOD")]
         method: Option<String>,
         #[command(flatten)]
         run: Paths,
@@ -108,7 +108,7 @@ pub enum Command {
         #[arg(long, value_name = "SHARES", value_delimiter = ',')]
         band: Option<Vec<f64>>,
         /// `all` or `discretionary_only`.
-        #[arg(long, value_name = "SCOPE", value_parser = ["all", "discretionary_only"])]
+        #[arg(long, value_name = "SCOPE")]
         scope: Option<String>,
         #[command(flatten)]
         run: Paths,
@@ -202,6 +202,9 @@ pub struct Hh {
     /// The data folder that holds the households. Without it, the Documents folder's `RetireCraft`.
     #[arg(long, value_name = "DIR", env = "RETIRECRAFT_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
+    /// Accepted for scripts; the result is always JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// The data folder only.
@@ -210,6 +213,9 @@ pub struct Data {
     /// The data folder that holds the households. Without it, the Documents folder's `RetireCraft`.
     #[arg(long, value_name = "DIR", env = "RETIRECRAFT_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
+    /// Accepted for scripts; the result is always JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// A pack, given by id or as the pack of a household. `RETIRECRAFT_HOUSEHOLD` does not stand in for `--household` here.
@@ -224,6 +230,9 @@ pub struct Pk {
     /// The data folder that holds the households. Without it, the Documents folder's `RetireCraft`.
     #[arg(long, value_name = "DIR", env = "RETIRECRAFT_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
+    /// Accepted for scripts; the result is always JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Today's money or the money of each year.
@@ -241,11 +250,11 @@ pub struct Basis {
 #[derive(Debug, clap::Args)]
 pub struct Paths {
     /// The number of Monte Carlo paths, from 1 to 10,000. Without it, 1,000.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(retirecraft_ops::project::MAX_PATHS)))]
-    pub paths: Option<u32>,
+    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    pub paths: Option<i64>,
     /// The Monte Carlo seed, from 0 to 2^53 - 1. Without it, 0: the same input and seed always give the same result.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(0..=retirecraft_ops::project::MAX_SEED))]
-    pub seed: Option<u64>,
+    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    pub seed: Option<i64>,
 }
 
 /// Applying a destructive operation, which otherwise only previews.
@@ -986,11 +995,11 @@ pub struct ProjectArgs {
     #[arg(long)]
     pub nominal: bool,
     /// The number of Monte Carlo paths, from 1 to 10,000. Without it, 1,000.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(retirecraft_ops::project::MAX_PATHS)), conflicts_with = "deterministic")]
-    pub paths: Option<u32>,
+    #[arg(long, value_name = "N", allow_negative_numbers = true, conflicts_with = "deterministic")]
+    pub paths: Option<i64>,
     /// The Monte Carlo seed, from 0 to 2^53 - 1. Without it, 0: the same input and seed always give the same result.
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(0..=retirecraft_ops::project::MAX_SEED), conflicts_with = "deterministic")]
-    pub seed: Option<u64>,
+    #[arg(long, value_name = "N", allow_negative_numbers = true, conflicts_with = "deterministic")]
+    pub seed: Option<i64>,
     /// Run the one deterministic path only, without Monte Carlo.
     #[arg(long)]
     pub deterministic: bool,
@@ -1015,6 +1024,9 @@ pub struct CallArgs {
     /// The data folder that holds the households. Without it, the Documents folder's `RetireCraft`.
     #[arg(long, value_name = "DIR", env = "RETIRECRAFT_DATA_DIR")]
     pub data_dir: Option<PathBuf>,
+    /// Accepted for scripts; the result is always JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// What `tools` prints.

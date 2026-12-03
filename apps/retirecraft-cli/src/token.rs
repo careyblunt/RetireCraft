@@ -5,6 +5,11 @@
 //! change. The token is a hash of the operation, its arguments, the preview and the files the preview read: the
 //! household's file, and a pack's figures files when the preview names a pack. It stops working if the change or any of
 //! those files has changed. The MCP server's tools use the same functions.
+//!
+//! Constraints for the MCP server (#90): the token is unkeyed, a plain hash that anyone who can read the files and the
+//! preview can compute, so it guards against a stale change and is no proof that a person or a preview was ever shown;
+//! a surface that uses a token as that proof needs one keyed with a secret. A preview's `next` text names the surface's
+//! own way to apply ([`announce`]).
 
 use std::path::Path;
 
@@ -77,4 +82,29 @@ pub fn issue(store: &Store, op: &str, args: &Value, preview: &Value) -> Result<S
 
 fn internal(e: serde_json::Error) -> OpError {
     OpError::Internal(format!("a preview could not be written as JSON: {e}"))
+}
+
+/// Where a preview is shown, which decides how it says to apply it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    /// The command line: `--token` and `--confirm`.
+    Cli,
+    /// The MCP server: the `preview_token` and `confirm` arguments.
+    Mcp,
+}
+
+/// Adds `token` to the preview `preview` and rewrites its `next` text for `surface`: the registry's text names
+/// `confirm: true` and `undo`, and neither is true of a run that saves when it ends.
+pub fn announce(preview: &mut Value, token: &str, surface: Surface) {
+    let Value::Object(map) = preview else { return };
+    map.insert(TOKEN_KEY.to_owned(), Value::String(token.to_owned()));
+    let next = match surface {
+        Surface::Cli => format!(
+            "Nothing was changed. Ask the user, then run again with `--token {token}` to apply exactly this change, or              with `--confirm`. The change is saved when the command ends and cannot be undone afterwards."
+        ),
+        Surface::Mcp => format!(
+            "Nothing was changed. Ask the user, then call again with `preview_token: {token}` to apply exactly this              change, or with `confirm: true`."
+        ),
+    };
+    map.insert("next".to_owned(), Value::String(next));
 }

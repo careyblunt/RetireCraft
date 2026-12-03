@@ -12,8 +12,8 @@ use crate::error::CliError;
 use crate::request::Request;
 use crate::token;
 
-/// Runs `request` and gives the operation's result, with `saved` added when the run saved something and
-/// `preview_token` added to a preview.
+/// Runs `request` and gives the operation's result, with `saved`, `figures` and any not-saved `warnings`
+/// lifted in when the run saved something, and `preview_token` added to a preview.
 ///
 /// # Errors
 /// The operation's failure, or the CLI's own refusal.
@@ -33,9 +33,7 @@ pub fn run(request: Request) -> Result<Value, CliError> {
     // `save` is the one operation that writes by itself, and leaves nothing unsaved.
     if op != retirecraft_ops::history::SAVE && session.is_dirty() {
         let saved = retirecraft_ops::call(&session, retirecraft_ops::history::SAVE, json!({}))?;
-        if let Value::Object(map) = &mut result {
-            map.insert("saved".to_owned(), saved);
-        }
+        merge_saved(&mut result, saved);
     }
     Ok(result)
 }
@@ -61,9 +59,7 @@ fn destructive_run(
         let mut preview = preview;
         if token::is_preview(&preview) {
             let issued = token::issue(&store, op, &preview_args, &preview)?;
-            if let Value::Object(map) = &mut preview {
-                map.insert(token::TOKEN_KEY.to_owned(), Value::String(issued));
-            }
+            token::announce(&mut preview, &issued, token::Surface::Cli);
         }
         return Ok(preview);
     };
@@ -83,5 +79,23 @@ fn with_confirm(args: Value) -> Value {
             Value::Object(map)
         }
         other => other,
+    }
+}
+
+/// Puts what `save` reports into `result` at its own level: `saved`, `figures`, and the not-saved `warnings` beside the
+/// operation's own.
+fn merge_saved(result: &mut Value, saved: Value) {
+    let (Value::Object(map), Value::Object(saved)) = (result, saved) else { return };
+    for (key, value) in saved {
+        match (key.as_str(), map.get_mut("warnings")) {
+            ("warnings", Some(Value::Array(own))) => {
+                if let Value::Array(more) = value {
+                    own.extend(more);
+                }
+            }
+            _ => {
+                map.insert(key, value);
+            }
+        }
     }
 }

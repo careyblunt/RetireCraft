@@ -197,3 +197,102 @@ fn call_refuses_confirm_on_an_operation_that_is_not_destructive() {
     assert!(outcome.err.starts_with("error: bad_arguments: "), "{}", outcome.err);
     assert_eq!(household_file(root.path()), before);
 }
+
+#[test]
+fn a_value_out_of_range_is_refused_by_the_operation_as_call_refuses_it() {
+    let root = sample_root();
+    let group = run(
+        &in_root(root.path(), &["monte-carlo", "--household", "flat-sample", "--scenario", "base", "--paths", "0"]),
+        b"",
+    );
+    let call = run(
+        &in_root(
+            root.path(),
+            &["call", "monte_carlo", "--args", r#"{"household":"flat-sample","scenario":"base","paths":0}"#],
+        ),
+        b"",
+    );
+    assert_eq!(group.code, 2);
+    assert!(group.err.starts_with("error: bad_arguments: "), "{}", group.err);
+    assert_eq!((group.code, &group.err, &group.out), (call.code, &call.err, &call.out));
+}
+
+#[test]
+fn a_preview_says_how_to_apply_it_from_the_command_line() {
+    let root = sample_root();
+    clone_scenario(root.path(), "alt");
+    let preview = json(&run(&in_root(root.path(), &["scenario", "delete", "--household", "flat-sample", "alt"]), b""));
+    let next = preview["next"].as_str().unwrap();
+    assert!(next.contains("--token") && next.contains(preview["preview_token"].as_str().unwrap()), "{next}");
+    assert!(!next.contains("undo") || next.contains("cannot be undone"), "{next}");
+    assert!(!next.contains("confirm: true"), "{next}");
+}
+
+#[test]
+fn a_change_saved_by_a_run_is_reported_beside_the_result() {
+    let root = sample_root();
+    let cloned = json(&run(
+        &in_root(root.path(), &["scenario", "clone", "--household", "flat-sample", "base", "alt", "alt"]),
+        b"",
+    ));
+    assert_eq!(cloned["saved"][0]["household"], "flat-sample");
+    assert_eq!(cloned["saved"][0]["written"], true);
+}
+
+#[test]
+fn a_token_for_a_figures_reset_is_refused_after_the_figures_file_changes() {
+    let root = sample_root();
+    let figures = json(&run(&in_root(root.path(), &["figures", "get", "--pack", "flat"]), b""));
+    let year = figures["years"][0]["tax_year"].as_i64().unwrap().to_string();
+    let set = |value: &str| {
+        let outcome =
+            run(&in_root(root.path(), &["figures", "set", "--pack", "flat", "--tax-year", &year, value]), b"");
+        assert_eq!(outcome.code, 0, "{}", outcome.err);
+    };
+    set(r#"{"zero_rate_band": 1.0}"#);
+    let reset = ["figures", "reset", "--pack", "flat", "--tax-year", &year];
+    let preview = json(&run(&in_root(root.path(), &reset), b""));
+    let token = preview["preview_token"].as_str().unwrap().to_owned();
+
+    // The same figure, another value: the preview lists the same ids, the file is not the one it was made against.
+    set(r#"{"zero_rate_band": 2.0}"#);
+    let mut with_token = reset.to_vec();
+    with_token.extend(["--token", &token]);
+    let refused = run(&in_root(root.path(), &with_token), b"");
+    assert_eq!(refused.code, 1, "{}", refused.err);
+    assert!(refused.err.starts_with("error: preview_token_stale: "), "{}", refused.err);
+}
+
+/// Every file under `root` with its bytes.
+fn tree(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                files.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn a_read_only_operation_leaves_the_data_folder_as_it_was() {
+    let root = sample_root();
+    let before = tree(root.path());
+    for words in [
+        &["scenario", "list", "--household", "flat-sample"][..],
+        &["event", "timeline", "--household", "flat-sample", "--scenario", "base"],
+        &["figures", "get", "--pack", "flat"],
+        &["project", "--household", "flat-sample", "--scenario", "base", "--deterministic", "--json"],
+    ] {
+        let outcome = run(&in_root(root.path(), words), b"");
+        assert_eq!(outcome.code, 0, "{words:?}: {}", outcome.err);
+    }
+    assert_eq!(tree(root.path()), before);
+}

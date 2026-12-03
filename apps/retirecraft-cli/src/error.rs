@@ -21,7 +21,7 @@ pub enum CliError {
     /// The token is not the one a preview of this change would give now: the change or the household's file is not
     /// what it was.
     #[error(
-        "the preview token no longer matches: the change or the household's file has changed since the preview. \
+        "the preview token no longer matches: the change, or a file it read, has changed since the preview. \
          Preview again, and apply what it shows"
     )]
     PreviewChanged,
