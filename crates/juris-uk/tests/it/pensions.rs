@@ -797,9 +797,10 @@ fn uk_state_triggered(state: &PackState) -> bool {
 #[test]
 fn buying_with_the_whole_pot_leaves_nothing_in_drawdown_for_later_use() {
     // §3.6: 40% of £100,000 in drawdown, all of it bought. Nothing is left, so the share is 0. A
-    // later £10,000 withdrawal from a £50,000 pot (new money) has no drawdown fund to draw on: it
-    // is designated and takes tax-free cash of min(10,000, 50,000 / 4) = £10,000 only if the share
-    // is 0; with a stale 40% share it would find £20,000 in the fund and pay £0 tax-free.
+    // later £10,000 withdrawal from a new £50,000 pot takes tax-free cash of min(£10,000, a quarter
+    // of the uncrystallised funds, §3.4). With share 0 that is min(10,000, 50,000 / 4) = £10,000.
+    // With a stale 40% share the fund is £20,000 and the uncrystallised £30,000, so it would be
+    // min(10,000, 30,000 / 4) = £7,500.
     let facts = json!({ "crystallised": 40_000.0 });
     let r = rules_buying(json!({}), Escalation::Level, facts.clone()).unwrap();
     let mut state = r.initial_state();
@@ -809,4 +810,25 @@ fn buying_with_the_whole_pot_leaves_nothing_in_drawdown_for_later_use() {
     let later = View::new("dc", "uk.sipp", 50_000.0, json!({}));
     let parts = withdraw(r.as_ref(), &mut state, 2027, &later, 10_000.0);
     close(amount(&parts, &Character::PensionTaxFree), 10_000.0);
+}
+
+#[test]
+fn before_the_minimum_pension_age_only_funds_already_in_drawdown_can_buy() {
+    // §3.1, §9 Q7: born January 1972, 56 in 2028-29, under the NMPA of 57. £100,000 with 40% in
+    // drawdown: £40,000 may buy, with no tax-free cash; £100,000 would spend £60,000 never
+    // crystallised, so it is refused rather than shrunk.
+    let facts = json!({ "crystallised": 40_000.0 });
+    let uk = UkPack::new();
+    let mut p: Plan = plan(Some("eng"), vec![person("a", date(1972, 1, 15))]);
+    p.accounts = vec![pension("dc", "uk.sipp", facts.clone(), "drawdown")];
+    let r = uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02)).unwrap();
+    let state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
+    let alive = vec!["a".to_owned()];
+    let c = ctx(2028, &alive, &state);
+    let refused = r.annuity_purchase(&c, &pot.view(), 100_000.0, true);
+    assert_eq!(refused.err().map(|i| i.code), Some("uk.annuity_before_minimum_pension_age".to_owned()));
+    let bought = r.annuity_purchase(&c, &pot.view(), 40_000.0, true).unwrap();
+    close(bought.tax_free_cash, 0.0);
+    close(bought.premium, 40_000.0);
 }

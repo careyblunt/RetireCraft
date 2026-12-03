@@ -1296,6 +1296,14 @@ impl Rules for UkRules {
         }
         let left = self.left(ctx, owner);
         let share = self.share(ctx, from.id);
+        // uk.md §3.1, §9 Q7: while new access is closed only funds already in drawdown may pay, so
+        // asking for more than that is refused, not shrunk.
+        if !self.new_access(ctx, owner) && amount > share * from.balance.max(0.0) + 1e-6 {
+            return Err(issue(
+                "annuity_before_minimum_pension_age",
+                "Only funds already in drawdown can buy an annuity before the normal minimum pension age",
+            ));
+        }
         let p = buy_annuity(amount, from.balance, share, left, tax_free_first, self.new_access(ctx, owner));
         let mut fx = UkEffects::default();
         if p.tax_free > 0.0 {

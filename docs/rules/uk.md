@@ -350,7 +350,7 @@ The savings and property rates for 2027/28 are the law (22% / 42% / 47%) and go 
 
 The pack test in docs/07 §6.1 (milestone date = first period in which `access` changes) must allow for the middle case, where `access` changes three times. The label says it depends on the scheduled change. Figures: a `ScheduledChange { from_tax_year: 2028, figure: nmpa, value: 57 }` with [S36]; not indexed. Pack state: none.
 
-**Annuity purchase before NMPA.** `annuity_purchase` refuses (`uk.annuity_before_minimum_pension_age`) when `access` is not `Open` for the period, so a pension cannot buy an annuity before the NMPA in force, except from funds already in drawdown (§3.1, §9 Q7).
+**Annuity purchase before NMPA.** `annuity_purchase` refuses (`uk.annuity_before_minimum_pension_age`) when `access` is not `Open` for the period, so a pension cannot buy an annuity before the NMPA in force. The one exception is funds already in drawdown (§9 Q7): then the amount may be at most the share in drawdown times the balance, and a larger one is refused, not shrunk (§3.1).
 
 ### 3.2 Crystallised and uncrystallised funds
 - A DC pot is **uncrystallised** until funds are designated to drawdown, used to buy an annuity, or paid out as an uncrystallised funds lump sum. A member designates a chosen amount into a **flexi-access drawdown fund**; the rest of the pot can stay uncrystallised [S51; S52].
