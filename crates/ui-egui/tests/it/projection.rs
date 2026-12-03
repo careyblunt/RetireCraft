@@ -226,3 +226,52 @@ fn a_value_typed_and_tabbed_away_from_is_the_one_projected() {
     let value = window.tree().value_of(field.node).map(str::to_owned);
     assert!(value.as_deref().is_some_and(|v| v.contains("42")), "{value:?}");
 }
+
+/// Whether the chart's name, the readout of the year slider or any label speaks of where the simulated paths are,
+/// which only a fan has (the progress line names the paths too, and is not that).
+fn speaks_of_simulated_paths(window: &Fixture) -> bool {
+    let tree = window.tree();
+    let slider = window.by_role(Role::Node(AccessRole::Slider));
+    let readouts = slider.iter().filter_map(|key| tree.value_of(key.node).map(str::to_owned));
+    let spoken = names(window, AccessRole::Image).into_iter().chain(names(window, AccessRole::Label)).chain(readouts);
+    spoken
+        .into_iter()
+        .any(|text| text.contains("percentile") || text.contains("median") || text.contains("paths last to the end"))
+}
+
+#[test]
+fn an_edit_draws_its_single_path_at_once_with_no_fan_from_the_old_input_and_the_fan_follows_for_the_new_one() {
+    let (mut window, screen) = window();
+    assert!(speaks_of_simulated_paths(&window), "the first result has its fan");
+    // The longest run there is, so the single path is on screen alone for as long as the checks below take.
+    screen.borrow_mut().set_paths(retirecraft_ops::project::MAX_PATHS);
+    screen.borrow_mut().set_field("rate", json!(0.37));
+    window.idle(3);
+    assert!(screen.borrow().running(), "Monte Carlo is still going");
+    assert_eq!(rate(&screen), Some(json!(0.37)), "the single path is the new input's");
+    assert!(screen.borrow().output().is_some_and(|o| o.monte_carlo.is_none()), "no bands from the old input");
+    assert!(!speaks_of_simulated_paths(&window), "nothing spoken quotes percentiles of the old input");
+    let labels = names(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l.contains("Running the projection")), "the progress line shows: {labels:?}");
+    assert!(!labels.iter().any(|l| l.contains("simulated paths last to the end")), "no share of paths either");
+    // The fan, when it lands, is the new input's.
+    screen.borrow_mut().set_paths(200);
+    let (said, shown) = until_landed(&mut window, &screen);
+    window.idle(2);
+    assert_eq!(rate(&screen), Some(json!(0.37)));
+    assert!(shown.iter().all(|v| *v == json!(0.37)), "no other input was drawn: {shown:?}");
+    assert!(screen.borrow().output().is_some_and(|o| o.monte_carlo.is_some()), "the fan landed");
+    assert!(speaks_of_simulated_paths(&window), "and is spoken");
+    let updates = said.iter().filter(|s| s.contains("Projection updated")).count();
+    assert!(updates <= 1, "announced at most once: {said:?}");
+}
+
+#[test]
+fn an_edit_the_pack_refuses_is_announced_though_no_run_goes() {
+    let (mut window, screen) = window();
+    screen.borrow_mut().set_field("no_such_field", json!(1));
+    window.frame(vec![]);
+    let said = take_output(window.ctx()).announcements;
+    assert!(!screen.borrow().running(), "Monte Carlo is not started for values that cannot be projected");
+    assert!(said.iter().any(|s| s.contains("could not run")), "{said:?}");
+}

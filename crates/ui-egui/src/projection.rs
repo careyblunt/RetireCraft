@@ -70,6 +70,13 @@ struct Job {
     announce: bool,
 }
 
+/// The one request `project` takes from this screen, as the registry's JSON, as the CLI and MCP send it (P7).
+fn call(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Output, OpError> {
+    let request = serde_json::to_value(args).map_err(|e| OpError::Internal(e.to_string()))?;
+    let result = retirecraft_ops::call_with(session, retirecraft_ops::project::NAME, request, control)?;
+    serde_json::from_value(result).map_err(|e| OpError::Internal(e.to_string()))
+}
+
 /// The projection screen of one scenario of one household.
 pub struct ProjectionScreen {
     session: Arc<Session>,
@@ -94,6 +101,8 @@ pub struct ProjectionScreen {
     selected: f64,
     /// The run going now, if any.
     job: Option<Job>,
+    /// Whether the failure of an edit's single path is still to be announced, for no run is going to land it.
+    announce_failure: bool,
 }
 
 impl ProjectionScreen {
@@ -112,6 +121,7 @@ impl ProjectionScreen {
             failure: None,
             selected: 0.0,
             job: None,
+            announce_failure: false,
         };
         screen.start(false);
         screen
@@ -157,12 +167,14 @@ impl ProjectionScreen {
         }
     }
 
-    /// Starts `project` with the draft on a thread of its own, cancelling a run that is still going: its result would
-    /// be for values the form no longer holds.
+    /// Projects the draft: its single path now, on this thread, and then Monte Carlo on a thread of its own. A run
+    /// that is still going is cancelled, for its result would be for values the form no longer holds. The result on
+    /// screen becomes the new single path, so no fan from the old values stays beside it.
     fn start(&mut self, announce: bool) {
         if let Some(old) = self.job.take() {
             old.control.cancel.store(true, Ordering::Relaxed);
         }
+        self.announce_failure = false;
         let scenario_pack = (!self.draft.is_empty()).then(|| {
             let mut pack = self.output.as_ref().map(|o| o.scenario_pack.clone()).unwrap_or_else(|| json!({}));
             if let Value::Object(fields) = &mut pack {
@@ -175,19 +187,24 @@ impl ProjectionScreen {
             scenario: self.scenario.clone(),
             real: None,
             scenario_pack,
-            method: Some(Method::MonteCarlo),
-            paths: self.paths,
+            method: Some(Method::Deterministic),
+            paths: None,
             seed: None,
         };
+        // The single path first. If it fails, so would Monte Carlo: the failure is shown, and the last result stays.
+        match call(&self.session, &args, None) {
+            Ok(single) => self.take(single),
+            Err(error) => {
+                self.failure = Some(Failure::of(&error));
+                self.announce_failure = announce;
+                return;
+            }
+        }
+        let args = Args { method: Some(Method::MonteCarlo), paths: self.paths, ..args };
         let paths = args.paths.unwrap_or(DEFAULT_PATHS);
         let control = Arc::new(RunControl::default());
         let (session, shared) = (self.session.clone(), control.clone());
-        // Through the registry as JSON, as the CLI and MCP call it (P7), so the window shows what they would print.
-        let handle = std::thread::spawn(move || {
-            let request = serde_json::to_value(&args).map_err(|e| OpError::Internal(e.to_string()))?;
-            let result = retirecraft_ops::call_with(&session, retirecraft_ops::project::NAME, request, Some(&shared))?;
-            serde_json::from_value(result).map_err(|e| OpError::Internal(e.to_string()))
-        });
+        let handle = std::thread::spawn(move || call(&session, &args, Some(&shared)));
         self.job = Some(Job { handle, control, paths, announce });
     }
 
@@ -199,25 +216,33 @@ impl ProjectionScreen {
             return;
         };
         match result {
-            Ok(output) => {
-                let last = output.periods.len().saturating_sub(1) as f64;
-                self.selected = self.selected.clamp(0.0, last);
-                self.output = Some(output);
-                self.failure = None;
-                // The fields whose edits ran show the values the result ran with; one still being typed in is kept.
-                for (name, at_commit) in std::mem::take(&mut self.sent) {
-                    if self.inputs.get(&name) == Some(&at_commit) {
-                        self.inputs.remove(&name);
-                    }
-                }
-            }
+            Ok(output) => self.take(output),
             Err(error) => self.failure = Some(Failure::of(&error)),
         }
     }
 
-    /// Takes the run's result if it has finished, and announces it if an edit started it. Asks for frames while it
+    /// Shows `output`: the single path of an edit, then the run that adds its fan.
+    fn take(&mut self, output: Output) {
+        let last = output.periods.len().saturating_sub(1) as f64;
+        self.selected = self.selected.clamp(0.0, last);
+        self.output = Some(output);
+        self.failure = None;
+        // The fields whose edits ran show the values the result ran with; one still being typed in is kept.
+        for (name, at_commit) in std::mem::take(&mut self.sent) {
+            if self.inputs.get(&name) == Some(&at_commit) {
+                self.inputs.remove(&name);
+            }
+        }
+    }
+
+    /// Takes the run's result if it has finished, and announces it if an edit started it. The edit's single path is
+    /// not announced on its own: it lands in the same moment as the edit, so one "Projection updated." when the fan
+    /// lands says it once, with the chart's name and the slider's readout already changed. Asks for frames while it
     /// goes.
     fn poll(&mut self, ctx: &Context) {
+        if std::mem::take(&mut self.announce_failure) {
+            announce(ctx, tr("The projection could not run with these values."), Politeness::Polite);
+        }
         let finished = self.job.as_ref().is_some_and(|job| job.handle.is_finished());
         if !finished {
             if self.job.is_some() {
