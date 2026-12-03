@@ -285,13 +285,15 @@ fn list_reset_and_check_follow_the_changes() {
     let checked = call(&session, "check_figures", json!({"pack": "flat"})).unwrap();
     assert_eq!(checked["years"][0]["older"], false);
 
-    let reset = call(&session, "reset_figures", json!({"pack": "flat", "tax_year": year, "figures": [id]})).unwrap();
+    let reset =
+        call(&session, "reset_figures", json!({"pack": "flat", "tax_year": year, "figures": [id], "confirm": true}))
+            .unwrap();
     assert_eq!(reset["cleared"], 1);
     assert!(list(&session)["years"].as_array().unwrap().iter().all(|y| y["edited"] == false));
     // It is journalled: undo brings the change back, and a reset of all of a year goes the same way.
     assert_eq!(call(&session, "undo", json!({})).unwrap()["operation"], "reset_figures");
     assert_eq!(list(&session)["years"][0]["edited"], true);
-    call(&session, "reset_figures", json!({"pack": "flat", "tax_year": year})).unwrap();
+    call(&session, "reset_figures", json!({"pack": "flat", "tax_year": year, "confirm": true})).unwrap();
     assert_eq!(list(&session)["years"][0]["edited"], false);
 }
 
@@ -312,4 +314,19 @@ fn a_change_made_against_an_older_revision_is_reported_and_editing_the_year_says
     assert!(set["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "figures_rebased"), "{set}");
     let after = call(&session, "check_figures", json!({"pack": "flat"})).unwrap();
     assert_eq!(after["years"][0]["older"], false);
+}
+
+#[test]
+fn a_reset_without_confirm_previews_and_changes_nothing_and_journals_nothing() {
+    let session = Session::without_store();
+    let (year, id, _) = a_number(&session, "flat");
+    call(&session, "set_figures", json!({"pack": "flat", "tax_year": year, "figures": {id.clone(): 1.0}})).unwrap();
+    let before = call(&session, "get_figures", json!({"pack": "flat"})).unwrap();
+    let preview = call(&session, "reset_figures", json!({"pack": "flat", "tax_year": year})).unwrap();
+    assert_eq!(preview["preview"], true);
+    assert_eq!(preview["clear"], json!([id]));
+    assert_eq!(call(&session, "get_figures", json!({"pack": "flat"})).unwrap(), before);
+    // The one journal entry is the set: undo takes it back, and a second undo has nothing.
+    assert_eq!(call(&session, "undo", json!({})).unwrap()["operation"], "set_figures");
+    assert!(matches!(call(&session, "undo", json!({})), Err(OpError::NothingToUndo)));
 }

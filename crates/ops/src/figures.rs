@@ -187,39 +187,57 @@ struct ResetArgs {
     tax_year: i32,
     #[serde(default)]
     figures: Option<Vec<String>>,
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// The year's file without the changes to `ids` (all of them when `None`), and the ids cleared. A year with no change
+/// left has no file.
+fn without(file: Option<&Value>, year_key: &str, ids: Option<&[String]>) -> (Option<Value>, Vec<String>) {
+    let mut years = file.and_then(|f| f.get("years")).and_then(Value::as_object).cloned().unwrap_or_default();
+    let Some(mut year) = years.remove(year_key).and_then(|y| y.as_object().cloned()) else {
+        return (file.cloned(), Vec::new());
+    };
+    let doomed: Vec<String> =
+        year.keys().filter(|k| *k != "revision" && ids.is_none_or(|ids| ids.contains(k))).cloned().collect();
+    doomed.iter().for_each(|k| {
+        year.remove(k);
+    });
+    if year.keys().all(|k| k == "revision") {
+        let rest = if years.is_empty() { None } else { Some(json!({ "years": years })) };
+        return (rest, doomed);
+    }
+    years.insert(year_key.to_owned(), Value::Object(year));
+    (Some(json!({ "years": years })), doomed)
 }
 
 /// `reset_figures`: clears the user's change to the named figures of one tax year, or to all of them when `figures` is
-/// left out. A year with no change left has no file. Journalled like `set_figures`. The year's revision is not
-/// changed: what stays was made against the revision it names.
+/// left out (§9.4: destructive). Without `confirm: true` nothing is changed and the result lists what would be
+/// cleared; with it, the change is one journalled edit like `set_figures`. The year's revision is not changed: what
+/// stays was made against the revision it names.
 pub fn reset_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let ResetArgs { pack: pack_id, household, tax_year, figures } = parse(args)?;
+    let ResetArgs { pack: pack_id, household, tax_year, figures, confirm } = parse(args)?;
     let pack_id = pack_of(session, pack_id, household)?;
     let year_key = tax_year.to_string();
-    let mut cleared = 0usize;
+    if !confirm {
+        pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+        let files = session.figures_files(&pack_id)?;
+        let file: Option<Value> =
+            files.iter().find(|f| f.tax_year == tax_year).and_then(|f| serde_json::from_str(&f.text).ok());
+        let (_, cleared) = without(file.as_ref(), &year_key, figures.as_deref());
+        return Ok(json!({
+            "preview": true,
+            "pack": pack_id, "tax_year": tax_year, "clear": cleared,
+            "next": "Nothing was changed. Ask the user, then call again with `confirm: true`; it can be undone with `undo`.",
+        }));
+    }
+    let mut cleared = Vec::new();
     let warnings = session.edit_figures(RESET_FIGURES, &pack_id, tax_year, |file| {
-        let mut years =
-            file.as_ref().and_then(|f| f.get("years")).and_then(Value::as_object).cloned().unwrap_or_default();
-        let Some(mut year) = years.remove(&year_key).and_then(|y| y.as_object().cloned()) else {
-            return Ok(file);
-        };
-        let before = year.len();
-        match &figures {
-            Some(ids) => ids.iter().for_each(|id| {
-                if id != "revision" {
-                    year.remove(id);
-                }
-            }),
-            None => year.retain(|k, _| k == "revision"),
-        }
-        cleared = before - year.len();
-        if year.keys().all(|k| k == "revision") {
-            return Ok(if years.is_empty() { None } else { Some(json!({ "years": years })) });
-        }
-        years.insert(year_key.clone(), Value::Object(year));
-        Ok(Some(json!({ "years": years })))
+        let (rest, gone) = without(file.as_ref(), &year_key, figures.as_deref());
+        cleared = gone;
+        Ok(rest)
     })?;
-    Ok(with_warnings(json!({ "pack": pack_id, "tax_year": tax_year, "cleared": cleared }), warnings))
+    Ok(with_warnings(json!({ "pack": pack_id, "tax_year": tax_year, "cleared": cleared.len() }), warnings))
 }
 
 /// What a pack's years and the user's files for it say: `(tax_year, built-in revision, the user's revision if the year
@@ -342,7 +360,8 @@ pub fn reset_figures_schema() -> Value {
             "pack": {"type": "string", "description": "The pack's id; give this or `household`."},
             "household": {"type": "string", "description": "A household's id: its pack's figures."},
             "tax_year": {"type": "integer", "description": "The year the tax year starts in."},
-            "figures": {"type": "array", "items": {"type": "string"}, "description": "The figures to go back to the built-in values; all of the year's changes when left out."}
+            "figures": {"type": "array", "items": {"type": "string"}, "description": "The figures to go back to the built-in values; all of the year's changes when left out."},
+            "confirm": {"type": "boolean", "description": "Leave out to preview: nothing is changed and the result lists what would be cleared. Pass true to clear, after asking the user. Destructive; it can be undone with `undo`."}
         }
     })
 }
