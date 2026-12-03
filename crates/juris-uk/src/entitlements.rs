@@ -422,8 +422,11 @@ pub fn problems(plan: &Plan, book: &Book) -> Vec<Issue> {
                     issues.push(issue(
                         "db_bridging_never_paid",
                         &at("bridging_pension", false),
-                        "A bridging pension is paid only until State Pension age, and this pension starts at or                          after it, so it can't be paid"
-                            .to_owned(),
+                        concat!(
+                            "A bridging pension is paid only until State Pension age, and this pension starts on or ",
+                            "after it, so the bridging pension can't be paid",
+                        )
+                        .to_owned(),
                     ));
                 }
                 // §12.5: the step-down is at State Pension age, which is always inside the window

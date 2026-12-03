@@ -258,3 +258,37 @@ fn the_age_40_test_is_on_the_first_payment_not_the_plan_s_start() {
     let warnings = prepared(&unknown).unwrap().entitlement_streams().warnings;
     assert!(warnings.iter().any(|w| w.code == "uk.lifetime_isa_first_payment_unknown"), "{warnings:?}");
 }
+
+#[test]
+fn a_lifetime_isa_whose_contributions_an_event_pauses_is_not_known_to_start_before_40() {
+    // §13.3 [S92]. Born 1 January 1991, "a" is 35 when the plan starts in April 2026, 40 in
+    // January 2031 and 42 in January 2033. Contributions run from the plan's start, but an event
+    // pauses them until 42, so the first payment may be after 40: the run warns, and the plan is
+    // neither refused nor passed as before 40.
+    use retirecraft_core::model::account::{Contribution, ContributionRule};
+    use retirecraft_core::model::event::{Effect, Event, EventCategory, EventEnd};
+    use retirecraft_core::model::stream::Who;
+    let mut lisa = isa("lisa", "uk.lifetime_isa");
+    lisa.account.observations[0].balance = 0.0;
+    lisa.policy.contributions.push(Contribution {
+        id: "c".to_owned(),
+        name: "c".to_owned(),
+        rule: ContributionRule::FlatAmount { amount: 1_000.0, growth: GrowthRule::None },
+        start: StreamBoundary::PlanStart,
+        end: StreamBoundary::PlanEnd,
+    });
+    let mut p: Plan = plan(Some("eng"), vec![person("a", date(1991, 1, 1))]);
+    p.accounts.push(lisa);
+    p.events.push(Event {
+        id: "pause".to_owned(),
+        name: "pause".to_owned(),
+        category: EventCategory::Other,
+        about: Some(Who::Person("a".to_owned())),
+        start: StreamBoundary::PlanStart,
+        end: Some(EventEnd::Until(StreamBoundary::AtAge(Who::Person("a".to_owned()), 42))),
+        effects: vec![Effect::ScaleContribution { account: "lisa".to_owned(), factor: 0.0 }],
+        note: String::new(),
+    });
+    let warnings = prepared(&p).unwrap().entitlement_streams().warnings;
+    assert!(warnings.iter().any(|w| w.code == "uk.lifetime_isa_first_payment_unknown"), "{warnings:?}");
+}

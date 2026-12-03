@@ -168,7 +168,6 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
         .collect()
 }
 
-/// Whether the plan is ever in Scotland (uk.md §2.7).
 /// When a Lifetime ISA that holds nothing at the plan's start first takes a payment, against its
 /// holder's 40th birthday month (uk.md §13.3 [S92]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,7 +177,8 @@ enum LisaFirstPayment {
     /// Every planned payment is on or after the 40th birthday month.
     AtOrAfter40,
     /// None is known to be before 40, and some payment's month rests on the timeline: an
-    /// employer's contributions, or a boundary such as retirement or a milestone.
+    /// employer's contributions, a boundary such as retirement or a milestone, or regular
+    /// contributions an event scales, which a pause could move to 40 or later.
     Unknown,
 }
 
@@ -202,11 +202,18 @@ fn lisa_first_payment(plan: &Plan, a: &PlanAccount) -> LisaFirstPayment {
         }
         _ => None,
     };
+    // An event that scales this account's contributions may pause them, so their first payment
+    // is known only on the timeline.
+    let scaled = plan
+        .events
+        .iter()
+        .flat_map(|e| &e.effects)
+        .any(|f| matches!(f, Effect::ScaleContribution { account, .. } if *account == a.account.id));
     let starts: Vec<Option<YearMonth>> = a
         .policy
         .contributions
         .iter()
-        .map(|c| month_of(&c.start))
+        .map(|c| if scaled { None } else { month_of(&c.start) })
         .chain(a.policy.one_time.iter().map(|o| month_of(&o.date)))
         .chain(a.policy.employer.iter().map(|_| None))
         .collect();
@@ -219,6 +226,7 @@ fn lisa_first_payment(plan: &Plan, a: &PlanAccount) -> LisaFirstPayment {
     }
 }
 
+/// Whether the plan is ever in Scotland (uk.md §2.7).
 fn ever_scottish(plan: &Plan) -> bool {
     plan.jurisdiction.region.as_deref() == Some(SCOTLAND) || plan.moves.iter().any(|m| m.region == SCOTLAND)
 }
