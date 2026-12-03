@@ -83,24 +83,44 @@ impl Trace {
     /// The smaller; at a tie, the one that stays smaller as income rises.
     fn min(&mut self, a: Lin, b: Lin) -> Lin {
         self.note(a - b);
-        if a.v < b.v || (a.v == b.v && a.d <= b.d) { a } else { b }
+        if tie(a, b) {
+            if a.d <= b.d { a } else { b }
+        } else if a.v < b.v {
+            a
+        } else {
+            b
+        }
     }
 
     /// The larger; at a tie, the one that stays larger as income rises.
     fn max(&mut self, a: Lin, b: Lin) -> Lin {
         self.note(a - b);
-        if a.v > b.v || (a.v == b.v && a.d >= b.d) { a } else { b }
+        if tie(a, b) {
+            if a.d >= b.d { a } else { b }
+        } else if a.v > b.v {
+            a
+        } else {
+            b
+        }
     }
 
     fn pos(&mut self, a: Lin) -> Lin {
         self.max(a, ZERO)
     }
 
-    /// Whether `a` is more than `b`.
+    /// Whether `a` is more than `b`; at a tie, whether it is just above as income rises. With no
+    /// income varying (a plain tax), a tie is not above.
     fn above(&mut self, a: Lin, b: Lin) -> bool {
         self.note(a - b);
-        a.v > b.v
+        if tie(a, b) { a.d > b.d } else { a.v > b.v }
     }
+}
+
+/// Whether two amounts are equal up to rounding error. At a tie the comparisons look at which way
+/// they move, so the rate a margin gives is the one that holds just after the point, and a turning
+/// point exactly where income stands is never reported as a threshold of nil.
+fn tie(a: Lin, b: Lin) -> bool {
+    (a.v - b.v).abs() <= 1e-9 * a.v.abs().max(b.v.abs()).max(1.0)
 }
 
 /// One line of a person's computation, for the tax-year inspector (docs/07 §6.2).

@@ -362,8 +362,9 @@ pub fn scenario_fields() -> FieldSet {
             FieldSpec {
                 help_key: Some(
                     "For a married couple or civil partners: the person who transfers part of their personal \
-                     allowance to the other. It applies in each year their income is below the personal allowance \
-                     and the other pays no more than a basic rate. Leave empty if you don't claim it.",
+                     allowance to the other. It applies in each year their income is below the personal allowance, \
+                     the other pays no more than a basic rate, and it doesn't raise the couple's tax. Leave empty \
+                     if you don't claim it.",
                 ),
                 ..field(MARRIAGE_ALLOWANCE_FROM, "Marriage Allowance: who transfers it", FieldType::Text, false)
             },

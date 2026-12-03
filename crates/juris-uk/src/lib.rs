@@ -16,10 +16,12 @@ pub mod kinds;
 pub mod milestones;
 pub mod rules;
 
-use retirecraft_core::Character;
 use retirecraft_core::model::account::Role;
+use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::plan::{Plan, PlanAccount};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
+use retirecraft_core::model::stream::StreamBoundary;
+use retirecraft_core::{Character, YearMonth};
 use retirecraft_core::{
     EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
     RegionSpec, Rules, Warning,
@@ -79,6 +81,50 @@ fn marriage(plan: &Plan) -> Option<(String, String)> {
     } else {
         None
     }
+}
+
+/// The first tax year in which property income is its own class: the year of the scheduled change
+/// that sets the property basic rate (uk.md §2.4, §2.12).
+fn property_class_from(figs: &FiguresTimeline) -> Option<i32> {
+    figs.scheduled.iter().filter(|c| c.figure == "property_basic_rate").map(|c| c.from_tax_year).min()
+}
+
+/// Whether the household may live in Scotland in tax year `year` or later (uk.md §2.7, §9 Q3).
+/// Dated moves are followed; a move to Scotland on any other boundary counts, since its month is
+/// not known before the run.
+fn scottish_in_or_after(plan: &Plan, year: i32) -> bool {
+    if horizon(plan) < year {
+        return false;
+    }
+    let from = FISCAL.start_of(year);
+    let mut dated: Vec<(YearMonth, &str)> = Vec::new();
+    for m in &plan.moves {
+        match m.from {
+            StreamBoundary::Date(when) => dated.push((when, m.region.as_str())),
+            StreamBoundary::PlanStart => dated.push((plan.start, m.region.as_str())),
+            _ if m.region == SCOTLAND => return true,
+            _ => {}
+        }
+    }
+    dated.sort_by_key(|(when, _)| *when);
+    let mut region = plan.jurisdiction.region.as_deref();
+    for (when, to) in dated {
+        // The region held until `when`: Scottish after `from` if it was Scotland and lasted past it.
+        if region == Some(SCOTLAND) && when > from {
+            return true;
+        }
+        region = Some(to);
+    }
+    region == Some(SCOTLAND)
+}
+
+/// Whether any income in the plan is rent: a stream, or an event's flow or lump sum (uk.md §2.4).
+fn has_rental(plan: &Plan) -> bool {
+    plan.streams.iter().any(|s| s.character == Character::Rental)
+        || plan.events.iter().flat_map(|e| &e.effects).any(|effect| match effect {
+            Effect::Flow { character, .. } | Effect::LumpSum { character, .. } => *character == Character::Rental,
+            _ => false,
+        })
 }
 
 /// Whether the plan is ever in Scotland (uk.md §2.7).
@@ -189,7 +235,7 @@ impl UkPack {
     }
 
     /// What the skeleton does not compute, said once for the run (AGENTS.md rule 15).
-    fn run_warnings(plan: &Plan, milestones: &[Milestone]) -> Vec<Warning> {
+    fn run_warnings(plan: &Plan, figs: &FiguresTimeline, milestones: &[Milestone]) -> Vec<Warning> {
         let warning = |code, person, data| Warning { code, period: None, person, account: None, data };
         // The data holds codes, not English, so a catalogue can name each part (R14).
         let mut not_computed = vec!["capital_gains_tax"];
@@ -211,11 +257,14 @@ impl UkPack {
                 None,
                 json!({ "from_tax_year": BUILT_IN_YEAR.saturating_add(1) }),
             ));
-            // §9 Q3: a Scottish taxpayer's rental income stays at Scottish rates from 2027/28,
-            // which commencement regulations may change.
-            if plan.streams.iter().any(|s| s.character == Character::Rental) {
-                out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": 2027 })));
-            }
+        }
+        // §9 Q3: a Scottish taxpayer's rental income stays at Scottish rates once property income
+        // is its own class, which commencement regulations may change.
+        if let Some(from) = property_class_from(figs)
+            && scottish_in_or_after(plan, from)
+            && has_rental(plan)
+        {
+            out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
         }
         if plan.accounts.iter().any(|a| a.account.role == Role::PreTaxPension) {
             out.push(warning(
@@ -223,7 +272,8 @@ impl UkPack {
                 None,
                 json!({ "not_applied": [
                     "tax_free_cash", "lump_sum_allowances", "money_purchase_annual_allowance",
-                    "contribution_relief_and_limits", "annual_allowance"
+                    "relief_at_source_basic_rate_top_up", "net_pay_relief", "contribution_limits",
+                    "annual_allowance"
                 ] }),
             ));
         }
@@ -338,7 +388,7 @@ impl Jurisdiction for UkPack {
                 .collect(),
             marriage: marriage(plan),
         };
-        let warnings = Self::run_warnings(plan, &milestones::milestones(plan, &book));
+        let warnings = Self::run_warnings(plan, figs, &milestones::milestones(plan, &book));
         Ok(Box::new(UkRules::new(book, people, warnings)))
     }
 }

@@ -6,4 +6,5 @@ mod hostile;
 mod income_tax;
 mod milestones;
 mod projection;
+mod run_warnings;
 mod validation;

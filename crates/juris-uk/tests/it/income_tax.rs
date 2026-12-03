@@ -12,8 +12,8 @@
 use retirecraft_core::model::account::Role;
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::{
-    AccountView, Character, ContributionRequest, IncomeBreakdown, Issue, Jurisdiction, PackData, PackState, PeriodCtx,
-    PersonId, Rules, TaxResult, YearMonth,
+    AccountView, Character, ContributionRequest, Date, Growth, IncomeBreakdown, Issue, Jurisdiction, PackData,
+    PackState, PeriodCtx, PersonId, Rules, TaxResult, YearMonth,
 };
 use retirecraft_juris_uk::UkPack;
 use serde_json::{Value, json};
@@ -23,10 +23,16 @@ use crate::fixture::{date, figures, person, plan};
 const TOLERANCE: f64 = 1e-6;
 
 fn rules(region: &str, people: &[&str], pack: Value) -> Result<Box<dyn Rules>, Vec<Issue>> {
+    let people: Vec<(&str, Date)> = people.iter().map(|id| (*id, date(1960, 5, 15))).collect();
+    rules_in(region, &people, pack, 0.02)
+}
+
+/// Rules for people born on the dates given, with prices rising at `inflation` a year.
+fn rules_in(region: &str, people: &[(&str, Date)], pack: Value, inflation: f64) -> Result<Box<dyn Rules>, Vec<Issue>> {
     let uk = UkPack::new();
-    let mut p = plan(Some(region), people.iter().map(|id| person(id, date(1960, 5, 15))).collect());
+    let mut p = plan(Some(region), people.iter().map(|(id, birth)| person(id, *birth)).collect());
     p.pack = PackData(pack);
-    uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02))
+    uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(inflation))
 }
 
 /// The context of the whole tax year 2026/27, or the share `fraction` of it.
@@ -318,35 +324,107 @@ fn each_extra_pound_in_the_taper_costs_sixty_pence_outside_scotland() {
     }
 }
 
-/// Mixes of income to run the relations over: pension with savings, dividends and rent, in
-/// England and in Scotland.
-fn grid() -> Vec<(&'static str, Vec<(Character, f64)>)> {
+/// One household to run the relations over: person `who`'s pension income varies, on top of
+/// `other`, with the pack state and share of the year given.
+struct Case {
+    name: String,
+    rules: Box<dyn Rules>,
+    state: PackState,
+    region: &'static str,
+    alive: Vec<PersonId>,
+    fraction: f64,
+    other: Vec<(&'static str, Character, f64)>,
+    who: &'static str,
+}
+
+impl Case {
+    fn at(&self, x: f64) -> TaxResult {
+        let mut parts = self.other.clone();
+        parts.push((self.who, Character::PensionTaxable, x));
+        self.rules.tax(&ctx(self.region, &self.alive, &self.state, self.fraction), &income(&parts))
+    }
+}
+
+/// Pension with savings, dividends and rent in England and Scotland; with relief at source; in a
+/// stub year; and a couple electing Marriage Allowance, varying the giver's income across the
+/// personal allowance and the receiver's across the basic rate limit.
+fn cases() -> Result<Vec<Case>, Vec<Issue>> {
     let mut out = Vec::new();
+    let mixes: [Vec<(&'static str, Character, f64)>; 4] = [
+        vec![],
+        vec![("a", Character::Interest, 3_000.0)],
+        vec![("a", Character::Dividends, 4_000.0)],
+        vec![
+            ("a", Character::Interest, 1_200.0),
+            ("a", Character::Dividends, 800.0),
+            ("a", Character::Rental, 5_000.0),
+        ],
+    ];
     for region in ["eng", "sct"] {
-        for other in [
-            vec![],
-            vec![(Character::Interest, 3_000.0)],
-            vec![(Character::Dividends, 4_000.0)],
-            vec![(Character::Interest, 1_200.0), (Character::Dividends, 800.0), (Character::Rental, 5_000.0)],
-        ] {
-            out.push((region, other));
+        for other in &mixes {
+            let r = single(region)?;
+            let state = r.initial_state();
+            out.push(Case {
+                name: format!("{region} {other:?}"),
+                rules: r,
+                state,
+                region,
+                alive: ids(&["a"]),
+                fraction: 1.0,
+                other: other.clone(),
+                who: "a",
+            });
+        }
+        let r = single(region)?;
+        let state = after_ras(r.as_ref(), region, "a", 8_000.0);
+        let other = vec![("a", Character::Interest, 2_000.0)];
+        let name = format!("{region} relief at source");
+        out.push(Case { name, rules: r, state, region, alive: ids(&["a"]), fraction: 1.0, other, who: "a" });
+        let r = single(region)?;
+        let state = r.initial_state();
+        let other = vec![("a", Character::Dividends, 1_500.0)];
+        let name = format!("{region} stub");
+        out.push(Case { name, rules: r, state, region, alive: ids(&["a"]), fraction: 0.5, other, who: "a" });
+        for (who, other) in [("a", 13_000.0), ("a", 12_800.0), ("a", 30_000.0), ("b", 8_000.0)] {
+            let couple = rules(region, &["a", "b"], json!({ "marriage_allowance_from": "a" }))?;
+            let state = couple.initial_state();
+            let (other_who, character) =
+                if who == "a" { ("b", Character::Earnings) } else { ("a", Character::PensionTaxable) };
+            out.push(Case {
+                name: format!("{region} couple, {who} varies, {other_who} has {other}"),
+                rules: couple,
+                state,
+                region,
+                alive: ids(&["a", "b"]),
+                fraction: 1.0,
+                other: vec![(other_who, character, other)],
+                who,
+            });
         }
     }
+    Ok(out)
+}
+
+/// Where to look: every £1,000, and around the personal allowance, where Marriage Allowance turns.
+/// The allowance itself is left out: for a Scottish giver the election is worth £252 less 19% of
+/// £1,260, £12.60, so the tax jumps there, a cliff `end_period` declares. At the exact point of a
+/// jump the margin gives the rate just after it, which no finite difference across it matches.
+fn points(top: f64) -> Vec<f64> {
+    let mut out: Vec<f64> = (0..).map(|k| f64::from(k) * 1_000.0).take_while(|x| *x <= top).collect();
+    out.extend([11_310.0, 11_740.0, 11_800.0, 12_000.0, 12_569.0, 12_569.5, 12_570.5, 12_571.0, 13_000.0]);
+    out.retain(|x| *x != 12_570.0);
     out
 }
 
 #[test]
 fn tax_never_falls_as_income_rises() {
-    for (region, other) in grid() {
-        let r = single(region).unwrap();
+    for case in cases().unwrap() {
         let mut last = 0.0;
         let mut x = 0.0;
         while x <= 200_000.0 {
-            let mut parts = other.clone();
-            parts.push((Character::PensionTaxable, x));
-            let tax = one(r.as_ref(), region, &parts).total;
+            let tax = case.at(x).total;
             assert!(tax >= 0.0);
-            assert!(tax + 1e-9 >= last, "{region} {other:?}: tax falls at {x}: {last} to {tax}");
+            assert!(tax + 1e-9 >= last, "{}: tax falls at {x}: {last} to {tax}", case.name);
             last = tax;
             x += 97.0;
         }
@@ -357,33 +435,28 @@ fn tax_never_falls_as_income_rises() {
 fn the_margin_is_the_slope_of_the_tax_and_changes_at_the_next_threshold() {
     // docs/07 §6.2's invariants. The step is £2 so the rounding of the tapered allowance cancels.
     let step = 2.0;
-    for (region, other) in grid() {
-        let r = single(region).unwrap();
-        let at = |x: f64| {
-            let mut parts = other.clone();
-            parts.push((Character::PensionTaxable, x));
-            one(r.as_ref(), region, &parts)
-        };
-        let mut x = 0.0;
-        while x <= 160_000.0 {
-            let result = at(x);
-            let margin = result.margins.get("a").copied().unwrap();
+    for case in cases().unwrap() {
+        let margin_at = |x: f64| case.at(x).margins.get(case.who).copied().unwrap();
+        for x in points(160_000.0) {
+            let result = case.at(x);
+            let margin = result.margins.get(case.who).copied().unwrap();
+            // A turning point exactly where income stands is never a threshold of nil.
+            assert!(margin.next_threshold.is_none_or(|t| t > 0.0), "{} at {x}: {margin:?}", case.name);
             if margin.next_threshold.is_none_or(|t| t > 2.0 * step) {
-                let slope = (at(x + step).total - result.total) / step;
+                let slope = (case.at(x + step).total - result.total) / step;
                 assert!(
                     (slope - margin.marginal_rate).abs() < 1e-6,
-                    "{region} {other:?} at {x}: slope {slope}, margin {margin:?}"
+                    "{} at {x}: slope {slope}, margin {margin:?}",
+                    case.name
                 );
             }
             if let Some(next) = margin.next_threshold.filter(|t| *t > 2.0 * step) {
-                let before = at(x + next - step).margins.get("a").copied().unwrap();
-                close(before.marginal_rate, margin.marginal_rate);
-                let past = at(x + next + 1.0);
+                close(margin_at(x + next - step).marginal_rate, margin.marginal_rate);
+                let past = case.at(x + next + 1.0);
                 let jump = past.total - result.total - margin.marginal_rate * (next + 1.0);
-                let changed = (past.margins.get("a").unwrap().marginal_rate - margin.marginal_rate).abs() > 1e-9;
-                assert!(changed || jump.abs() > 1e-6, "{region} {other:?} at {x}: nothing changes at {next}");
+                let changed = (margin_at(x + next + 1.0).marginal_rate - margin.marginal_rate).abs() > 1e-9;
+                assert!(changed || jump.abs() > 1e-6, "{} at {x}: nothing changes at {next}", case.name);
             }
-            x += 1_000.0;
         }
     }
 }
@@ -452,4 +525,92 @@ fn marriage_allowance_is_not_applied_in_a_year_it_would_cost_the_couple_more() {
             x += 7.0;
         }
     }
+}
+
+/// The context of the whole tax year 2027/28.
+fn ctx_2027<'a>(region: &'a str, alive: &'a [PersonId], state: &'a PackState) -> PeriodCtx<'a> {
+    PeriodCtx {
+        tax_year: 2027,
+        start: YearMonth { year: 2027, month: 4 },
+        end: YearMonth { year: 2028, month: 4 },
+        ..ctx(region, alive, state, 1.0)
+    }
+}
+
+#[test]
+fn from_2027_28_rent_is_its_own_class_and_savings_and_property_pay_22_42_47() {
+    // 2027/28 (uk.md §2.6, §2.12): the allowances and limits are held at their 2026/27 values by
+    // the freeze; the main rates are carried from 2026/27 (§9 Q2); savings and property rates are
+    // 22%, 42% and 47% by scheduled change (§9 Q1). Prices are held flat, so nothing is indexed.
+    let tax = |region: &str, parts: &[(Character, f64)]| {
+        let r = rules_in(region, &[("a", date(1960, 5, 15))], json!({}), 0.0).unwrap();
+        let state = r.initial_state();
+        let alive = ids(&["a"]);
+        let parts: Vec<_> = parts.iter().map(|(c, a)| ("a", c.clone(), *a)).collect();
+        r.tax(&ctx_2027(region, &alive, &state), &income(&parts))
+    };
+    // A £30,000 pension and £20,000 of rent: the allowance goes against the pension (§9 Q12),
+    // taxable £17,430 at 20%, £3,486. Rent sits above it, £17,430 to £37,430, within the £37,700
+    // limit: £20,000 at the property basic rate of 22%, £4,400. £7,886 in all.
+    let result = tax("eng", &[(Character::PensionTaxable, 30_000.0), (Character::Rental, 20_000.0)]);
+    close(result.total, 7_886.0);
+    assert_eq!(line(&result, "a", "Property basic rate"), Some((20_000.0, 4_400.0)));
+    // £60,000 of rent alone: the allowance goes against it, leaving £47,430. £37,700 at 22% is
+    // £8,294 and £9,730 at 42% is £4,086.60; £12,380.60.
+    close(tax("eng", &[(Character::Rental, 60_000.0)]).total, 12_380.60);
+    // A £14,000 pension and £6,000 of interest, as in 2026/27: £286 on the pension, £3,570 at the
+    // starting rate, £1,000 at the savings nil rate, and the last £1,430 now at 22%, £314.60.
+    // £600.60.
+    close(tax("eng", &[(Character::PensionTaxable, 14_000.0), (Character::Interest, 6_000.0)]).total, 600.60);
+    // A Scottish taxpayer's rent stays at Scottish rates (§9 Q3), as part of NSND. With prices flat
+    // the Scottish limits are 2026/27's (§9 Q4), so a £30,000 pension and £20,000 of rent pay what
+    // £50,000 of earnings did in 2026/27: £8,982.05.
+    let result = tax("sct", &[(Character::PensionTaxable, 30_000.0), (Character::Rental, 20_000.0)]);
+    close(result.total, 8_982.05);
+    assert_eq!(line(&result, "a", "Property basic rate"), None);
+}
+
+#[test]
+fn if_the_receiver_dies_in_the_year_the_giver_keeps_the_whole_allowance() {
+    // s.55B(7) (uk.md §16.3). "b" is born in August 1936 and, at the fixture's life expectancy of
+    // 90, dies in August 2026, inside 2026/27. "a" has £12,000, so with the allowance cut they would
+    // pay £138; it is not cut, so they pay nothing. "b" still has the £252 reduction: £3,486 − £252
+    // = £3,234.
+    let r = rules_in(
+        "eng",
+        &[("a", date(1960, 5, 15)), ("b", date(1936, 8, 10))],
+        json!({ "marriage_allowance_from": "a" }),
+        0.02,
+    )
+    .unwrap();
+    let result = tax_of(
+        r.as_ref(),
+        "eng",
+        &["a", "b"],
+        &[("a", Character::PensionTaxable, 12_000.0), ("b", Character::Earnings, 30_000.0)],
+    );
+    close(result.total, 3_234.0);
+    assert_eq!(line(&result, "a", "Marriage Allowance transferred to partner"), None);
+    assert_eq!(line(&result, "b", "Marriage Allowance tax reduction"), Some((1_260.0, -252.0)));
+}
+
+#[test]
+fn a_cash_account_s_growth_is_its_owner_s_interest_and_an_isa_s_is_not_income() {
+    // uk.md §16.1, §13.1.
+    let r = single("eng").unwrap();
+    let state = r.initial_state();
+    let alive = ids(&["a"]);
+    let c = ctx("eng", &alive, &state, 1.0);
+    let (owner, pack) = ("a".to_owned(), PackData::default());
+    let view = |id: &'static str, kind: &'static str, role| (id.to_owned(), kind.to_owned(), role);
+    let growth = Growth { rate: 0.04, amount: 400.0 };
+    let (id, kind, role) = view("cash", "uk.cash", Role::Cash);
+    let cash =
+        AccountView { id: &id, owner: &owner, kind: &kind, role, balance: 10_000.0, cost_basis: None, pack: &pack };
+    let parts = r.characterise_growth(&c, &cash, growth).parts;
+    assert_eq!(parts, vec![("a".to_owned(), Character::Interest, 400.0)]);
+    let (id, kind, role) = view("isa", "uk.isa", Role::TaxFreeWrapper);
+    let isa =
+        AccountView { id: &id, owner: &owner, kind: &kind, role, balance: 10_000.0, cost_basis: None, pack: &pack };
+    assert!(r.characterise_growth(&c, &isa, growth).parts.is_empty());
 }

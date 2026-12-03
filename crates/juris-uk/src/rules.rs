@@ -406,7 +406,7 @@ impl Rules for UkRules {
         }
     }
 
-    /// None yet: the targets of uk.md §19 need the tax of #75.
+    /// None yet: the targets of uk.md §19 come with #77.
     fn targets(&self) -> &[TargetSpec] {
         &[]
     }
@@ -424,6 +424,7 @@ impl Rules for UkRules {
     /// The cliffs of the period's settled income (docs/07 §6.3), each with the amount by which
     /// income crossed it: a savings allowance cut by income above the basic or higher rate limit
     /// (uk.md §2.8), and a Marriage Allowance election that could not apply this year (§16.3).
+    /// Each fires only once income has crossed the cliff, not when it comes within reach of one.
     fn end_period(&self, ctx: &PeriodCtx, _accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd {
         let year = self.year(ctx, income);
         let household = income_tax::household(&year.figures, &year.incomes, year.marriage);
