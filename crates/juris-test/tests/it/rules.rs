@@ -73,6 +73,21 @@ fn the_pack_has_no_limits_ages_or_milestones() {
 }
 
 #[test]
+fn the_pack_maximum_is_the_owner_s_earnings_and_nothing_without_them() {
+    let rules = rules_at(&FlatPack::new(), 0.2);
+    let state = rules.initial_state();
+    let alive = people(&["a", "b"]);
+    let c = ctx(&state, &alive, 1.0);
+    let owned = Owned::new("x", "a", "flat.pretax");
+    let view = owned.view(Role::PreTaxPension, 0.0, None);
+    let months = (YearMonth { year: 2026, month: 1 }, YearMonth { year: 2026, month: 12 });
+    let mine = 40_000.0;
+    let earned = income(&[("a", Character::Earnings, mine), ("b", Character::Earnings, 2.0 * mine)]);
+    assert_eq!(rules.contribution_maximum(&c, &earned, &view, months), Some(mine), "the owner's, not anyone else's");
+    assert_eq!(rules.contribution_maximum(&c, &income(&[]), &view, months), Some(0.0));
+}
+
+#[test]
 fn a_withdrawal_is_characterised_in_full_by_the_role_it_comes_from() {
     let rules = rules_at(&FlatPack::new(), 0.2);
     let state = rules.initial_state();

@@ -10,7 +10,7 @@ use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackEffects,
     PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, PropertyUse, Rules, StateLine, Succession,
-    SurvivorChanges, TargetId, TargetScope, TargetSpec, TaxLine, TaxResult, Warning,
+    SurvivorChanges, TargetId, TargetScope, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
 };
 
 use crate::kinds::{PRETAX, TAX_FREE};
@@ -111,6 +111,7 @@ impl Rules for FlatRules {
         parts_for(&lump.person, &[(Character::StatePension, lump.amount)])
     }
 
+    /// No limits and no relief: everything asked for lands.
     fn contribute(
         &self,
         _ctx: &PeriodCtx,
@@ -128,6 +129,19 @@ impl Rules for FlatRules {
                 warnings: Vec::new(),
             })
             .collect()
+    }
+
+    /// The member's maximum is the owner's earnings in the period (step 1), whatever the account
+    /// and the months.
+    fn contribution_maximum(
+        &self,
+        _ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        acct: &AccountView,
+        _months: (YearMonth, YearMonth),
+    ) -> Option<f64> {
+        let earnings = income.by_person.get(acct.owner).and_then(|parts| parts.get(&Character::Earnings));
+        Some(earnings.map_or(0.0, |e| e.max(0.0)))
     }
 
     fn required_withdrawals(&self, _ctx: &PeriodCtx, _accts: &[AccountView]) -> Vec<(AccountId, f64)> {

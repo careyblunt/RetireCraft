@@ -220,7 +220,7 @@ fn plan(rate: f64, people: Vec<PlanPerson>) -> Plan {
 fn figures(pack: &dyn Jurisdiction) -> FiguresTimeline {
     let source = pack.figures();
     let known = source.built_in_years().iter().filter_map(|y| source.built_in(*y).map(|f| (*y, f))).collect();
-    FiguresTimeline { known, scheduled: Vec::new(), edited: false }
+    FiguresTimeline { known, scheduled: Vec::new(), edited: false, later_years: source.later_years() }
 }
 
 /// Prepares and runs `plan` on one path of fixed yearly returns.
@@ -630,6 +630,9 @@ struct Knobs {
     required: f64,
     /// An entitlement lump sum: its month, its owner and its amount.
     lump: Option<(YearMonth, &'static str, f64)>,
+    /// A member's maximum (`PackMaximum`) of this much for each month `contribution_maximum` is
+    /// asked about, so a pack that prorates by `months` shows whether the core prorates again.
+    per_month: Option<f64>,
 }
 
 /// The relief rate on what a member pays in: a test figure.
@@ -746,6 +749,15 @@ impl Rules for LedgerRules {
     }
     fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts {
         self.inner.characterise_entitlement_lump(ctx, lump)
+    }
+    fn contribution_maximum(
+        &self,
+        _ctx: &PeriodCtx,
+        _income: &IncomeBreakdown,
+        _acct: &AccountView,
+        months: (YearMonth, YearMonth),
+    ) -> Option<f64> {
+        self.knobs.per_month.map(|each| each * (months.0.months_until(months.1) + 1) as f64)
     }
     fn contribute(
         &self,
@@ -1090,6 +1102,89 @@ fn a_contribution_pause_stops_the_member_and_the_match() {
     let p0 = &projection.periods[0];
     assert_close(p0.contributions - p0.employer, 0.0, "the member pauses");
     assert_close(p0.employer, 2_000.0, "only the fixed share");
+}
+
+/// A `PackMaximum` rule into a pension with a match of half the member's percentage up to 5%, on a
+/// salary of 40,000, starting at `start`, with `effects` from the plan's start (#69).
+fn pack_maximum_plan(start: StreamBoundary, effects: Vec<Effect>) -> Plan {
+    let mut plan = percent_plan(0.05, effects);
+    if let Some(pension) = plan.accounts.first_mut() {
+        pension.policy.employer = Some(EmployerRule {
+            fixed_percent: 0.0,
+            tiers: vec![MatchTier { employee_percent: 0.05, match_percent: 0.5 }],
+        });
+        pension.policy.contributions = vec![Contribution {
+            id: "most".into(),
+            name: "most".into(),
+            rule: ContributionRule::PackMaximum,
+            start,
+            end: StreamBoundary::PlanEnd,
+        }];
+    }
+    plan
+}
+
+fn member(s: &PeriodSnapshot) -> f64 {
+    s.contributions - s.employer
+}
+
+/// `PackMaximum` asks the pack for the member's maximum (the flat pack: the owner's earnings) and
+/// treats it as the member's amount: it lands, the match follows it, a pause stops it and a rule
+/// that starts mid-year asks for less (#69).
+#[test]
+fn a_pack_maximum_rule_pays_in_the_pack_s_maximum_like_any_other_amount() {
+    let pack = FlatPack::new();
+    let whole = run(&pack, &pack_maximum_plan(StreamBoundary::PlanStart, vec![])).expect("the plan runs");
+    let p0 = &whole.periods[0];
+    assert!(member(p0) > 0.0, "the member pays in");
+    assert!(p0.balances["pension"] > 0.0, "and it lands");
+    assert!(p0.employer > 0.0, "the match follows the member's amount");
+    assert!(!codes(&whole).contains(&"contribution.pack_maximum_unsupported"));
+
+    let paused = run(&pack, &pack_maximum_plan(StreamBoundary::PlanStart, vec![scale_pension(0.0)])).expect("runs");
+    assert_eq!(member(&paused.periods[0]), 0.0, "a pause stops it");
+    assert_eq!(paused.periods[0].employer, 0.0, "and the match");
+
+    let later = run(&pack, &pack_maximum_plan(StreamBoundary::Date(ym(2026, 7)), vec![])).expect("the plan runs");
+    let part = member(&later.periods[0]);
+    assert!(part > 0.0 && part < member(p0), "half a year asks for less: {part} of {}", member(p0));
+}
+
+/// The pack is asked for the whole period's maximum and the core prorates it once: with a pack
+/// whose maximum follows the length of `months`, a rule from July pays half a whole-year rule,
+/// whether or not another rule on the account runs all year (#69, the Orchestrator's ruling).
+#[test]
+fn a_pack_maximum_from_mid_year_pays_half_whatever_else_the_account_has() {
+    let pack = with_knobs(Knobs { per_month: Some(1_000.0), ..Knobs::default() });
+    let paid = |start: StreamBoundary, other: bool| {
+        let mut plan = pack_maximum_plan(start, vec![]);
+        if let Some(pension) = plan.accounts.first_mut() {
+            pension.policy.employer = None;
+            if other {
+                pension.policy.contributions.push(flat_contribution(1_200.0, StreamBoundary::PlanEnd));
+            }
+        }
+        let projection = run(&pack, &plan).expect("the plan runs");
+        member(&projection.periods[0])
+    };
+    for other in [false, true] {
+        let base =
+            if other { paid(StreamBoundary::PlanStart, true) - paid(StreamBoundary::PlanStart, false) } else { 0.0 };
+        let whole = paid(StreamBoundary::PlanStart, other) - base;
+        let half = paid(StreamBoundary::Date(ym(2026, 7)), other) - base;
+        assert!(whole > 0.0);
+        assert_close(half, whole / 2.0, if other { "with a flat rule beside it" } else { "alone" });
+    }
+}
+
+/// A pack with no maximum for the account says so, once, and the rule pays nothing (R5).
+#[test]
+fn a_pack_maximum_the_pack_cannot_give_is_a_warning_not_a_contribution() {
+    let projection = run(&ledger(), &pack_maximum_plan(StreamBoundary::PlanStart, vec![])).expect("the plan runs");
+    let unsupported = codes(&projection).iter().filter(|c| **c == "contribution.pack_maximum_unsupported").count();
+    assert_eq!(unsupported, 1, "once for the account, not once a period");
+    assert!(projection.periods.len() > 1);
+    assert_eq!(member(&projection.periods[0]), 0.0);
 }
 
 /// An owner past retirement gets no employer share, even with earnings from a bridge job (ported

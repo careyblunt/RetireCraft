@@ -25,6 +25,16 @@ pub struct FigureData {
     pub zero_rate_band: f64,
 }
 
+/// One tax year's changes in a user's figures file (docs/07 §8.2): the built-in revision they were
+/// made against, and each figure changed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverrideData {
+    /// The revision of the built-in year the changes were made against.
+    pub revision: u32,
+    /// The zero-rate band, if changed.
+    pub zero_rate_band: Option<f64>,
+}
+
 /// The facts on a fixed-amount entitlement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FixedAmountData {
@@ -118,6 +128,30 @@ impl FigureData {
         let band = object(&data.0, path, &["zero_rate_band"], &mut issues)
             .and_then(|map| number(map, "zero_rate_band", path, (0.0, f64::MAX), true, &mut issues));
         finish(band.map(|zero_rate_band| Self { zero_rate_band }), issues)
+    }
+}
+
+impl OverrideData {
+    /// Reads one year's changes, found at `path`.
+    pub fn parse(data: &PackData, path: &str) -> Result<Self, Vec<Issue>> {
+        let mut issues = Vec::new();
+        let read = object(&data.0, path, &["revision", "zero_rate_band"], &mut issues).map(|map| {
+            let revision = number(map, "revision", path, (0.0, f64::from(u32::MAX)), true, &mut issues).and_then(|n| {
+                if n.fract() == 0.0 {
+                    Some(n as u32)
+                } else {
+                    issues.push(issue(
+                        "wrong_type",
+                        &child(path, "revision"),
+                        "`revision` must be a whole number".to_owned(),
+                    ));
+                    None
+                }
+            });
+            let band = number(map, "zero_rate_band", path, (0.0, f64::MAX), false, &mut issues);
+            revision.map(|revision| Self { revision, zero_rate_band: band })
+        });
+        finish(read.flatten(), issues)
     }
 }
 

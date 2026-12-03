@@ -50,6 +50,8 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                 ty: FieldType::Money { min: Some(0.0), max: None },
                 required: true,
                 shown_when: None,
+                help_key: None,
+                unit_key: None,
             }],
         },
         policy_fields: FieldSet {
@@ -59,6 +61,8 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                 ty: FieldType::Integer { min: Some(0), max: Some(120) },
                 required: false,
                 shown_when: None,
+                help_key: Some("Leave empty to start paying from the plan's start."),
+                unit_key: Some("years"),
             }],
         },
     }]
@@ -73,6 +77,8 @@ pub fn scenario_fields() -> FieldSet {
             ty: FieldType::Rate { min: Some(0.0), max: Some(1.0) },
             required: false,
             shown_when: None,
+            help_key: Some("The share of each person's taxable income above the zero-rate band paid in tax."),
+            unit_key: None,
         }],
     }
 }

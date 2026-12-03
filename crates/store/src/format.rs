@@ -15,6 +15,10 @@ use crate::error::StoreError;
 /// The schema version this build writes, and the newest it reads. A file with a higher one is refused (R7).
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
+/// The schema version of figures files this build writes, and the newest it reads (docs/07 §8.2). It is kept apart
+/// from [`CURRENT_SCHEMA_VERSION`], so a household migration never refuses a figures file.
+pub const FIGURES_SCHEMA_VERSION: u32 = 1;
+
 /// The largest household file read, in bytes. A household with years of scenarios is far smaller.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -111,6 +115,37 @@ pub fn decode_with(text: &str, file: &Path, current: u32, chain: &[Migration]) -
     })?;
     let household = typed(value, file)?;
     Ok(Decoded { household, migrated_from: Some(found) })
+}
+
+/// Reads a user's figures file (docs/07 §8.1, §8.2) with the household reader's guards: the size cap, the refusal of
+/// anchors and aliases, one document, and a `schema_version` that must be there and must not be newer than
+/// [`FIGURES_SCHEMA_VERSION`]. Figures files have had one version so far, so an older one is refused too. Returns the rest of the file as
+/// JSON text, `schema_version` left out, for the pack's `parse_overrides`: the store knows no pack's figures.
+pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
+    if text.len() as u64 > MAX_FILE_BYTES {
+        return Err(StoreError::TooLarge { path: file.to_path_buf(), limit: MAX_FILE_BYTES });
+    }
+    refuse_anchors(text, file)?;
+    let found = peek_version(text, file)?;
+    if found > FIGURES_SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema { path: file.to_path_buf(), found, supported: FIGURES_SCHEMA_VERSION });
+    }
+    if found < FIGURES_SCHEMA_VERSION {
+        return Err(StoreError::Migration {
+            path: file.to_path_buf(),
+            from: found,
+            to: FIGURES_SCHEMA_VERSION,
+            message: format!("there is no figures file of version {found}"),
+        });
+    }
+    let value: Value = read_one(text, file, |de| typed(de, file))?;
+    let mut json = serde_json::to_value(&value).map_err(|_| {
+        parse_error(file, ".", None, "the file holds a key or value JSON cannot hold, such as a decimal key".to_owned())
+    })?;
+    if let Some(map) = json.as_object_mut() {
+        map.remove("schema_version");
+    }
+    serde_json::to_string(&json).map_err(|_| parse_error(file, ".", None, "the file cannot be read".to_owned()))
 }
 
 /// Runs the migrations from version `from` up to `to` on `value`, setting `schema_version` after each.

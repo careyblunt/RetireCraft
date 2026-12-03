@@ -155,7 +155,7 @@ pub fn stochastic(plan: &Plan, seed: u64) -> StochasticReturns {
 pub fn figures(pack: &dyn Jurisdiction) -> FiguresTimeline {
     let source = pack.figures();
     let known = source.built_in_years().iter().filter_map(|y| source.built_in(*y).map(|f| (*y, f))).collect();
-    FiguresTimeline { known, scheduled: Vec::new(), edited: false }
+    FiguresTimeline { known, scheduled: Vec::new(), edited: false, later_years: source.later_years() }
 }
 
 pub fn prices(plan: &Plan) -> PriceLevel {

@@ -107,7 +107,7 @@ pub fn plan(scenario: Value, people: &[&str]) -> Plan {
 pub fn figures(pack: &FlatPack) -> FiguresTimeline {
     let source = pack.figures();
     let known = source.built_in_years().iter().filter_map(|y| source.built_in(*y).map(|f| (*y, f))).collect();
-    FiguresTimeline { known, scheduled: Vec::new(), edited: false }
+    FiguresTimeline { known, scheduled: Vec::new(), edited: false, later_years: source.later_years() }
 }
 
 pub fn band(pack: &FlatPack) -> f64 {

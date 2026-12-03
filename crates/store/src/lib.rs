@@ -17,6 +17,6 @@ pub mod root;
 pub mod store;
 
 pub use error::StoreError;
-pub use format::{CURRENT_SCHEMA_VERSION, Decoded, FileHash, MAX_FILE_BYTES, Migration};
+pub use format::{CURRENT_SCHEMA_VERSION, Decoded, FIGURES_SCHEMA_VERSION, FileHash, MAX_FILE_BYTES, Migration};
 pub use root::{DATA_DIR_VAR, SyncService, locate};
-pub use store::{HISTORY_KEPT, Loaded, Saved, Store, check_id};
+pub use store::{FiguresFile, HISTORY_KEPT, Loaded, Saved, Store, check_id};

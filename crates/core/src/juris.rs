@@ -365,6 +365,27 @@ pub trait Rules: Send + Sync {
         accts: &[AccountView],
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult>;
+    /// The member's own maximum for the whole period, for `acct` and its owner, not counting
+    /// employer money, for a `PackMaximum` rule (#69); the core prorates it by the share. Pure
+    /// (R3). `months` are always the period's first and last months, whichever rules are active.
+    /// The core asks only for an account with a `PackMaximum` rule active in the period, and adds
+    /// the rule's share of it to the member's amount before the employer match and `contribute`.
+    /// The share is 1 for a rule active the whole period, less when the rule covers part of it,
+    /// and scaled by any `ScaleContribution` factor; shares of two rules add, so the sum can
+    /// exceed 1. Limits that
+    /// cover employer money too, and every other limit, stay in `contribute`, which refuses any
+    /// excess. `None`, the default, means the pack has no maximum for the account: the core warns
+    /// (`contribution.pack_maximum_unsupported`) and the rule contributes nothing.
+    fn contribution_maximum(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        acct: &AccountView,
+        months: (YearMonth, YearMonth),
+    ) -> Option<f64> {
+        let _ = (ctx, income, acct, months);
+        None
+    }
     /// Withdrawals the law requires this period (§7.1 step 4).
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     /// Whether money can come out of an account (§7.1 step 6).

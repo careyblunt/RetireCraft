@@ -1,12 +1,13 @@
 //! Figures: the rates, thresholds and limits of each tax year, with their sources (docs/07 §6.4).
 //! Seam-owned. An `index_to` helper (Appendix A, `presets.rs`) arrives with the first pack that
-//! indexes figures, in M2.
+//! indexes figures, in M2. [`figures_timeline`] builds what a run uses from a pack's built-in
+//! years and the user's overrides (#55).
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::issue::Issue;
+use crate::issue::{Issue, Warning};
 use crate::pack_data::PackData;
 use crate::time::{Date, YearMonth};
 
@@ -83,6 +84,17 @@ pub struct FigureOverrides {
     pub years: BTreeMap<i32, PackData>,
 }
 
+/// How a pack fills the tax years after its last built-in one (§6.4, #57). Written as `indexed` or
+/// `held`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LaterYears {
+    /// The last known year's figures, indexed for inflation: the rule of §6.4.
+    Indexed,
+    /// The last known year's figures, unchanged.
+    Held,
+}
+
 /// What a run uses: every known year, the scheduled changes, and the user's overrides already
 /// applied (§6.4).
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -93,6 +105,8 @@ pub struct FiguresTimeline {
     pub scheduled: Vec<ScheduledChange>,
     /// True when the user's overrides changed anything.
     pub edited: bool,
+    /// How the years after the last known one are filled (#57).
+    pub later_years: LaterYears,
 }
 
 /// A pack's figures: its built-in years and the parser for a user's file (§6.4).
@@ -105,4 +119,67 @@ pub trait FiguresSource: Send + Sync {
     fn scheduled(&self) -> &[ScheduledChange];
     /// Reads a user's figures file (§8.2).
     fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>>;
+    /// One year's built-in figures with the user's changes for that year applied (#55). Issues for
+    /// a figure the pack doesn't have or a value out of range. A change recorded against a revision
+    /// other than `built.revision` keeps the user's value and gives a warning, so the Figures
+    /// screen can show both values (§8.2); no warning is needed when the user's value is the
+    /// built-in one. Figures not changed come back as the same JSON as in `built.data`, so
+    /// [`figures_timeline`] can tell an edit by comparing the two.
+    fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>>;
+    /// How years after the last built-in year are filled (§6.4, #57).
+    fn later_years(&self) -> LaterYears {
+        LaterYears::Indexed
+    }
+}
+
+/// The figures a run uses (§6.4, #55): every built-in year of `source`, each with that year's
+/// changes from `overrides` applied by the pack, the scheduled changes, and how later years are
+/// filled. `edited` is true when any change gave a value other than the built-in one. An override
+/// for a year with no built-in figures is an issue: later years are indexed or held from the last
+/// known one, never invented.
+///
+/// # Errors
+/// Every problem the pack finds in a year's changes, and every year changed that has no built-in
+/// figures.
+pub fn figures_timeline(
+    source: &dyn FiguresSource,
+    overrides: &FigureOverrides,
+) -> Result<(FiguresTimeline, Vec<Warning>), Vec<Issue>> {
+    let mut known = BTreeMap::new();
+    let mut issues = Vec::new();
+    let mut warnings = Vec::new();
+    let mut edited = false;
+    for year in source.built_in_years() {
+        let Some(built) = source.built_in(*year) else { continue };
+        match overrides.years.get(year) {
+            None => {
+                known.insert(*year, built);
+            }
+            Some(changes) => match source.apply_overrides(&built, changes) {
+                Ok((applied, found)) => {
+                    edited |= applied.data != built.data;
+                    warnings.extend(found);
+                    known.insert(*year, applied);
+                }
+                Err(found) => issues.extend(found),
+            },
+        }
+    }
+    for year in overrides.years.keys().filter(|year| source.built_in(**year).is_none()) {
+        issues.push(Issue {
+            code: "figures_year_unknown".to_owned(),
+            path: format!("years.{year}"),
+            message: format!(
+                "There are no built-in figures for the tax year starting in {year} to change. Later years are \
+                 filled from the last known year."
+            ),
+            citation: None,
+        });
+    }
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    let timeline =
+        FiguresTimeline { known, scheduled: source.scheduled().to_vec(), edited, later_years: source.later_years() };
+    Ok((timeline, warnings))
 }

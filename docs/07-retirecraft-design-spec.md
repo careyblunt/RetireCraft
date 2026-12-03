@@ -405,7 +405,7 @@ Holds pack-specific facts and decisions with no change to the core schema. It ap
   - `UkPersonFacts { lump_sum_allowance_used: f64, mpaa_triggered: Option<YearMonth>, year_to_date: Option<UkYearToDate>, ... }`;
   - `UkAccountFacts { crystallised: f64, relief: ReliefMethod, ... }`. `crystallised` is the amount in drawdown on the date of the account's observation, which is what a user knows. `initial_state` turns it into a share of the balance, and pack state keeps the share, so growth and fees fall on both parts in proportion (UK rule spec §3.2).
 - A pack MUST reject unknown fields and report each problem with a path. It never ignores one.
-- The pack declares a schema for each place its data appears: a `KindSpec` for each account kind, an `EntitlementSpec` for each entitlement kind, and one `FieldSet` each for person facts and scenario decisions (filing status, the triple-lock assumption, what happens when a freeze ends). A schema lists fields, types, ranges and translatable labels. The interface builds its forms from them, so a new country needs no UI code (§11.3).
+- The pack declares a schema for each place its data appears: a `KindSpec` for each account kind, an `EntitlementSpec` for each entitlement kind, and one `FieldSet` each for person facts and scenario decisions (filing status, the triple-lock assumption, what happens when a freeze ends). A schema lists fields, types, ranges and translatable labels, with optional translatable help and a unit where the type doesn't imply one (#56). The interface builds its forms from them, so a new country needs no UI code (§11.3).
 - A field may carry a `shown_when` condition on another field of the same schema (for example, "crystallised amount" only once drawdown has started). Conditions are limited to equality and comparison on one field. Anything richer is a pack validation `Issue`, not form logic.
 
 ### 5.7 Debts and property
@@ -594,6 +594,11 @@ pub trait Rules: Send + Sync {
     /// One-time lump sums from entitlements (a DB commutation), taxed with the state on the day they are paid.
     fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts;
     fn contribute(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, accts: &[AccountView], req: &[ContributionRequest]) -> Vec<ContributionResult>; // limits, relief, employer
+    /// The member's own maximum for the whole period for an account with a PackMaximum rule, not counting employer
+    /// money; the core prorates it by the share (#69). Pure. `months` are the period's first and last months.
+    /// Default None: the core warns (`contribution.pack_maximum_unsupported`) and the rule pays nothing.
+    fn contribution_maximum(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, acct: &AccountView,
+        months: (YearMonth, YearMonth)) -> Option<f64> { None }
     fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)>;
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access; // Open | Penalised{rate} | Closed
     fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts;      // how a withdrawal is taxed
@@ -732,11 +737,20 @@ pub trait FiguresSource {
     fn built_in(&self, tax_year: i32) -> Option<Figures>;
     fn scheduled(&self) -> &[ScheduledChange];           // law already made for years with no full figures yet
     fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>>; // a user's file (§8.2)
+    /// One year's built-in figures with the user's changes for that year applied (#55).
+    fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>>;
+    fn later_years(&self) -> LaterYears { LaterYears::Indexed } // how years after the last built-in one are filled (#57)
 }
+pub enum LaterYears { Indexed, Held }
 pub struct Figures { pub pack: &'static str, pub tax_year: i32, pub revision: u32, pub sources: Vec<Citation>, pub data: PackData }
 pub struct ScheduledChange { pub from_tax_year: i32, pub figure: FigureId, pub value: FigureValue, pub source: Citation }
 /// What a run uses: every known year, the scheduled changes, and the user's overrides already applied.
-pub struct FiguresTimeline { pub known: BTreeMap<i32, Figures>, pub scheduled: Vec<ScheduledChange>, pub edited: bool }
+pub struct FiguresTimeline {
+    pub known: BTreeMap<i32, Figures>, pub scheduled: Vec<ScheduledChange>, pub edited: bool, pub later_years: LaterYears,
+}
+/// Every built-in year with that year's overrides applied by the pack (#55).
+pub fn figures_timeline(source: &dyn FiguresSource, overrides: &FigureOverrides)
+    -> Result<(FiguresTimeline, Vec<Warning>), Vec<Issue>>;
 ```
 
 - **A run uses a timeline, not one year.** A plan that starts in a known year uses that year's figures, then each later known year's, and only then indexes.
@@ -745,7 +759,8 @@ pub struct FiguresTimeline { pub known: BTreeMap<i32, Figures>, pub scheduled: V
 - **Indexing past the last known year.** Figures for later years are indexed from the last known year by the scenario's price level and rounded down to the statutory step (ported `index_to`).
   - A pack may mark a figure **frozen**: not indexed, held flat in cash terms by law. UK thresholds frozen by statute are an example.
   - A frozen figure carries the year until which the freeze is legislated, after which an assumption chosen in the scenario applies.
-- **Every figure carries a citation:** document, section and date read. Every result screen shows the latest tax year with published figures, says that later years are indexed, and links to the sources (R18).
+- **Every figure carries a citation:** document, section and date read. Every result screen shows the latest tax year with published figures and says how later years are filled (indexed, or held for the test pack), and links to the sources (R18).
+- **The user's overrides (#55).** Only the pack knows its figures' shape, so the pack applies a year's changes (`apply_overrides`) and the core assembles the timeline (`figures_timeline`). `edited` is true when any change gave a value other than the built-in one, so `apply_overrides` returns the figures not changed as the same JSON as the built-in data. A change recorded against a revision other than the built-in year's keeps the user's value and gives a warning, so the Figures screen can show both (§8.2). A change to a year with no built-in figures is an `Issue`: later years are indexed or held from the last known one, never invented.
 
 ### 6.5 The flat test pack
 `retirecraft-flat` has:
@@ -766,6 +781,7 @@ The seam PR (#23) wrote the types and traits of §5–§7 as code in `crates/cor
 - **`EntitlementOutput`** carries its one-time lump sums with the month each is paid.
 - **`Issue`** is `{ code, path, message, citation }`, with the English message as its translation key (rule 16). **`Warning`** is §7.6's shape, each field optional.
 - **The schema types** for pack data (§5.6): `FieldSet`, `FieldSpec`, `FieldType`, `Condition`, `KindSpec` and `EntitlementSpec`. A kind and an entitlement kind each have fact fields and policy fields.
+- **M2 seam changes (#55, #56, #57, #69, approved 2026-12-03):** `FiguresSource::apply_overrides` and the core's `figures_timeline` (§6.4); `FiguresSource::later_years` and `FiguresTimeline::later_years` (§6.4); `FieldSpec::help_key` and `unit_key` (§5.6, §11.3), with `ops`' `FieldOut` as the wire shape by design, since the core's schema types are pack statics that only leave the core; `ContributionRule::PackMaximum` with the pure query `Rules::contribution_maximum` (§6.1): the core asks the pack for the member's own maximum for the whole period, for the account and person, not counting employer money ("the member's own maximum for the whole period; the core prorates it by the share"), and adds the rule's share of it (1 for a whole period; shares of two rules add, and a factor above 1 scales it, so the sum can exceed 1) to the member's amount before the employer match, so events, pauses and the match work as for other rules. `contribute` still applies every limit, including those that cover employer money, and refuses any excess. A pack that returns `None` gives the `contribution.pack_maximum_unsupported` warning and the rule pays nothing. Routing a contribution to another account is not a seam at 1.0: the pack refuses what can't go where it was asked, with a warning.
 - **Smaller types:** `RegionSpec`, `Milestone` (with the later changes a scheduled change of law makes), `Growth`, `PropertySale`, `TargetSpec`, `FigureValue`, `FigureOverrides`, `Citation`, `PlannedProperty`, `PlannedLoan`, `Timeline` and `Period`.
 - **`Plan`** keeps each fact beside the scenario's decision about it (`PlanPerson`, `PlanAccount`, `PlanEntitlement`), and holds only the stress tests that are switched on.
 - **Hooks see what they decide on.** `contribute` takes the period's `IncomeBreakdown` and the account views, because limits depend on earnings and on what is already in each account. `on_death` takes the account views, because what happens to an account depends on its balance and kind. `PackState` and `PackEffects` are `Send + Sync`, so a `PreparedRun` holding them can be shared across Monte Carlo threads.
@@ -1659,7 +1675,7 @@ Source: `eelozano/retirement` at `9fa123d`, MIT, Copyright (c) 2026 Enrique Loza
 | `model/household.rs` | 680 | core | Generalise `HouseholdBenefit` into `Entitlement`; keep compose and decompose |
 | `model/drawdown.rs` | 100 | core | `PenaltyFree` → `AccessOpens`; `MagiTarget` → `FillTarget` |
 | `model/assumptions.rs` | 546 | core + US pack | Neutral fields stay; filing status, state, Social Security COLA and cut, and dividend treatment go to US `PackData` |
-| `model/account.rs` | 951 | core + US pack | `Account` stays with `kind: KindId`, `role`, `PackData`; `PlanType`, `ContributionRule::FederalMaximum`, `EmployerMatch` details → US pack |
+| `model/account.rs` | 951 | core + US pack | `Account` stays with `kind: KindId`, `role`, `PackData`; `PlanType`, `EmployerMatch` details → US pack; `ContributionRule::FederalMaximum` → the neutral `PackMaximum` (#69), whose amount the US pack supplies through `Rules::contribution_maximum` |
 | `model/tax_profile.rs` | 169 | core (`bracket_tax`) + US pack | |
 | `model/tax_figures.rs` | 560 | US pack figures | Adapt to `FiguresSource`; add citations |
 | `model/social_security.rs` | 403 | US pack | As an entitlement kind |

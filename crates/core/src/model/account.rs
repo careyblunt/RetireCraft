@@ -127,6 +127,12 @@ pub enum ContributionRule {
         /// How it grows.
         growth: GrowthRule,
     },
+    /// The most the pack's law lets the member pay into this account (#69). The core asks the pack
+    /// for it (`Rules::contribution_maximum`) and adds it to the member's amount before the
+    /// employer match, so events and the match apply as to any other rule; `contribute` then
+    /// applies the pack's limits and relief as usual. A pack with no maximum for the account gives
+    /// a warning, and the rule contributes nothing.
+    PackMaximum,
 }
 
 /// A recurring contribution the scenario makes to an account (§5.3).

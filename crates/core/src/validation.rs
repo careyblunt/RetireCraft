@@ -894,6 +894,7 @@ fn account_policy(out: &mut Out, scope: &Scope<'_>, path: &str, p: &AccountPolic
                 out.amount(&format!("{at}.rule.amount"), *amount);
                 out.growth(&format!("{at}.rule.growth"), growth);
             }
+            ContributionRule::PackMaximum => {}
         }
         boundary(out, scope, &format!("{at}.start"), &c.start);
         boundary(out, scope, &format!("{at}.end"), &c.end);

@@ -73,7 +73,7 @@ fn of_many_writers_racing_for_one_lock_exactly_one_holds_it() {
 /// Makes a symbolic link where the platform lets this process; `false` where it does not (Windows without the
 /// privilege), so the test is skipped there.
 #[cfg(test)]
-fn try_symlink(target: &Path, link: &Path) -> bool {
+pub(crate) fn try_symlink(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(target, link).is_ok()

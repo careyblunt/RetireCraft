@@ -755,6 +755,7 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
     let plan = &run.plan;
     let n = plan.accounts.len();
     let mut employee = vec![0.0; n];
+    let mut maximum = vec![0.0; n];
     let mut span: Vec<Option<(YearMonth, YearMonth)>> = vec![None; n];
     let factor = |account: &AccountId, from: YearMonth, to: YearMonth| -> f64 {
         let count = from.months_until(to).max(1) as f64;
@@ -784,7 +785,12 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
         }
         let account = &owner_account.account;
         let active = overlap_fraction(p.start, p.end, c.start, c.end);
-        let amount = factor(&account.id, from, to)
+        let scale = factor(&account.id, from, to);
+        if let (ContributionRule::PackMaximum, Some(m)) = (&c.rule, maximum.get_mut(c.account)) {
+            // The pack knows the amount; the share of it asked for is worked out below.
+            *m += scale * active;
+        }
+        let amount = scale
             * match &c.rule {
                 ContributionRule::FlatAmount { amount, growth } => {
                     amount.max(0.0) * grown(*growth, &run.prices, 0.0, years_elapsed) * active * p.fraction
@@ -798,11 +804,36 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
                         escalated(*percent, *step_up, c.start, p.start).max(0.0) * salary * (active / working).min(1.0)
                     }
                 }
+                ContributionRule::PackMaximum => 0.0,
             };
         if let (Some(e), Some(s)) = (employee.get_mut(c.account), span.get_mut(c.account)) {
             *e += amount;
             let last = to.add_months(-1);
             *s = Some(s.map_or((from, last), |(a, b)| (a.min(from), b.max(last))));
+        }
+    }
+    // `PackMaximum` rules: the pack's maximum for the account and its owner over the whole period,
+    // prorated by the share asked for (which holds each rule's active part of the period), joins
+    // the member's amount before the match.
+    let whole = (p.start, p.end.add_months(-1));
+    for (i, a) in plan.accounts.iter().enumerate() {
+        let share = maximum.get(i).copied().unwrap_or(0.0);
+        if share <= 0.0 || !share.is_finite() {
+            continue;
+        }
+        let Some(view) = st.accounts.iter().find(|d| d.id == a.account.id).map(DrawAccount::view) else { continue };
+        match run.rules.contribution_maximum(&co.ctx(&st.state), &acc.income, &view, whole) {
+            Some(most) if most.is_finite() => {
+                if let Some(e) = employee.get_mut(i) {
+                    *e += share * most.max(0.0);
+                }
+            }
+            _ => {
+                // Once a run for each account: the same in every period.
+                let mut w = warning("contribution.pack_maximum_unsupported", None, serde_json::Value::Null);
+                w.account = Some(a.account.id.clone());
+                push_warning(&mut st.warnings, w);
+            }
         }
     }
     let mut requests = Vec::new();

@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use craft_testkit::hostile::{HammerConfig, hammer};
-use retirecraft_store::format::{decode, encode};
+use retirecraft_store::format::{decode, decode_figures, encode};
 
 use crate::support::household;
 
@@ -51,4 +51,32 @@ fn deep_nesting_and_alias_bombs_are_refused_not_followed() {
     assert_ne!(planted, small, "the bomb was not planted");
     assert!(decode(&planted, Path::new("bomb.yaml")).is_err(), "an alias bomb in a pack value was read");
     parse(planted.as_bytes());
+}
+
+#[test]
+fn damaged_figures_files_never_panic() {
+    let seed =
+        "schema_version: 1\nyears:\n  2026:\n    revision: 1\n    zero_rate_band: 5000.5\n  2027: {revision: 2}\n";
+    hammer(&HammerConfig::new("retirecraft-store figures yaml", 400), seed.as_bytes(), |bytes| {
+        let text = String::from_utf8_lossy(bytes);
+        if let Ok(json) = decode_figures(&text, Path::new("flat-2026.yaml")) {
+            assert!(serde_json::from_str::<serde_json::Value>(&json).is_ok(), "the pack is handed JSON");
+        }
+    });
+}
+
+#[test]
+fn deep_nesting_and_alias_bombs_in_figures_files_are_refused_not_followed() {
+    let file = Path::new("flat-2026.yaml");
+    let deep = format!("schema_version: 1\nyears: {}", "[".repeat(5000));
+    assert!(decode_figures(&deep, file).is_err());
+    let nested = format!("schema_version: 1\nyears: {}", "{a: ".repeat(2000));
+    assert!(decode_figures(&nested, file).is_err());
+
+    let mut bomb = String::from("schema_version: 1\nl0: &l0 [x, x, x, x, x, x, x, x, x]\n");
+    for i in 1..12 {
+        let refs = vec![format!("*l{}", i - 1); 9].join(", ");
+        bomb.push_str(&format!("l{i}: &l{i} [{refs}]\n"));
+    }
+    assert!(decode_figures(&bomb, file).is_err(), "an alias bomb read as a figures file");
 }
