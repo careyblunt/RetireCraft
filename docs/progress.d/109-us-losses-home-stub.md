@@ -1,0 +1,1 @@
+- US pack: carries a capital loss forward, applies the section 121 main-home exclusion, and takes year-to-date facts for a stub first year (#109).

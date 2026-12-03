@@ -9,6 +9,9 @@
 //! `PackMaximum` amount (§11.8), the targets a drawdown phase or conversion may fill (§15.1), a
 //! brokerage account's dividends (§4.1), and Social Security and its taxable part (§12,
 //! [`crate::social_security`]).
+//! **Losses, the main home and a part year (#109).** A net capital loss is carried forward in pack
+//! state (§13.1); a main home's sale gets the §121 exclusion (§13.2); a plan that starts part way
+//! through a year can be given what the year has already brought (§3.8 "Stub period").
 //! **What it does not do yet, and says so** (rule 15): state tax (#83) is not computed, with the
 //! warning [`STATE_TAX_NOT_COMPUTED`]. Each simplification of the account rules and of Social
 //! Security that bears on the plan has its own warning (us.md §10). Each run warning is raised
@@ -29,8 +32,8 @@ use retirecraft_core::model::account::{EmployerRule, Role, StepUp};
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackData,
-    PackEffects, PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, PropertyUse, Rules, StateLine, Succession,
-    SurvivorChanges, TargetId, TargetScope, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
+    PackEffects, PackState, PeriodCtx, PeriodEnd, PersonId, PropertyId, PropertySale, PropertyUse, Rules, StateLine,
+    Succession, SurvivorChanges, TargetId, TargetScope, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
 };
 use serde_json::json;
 
@@ -52,17 +55,21 @@ pub const EARLY_DISTRIBUTION: &str = "us.early_distribution";
 /// Raised once a run while state income tax is not computed (#83), unless every state in the plan
 /// has no tax on wages or retirement income (us.md §17.3). Federal tax is computed (us.md §3).
 pub const STATE_TAX_NOT_COMPUTED: &str = "us.state_tax_not_computed";
-/// Raised once a run when the plan starts after January, so its first tax year is a stub whose
-/// bands, deductions, thresholds and contribution limits are scaled by its share of the year
-/// (us.md §3.8 "Stub period", §11.8, docs/07 §7.7). The pack takes no year-to-date facts yet. The
-/// first year's required distribution is the full year's (§5.3, §9 Q12).
+/// Raised once a run when the plan starts after January and not everyone in the household has
+/// year-to-date facts, so its first tax year is a stub whose bands, deductions, thresholds and
+/// contribution limits are scaled by its share of the year (us.md §3.8 "Stub period", §11.8,
+/// docs/07 §7.7). With year-to-date facts for everyone it is not raised. The first year's required
+/// distribution is the full year's either way (§5.3, §9 Q12).
 pub const STUB_YEAR_PRORATED: &str = "us.stub_year_prorated";
-/// Raised for a period whose net capital loss is more than the $3,000 a year allows against other
-/// income: the rest is not carried forward yet (us.md §13.1).
-pub const CAPITAL_LOSS_NOT_CARRIED: &str = "us.capital_loss_not_carried_forward";
-/// Raised when a main home is sold: its gain is left out of income, since the §121 exclusion is
-/// not applied yet (us.md §13.2).
-pub const MAIN_HOME_SALE_NOT_TAXED: &str = "us.main_home_sale_not_taxed";
+/// Raised once a run for each person with year-to-date facts in a plan that starts in January: the
+/// first year is whole, so the facts are not used (us.md §3.8 "Stub period").
+pub const YEAR_TO_DATE_IGNORED: &str = "us.year_to_date_ignored";
+/// Raised at a death in a joint household whose capital-loss carry-forward is more than nil: the
+/// survivor keeps half and the other half is lost, a convention (us.md §13.1, §9 Q24, §10).
+pub const CAPITAL_LOSS_CARRY_HALVED: &str = "us.capital_loss_carry_halved";
+/// Raised at a death for each property the deceased owned a share of: the share's basis is not
+/// reset to its value at death, so a later sale may overstate the gain (us.md §13.2, §9 Q25).
+pub const PROPERTY_BASIS_NOT_STEPPED_UP: &str = "us.property_basis_not_stepped_up";
 /// Raised once a run for each brokerage account with no dividend yield entered: its dividends are
 /// taken as nil (us.md §4.1).
 pub const DIVIDENDS_NOT_MODELLED: &str = "us.dividends_not_modelled";
@@ -73,8 +80,9 @@ pub const ROTH_BASIS_UNKNOWN: &str = "us.roth_basis_unknown";
 /// Raised when someone dies and no one is left to inherit (never, while the core calls `on_death`
 /// only with a survivor).
 pub const NO_SURVIVOR: &str = "us.no_survivor";
-/// A property sold with no basis entered: its basis is taken as zero (us.md §13.2, §9 Q25).
-pub const PROPERTY_BASIS_UNKNOWN: &str = "us.property_basis_unknown";
+/// A property sold with no cost basis entered: its basis is taken as zero, which overstates the
+/// gain (us.md §13.2, §9 Q25).
+pub const NO_COST_BASIS: &str = "us.no_cost_basis";
 
 /// Raised once a run for each account whose first-year required distribution is worked out from
 /// the balance entered, because no 31 December balance was given (us.md §5.3).
@@ -203,6 +211,58 @@ pub struct PlanFacts {
     pub planned: Vec<Planned>,
     /// What the plan's Social Security pays (us.md §12).
     pub social_security: SocialSecurity,
+    /// What each person's first tax year has already brought, when it is a stub and everyone gave
+    /// year-to-date facts; `None` otherwise (us.md §3.8 "Stub period").
+    pub year_to_date: Option<BTreeMap<PersonId, YearToDate>>,
+    /// Each property's owners by share, for the warning at a death (us.md §13.2).
+    pub properties: Vec<(PropertyId, Vec<(PersonId, f64)>)>,
+}
+
+/// What one person's first tax year has already brought, before the plan starts (docs/07 §7.7,
+/// us.md §3.8, §5.3, §11.8): the `year_to_date` person fact, each missing field as nil.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct YearToDate {
+    /// Wages, before pre-tax contributions.
+    pub earnings: f64,
+    /// Interest.
+    pub interest: f64,
+    /// Dividends.
+    pub dividends: f64,
+    /// Net capital gains; a loss is negative.
+    pub gains: f64,
+    /// Net rent.
+    pub rental: f64,
+    /// Taxable pensions, annuities and withdrawals.
+    pub pensions: f64,
+    /// Social Security received.
+    pub benefits: f64,
+    /// Other ordinary income.
+    pub other: f64,
+    /// Federal income tax already paid or withheld.
+    pub tax_paid: f64,
+    /// Required distributions already taken.
+    pub distributions: f64,
+    /// Pre-tax 401(k) or 403(b) deferrals.
+    pub pre_tax_deferrals: f64,
+    /// Roth 401(k) or 403(b) deferrals.
+    pub roth_deferrals: f64,
+    /// Traditional IRA contributions, deducted.
+    pub ira_deducted: f64,
+    /// Roth IRA contributions.
+    pub ira_roth: f64,
+    /// HSA contributions.
+    pub hsa: f64,
+}
+
+impl YearToDate {
+    /// Adds the income to a return's (us.md §3.8 steps 1–3).
+    pub(crate) fn add_to(&self, out: &mut ReturnIncome) {
+        out.ordinary += self.earnings + self.interest + self.rental + self.pensions + self.other;
+        out.interest_and_rent += self.interest + self.rental;
+        out.dividends += self.dividends;
+        out.gains += self.gains;
+        out.benefits += self.benefits;
+    }
 }
 
 /// A recurring contribution the scenario plans, as the pack reads it to estimate a period's
@@ -260,8 +320,14 @@ pub struct RunNotes {
     /// A SIMPLE IRA (us.md §4.3).
     pub simple: bool,
     /// A stub first year has an RMD due, taken in full: distributions earlier in that year, before
-    /// the plan starts, don't reduce it (us.md §5.3, §9 Q12).
+    /// the plan starts, don't reduce it because no year-to-date facts say what they were (us.md
+    /// §5.3, §9 Q12).
     pub stub_rmd_due: bool,
+    /// People with some, but not all, of the household's year-to-date facts missing: the stub is
+    /// prorated until everyone has them (us.md §3.8 "Stub period").
+    pub year_to_date_missing: Vec<PersonId>,
+    /// People with year-to-date facts in a plan that starts in January.
+    pub year_to_date_ignored: Vec<PersonId>,
 }
 
 /// One person's contributions in one tax year (us.md §11), what each limit counts.
@@ -350,6 +416,11 @@ pub struct UsState {
     /// Each person's earnings by tax year: the previous year's wages for the Roth catch-up test
     /// (us.md §11.1).
     pub wages: BTreeMap<(PersonId, i32), f64>,
+    /// Each person's net capital loss carried forward (us.md §13.1). A joint return's is kept half
+    /// for each of the two, so that a death takes half of it (§9 Q24).
+    pub loss_carry: BTreeMap<PersonId, f64>,
+    /// The tax year of each person's last main-home exclusion, for the two-year rule (us.md §13.2).
+    pub exclusion_year: BTreeMap<PersonId, i32>,
 }
 
 /// The changes a hook makes to [`UsState`].
@@ -367,6 +438,12 @@ pub struct UsEffects {
     pub prior_year_end: Vec<(AccountId, f64)>,
     /// A person's earnings for a tax year, replacing the old.
     pub wages: Vec<(PersonId, i32, f64)>,
+    /// A person's capital loss carried forward, replacing the old; nil clears it.
+    pub loss_carry: Vec<(PersonId, f64)>,
+    /// The tax year in which a person took a main-home exclusion.
+    pub exclusion_year: Vec<(PersonId, i32)>,
+    /// People who have died: their carry-forward and exclusion year are removed (us.md §13.1).
+    pub drop: Vec<PersonId>,
 }
 
 /// The rules for one plan.
@@ -466,7 +543,12 @@ impl UsRules {
         for account in &notes.no_dividend_yield {
             run_warnings.push(account_warning(DIVIDENDS_NOT_MODELLED, account, json!({ "dividend_yield": 0.0 })));
         }
-        if let Some(fraction) = notes.stub_fraction {
+        for person in &notes.year_to_date_ignored {
+            run_warnings.push(warning(YEAR_TO_DATE_IGNORED, Some(person.clone()), serde_json::Value::Null));
+        }
+        // us.md §3.8 "Stub period": with year-to-date facts for everyone the first year is taxed on
+        // the whole year's figures and nothing is prorated.
+        if let Some(fraction) = notes.stub_fraction.filter(|_| facts.year_to_date.is_none()) {
             run_warnings.push(warning(
                 STUB_YEAR_PRORATED,
                 None,
@@ -477,6 +559,7 @@ impl UsRules {
                     ],
                     "fraction": fraction,
                     "rmd_not_reduced_by_distributions_to_date": notes.stub_rmd_due,
+                    "year_to_date_missing": notes.year_to_date_missing,
                 }),
             ));
         }
@@ -562,6 +645,28 @@ impl UsRules {
             (FilingStatus::MarriedFilingJointly, Some(year)) if ctx.tax_year >= year => FilingStatus::Single,
             (status, _) => status,
         }
+    }
+
+    /// Whether the period is the first tax year of a stub, taxed on the whole year's figures with
+    /// the year-to-date facts counted first (us.md §3.8 "Stub period").
+    pub(crate) fn full_year(&self, ctx: &PeriodCtx) -> bool {
+        self.facts.year_to_date.is_some() && ctx.tax_year == self.facts.first_tax_year
+    }
+
+    /// The share of a year the period's figures and limits cover: 1 for a full year, and for a stub
+    /// with year-to-date facts, whose figures are the whole year's; the period's `fraction` for a
+    /// stub without them (us.md §3.8 "Stub period", docs/07 §7.7).
+    pub(crate) fn share(&self, ctx: &PeriodCtx) -> f64 {
+        if self.full_year(ctx) || !(ctx.fraction.is_finite() && ctx.fraction > 0.0) {
+            1.0
+        } else {
+            ctx.fraction.min(1.0)
+        }
+    }
+
+    /// What a person's first tax year has already brought, when it counts in the period.
+    fn year_to_date(&self, ctx: &PeriodCtx, person: &PersonId) -> Option<&YearToDate> {
+        if self.full_year(ctx) { self.facts.year_to_date.as_ref()?.get(person) } else { None }
     }
 
     /// The figures for a tax year of the plan, resolved in `prepare` (docs/07 §6.4).
@@ -697,6 +802,12 @@ impl UsRules {
             let aged =
                 ctx.alive.contains(*member) && self.people.get(*member).is_some_and(|p| p.counts_as_65(ctx.tax_year));
             out.aged += u32::from(aged);
+            // The year's earlier income counts first (§3.8 "Stub period").
+            if let Some(ytd) = self.year_to_date(ctx, member) {
+                ytd.add_to(&mut out);
+            }
+            // A loss carried from earlier years is netted with the year's gains (§13.1).
+            out.gains -= ctx.state.get::<UsState>().and_then(|s| s.loss_carry.get(*member)).copied().unwrap_or(0.0);
         }
         out
     }
@@ -746,7 +857,7 @@ impl UsRules {
         members: &[&PersonId],
     ) -> Option<(ReturnFigures, ReturnIncome, f64)> {
         let year = self.year_figures(ctx.tax_year)?;
-        let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
+        let fig = ReturnFigures::new(year, self.filing_status(ctx), self.share(ctx));
         let mut on_return = self.return_income(ctx, income, members);
         let pre_tax = self.pre_tax(ctx, members);
         on_return.ordinary -= pre_tax;
@@ -782,7 +893,7 @@ impl UsRules {
         roth: bool,
     ) -> f64 {
         let Some(year) = self.year_figures(ctx.tax_year) else { return 0.0 };
-        let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
+        let fig = ReturnFigures::new(year, self.filing_status(ctx), self.share(ctx));
         let off: f64 = members
             .iter()
             .map(|m| {
@@ -791,6 +902,93 @@ impl UsRules {
             })
             .sum();
         federal::compute(&fig, &self.return_income(ctx, income, members), -off).agi
+    }
+
+    /// A property's owners with the share of anyone no longer alive given to those alive: equally
+    /// among the owners still alive, or if none is, among the people alive (us.md §13.2).
+    fn surviving_owners(&self, ctx: &PeriodCtx, owners: &[(PersonId, f64)]) -> Vec<(PersonId, f64)> {
+        let dead: f64 = owners.iter().filter(|(p, _)| !ctx.alive.contains(p)).map(|(_, s)| s).sum();
+        let mut out: Vec<(PersonId, f64)> = owners.iter().filter(|(p, _)| ctx.alive.contains(p)).cloned().collect();
+        if dead <= 0.0 {
+            return if out.is_empty() { owners.to_vec() } else { out };
+        }
+        if out.is_empty() {
+            out = ctx.alive.iter().map(|p| (p.clone(), 0.0)).collect();
+        }
+        let each = dead / out.len().max(1) as f64;
+        for (_, share) in &mut out {
+            *share += each;
+        }
+        out
+    }
+
+    /// The §121 exclusion applied to a main home's gain, by owner (us.md §13.2 [S48 §121]): what
+    /// is still taxed, and the exclusions to record. The ownership and use tests are the property's
+    /// fact (the pack counts no months of residence). Each owner's exclusion is up to $250,000; a
+    /// joint return gets $500,000 if neither spouse is barred by the two-year rule, and otherwise
+    /// $250,000 for each spouse who is not barred; a surviving spouse who sells within 2 years of
+    /// the death gets $500,000 if neither spouse was barred (§121(b)(2)–(4)). The two-year rule bars
+    /// anyone who took an exclusion in the 2 years before, counted in whole tax years and
+    /// against the taxpayer where the month is not known: someone who took one in 2026 is barred through 2028 (§9 Q25). The
+    /// 2 years after a death are counted the same way, so they end with the next tax year. An
+    /// excluded gain is not income, so it is not net investment income either (§3.7).
+    fn home_exclusion(&self, ctx: &PeriodCtx, gains: Vec<(PersonId, f64)>) -> (Vec<(PersonId, f64)>, PackEffects) {
+        let state = ctx.state.get::<UsState>();
+        let barred = |p: &PersonId| {
+            state.and_then(|s| s.exclusion_year.get(p)).is_some_and(|y| ctx.tax_year.saturating_sub(*y) <= 2)
+        };
+        let owners: Vec<&PersonId> = gains.iter().map(|(p, _)| p).collect();
+        // The groups taxed together: each has the owners in it, the people who take the exclusion
+        // (who record it), and its limit.
+        let survivor = self.filing == FilingStatus::MarriedFilingJointly
+            && state.and_then(|s| s.single_from).is_some_and(|from| ctx.tax_year <= from);
+        let groups: Vec<(Vec<&PersonId>, Vec<&PersonId>, f64)> = match (self.filing_status(ctx), survivor) {
+            (FilingStatus::MarriedFilingJointly, _) => {
+                let spouses: Vec<&PersonId> = ctx.alive.iter().collect();
+                let limit = if spouses.iter().all(|p| !barred(p)) {
+                    federal::HOME_EXCLUSION_JOINT
+                } else {
+                    federal::HOME_EXCLUSION_SINGLE * spouses.iter().filter(|p| !barred(p)).count() as f64
+                };
+                vec![(owners.clone(), spouses, limit)]
+            }
+            (FilingStatus::Single, true) => {
+                let couple: Vec<&PersonId> = self.people.keys().collect();
+                let limit = if couple.iter().all(|p| !barred(p)) {
+                    federal::HOME_EXCLUSION_JOINT
+                } else if ctx.alive.iter().all(|p| !barred(p)) {
+                    federal::HOME_EXCLUSION_SINGLE
+                } else {
+                    0.0
+                };
+                vec![(owners.clone(), ctx.alive.iter().collect(), limit)]
+            }
+            (FilingStatus::Single, false) => owners
+                .iter()
+                .map(|p| (vec![*p], vec![*p], if barred(p) { 0.0 } else { federal::HOME_EXCLUSION_SINGLE }))
+                .collect(),
+        };
+        let mut taxed = gains.clone();
+        let mut took: Vec<(PersonId, i32)> = Vec::new();
+        for (in_group, claimants, limit) in groups {
+            let total: f64 = gains.iter().filter(|(p, _)| in_group.contains(&p)).map(|(_, g)| g).sum();
+            let excluded = total.min(limit);
+            if excluded <= 0.0 {
+                continue;
+            }
+            for ((person, own), slot) in gains.iter().zip(taxed.iter_mut()) {
+                if in_group.contains(&person) {
+                    slot.1 = own - excluded * own / total;
+                }
+            }
+            took.extend(claimants.into_iter().map(|p| (p.clone(), ctx.tax_year)));
+        }
+        let effects = if took.is_empty() {
+            PackEffects::none()
+        } else {
+            PackEffects::new(UsEffects { exclusion_year: took, ..UsEffects::default() })
+        };
+        (taxed, effects)
     }
 
     /// The required minimum distributions for the period (us.md §5.1–§5.3): for each owner alive
@@ -803,6 +1001,13 @@ impl UsRules {
         let state = ctx.state.get::<UsState>();
         let mut out = Vec::new();
         let mut ira_total: BTreeMap<&PersonId, f64> = BTreeMap::new();
+        let mut plan_amounts: Vec<(&PersonId, AccountId, f64)> = Vec::new();
+        // What each owner took earlier in a stub first year, which the year's requirement is net
+        // of (us.md §5.3, §9 Q12).
+        let mut taken: BTreeMap<&PersonId, f64> = accts
+            .iter()
+            .filter_map(|a| Some((a.owner, self.year_to_date(ctx, a.owner)?.distributions.max(0.0))))
+            .collect();
         for a in accts.iter().filter(|a| RMD_KINDS.contains(&a.kind.as_str()) && ctx.alive.contains(a.owner)) {
             let Some(person) = self.people.get(a.owner) else { continue };
             let Some(mut first) = milestones::rmd_first_year(person.birth) else { continue };
@@ -816,7 +1021,7 @@ impl UsRules {
             let prior = state.and_then(|s| s.prior_year_end.get(a.id)).copied().unwrap_or(a.balance);
             let amount = accounts::required_minimum(prior, ctx.tax_year - person.birth.year);
             if plan {
-                out.push((a.id.clone(), amount.min(a.balance.max(0.0))));
+                plan_amounts.push((a.owner, a.id.clone(), amount.min(a.balance.max(0.0))));
             } else {
                 *ira_total.entry(a.owner).or_insert(0.0) += amount;
             }
@@ -830,8 +1035,22 @@ impl UsRules {
             if held <= 0.0 {
                 continue;
             }
-            let total = total.min(held);
+            // The IRAs' total is reduced first, then the plan accounts' (§5.3).
+            let used = taken.get_mut(owner).map_or(0.0, |t| {
+                let used = t.min(total);
+                *t -= used;
+                used
+            });
+            let total = (total - used).min(held);
             out.extend(iras.iter().map(|a| (a.id.clone(), total * a.balance / held)));
+        }
+        for (owner, id, amount) in plan_amounts {
+            let used = taken.get_mut(owner).map_or(0.0, |t| {
+                let used = t.min(amount);
+                *t -= used;
+                used
+            });
+            out.push((id, amount - used));
         }
         out.retain(|(_, amount)| *amount > 0.0);
         out
@@ -841,7 +1060,7 @@ impl UsRules {
     /// (us.md §15.1).
     fn target_level(&self, ctx: &PeriodCtx, target: &str) -> Option<(f64, bool)> {
         let year = self.year_figures(ctx.tax_year)?;
-        let share = if ctx.fraction.is_finite() && ctx.fraction > 0.0 { ctx.fraction.min(1.0) } else { 1.0 };
+        let share = self.share(ctx);
         let brackets = match self.filing_status(ctx) {
             FilingStatus::MarriedFilingJointly => year.brackets(BRACKETS_JOINT),
             FilingStatus::Single => year.brackets(BRACKETS_SINGLE),
@@ -860,7 +1079,7 @@ impl UsRules {
             "us.top_of_32" => top_of(0.32).map(|l| (l, false)),
             "us.top_of_35" => top_of(0.35).map(|l| (l, false)),
             "us.gains_zero_top" => {
-                let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
+                let fig = ReturnFigures::new(year, self.filing_status(ctx), self.share(ctx));
                 Some((fig.zero_top, true))
             }
             _ => None,
@@ -1030,6 +1249,21 @@ impl Rules for UsRules {
         for (person, year, wages) in &effects.wages {
             state.wages.insert((person.clone(), *year), *wages);
         }
+        for (person, carry) in &effects.loss_carry {
+            if *carry > 0.0 {
+                state.loss_carry.insert(person.clone(), *carry);
+            } else {
+                state.loss_carry.remove(person);
+            }
+        }
+        for (person, year) in &effects.exclusion_year {
+            let year = state.exclusion_year.get(person).map_or(*year, |old| (*old).max(*year));
+            state.exclusion_year.insert(person.clone(), year);
+        }
+        for person in &effects.drop {
+            state.loss_carry.remove(person);
+            state.exclusion_year.remove(person);
+        }
     }
 
     fn state_view(&self, state: &PackState) -> Vec<StateLine> {
@@ -1049,6 +1283,22 @@ impl Rules for UsRules {
                 person: None,
                 account: Some(account.clone()),
                 value: *left,
+            });
+        }
+        for (person, carry) in &state.loss_carry {
+            lines.push(StateLine {
+                label_key: "Capital loss carried forward",
+                person: Some(person.clone()),
+                account: None,
+                value: *carry,
+            });
+        }
+        for (person, year) in &state.exclusion_year {
+            lines.push(StateLine {
+                label_key: "Tax year of the last main-home exclusion",
+                person: Some(person.clone()),
+                account: None,
+                value: f64::from(*year),
             });
         }
         for (account, balance) in &state.prior_year_end {
@@ -1202,8 +1452,20 @@ impl Rules for UsRules {
         for (whose, members) in self.returns(ctx, people) {
             let Some((fig, on_return, pre_tax)) = self.net_return(ctx, income, &members) else { return result };
             let computed = federal::compute(&fig, &on_return, 0.0);
-            result.total += computed.total;
+            // us.md §3.8 "Stub period": tax already paid this year comes off the year's tax (a
+            // refund is not modelled).
+            let paid: f64 = members.iter().filter_map(|m| self.year_to_date(ctx, m)).map(|y| y.tax_paid).sum();
+            let credit = paid.min(computed.total).max(0.0);
+            result.total += computed.total - credit;
             push_lines(&mut result.lines, whose, &fig, &on_return, &computed, pre_tax);
+            if credit > 0.0 {
+                result.lines.push(TaxLine {
+                    label_key: "Federal tax already paid this year",
+                    person: whose.cloned(),
+                    base: paid,
+                    amount: -credit,
+                });
+            }
             let (marginal_rate, next_threshold) = federal::margin(&fig, &on_return);
             for member in members {
                 result.margins.insert(member.clone(), Margin { marginal_rate, next_threshold });
@@ -1260,12 +1522,48 @@ impl Rules for UsRules {
                 (a.id.clone(), succession)
             })
             .collect();
+        // us.md §13.2: the share of a property the deceased owned keeps its basis, which the seam
+        // can't reset (docs/seam-walkthrough.md S12).
+        warnings.extend(self.facts.properties.iter().filter_map(|(property, owners)| {
+            let share = owners.iter().find(|(p, _)| p == who).map_or(0.0, |(_, share)| *share);
+            (share > 0.0).then(|| Warning {
+                code: PROPERTY_BASIS_NOT_STEPPED_UP,
+                period: Some(ctx.period),
+                person: Some(who.clone()),
+                account: None,
+                data: json!({ "property": property, "share": share }),
+            })
+        }));
         let effects = match self.filing {
-            FilingStatus::MarriedFilingJointly => PackEffects::new(UsEffects {
-                single_from: Some(ctx.tax_year.saturating_add(1)),
-                ..UsEffects::default()
-            }),
-            FilingStatus::Single => PackEffects::none(),
+            FilingStatus::MarriedFilingJointly => {
+                // us.md §13.1, §9 Q24: the survivor keeps only half of a joint carry-forward, the
+                // half `end_period` kept for them; the deceased's half is lost.
+                let lost = ctx.state.get::<UsState>().and_then(|s| s.loss_carry.get(who)).copied().unwrap_or(0.0);
+                if lost > 0.0 {
+                    warnings.push(Warning {
+                        code: CAPITAL_LOSS_CARRY_HALVED,
+                        period: Some(ctx.period),
+                        person: Some(survivor.clone()),
+                        account: None,
+                        data: json!({ "lost": lost }),
+                    });
+                }
+                // The survivor takes on the deceased's exclusion year, so the §121 two-year rule
+                // still sees the couple's last exclusion (§13.2).
+                let exclusion_year = ctx
+                    .state
+                    .get::<UsState>()
+                    .and_then(|s| s.exclusion_year.get(who))
+                    .map(|y| vec![(survivor.clone(), *y)])
+                    .unwrap_or_default();
+                PackEffects::new(UsEffects {
+                    single_from: Some(ctx.tax_year.saturating_add(1)),
+                    exclusion_year,
+                    drop: vec![who.clone()],
+                    ..UsEffects::default()
+                })
+            }
+            FilingStatus::Single => PackEffects::new(UsEffects { drop: vec![who.clone()], ..UsEffects::default() }),
         };
         SurvivorChanges { accounts, effects, warnings }
     }
@@ -1352,40 +1650,54 @@ impl Rules for UsRules {
         })
     }
 
-    /// Another property's gain for each owner by share, as a gain (us.md §13.3). With no basis
-    /// entered the basis is zero, with a warning (§13.2, §9 Q25). A loss is floored at zero: the
-    /// pack can't yet mark a property as held for investment or rental, so every other property is
-    /// treated as held for personal use (§13.3, §9 Q25). A main home's §121 exclusion (§13.2) is
-    /// not applied yet: its sale gives no income, and the pack says so with
-    /// [`MAIN_HOME_SALE_NOT_TAXED`].
+    /// A property's sale for each owner by share (us.md §13.2, §13.3).
+    ///
+    /// The gain on the share sold is proceeds less costs less the share of the cost basis, taken as
+    /// nil with [`NO_COST_BASIS`] when none was entered (§9 Q25). It is split among the owners by
+    /// their shares.
+    /// - **A main home** (§13.2): the §121 exclusion takes the first part of the gain, by
+    ///   [`UsRules::home_exclusion`]; the rest is `PropertyGain`, long-term. A loss on it is not
+    ///   deductible, as for any property held for personal use.
+    /// - **Any other property** (§13.3): the gain is `PropertyGain`; a loss is floored at zero
+    ///   unless the property is marked as held for investment or rent (§9 Q25).
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {
-        if sale.usage == PropertyUse::MainHome {
-            return IncomeParts {
-                warnings: vec![Warning {
-                    code: MAIN_HOME_SALE_NOT_TAXED,
-                    period: Some(ctx.period),
-                    person: None,
-                    account: None,
-                    data: json!({ "property": sale.property }),
-                }],
-                ..IncomeParts::default()
-            };
-        }
         let mut warnings = Vec::new();
         if sale.cost_basis.is_none() {
             warnings.push(Warning {
-                code: PROPERTY_BASIS_UNKNOWN,
+                code: NO_COST_BASIS,
                 period: Some(ctx.period),
                 person: None,
                 account: None,
                 data: json!({ "property": sale.property }),
             });
         }
-        let gain = (sale.proceeds - sale.costs - sale.cost_basis.unwrap_or(0.0) * sale.share).max(0.0);
+        let flag = |name: &str| sale.pack.0.get(name).and_then(serde_json::Value::as_bool);
+        let gain = sale.proceeds - sale.costs - sale.cost_basis.unwrap_or(0.0) * sale.share;
+        // The core keeps a property's owners after a death, so a dead owner's share goes to the
+        // survivors (us.md §13.2).
+        let owners = self.surviving_owners(ctx, &sale.owners);
+        let by_owner =
+            |gain: f64| -> Vec<(PersonId, f64)> { owners.iter().map(|(p, share)| (p.clone(), gain * share)).collect() };
+        let (gains, effects) = if sale.usage == PropertyUse::MainHome {
+            let gains = by_owner(gain.max(0.0));
+            if flag(kinds::MAIN_HOME_TESTS_MET).unwrap_or(true) {
+                self.home_exclusion(ctx, gains)
+            } else {
+                (gains, PackEffects::none())
+            }
+        } else if flag(kinds::INVESTMENT_OR_RENTAL).unwrap_or(false) {
+            (by_owner(gain), PackEffects::none())
+        } else {
+            (by_owner(gain.max(0.0)), PackEffects::none())
+        };
         IncomeParts {
-            parts: sale.owners.iter().map(|(p, share)| (p.clone(), Character::PropertyGain, gain * share)).collect(),
+            parts: gains
+                .into_iter()
+                .filter(|(_, amount)| *amount != 0.0)
+                .map(|(person, amount)| (person, Character::PropertyGain, amount))
+                .collect(),
             warnings,
-            ..IncomeParts::default()
+            effects,
         }
     }
 
@@ -1425,36 +1737,19 @@ impl Rules for UsRules {
 
     /// At the end of each period: each RMD account's closing balance becomes next year's base
     /// (us.md §5.3; seam C2), each person's earnings are kept for next year's Roth catch-up test
-    /// (§11.1), the IRA phase-outs are tested again on the settled income (§11.4, §9 Q21), and a
-    /// net capital loss beyond the year's $3,000 is reported, since it is not carried forward yet
-    /// (§13.1).
+    /// (§11.1), the IRA phase-outs are tested again on the settled income (§11.4, §9 Q21), and each
+    /// return's net capital loss beyond what it could use this year is carried forward (§13.1; seam
+    /// C9). A joint return's carry-forward is kept half for each of the two (§9 Q24).
     fn end_period(&self, ctx: &PeriodCtx, accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd {
-        let gains = |p: &PersonId| -> f64 {
-            income
-                .by_person
-                .get(p)
-                .into_iter()
-                .flatten()
-                .filter(|(c, _)| matches!(c, Character::RealisedGain | Character::PropertyGain))
-                .map(|(_, a)| a)
-                .sum()
-        };
-        let people: Vec<&PersonId> = income.by_person.keys().collect();
-        let returns: Vec<(Option<&PersonId>, f64)> = match self.filing_status(ctx) {
-            FilingStatus::MarriedFilingJointly => vec![(None, people.iter().map(|p| gains(p)).sum())],
-            FilingStatus::Single => people.iter().map(|p| (Some(*p), gains(p))).collect(),
-        };
-        let mut warnings: Vec<Warning> = returns
-            .into_iter()
-            .filter(|(_, net)| *net < -federal::CAPITAL_LOSS_LIMIT)
-            .map(|(whose, net)| Warning {
-                code: CAPITAL_LOSS_NOT_CARRIED,
-                period: Some(ctx.period),
-                person: whose.cloned(),
-                account: None,
-                data: json!({ "net_loss": -net, "allowed": federal::CAPITAL_LOSS_LIMIT }),
-            })
-            .collect();
+        let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
+        let mut loss_carry: Vec<(PersonId, f64)> = Vec::new();
+        for (_, members) in self.returns(ctx, people) {
+            let Some((fig, on_return, _)) = self.net_return(ctx, income, &members) else { continue };
+            let carry = federal::carry_forward(&federal::compute(&fig, &on_return, 0.0), &on_return);
+            let each = carry / members.len().max(1) as f64;
+            loss_carry.extend(members.into_iter().map(|m| (m.clone(), each)));
+        }
+        let mut warnings: Vec<Warning> = Vec::new();
         warnings.extend(self.ira_after_withdrawals(ctx, income));
         let prior_year_end = accts
             .iter()
@@ -1466,10 +1761,16 @@ impl Rules for UsRules {
             .iter()
             .map(|p| {
                 let earned = income.by_person.get(p).and_then(|m| m.get(&Character::Earnings)).copied().unwrap_or(0.0);
-                (p.clone(), ctx.tax_year, earned)
+                // A stub year's wages include what came before the plan, where the person gave it
+                // (§3.8 "Stub period", §11.1).
+                let before = self.year_to_date(ctx, p).map_or(0.0, |y| y.earnings);
+                (p.clone(), ctx.tax_year, earned + before)
             })
             .collect();
-        PeriodEnd { effects: PackEffects::new(UsEffects { prior_year_end, wages, ..UsEffects::default() }), warnings }
+        PeriodEnd {
+            effects: PackEffects::new(UsEffects { prior_year_end, wages, loss_carry, ..UsEffects::default() }),
+            warnings,
+        }
     }
 }
 

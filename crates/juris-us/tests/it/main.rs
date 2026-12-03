@@ -13,6 +13,8 @@ mod hostile;
 #[cfg(test)]
 mod milestones;
 #[cfg(test)]
+mod property;
+#[cfg(test)]
 mod social_security;
 #[cfg(test)]
 mod support;

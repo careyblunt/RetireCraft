@@ -5,7 +5,8 @@
 //! The skeleton (#79) holds the kinds and schemas, the regions, filing status, the 2026 figures and
 //! the scheduled changes, milestones and how later years are filled. Federal tax (#80, [`federal`])
 //! the account rules (#81, [`accounts`], [`contributions`]) and Social Security (#82,
-//! [`social_security`]) build on it. State tax (#83) is still to come; until it lands, a projection
+//! [`social_security`]), capital losses, the main-home exclusion and a stub year's year-to-date facts
+//! (#109, [`rules`]) build on it. State tax (#83) is still to come; until it lands, a projection
 //! says what it leaves out with a warning (rule 15; see [`rules`]).
 //!
 //! The tax year is the calendar year (us.md §1.1). Every `PackData` reader rejects unknown fields
@@ -43,11 +44,13 @@ pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
     ACTIVE_PARTICIPANT, CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE,
     HIGHER_LIMIT, HSA, IRA_RMD_KINDS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, PRIOR_WAGES_OVER_THRESHOLD,
-    PRIOR_YEAR_END_BALANCE, RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE,
+    PRIOR_YEAR_END_BALANCE, RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE, YEAR_TO_DATE,
 };
-use crate::rules::{AccountFacts, Coverage, PersonFacts, PlanFacts, Planned, PlannedAmount, RunNotes, UsState};
+use crate::rules::{
+    AccountFacts, Coverage, Ledger, PersonFacts, PlanFacts, Planned, PlannedAmount, RunNotes, UsState, YearToDate,
+};
 pub use crate::rules::{FilingStatus, UsRules};
-use crate::schema::{issue, read};
+use crate::schema::{Read, issue, read};
 
 /// The US is planned on the calendar year (us.md §1.1).
 const FISCAL_YEAR: FiscalYear = FiscalYear { start_month: 1 };
@@ -124,7 +127,14 @@ impl UsPack {
         }
         let mut facts = checked.facts;
         facts.planned = planned(plan, &curve, first, last);
-        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes, facts))
+        let mut initial = checked.initial;
+        // us.md §11.8: contributions already made in a stub first year use up its limits.
+        if let (Some(ytd), Some(year)) = (&facts.year_to_date, by_year.get(&first)) {
+            for (id, y) in ytd {
+                initial.ledger.insert((id.clone(), first), seed_ledger(y, year, &facts, id));
+            }
+        }
+        Ok(UsRules::new(checked.filing, checked.people, by_year, initial, checked.notes, facts))
     }
 
     /// Everything the plan and figures say that the rules need, or every problem with them.
@@ -182,6 +192,9 @@ impl UsPack {
         let first_tax_year = FISCAL_YEAR.tax_year_of(plan.start);
         let mut facts = PlanFacts { first_tax_year, ..PlanFacts::default() };
         let mut people = BTreeMap::new();
+        let mut notes_ignored: Vec<String> = Vec::new();
+        let stub = plan.start.month != FISCAL_YEAR.start_month;
+        let mut year_to_date: BTreeMap<String, YearToDate> = BTreeMap::new();
         for (i, p) in plan.people.iter().enumerate() {
             let person = collect(read(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
             // us.md §11.1: the Roth catch-up test for the plan's first year.
@@ -191,6 +204,14 @@ impl UsPack {
             // us.md §11.4: an active participant for the IRA deduction, where the person says.
             if let Some(active) = person.as_ref().and_then(|f| f.flag(ACTIVE_PARTICIPANT)) {
                 facts.active_participant.insert(p.person.id.clone(), active);
+            }
+            // docs/07 §7.7, us.md §3.8: what the first year has already brought.
+            if let Some(Read::Group(g)) = person.as_ref().and_then(|f| f.0.get(YEAR_TO_DATE)) {
+                if stub {
+                    year_to_date.insert(p.person.id.clone(), year_to_date_of(g));
+                } else {
+                    notes_ignored.push(p.person.id.clone());
+                }
             }
             let birth = p.person.birth;
             people.insert(
@@ -210,12 +231,13 @@ impl UsPack {
         for (i, p) in plan.properties.iter().enumerate() {
             collect(read(&property_fields, &p.pack, &format!("properties[{i}].pack")));
         }
+        facts.properties = plan.properties.iter().map(|p| (p.id.clone(), p.owners.clone())).collect();
         for (at, pack) in bought_property_facts(plan) {
             collect(read(&property_fields, pack, &at));
         }
 
         let mut initial = UsState::default();
-        let mut notes = RunNotes::default();
+        let mut notes = RunNotes { year_to_date_ignored: notes_ignored, ..RunNotes::default() };
         let mut rmd_due_first_year = false;
         for (i, a) in plan.accounts.iter().enumerate() {
             let account = &a.account;
@@ -398,8 +420,19 @@ impl UsPack {
         // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
         notes.stub_fraction = (plan.start.month != FISCAL_YEAR.start_month)
             .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0);
-        // us.md §5.3, §9 Q12: a stub year's RMD is the whole year's.
-        notes.stub_rmd_due = notes.stub_fraction.is_some() && rmd_due_first_year;
+        // docs/07 §7.7, us.md §3.8: year-to-date facts count only when everyone gave them.
+        if year_to_date.len() == plan.people.len() {
+            facts.year_to_date = (stub && !year_to_date.is_empty()).then_some(year_to_date);
+        } else {
+            notes.year_to_date_missing =
+                plan.people.iter().map(|p| p.person.id.clone()).filter(|id| !year_to_date.contains_key(id)).collect();
+            if year_to_date.is_empty() {
+                notes.year_to_date_missing.clear();
+            }
+        }
+        // us.md §5.3, §9 Q12: a stub year's RMD is the whole year's, less the distributions the
+        // year-to-date facts record.
+        notes.stub_rmd_due = notes.stub_fraction.is_some() && rmd_due_first_year && facts.year_to_date.is_none();
         notes.state_tax = plan
             .jurisdiction
             .region
@@ -432,6 +465,11 @@ impl Jurisdiction for UsPack {
 
     fn kinds(&self) -> &[KindSpec] {
         &self.kinds
+    }
+
+    /// What the main-home exclusion and the loss rule need (us.md §13.2, §13.3).
+    fn property_schema(&self) -> Vec<retirecraft_core::FieldSpec> {
+        kinds::property_fields()
     }
 
     fn entitlement_kinds(&self) -> &[EntitlementSpec] {
@@ -476,6 +514,30 @@ impl Jurisdiction for UsPack {
 
     fn prepare(&self, plan: &Plan, figs: &FiguresTimeline, prices: &PriceLevel) -> Result<Box<dyn Rules>, Vec<Issue>> {
         self.rules(plan, figs, prices).map(|rules| Box::new(rules) as Box<dyn Rules>)
+    }
+}
+
+/// What a person's year-to-date contributions have used of the year's limits (us.md §11.8, §11.7):
+/// deferrals up to the base limit, the rest as catch-up; the IRA and HSA amounts; and what comes off
+/// income.
+fn seed_ledger(y: &YearToDate, year: &YearFigures, facts: &PlanFacts, person: &str) -> Ledger {
+    let deferred = y.pre_tax_deferrals.max(0.0) + y.roth_deferrals.max(0.0);
+    let base = deferred.min(year.get("elective_deferral_limit"));
+    let family =
+        facts.accounts.values().any(|a| a.owner == person && a.kind == HSA && a.coverage == Some(Coverage::Family));
+    let hsa = y.hsa.max(0.0);
+    Ledger {
+        deferrals: base,
+        catch_up: deferred - base,
+        additions: base,
+        ira: y.ira_deducted.max(0.0) + y.ira_roth.max(0.0),
+        ira_roth: y.ira_roth.max(0.0),
+        ira_deducted: y.ira_deducted.max(0.0),
+        hsa_self: if family { 0.0 } else { hsa },
+        hsa_family: if family { hsa } else { 0.0 },
+        pre_tax: y.pre_tax_deferrals.max(0.0) + y.ira_deducted.max(0.0) + hsa,
+        plan_active: deferred > 0.0,
+        ..Ledger::default()
     }
 }
 
@@ -580,5 +642,27 @@ fn on_unknown_debt(
             })
         }
         _ => false,
+    }
+}
+
+/// The `year_to_date` person fact, each missing field as nil.
+fn year_to_date_of(g: &schema::Fields) -> YearToDate {
+    let n = |name: &str| g.number(name).unwrap_or(0.0);
+    YearToDate {
+        earnings: n(kinds::YTD_EARNINGS),
+        interest: n(kinds::YTD_INTEREST),
+        dividends: n(kinds::YTD_DIVIDENDS),
+        gains: n(kinds::YTD_GAINS),
+        rental: n(kinds::YTD_RENTAL),
+        pensions: n(kinds::YTD_PENSIONS),
+        benefits: n(kinds::YTD_SOCIAL_SECURITY),
+        other: n(kinds::YTD_OTHER),
+        tax_paid: n(kinds::YTD_TAX_PAID),
+        distributions: n(kinds::YTD_DISTRIBUTIONS),
+        pre_tax_deferrals: n(kinds::YTD_PRE_TAX_DEFERRALS),
+        roth_deferrals: n(kinds::YTD_ROTH_DEFERRALS),
+        ira_deducted: n(kinds::YTD_IRA_DEDUCTIBLE),
+        ira_roth: n(kinds::YTD_ROTH_IRA),
+        hsa: n(kinds::YTD_HSA),
     }
 }

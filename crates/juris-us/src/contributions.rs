@@ -107,15 +107,9 @@ struct Deferral {
 }
 
 impl UsRules {
-    /// The share of a year the period's limits cover: below 1 only for a stub (us.md §11.8,
-    /// docs/07 §7.7).
-    fn share(ctx: &PeriodCtx) -> f64 {
-        if ctx.fraction.is_finite() && ctx.fraction > 0.0 { ctx.fraction.min(1.0) } else { 1.0 }
-    }
-
     /// A limit for the period: the tax year's figure, scaled for a stub.
     fn limit(&self, ctx: &PeriodCtx, name: &str) -> f64 {
-        self.year_figures(ctx.tax_year).map_or(0.0, |y| y.get(name)) * Self::share(ctx)
+        self.year_figures(ctx.tax_year).map_or(0.0, |y| y.get(name)) * self.share(ctx)
     }
 
     fn catch_up_of(&self, ctx: &PeriodCtx, person: &PersonId) -> CatchUp {
@@ -936,7 +930,7 @@ impl UsRules {
         let Some(owner) = self.facts.accounts.get(&p.account).map(|a| &a.owner) else { return 0.0 };
         let amount = match &p.amount {
             PlannedAmount::Flat(by_year) => {
-                by_year.get(&ctx.tax_year).copied().unwrap_or(0.0) * active * Self::share(ctx)
+                by_year.get(&ctx.tax_year).copied().unwrap_or(0.0) * active * self.share(ctx)
             }
             PlannedAmount::Percent { percent, step_up, from } => {
                 let working = self.working_share(ctx, owner);

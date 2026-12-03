@@ -9,8 +9,9 @@
 //! provisional-income rule ([`crate::social_security::taxable_benefits`]), worked from AGI without
 //! it (§3.8 step 3).
 //!
-//! **What is not here yet.** A capital loss beyond the year's $3,000 is not carried forward
-//! (§13.1); the pack warns when one arises. State tax is #83.
+//! **Capital losses (§13.1, #109).** A net loss counts against other income to $3,000 a year;
+//! [`carry_forward`] works out what is left for the next year. The loss brought forward arrives in
+//! `ReturnIncome::gains`, netted with the year's gains (§13.1 "Netting in `tax`"). State tax is #83.
 //!
 //! **Margins (§3.8, docs/07 §6.2, §6.3).** The marginal rate is the rate on the next dollar of
 //! `PensionTaxable` income through the whole computation, so it includes the gains pushed from 0%
@@ -39,6 +40,12 @@ pub const EARLY_DISTRIBUTION_RATE: f64 = 0.10;
 /// The most of a net capital loss allowed against other income in a year (us.md §3.8 step 4,
 /// §13.1 [S49 §1211(b)]); fixed in the statute.
 pub const CAPITAL_LOSS_LIMIT: f64 = 3_000.0;
+/// The most gain on selling a main home that is left out of income, for one person (us.md §13.2
+/// [S48 §121(b)(1)]); fixed in the statute.
+pub const HOME_EXCLUSION_SINGLE: f64 = 250_000.0;
+/// The most on a joint return, or for a surviving spouse who sells within 2 years of the death
+/// (us.md §13.2 [S48 §121(b)(2), (b)(4)]); fixed in the statute.
+pub const HOME_EXCLUSION_JOINT: f64 = 500_000.0;
 
 /// One year's figures for one return: the status's own, scaled by the period's share of the year
 /// for a stub (us.md §3.8 "Stub period", docs/07 §7.7). Rates are never scaled.
@@ -171,6 +178,9 @@ pub struct Computed {
     pub senior: f64,
     /// Taxable income, *TI* (step 7).
     pub taxable: f64,
+    /// Taxable income before its floor at zero: AGI less both deductions. The capital-loss
+    /// carry-forward's adjusted taxable income starts from it (§13.1 [S50 §1212(b)(2)]).
+    pub unfloored: f64,
     /// Whether the worksheet's result is below the schedule on all of *TI* (§3.5 step 7). When it
     /// isn't, the whole of *TI* is taxed by the schedule and nothing at the gains rates.
     pub stacked: bool,
@@ -246,7 +256,8 @@ pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Comput
     // Step 6 (§3.6).
     let senior = senior_deduction(fig, income.aged, agi);
     // Step 7.
-    let taxable = (agi - standard - senior).max(0.0);
+    let unfloored = agi - standard - senior;
+    let taxable = unfloored.max(0.0);
 
     // Step 8: the Qualified Dividends and Capital Gain Tax Worksheet (§3.5 [S28 p. 38]). A net
     // loss leaves no gain to stack (§3.5, §13.1).
@@ -280,6 +291,7 @@ pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Comput
         standard,
         senior,
         taxable,
+        unfloored,
         stacked,
         ordinary_taxed,
         zero,
@@ -293,6 +305,19 @@ pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Comput
         additional,
         total: regular + niit + additional,
     }
+}
+
+/// The net capital loss carried to the next year (us.md §13.1 [S50 §1212(b)(2)]): the return's net
+/// loss, less what it could use: up to $3,000, and no more than its adjusted taxable income, which
+/// is taxable income (before the floor at zero, so a year of negative taxable income uses less)
+/// plus the loss allowed against other income plus the seniors deduction, a deduction under §151
+/// (§9 Q24). `income.gains` holds the year's gains netted with the loss brought in, so a year with
+/// a net gain carries nothing.
+pub fn carry_forward(computed: &Computed, income: &ReturnIncome) -> f64 {
+    let net_loss = (-income.gains).max(0.0);
+    let allowed = net_loss.min(CAPITAL_LOSS_LIMIT);
+    let adjusted_taxable = computed.unfloored + allowed + computed.senior;
+    (net_loss - CAPITAL_LOSS_LIMIT.min(adjusted_taxable.max(0.0))).max(0.0)
 }
 
 /// Slopes closer than this are the same rate.
