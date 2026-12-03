@@ -1,0 +1,152 @@
+//! The figures (docs/07 §6.4, §8.2): a user's changes round-trip through the core's timeline, and
+//! later years are indexed, held or changed by law as us.md says.
+
+use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
+use retirecraft_core::{FiguresTimeline, FiscalYear, Jurisdiction, figures_timeline};
+use retirecraft_juris_us::figures::{
+    BRACKETS_JOINT, BRACKETS_SINGLE, FIGURES, Indexing, Kind, NIIT_THRESHOLD_JOINT, REVISION_2026, SENIOR_DEDUCTION,
+    STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE,
+};
+use retirecraft_juris_us::{UsPack, YearFigures};
+
+fn timeline(text: &str) -> Result<(FiguresTimeline, Vec<retirecraft_core::Warning>), Vec<retirecraft_core::Issue>> {
+    let pack = UsPack::new();
+    let overrides = pack.figures().parse_overrides(text)?;
+    figures_timeline(pack.figures(), &overrides)
+}
+
+fn year(figs: &FiguresTimeline, tax_year: i32, inflation: f64) -> YearFigures {
+    let curve = PriceCurve::new(&PriceLevel::Constant(inflation), FiscalYear { start_month: 1 });
+    YearFigures::for_year(figs, tax_year, &curve).unwrap()
+}
+
+fn built_in() -> YearFigures {
+    let figs = UsPack::new().figures().built_in(2026).unwrap();
+    YearFigures::parse(&figs.data, "figures").unwrap()
+}
+
+#[test]
+fn every_figure_the_pack_names_is_in_the_built_in_year_with_its_sources_and_revision() {
+    let figs = UsPack::new().figures().built_in(2026).unwrap();
+    assert!(YearFigures::parse(&figs.data, "figures").is_ok());
+    assert!(!figs.sources.is_empty() && figs.sources.iter().all(|s| s.url.is_some()), "R4, R18");
+    // us.md §9 Q4: 2027 is not built in until the Verifier has read its tables.
+    assert!(UsPack::new().figures().built_in(2027).is_none());
+}
+
+#[test]
+fn a_change_round_trips_and_a_change_to_the_built_in_value_is_no_edit() {
+    let own = built_in().get(STANDARD_DEDUCTION_SINGLE);
+    // The built-in value written as a whole number is the same figure: nothing is edited.
+    let same = format!(
+        r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{STANDARD_DEDUCTION_SINGLE}": {} }} }} }}"#,
+        own as i64
+    );
+    let (figs, warnings) = timeline(&same).unwrap();
+    assert!(!figs.edited && warnings.is_empty());
+
+    let raised = own + 500.0;
+    let text = format!(
+        r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{STANDARD_DEDUCTION_SINGLE}": {raised} }} }} }}"#
+    );
+    let (figs, warnings) = timeline(&text).unwrap();
+    assert!(figs.edited && warnings.is_empty());
+    let applied = year(&figs, 2026, 0.025);
+    assert_eq!(applied.get(STANDARD_DEDUCTION_SINGLE), raised);
+    // Nothing else moved.
+    assert_eq!(applied.get(STANDARD_DEDUCTION_JOINT), built_in().get(STANDARD_DEDUCTION_JOINT));
+    assert_eq!(applied.brackets(BRACKETS_JOINT), built_in().brackets(BRACKETS_JOINT));
+}
+
+#[test]
+fn a_change_made_against_an_older_revision_keeps_the_user_s_value_and_warns_with_both() {
+    let own = built_in().get(NIIT_THRESHOLD_JOINT);
+    let text = format!(
+        r#"{{ "years": {{ "2026": {{ "revision": {}, "{NIIT_THRESHOLD_JOINT}": {} }} }} }}"#,
+        REVISION_2026 + 1,
+        own + 1.0
+    );
+    let (figs, warnings) = timeline(&text).unwrap();
+    assert_eq!(year(&figs, 2026, 0.0).get(NIIT_THRESHOLD_JOINT), own + 1.0);
+    let w = warnings.iter().find(|w| w.code == "us.figures_revised").expect("a warning");
+    assert_eq!(w.data["built_in"].as_f64(), Some(own));
+    assert_eq!(w.data["yours"].as_f64(), Some(own + 1.0));
+}
+
+#[test]
+fn a_rate_schedule_can_be_changed_whole_but_not_out_of_order() {
+    let text = r#"{ "years": { "2026": { "revision": 1, "brackets_single": [
+        { "over": 0, "rate": 0.1 }, { "over": 20000, "rate": 0.2 } ] } } }"#;
+    let (figs, _) = timeline(text).unwrap();
+    assert_eq!(year(&figs, 2026, 0.0).brackets(BRACKETS_SINGLE), &[(0.0, 0.1), (20_000.0, 0.2)]);
+
+    let falling = r#"{ "years": { "2026": { "revision": 1, "brackets_single": [
+        { "over": 0, "rate": 0.1 }, { "over": 20000, "rate": 0.2 }, { "over": 10000, "rate": 0.3 } ] } } }"#;
+    let issues = timeline(falling).unwrap_err();
+    assert!(issues.iter().any(|i| i.code == "us.bad_schedule" && i.path.ends_with("brackets_single")), "{issues:?}");
+}
+
+#[test]
+fn an_unknown_figure_or_a_year_with_no_built_in_figures_is_refused_with_its_path() {
+    let issues = timeline(r#"{ "years": { "2026": { "revision": 1, "standard_deduction_singel": 1 } } }"#).unwrap_err();
+    assert!(issues.iter().any(|i| i.path == "years.2026.standard_deduction_singel"), "{issues:?}");
+    let issues = timeline(r#"{ "years": { "2027": { "revision": 1, "standard_deduction_single": 1 } } }"#).unwrap_err();
+    assert!(issues.iter().any(|i| i.path.starts_with("years.2027")), "{issues:?}");
+    let issues = timeline(r#"{ "years": { "2026": { "standard_deduction_single": -5 } } }"#).unwrap_err();
+    assert!(issues.iter().any(|i| i.path == "years.2026.revision"), "{issues:?}");
+    assert!(issues.iter().any(|i| i.path == "years.2026.standard_deduction_single"), "{issues:?}");
+}
+
+#[test]
+fn later_years_index_by_prices_to_each_figure_s_step_and_hold_what_the_statute_fixes() {
+    let (figs, _) = timeline(r#"{ "years": {} }"#).unwrap();
+    let known = year(&figs, 2026, 0.03);
+    let later = year(&figs, 2028, 0.03);
+    for spec in FIGURES {
+        match (spec.kind, spec.indexing) {
+            (Kind::Amount, Indexing::Step(step)) => {
+                let v = later.get(spec.name);
+                assert!(v > known.get(spec.name), "{} rose", spec.name);
+                assert_eq!(v % step, 0.0, "{} is a multiple of {step}", spec.name);
+            }
+            (Kind::Amount, Indexing::Unrounded) => {
+                assert!(later.get(spec.name) > known.get(spec.name), "{}", spec.name)
+            }
+            // us.md §3.4, §3.5 [S7 §63(c)(2)(A); S5 §1(j)(5)(B)(i)]: set from another figure.
+            (Kind::Amount, Indexing::Scaled { of, by }) => {
+                assert_eq!(later.get(spec.name), later.get(of) * by, "{} follows {of}", spec.name);
+                assert!(later.get(spec.name) > known.get(spec.name), "{} rose", spec.name);
+            }
+            (Kind::Brackets, Indexing::Step(step)) => {
+                let (k, l) = (known.brackets(spec.name), later.brackets(spec.name));
+                assert_eq!(k.len(), l.len());
+                for ((ko, kr), (lo, lr)) in k.iter().zip(l) {
+                    assert_eq!(kr, lr, "{}: rates never index", spec.name);
+                    assert!(*lo >= *ko && lo % step == 0.0, "{}: {ko} to {lo}", spec.name);
+                }
+            }
+            // Rates and fixed figures hold (us.md §3.6, §3.7, §11.6).
+            _ => assert_eq!(later.get(spec.name), known.get(spec.name), "{}", spec.name),
+        }
+    }
+    // With no inflation an indexed year is the known one.
+    assert_eq!(year(&figs, 2030, 0.0).get(STANDARD_DEDUCTION_JOINT), known.get(STANDARD_DEDUCTION_JOINT));
+}
+
+#[test]
+fn the_seniors_deduction_ends_from_2029_by_law_and_not_before() {
+    // us.md §3.6, §19 [S8 §151(d)(5)(C)(i)]: taxable years beginning before 1 January 2029.
+    let (figs, _) = timeline(r#"{ "years": {} }"#).unwrap();
+    assert!(year(&figs, 2028, 0.03).get(SENIOR_DEDUCTION) > 0.0);
+    assert_eq!(year(&figs, 2029, 0.03).get(SENIOR_DEDUCTION), 0.0);
+    assert_eq!(year(&figs, 2040, 0.03).get(SENIOR_DEDUCTION), 0.0);
+    assert!(figs.scheduled.iter().all(|c| c.figure.starts_with("us.") && !c.source.document.is_empty()));
+}
+
+#[test]
+fn a_plan_s_rules_hold_figures_for_every_year_it_runs() {
+    use crate::support::{household, person, plan, rules, single};
+    let plan = plan(&household(&[person("ann", (1960, 3, 10))], Some("ca"), Vec::new(), single()));
+    let rules = rules(&plan);
+    assert!((2026..=1960 + 90).all(|y| rules.figures_for(y).is_some()));
+}

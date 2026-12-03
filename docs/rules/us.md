@@ -200,6 +200,11 @@ The individual income tax is computed for a taxable year; the rate tables and fi
 
 **Model at 1.0.** The engine steps in months and stores the full date of birth (docs/07 §5.1). The 65 rules and the RMD rules are year-level and need no month convention. Only 59½ and the Rule of 55's age (which the IRS reads as a calendar-year test) bear on a month. For 59½ the pack must choose a convention; the convention (decided, §9 Q5) is the first month that begins on or after the date six calendar months after the 59th birthday, so access never opens early.
 
+### 1.3 Periods and the dates access turns on
+**Ruling for both packs (lead, 2026-12-03, from the UK review).** A period's access is `Open` only if it is open for the whole period, so it is decided from the period's first month. An opening or a closure takes effect from the first period that starts on or after its date. This errs toward later access, never earlier. Milestones stay day-level facts: they give the month the rule turns on (§18), and access follows from the next period that starts on or after it.
+
+**Model at 1.0.** With calendar-year periods, 59½ (§1.2) and the Rule of 55's month after retirement (§4.3) count from 1 January of the year after the date, unless the date is itself in January. The lag is listed in §10.
+
 ---
 
 ## 2. Filing status †
@@ -410,7 +415,7 @@ Whether an HSA withdrawal is tax-free depends on what it pays for. The model's s
 | HSA | `Open` (§4.2) | `Open` |
 | Taxable, savings | `Open` | `Open` |
 
-- The owner's retirement month is `PersonPolicy::retirement` in the `Plan`, which the pack reads in `prepare` (`plan.rs` `PlanPerson`). `access` gives one answer per account per period, so "from the period after retirement" means from the period that contains the month after the retirement month; withdrawals earlier in that period (while still working) are then treated as after separation. With yearly periods this is a small overstatement of access in the year of retirement only. The law looks at separation from the employer that sponsors **that** plan; the model has one retirement date per person (§10).
+- The owner's retirement month is `PersonPolicy::retirement` in the `Plan`, which the pack reads in `prepare` (`plan.rs` `PlanPerson`). `access` gives one answer per account per period, so "from the period after retirement" means from the first period that starts on or after the month after the retirement month (§1.3). Withdrawals in the rest of the year of retirement are treated as before separation. With yearly periods this understates access in that year only, and never overstates it (§10). The law looks at separation from the employer that sponsors **that** plan; the model has one retirement date per person (§10).
 - `Access::Penalised { rate }` is charged by the core on the **gross** withdrawal and reported apart from tax (`solve.rs`: `penalty_rate`; `projection.rs`: "Penalties paid on access before an account opens"). For a fully taxable traditional account the includible part is the whole amount, so this matches §72(t)(1).
 - A milestone for 59½ is in Appendix B's list; §18 gives it, and it must agree with this table (docs/07 §6.1).
 
@@ -1734,6 +1739,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - The SIMPLE IRA's 25% rate in the first two years, and its two-year bar on conversion (§4.3, §5.4).
 - Exceptions to the 10% additional tax other than 59½, death and the Rule of 55: disability, substantially equal periodic payments, medical expenses, first home, education, the public-safety age 50, and the rest (§4.3).
 - Separation from a particular employer: the Rule of 55 and the plan RBD use the person's one retirement date (§4.3, §8 U5).
+- Access that opens part way through a period: 59½ and the Rule of 55 count from the first period that starts on or after their date, so with yearly periods a withdrawal later in the year they are reached is treated as early (§1.3, §4.3).
 - Plan rules on in-service withdrawals beyond the statutory minimum: a 401(k) is treated as paying in service (`Penalised`) while the owner works and is under 59½ (§4.3, §9 Q8).
 - Amounts rolled into a 457(b) from other plans, and non-governmental 457(b) plans (§4.3).
 - HSA withdrawals for anything other than qualified medical expenses: every withdrawal is assumed to pay them (§4.2, §9 Q9).
