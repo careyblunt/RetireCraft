@@ -173,6 +173,8 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 
 **Model at 1.0.** `Jurisdiction::fiscal_year()` returns month 4. `tax_year_label`. Milestones (§3.1) carry the day-level date in their label even though they resolve to a month. Pack state: none.
 
+**Whole-period access (Orchestrator ruling on #101).** `access` gives one answer for a whole period, so it is `Open` only if access is open for all of it. The pack decides it on the period's first day (6 April for a tax year, the 1st of the month for a stub): an opening, such as reaching the minimum pension age (§3.1) or 60 for the Lifetime ISA (§13.3), takes effect from the first period that starts on or after the birthday, and a closure from the first period that starts on or after its date. The 2028 rise starts on 6 April, a period start, so 2028/29 is closed for those it catches. This errs toward later access: never earlier than the law allows, but up to a year late (§10). Milestones stay day-level facts and say from which period access follows.
+
 ---
 
 ## 2. Income tax structure
@@ -338,7 +340,7 @@ The savings and property rates for 2027/28 are the law (22% / 42% / 47%) and go 
 - **The 2028 rise is a date, not a cohort.** The statute switches the age on 6 April 2028 for everyone. A person who turned 55 before that date but is under 57 on it loses the right to take benefits until 57, unless they have a protected pension age. Sources read do not say what happens to a drawdown or annuity already in payment for such a person. **Decided (§9 Q7):** funds already designated before 6 April 2028 keep paying, and new access waits until 57. The pack raises the warning `uk.nmpa_transition_unsettled`. The Verifier confirms this against FA 2022's transitional provisions.
 - **Exceptions, not modelled at 1.0:** uniformed services schemes stay at 55 [S36 s.279(1)(b)]; ill-health early retirement [S37]; a protected pension age, which is scheme by scheme, and below 57 applies only where the member had an unqualified right under rules in place on 11 February 2021 and held it before 4 November 2021 [S38]; older protected pension ages from before 2006 [S37]. Scheme rules may also set a higher age [S37].
 
-**Model at 1.0.** `access(ctx, acct)` returns `Closed` for a DC or SIPP account until the owner reaches NMPA for the date of the period, and `Open` afterwards. It can therefore move from `Open` back to `Closed` for new access by someone aged 55–56 on 6 April 2028 (Appendix E case 8); funds already designated to drawdown before that date keep paying (§9 Q7). `milestones()` emits `uk.min_pension_age` per person, the first date on which they meet the NMPA in force on that date:
+**Model at 1.0.** `access(ctx, acct)` returns `Closed` for a DC or SIPP account until a period that starts on or after the day the owner reaches the NMPA in force for that period, and `Open` afterwards (whole-period access, §1). It can therefore move from `Open` back to `Closed` for new access by someone aged 55–56 on 6 April 2028 (Appendix E case 8); funds already designated to drawdown before that date keep paying (§9 Q7). `milestones()` emits `uk.min_pension_age` per person, the first date on which they meet the NMPA in force on that date:
 - 55th birthday before 6 April 2028 and 57th birthday on or before 6 April 2028: the 55th birthday;
 - 55th birthday before 6 April 2028 but aged 55 or 56 on that date: the 55th birthday, then a note that access closes on 6 April 2028, and a second milestone on the 57th birthday;
 - 55th birthday on or after 6 April 2028: the 57th birthday.
@@ -925,6 +927,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 **Time and residence**
 - The 1–5 April overlap: the tax year is modelled as April to March (§1).
 - Days: ages and State Pension age resolve to months (§1, §11.2, §9 Q11, Q22).
+- Access by whole period: a pension or a Lifetime ISA opens from the first tax year that starts on or after the birthday, up to a year after the law allows it (§1).
 - Part-year Scottish or Welsh status, and a different status for two people in one household (§2.2, §8 S8).
 
 **Income tax**

@@ -1,0 +1,129 @@
+//! Shared builders: a UK plan, the pack's own figures, and rules prepared from them. Every person
+//! and amount here is invented.
+
+use retirecraft_core::model::account::{Account, AccountPolicy, AllocationRef, Observation, ObservationSource, Role};
+use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
+use retirecraft_core::model::household::{DisplayPrefs, Entitlement, EntitlementPolicy, JurisRef, PersonPolicy};
+use retirecraft_core::model::person::Person;
+use retirecraft_core::model::plan::{Plan, PlanAccount, PlanEntitlement, PlanPerson};
+use retirecraft_core::spending::SpendingRule;
+use retirecraft_core::{Date, FigureOverrides, FiguresTimeline, Jurisdiction, PackData, YearMonth, figures_timeline};
+use retirecraft_juris_uk::UkPack;
+use serde_json::{Value, json};
+
+pub const START: YearMonth = YearMonth { year: 2026, month: 4 };
+
+pub fn date(year: i32, month: u8, day: u8) -> Date {
+    Date { year, month, day }
+}
+
+pub fn person(id: &str, birth: Date) -> PlanPerson {
+    PlanPerson {
+        person: Person { id: id.to_owned(), name: id.to_owned(), birth, pack: PackData::default() },
+        policy: PersonPolicy { retirement: YearMonth { year: 2030, month: 4 }, life_expectancy_age: 90 },
+    }
+}
+
+pub fn account(id: &str, owner: &str, kind: &str, role: Role, pack: Value, policy: Value) -> PlanAccount {
+    PlanAccount {
+        account: Account {
+            id: id.to_owned(),
+            owner: owner.to_owned(),
+            name: id.to_owned(),
+            kind: kind.to_owned(),
+            role,
+            fee: 0.0,
+            allocation: AllocationRef::Moderate,
+            observations: vec![Observation {
+                as_of: START,
+                balance: 100_000.0,
+                cost_basis: None,
+                source: ObservationSource::Manual,
+            }],
+            pack: PackData(pack),
+        },
+        policy: AccountPolicy { pack: PackData(policy), ..AccountPolicy::default() },
+    }
+}
+
+pub fn workplace_pension(id: &str, owner: &str) -> PlanAccount {
+    account(
+        id,
+        owner,
+        "uk.dc_workplace",
+        Role::PreTaxPension,
+        json!({ "relief": "relief_at_source" }),
+        json!({ "access_method": "drawdown" }),
+    )
+}
+
+pub fn state_pension(owner: &str) -> PlanEntitlement {
+    PlanEntitlement {
+        entitlement: Entitlement {
+            id: format!("sp-{owner}"),
+            owner: owner.to_owned(),
+            name: "State Pension".to_owned(),
+            kind: "uk.state_pension".to_owned(),
+            pack: PackData(json!({ "basis": "forecast", "weekly_forecast": 200.0 })),
+        },
+        policy: EntitlementPolicy { pack: PackData(json!({ "uprating": "prices" })) },
+    }
+}
+
+/// A plan in `region` for the people given.
+pub fn plan(region: Option<&str>, people: Vec<PlanPerson>) -> Plan {
+    Plan {
+        household: "h".to_owned(),
+        scenario: "s".to_owned(),
+        name: "test".to_owned(),
+        sample: false,
+        jurisdiction: JurisRef { pack: "uk".to_owned(), region: region.map(str::to_owned) },
+        currency: "GBP".to_owned(),
+        start: START,
+        people,
+        dependants: Vec::new(),
+        accounts: Vec::new(),
+        liabilities: Vec::new(),
+        properties: Vec::new(),
+        entitlements: Vec::new(),
+        streams: Vec::new(),
+        events: Vec::new(),
+        assumptions: Assumptions {
+            inflation: 0.02,
+            returns: StrategyRates::default(),
+            volatility: StrategyRates::default(),
+            shape: ReturnShape::default(),
+            deterministic_rate: DeterministicRate::default(),
+            correlation: Correlation::Uniform(1.0),
+            sweep_surplus_from: None,
+            reinvest_into: None,
+            survivor_expense_factor: 1.0,
+        },
+        drawdown: Default::default(),
+        moves: Vec::new(),
+        annuities: Vec::new(),
+        conversions: Vec::new(),
+        spending_rule: SpendingRule::None,
+        stress: Vec::new(),
+        pack: PackData::default(),
+        display: DisplayPrefs::default(),
+    }
+}
+
+/// The pack's built-in figures with no overrides, as `ops` builds them. Helpers cannot use
+/// `expect` outside a `#[test]` function, so a refusal fails the assertion and the fallback below
+/// it is never used.
+pub fn figures(pack: &UkPack) -> FiguresTimeline {
+    match figures_timeline(pack.figures(), &FigureOverrides::default()) {
+        Ok((timeline, _)) => timeline,
+        Err(issues) => {
+            assert!(issues.is_empty(), "the built-in figures are refused: {issues:?}");
+            FiguresTimeline {
+                known: Default::default(),
+                scheduled: Vec::new(),
+                edited: false,
+                later_years: retirecraft_core::LaterYears::Indexed,
+            }
+        }
+    }
+}
