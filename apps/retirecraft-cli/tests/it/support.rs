@@ -35,3 +35,21 @@ pub fn json_lines(out: &[u8]) -> Vec<serde_json::Value> {
 pub fn request(id: u32, method: &str, params: serde_json::Value) -> String {
     format!("{}\n", serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
 }
+
+/// A data folder holding the flat pack's sample household, `flat-sample`, whose one scenario is `base`.
+pub fn sample_root() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let households = root.path().join("households");
+    std::fs::create_dir_all(&households).unwrap();
+    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/households/flat-sample.yaml");
+    std::fs::copy(sample, households.join("flat-sample.yaml")).unwrap();
+    root
+}
+
+/// `retirecraft-cli <rest> --data-dir <root>`.
+pub fn in_root(root: &std::path::Path, rest: &[&str]) -> Vec<OsString> {
+    let mut words = args(rest);
+    words.push("--data-dir".into());
+    words.push(root.into());
+    words
+}

@@ -22,6 +22,8 @@ clap = { workspace = true, features = ["env"] }
 # The operations, with the flat test pack: the only pack until M2 (docs/07 §12.7).
 retirecraft-ops = { workspace = true, features = ["flat"] }
 retirecraft-money.workspace = true
+# Only to read the household file for a preview token (R12): the CLI reaches no pack or the core.
+retirecraft-store.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 

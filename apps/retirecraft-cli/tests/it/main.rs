@@ -9,6 +9,8 @@ mod hostile;
 #[cfg(test)]
 mod mcp;
 #[cfg(test)]
+mod ops;
+#[cfg(test)]
 mod project;
 #[cfg(test)]
 mod support;
