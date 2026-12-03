@@ -433,3 +433,53 @@ fn undo_after_the_file_changed_outside_the_session_finds_nothing_to_undo() {
     assert_eq!(call(&session, "undo", json!({})).unwrap_err().code(), "nothing_to_undo");
     assert_eq!(household(&session).name, "Renamed elsewhere", "the other program's version stands");
 }
+
+/// The sample under another id, saved to the store.
+fn other_household(store: &Store, id: &str) {
+    let mut value = serde_json::to_value(sample::household().unwrap()).unwrap();
+    value["id"] = json!(id);
+    let household: Household = serde_json::from_value(value).unwrap();
+    store.save(&household, None).unwrap();
+}
+
+#[test]
+fn a_save_that_fails_on_one_household_lists_the_others_and_tries_them_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    other_household(&store, "flat-second");
+    other_household(&store, "flat-third");
+    let session = Session::new(store.clone());
+    for id in [sample::ID, "flat-second", "flat-third"] {
+        call(&session, "add_account", json!({"household": id, "account": new_account("extra")})).unwrap();
+    }
+    let mut elsewhere = store.load("flat-second").unwrap();
+    elsewhere.household.name = "Changed in another program".to_owned();
+    store.save(&elsewhere.household, Some(&elsewhere.hash)).unwrap();
+
+    let saved = call(&session, "save", json!({})).unwrap();
+    let listed: Vec<&str> =
+        saved["saved"].as_array().unwrap().iter().map(|s| s["household"].as_str().unwrap()).collect();
+    assert_eq!(listed, [sample::ID, "flat-third"], "the one before and the one after the failure are both written");
+    let warning = saved["warnings"].as_array().unwrap().iter().find(|w| w["code"] == "household_not_saved").unwrap();
+    assert_eq!(warning["data"]["code"], "changed_on_disk");
+    assert_eq!(warning["data"]["failed"][0]["household"], "flat-second");
+    assert_eq!(session.dirty_households(), ["flat-second"], "only what was not saved is still dirty");
+    // With nothing else to save, the failure is the error.
+    assert_eq!(call(&session, "save", json!({})).unwrap_err().code(), "changed_on_disk");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_an_error_on_undo_and_keeps_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+    add_account(&session, "extra").unwrap();
+    call(&session, "save", json!({})).unwrap();
+    std::fs::write(dir.path().join("households").join(format!("{}.yaml", sample::ID)), "not: [a household").unwrap();
+
+    let error = call(&session, "undo", json!({})).unwrap_err();
+    assert_ne!(error.code(), "nothing_to_undo", "{error}");
+    assert!(session.can_undo_redo().0, "the journal is kept");
+}

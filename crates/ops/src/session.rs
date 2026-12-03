@@ -212,6 +212,21 @@ pub struct SavedHousehold {
     pub warnings: Vec<String>,
 }
 
+/// A household a save could not write.
+#[derive(Debug)]
+pub(crate) struct HouseholdFailure {
+    pub(crate) household: String,
+    pub(crate) error: OpError,
+}
+
+/// A figures year a save could not write.
+#[derive(Debug)]
+pub(crate) struct FiguresFailure {
+    pub(crate) pack: String,
+    pub(crate) tax_year: i32,
+    pub(crate) error: OpError,
+}
+
 /// What operations read and write. The GUI holds one for the window; the CLI makes one per run. Clones share state.
 #[derive(Debug, Clone, Default)]
 pub struct Session {
@@ -656,11 +671,9 @@ impl Session {
             if edit.dirty() {
                 return Ok(());
             }
-            let stale = self
-                .disk_files(&pack)
-                .and_then(|files| Self::year_value(&files, tax_year))
-                .map_or(true, |disk| disk != edit.disk);
-            if stale {
+            // A read error is the error, not a changed file: the journal stays.
+            let disk = self.disk_files(&pack).and_then(|files| Self::year_value(&files, tax_year))?;
+            if disk != edit.disk {
                 self.lock().forget_figures(&pack, tax_year);
                 return Err(if undo { OpError::NothingToUndo } else { OpError::NothingToRedo });
             }
@@ -670,7 +683,14 @@ impl Session {
         if open.held || open.dirty() {
             return Ok(());
         }
-        if self.load(&id).map_or(true, |loaded| open.base.as_ref() != Some(&loaded.hash)) {
+        // A file that is gone or is not the one the journal was made against is a changed file; any other read error
+        // is the error, and the journal stays.
+        let stale = match self.load(&id) {
+            Ok(loaded) => open.base.as_ref() != Some(&loaded.hash),
+            Err(OpError::Store(retirecraft_store::StoreError::NotFound { .. })) => true,
+            Err(e) => return Err(e),
+        };
+        if stale {
             self.lock().forget(&id);
             return Err(if undo { OpError::NothingToUndo } else { OpError::NothingToRedo });
         }
@@ -681,9 +701,22 @@ impl Session {
     /// if the file changed since it was loaded: R7, R8). A household that is saved stays open and clean.
     ///
     /// # Errors
-    /// No data root, a household held in memory only, or the store refuses the write. Households saved before the
-    /// failing one stay saved.
+    /// No data root, a household held in memory only, or the first household the store refuses to write. Households
+    /// saved are saved and stay so; [`Session::save_partly`] lists them along with every failure.
     pub fn save(&self, only: Option<&str>) -> Result<Vec<SavedHousehold>, OpError> {
+        let (saved, mut failed) = self.save_partly(only)?;
+        if failed.is_empty() { Ok(saved) } else { Err(failed.remove(0).error) }
+    }
+
+    /// As [`Session::save`], but every household is tried: gives the ones saved and each failure; a household that
+    /// failed stays unsaved.
+    ///
+    /// # Errors
+    /// No data root, or a household that is unknown or held in memory only, before anything is written.
+    pub(crate) fn save_partly(
+        &self,
+        only: Option<&str>,
+    ) -> Result<(Vec<SavedHousehold>, Vec<HouseholdFailure>), OpError> {
         let _writer = self.writer();
         let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
         let ids: Vec<String> = {
@@ -704,45 +737,55 @@ impl Session {
             }
         };
         let mut saved = Vec::new();
+        let mut failed = Vec::new();
         for id in ids {
             // Copy what is to be written and write with the state lock released; the writer lock keeps others out.
             let (household, base, version) = match self.lock().open.get(&id) {
                 Some(open) => (open.household.clone(), open.base.clone(), open.version),
                 None => continue,
             };
-            let result = store.save_checked(&household, base.as_ref(), &|h| validate_household(h))?;
+            let result = match store.save_checked(&household, base.as_ref(), &|h| validate_household(h)) {
+                Ok(result) => result,
+                Err(e) => {
+                    failed.push(HouseholdFailure { household: id, error: e.into() });
+                    continue;
+                }
+            };
             if let Some(open) = self.lock().open.get_mut(&id) {
                 open.base = Some(result.hash);
                 open.saved = version;
             }
             saved.push(SavedHousehold { household: id, written: result.written, warnings: result.warnings });
         }
-        Ok(saved)
+        Ok((saved, failed))
     }
 
     /// Writes the figures files changed since they were last saved (§8.1), each atomically, or removes the file of a
     /// year with no figure changed any more. A file that is not what the session found when it first changed it is
-    /// refused with `changed_on_disk` (R8). Files saved before the failing one stay saved.
+    /// refused with `changed_on_disk` (R8). Every year is tried; those saved stay saved.
     ///
     /// # Errors
-    /// No data root, a file that changed on disk, or the store refuses the write.
+    /// No data root, a file that changed on disk, or the store refuses a write: the first failure.
     pub fn save_figures(&self) -> Result<Vec<SavedFigures>, OpError> {
-        match self.save_figures_partly() {
-            (saved, None) => Ok(saved),
-            (_, Some(error)) => Err(error),
-        }
+        let (saved, mut failed) = self.save_figures_partly();
+        if failed.is_empty() { Ok(saved) } else { Err(failed.remove(0).error) }
     }
 
-    /// As [`Session::save_figures`], giving back the files saved before a failure along with the failure.
-    pub(crate) fn save_figures_partly(&self) -> (Vec<SavedFigures>, Option<OpError>) {
+    /// As [`Session::save_figures`], giving back the files saved along with every failure. A year that fails stays
+    /// unsaved and does not stop the others.
+    pub(crate) fn save_figures_partly(&self) -> (Vec<SavedFigures>, Vec<FiguresFailure>) {
         let _writer = self.writer();
         let dirty: Vec<((String, i32), FigEdit)> =
             self.lock().figures.iter().filter(|(_, e)| e.dirty()).map(|(k, e)| (k.clone(), e.clone())).collect();
         let mut saved = Vec::new();
-        if dirty.is_empty() {
-            return (saved, None);
-        }
-        let Some(store) = self.inner.store.as_ref() else { return (saved, Some(OpError::NoDataRoot)) };
+        let mut failed = Vec::new();
+        let Some(store) = self.inner.store.as_ref() else {
+            let failures = dirty
+                .into_iter()
+                .map(|((pack, tax_year), _)| FiguresFailure { pack, tax_year, error: OpError::NoDataRoot })
+                .collect();
+            return (saved, failures);
+        };
         for ((pack, tax_year), edit) in dirty {
             let on_disk = match store.figures_files(&pack).map_err(OpError::from) {
                 Ok(files) => Self::year_value(&files, tax_year),
@@ -758,14 +801,15 @@ impl Session {
                 Err(e) => Err(e),
             };
             if let Err(error) = written {
-                return (saved, Some(error));
+                failed.push(FiguresFailure { pack, tax_year, error });
+                continue;
             }
             if let Some(entry) = self.lock().figures.get_mut(&(pack.clone(), tax_year)) {
                 entry.disk = edit.now.clone();
             }
             saved.push(SavedFigures { pack, tax_year, exists: edit.now.is_some() });
         }
-        (saved, None)
+        (saved, failed)
     }
 
     /// The writer lock, recovered as [`Session::lock`] is.
