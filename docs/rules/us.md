@@ -740,7 +740,7 @@ The statute sets "retirement age" by the year in which a person reaches "early r
   - **Order of the limit (pending the Verifier, #84).** The widow(er)'s benefit is reduced for the survivor's age first, then held to the 82½% limit.
     
     The core runs to known death months (life expectancy ages), so these boundaries are fixed for the run.
-  - **The widow(er)'s age.** If the survivor is under 60 when the other dies, the survivor benefit starts `AtAge(survivor, 60)`. The pack assumes the survivor claims it as soon as possible. Claiming the survivor benefit and the own benefit at different times (to let the own benefit grow) is not modelled (accepted, §9 Q19; listed in §10).
+  - **The widow(er)'s age.** If the survivor is under 60 when the other dies, the survivor benefit starts in the month the survivor attains 60, by the same day-before-the-birthday rule as §12.2 [S57] (so a 1st-of-the-month birthday starts the month before), where the reduction is exactly 28.5% (lead, #82). The pack assumes the survivor claims it as soon as possible. Claiming the survivor benefit and the own benefit at different times (to let the own benefit grow) is not modelled (accepted, §9 Q19; listed in §10).
   - **Two unmarried people.** There is no widow(er)'s benefit (docs/07 §19 q10). The pack uses marital status from the plan's filing status (§2).
 
 ### 12.7 How benefits are taxed: provisional income †
@@ -1779,12 +1779,14 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 
 **Social Security (part 2)**
 - The PIA formula, earnings records, and wage indexing before 62. The PIA is entered (§12.1).
-- Spousal benefits while both are alive (docs/07 §15.3). Divorced-spouse, child and parent benefits.
+- Spousal benefits while both are alive (docs/07 §15.3). Divorced-spouse, child and parent benefits. The length-of-marriage condition for a widow(er) (§12.6).
 - How work while receiving benefits affects them (not read).
 - Delayed credits applied from the next January (§12.4). The recomputation at full retirement age (§12.3).
 - Claiming a survivor benefit and an own benefit at different times. Remarriage. Disabled-widow(er) benefits (§12.6).
 - The rounding of benefits and reductions (§12.3).
 - The CPI-or-wages rule for a low trust fund (§12.5).
+- The make-up rule after a fall in prices: a fall must be recovered before a COLA is paid [S55 §415(i)(1)(B)]. The model only floors each year's rise at zero (§12.5).
+- COLA timing: a COLA is effective with December benefits and paid in January [S55 §415(i)(2)(A)(ii)]. The model grows benefits with its index from the plan start (§12.5).
 - Fully insured status: assumed (§12.4).
 - Tax-exempt interest in provisional income. Married filing separately (§12.7).
 

@@ -7,15 +7,16 @@ use std::collections::BTreeMap;
 use retirecraft_core::model::assumptions::StrategyRates;
 use retirecraft_core::model::household::Household;
 use retirecraft_core::model::price_level::{PriceLevel, PricePath};
-use retirecraft_core::model::stream::{CashFlowStream, GrowthRule, StreamBoundary, Who as Whom};
+use retirecraft_core::model::stream::{CashFlowStream, GrowthRule, StreamBoundary};
 use retirecraft_core::returns::FixedReturns;
 use retirecraft_core::sim::{prepare_run, simulate};
-use retirecraft_core::{Character, Date, IncomeBreakdown, Jurisdiction, Rules, YearMonth};
+use retirecraft_core::{Character, Date, IncomeBreakdown, Jurisdiction, PackState, Rules, YearMonth};
 use retirecraft_juris_us::UsPack;
 use retirecraft_juris_us::milestones::full_retirement_age;
+use retirecraft_juris_us::rules::{Ledger, UsState};
 use retirecraft_juris_us::social_security::{
     ADJUSTED_BASE_JOINT, ADJUSTED_BASE_SINGLE, BASE_JOINT, BASE_SINGLE, CLAIM_MONTH_ASSUMED,
-    SOCIAL_SECURITY_SIMPLIFIED, claim_factor, survivor_full_retirement_age, taxable_benefits,
+    SOCIAL_SECURITY_SIMPLIFIED, claim_factor, survivor_full_retirement_age, taxable_benefits, widow_benefit,
 };
 use serde_json::{Value, json};
 
@@ -293,10 +294,62 @@ fn a_survivor_at_60_is_reduced_by_28_and_a_half_percent_until_their_own_claim() 
     assert!(close(later.annual_amount, 2_500.0 * 12.0));
     // Their own stream never pays on its own: the survivor benefit came first.
     assert!(found.iter().all(|s| s.id != "ss_b"));
-    // A survivor still under 60 waits for 60 (§12.6).
+    // A survivor still under 60 waits for 60 (§12.6): b, born 15 September 1980, from September 2040.
     let younger = couple((1980, 9, 15), None, ym(2027, 3), (1960, 3, 15));
     let found = streams(&younger);
-    assert_eq!(find(&found, "ss_a.survivor").start, StreamBoundary::AtAge(Whom::Person("b".to_owned()), 60));
+    assert_eq!(find(&found, "ss_a.survivor").start, StreamBoundary::Date(ym(2040, 9)));
+}
+
+#[test]
+fn a_survivor_born_on_the_1st_starts_at_60_in_the_month_before_and_is_reduced_by_exactly_28_and_a_half_percent() {
+    // §12.6, the lead's ruling on #82: b, born 1 October 1980, attains 60 on 30 September 2040
+    // [S57], so the survivor benefit starts in September 2040. The survivor full retirement age
+    // for 1980 is 67 (§12.2), attained on 30 September 2047: 84 months on, the whole span from 60,
+    // so the reduction is 28.5% and the benefit 3,000 × 0.715 = $2,145 a month.
+    let h = couple((1980, 10, 1), None, ym(2027, 3), (1960, 3, 15));
+    let found = streams(&h);
+    let survivor = find(&found, "ss_a.survivor");
+    assert_eq!(survivor.start, StreamBoundary::Date(ym(2040, 9)));
+    assert!(close(survivor.annual_amount, 2_145.0 * 12.0), "{}", survivor.annual_amount);
+}
+
+#[test]
+fn the_deceaseds_delayed_credits_carry_over_to_the_survivor() {
+    // §12.6 [S54 §402(e)(2)(C)]. A benefit claimed at 70 with a full retirement age of 67 is 124%
+    // of the PIA (§12.4); the survivor, unreduced for age, gets 3,000 × 1.24 = $3,720.
+    assert!(close(widow_benefit(3_000.0, 1.24, 1.0), 3_720.0));
+    // a, born 15 March 1960, reaches full retirement age (67) in March 2027 and plans to claim in
+    // March 2030, but dies at 68, in March 2028, before claiming. Credits count up to the month
+    // before death: March 2027 to February 2028, 12 months × 2/3% = 8%. b, born 1958, is past the
+    // survivor full retirement age (66 and 4 months, §12.2), so is paid 3,000 × 1.08 = $3,240.
+    let h = household(&[dies_at("a", (1960, 3, 15), 68), person("b", (1958, 8, 15))], Some("tx"), Vec::new(), joint());
+    let h = with_benefit(h, "a", pia(3_000.0), claim(2030, 3));
+    let found = streams(&h);
+    assert!(close(find(&found, "ss_a.survivor").annual_amount, 3_240.0 * 12.0));
+    assert!(found.iter().all(|s| s.id != "ss_a"), "a never claimed");
+}
+
+#[test]
+fn ira_magi_sees_social_security_taxed_on_income_after_deferrals() {
+    // Single, B = $20,000, wages $40,000, $10,000 deferred to a 401(k) (§11.7). M = 40,000 −
+    // 10,000 = 30,000; P = 30,000 + 10,000 = 40,000 > $34,000. First tier min(10,000, 7,500) =
+    // 7,500; taxable = min(17,000, 0.85 × 6,000 + min(7,500, 4,500)) = 5,100 + 4,500 = 9,600
+    // (§12.7). AGI = 30,000 + 9,600 = $39,600, and the IRA MAGI is the same, with no IRA deduction
+    // to add back (§11.4). Working §86 on the gross $40,000 first gives P = 50,000, taxable
+    // 0.85 × 16,000 + 4,500 = 18,100, and 40,000 + 18,100 − 10,000 = $48,100.
+    let r = rules(&plan(&household(&[person("ann", (1980, 6, 15))], Some("tx"), Vec::new(), single())));
+    let mut held = UsState::default();
+    held.ledger
+        .insert(("ann".to_owned(), 2026), Ledger { deferrals: 10_000.0, pre_tax: 10_000.0, ..Ledger::default() });
+    let state = PackState::new(held);
+    let alive = ["ann".to_owned()];
+    let at = ctx(2026, &alive, &state);
+    let paid = income(&[("ann", Character::StatePension, 20_000.0), ("ann", Character::Earnings, 40_000.0)]);
+    let agi = r.tax(&at, &paid).lines.iter().find(|l| l.label_key == "Federal adjusted gross income").unwrap().base;
+    assert!(close(agi, 39_600.0), "{agi}");
+    let ann = "ann".to_owned();
+    let magi = r.ira_magi(&at, &paid, &[&ann], &BTreeMap::new(), false);
+    assert!(close(magi, agi), "{magi}");
 }
 
 #[test]
@@ -357,10 +410,13 @@ fn income(parts: &[(&str, Character, f64)]) -> IncomeBreakdown {
 #[test]
 fn the_pub_915_worksheet_1_example_taxes_2990_of_5980() {
     // Pub 915 (2026), Worksheet 1, Example 1 [S142]: single; box 5 benefits $5,980; a pension of
-    // $18,600, wages of $9,400 and interest of $990, $28,990 in all. Line 2: 5,980 × 50% = 2,990.
-    // Line 8: 2,990 + 28,990 = 31,980. Line 10: 31,980 − 25,000 = 6,980. Line 12: 6,980 − 9,000,
-    // floored, 0. Line 14: min(6,980, 9,000) × 50% = 3,490. Line 15: min(2,990, 3,490) = 2,990.
-    // Line 18: 5,980 × 85% = 5,083. Line 19: min(2,990 + 0, 5,083) = $2,990.
+    // $18,600, wages of $9,400 and interest of $990, $28,990 in all.
+    // Line 1: 5,980. Line 2: 5,980 × 50% = 2,990. Line 3: 28,990. Lines 4, 5: 0.
+    // Line 6: 2,990 + 28,990 + 0 + 0 = 31,980. Line 7: 0. Line 8: 31,980 − 0 = 31,980.
+    // Line 9: 25,000. Line 10: 31,980 − 25,000 = 6,980. Line 11: 9,000.
+    // Line 12: 6,980 − 9,000, not below zero, 0. Line 13: min(6,980, 9,000) = 6,980.
+    // Line 14: 6,980 × 50% = 3,490. Line 15: min(2,990, 3,490) = 2,990. Line 16: 0 × 85% = 0.
+    // Line 17: 2,990 + 0 = 2,990. Line 18: 5,980 × 85% = 5,083. Line 19: min(2,990, 5,083) = $2,990.
     assert!(close(taxable_benefits(5_980.0, 28_990.0, BASE_SINGLE, ADJUSTED_BASE_SINGLE), 2_990.0));
 }
 

@@ -16,7 +16,7 @@
 
 use retirecraft_core::model::plan::Plan;
 use retirecraft_core::model::stream::{
-    CashFlowStream, GrowthRule, SpendingClass, StreamBoundary, StreamDirection, StreamKind, Who,
+    CashFlowStream, GrowthRule, SpendingClass, StreamBoundary, StreamDirection, StreamKind,
 };
 use retirecraft_core::{Character, Date, Issue, Warning, YearMonth};
 use serde_json::json;
@@ -38,9 +38,11 @@ pub const CLAIM_MONTH_ASSUMED: &str = "us.claim_month_assumed";
 pub const DELAYED_CREDIT_RATE_ASSUMED: &str = "us.delayed_credit_rate_assumed";
 
 /// What us.md §10 lists as not modelled for Social Security, named in [`SOCIAL_SECURITY_SIMPLIFIED`].
-const NOT_MODELLED: [&str; 12] = [
+const NOT_MODELLED: [&str; 16] = [
     "pia_formula_and_wage_indexing",
     "spousal_benefit",
+    "divorced_spouse_child_and_parent_benefits",
+    "length_of_marriage",
     "earnings_test",
     "credits_from_next_january",
     "reduction_recomputed_at_full_retirement_age",
@@ -48,6 +50,8 @@ const NOT_MODELLED: [&str; 12] = [
     "remarriage_and_disabled_widow_benefits",
     "benefit_rounding",
     "low_trust_fund_cola",
+    "cola_make_up_after_price_fall",
+    "cola_timing",
     "fully_insured_assumed",
     "tax_exempt_interest_in_provisional_income",
     "repayments",
@@ -421,8 +425,9 @@ struct Survivor {
 }
 
 /// The widow(er)'s benefit `who` is paid when their spouse dies first with a Social Security
-/// benefit (us.md §12.6): from the month after the death, or the month the survivor turns 60 if
-/// later, while the survivor lives. `None` if the spouse has no benefit, outlives `who`, or the
+/// benefit (us.md §12.6): from the month after the death, or the month the survivor attains 60 if
+/// later (the day before the birthday [S57], as [`survivor_factor`] counts it), while the survivor
+/// lives. `None` if the spouse has no benefit, outlives `who`, or the
 /// survivor dies before it starts.
 fn survivor_benefit(plan: &Plan, who: &str, claimants: &[Claimant]) -> Option<Survivor> {
     let me = plan.people.iter().find(|p| p.person.id == who)?;
@@ -433,7 +438,7 @@ fn survivor_benefit(plan: &Plan, who: &str, claimants: &[Claimant]) -> Option<Su
         return None;
     }
     let after_death = their_death.add_months(1);
-    let at_60 = me.person.birth.month_reaching_age(SURVIVOR_EARLIEST_AGE)?;
+    let at_60 = month_attaining(me.person.birth, SURVIVOR_EARLIEST_AGE, 0)?;
     let start = after_death.max(at_60);
     if start > my_death {
         return None;
@@ -441,7 +446,7 @@ fn survivor_benefit(plan: &Plan, who: &str, claimants: &[Claimant]) -> Option<Su
     let boundary = if start == after_death {
         StreamBoundary::AtDeath(deceased.person.clone())
     } else {
-        StreamBoundary::AtAge(Who::Person(who.to_owned()), SURVIVOR_EARLIEST_AGE)
+        StreamBoundary::Date(start)
     };
     let monthly = widow_benefit(deceased.pia, deceased.factor_at_death(), survivor_factor(me.person.birth, start));
     Some(Survivor {

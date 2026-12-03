@@ -765,8 +765,9 @@ impl UsRules {
     /// The return's modified AGI for the IRA limits (us.md §11.4 [S42 §219(g)(3)(A)]): AGI less
     /// deferrals and the HSA deduction, but not the IRA deduction itself. `extra` is ledger the
     /// state doesn't hold yet. For the Roth IRA, conversion income is left out
-    /// [S43 §408A(c)(3)(B)(i)].
-    pub(crate) fn ira_magi(
+    /// [S43 §408A(c)(3)(B)(i)]. The adjustments go into the computation, not after it, so the
+    /// taxable part of Social Security (§12.7), which isn't linear, is worked from the right *M*.
+    pub fn ira_magi(
         &self,
         ctx: &PeriodCtx,
         income: &IncomeBreakdown,
@@ -776,7 +777,6 @@ impl UsRules {
     ) -> f64 {
         let Some(year) = self.year_figures(ctx.tax_year) else { return 0.0 };
         let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
-        let gross = federal::compute(&fig, &self.return_income(ctx, income, members), 0.0).agi;
         let off: f64 = members
             .iter()
             .map(|m| {
@@ -784,7 +784,7 @@ impl UsRules {
                 l.pre_tax - l.ira_deducted + if roth { l.converted } else { 0.0 }
             })
             .sum();
-        gross - off
+        federal::compute(&fig, &self.return_income(ctx, income, members), -off).agi
     }
 
     /// The required minimum distributions for the period (us.md §5.1–§5.3): for each owner alive
