@@ -1,0 +1,1 @@
+- Records in docs/07 §14.7 that M1 measured the performance targets and that the `what_if` target covers the redrawn single path, with the fan following (#58).
