@@ -787,6 +787,7 @@ fn a_debt_schedule_warns_when_an_event_overpays_the_debt_and_not_otherwise() {
     let schedule = run(&session, "debt_schedule", json!({"scenario": "base", "liability": "mortgage"})).unwrap();
     assert_eq!(schedule["overpayments_included"], false);
     assert_eq!(schedule["warnings"][0]["code"], "debt_schedule_without_overpayments");
+    assert!(schedule["warnings"][0]["message"].is_string() && schedule["warnings"][0].get("period").is_none());
     run(&session, "remove_event", json!({"scope": "household", "id": "clear", "confirm": true})).unwrap();
     let schedule = run(&session, "debt_schedule", json!({"scenario": "base", "liability": "mortgage"})).unwrap();
     assert_eq!(schedule["warnings"], json!([]));
@@ -900,6 +901,7 @@ fn removing_each_object_of_the_sample_households_in_turn_leaves_every_scenario_p
             targets.push(("remove_event", e.id.clone(), json!({"scope": "household"})));
         }
         for s in &h.scenarios {
+            targets.push(("delete_scenario", s.id.clone(), json!({})));
             for x in &s.streams {
                 targets.push(("remove_stream", x.id.clone(), json!({"scenario": s.id})));
             }
@@ -933,6 +935,12 @@ fn removing_each_object_of_the_sample_households_in_turn_leaves_every_scenario_p
                 Err(error) => {
                     // Someone who owns an account or an entitlement is refused; nothing else is.
                     assert!(op == "remove_person" && error.code() == "invalid_plan", "{id} {op} {target}: {error}");
+                    assert!(
+                        !error.issues().is_empty()
+                            && error.issues().iter().all(|i| i.message.contains("remove or reassign it first")),
+                        "{id} {op} {target}: the refusal says what the person still owns: {:?}",
+                        error.issues()
+                    );
                     assert_eq!(session.household(&id).unwrap(), h, "{id} {op} {target}: a refusal changes nothing");
                 }
             }
@@ -952,4 +960,62 @@ fn a_write_whose_pack_check_could_not_run_says_so() {
     let session = held(rich());
     let renamed = run(&session, "rename_scenario", json!({"id": "alt", "name": "Other"})).unwrap();
     assert!(renamed.get("warnings").is_none(), "{renamed}");
+}
+
+#[test]
+fn a_shared_sale_stays_while_any_scenario_still_buys_what_it_sells() {
+    let mut h = rich();
+    let cottage = || Effect::BuyProperty {
+        property: PlannedProperty {
+            id: "cottage".to_owned(),
+            name: "Cottage".to_owned(),
+            usage: PropertyUse::Other,
+            owners: vec![("alex".to_owned(), 1.0)],
+            growth: GrowthRule::None,
+            pack: PackData::default(),
+        },
+        price: 20_000.0,
+        costs: 0.0,
+        from: Some("savings".to_owned()),
+        loan: None,
+    };
+    h.events.push(event("buy-cottage", StreamBoundary::Date(ym(2031, 1)), None, vec![cottage()]));
+    h.events.push(event(
+        "sell-cottage",
+        StreamBoundary::Date(ym(2033, 1)),
+        None,
+        vec![Effect::SellProperty {
+            property: "cottage".to_owned(),
+            share: 1.0,
+            costs: 0.0,
+            proceeds_to: "savings".to_owned(),
+        }],
+    ));
+    // `base` detaches the purchase: its own copy, with the shared one off there. (`detach_event` itself is refused for
+    // a purchase, because the copy would buy the same property twice; a household can still hold such a copy.)
+    if let Some(shared) = h.events.iter().find(|e| e.id == "buy-cottage").cloned() {
+        h.scenarios[0].events.push(shared);
+        h.scenarios[0]
+            .event_overrides
+            .insert("buy-cottage".to_owned(), EventOverride { enabled: Some(false), ..EventOverride::default() });
+    }
+    let session = held(h);
+    run(&session, "remove_event", json!({"scope": "household", "id": "buy-cottage", "confirm": true})).unwrap();
+    let after = household(&session);
+    assert!(validate_household(&after).is_empty(), "{:?}", validate_household(&after));
+    let base = after.scenarios.iter().find(|s| s.id == "base").unwrap();
+    let alt = after.scenarios.iter().find(|s| s.id == "alt").unwrap();
+    // The shared sale cannot outlive the shared purchase (a shared event can only sell what the household or a shared
+    // event has), so `base`, which still buys the cottage, takes its own copy; `alt` buys none and sells none.
+    assert!(!after.events.iter().any(|e| e.id == "sell-cottage"));
+    assert!(base.events.iter().any(|e| e.id == "buy-cottage"), "base keeps its own purchase");
+    let sells = |s: &retirecraft_core::model::household::Scenario| {
+        s.events.iter().any(|e| {
+            e.effects.iter().any(|x| matches!(x, Effect::SellProperty { property, .. } if property == "cottage"))
+        })
+    };
+    assert!(sells(base), "base still sells the cottage it buys");
+    assert!(!sells(alt));
+    assert!(alt.events.iter().all(|e| e.id != "sell-cottage"), "alt buys none, so it does not sell");
+    projects(&session);
 }

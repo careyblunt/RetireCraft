@@ -139,8 +139,9 @@ pub fn add_event(session: &Session, args: Value, _: Option<&RunControl>) -> Resu
     let PutEvent { household, scope, scenario, event } = parse(args)?;
     let at = scope_of(scope, scenario)?;
     let id = event.id.clone();
-    session.edit(ADD_EVENT, &household, |h| add(events_of(h, at.as_deref())?, event, |e| &e.id, "event"))?;
-    Ok(added(&id))
+    let edited =
+        session.edit(ADD_EVENT, &household, |h| add(events_of(h, at.as_deref())?, event, |e| &e.id, "event"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_event`.
@@ -148,17 +149,17 @@ pub fn update_event(session: &Session, args: Value, _: Option<&RunControl>) -> R
     let PutEvent { household, scope, scenario, event } = parse(args)?;
     let at = scope_of(scope, scenario)?;
     let id = event.id.clone();
-    session.edit(UPDATE_EVENT, &household, |h| replace(events_of(h, at.as_deref())?, event, |e| &e.id, "event"))?;
-    Ok(added(&id))
+    let edited =
+        session.edit(UPDATE_EVENT, &household, |h| replace(events_of(h, at.as_deref())?, event, |e| &e.id, "event"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_event`.
 pub fn remove_event(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let RemoveEvent { household, scope, scenario, id, confirm } = parse(args)?;
     let target = Target::Event { scenario: scope_of(scope, scenario)?, id: id.clone() };
-    let figs = cascade::load_figs(session, &household);
-    remove_or_preview(session, REMOVE_EVENT, &household, ("event", &id), confirm, |h| {
-        let dates = cascade::Dates::from(h, figs);
+    remove_or_preview(session, REMOVE_EVENT, &household, ("event", &id), confirm, |h, figs| {
+        let dates = cascade::Dates::from(h, figs.get());
         cascade::remove(h, target, &dates)
     })
 }
@@ -166,34 +167,34 @@ pub fn remove_event(session: &Session, args: Value, _: Option<&RunControl>) -> R
 /// `set_event_override`: the scenario's override of a shared event, replaced.
 pub fn set_event_override(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let SetOverride { household, scenario, event, over } = parse(args)?;
-    session.edit(SET_EVENT_OVERRIDE, &household, |h| {
+    let edited = session.edit(SET_EVENT_OVERRIDE, &household, |h| {
         if !h.events.iter().any(|e| e.id == event) {
             return Err(OpError::BadArgs(format!("there is no shared event with the id {event:?} to override")));
         }
         scenario_mut(h, &scenario)?.event_overrides.insert(event.clone(), over);
         Ok(())
     })?;
-    Ok(added(&event))
+    Ok(added(&event, edited.warnings))
 }
 
 /// `clear_event_override`.
 pub fn clear_event_override(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfEvent { household, scenario, event } = parse(args)?;
-    session.edit(CLEAR_EVENT_OVERRIDE, &household, |h| {
+    let edited = session.edit(CLEAR_EVENT_OVERRIDE, &household, |h| {
         scenario_mut(h, &scenario)?
             .event_overrides
             .remove(&event)
             .map(|_| ())
             .ok_or_else(|| OpError::BadArgs(format!("the scenario has no override of the event {event:?}")))
     })?;
-    Ok(added(&event))
+    Ok(added(&event, edited.warnings))
 }
 
 /// `detach_event`: copies a shared event into the scenario, with the scenario's override applied, and switches the
 /// shared one off there (§5.9).
 pub fn detach_event(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfEvent { household, scenario, event } = parse(args)?;
-    session.edit(DETACH_EVENT, &household, |h| {
+    let edited = session.edit(DETACH_EVENT, &household, |h| {
         let shared = h
             .events
             .iter()
@@ -210,7 +211,7 @@ pub fn detach_event(session: &Session, args: Value, _: Option<&RunControl>) -> R
         s.event_overrides.insert(event.clone(), EventOverride { enabled: Some(false), ..EventOverride::default() });
         Ok(())
     })?;
-    Ok(added(&event))
+    Ok(added(&event, edited.warnings))
 }
 
 // ---- schemas ----

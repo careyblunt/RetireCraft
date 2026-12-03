@@ -2,7 +2,6 @@
 //! every dated thing resolved to months, and a debt's schedule. They prepare the run as `project` does, so they give the
 //! dates the projection uses, and they change nothing.
 
-use retirecraft_core::Warning;
 use retirecraft_core::debt::debt_schedule as schedule_of;
 use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::household::{Household, compose};
@@ -18,6 +17,7 @@ use crate::error::OpError;
 use crate::packs::{self, pack};
 use crate::project::{RunControl, round};
 use crate::session::Session;
+use crate::warning::OpWarning;
 
 /// `list_milestones`.
 pub const LIST_MILESTONES: &str = "list_milestones";
@@ -48,8 +48,8 @@ pub(crate) struct Prepared {
 
 /// A household's pack and the figures its runs use.
 pub(crate) struct Figs {
-    jurisdiction: &'static dyn Jurisdiction,
-    figures: FiguresTimeline,
+    pub(crate) jurisdiction: &'static dyn Jurisdiction,
+    pub(crate) figures: FiguresTimeline,
 }
 
 impl Figs {
@@ -101,7 +101,7 @@ pub fn list_timeline(session: &Session, args: Value, _: Option<&RunControl>) -> 
         "end": timeline.end,
         "entries": timeline.entries,
         "events": timeline.events,
-        "warnings": p.run.warnings(),
+        "warnings": p.run.warnings().iter().map(OpWarning::from).collect::<Vec<_>>(),
     }))
 }
 
@@ -140,19 +140,18 @@ pub fn debt_schedule(session: &Session, args: Value, _: Option<&RunControl>) -> 
         .events
         .iter()
         .any(|e| e.effects.iter().any(|x| matches!(x, Effect::Overpay { liability: l, .. } if *l == debt.id)));
-    let mut warnings: Vec<Value> = Vec::new();
+    let mut warnings: Vec<OpWarning> = Vec::new();
     if overpaid {
-        let left_out = Warning {
-            code: "debt_schedule_without_overpayments",
-            period: None,
-            person: None,
-            account: None,
-            data: json!({ "debt": debt.id }),
-        };
-        warnings.push(json!(left_out));
+        warnings.push(
+            OpWarning::new(
+                "debt_schedule_without_overpayments",
+                "An event overpays this debt; the schedule shows the debt's own terms, without the overpayment.",
+            )
+            .with_data(json!({ "debt": debt.id })),
+        );
     }
     if let Some(issue) = &schedule.warning {
-        warnings.push(json!({ "code": issue.code, "path": issue.path, "message": issue.message }));
+        warnings.push(OpWarning::new(&issue.code, issue.message.clone()).at(issue.path.clone()));
     }
     Ok(json!({
         "debt": schedule.id,

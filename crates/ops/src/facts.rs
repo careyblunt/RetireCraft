@@ -66,16 +66,17 @@ struct RecordValue {
 pub fn add_liability(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutLiability { household, liability } = parse(args)?;
     let id = liability.id.clone();
-    session.edit(ADD_LIABILITY, &household, |h| add(&mut h.liabilities, liability, |l| &l.id, "debt"))?;
-    Ok(added(&id))
+    let edited = session.edit(ADD_LIABILITY, &household, |h| add(&mut h.liabilities, liability, |l| &l.id, "debt"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_liability`.
 pub fn update_liability(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutLiability { household, liability } = parse(args)?;
     let id = liability.id.clone();
-    session.edit(UPDATE_LIABILITY, &household, |h| replace(&mut h.liabilities, liability, |l| &l.id, "debt"))?;
-    Ok(added(&id))
+    let edited =
+        session.edit(UPDATE_LIABILITY, &household, |h| replace(&mut h.liabilities, liability, |l| &l.id, "debt"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_liability`.
@@ -86,7 +87,7 @@ pub fn remove_liability(session: &Session, args: Value, _: Option<&RunControl>) 
 /// `record_debt_balance`.
 pub fn record_debt_balance(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let a: RecordDebt = parse(args)?;
-    session.edit(RECORD_DEBT_BALANCE, &a.household, |h| {
+    let edited = session.edit(RECORD_DEBT_BALANCE, &a.household, |h| {
         let debt = h
             .liabilities
             .iter_mut()
@@ -99,23 +100,24 @@ pub fn record_debt_balance(session: &Session, args: Value, _: Option<&RunControl
         }
         Ok(())
     })?;
-    Ok(added(&a.liability))
+    Ok(added(&a.liability, edited.warnings))
 }
 
 /// `add_property`.
 pub fn add_property(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutProperty { household, property } = parse(args)?;
     let id = property.id.clone();
-    session.edit(ADD_PROPERTY, &household, |h| add(&mut h.properties, property, |p| &p.id, "property"))?;
-    Ok(added(&id))
+    let edited = session.edit(ADD_PROPERTY, &household, |h| add(&mut h.properties, property, |p| &p.id, "property"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_property`.
 pub fn update_property(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutProperty { household, property } = parse(args)?;
     let id = property.id.clone();
-    session.edit(UPDATE_PROPERTY, &household, |h| replace(&mut h.properties, property, |p| &p.id, "property"))?;
-    Ok(added(&id))
+    let edited =
+        session.edit(UPDATE_PROPERTY, &household, |h| replace(&mut h.properties, property, |p| &p.id, "property"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_property`.
@@ -126,7 +128,7 @@ pub fn remove_property(session: &Session, args: Value, _: Option<&RunControl>) -
 /// `record_property_value`.
 pub fn record_property_value(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let a: RecordValue = parse(args)?;
-    session.edit(RECORD_PROPERTY_VALUE, &a.household, |h| {
+    let edited = session.edit(RECORD_PROPERTY_VALUE, &a.household, |h| {
         let property = h
             .properties
             .iter_mut()
@@ -139,7 +141,7 @@ pub fn record_property_value(session: &Session, args: Value, _: Option<&RunContr
         }
         Ok(())
     })?;
-    Ok(added(&a.property))
+    Ok(added(&a.property, edited.warnings))
 }
 
 // ---- schemas ----

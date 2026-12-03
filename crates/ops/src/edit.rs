@@ -24,7 +24,8 @@ use crate::cascade::{self, Change, Target};
 use crate::error::OpError;
 use crate::packs::pack;
 use crate::project::RunControl;
-use crate::session::Session;
+use crate::session::{Figures, Session};
+use crate::warning::OpWarning;
 
 /// `add_person`.
 pub const ADD_PERSON: &str = "add_person";
@@ -134,19 +135,22 @@ pub(crate) fn remove_or_preview(
     household: &str,
     (what, id): (&str, &str),
     confirm: bool,
-    change: impl FnOnce(&mut Household) -> Result<Vec<Change>, OpError>,
+    change: impl FnOnce(&mut Household, &Figures<'_>) -> Result<Vec<Change>, OpError>,
 ) -> Result<Value, OpError> {
     if confirm {
-        let changes = session.edit(op, household, change)?;
-        return Ok(json!({ "id": id, "changes": changes }));
+        let edited = session.edit_with(op, household, change)?;
+        return Ok(crate::warning::with_warnings(json!({ "id": id, "changes": edited.result }), edited.warnings));
     }
-    let changes = session.preview(household, change)?;
-    Ok(json!({
-        "preview": true,
-        "remove": { "kind": what, "id": id },
-        "changes": changes,
-        "next": "Nothing was changed. Ask the user, then call again with `confirm: true`; it can be undone with `undo`.",
-    }))
+    let edited = session.preview(household, change)?;
+    Ok(crate::warning::with_warnings(
+        json!({
+            "preview": true,
+            "remove": { "kind": what, "id": id },
+            "changes": edited.result,
+            "next": "Nothing was changed. Ask the user, then call again with `confirm: true`; it can be undone with `undo`.",
+        }),
+        edited.warnings,
+    ))
 }
 
 pub(crate) fn remove_target(
@@ -157,15 +161,14 @@ pub(crate) fn remove_target(
 ) -> Result<Value, OpError> {
     let args: Remove = parse(args)?;
     let target = kind(args.id.clone());
-    let figs = cascade::load_figs(session, &args.household);
-    remove_or_preview(session, op, &args.household, (target.what(), &args.id), args.confirm, |h| {
-        let dates = cascade::Dates::from(h, figs);
+    remove_or_preview(session, op, &args.household, (target.what(), &args.id), args.confirm, |h, figs| {
+        let dates = cascade::Dates::from(h, figs.get());
         cascade::remove(h, target, &dates)
     })
 }
 
-pub(crate) fn added(id: &str) -> Value {
-    json!({ "id": id })
+pub(crate) fn added(id: &str, warnings: Vec<OpWarning>) -> Value {
+    crate::warning::with_warnings(json!({ "id": id }), warnings)
 }
 
 // ---- people ----
@@ -174,7 +177,7 @@ pub(crate) fn added(id: &str) -> Value {
 pub fn add_person(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutPerson { household, person, policy } = parse(args)?;
     let id = person.id.clone();
-    session.edit(ADD_PERSON, &household, |h| {
+    let edited = session.edit(ADD_PERSON, &household, |h| {
         add(&mut h.people, person, |p| &p.id, "person")?;
         if !h.scenarios.is_empty() {
             let policy = policy.ok_or_else(|| {
@@ -190,7 +193,7 @@ pub fn add_person(session: &Session, args: Value, _: Option<&RunControl>) -> Res
         }
         Ok(())
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_person`.
@@ -202,8 +205,8 @@ pub fn update_person(session: &Session, args: Value, _: Option<&RunControl>) -> 
         ));
     }
     let id = person.id.clone();
-    session.edit(UPDATE_PERSON, &household, |h| replace(&mut h.people, person, |p| &p.id, "person"))?;
-    Ok(added(&id))
+    let edited = session.edit(UPDATE_PERSON, &household, |h| replace(&mut h.people, person, |p| &p.id, "person"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_person`.
@@ -217,22 +220,22 @@ pub fn remove_person(session: &Session, args: Value, _: Option<&RunControl>) -> 
 pub fn add_dependant(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutDependant { household, dependant } = parse(args)?;
     let id = dependant.id.clone();
-    session.edit(ADD_DEPENDANT, &household, |h| {
+    let edited = session.edit(ADD_DEPENDANT, &household, |h| {
         reject_pack_data(h, &dependant)?;
         add(&mut h.dependants, dependant, |d| &d.id, "dependant")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_dependant`.
 pub fn update_dependant(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutDependant { household, dependant } = parse(args)?;
     let id = dependant.id.clone();
-    session.edit(UPDATE_DEPENDANT, &household, |h| {
+    let edited = session.edit(UPDATE_DEPENDANT, &household, |h| {
         reject_pack_data(h, &dependant)?;
         replace(&mut h.dependants, dependant, |d| &d.id, "dependant")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_dependant`.
@@ -274,25 +277,25 @@ fn check_account(h: &Household, account: &mut Account) -> Result<(), OpError> {
 pub fn add_account(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutAccount { household, mut account } = parse(args)?;
     let id = account.id.clone();
-    session.edit(ADD_ACCOUNT, &household, |h| {
+    let edited = session.edit(ADD_ACCOUNT, &household, |h| {
         check_account(h, &mut account)?;
         for scenario in &mut h.scenarios {
             scenario.accounts.entry(id.clone()).or_insert_with(AccountPolicy::default);
         }
         add(&mut h.accounts, account, |a| &a.id, "account")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_account`.
 pub fn update_account(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutAccount { household, mut account } = parse(args)?;
     let id = account.id.clone();
-    session.edit(UPDATE_ACCOUNT, &household, |h| {
+    let edited = session.edit(UPDATE_ACCOUNT, &household, |h| {
         check_account(h, &mut account)?;
         replace(&mut h.accounts, account, |a| &a.id, "account")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_account`.
@@ -323,25 +326,25 @@ fn check_entitlement(h: &Household, entitlement: &Entitlement) -> Result<(), OpE
 pub fn add_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutEntitlement { household, entitlement } = parse(args)?;
     let id = entitlement.id.clone();
-    session.edit(ADD_ENTITLEMENT, &household, |h| {
+    let edited = session.edit(ADD_ENTITLEMENT, &household, |h| {
         check_entitlement(h, &entitlement)?;
         for scenario in &mut h.scenarios {
             scenario.entitlements.entry(id.clone()).or_insert_with(EntitlementPolicy::default);
         }
         add(&mut h.entitlements, entitlement, |e| &e.id, "entitlement")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_entitlement`.
 pub fn update_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutEntitlement { household, entitlement } = parse(args)?;
     let id = entitlement.id.clone();
-    session.edit(UPDATE_ENTITLEMENT, &household, |h| {
+    let edited = session.edit(UPDATE_ENTITLEMENT, &household, |h| {
         check_entitlement(h, &entitlement)?;
         replace(&mut h.entitlements, entitlement, |e| &e.id, "entitlement")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_entitlement`.
@@ -391,7 +394,7 @@ pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Res
 /// `record_balance`: one observation on an account; an observation of the same month is replaced.
 pub fn record_balance(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let a: RecordBalance = parse(args)?;
-    session.edit(RECORD_BALANCE, &a.household, |h| {
+    let edited = session.edit(RECORD_BALANCE, &a.household, |h| {
         let account = h
             .accounts
             .iter_mut()
@@ -416,7 +419,7 @@ pub fn record_balance(session: &Session, args: Value, _: Option<&RunControl>) ->
         }
         Ok(())
     })?;
-    Ok(json!({ "account": a.account, "as_of": a.as_of }))
+    Ok(crate::warning::with_warnings(json!({ "account": a.account, "as_of": a.as_of }), edited.warnings))
 }
 
 /// `list_balances`: the observations of one account, or of every account, oldest first.

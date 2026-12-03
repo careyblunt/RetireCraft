@@ -35,7 +35,7 @@ use retirecraft_core::Issue;
 use retirecraft_core::YearMonth;
 use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule, PhaseStart, StackSource};
 use retirecraft_core::model::event::{Effect, Event, EventEnd, EventOverride};
-use retirecraft_core::model::household::{Household, Scenario};
+use retirecraft_core::model::household::{Household, Scenario, apply_override};
 use retirecraft_core::model::policy::ConversionRule;
 use retirecraft_core::model::stream::{StreamBoundary, StreamDirection, Who};
 use retirecraft_core::returns::StressStart;
@@ -45,7 +45,6 @@ use serde::Serialize;
 use crate::error::OpError;
 use crate::queries::{Figs, Prepared, prepare_in};
 use crate::scenarios::no_scenario;
-use crate::session::Session;
 
 /// What is being removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,23 +183,16 @@ enum Month {
 /// The months boundaries resolve to, in each scenario, for fixing a boundary that names a removed item. Built from the
 /// household the edit is given, before the edit changes it, so the months are those of that very state; a scenario is
 /// prepared when a boundary first needs it.
-pub(crate) struct Dates {
+pub(crate) struct Dates<'a> {
     household: Household,
-    figs: Result<Figs, Vec<Issue>>,
+    figs: &'a Result<Figs, OpError>,
     prepared: RefCell<BTreeMap<String, Result<Prepared, Vec<Issue>>>>,
     refused: RefCell<Vec<Issue>>,
 }
 
-/// The figures a removal needs for the household `id`, loaded before the edit; a failure is carried and reported only
-/// if a boundary needs it (a missing household is reported by the edit itself).
-pub(crate) fn load_figs(session: &Session, id: &str) -> Result<Figs, Vec<Issue>> {
-    let h = session.household(id).map_err(issues_of)?;
-    Figs::load(session, &h.jurisdiction.pack).map_err(issues_of)
-}
-
-fn issues_of(e: OpError) -> Vec<Issue> {
+fn issues_of(e: &OpError) -> Vec<Issue> {
     match e {
-        OpError::Invalid(issues) => issues,
+        OpError::Invalid(issues) => issues.clone(),
         other => vec![Issue {
             code: "cannot_prepare".to_owned(),
             path: String::new(),
@@ -210,28 +202,24 @@ fn issues_of(e: OpError) -> Vec<Issue> {
     }
 }
 
-impl Dates {
-    /// The dates of `h` as it is now, with `figs` for its pack.
-    pub(crate) fn from(h: &Household, figs: Result<Figs, Vec<Issue>>) -> Self {
+impl<'a> Dates<'a> {
+    /// The dates of `h` as it is now, with the figures of its pack (loaded under the writer lock, with the edit).
+    pub(crate) fn from(h: &Household, figs: &'a Result<Figs, OpError>) -> Self {
         Dates { household: h.clone(), figs, prepared: RefCell::default(), refused: RefCell::default() }
     }
 
     fn month(&self, scenario: &str, b: &StreamBoundary) -> Month {
         let mut cache = self.prepared.borrow_mut();
-        if !cache.contains_key(scenario) {
-            let made = match &self.figs {
-                Err(issues) => Err(issues.clone()),
-                Ok(figs) => prepare_in(&self.household, scenario, figs).map_err(issues_of),
-            };
-            cache.insert(scenario.to_owned(), made);
-        }
-        match cache.get(scenario) {
-            Some(Ok(p)) => match p.run.timeline().resolve(p.run.plan(), b) {
+        let made = cache.entry(scenario.to_owned()).or_insert_with(|| match self.figs {
+            Err(e) => Err(issues_of(e)),
+            Ok(figs) => prepare_in(&self.household, scenario, figs).map_err(|e| issues_of(&e)),
+        });
+        match made {
+            Ok(p) => match p.run.timeline().resolve(p.run.plan(), b) {
                 Ok(m) => Month::Found(m),
                 Err(issue) => Month::NotFound(issue),
             },
-            Some(Err(issues)) => Month::Unprepared(issues.clone()),
-            None => Month::Unprepared(Vec::new()),
+            Err(issues) => Month::Unprepared(issues.clone()),
         }
     }
 
@@ -279,7 +267,7 @@ fn when(m: YearMonth) -> String {
 /// Where a boundary is read from and where a change is listed.
 struct Ctx<'a> {
     t: &'a Target,
-    dates: &'a Dates,
+    dates: &'a Dates<'a>,
     /// The scenario boundaries resolve in.
     scenario: &'a str,
     /// The scenario a change is listed under; `None` for the household's own.
@@ -332,7 +320,7 @@ struct Out {
 
 struct Run<'a> {
     h: &'a mut Household,
-    dates: &'a Dates,
+    dates: &'a Dates<'a>,
     out: Out,
 }
 
@@ -371,7 +359,7 @@ fn owned_by(h: &Household, person: &str) -> Vec<Issue> {
 /// # Errors
 /// [`OpError::BadArgs`] when there is no such item, [`OpError::NoScenario`] when its scenario is missing, and
 /// [`OpError::Invalid`] when the removal would leave something owned by no one or a date cannot be fixed.
-pub(crate) fn remove(h: &mut Household, target: Target, dates: &Dates) -> Result<Vec<Change>, OpError> {
+pub(crate) fn remove(h: &mut Household, target: Target, dates: &Dates<'_>) -> Result<Vec<Change>, OpError> {
     if let Target::Person(id) = &target {
         let found = owned_by(h, id);
         if !found.is_empty() && h.people.iter().any(|p| &p.id == id) {
@@ -470,11 +458,27 @@ struct OwnTiming {
     end: Option<YearMonth>,
 }
 
-/// Whether the scenario's own events buy the property or start the loan the target is.
-fn buys(s: &Scenario, t: &Target) -> bool {
-    s.events.iter().flat_map(|e| &e.effects).any(|effect| match (effect, t) {
+/// Whether an event buys the property or starts the loan the target is.
+fn buys_here(e: &Event, t: &Target) -> bool {
+    e.effects.iter().any(|effect| match (effect, t) {
         (Effect::BuyProperty { property, .. }, Target::PlannedProperty { id, .. }) => &property.id == id,
         (Effect::BuyProperty { loan: Some(loan), .. }, Target::PlannedLoan { id, .. }) => &loan.id == id,
+        _ => false,
+    })
+}
+
+/// Whether the scenario buys the property or starts the loan the target is: with its own events (a detached copy
+/// among them), or with a shared event it has not switched off.
+fn buys(shared: &[Event], s: &Scenario, t: &Target) -> bool {
+    s.events.iter().any(|e| buys_here(e, t))
+        || shared.iter().any(|e| buys_here(e, t) && s.event_overrides.get(&e.id).and_then(|o| o.enabled) != Some(false))
+}
+
+/// Whether a shared event sells or overpays what the target is.
+fn refers(e: &Event, t: &Target) -> bool {
+    e.effects.iter().any(|effect| match effect {
+        Effect::SellProperty { property, .. } => t.property(property),
+        Effect::Overpay { liability, .. } => t.liability(liability),
         _ => false,
     })
 }
@@ -522,6 +526,34 @@ impl Run<'_> {
         let first = self.h.scenarios.first().map(|s| s.id.clone()).unwrap_or_default();
         let ids: Vec<String> = self.h.scenarios.iter().map(|s| s.id.clone()).collect();
         let mut own = Vec::new();
+        let planned = matches!(t, Target::PlannedProperty { .. } | Target::PlannedLoan { .. });
+        let others_buy = planned && t.only().is_none() && self.h.scenarios.iter().any(|s| buys(&self.h.events, s, t));
+        // A planned property or loan that a scenario still buys with its own copy of the purchase keeps what shared
+        // events do with it, there: the scenario takes its own copy of each such event and switches the shared one off,
+        // as `detach_event` does, before the shared events lose what they do with it.
+        if others_buy {
+            let shared = self.h.events.clone();
+            for s in &mut self.h.scenarios {
+                if !buys(&shared, s, t) {
+                    continue;
+                }
+                for e in shared.iter().filter(|e| refers(e, t)) {
+                    let over = s.event_overrides.get(&e.id).cloned().unwrap_or_default();
+                    if over.enabled == Some(false) || s.events.iter().any(|x| x.id == e.id) {
+                        continue;
+                    }
+                    s.events.push(apply_override(e, &over).unwrap_or_else(|| e.clone()));
+                    s.event_overrides
+                        .insert(e.id.clone(), EventOverride { enabled: Some(false), ..EventOverride::default() });
+                    note(
+                        &mut self.out.log,
+                        Some(&s.id),
+                        format!("event {:?}", e.id),
+                        &format!("copied into this scenario, which still buys the removed {}", t.what()),
+                    );
+                }
+            }
+        }
         if t.only().is_none() {
             let ctx = Ctx { t, dates: self.dates, scenario: &first, at: None };
             let mut at = 0;
@@ -567,6 +599,7 @@ impl Run<'_> {
                 })
             })
             .collect();
+        let shared_events = self.h.events.clone();
         let shared_dates: Vec<(String, Option<YearMonth>, Option<YearMonth>)> = self
             .h
             .events
@@ -588,9 +621,8 @@ impl Run<'_> {
                 continue;
             }
             // A scenario that buys the property or starts the loan itself keeps its own references to it.
-            if matches!(t, Target::PlannedProperty { scope: None, .. } | Target::PlannedLoan { scope: None, .. })
-                && buys(s, t)
-            {
+            let buying = planned && buys(&shared_events, s, t);
+            if buying {
                 continue;
             }
             // The timing a shared event keeps in this scenario comes first: it does not depend on what follows.
@@ -722,7 +754,7 @@ fn effect_keeps(t: &Target, effect: &mut Effect, shared: bool, cleared: &mut Vec
     }
 }
 
-fn scenario(s: &mut Scenario, t: &Target, shared_scaling: &[(String, String)], out: &mut Out, dates: &Dates) {
+fn scenario(s: &mut Scenario, t: &Target, shared_scaling: &[(String, String)], out: &mut Out, dates: &Dates<'_>) {
     let sid = Some(s.id.clone());
     let at = sid.as_deref();
     let name = s.id.clone();

@@ -61,20 +61,19 @@ pub const SET_MOVES: &str = "set_moves";
 
 /// The scenario `id` of `h`, for change.
 pub(crate) fn scenario_mut<'a>(h: &'a mut Household, id: &str) -> Result<&'a mut Scenario, OpError> {
-    if !h.scenarios.iter().any(|s| s.id == id) {
-        return Err(no_scenario(h, id));
-    }
-    h.scenarios.iter_mut().find(|s| s.id == id).ok_or_else(|| no_scenario_of(id))
+    let known: Vec<String> = h.scenarios.iter().map(|s| s.id.clone()).collect();
+    let household = h.id.clone();
+    h.scenarios.iter_mut().find(|s| s.id == id).ok_or_else(|| OpError::NoScenario {
+        household,
+        scenario: id.to_owned(),
+        known: known.join(", "),
+    })
 }
 
 /// The error for a scenario `id` that `h` does not have.
 pub(crate) fn no_scenario(h: &Household, id: &str) -> OpError {
     let known: Vec<String> = h.scenarios.iter().map(|s| s.id.clone()).collect();
     OpError::NoScenario { household: h.id.clone(), scenario: id.to_owned(), known: known.join(", ") }
-}
-
-fn no_scenario_of(id: &str) -> OpError {
-    OpError::BadArgs(format!("there is no scenario with the id {id:?}"))
 }
 
 #[derive(Deserialize)]
@@ -168,36 +167,37 @@ pub fn list_scenarios(session: &Session, args: Value, _: Option<&RunControl>) ->
 pub fn create_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutScenario { household, scenario } = parse(args)?;
     let id = scenario.id.clone();
-    session.edit(CREATE_SCENARIO, &household, |h| add(&mut h.scenarios, scenario, |s| &s.id, "scenario"))?;
-    Ok(added(&id))
+    let edited =
+        session.edit(CREATE_SCENARIO, &household, |h| add(&mut h.scenarios, scenario, |s| &s.id, "scenario"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `clone_scenario`.
 pub fn clone_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let CloneScenario { household, from, id, name } = parse(args)?;
-    session.edit(CLONE_SCENARIO, &household, |h| {
+    let edited = session.edit(CLONE_SCENARIO, &household, |h| {
         let mut copy = scenario_mut(h, &from)?.clone();
         copy.id = id.clone();
         copy.name = name;
         add(&mut h.scenarios, copy, |s| &s.id, "scenario")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `rename_scenario`.
 pub fn rename_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let RenameScenario { household, id, name } = parse(args)?;
-    session.edit(RENAME_SCENARIO, &household, |h| {
+    let edited = session.edit(RENAME_SCENARIO, &household, |h| {
         scenario_mut(h, &id)?.name = name;
         Ok(())
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `delete_scenario`: destructive, so it previews until `confirm: true` (§9.4). Nothing refers to a scenario.
 pub fn delete_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let DeleteScenario { household, id, confirm } = parse(args)?;
-    remove_or_preview(session, DELETE_SCENARIO, &household, ("scenario", &id), confirm, |h| {
+    remove_or_preview(session, DELETE_SCENARIO, &household, ("scenario", &id), confirm, |h, _| {
         let at = h.scenarios.iter().position(|s| s.id == id).ok_or_else(|| no_scenario(h, &id))?;
         let gone = h.scenarios.remove(at);
         Ok(vec![Change {
@@ -215,7 +215,7 @@ pub fn delete_scenario(session: &Session, args: Value, _: Option<&RunControl>) -
 /// `set_policy`: the person, account or entitlement policy of one scenario, replaced.
 pub fn set_policy(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let SetPolicy { household, scenario, kind, id, policy } = parse(args)?;
-    session.edit(SET_POLICY, &household, |h| {
+    let edited = session.edit(SET_POLICY, &household, |h| {
         let s = scenario_mut(h, &scenario)?;
         let missing = || OpError::BadArgs(format!("the household has no such item with the id {id:?}"));
         match kind {
@@ -234,35 +234,34 @@ pub fn set_policy(session: &Session, args: Value, _: Option<&RunControl>) -> Res
         }
         Ok(())
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `add_stream`.
 pub fn add_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutStream { household, scenario, stream } = parse(args)?;
     let id = stream.id.clone();
-    session
+    let edited = session
         .edit(ADD_STREAM, &household, |h| add(&mut scenario_mut(h, &scenario)?.streams, stream, |x| &x.id, "stream"))?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_stream`.
 pub fn update_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutStream { household, scenario, stream } = parse(args)?;
     let id = stream.id.clone();
-    session.edit(UPDATE_STREAM, &household, |h| {
+    let edited = session.edit(UPDATE_STREAM, &household, |h| {
         replace(&mut scenario_mut(h, &scenario)?.streams, stream, |x| &x.id, "stream")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_stream`.
 pub fn remove_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let RemoveStream { household, scenario, id, confirm } = parse(args)?;
     let target = Target::Stream { scenario, id: id.clone() };
-    let figs = cascade::load_figs(session, &household);
-    remove_or_preview(session, REMOVE_STREAM, &household, ("stream", &id), confirm, |h| {
-        let dates = cascade::Dates::from(h, figs);
+    remove_or_preview(session, REMOVE_STREAM, &household, ("stream", &id), confirm, |h, figs| {
+        let dates = cascade::Dates::from(h, figs.get());
         cascade::remove(h, target, &dates)
     })
 }
@@ -284,11 +283,11 @@ fn set<T: serde::de::DeserializeOwned>(
     if let Some(extra) = map.keys().next() {
         return Err(OpError::BadArgs(format!("unknown field `{extra}`")));
     }
-    session.edit(op, &household, |h| {
+    let edited = session.edit(op, &household, |h| {
         apply(scenario_mut(h, &scenario)?, value);
         Ok(())
     })?;
-    Ok(added(&scenario))
+    Ok(added(&scenario, edited.warnings))
 }
 
 /// `set_assumptions`.

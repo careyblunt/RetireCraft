@@ -25,6 +25,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::queries::Figs;
+use crate::warning::OpWarning;
 use retirecraft_core::Issue;
 use retirecraft_core::model::household::{Household, Scenario, compose};
 use retirecraft_core::validation::validate_household;
@@ -57,6 +59,28 @@ struct Tried<R> {
     held: bool,
     saved: u64,
     result: R,
+    warnings: Vec<OpWarning>,
+}
+
+/// What an edit or a preview came to: what the change returned, and warnings about checks that could not run.
+pub(crate) struct Edited<R> {
+    pub(crate) result: R,
+    pub(crate) warnings: Vec<OpWarning>,
+}
+
+/// The pack and figures an edit checks against, loaded once and only when something needs them: by the change itself
+/// (the removal cascade fixes dates with them) and by the pack's checks of the result. Loaded under the writer lock.
+pub(crate) struct Figures<'a> {
+    session: &'a Session,
+    pack: String,
+    loaded: std::cell::OnceCell<Result<Figs, OpError>>,
+}
+
+impl Figures<'_> {
+    /// The figures of the pack the household is in.
+    pub(crate) fn get(&self) -> &Result<Figs, OpError> {
+        self.loaded.get_or_init(|| Figs::load(self.session, &self.pack))
+    }
 }
 
 /// A household open in the session.
@@ -234,11 +258,22 @@ impl Session {
         op: &'static str,
         id: &str,
         change: impl FnOnce(&mut Household) -> Result<R, OpError>,
-    ) -> Result<R, OpError> {
+    ) -> Result<Edited<R>, OpError> {
+        self.edit_with(op, id, |h, _| change(h))
+    }
+
+    /// As [`Session::edit`], for a change that needs the pack's figures: it is given them, loaded under the writer lock
+    /// from the pack of the household as it is when the change runs, and the pack's checks use the same load.
+    pub(crate) fn edit_with<R>(
+        &self,
+        op: &'static str,
+        id: &str,
+        change: impl FnOnce(&mut Household, &Figures<'_>) -> Result<R, OpError>,
+    ) -> Result<Edited<R>, OpError> {
         let _writer = self.writer();
         let tried = self.try_change(id, change)?;
         if tried.after == tried.before {
-            return Ok(tried.result);
+            return Ok(Edited { result: tried.result, warnings: tried.warnings });
         }
         let mut state = self.lock();
         let after_version = state.next_version();
@@ -262,18 +297,19 @@ impl Session {
         if state.undo.len() > JOURNAL_LIMIT {
             state.undo.remove(0);
         }
-        Ok(tried.result)
+        Ok(Edited { result: tried.result, warnings: tried.warnings })
     }
 
-    /// Runs `change` on a copy of the household `id`, with every check `edit` makes, and gives back what it returned
+    /// Runs `change` on a copy of the household `id`, with every check `edit_with` makes, and gives back what it returned
     /// without changing anything: the session, its journal and the files are as they were.
     pub(crate) fn preview<R>(
         &self,
         id: &str,
-        change: impl FnOnce(&mut Household) -> Result<R, OpError>,
-    ) -> Result<R, OpError> {
+        change: impl FnOnce(&mut Household, &Figures<'_>) -> Result<R, OpError>,
+    ) -> Result<Edited<R>, OpError> {
         let _writer = self.writer();
-        Ok(self.try_change(id, change)?.result)
+        let tried = self.try_change(id, change)?;
+        Ok(Edited { result: tried.result, warnings: tried.warnings })
     }
 
     /// The part of an edit that does not write: the household as it is, `change` applied to a copy, and the checks.
@@ -281,7 +317,7 @@ impl Session {
     fn try_change<R>(
         &self,
         id: &str,
-        change: impl FnOnce(&mut Household) -> Result<R, OpError>,
+        change: impl FnOnce(&mut Household, &Figures<'_>) -> Result<R, OpError>,
     ) -> Result<Tried<R>, OpError> {
         let current = self.lock().open.get(id).cloned();
         let (before, base, version, held, saved) = match current {
@@ -303,46 +339,58 @@ impl Session {
             }
         };
         let mut after = before.clone();
-        let result = change(&mut after)?;
+        let figures =
+            Figures { session: self, pack: before.jurisdiction.pack.clone(), loaded: std::cell::OnceCell::new() };
+        let result = change(&mut after, &figures)?;
         let new = new_problems(&validate_household(&before), validate_household(&after));
         if !new.is_empty() {
             return Err(OpError::Invalid(new));
         }
+        let mut warnings = Vec::new();
         if after != before {
-            let pack = self.pack_problems(&before, &after);
+            let pack = self.pack_problems(&before, &after, &figures, &mut warnings);
             if !pack.is_empty() {
                 return Err(OpError::Invalid(pack));
             }
         }
-        Ok(Tried { before, after, base, version, held, saved, result })
+        Ok(Tried { before, after, base, version, held, saved, result, warnings })
     }
 
     /// The pack's problems with the household's `pack` fields that `after` has and `before` did not (R2): the pack
-    /// checks each scenario's plan, as `project` does. Nothing is checked when the pack is not one this build has, when
-    /// the household has no scenario to compose a plan from, or when the figures do not load: `project` reports
-    /// those.
-    fn pack_problems(&self, before: &Household, after: &Household) -> Vec<Issue> {
-        let Some(jurisdiction) = crate::packs::pack(&after.jurisdiction.pack) else {
-            skipped(
-                "pack_check_skipped_unknown_pack",
-                &format!(
-                    "The pack \"{}\" is not one this build has, so its checks did not run.",
-                    after.jurisdiction.pack
-                ),
-            );
-            return Vec::new();
+    /// checks each scenario's plan, as `project` does. A check that cannot run (the pack is not one this build has, its
+    /// figures do not load, no scenario composes into a plan) is not a refusal, since `project` reports those; it is
+    /// said in `warnings` (R15).
+    fn pack_problems(
+        &self,
+        before: &Household,
+        after: &Household,
+        loader: &Figures<'_>,
+        warnings: &mut Vec<OpWarning>,
+    ) -> Vec<Issue> {
+        let other;
+        let loaded = if after.jurisdiction.pack == before.jurisdiction.pack {
+            loader.get()
+        } else {
+            other = Figs::load(self, &after.jurisdiction.pack);
+            &other
         };
-        let loaded = self
-            .figures_files(&after.jurisdiction.pack)
-            .map_err(|e| e.to_string())
-            .and_then(|files| crate::packs::figures(jurisdiction, &files).map_err(|_| "they do not load".to_owned()));
-        let figures = match loaded {
-            Ok((figures, _)) => figures,
-            Err(why) => {
-                skipped(
-                    "pack_check_skipped_figures",
-                    &format!("The pack's figures could not be used ({why}), so its checks did not run."),
+        let figs = match loaded {
+            Ok(figs) => figs,
+            Err(OpError::UnknownPack(pack)) => {
+                warnings.push(
+                    OpWarning::new(
+                        "pack_check_skipped_unknown_pack",
+                        format!("The pack \"{pack}\" is not one this build has, so its checks did not run."),
+                    )
+                    .at("jurisdiction.pack"),
                 );
+                return Vec::new();
+            }
+            Err(why) => {
+                warnings.push(OpWarning::new(
+                    "pack_check_skipped_figures",
+                    format!("The pack's figures could not be used ({why}), so its checks did not run."),
+                ));
                 return Vec::new();
             }
         };
@@ -351,7 +399,7 @@ impl Session {
             match compose(h, scenario) {
                 Ok(plan) => {
                     composed.set(true);
-                    jurisdiction.validate(&plan, &figures)
+                    figs.jurisdiction.validate(&plan, &figs.figures)
                 }
                 Err(_) => Vec::new(),
             }
@@ -372,10 +420,10 @@ impl Session {
             }
         }
         if !composed.get() && !after.scenarios.is_empty() {
-            skipped(
+            warnings.push(OpWarning::new(
                 "pack_check_skipped_no_plan",
                 "No scenario could be composed into a plan, so the pack's checks did not run.",
-            );
+            ));
         }
         found
     }
@@ -489,33 +537,4 @@ impl Session {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-thread_local! {
-    static SKIPPED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Records that a pack check did not run, for the operation in progress on this thread to report (R15).
-fn skipped(code: &str, message: &str) {
-    SKIPPED.with(|s| {
-        let mut s = s.borrow_mut();
-        if !s.iter().any(|(c, _)| c == code) {
-            s.push((code.to_owned(), message.to_owned()));
-        }
-    });
-}
-
-/// Forgets what was recorded on this thread.
-pub(crate) fn clear_skipped() {
-    SKIPPED.with(|s| s.borrow_mut().clear());
-}
-
-/// What was recorded on this thread since [`clear_skipped`], as warnings.
-pub(crate) fn take_skipped() -> Vec<serde_json::Value> {
-    SKIPPED.with(|s| {
-        s.borrow_mut()
-            .drain(..)
-            .map(|(code, message)| serde_json::json!({ "code": code, "message": message }))
-            .collect()
-    })
 }
