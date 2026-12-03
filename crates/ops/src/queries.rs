@@ -5,7 +5,7 @@
 use retirecraft_core::Warning;
 use retirecraft_core::debt::debt_schedule as schedule_of;
 use retirecraft_core::model::event::Effect;
-use retirecraft_core::model::household::compose;
+use retirecraft_core::model::household::{Household, compose};
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::sim::{PreparedRun, prepare_run};
 use retirecraft_core::{FiguresTimeline, Jurisdiction};
@@ -17,7 +17,6 @@ use crate::edit::parse;
 use crate::error::OpError;
 use crate::packs::{self, pack};
 use crate::project::{RunControl, round};
-use crate::scenarios::scenario_mut;
 use crate::session::Session;
 
 /// `list_milestones`.
@@ -44,39 +43,58 @@ struct OfDebt {
 
 pub(crate) struct Prepared {
     pub(crate) run: PreparedRun,
-    jurisdiction: &'static dyn Jurisdiction,
-    figures: FiguresTimeline,
     currency: Currency,
 }
 
-pub(crate) fn prepare(session: &Session, household: &str, scenario: &str) -> Result<Prepared, OpError> {
-    let mut h = session.household(household)?;
-    let chosen = scenario_mut(&mut h, scenario)?.clone();
-    let jurisdiction = pack(&h.jurisdiction.pack).ok_or_else(|| OpError::UnknownPack(h.jurisdiction.pack.clone()))?;
+/// A household's pack and the figures its runs use.
+pub(crate) struct Figs {
+    jurisdiction: &'static dyn Jurisdiction,
+    figures: FiguresTimeline,
+}
+
+impl Figs {
+    /// The pack `pack_id` and its figures, with the user's files applied.
+    pub(crate) fn load(session: &Session, pack_id: &str) -> Result<Figs, OpError> {
+        let jurisdiction = pack(pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.to_owned()))?;
+        let files = session.figures_files(pack_id)?;
+        let (figures, _) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
+        Ok(Figs { jurisdiction, figures })
+    }
+}
+
+/// Prepares the run of one scenario of `h`, as `project` does. Pure: it reads `h` and `figs` only.
+pub(crate) fn prepare_in(h: &Household, scenario: &str, figs: &Figs) -> Result<Prepared, OpError> {
+    let chosen =
+        h.scenarios.iter().find(|s| s.id == scenario).ok_or_else(|| crate::scenarios::no_scenario(h, scenario))?;
     let currency = Currency::from_code(&h.currency).map_err(|_| OpError::UnknownCurrency(h.currency.clone()))?;
-    let plan = compose(&h, &chosen).map_err(OpError::Invalid)?;
-    let files = session.figures_files(&h.jurisdiction.pack)?;
-    let (figures, _) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
-    let issues = jurisdiction.validate(&plan, &figures);
+    let plan = compose(h, chosen).map_err(OpError::Invalid)?;
+    let issues = figs.jurisdiction.validate(&plan, &figs.figures);
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }
     let prices = PriceLevel::Constant(plan.assumptions.inflation);
-    let run = prepare_run(&plan, jurisdiction, &figures, &prices).map_err(OpError::Invalid)?;
-    Ok(Prepared { run, jurisdiction, figures, currency })
+    let run = prepare_run(&plan, figs.jurisdiction, &figs.figures, &prices).map_err(OpError::Invalid)?;
+    Ok(Prepared { run, currency })
+}
+
+fn prepare(session: &Session, household: &str, scenario: &str) -> Result<(Figs, Prepared), OpError> {
+    let h = session.household(household)?;
+    let figs = Figs::load(session, &h.jurisdiction.pack)?;
+    let prepared = prepare_in(&h, scenario, &figs)?;
+    Ok((figs, prepared))
 }
 
 /// `list_milestones`: the dated ages the pack sets for each person.
 pub fn list_milestones(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfScenario { household, scenario } = parse(args)?;
-    let p = prepare(session, &household, &scenario)?;
-    Ok(json!({ "milestones": p.jurisdiction.milestones(p.run.plan(), &p.figures) }))
+    let (figs, p) = prepare(session, &household, &scenario)?;
+    Ok(json!({ "milestones": figs.jurisdiction.milestones(p.run.plan(), &figs.figures) }))
 }
 
 /// `list_timeline`: every dated entry of the scenario, and each event's span, resolved to months.
 pub fn list_timeline(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfScenario { household, scenario } = parse(args)?;
-    let p = prepare(session, &household, &scenario)?;
+    let (_, p) = prepare(session, &household, &scenario)?;
     let timeline = p.run.timeline();
     Ok(json!({
         "start": timeline.start,
@@ -91,7 +109,7 @@ pub fn list_timeline(session: &Session, args: Value, _: Option<&RunControl>) -> 
 /// terms give them. Overpayments that events make are not in it: the timeline has the date the plan uses.
 pub fn debt_schedule(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfDebt { household, scenario, liability } = parse(args)?;
-    let p = prepare(session, &household, &scenario)?;
+    let (_, p) = prepare(session, &household, &scenario)?;
     let debt = p
         .run
         .plan()
@@ -122,16 +140,20 @@ pub fn debt_schedule(session: &Session, args: Value, _: Option<&RunControl>) -> 
         .events
         .iter()
         .any(|e| e.effects.iter().any(|x| matches!(x, Effect::Overpay { liability: l, .. } if *l == debt.id)));
-    let warnings: Vec<Warning> = overpaid
-        .then(|| Warning {
+    let mut warnings: Vec<Value> = Vec::new();
+    if overpaid {
+        let left_out = Warning {
             code: "debt_schedule_without_overpayments",
             period: None,
             person: None,
             account: None,
             data: json!({ "debt": debt.id }),
-        })
-        .into_iter()
-        .collect();
+        };
+        warnings.push(json!(left_out));
+    }
+    if let Some(issue) = &schedule.warning {
+        warnings.push(json!({ "code": issue.code, "path": issue.path, "message": issue.message }));
+    }
     Ok(json!({
         "debt": schedule.id,
         "warnings": warnings,
@@ -140,7 +162,6 @@ pub fn debt_schedule(session: &Session, args: Value, _: Option<&RunControl>) -> 
         "cleared": schedule.cleared,
         "months": months,
         "overpayments_included": false,
-        "warning": schedule.warning,
     }))
 }
 

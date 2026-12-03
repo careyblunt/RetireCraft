@@ -12,7 +12,9 @@ use retirecraft_core::model::dependant::{Dependant, Relationship};
 use retirecraft_core::model::drawdown::{
     DrawdownPhase, DrawdownPolicy, PhaseRule, PhaseStart, StackEntry, StackSource,
 };
-use retirecraft_core::model::event::{Effect, Event, EventCategory, EventEnd, EventOverride, Overpayment};
+use retirecraft_core::model::event::{
+    Effect, Event, EventCategory, EventEnd, EventOverride, Overpayment, PlannedProperty,
+};
 use retirecraft_core::model::household::{Household, PersonPolicy};
 use retirecraft_core::model::person::Person;
 use retirecraft_core::model::policy::{
@@ -23,6 +25,7 @@ use retirecraft_core::model::stream::{
 };
 use retirecraft_core::property::{Property, PropertyUse, ValueObservation};
 use retirecraft_core::returns::{ReturnBasis, StressReturns, StressSequence, StressStart};
+use retirecraft_core::spending::{GuardrailMeasure, Restore, SpendingRule};
 use retirecraft_core::validation::validate_household;
 use retirecraft_ops::{OpError, Session, call, sample};
 use serde::Serialize;
@@ -175,7 +178,40 @@ fn rich() -> Household {
         None,
         vec![Effect::ScaleStream { stream: "pay".to_owned(), factor: 0.5 }],
     );
-    h.events = vec![uni, after_uni, payoff, clear, parttime];
+    let downsize = event(
+        "downsize",
+        StreamBoundary::Date(ym(2036, 1)),
+        None,
+        vec![
+            Effect::SellProperty {
+                property: "home".to_owned(),
+                share: 1.0,
+                costs: 0.0,
+                proceeds_to: "savings".to_owned(),
+            },
+            Effect::BuyProperty {
+                property: PlannedProperty {
+                    id: "flat".to_owned(),
+                    name: "Flat".to_owned(),
+                    usage: PropertyUse::MainHome,
+                    owners: vec![("alex".to_owned(), 0.5), ("sam".to_owned(), 0.5)],
+                    growth: GrowthRule::None,
+                    pack: PackData::default(),
+                },
+                price: 100_000.0,
+                costs: 0.0,
+                from: Some("savings".to_owned()),
+                loan: None,
+            },
+        ],
+    );
+    let detached = event(
+        "parttime",
+        StreamBoundary::Date(ym(2031, 1)),
+        None,
+        vec![Effect::ScaleStream { stream: "pay".to_owned(), factor: 0.8 }],
+    );
+    h.events = vec![uni, after_uni, payoff, clear, parttime, downsize];
     let gift = event(
         "gift",
         at_retirement.clone(),
@@ -200,6 +236,18 @@ fn rich() -> Household {
     ));
     base.streams.push(stream("rent", None, at_retirement, StreamBoundary::AtDeath("sam".to_owned())));
     base.events.push(gift);
+    // A detached copy of the shared `parttime`: the scenario's own, with the shared one off here.
+    base.events.push(detached);
+    base.event_overrides
+        .insert("parttime".to_owned(), EventOverride { enabled: Some(false), ..EventOverride::default() });
+    base.assumptions.sweep_surplus_from = Some(StreamBoundary::AtRetirement("sam".to_owned()));
+    base.spending_rule = SpendingRule::Guardrail {
+        measure: GuardrailMeasure::WithdrawalRate { until: Some(StreamBoundary::AtRetirement("sam".to_owned())) },
+        trigger: 1.2,
+        release: 0.8,
+        cut: 0.1,
+        restore: Restore::AtOnce,
+    };
     base.drawdown = DrawdownPolicy::Phased(vec![DrawdownPhase {
         id: "p1".to_owned(),
         name: "All".to_owned(),
@@ -263,13 +311,24 @@ fn a_preview_changes_nothing_and_lists_what_the_removal_would_change() {
 
 #[test]
 fn what_a_preview_lists_is_what_the_removal_then_does() {
-    for (op, id) in [("remove_account", "savings"), ("remove_dependant", "kid"), ("remove_event", "uni")] {
+    let cases: [(&str, Value); 10] = [
+        ("remove_account", json!({"id": "savings"})),
+        ("remove_dependant", json!({"id": "kid"})),
+        ("remove_person", json!({"id": "sam"})),
+        ("remove_liability", json!({"id": "mortgage"})),
+        ("remove_property", json!({"id": "home"})),
+        ("remove_stream", json!({"id": "pay", "scenario": "base"})),
+        ("remove_event", json!({"id": "uni", "scope": "household"})),
+        ("remove_event", json!({"id": "gift", "scope": "scenario", "scenario": "base"})),
+        ("remove_entitlement", json!({"id": "fixed"})),
+        ("delete_scenario", json!({"id": "alt"})),
+    ];
+    for (op, args) in cases {
         let session = held(rich());
-        let mut args = json!({"id": id});
-        if op == "remove_event" {
-            args["scope"] = json!("household");
-        }
-        let previewed = run(&session, op, args.clone()).unwrap();
+        let before = household(&session);
+        let previewed = run(&session, op, args.clone()).unwrap_or_else(|e| panic!("{op}: {e}"));
+        assert_eq!(household(&session), before, "{op}: a preview changes nothing");
+        let mut args = args;
         args["confirm"] = json!(true);
         let done = run(&session, op, args).unwrap();
         assert_eq!(previewed["changes"], done["changes"], "{op}");
@@ -339,12 +398,14 @@ fn removing_a_person_takes_their_streams_and_shares_their_part_and_refuses_when_
 #[test]
 fn removing_a_stream_switches_off_the_shared_event_that_scales_it_in_that_scenario_only() {
     let session = held(rich());
+    let before = household(&session);
     run(&session, "remove_stream", json!({"id": "pay", "scenario": "base", "confirm": true})).unwrap();
     let after = household(&session);
     let base = after.scenarios.iter().find(|s| s.id == "base").unwrap();
     let alt = after.scenarios.iter().find(|s| s.id == "alt").unwrap();
     assert_eq!(base.event_overrides["parttime"].enabled, Some(false));
-    assert!(!alt.event_overrides.contains_key("parttime"), "another scenario keeps its stream and the event");
+    let was = before.scenarios.iter().find(|s| s.id == "alt").unwrap();
+    assert_eq!(alt.event_overrides, was.event_overrides, "another scenario keeps its stream and the event");
     assert!(alt.streams.iter().any(|s| s.id == "pay"));
     assert!(validate_household(&after).is_empty());
 }
@@ -729,4 +790,166 @@ fn a_debt_schedule_warns_when_an_event_overpays_the_debt_and_not_otherwise() {
     run(&session, "remove_event", json!({"scope": "household", "id": "clear", "confirm": true})).unwrap();
     let schedule = run(&session, "debt_schedule", json!({"scenario": "base", "liability": "mortgage"})).unwrap();
     assert_eq!(schedule["warnings"], json!([]));
+}
+
+#[test]
+fn removing_an_event_one_scenario_owns_leaves_another_scenario_that_buys_the_same_property_alone() {
+    let mut h = rich();
+    let villa = |id: &str| Effect::BuyProperty {
+        property: PlannedProperty {
+            id: id.to_owned(),
+            name: "Villa".to_owned(),
+            usage: PropertyUse::Other,
+            owners: vec![("alex".to_owned(), 1.0)],
+            growth: GrowthRule::None,
+            pack: PackData::default(),
+        },
+        price: 50_000.0,
+        costs: 0.0,
+        from: Some("savings".to_owned()),
+        loan: None,
+    };
+    let sell = Effect::SellProperty {
+        property: "villa".to_owned(),
+        share: 1.0,
+        costs: 0.0,
+        proceeds_to: "savings".to_owned(),
+    };
+    for scenario in &mut h.scenarios {
+        scenario.events.push(event("buy", StreamBoundary::Date(ym(2031, 1)), None, vec![villa("villa")]));
+        scenario.events.push(event("sell", StreamBoundary::Date(ym(2033, 1)), None, vec![sell.clone()]));
+    }
+    let session = held(h);
+    assert!(validate_household(&household(&session)).is_empty());
+    let before = household(&session);
+    run(&session, "remove_event", json!({"id": "buy", "scope": "scenario", "scenario": "base", "confirm": true}))
+        .unwrap();
+    let after = household(&session);
+    let base = after.scenarios.iter().find(|s| s.id == "base").unwrap();
+    assert!(!base.events.iter().any(|e| e.id == "buy" || e.id == "sell"), "what sells the villa goes with it");
+    let was = before.scenarios.iter().find(|s| s.id == "alt").unwrap();
+    let alt = after.scenarios.iter().find(|s| s.id == "alt").unwrap();
+    assert_eq!(
+        serde_json::to_string(alt).unwrap(),
+        serde_json::to_string(was).unwrap(),
+        "the other scenario is untouched"
+    );
+    projects(&session);
+}
+
+#[test]
+fn a_scenario_that_is_not_there_is_reported_as_such() {
+    let session = held(rich());
+    let before = household(&session);
+    for (op, args) in [
+        ("remove_stream", json!({"id": "pay", "scenario": "nope", "confirm": true})),
+        ("remove_event", json!({"id": "gift", "scope": "scenario", "scenario": "nope", "confirm": true})),
+        ("remove_event", json!({"id": "gift", "scope": "scenario", "scenario": "nope"})),
+        ("delete_scenario", json!({"id": "nope", "confirm": true})),
+    ] {
+        let error = run(&session, op, args).unwrap_err();
+        assert_eq!(error.code(), "scenario_not_found", "{op}: {error}");
+    }
+    assert_eq!(household(&session), before);
+}
+
+#[test]
+fn a_removal_never_deletes_to_get_round_a_scenario_that_cannot_be_prepared() {
+    // Alt's own plan is broken after the fact (a retirement before the plan's start month is fine, a missing person
+    // policy is not): Sam's removal would need alt's month for a boundary, so it is refused instead of deleting.
+    let mut h = rich();
+    h.scenarios[1].people.remove("alex");
+    let session = held(h);
+    let before = household(&session);
+    let refused = run(&session, "remove_person", json!({"id": "sam", "confirm": true})).unwrap_err();
+    assert_eq!(refused.code(), "invalid_plan", "{refused}");
+    assert_eq!(household(&session), before);
+}
+
+#[test]
+fn removing_each_object_of_the_sample_households_in_turn_leaves_every_scenario_projecting_or_refuses() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/households");
+    let mut households = vec![rich()];
+    for name in ["flat-sample.yaml", "bench-60.yaml"] {
+        let path = dir.join(name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        households.push(retirecraft_store::format::decode(&text, &path).unwrap().household);
+    }
+    for h in households {
+        let id = h.id.clone();
+        let mut targets: Vec<(&str, String, Value)> = Vec::new();
+        for p in &h.people {
+            targets.push(("remove_person", p.id.clone(), json!({})));
+        }
+        for d in &h.dependants {
+            targets.push(("remove_dependant", d.id.clone(), json!({})));
+        }
+        for a in &h.accounts {
+            targets.push(("remove_account", a.id.clone(), json!({})));
+        }
+        for e in &h.entitlements {
+            targets.push(("remove_entitlement", e.id.clone(), json!({})));
+        }
+        for l in &h.liabilities {
+            targets.push(("remove_liability", l.id.clone(), json!({})));
+        }
+        for p in &h.properties {
+            targets.push(("remove_property", p.id.clone(), json!({})));
+        }
+        for e in &h.events {
+            targets.push(("remove_event", e.id.clone(), json!({"scope": "household"})));
+        }
+        for s in &h.scenarios {
+            for x in &s.streams {
+                targets.push(("remove_stream", x.id.clone(), json!({"scenario": s.id})));
+            }
+            for e in &s.events {
+                targets.push(("remove_event", e.id.clone(), json!({"scope": "scenario", "scenario": s.id})));
+            }
+        }
+        assert!(!targets.is_empty());
+        for (op, target, extra) in targets {
+            let session = Session::without_store();
+            session.hold(h.clone()).unwrap();
+            let mut args = extra;
+            args["household"] = json!(id);
+            args["id"] = json!(target);
+            args["confirm"] = json!(true);
+            match call(&session, op, args) {
+                Ok(_) => {
+                    let after = session.household(&id).unwrap();
+                    assert!(
+                        validate_household(&after).is_empty(),
+                        "{id} {op} {target}: {:?}",
+                        validate_household(&after)
+                    );
+                    for scenario in &after.scenarios {
+                        let args = json!({"household": id, "scenario": scenario.id, "method": "deterministic"});
+                        call(&session, "project", args).unwrap_or_else(|e| {
+                            panic!("{id} {op} {target}: scenario {} no longer projects: {e}", scenario.id)
+                        });
+                    }
+                }
+                Err(error) => {
+                    // Someone who owns an account or an entitlement is refused; nothing else is.
+                    assert!(op == "remove_person" && error.code() == "invalid_plan", "{id} {op} {target}: {error}");
+                    assert_eq!(session.household(&id).unwrap(), h, "{id} {op} {target}: a refusal changes nothing");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_write_whose_pack_check_could_not_run_says_so() {
+    let mut h = rich();
+    h.jurisdiction.pack = "no-such-pack".to_owned();
+    let session = held(h);
+    let renamed = run(&session, "rename_scenario", json!({"id": "alt", "name": "Other"})).unwrap();
+    let codes: Vec<&str> = renamed["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
+    assert!(codes.contains(&"pack_check_skipped_unknown_pack"), "{renamed}");
+    // With the pack present, nothing is skipped and nothing is said.
+    let session = held(rich());
+    let renamed = run(&session, "rename_scenario", json!({"id": "alt", "name": "Other"})).unwrap();
+    assert!(renamed.get("warnings").is_none(), "{renamed}");
 }

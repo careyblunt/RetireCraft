@@ -322,12 +322,37 @@ impl Session {
     /// the household has no scenario to compose a plan from, or when the figures do not load: `project` reports
     /// those.
     fn pack_problems(&self, before: &Household, after: &Household) -> Vec<Issue> {
-        let Some(jurisdiction) = crate::packs::pack(&after.jurisdiction.pack) else { return Vec::new() };
-        let Ok(files) = self.figures_files(&after.jurisdiction.pack) else { return Vec::new() };
-        let Ok((figures, _)) = crate::packs::figures(jurisdiction, &files) else { return Vec::new() };
+        let Some(jurisdiction) = crate::packs::pack(&after.jurisdiction.pack) else {
+            skipped(
+                "pack_check_skipped_unknown_pack",
+                &format!(
+                    "The pack \"{}\" is not one this build has, so its checks did not run.",
+                    after.jurisdiction.pack
+                ),
+            );
+            return Vec::new();
+        };
+        let loaded = self
+            .figures_files(&after.jurisdiction.pack)
+            .map_err(|e| e.to_string())
+            .and_then(|files| crate::packs::figures(jurisdiction, &files).map_err(|_| "they do not load".to_owned()));
+        let figures = match loaded {
+            Ok((figures, _)) => figures,
+            Err(why) => {
+                skipped(
+                    "pack_check_skipped_figures",
+                    &format!("The pack's figures could not be used ({why}), so its checks did not run."),
+                );
+                return Vec::new();
+            }
+        };
+        let composed = std::cell::Cell::new(false);
         let problems = |h: &Household, scenario: &Scenario| -> Vec<Issue> {
             match compose(h, scenario) {
-                Ok(plan) => jurisdiction.validate(&plan, &figures),
+                Ok(plan) => {
+                    composed.set(true);
+                    jurisdiction.validate(&plan, &figures)
+                }
                 Err(_) => Vec::new(),
             }
         };
@@ -345,6 +370,12 @@ impl Session {
                     found.push(issue);
                 }
             }
+        }
+        if !composed.get() && !after.scenarios.is_empty() {
+            skipped(
+                "pack_check_skipped_no_plan",
+                "No scenario could be composed into a plan, so the pack's checks did not run.",
+            );
         }
         found
     }
@@ -458,4 +489,33 @@ impl Session {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+thread_local! {
+    static SKIPPED: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Records that a pack check did not run, for the operation in progress on this thread to report (R15).
+fn skipped(code: &str, message: &str) {
+    SKIPPED.with(|s| {
+        let mut s = s.borrow_mut();
+        if !s.iter().any(|(c, _)| c == code) {
+            s.push((code.to_owned(), message.to_owned()));
+        }
+    });
+}
+
+/// Forgets what was recorded on this thread.
+pub(crate) fn clear_skipped() {
+    SKIPPED.with(|s| s.borrow_mut().clear());
+}
+
+/// What was recorded on this thread since [`clear_skipped`], as warnings.
+pub(crate) fn take_skipped() -> Vec<serde_json::Value> {
+    SKIPPED.with(|s| {
+        s.borrow_mut()
+            .drain(..)
+            .map(|(code, message)| serde_json::json!({ "code": code, "message": message }))
+            .collect()
+    })
 }

@@ -157,8 +157,9 @@ pub(crate) fn remove_target(
 ) -> Result<Value, OpError> {
     let args: Remove = parse(args)?;
     let target = kind(args.id.clone());
-    let dates = cascade::Dates::of(session, &args.household);
+    let figs = cascade::load_figs(session, &args.household);
     remove_or_preview(session, op, &args.household, (target.what(), &args.id), args.confirm, |h| {
+        let dates = cascade::Dates::from(h, figs);
         cascade::remove(h, target, &dates)
     })
 }
@@ -500,7 +501,7 @@ pub(crate) fn remove_schema(what: &str) -> Value {
             "household": {"type": "string", "description": "The household's id."},
             "id": {"type": "string", "description": format!("The {what}'s id.")},
             "confirm": {
-                "const": true,
+                "type": "boolean",
                 "description": "Leave out to preview: nothing is changed and the result lists everything the removal would change. Pass true to remove, after asking the user. Destructive; it can be undone with `undo` until the session ends."
             }
         }

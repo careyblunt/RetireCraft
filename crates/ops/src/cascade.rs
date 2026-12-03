@@ -8,15 +8,17 @@
 //!   event anchor) does not remove the thing it times: a stream, event, contribution, move, annuity purchase,
 //!   conversion, stress test, drawdown phase or override keeps its timing, fixed at the month the boundary resolves to
 //!   today in the scenario it belongs to (the preview says "fixed at YYYY-MM"). A shared event is read in the first
-//!   scenario, and each other scenario where the month differs gets an override that keeps its own. If a month cannot
-//!   be worked out, the thing is removed instead;
+//!   scenario, and each other scenario whose month differs gets an override that keeps its own. The months come from
+//!   the household as it is when the edit runs ([`Dates`]), never from an earlier read. If a month cannot be worked
+//!   out, or a scenario cannot be prepared, the removal is refused (`invalid_plan`, with that scenario's issues): nothing
+//!   is deleted to get round it. The one exception is an optional timing, the surplus rule's start, a withdrawal-rate
+//!   measure's end and an override's start or end: it is cleared when no month can be found for it;
 //! - an item is removed only when the removed thing is its subject: a stream owned by a removed person, an annuity
 //!   purchase from a removed account, a conversion from or to it, an effect that needs it, an event left with no
-//!   effects. Removing a stream or an event removes what is the subject of it in turn;
+//!   effects. Removing a stream or an event removes what is the subject of it in turn, in the scenario it belonged to;
 //! - an optional reference is cleared: an event's `about` and an effect's `counterparty`, the account an outgoing
 //!   payment leaves from (it then leaves through the drawdown order), an annuity's survivor, the person or the account a
-//!   conversion or a phase names, a drawdown stack entry for the account, the end of a guardrail's measure, the surplus
-//!   rule;
+//!   conversion or a phase names, a drawdown stack entry for the account, the reinvest account;
 //! - a policy of the removed person, account or entitlement is dropped;
 //! - a shared event that scales a removed stream is switched off in that stream's scenario, since the other scenarios
 //!   may still have a stream of that id;
@@ -26,8 +28,10 @@
 //! that person owns alone. They have no owner left, so the removal is refused (`invalid_plan`) until they are removed
 //! or given to someone else.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
+use retirecraft_core::Issue;
 use retirecraft_core::YearMonth;
 use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule, PhaseStart, StackSource};
 use retirecraft_core::model::event::{Effect, Event, EventEnd, EventOverride};
@@ -39,7 +43,8 @@ use retirecraft_core::spending::{GuardrailMeasure, SpendingRule};
 use serde::Serialize;
 
 use crate::error::OpError;
-use crate::queries::{Prepared, prepare};
+use crate::queries::{Figs, Prepared, prepare_in};
+use crate::scenarios::no_scenario;
 use crate::session::Session;
 
 /// What is being removed.
@@ -61,6 +66,17 @@ pub(crate) enum Target {
         scenario: Option<String>,
         id: String,
     },
+    /// A property that an event removed with the event would have bought: in one scenario, or (`None`) in the shared
+    /// events and every scenario that does not buy it itself.
+    PlannedProperty {
+        scope: Option<String>,
+        id: String,
+    },
+    /// A loan that an event removed with the event would have started; scoped as [`Target::PlannedProperty`].
+    PlannedLoan {
+        scope: Option<String>,
+        id: String,
+    },
 }
 
 impl Target {
@@ -70,8 +86,8 @@ impl Target {
             Target::Dependant(_) => "dependant",
             Target::Account(_) => "account",
             Target::Entitlement(_) => "entitlement",
-            Target::Liability(_) => "debt",
-            Target::Property(_) => "property",
+            Target::Liability(_) | Target::PlannedLoan { .. } => "debt",
+            Target::Property(_) | Target::PlannedProperty { .. } => "property",
             Target::Stream { .. } => "stream",
             Target::Event { .. } => "event",
         }
@@ -86,7 +102,9 @@ impl Target {
             | Target::Liability(id)
             | Target::Property(id)
             | Target::Stream { id, .. }
-            | Target::Event { id, .. } => id,
+            | Target::Event { id, .. }
+            | Target::PlannedProperty { id, .. }
+            | Target::PlannedLoan { id, .. } => id,
         }
     }
 
@@ -102,7 +120,7 @@ impl Target {
             ) => p == id,
             (Target::Person(p), StreamBoundary::AtAge(Who::Person(id), _)) => p == id,
             (Target::Dependant(d), StreamBoundary::AtAge(Who::Dependant(id), _)) => d == id,
-            (Target::Liability(l), StreamBoundary::DebtCleared(id)) => l == id,
+            (_, StreamBoundary::DebtCleared(id)) => self.liability(id),
             (Target::Event { id: e, .. }, StreamBoundary::Event { id, .. }) => e == id,
             _ => false,
         }
@@ -122,6 +140,25 @@ impl Target {
     fn account(&self, id: &str) -> bool {
         matches!(self, Target::Account(a) if a == id)
     }
+
+    fn liability(&self, id: &str) -> bool {
+        matches!(self, Target::Liability(l) | Target::PlannedLoan { id: l, .. } if l == id)
+    }
+
+    fn property(&self, id: &str) -> bool {
+        matches!(self, Target::Property(p) | Target::PlannedProperty { id: p, .. } if p == id)
+    }
+
+    /// The one scenario a target is confined to, if it is.
+    fn only(&self) -> Option<&str> {
+        match self {
+            Target::Stream { scenario, .. } | Target::Event { scenario: Some(scenario), .. } => Some(scenario),
+            Target::PlannedProperty { scope: Some(scope), .. } | Target::PlannedLoan { scope: Some(scope), .. } => {
+                Some(scope)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// One thing the removal changes besides the item itself.
@@ -135,24 +172,103 @@ pub struct Change {
     pub change: String,
 }
 
-/// The months boundaries resolve to today, in each scenario, for fixing a boundary that names a removed item.
+/// What a month lookup came to.
+enum Month {
+    Found(YearMonth),
+    /// The scenario cannot be prepared: its issues.
+    Unprepared(Vec<Issue>),
+    /// The scenario is fine but the boundary has no month.
+    NotFound(Issue),
+}
+
+/// The months boundaries resolve to, in each scenario, for fixing a boundary that names a removed item. Built from the
+/// household the edit is given, before the edit changes it, so the months are those of that very state; a scenario is
+/// prepared when a boundary first needs it.
 pub(crate) struct Dates {
-    by_scenario: BTreeMap<String, Prepared>,
+    household: Household,
+    figs: Result<Figs, Vec<Issue>>,
+    prepared: RefCell<BTreeMap<String, Result<Prepared, Vec<Issue>>>>,
+    refused: RefCell<Vec<Issue>>,
+}
+
+/// The figures a removal needs for the household `id`, loaded before the edit; a failure is carried and reported only
+/// if a boundary needs it (a missing household is reported by the edit itself).
+pub(crate) fn load_figs(session: &Session, id: &str) -> Result<Figs, Vec<Issue>> {
+    let h = session.household(id).map_err(issues_of)?;
+    Figs::load(session, &h.jurisdiction.pack).map_err(issues_of)
+}
+
+fn issues_of(e: OpError) -> Vec<Issue> {
+    match e {
+        OpError::Invalid(issues) => issues,
+        other => vec![Issue {
+            code: "cannot_prepare".to_owned(),
+            path: String::new(),
+            message: other.to_string(),
+            citation: None,
+        }],
+    }
 }
 
 impl Dates {
-    /// Prepares each scenario of the household `household` as `project` does; one that cannot be prepared has no dates,
-    /// and what needs them is removed instead.
-    pub(crate) fn of(session: &Session, household: &str) -> Self {
-        let Ok(h) = session.household(household) else { return Dates { by_scenario: BTreeMap::new() } };
-        let by_scenario =
-            h.scenarios.iter().filter_map(|s| Some((s.id.clone(), prepare(session, household, &s.id).ok()?))).collect();
-        Dates { by_scenario }
+    /// The dates of `h` as it is now, with `figs` for its pack.
+    pub(crate) fn from(h: &Household, figs: Result<Figs, Vec<Issue>>) -> Self {
+        Dates { household: h.clone(), figs, prepared: RefCell::default(), refused: RefCell::default() }
     }
 
-    fn month(&self, scenario: &str, b: &StreamBoundary) -> Option<YearMonth> {
-        let p = self.by_scenario.get(scenario)?;
-        p.run.timeline().resolve(p.run.plan(), b).ok()
+    fn month(&self, scenario: &str, b: &StreamBoundary) -> Month {
+        let mut cache = self.prepared.borrow_mut();
+        if !cache.contains_key(scenario) {
+            let made = match &self.figs {
+                Err(issues) => Err(issues.clone()),
+                Ok(figs) => prepare_in(&self.household, scenario, figs).map_err(issues_of),
+            };
+            cache.insert(scenario.to_owned(), made);
+        }
+        match cache.get(scenario) {
+            Some(Ok(p)) => match p.run.timeline().resolve(p.run.plan(), b) {
+                Ok(m) => Month::Found(m),
+                Err(issue) => Month::NotFound(issue),
+            },
+            Some(Err(issues)) => Month::Unprepared(issues.clone()),
+            None => Month::Unprepared(Vec::new()),
+        }
+    }
+
+    fn refuse(&self, issues: Vec<Issue>, scenario: &str) {
+        let mut refused = self.refused.borrow_mut();
+        for issue in issues {
+            let path = format!("scenarios[{scenario}] {}", issue.path).trim_end().to_owned();
+            let issue = Issue { path, ..issue };
+            if !refused.contains(&issue) {
+                refused.push(issue);
+            }
+        }
+    }
+
+    /// The month `b` resolves to in `scenario`; if it has none, the removal is refused and this is `None`.
+    fn require(&self, scenario: &str, b: &StreamBoundary) -> Option<YearMonth> {
+        match self.month(scenario, b) {
+            Month::Found(m) => Some(m),
+            Month::Unprepared(issues) => {
+                let issues = if issues.is_empty() { vec![no_month(scenario)] } else { issues };
+                self.refuse(issues, scenario);
+                None
+            }
+            Month::NotFound(issue) => {
+                self.refuse(vec![issue], scenario);
+                None
+            }
+        }
+    }
+}
+
+fn no_month(scenario: &str) -> Issue {
+    Issue {
+        code: "scenario_not_found".to_owned(),
+        path: String::new(),
+        message: format!("There is no scenario \"{scenario}\" to work the date out in."),
+        citation: None,
     }
 }
 
@@ -171,18 +287,36 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// Whether every boundary that names the removed item can be fixed at a month.
-    fn fixable(&self, bs: &[&StreamBoundary]) -> bool {
-        bs.iter().all(|b| !self.t.boundary(b) || self.dates.month(self.scenario, b).is_some())
-    }
-
-    /// Fixes `b` at the month it resolves to today, if it names the removed item, and says so.
+    /// Fixes `b` at the month it resolves to today, if it names the removed item, and says so. A month that cannot be
+    /// found refuses the removal.
     fn pin(&self, log: &mut Vec<Change>, b: &mut StreamBoundary, item: &str, field: &str) {
         if self.t.boundary(b)
-            && let Some(m) = self.dates.month(self.scenario, b)
+            && let Some(m) = self.dates.require(self.scenario, b)
         {
             *b = StreamBoundary::Date(m);
             note(log, self.at, item.to_owned(), &format!("{field} fixed at {}", when(m)));
+        }
+    }
+
+    /// As [`Ctx::pin`] for an optional timing: cleared when its scenario is fine but it has no month.
+    fn pin_optional(&self, log: &mut Vec<Change>, b: &mut Option<StreamBoundary>, item: &str, field: &str) {
+        let Some(boundary) = b else { return };
+        if !self.t.boundary(boundary) {
+            return;
+        }
+        match self.dates.month(self.scenario, boundary) {
+            Month::Found(m) => {
+                *boundary = StreamBoundary::Date(m);
+                note(log, self.at, item.to_owned(), &format!("{field} fixed at {}", when(m)));
+            }
+            Month::Unprepared(issues) => {
+                let issues = if issues.is_empty() { vec![no_month(self.scenario)] } else { issues };
+                self.dates.refuse(issues, self.scenario);
+            }
+            Month::NotFound(_) => {
+                *b = None;
+                note(log, self.at, item.to_owned(), &format!("{field} cleared: no month could be worked out for it"));
+            }
         }
     }
 }
@@ -191,8 +325,9 @@ impl Ctx<'_> {
 struct Out {
     log: Vec<Change>,
     queue: VecDeque<Target>,
-    /// Events removed whose planned properties and loans are still to be queued.
-    planned: Vec<Event>,
+    /// Events removed, with the scenario they were in (`None`: shared), whose planned properties and loans are still to
+    /// be queued.
+    planned: Vec<(Option<String>, Event)>,
 }
 
 struct Run<'a> {
@@ -201,14 +336,50 @@ struct Run<'a> {
     out: Out,
 }
 
+/// What a person still owns, for the refusal: it must be removed or reassigned first.
+fn owned_by(h: &Household, person: &str) -> Vec<Issue> {
+    let issue = |code: &str, path: String, what: &str, id: &str| Issue {
+        code: code.to_owned(),
+        path,
+        message: format!("The {what} \"{id}\" is owned by \"{person}\": remove or reassign it first."),
+        citation: None,
+    };
+    let mut found = Vec::new();
+    for (i, a) in h.accounts.iter().enumerate().filter(|(_, a)| a.owner == person) {
+        found.push(issue("unknown_reference", format!("accounts[{i}].owner"), "account", &a.id));
+    }
+    for (i, e) in h.entitlements.iter().enumerate().filter(|(_, e)| e.owner == person) {
+        found.push(issue("unknown_reference", format!("entitlements[{i}].owner"), "entitlement", &e.id));
+    }
+    for (i, l) in h.liabilities.iter().enumerate() {
+        if l.owners.iter().all(|(p, _)| p == person) && l.owners.iter().any(|(p, _)| p == person) {
+            found.push(issue("shares_not_one", format!("liabilities[{i}].owners"), "debt", &l.id));
+        }
+    }
+    for (i, p) in h.properties.iter().enumerate() {
+        if p.owners.iter().all(|(o, _)| o == person) && p.owners.iter().any(|(o, _)| o == person) {
+            found.push(issue("shares_not_one", format!("properties[{i}].owners"), "property", &p.id));
+        }
+    }
+    found
+}
+
 /// Removes `target` from `h` and everything that refers to it, as the module comment says, and lists what it changed
-/// besides `target` itself. `dates` fixes the boundaries that name the removed item.
+/// besides `target` itself. `dates` fixes the boundaries that name the removed item and is built from `h` as it is
+/// when this is called.
 ///
 /// # Errors
-/// [`OpError::BadArgs`] when there is no such item.
+/// [`OpError::BadArgs`] when there is no such item, [`OpError::NoScenario`] when its scenario is missing, and
+/// [`OpError::Invalid`] when the removal would leave something owned by no one or a date cannot be fixed.
 pub(crate) fn remove(h: &mut Household, target: Target, dates: &Dates) -> Result<Vec<Change>, OpError> {
-    let no_scenario = |id: &str| OpError::BadArgs(format!("there is no scenario with the id {id:?}"));
+    if let Target::Person(id) = &target {
+        let found = owned_by(h, id);
+        if !found.is_empty() && h.people.iter().any(|p| &p.id == id) {
+            return Err(OpError::Invalid(found));
+        }
+    }
     let mut event = None;
+    let mut missing = None;
     let found = match &target {
         Target::Person(id) => take(&mut h.people, id, |x| &x.id).is_some(),
         Target::Dependant(id) => take(&mut h.dependants, id, |x| &x.id).is_some(),
@@ -216,31 +387,51 @@ pub(crate) fn remove(h: &mut Household, target: Target, dates: &Dates) -> Result
         Target::Entitlement(id) => take(&mut h.entitlements, id, |x| &x.id).is_some(),
         Target::Liability(id) => take(&mut h.liabilities, id, |x| &x.id).is_some(),
         Target::Property(id) => take(&mut h.properties, id, |x| &x.id).is_some(),
-        Target::Stream { scenario, id } => {
-            let s = h.scenarios.iter_mut().find(|s| &s.id == scenario).ok_or_else(|| no_scenario(scenario))?;
-            take(&mut s.streams, id, |x| &x.id).is_some()
-        }
+        Target::Stream { scenario, id } => match h.scenarios.iter_mut().find(|s| &s.id == scenario) {
+            Some(s) => take(&mut s.streams, id, |x| &x.id).is_some(),
+            None => {
+                missing = Some(scenario.clone());
+                false
+            }
+        },
         Target::Event { scenario: None, id } => {
             event = take(&mut h.events, id, |x| &x.id);
             event.is_some()
         }
-        Target::Event { scenario: Some(scenario), id } => {
-            let s = h.scenarios.iter_mut().find(|s| &s.id == scenario).ok_or_else(|| no_scenario(scenario))?;
-            event = take(&mut s.events, id, |x| &x.id);
-            event.is_some()
-        }
+        Target::Event { scenario: Some(scenario), id } => match h.scenarios.iter_mut().find(|s| &s.id == scenario) {
+            Some(s) => {
+                event = take(&mut s.events, id, |x| &x.id);
+                event.is_some()
+            }
+            None => {
+                missing = Some(scenario.clone());
+                false
+            }
+        },
+        Target::PlannedProperty { .. } | Target::PlannedLoan { .. } => false,
     };
+    if let Some(scenario) = missing {
+        return Err(no_scenario(h, &scenario));
+    }
     if !found {
         return Err(OpError::BadArgs(format!("there is no {} with the id {:?}", target.what(), target.id())));
     }
+    let scope = match &target {
+        Target::Event { scenario, .. } => scenario.clone(),
+        _ => None,
+    };
     let mut run = Run { h, dates, out: Out::default() };
-    if let Some(event) = &event {
-        run.out.planned.push(event.clone());
+    if let Some(event) = event {
+        run.out.planned.push((scope, event));
     }
     run.planned();
     run.out.queue.push_back(target);
     while let Some(next) = run.out.queue.pop_front() {
         run.sweep(&next);
+    }
+    let refused = std::mem::take(&mut *dates.refused.borrow_mut());
+    if !refused.is_empty() {
+        return Err(OpError::Invalid(refused));
     }
     Ok(run.out.log)
 }
@@ -279,16 +470,25 @@ struct OwnTiming {
     end: Option<YearMonth>,
 }
 
+/// Whether the scenario's own events buy the property or start the loan the target is.
+fn buys(s: &Scenario, t: &Target) -> bool {
+    s.events.iter().flat_map(|e| &e.effects).any(|effect| match (effect, t) {
+        (Effect::BuyProperty { property, .. }, Target::PlannedProperty { id, .. }) => &property.id == id,
+        (Effect::BuyProperty { loan: Some(loan), .. }, Target::PlannedLoan { id, .. }) => &loan.id == id,
+        _ => false,
+    })
+}
+
 impl Run<'_> {
     /// Events removed take the properties and loans they would have created with them: whatever refers to those goes
-    /// too.
+    /// too, in the scope the event was in.
     fn planned(&mut self) {
-        for event in std::mem::take(&mut self.out.planned) {
+        for (scope, event) in std::mem::take(&mut self.out.planned) {
             for effect in &event.effects {
                 if let Effect::BuyProperty { property, loan, .. } = effect {
-                    self.out.queue.push_back(Target::Property(property.id.clone()));
+                    self.out.queue.push_back(Target::PlannedProperty { scope: scope.clone(), id: property.id.clone() });
                     if let Some(loan) = loan {
-                        self.out.queue.push_back(Target::Liability(loan.id.clone()));
+                        self.out.queue.push_back(Target::PlannedLoan { scope: scope.clone(), id: loan.id.clone() });
                     }
                 }
             }
@@ -317,12 +517,12 @@ impl Run<'_> {
             }
         }
         // Shared events can name a person, a dependant, an account, a debt, a property or another shared event. They
-        // cannot name a scenario's stream or event. Their timing is read in the first scenario; each other scenario
-        // whose month differs gets an override that keeps its own.
+        // cannot name a scenario's stream or event, or what one scenario's event plans. Their timing is read in the
+        // first scenario; each other scenario whose month differs gets an override that keeps its own.
         let first = self.h.scenarios.first().map(|s| s.id.clone()).unwrap_or_default();
         let ids: Vec<String> = self.h.scenarios.iter().map(|s| s.id.clone()).collect();
         let mut own = Vec::new();
-        if !matches!(t, Target::Stream { .. } | Target::Event { scenario: Some(_), .. }) {
+        if t.only().is_none() {
             let ctx = Ctx { t, dates: self.dates, scenario: &first, at: None };
             let mut at = 0;
             while at < self.h.events.len() {
@@ -331,19 +531,22 @@ impl Run<'_> {
                 if event_fate(&ctx, event, true, &mut self.out.log) {
                     let gone = self.h.events.remove(at);
                     self.out.queue.push_back(Target::Event { scenario: None, id: gone.id.clone() });
-                    self.out.planned.push(gone);
+                    self.out.planned.push((None, gone));
                     continue;
                 }
                 let end_boundary = match &was_end {
                     Some(EventEnd::Until(b)) => Some(b.clone()),
                     _ => None,
                 };
-                let (start_hit, end_hit) =
-                    (t.boundary(&was_start), end_boundary.as_ref().is_some_and(|b| t.boundary(b)));
+                let start_hit = t.boundary(&was_start);
+                let end_hit = end_boundary.as_ref().is_some_and(|b| t.boundary(b));
                 if start_hit || end_hit {
                     for id in ids.iter().filter(|id| **id != first) {
-                        let start = start_hit.then(|| self.dates.month(id, &was_start)).flatten();
-                        let end = end_boundary.as_ref().filter(|_| end_hit).and_then(|b| self.dates.month(id, b));
+                        let start = if start_hit { self.dates.require(id, &was_start) } else { None };
+                        let end = match &end_boundary {
+                            Some(b) if end_hit => self.dates.require(id, b),
+                            _ => None,
+                        };
                         own.push(OwnTiming { scenario: id.clone(), event: event.id.clone(), start, end });
                     }
                 }
@@ -352,10 +555,7 @@ impl Run<'_> {
         }
 
         // Each scenario, or the one the target is in.
-        let only = match t {
-            Target::Stream { scenario, .. } | Target::Event { scenario: Some(scenario), .. } => Some(scenario.as_str()),
-            _ => None,
-        };
+        let only = t.only();
         let shared_scaling: Vec<(String, String)> = self
             .h
             .events
@@ -387,15 +587,13 @@ impl Run<'_> {
             if only.is_some_and(|only| only != s.id) {
                 continue;
             }
-            if let Target::Event { scenario: None, id } = t {
-                if s.event_overrides.remove(id).is_some() {
-                    note(&mut self.out.log, Some(&s.id), format!("override of shared event {id:?}"), "removed");
-                }
-                // A scenario with its own copy of the event (detached) means that copy by the id.
-                if s.events.iter().any(|e| &e.id == id) {
-                    continue;
-                }
+            // A scenario that buys the property or starts the loan itself keeps its own references to it.
+            if matches!(t, Target::PlannedProperty { scope: None, .. } | Target::PlannedLoan { scope: None, .. })
+                && buys(s, t)
+            {
+                continue;
             }
+            // The timing a shared event keeps in this scenario comes first: it does not depend on what follows.
             for timing in own.iter().filter(|o| o.scenario == s.id) {
                 let base = shared_dates.iter().find(|(id, _, _)| *id == timing.event);
                 let over = s.event_overrides.entry(timing.event.clone()).or_default();
@@ -427,14 +625,22 @@ impl Run<'_> {
                     s.event_overrides.remove(&timing.event);
                 }
             }
+            if let Target::Event { scenario: None, id } = t {
+                if s.event_overrides.remove(id).is_some() {
+                    note(&mut self.out.log, Some(&s.id), format!("override of shared event {id:?}"), "removed");
+                }
+                // A scenario with its own copy of the event (detached) means that copy by the id.
+                if s.events.iter().any(|e| &e.id == id) {
+                    continue;
+                }
+            }
             scenario(s, t, &shared_scaling, &mut self.out, self.dates);
         }
         self.planned();
     }
 }
 
-/// Strips `t` from one event. Returns whether the whole event goes. A boundary that names the removed item is fixed at
-/// the month it resolves to; the event goes only if that cannot be worked out.
+/// Strips `t` from one event. Returns whether the whole event goes: only when no effect is left.
 fn event_fate(ctx: &Ctx<'_>, e: &mut Event, shared: bool, log: &mut Vec<Change>) -> bool {
     let t = ctx.t;
     let item = format!("event {:?}", e.id);
@@ -442,17 +648,8 @@ fn event_fate(ctx: &Ctx<'_>, e: &mut Event, shared: bool, log: &mut Vec<Change>)
         e.about = None;
         note(log, ctx.at, item.clone(), "about cleared");
     }
-    let end = match &mut e.end {
-        Some(EventEnd::Until(b)) => Some(b),
-        _ => None,
-    };
-    let fixable = ctx.fixable(&[&e.start]) && end.as_ref().is_none_or(|b| ctx.fixable(&[&**b]));
-    if !fixable {
-        note(log, ctx.at, item, "removed: its timing needs the removed item and cannot be worked out");
-        return true;
-    }
     ctx.pin(log, &mut e.start, &item, "start");
-    if let Some(b) = end {
+    if let Some(EventEnd::Until(b)) = &mut e.end {
         ctx.pin(log, b, &item, "end");
     }
     let had = e.effects.len();
@@ -502,7 +699,7 @@ fn effect_keeps(t: &Target, effect: &mut Effect, shared: bool, cleared: &mut Vec
         Effect::ScaleStream { stream, .. } => !(!shared && matches!(t, Target::Stream { id, .. } if id == stream)),
         Effect::ScaleContribution { account, .. } => !t.account(account),
         Effect::Overpay { liability, from, .. } => {
-            if matches!(t, Target::Liability(l) if l == liability) {
+            if t.liability(liability) {
                 return false;
             }
             if from.as_deref().is_some_and(|a| t.account(a)) {
@@ -511,9 +708,7 @@ fn effect_keeps(t: &Target, effect: &mut Effect, shared: bool, cleared: &mut Vec
             }
             true
         }
-        Effect::SellProperty { property, proceeds_to, .. } => {
-            !(matches!(t, Target::Property(p) if p == property) || t.account(proceeds_to))
-        }
+        Effect::SellProperty { property, proceeds_to, .. } => !(t.property(property) || t.account(proceeds_to)),
         Effect::BuyProperty { property, from, .. } => {
             if from.as_deref().is_some_and(|a| t.account(a)) {
                 *from = None;
@@ -548,25 +743,14 @@ fn scenario(s: &mut Scenario, t: &Target, shared_scaling: &[(String, String)], o
     while at_stream < s.streams.len() {
         let Some(x) = s.streams.get_mut(at_stream) else { break };
         let item = format!("stream {:?}", x.id);
-        let owned = matches!(t, Target::Person(p) if x.owner.as_deref() == Some(p.as_str()));
-        let reason = if owned {
-            Some("removed: it belongs to the removed person")
-        } else if !ctx.fixable(&[&x.start, &x.end]) {
-            Some("removed: its timing needs the removed item and cannot be worked out")
+        if matches!(t, Target::Person(p) if x.owner.as_deref() == Some(p.as_str())) {
+            note(log, at, item, "removed: it belongs to the removed person");
+            queue.push_back(Target::Stream { scenario: s.id.clone(), id: x.id.clone() });
+            s.streams.remove(at_stream);
         } else {
-            None
-        };
-        match reason {
-            Some(reason) => {
-                note(log, at, item, reason);
-                queue.push_back(Target::Stream { scenario: s.id.clone(), id: x.id.clone() });
-                s.streams.remove(at_stream);
-            }
-            None => {
-                ctx.pin(log, &mut x.start, &item, "start");
-                ctx.pin(log, &mut x.end, &item, "end");
-                at_stream += 1;
-            }
+            ctx.pin(log, &mut x.start, &item, "start");
+            ctx.pin(log, &mut x.end, &item, "end");
+            at_stream += 1;
         }
     }
     // A shared event that scales a stream that is going: off in this scenario.
@@ -593,55 +777,35 @@ fn scenario(s: &mut Scenario, t: &Target, shared_scaling: &[(String, String)], o
         if event_fate(&ctx, event, false, log) {
             let gone = s.events.remove(i);
             queue.push_back(Target::Event { scenario: Some(s.id.clone()), id: gone.id.clone() });
-            planned.push(gone);
+            planned.push((Some(s.id.clone()), gone));
         } else {
             i += 1;
         }
     }
-    // Overrides: a start or an end that names the removed item is fixed, or cleared when it cannot be.
+    // Overrides: a start or an end that names the removed item is fixed, or cleared when no month can be found.
     for (id, over) in &mut s.event_overrides {
         let item = format!("override of shared event {id:?}");
-        if let Some(b) = &mut over.start {
-            if ctx.fixable(&[&*b]) {
-                ctx.pin(log, b, &item, "start");
-            } else {
-                over.start = None;
-                note(log, at, item.clone(), "its start cleared");
+        ctx.pin_optional(log, &mut over.start, &item, "start");
+        let mut end = match over.end.take() {
+            Some(EventEnd::Until(b)) => Some(b),
+            other => {
+                over.end = other;
+                None
             }
-        }
-        if let Some(EventEnd::Until(b)) = &mut over.end {
-            if ctx.fixable(&[&*b]) {
-                ctx.pin(log, b, &item, "end");
-            } else {
-                over.end = None;
-                note(log, at, item, "its end cleared");
-            }
+        };
+        if end.is_some() {
+            ctx.pin_optional(log, &mut end, &item, "end");
+            over.end = end.map(EventEnd::Until);
         }
     }
     // Assumptions.
-    if s.assumptions.sweep_surplus_from.as_ref().is_some_and(|b| t.boundary(b)) {
-        s.assumptions.sweep_surplus_from = None;
-        note(log, at, "assumptions".to_owned(), "surplus rule's start cleared");
-    }
+    ctx.pin_optional(log, &mut s.assumptions.sweep_surplus_from, "assumptions", "surplus rule's start");
     if s.assumptions.reinvest_into.as_deref().is_some_and(|a| t.account(a)) {
         s.assumptions.reinvest_into = None;
         note(log, at, "assumptions".to_owned(), "reinvest account cleared");
     }
     // Drawdown: a phase that starts at the removed item keeps its start.
     if let DrawdownPolicy::Phased(phases) = &mut s.drawdown {
-        let before = phases.len();
-        phases.retain(|p| match &p.start {
-            PhaseStart::Boundary(b) => ctx.fixable(&[b]),
-            PhaseStart::AccessOpens(_) => true,
-        });
-        if phases.len() != before {
-            note(
-                log,
-                at,
-                "drawdown".to_owned(),
-                "phase removed: its start needs the removed item and cannot be worked out",
-            );
-        }
         for phase in phases {
             let item = format!("drawdown phase {:?}", phase.id);
             if let PhaseStart::Boundary(b) = &mut phase.start {
@@ -660,75 +824,46 @@ fn scenario(s: &mut Scenario, t: &Target, shared_scaling: &[(String, String)], o
             }
         }
     }
-    // Moves keep their date. An annuity purchase from the account and a conversion from or to it go, since the account
-    // is their subject.
-    let n = s.moves.len();
-    s.moves.retain(|m| ctx.fixable(&[&m.from]));
-    if s.moves.len() != n {
-        note(log, at, "moves".to_owned(), "a move removed: its date needs the removed item and cannot be worked out");
+    // Moves keep their date.
+    for (n, m) in s.moves.iter_mut().enumerate() {
+        ctx.pin(log, &mut m.from, &format!("move #{} to {:?}", n + 1, m.region), "date");
     }
-    for m in &mut s.moves {
-        ctx.pin(log, &mut m.from, &format!("move to {:?}", m.region), "date");
-    }
-    let n = s.annuities.len();
-    s.annuities.retain(|a| !t.account(&a.from) && ctx.fixable(&[&a.when]));
-    if s.annuities.len() != n {
-        note(
-            log,
-            at,
-            "annuity purchases".to_owned(),
-            "a purchase removed: it is from the removed account or cannot be dated",
-        );
-    }
-    for a in &mut s.annuities {
-        ctx.pin(log, &mut a.when, "annuity purchase", "date");
+    // An annuity purchase from the account and a conversion from or to it go, since the account is their subject.
+    for (n, mut a) in std::mem::take(&mut s.annuities).into_iter().enumerate() {
+        let item = format!("annuity purchase #{} from {:?}", n + 1, a.from);
+        if t.account(&a.from) {
+            note(log, at, item, "removed: it is from the removed account");
+            continue;
+        }
+        ctx.pin(log, &mut a.when, &item, "date");
         if a.survivor.as_ref().is_some_and(|(p, _)| t.person(p)) {
             a.survivor = None;
-            note(log, at, "annuity purchase".to_owned(), "survivor cleared");
+            note(log, at, item, "survivor cleared");
         }
+        s.annuities.push(a);
     }
-    let n = s.conversions.len();
-    s.conversions.retain(|c| !t.account(&c.from) && !t.account(&c.to) && ctx.fixable(&[&c.start, &c.end]));
-    if s.conversions.len() != n {
-        note(
-            log,
-            at,
-            "conversions".to_owned(),
-            "a conversion removed: it is from or to the removed account or cannot be dated",
-        );
-    }
-    for c in &mut s.conversions {
-        ctx.pin(log, &mut c.start, "conversion", "start");
-        ctx.pin(log, &mut c.end, "conversion", "end");
+    for (n, mut c) in std::mem::take(&mut s.conversions).into_iter().enumerate() {
+        let item = format!("conversion #{} from {:?} to {:?}", n + 1, c.from, c.to);
+        if t.account(&c.from) || t.account(&c.to) {
+            note(log, at, item, "removed: it is from or to the removed account");
+            continue;
+        }
+        ctx.pin(log, &mut c.start, &item, "start");
+        ctx.pin(log, &mut c.end, &item, "end");
         if c.pay_tax_from.as_deref().is_some_and(|a| t.account(a)) {
             c.pay_tax_from = None;
-            note(log, at, "conversion".to_owned(), "tax account cleared: it is paid through the drawdown order");
+            note(log, at, item.clone(), "tax account cleared: it is paid through the drawdown order");
         }
         if let ConversionRule::FillTarget { person, .. } = &mut c.rule
             && person.as_deref().is_some_and(|p| t.person(p))
         {
             *person = None;
-            note(log, at, "conversion".to_owned(), "person cleared: it fills for the household");
+            note(log, at, item, "person cleared: it fills for the household");
         }
+        s.conversions.push(c);
     }
-    if let SpendingRule::Guardrail { measure: GuardrailMeasure::WithdrawalRate { until }, .. } = &mut s.spending_rule
-        && until.as_ref().is_some_and(|b| t.boundary(b))
-    {
-        *until = None;
-        note(log, at, "spending rule".to_owned(), "the end of the withdrawal-rate measure cleared");
-    }
-    let n = s.stress.len();
-    s.stress.retain(|x| match &x.start {
-        StressStart::Boundary(b) => ctx.fixable(&[b]),
-        StressStart::Offset(_) => true,
-    });
-    if s.stress.len() != n {
-        note(
-            log,
-            at,
-            "stress tests".to_owned(),
-            "a test removed: its start needs the removed item and cannot be worked out",
-        );
+    if let SpendingRule::Guardrail { measure: GuardrailMeasure::WithdrawalRate { until }, .. } = &mut s.spending_rule {
+        ctx.pin_optional(log, until, "spending rule", "the end of the withdrawal-rate measure");
     }
     for x in &mut s.stress {
         if let StressStart::Boundary(b) = &mut x.start {
@@ -737,19 +872,13 @@ fn scenario(s: &mut Scenario, t: &Target, shared_scaling: &[(String, String)], o
     }
     // Contributions keep their dates; those to a removed account went with its policy.
     for (account, policy) in &mut s.accounts {
-        let item = format!("contributions to {account:?}");
-        let n = policy.contributions.len() + policy.one_time.len();
-        policy.contributions.retain(|c| ctx.fixable(&[&c.start, &c.end]));
-        policy.one_time.retain(|c| ctx.fixable(&[&c.date]));
-        if policy.contributions.len() + policy.one_time.len() != n {
-            note(log, at, item.clone(), "removed: their dates need the removed item and cannot be worked out");
-        }
         for c in &mut policy.contributions {
+            let item = format!("contribution {:?} to {account:?}", c.id);
             ctx.pin(log, &mut c.start, &item, "start");
             ctx.pin(log, &mut c.end, &item, "end");
         }
         for c in &mut policy.one_time {
-            ctx.pin(log, &mut c.date, &item, "date");
+            ctx.pin(log, &mut c.date, &format!("one-time contribution {:?} to {account:?}", c.id), "date");
         }
     }
 }

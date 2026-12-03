@@ -393,5 +393,16 @@ pub fn call(session: &Session, name: &str, args: Value) -> Result<Value, OpError
 /// As [`call`], and [`OpError::Cancelled`] when `control` is cancelled before the run ends.
 pub fn call_with(session: &Session, name: &str, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let op = find(name).ok_or_else(|| OpError::UnknownOp(name.to_owned()))?;
-    (op.run)(session, args, control)
+    session::clear_skipped();
+    let mut result = (op.run)(session, args, control)?;
+    let skipped = session::take_skipped();
+    if !skipped.is_empty()
+        && let Some(map) = result.as_object_mut()
+    {
+        let slot = map.entry("warnings").or_insert_with(|| Value::Array(Vec::new()));
+        if let Some(list) = slot.as_array_mut() {
+            list.extend(skipped);
+        }
+    }
+    Ok(result)
 }

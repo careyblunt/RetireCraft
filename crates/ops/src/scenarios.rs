@@ -61,13 +61,20 @@ pub const SET_MOVES: &str = "set_moves";
 
 /// The scenario `id` of `h`, for change.
 pub(crate) fn scenario_mut<'a>(h: &'a mut Household, id: &str) -> Result<&'a mut Scenario, OpError> {
+    if !h.scenarios.iter().any(|s| s.id == id) {
+        return Err(no_scenario(h, id));
+    }
+    h.scenarios.iter_mut().find(|s| s.id == id).ok_or_else(|| no_scenario_of(id))
+}
+
+/// The error for a scenario `id` that `h` does not have.
+pub(crate) fn no_scenario(h: &Household, id: &str) -> OpError {
     let known: Vec<String> = h.scenarios.iter().map(|s| s.id.clone()).collect();
-    let household = h.id.clone();
-    h.scenarios.iter_mut().find(|s| s.id == id).ok_or_else(|| OpError::NoScenario {
-        household,
-        scenario: id.to_owned(),
-        known: known.join(", "),
-    })
+    OpError::NoScenario { household: h.id.clone(), scenario: id.to_owned(), known: known.join(", ") }
+}
+
+fn no_scenario_of(id: &str) -> OpError {
+    OpError::BadArgs(format!("there is no scenario with the id {id:?}"))
 }
 
 #[derive(Deserialize)]
@@ -191,11 +198,7 @@ pub fn rename_scenario(session: &Session, args: Value, _: Option<&RunControl>) -
 pub fn delete_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let DeleteScenario { household, id, confirm } = parse(args)?;
     remove_or_preview(session, DELETE_SCENARIO, &household, ("scenario", &id), confirm, |h| {
-        let at = h
-            .scenarios
-            .iter()
-            .position(|s| s.id == id)
-            .ok_or_else(|| OpError::BadArgs(format!("there is no scenario with the id {id:?}")))?;
+        let at = h.scenarios.iter().position(|s| s.id == id).ok_or_else(|| no_scenario(h, &id))?;
         let gone = h.scenarios.remove(at);
         Ok(vec![Change {
             scenario: Some(gone.id.clone()),
@@ -257,8 +260,9 @@ pub fn update_stream(session: &Session, args: Value, _: Option<&RunControl>) -> 
 pub fn remove_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let RemoveStream { household, scenario, id, confirm } = parse(args)?;
     let target = Target::Stream { scenario, id: id.clone() };
-    let dates = cascade::Dates::of(session, &household);
+    let figs = cascade::load_figs(session, &household);
     remove_or_preview(session, REMOVE_STREAM, &household, ("stream", &id), confirm, |h| {
+        let dates = cascade::Dates::from(h, figs);
         cascade::remove(h, target, &dates)
     })
 }
@@ -399,40 +403,57 @@ pub fn remove_stream_schema() -> Value {
     schema
 }
 /// The schema of a `set_*` operation that replaces the scenario's `key`.
-pub fn set_schema(key: &str, what: &str) -> Value {
-    base(json!({"scenario": scenario_id(), key: {"description": what}}), &["household", "scenario", key])
+pub fn set_schema(key: &str, kind: Value, what: &str) -> Value {
+    base(json!({"scenario": scenario_id(), key: {"type": kind, "description": what}}), &["household", "scenario", key])
 }
 
 /// The schema of `set_assumptions`.
 pub fn set_assumptions_schema() -> Value {
     set_schema(
         "assumptions",
+        json!("object"),
         "The assumptions as stored: inflation, returns, volatility, shape, correlation, surplus rule and survivor factor.",
     )
 }
 /// The schema of `set_drawdown`.
 pub fn set_drawdown_schema() -> Value {
-    set_schema("drawdown", "The drawdown policy as stored: `Proportional`, or `Phased` with its phases.")
+    set_schema(
+        "drawdown",
+        json!(["object", "string"]),
+        "The drawdown policy as stored: `Proportional`, or `Phased` with its phases.",
+    )
 }
 /// The schema of `set_conversions`.
 pub fn set_conversions_schema() -> Value {
-    set_schema("conversions", "The scenario's whole list of conversion policies, replacing it; empty for none.")
+    set_schema(
+        "conversions",
+        json!("array"),
+        "The scenario's whole list of conversion policies, replacing it; empty for none.",
+    )
 }
 /// The schema of `set_spending_rule`.
 pub fn set_spending_rule_schema() -> Value {
-    set_schema("spending_rule", "The spending rule as stored: `None`, or a `Guardrail`.")
+    set_schema("spending_rule", json!(["object", "string"]), "The spending rule as stored: `None`, or a `Guardrail`.")
 }
 /// The schema of `set_stress`.
 pub fn set_stress_schema() -> Value {
-    set_schema("stress", "The scenario's whole list of stress tests, replacing it; empty for none.")
+    set_schema("stress", json!("array"), "The scenario's whole list of stress tests, replacing it; empty for none.")
 }
 /// The schema of `set_annuity_purchases`.
 pub fn set_annuity_purchases_schema() -> Value {
-    set_schema("annuities", "The scenario's whole list of annuity purchases, replacing it; empty for none.")
+    set_schema(
+        "annuities",
+        json!("array"),
+        "The scenario's whole list of annuity purchases, replacing it; empty for none.",
+    )
 }
 /// The schema of `set_moves`.
 pub fn set_moves_schema() -> Value {
-    set_schema("moves", "The scenario's whole list of moves between regions, replacing it; empty to stay put.")
+    set_schema(
+        "moves",
+        json!("array"),
+        "The scenario's whole list of moves between regions, replacing it; empty to stay put.",
+    )
 }
 
 /// The schema of `set_scenario_pack`.
