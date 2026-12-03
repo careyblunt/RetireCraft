@@ -7,7 +7,7 @@ use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::household::{Household, compose};
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::sim::{PreparedRun, prepare_run};
-use retirecraft_core::{FiguresTimeline, Jurisdiction, Label, LabelArg, Warning};
+use retirecraft_core::{FiguresTimeline, Jurisdiction, Label, Warning};
 use retirecraft_money::Currency;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -86,15 +86,10 @@ fn prepare(session: &Session, household: &str, scenario: &str) -> Result<(Figs, 
     Ok((figs, prepared))
 }
 
-/// A label as ops gives it (#102): `{key, args, text}`, where `text` is the English rendering, with dates as ISO
-/// `yyyy-mm-dd` and money rounded to the currency's minor unit with its code.
-pub fn label_out(label: &Label, currency: &Currency) -> Value {
-    let digits = i32::from(currency.minor_digits());
-    let text = label.render(|arg| match arg {
-        LabelArg::Money(amount) => format!("{} {}", round(*amount, digits), currency.code()),
-        other => other.plain(),
-    });
-    json!({ "key": label.key, "args": label.args, "text": text })
+/// A label as ops gives it (#102): `{key, args, text}`, where `text` is the English rendering, each argument as
+/// `LabelArg::plain` gives it (dates as ISO `yyyy-mm-dd`).
+pub fn label_out(label: &Label) -> Value {
+    json!({ "key": label.key, "args": label.args, "text": label.english() })
 }
 
 /// `list_milestones`: the dated ages the pack sets for each person, each label as `{key, args, text}`.
@@ -106,13 +101,10 @@ pub fn list_milestones(session: &Session, args: Value, _: Option<&RunControl>) -
         .milestones(p.run.plan(), &figs.figures)
         .iter()
         .map(|m| {
-            let changes: Vec<Value> = m
-                .changes
-                .iter()
-                .map(|c| json!({ "when": c.when, "label": label_out(&c.label, &p.currency) }))
-                .collect();
+            let changes: Vec<Value> =
+                m.changes.iter().map(|c| json!({ "when": c.when, "label": label_out(&c.label) })).collect();
             json!({
-                "who": m.who, "code": m.code, "when": m.when, "label": label_out(&m.label, &p.currency),
+                "who": m.who, "code": m.code, "when": m.when, "label": label_out(&m.label),
                 "citation": m.citation, "changes": changes,
             })
         })

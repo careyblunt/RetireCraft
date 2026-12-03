@@ -78,3 +78,47 @@ fn explain_year_carries_the_warnings_that_are_about_the_whole_run() {
         assert_eq!(out["pack_state_real"], json!(false));
     }
 }
+
+/// The scopes of the targets `list_targets` gives (#106): the pack's per-person default with no plan, a single filer's
+/// plan the same, and a household's own under joint filing (us.md §15.1).
+#[test]
+fn listed_targets_are_the_default_without_a_plan_and_the_household_s_under_joint_filing() {
+    let session = Session::without_store();
+    let single = household();
+    let mut couple = household();
+    couple.id = "us-couple".to_owned();
+    couple.people.push(
+        serde_json::from_value(json!({
+            "id": "bob", "name": "Bob", "birth": { "year": 1962, "month": 3, "day": 2 }, "pack": {}
+        }))
+        .unwrap(),
+    );
+    let ann = couple.scenarios[0].people["ann"].clone();
+    couple.scenarios[0].people.insert("bob".to_owned(), ann);
+    couple.scenarios[0].pack = retirecraft_core::PackData(json!({ "filing_status": "married_filing_jointly" }));
+    session.hold(single).unwrap();
+    session.hold(couple).unwrap();
+
+    let scopes = |args: serde_json::Value| -> Vec<String> {
+        let listed = call(&session, "list_targets", args).unwrap();
+        let targets = listed["targets"].as_array().unwrap().clone();
+        assert!(!targets.is_empty(), "{listed}");
+        targets.iter().map(|t| t["scope"].as_str().unwrap().to_owned()).collect()
+    };
+    let default = scopes(json!({ "pack": "us" }));
+    assert!(default.iter().all(|s| s == "Person"), "{default:?}");
+    let alone = scopes(json!({ "household": "us-test", "scenario": "base" }));
+    assert_eq!(alone, default, "a single filer's plan keeps the default");
+    let joint = scopes(json!({ "household": "us-couple", "scenario": "base" }));
+    assert!(joint.iter().all(|s| s == "Household") && joint.len() == default.len(), "{joint:?}");
+
+    // A plan that can't be prepared gives the code the other operations give.
+    let missing = call(&session, "list_targets", json!({ "household": "us-couple", "scenario": "nope" })).unwrap_err();
+    assert_eq!(missing.code(), "scenario_not_found");
+    let pairs =
+        call(&session, "list_conversion_pairs", json!({ "household": "us-couple", "scenario": "base" })).unwrap();
+    assert_eq!(
+        pairs["conversion_pairs"],
+        call(&session, "list_conversion_pairs", json!({ "pack": "us" })).unwrap()["conversion_pairs"]
+    );
+}

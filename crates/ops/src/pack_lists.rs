@@ -1,8 +1,11 @@
-//! What a pack offers a scenario's drawdown and conversions, asked of the pack itself with no household (docs/07
-//! §9.2, #106): the targets a phase or conversion may fill, and the conversion pairs. They are the lists a prepared
-//! run's rules give, so a form can offer them before anything is projected. They change nothing.
+//! What a pack offers a scenario's drawdown and conversions (docs/07 §9.2, #106): the targets a phase or conversion
+//! may fill, and the conversion pairs. Asked of the pack alone, with no household, they are the pack's defaults, so a
+//! form can offer them before anything is projected; a plan may change them (a US couple filing jointly fills each
+//! target as a household). Asked with a household and a scenario, they are what that scenario's prepared rules give.
+//! They change nothing.
 
-use retirecraft_core::Jurisdiction;
+use retirecraft_core::model::price_level::PriceLevel;
+use retirecraft_core::{ConversionSpec, Jurisdiction, TargetSpec};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -10,6 +13,7 @@ use crate::edit::parse;
 use crate::error::OpError;
 use crate::packs::pack;
 use crate::project::RunControl;
+use crate::queries::{Figs, prepare_in};
 use crate::session::Session;
 
 /// `list_targets`.
@@ -19,44 +23,87 @@ pub const LIST_CONVERSION_PAIRS: &str = "list_conversion_pairs";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OfPack {
-    pack: String,
+struct Args {
+    #[serde(default)]
+    pack: Option<String>,
     #[serde(default)]
     tax_year: Option<i32>,
+    #[serde(default)]
+    household: Option<String>,
+    #[serde(default)]
+    scenario: Option<String>,
 }
 
-/// The pack and the tax year asked about: the one given, else the pack's latest year of built-in figures.
-fn pack_and_year(args: Value) -> Result<(&'static dyn Jurisdiction, i32), OpError> {
-    let a: OfPack = parse(args)?;
-    let found = pack(&a.pack).ok_or(OpError::UnknownPack(a.pack))?;
-    let year = match a.tax_year {
+/// What the lists are read from.
+struct Listed {
+    pack: &'static dyn Jurisdiction,
+    tax_year: i32,
+    /// The scenario's prepared lists, when a household and a scenario were given.
+    planned: Option<(Vec<TargetSpec>, Vec<ConversionSpec>)>,
+}
+
+fn listed(session: &Session, args: Value) -> Result<Listed, OpError> {
+    let a: Args = parse(args)?;
+    let (found, planned) = match (&a.household, &a.scenario) {
+        (None, None) => {
+            let id = a.pack.ok_or_else(|| OpError::BadArgs("pass `pack`, or `household` and `scenario`".to_owned()))?;
+            (pack(&id).ok_or(OpError::UnknownPack(id))?, None)
+        }
+        (Some(household), Some(scenario)) => {
+            let h = session.household(household)?;
+            if let Some(id) = a.pack.as_ref().filter(|id| **id != h.jurisdiction.pack) {
+                return Err(OpError::BadArgs(format!(
+                    "the household plans under the pack {:?}, not {id:?}",
+                    h.jurisdiction.pack
+                )));
+            }
+            let figs = Figs::load(session, &h.jurisdiction.pack)?;
+            let prepared = prepare_in(&h, scenario, &figs)?;
+            let plan = prepared.run.plan();
+            let prices = PriceLevel::Constant(plan.assumptions.inflation);
+            let rules = figs.jurisdiction.prepare(plan, &figs.figures, &prices).map_err(OpError::Invalid)?;
+            (figs.jurisdiction, Some((rules.targets().to_vec(), rules.conversions().to_vec())))
+        }
+        _ => return Err(OpError::BadArgs("`household` and `scenario` are given together".to_owned())),
+    };
+    let tax_year = match a.tax_year {
         Some(year) => year,
         None => found.figures().built_in_years().iter().max().copied().ok_or_else(|| {
             OpError::BadArgs("the pack has no built-in figures to take a tax year from: pass `tax_year`".to_owned())
         })?,
     };
-    Ok((found, year))
+    Ok(Listed { pack: found, tax_year, planned })
 }
 
 /// `list_targets`: the bands and allowances a drawdown phase or conversion may fill (§7.4).
-pub fn list_targets(_: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let (pack, year) = pack_and_year(args)?;
-    Ok(json!({ "pack": pack.id(), "tax_year": year, "targets": pack.targets(year) }))
+pub fn list_targets(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let l = listed(session, args)?;
+    let targets = match l.planned {
+        Some((targets, _)) => targets,
+        None => l.pack.targets(l.tax_year),
+    };
+    Ok(json!({ "pack": l.pack.id(), "tax_year": l.tax_year, "targets": targets }))
 }
 
 /// `list_conversion_pairs`: the kinds money may be converted from and to (§7.8).
-pub fn list_conversion_pairs(_: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let (pack, year) = pack_and_year(args)?;
-    Ok(json!({ "pack": pack.id(), "tax_year": year, "conversion_pairs": pack.conversion_pairs(year) }))
+pub fn list_conversion_pairs(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let l = listed(session, args)?;
+    let pairs = match l.planned {
+        Some((_, pairs)) => pairs,
+        None => l.pack.conversion_pairs(l.tax_year),
+    };
+    Ok(json!({ "pack": l.pack.id(), "tax_year": l.tax_year, "conversion_pairs": pairs }))
 }
 
 /// The schema of `list_targets` and `list_conversion_pairs`.
 pub fn of_pack_schema() -> Value {
     json!({
-        "type": "object", "additionalProperties": false, "required": ["pack"],
+        "type": "object", "additionalProperties": false,
         "properties": {
-            "pack": {"type": "string", "description": "The pack's id, such as a household's `jurisdiction.pack`."},
-            "tax_year": {"type": "integer", "description": "The year the tax year starts in; the pack's latest year of built-in figures when left out."}
+            "pack": {"type": "string", "description": "The pack's id. Without a household, the list is the pack's default, which a plan may change. Needed unless `household` and `scenario` are given."},
+            "tax_year": {"type": "integer", "description": "The year the tax year starts in; the pack's latest year of built-in figures when left out."},
+            "household": {"type": "string", "description": "A household's id, with `scenario`: the list that scenario's plan gives."},
+            "scenario": {"type": "string", "description": "The scenario's id, with `household`."}
         }
     })
 }

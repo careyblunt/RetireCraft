@@ -79,4 +79,5 @@ fn the_targets_and_conversion_pairs_without_a_plan_are_the_prepared_rules_own() 
     let year = pack.fiscal_year().tax_year_of(p.start);
     assert_eq!(pack.targets(year), rules.targets());
     assert_eq!(pack.conversion_pairs(year), rules.conversions());
+    assert!(!rules.targets().is_empty(), "the comparison is of something");
 }
