@@ -349,3 +349,20 @@ fn year_to_date_facts_for_a_whole_year_are_ignored_with_a_warning() {
     let c = ctx(2026, &who, &state);
     assert!(close(rules.tax(&c, &income(&[])).total, 0.0), "the interest is not counted");
 }
+
+#[test]
+fn a_loss_carried_in_from_before_the_plan_is_used_in_its_first_year() {
+    let mut p = plan(&household(&[person("ann", (1980, 6, 15))], Some("ca"), Vec::new(), single()));
+    if let Some(first) = p.people.first_mut() {
+        first.person.pack = PackData(json!({ "capital_loss_carryforward": 8_000.0 }));
+    }
+    let rules = rules(&p);
+    let mut state = rules.initial_state();
+    assert!(close(carried(&rules, &state, "ann"), 8_000.0));
+    let parts = income(&[("ann", Character::PensionTaxable, 50_000.0)]);
+    // G = −8,000: 3,000 is allowed, so tax is lower than without it, and 5,000 is carried on.
+    let plain = rules_for(&[person("ann", (1980, 6, 15))], single());
+    assert!(tax(&rules, &state, 2026, &["ann"], &parts) < tax(&plain, &plain.initial_state(), 2026, &["ann"], &parts));
+    end_year(&rules, &mut state, 2026, &["ann"], &parts);
+    assert!(close(carried(&rules, &state, "ann"), 5_000.0));
+}

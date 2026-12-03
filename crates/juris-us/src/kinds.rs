@@ -94,6 +94,9 @@ pub const MAIN_HOME_TESTS_MET: &str = "main_home_tests_met";
 /// Property fact: held for investment or rental, so a loss on its sale counts (us.md §13.3, §9 Q25).
 pub const INVESTMENT_OR_RENTAL: &str = "investment_or_rental";
 
+/// Person fact: a net capital loss carried in from before the plan starts (us.md §13.1).
+pub const CAPITAL_LOSS_CARRYFORWARD: &str = "capital_loss_carryforward";
+
 /// Person fact: what the year has already brought, for a plan that starts part way through it
 /// (docs/07 §7.7, us.md §3.8 "Stub period"). A group; each field in it is optional.
 pub const YEAR_TO_DATE: &str = "year_to_date";
@@ -304,6 +307,12 @@ pub fn person_fields() -> FieldSet {
                  IRA, while you work. It decides whether a traditional IRA contribution's deduction is limited \
                  by income. A year with money paid into such a plan for you always counts, whatever you choose; \
                  a 457(b) doesn't count.",
+            ),
+            field(
+                CAPITAL_LOSS_CARRYFORWARD,
+                "Capital loss carried forward to the plan's first year",
+                money(),
+                "A net capital loss from earlier years that your last tax return carries forward, as a positive                  amount. On a joint return, enter the couple's amount once, for either of you.",
             ),
             FieldSpec {
                 name: YEAR_TO_DATE,

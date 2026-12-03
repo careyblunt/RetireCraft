@@ -193,6 +193,7 @@ impl UsPack {
         let mut facts = PlanFacts { first_tax_year, ..PlanFacts::default() };
         let mut people = BTreeMap::new();
         let mut notes_ignored: Vec<String> = Vec::new();
+        let mut carry_in: Vec<(String, f64)> = Vec::new();
         let stub = plan.start.month != FISCAL_YEAR.start_month;
         let mut year_to_date: BTreeMap<String, YearToDate> = BTreeMap::new();
         for (i, p) in plan.people.iter().enumerate() {
@@ -204,6 +205,10 @@ impl UsPack {
             // us.md §11.4: an active participant for the IRA deduction, where the person says.
             if let Some(active) = person.as_ref().and_then(|f| f.flag(ACTIVE_PARTICIPANT)) {
                 facts.active_participant.insert(p.person.id.clone(), active);
+            }
+            // us.md §13.1: a loss carried in from before the plan.
+            if let Some(carry) = person.as_ref().and_then(|f| f.number(kinds::CAPITAL_LOSS_CARRYFORWARD)) {
+                carry_in.push((p.person.id.clone(), carry));
             }
             // docs/07 §7.7, us.md §3.8: what the first year has already brought.
             if let Some(Read::Group(g)) = person.as_ref().and_then(|f| f.0.get(YEAR_TO_DATE)) {
@@ -237,6 +242,7 @@ impl UsPack {
         }
 
         let mut initial = UsState::default();
+        initial.loss_carry.extend(carry_in.into_iter().filter(|(_, c)| *c > 0.0));
         let mut notes = RunNotes { year_to_date_ignored: notes_ignored, ..RunNotes::default() };
         let mut rmd_due_first_year = false;
         for (i, a) in plan.accounts.iter().enumerate() {
