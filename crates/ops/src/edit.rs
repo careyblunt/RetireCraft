@@ -12,7 +12,8 @@
 //! item (§5.2's cascade).
 
 use retirecraft_core::Jurisdiction;
-use retirecraft_core::model::account::{Account, AccountPolicy};
+use retirecraft_core::YearMonth;
+use retirecraft_core::model::account::{Account, AccountPolicy, Observation, ObservationSource};
 use retirecraft_core::model::dependant::Dependant;
 use retirecraft_core::model::household::{Entitlement, EntitlementPolicy, Household, PersonPolicy};
 use retirecraft_core::model::person::Person;
@@ -47,6 +48,12 @@ pub const REMOVE_ACCOUNT: &str = "remove_account";
 pub const ADD_ENTITLEMENT: &str = "add_entitlement";
 /// `update_entitlement`.
 pub const UPDATE_ENTITLEMENT: &str = "update_entitlement";
+/// `list_kinds`.
+pub const LIST_KINDS: &str = "list_kinds";
+/// `record_balance`.
+pub const RECORD_BALANCE: &str = "record_balance";
+/// `list_balances`.
+pub const LIST_BALANCES: &str = "list_balances";
 /// `remove_entitlement`.
 pub const REMOVE_ENTITLEMENT: &str = "remove_entitlement";
 
@@ -351,6 +358,122 @@ pub fn remove_entitlement(session: &Session, args: Value, _: Option<&RunControl>
         Ok(())
     })?;
     Ok(added(&args.id))
+}
+
+// ---- kinds and balances ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OnlyHousehold {
+    household: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordBalance {
+    household: String,
+    account: String,
+    as_of: YearMonth,
+    balance: f64,
+    #[serde(default)]
+    cost_basis: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListBalances {
+    household: String,
+    #[serde(default)]
+    account: Option<String>,
+}
+
+/// `list_kinds`: the account and entitlement kinds of the household's pack, with their field schemas (§9.2).
+pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let OnlyHousehold { household } = parse(args)?;
+    let h = session.household(&household)?;
+    let pack = pack_of(&h).ok_or_else(|| OpError::UnknownPack(h.jurisdiction.pack.clone()))?;
+    Ok(json!({
+        "pack": pack.id(),
+        "account_kinds": pack.kinds(),
+        "entitlement_kinds": pack.entitlement_kinds(),
+    }))
+}
+
+/// `record_balance`: one observation on an account; an observation of the same month is replaced.
+pub fn record_balance(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let a: RecordBalance = parse(args)?;
+    session.edit(RECORD_BALANCE, &a.household, |h| {
+        let account = h
+            .accounts
+            .iter_mut()
+            .find(|x| x.id == a.account)
+            .ok_or_else(|| OpError::BadArgs(format!("there is no account with the id {:?}", a.account)))?;
+        let observation = Observation {
+            as_of: a.as_of,
+            balance: a.balance,
+            cost_basis: a.cost_basis,
+            source: ObservationSource::Manual,
+        };
+        match account.observations.iter_mut().find(|o| o.as_of == a.as_of) {
+            Some(slot) => *slot = observation,
+            None => account.observations.push(observation),
+        }
+        Ok(())
+    })?;
+    Ok(json!({ "account": a.account, "as_of": a.as_of }))
+}
+
+/// `list_balances`: the observations of one account, or of every account, oldest first.
+pub fn list_balances(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let a: ListBalances = parse(args)?;
+    let h = session.household(&a.household)?;
+    if let Some(id) = &a.account
+        && !h.accounts.iter().any(|x| &x.id == id)
+    {
+        return Err(OpError::BadArgs(format!("there is no account with the id {id:?}")));
+    }
+    let mut rows = Vec::new();
+    for account in h.accounts.iter().filter(|x| a.account.as_ref().is_none_or(|id| &x.id == id)) {
+        let mut observations = account.observations.clone();
+        observations.sort_by_key(|o| o.as_of);
+        for o in observations {
+            rows.push(
+                json!({ "account": account.id, "as_of": o.as_of, "balance": o.balance, "cost_basis": o.cost_basis }),
+            );
+        }
+    }
+    Ok(json!({ "currency": h.currency, "balances": rows }))
+}
+
+/// The schema of `list_kinds`.
+pub fn list_kinds_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["household"],
+        "properties": {"household": {"type": "string", "description": "The household's id; its pack's kinds are listed."}}
+    })
+}
+/// The schema of `record_balance`.
+pub fn record_balance_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["household", "account", "as_of", "balance"],
+        "properties": {
+            "household": {"type": "string", "description": "The household's id."},
+            "account": {"type": "string", "description": "The account's id."},
+            "as_of": {"type": "object", "description": "The month the balance describes: {year, month}."},
+            "balance": {"type": "number", "description": "The balance, in the household's currency."},
+            "cost_basis": {"type": "number", "description": "The cost basis, for an account whose role has one."}
+        }
+    })
+}
+/// The schema of `list_balances`.
+pub fn list_balances_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["household"],
+        "properties": {
+            "household": {"type": "string", "description": "The household's id."},
+            "account": {"type": "string", "description": "One account's id; every account when left out."}
+        }
+    })
 }
 
 // ---- schemas ----

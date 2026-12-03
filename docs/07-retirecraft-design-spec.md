@@ -1061,7 +1061,14 @@ This is the mechanism behind P5.
 | Figures | `list_figures` (built-in and user, with year, source and edited flag), `get_figures`, `check_figures` (validate a user file), `reset_figures` |
 | Import | `import_history` (a returns CSV). The CashCraft and eelozano imports come after 1.0 (§10, §8.3). |
 | Export | `export_csv` (projection table), `export_report` (printable HTML or PDF; PDF after 1.0), `export_household` (copy the YAML file) |
+| Session | `undo`, `redo`, `save` (§9.1: the journal's two replays, and the write of changed households to the data root; `save` takes an optional `household`) |
 | App | `about` (version, engine version, packs, figure years), `updates` (check only) |
+
+**Argument shapes (people, dependants, accounts, entitlements; #85).** Every operation takes `household` (the id).
+- `add_person`, `update_person`: `person` (the whole item as stored); `add_person` also takes `policy` (`retirement`, `life_expectancy_age`), required when the household has scenarios, and gives it to each. `add_dependant`, `update_dependant`: `dependant`. `add_account`, `update_account`: `account`; its `role` is set from its kind. `add_entitlement`, `update_entitlement`: `entitlement`. Each returns `{id}`; `update_*` replaces the item with that id.
+- `remove_person`, `remove_dependant`, `remove_account`, `remove_entitlement`: `id` and `confirm: true`. They remove the item's scenario policies, and are refused with `invalid_plan` listing each reference while a stream, event or drawdown stack still refers to the item (the cascade of §5.2 comes with #86).
+- `record_balance`: `account`, `as_of` (a month), `balance`, optional `cost_basis`; replaces the observation of that month. `list_balances`: optional `account`; gives `{currency, balances: [{account, as_of, balance, cost_basis}]}`. `list_kinds`: gives `{pack, account_kinds, entitlement_kinds}`.
+- `undo`, `redo`: no arguments; give `{operation, household}`, or `nothing_to_undo` / `nothing_to_redo`. A new write clears redo. `save`: optional `household`; gives `{saved: [{household, written, warnings}]}`.
 
 ### 9.3 `retirecraft-cli` (RFC-0018)
 - Subcommands mirror the groups above, for example `retirecraft-cli project --household "Ours" --scenario "Retire at 60" --real`, `retirecraft-cli scenario clone …` and `retirecraft-cli figures check file.yaml`.

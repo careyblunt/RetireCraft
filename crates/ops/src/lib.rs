@@ -101,6 +101,24 @@ pub const OPERATIONS: &[Op] = &[
         run: edit::remove_account,
     },
     Op {
+        name: edit::LIST_KINDS,
+        description: "List the account and entitlement kinds the household's pack offers, with the fields each takes.",
+        schema: edit::list_kinds_schema,
+        run: edit::list_kinds,
+    },
+    Op {
+        name: edit::RECORD_BALANCE,
+        description: "Record one balance (an observation) on an account for a month; one already recorded for that month is replaced. Can be undone.",
+        schema: edit::record_balance_schema,
+        run: edit::record_balance,
+    },
+    Op {
+        name: edit::LIST_BALANCES,
+        description: "List the recorded balances of one account, or of every account, oldest first.",
+        schema: edit::list_balances_schema,
+        run: edit::list_balances,
+    },
+    Op {
         name: edit::ADD_ENTITLEMENT,
         description: "Add an entitlement (a right to future income, such as a state pension), owned by one person, of one of the pack's kinds. Can be undone.",
         schema: edit::add_entitlement_schema,

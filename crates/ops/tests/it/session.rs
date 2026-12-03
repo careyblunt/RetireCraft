@@ -233,3 +233,44 @@ fn a_household_held_in_memory_is_never_saved() {
     let error = call(&session(), "save", json!({"household": sample::ID})).unwrap_err();
     assert!(matches!(error, OpError::NoDataRoot), "{error}");
 }
+
+#[test]
+fn recording_a_balance_is_journalled_replaces_its_month_and_is_listed() {
+    let session = session();
+    let before = household(&session);
+    let month = json!({"year": 2026, "month": 6});
+    let record = |balance: f64| {
+        call(
+            &session,
+            "record_balance",
+            json!({"household": sample::ID, "account": "pension", "as_of": month, "balance": balance}),
+        )
+    };
+    record(1000.0).unwrap();
+    record(2000.0).unwrap();
+    let listed = call(&session, "list_balances", json!({"household": sample::ID, "account": "pension"})).unwrap();
+    let rows = listed["balances"].as_array().unwrap();
+    let in_month: Vec<_> = rows.iter().filter(|r| r["as_of"] == month).collect();
+    assert_eq!(in_month.len(), 1, "one observation a month");
+    assert_eq!(in_month[0]["balance"], 2000.0);
+    assert!(rows.windows(2).all(|w| w[0]["as_of"]["year"].as_i64() <= w[1]["as_of"]["year"].as_i64()));
+    let bad = call(
+        &session,
+        "record_balance",
+        json!({"household": sample::ID, "account": "nope", "as_of": month, "balance": 1.0}),
+    );
+    assert!(matches!(bad, Err(OpError::BadArgs(_))));
+    call(&session, "undo", json!({})).unwrap();
+    call(&session, "undo", json!({})).unwrap();
+    assert_eq!(household(&session), before);
+}
+
+#[test]
+fn the_pack_s_kinds_are_listed_and_include_those_the_sample_uses() {
+    let listed = call(&session(), "list_kinds", json!({"household": sample::ID})).unwrap();
+    let kinds: Vec<&str> =
+        listed["account_kinds"].as_array().unwrap().iter().filter_map(|k| k["id"].as_str()).collect();
+    for account in &sample::household().unwrap().accounts {
+        assert!(kinds.contains(&account.kind.as_str()), "{kinds:?}");
+    }
+}
