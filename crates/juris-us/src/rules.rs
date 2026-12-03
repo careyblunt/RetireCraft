@@ -1,38 +1,47 @@
 //! The US pack's compiled rules for one plan (docs/07 §6.1). Every hook is a pure function of its
 //! arguments (R3); pack state changes only through [`UsEffects`].
 //!
-//! **What it does.** Filing status, and the survivor's change to single (us.md §2); the Roth
-//! character split before 59½ (§4.4, #66); withdrawals' characters (§4.1); federal income tax
-//! (§3, [`crate::federal`]), with the §72(t) additional tax on the early part of a Roth withdrawal.
+//! **What it does.** Filing status, and the survivor's change to single (us.md §2); federal income
+//! tax (§3, [`crate::federal`]); the account rules (#81): access and the §72(t) additional tax
+//! (§4.3, §4.4), withdrawals' characters (§4.1), required minimum distributions (§5.1–§5.3), Roth
+//! conversions (§5.4), what happens to each account at a death (§6), contributions within their
+//! limits with pre-tax relief and the employer's share (§11, [`crate::contributions`]), the
+//! `PackMaximum` amount (§11.8), the targets a drawdown phase or conversion may fill (§15.1), and a
+//! brokerage account's dividends (§4.1).
 //! **What it does not do yet, and says so** (rule 15): state tax (#83) is not computed, with the
-//! warning [`STATE_TAX_NOT_COMPUTED`]; contribution limits and relief, access and the 10% additional
-//! tax on pre-tax accounts, required distributions, conversions and the §6.2 successions (#81) are
-//! not applied, with [`ACCOUNT_RULES_NOT_APPLIED`]; Social Security (#82) pays nothing, with
+//! warning [`STATE_TAX_NOT_COMPUTED`]; Social Security (#82) pays nothing, with
 //! [`SOCIAL_SECURITY_NOT_PAID`], and benefits entered as income are not taxed, with
-//! [`SOCIAL_SECURITY_NOT_TAXED`]. Each warning is raised once per run, with the run's other
-//! warnings, through `entitlement_streams`.
+//! [`SOCIAL_SECURITY_NOT_TAXED`]. Each simplification of the account rules that bears on the plan
+//! has its own warning (us.md §10). Each run warning is raised once, through
+//! `entitlement_streams`.
 //!
 //! **The #66 approach.** §72(t) charges its 10% on the part of an early withdrawal that is income,
 //! not on the gross, and for a Roth account that part depends on how much basis is left (us.md
 //! §8 U1). So a Roth account stays `Access::Open`, and `characterise` gives the early, taxable part
-//! its own character, [`EARLY_DISTRIBUTION`]: ordinary income on which `tax` (#80) also charges the
+//! its own character, [`EARLY_DISTRIBUTION`]: ordinary income on which `tax` also charges the
 //! additional tax. The basis part is `TaxFree`, and the basis used is an effect, so a second
-//! withdrawal sees what the first left.
+//! withdrawal sees what the first left. A traditional account has no basis in the model (§4.1,
+//! §10), so the whole withdrawal is income and `Access::Penalised { rate: 0.10 }` on the gross is
+//! exact (§4.3).
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use retirecraft_core::model::account::Role;
+use retirecraft_core::model::account::{EmployerRule, Role, StepUp};
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
-    Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackEffects,
-    PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, PropertyUse, Rules, StateLine, Succession,
-    SurvivorChanges, TargetId, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
+    Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackData,
+    PackEffects, PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, PropertyUse, Rules, StateLine, Succession,
+    SurvivorChanges, TargetId, TargetScope, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
 };
 use serde_json::json;
 
+use crate::accounts;
 use crate::federal::{self, ReturnFigures, ReturnIncome};
-use crate::figures::YearFigures;
-use crate::kinds::{PLAN_KINDS, ROTH_KINDS};
+use crate::figures::{BRACKETS_JOINT, BRACKETS_SINGLE, YearFigures};
+use crate::kinds::{
+    self, ANNUITY_SOURCES, GOV_457B, HSA, IRA_RMD_KINDS, PENALISED_KINDS, PLAN_KINDS, RMD_KINDS, ROTH_401K, ROTH_IRA,
+    ROTH_KINDS, SEP_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA,
+};
 use crate::milestones;
 use crate::schema::issue;
 
@@ -47,8 +56,9 @@ pub const STATE_TAX_NOT_COMPUTED: &str = "us.state_tax_not_computed";
 /// the provisional-income rule (us.md §12.7, #82): it is left out of taxable income.
 pub const SOCIAL_SECURITY_NOT_TAXED: &str = "us.social_security_not_taxed";
 /// Raised once a run when the plan starts after January, so its first tax year is a stub whose
-/// bands, deductions and thresholds are scaled by its share of the year (us.md §3.8 "Stub period",
-/// docs/07 §7.7). The pack takes no year-to-date facts yet.
+/// bands, deductions, thresholds and contribution limits are scaled by its share of the year
+/// (us.md §3.8 "Stub period", §11.8, docs/07 §7.7). The pack takes no year-to-date facts yet. The
+/// first year's required distribution is the full year's (§5.3, §9 Q12).
 pub const STUB_YEAR_PRORATED: &str = "us.stub_year_prorated";
 /// Raised for a period whose net capital loss is more than the $3,000 a year allows against other
 /// income: the rest is not carried forward yet (us.md §13.1).
@@ -56,11 +66,9 @@ pub const CAPITAL_LOSS_NOT_CARRIED: &str = "us.capital_loss_not_carried_forward"
 /// Raised when a main home is sold: its gain is left out of income, since the §121 exclusion is
 /// not applied yet (us.md §13.2).
 pub const MAIN_HOME_SALE_NOT_TAXED: &str = "us.main_home_sale_not_taxed";
-/// Raised once a run when the plan has a taxable (brokerage) account: its dividends are not yet
-/// income, since the yield assumption comes with #81 (us.md §4.1).
+/// Raised once a run for each brokerage account with no dividend yield entered: its dividends are
+/// taken as nil (us.md §4.1).
 pub const DIVIDENDS_NOT_MODELLED: &str = "us.dividends_not_modelled";
-/// Raised once a run while the account rules are not applied (#81).
-pub const ACCOUNT_RULES_NOT_APPLIED: &str = "us.account_rules_not_applied";
 /// Raised when a plan has Social Security, which pays nothing yet (#82).
 pub const SOCIAL_SECURITY_NOT_PAID: &str = "us.social_security_not_paid";
 /// Raised for each person born in 1959, whose RMD age is unsettled in law (us.md §5.1, §9 Q1).
@@ -70,9 +78,45 @@ pub const ROTH_BASIS_UNKNOWN: &str = "us.roth_basis_unknown";
 /// Raised when someone dies and no one is left to inherit (never, while the core calls `on_death`
 /// only with a survivor).
 pub const NO_SURVIVOR: &str = "us.no_survivor";
-
 /// A property sold with no basis entered: its basis is taken as zero (us.md §13.2, §9 Q25).
 pub const PROPERTY_BASIS_UNKNOWN: &str = "us.property_basis_unknown";
+
+/// Raised once a run for each account whose first-year required distribution is worked out from
+/// the balance entered, because no 31 December balance was given (us.md §5.3).
+pub const RMD_PRIOR_BALANCE_ESTIMATED: &str = "us.rmd_prior_balance_estimated";
+/// Raised once a run for an owner whose spouse is more than 10 years younger: the Uniform Lifetime
+/// Table is used, not the Joint and Last Survivor Table, which gives a smaller distribution
+/// (us.md §5.2, §9 Q7).
+pub const RMD_JOINT_TABLE_NOT_USED: &str = "us.rmd_joint_table_not_used";
+/// Raised once a run when the plan has a Roth account: the five-year periods are assumed met
+/// (us.md §4.1, §5.4, §10).
+pub const ROTH_FIVE_YEARS_ASSUMED: &str = "us.roth_five_year_periods_assumed_met";
+/// Raised for a Roth 401(k) withdrawal before 59½: its basis comes out first by the Roth IRA's
+/// ordering rule; the pro-rata rule for a designated Roth account (§72(e)(8)) was not read
+/// (us.md §4.4; the Orchestrator's note on #81).
+pub const ROTH_401K_ORDERING_ASSUMED: &str = "us.roth_401k_ordering_assumed";
+/// Raised once a run when the plan has an HSA: every withdrawal is assumed to pay qualified
+/// medical expenses, so none is taxed (us.md §4.2, §9 Q9).
+pub const HSA_WITHDRAWALS_ASSUMED_MEDICAL: &str = "us.hsa_withdrawals_assumed_medical";
+/// Raised once a run when the plan has a SIMPLE IRA: the 25% rate in the first two years of
+/// participation, and the bar on converting in them, are not applied (us.md §4.3, §5.4).
+pub const SIMPLE_FIRST_TWO_YEARS_NOT_MODELLED: &str = "us.simple_ira_first_two_years_not_modelled";
+/// Raised once a run for a SIMPLE IRA whose employer rule is above the statute's 3% match or 2%
+/// non-elective contribution; the amount is credited as asked (us.md §11.3, §9 Q37(d)).
+pub const SIMPLE_EMPLOYER_ABOVE_STATUTE: &str = "us.simple_employer_above_statute";
+/// Raised at a death for each retirement account the survivor treats as their own while under
+/// 59½: as a beneficiary they could withdraw without the 10% additional tax (us.md §6.3, §9 Q16).
+pub const INHERITED_AS_OWN_UNDER_59_HALF: &str = "us.inherited_as_own_under_59_half";
+/// Raised at the end of a year when the settled income would have allowed less IRA contribution
+/// than was made at the start of it; the contribution is not unwound (us.md §11.4, §9 Q21).
+pub const IRA_LIMIT_AFTER_WITHDRAWALS: &str = "us.ira_limit_after_withdrawals";
+/// A `PackMaximum` account's maximum is estimated without some of the period's other planned
+/// contributions that share its limit: their dates couldn't be resolved, or an event scales them
+/// (us.md §11.8).
+pub const PACK_MAXIMUM_ESTIMATED: &str = "us.pack_maximum_estimated";
+/// A person said they are not an active participant, but the year has money into their 401(k),
+/// 403(b), SEP or SIMPLE IRA, so they are one (us.md §11.4 [S42 §219(g)(5)]).
+pub const ACTIVE_PARTICIPANT_OVERRIDDEN: &str = "us.active_participant_overridden";
 
 /// The filing status (us.md §2.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,8 +159,89 @@ impl PersonFacts {
     }
 }
 
+/// HDHP coverage for an HSA (us.md §11.6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coverage {
+    /// Self-only.
+    SelfOnly,
+    /// Family.
+    Family,
+}
+
+/// What the rules read about an account, fixed for the run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccountFacts {
+    /// The owner.
+    pub owner: PersonId,
+    /// The kind.
+    pub kind: KindId,
+    /// The employer's rule, so the match can follow the member's accepted amount (#50) and a
+    /// SEP's limit can be tested (us.md §11.3).
+    pub employer: Option<EmployerRule>,
+    /// A SIMPLE IRA with the higher deferral limit (us.md §11.5).
+    pub higher_limit: bool,
+    /// An HSA's coverage (us.md §11.6).
+    pub coverage: Option<Coverage>,
+    /// Whether the HSA's owner has HDHP coverage (us.md §11.6).
+    pub hdhp: bool,
+    /// A brokerage account's dividend yield, a scenario assumption (us.md §4.1).
+    pub dividend_yield: Option<f64>,
+    /// Whether the scenario pays anything in: recurring, one-time, or from the employer.
+    pub contributions: bool,
+}
+
+/// What the plan says that the rules read, beside the people and figures.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlanFacts {
+    /// Each account's facts.
+    pub accounts: BTreeMap<AccountId, AccountFacts>,
+    /// People whose wages last year were over the Roth catch-up threshold, for the plan's first
+    /// tax year (us.md §11.1).
+    pub prior_wages_over: BTreeSet<PersonId>,
+    /// The plan's first tax year.
+    pub first_tax_year: i32,
+    /// The people who said whether they are active participants for the IRA deduction (us.md
+    /// §11.4); anyone else is one in a year with money into a 401(k), 403(b), SEP or SIMPLE IRA.
+    pub active_participant: BTreeMap<PersonId, bool>,
+    /// The scenario's recurring contributions, in plan order, so `contribution_maximum` can see
+    /// what the period's other requests will take (us.md §11.8).
+    pub planned: Vec<Planned>,
+}
+
+/// A recurring contribution the scenario plans, as the pack reads it to estimate a period's
+/// requests before the core makes them (us.md §11.8).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Planned {
+    /// The account.
+    pub account: AccountId,
+    /// The first month, and the month after the last; or why the pack couldn't resolve them.
+    pub window: Result<(YearMonth, YearMonth), &'static str>,
+    /// How the member's amount is set.
+    pub amount: PlannedAmount,
+    /// Whether an event scales the account's contributions, which the pack can't follow.
+    pub scaled: bool,
+}
+
+/// How a planned contribution's member amount is set (docs/07 §5.3).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlannedAmount {
+    /// A yearly amount: for each tax year, in that year's money.
+    Flat(BTreeMap<i32, f64>),
+    /// A share of the owner's earnings, with its yearly rise from `from`.
+    Percent {
+        /// The share, as a fraction.
+        percent: f64,
+        /// Its yearly rise.
+        step_up: Option<StepUp>,
+        /// The month the rise counts from: the contribution's first month.
+        from: YearMonth,
+    },
+    /// The pack's own maximum.
+    Maximum,
+}
+
 /// What a plan has that the run's warnings speak of.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunNotes {
     /// A Social Security entitlement, which pays nothing yet (#82).
     pub social_security: bool,
@@ -127,8 +252,93 @@ pub struct RunNotes {
     /// A state with an income tax in the plan, at the start or after a move: not computed yet (#83).
     /// False only when every state is one of us.md §17.3's with no tax on wages or retirement income.
     pub state_tax: bool,
-    /// A taxable (brokerage) account, whose dividends are not modelled yet (#81).
-    pub taxable_account: bool,
+    /// Brokerage accounts with no dividend yield entered (us.md §4.1).
+    pub no_dividend_yield: Vec<AccountId>,
+    /// Accounts whose first-year RMD base is the balance entered (us.md §5.3).
+    pub rmd_estimated: Vec<AccountId>,
+    /// Owners of RMD accounts with a spouse more than 10 years younger (us.md §5.2, §9 Q7).
+    pub joint_table: Vec<PersonId>,
+    /// SIMPLE IRAs whose employer rule is above the statute (us.md §11.3).
+    pub simple_employer_above: Vec<AccountId>,
+    /// A Roth account (us.md §10).
+    pub roth: bool,
+    /// An HSA (us.md §4.2).
+    pub hsa: bool,
+    /// A SIMPLE IRA (us.md §4.3).
+    pub simple: bool,
+    /// A stub first year has an RMD due, taken in full: distributions earlier in that year, before
+    /// the plan starts, don't reduce it (us.md §5.3, §9 Q12).
+    pub stub_rmd_due: bool,
+}
+
+/// One person's contributions in one tax year (us.md §11), what each limit counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ledger {
+    /// §402(g) elective deferrals other than catch-ups: 401(k), 403(b) and SIMPLE (§11.1).
+    pub deferrals: f64,
+    /// §414(v) catch-ups in 401(k) and 403(b) plans (§11.1).
+    pub catch_up: f64,
+    /// Governmental 457(b) deferrals other than catch-ups (§11.1).
+    pub deferrals_457: f64,
+    /// Catch-ups in a governmental 457(b) (§11.1).
+    pub catch_up_457: f64,
+    /// SIMPLE IRA deferrals other than catch-ups; also counted in `deferrals` (§11.5).
+    pub simple: f64,
+    /// SIMPLE IRA catch-ups (§11.5).
+    pub simple_catch_up: f64,
+    /// §415(c) annual additions: deferrals other than catch-ups, and employer money, to 401(k),
+    /// 403(b) and SEP accounts (§11.2).
+    pub additions: f64,
+    /// Employer money to a SEP (§11.3).
+    pub sep: f64,
+    /// IRA contributions, traditional and Roth together (§11.4).
+    pub ira: f64,
+    /// Of which to a Roth IRA.
+    pub ira_roth: f64,
+    /// Of which deducted, to a traditional IRA.
+    pub ira_deducted: f64,
+    /// HSA contributions within the limit under self-only coverage (§11.6).
+    pub hsa_self: f64,
+    /// HSA contributions within the limit under family coverage; one limit per household (§11.6).
+    pub hsa_family: f64,
+    /// HSA contributions within the additional amount at 55 (§11.6).
+    pub hsa_catch_up: f64,
+    /// What comes off income: pre-tax deferrals, the IRA deduction and the HSA deduction (§11.7).
+    pub pre_tax: f64,
+    /// Roth conversion income, which the Roth IRA phase-out leaves out (§11.4 [S43 §408A(c)(3)(B)(i)]).
+    pub converted: f64,
+    /// Money paid into the person's 401(k), 403(b), SEP or SIMPLE: an active participant (§11.4).
+    pub plan_active: bool,
+}
+
+impl Ledger {
+    /// The two added together.
+    pub fn plus(&self, other: &Ledger) -> Ledger {
+        Ledger {
+            deferrals: self.deferrals + other.deferrals,
+            catch_up: self.catch_up + other.catch_up,
+            deferrals_457: self.deferrals_457 + other.deferrals_457,
+            catch_up_457: self.catch_up_457 + other.catch_up_457,
+            simple: self.simple + other.simple,
+            simple_catch_up: self.simple_catch_up + other.simple_catch_up,
+            additions: self.additions + other.additions,
+            sep: self.sep + other.sep,
+            ira: self.ira + other.ira,
+            ira_roth: self.ira_roth + other.ira_roth,
+            ira_deducted: self.ira_deducted + other.ira_deducted,
+            hsa_self: self.hsa_self + other.hsa_self,
+            hsa_family: self.hsa_family + other.hsa_family,
+            hsa_catch_up: self.hsa_catch_up + other.hsa_catch_up,
+            pre_tax: self.pre_tax + other.pre_tax,
+            converted: self.converted + other.converted,
+            plan_active: self.plan_active || other.plan_active,
+        }
+    }
+
+    /// Every elective deferral, catch-ups included: what the pay cap counts (§11.1).
+    pub fn paid_from_pay(&self) -> f64 {
+        self.deferrals + self.catch_up + self.deferrals_457 + self.catch_up_457 + self.simple_catch_up
+    }
 }
 
 /// The pack's state through a run (docs/07 §6.1 "Pack state").
@@ -140,6 +350,13 @@ pub struct UsState {
     pub roth_basis: BTreeMap<AccountId, f64>,
     /// Roth accounts whose basis was not entered.
     pub basis_unknown: BTreeSet<AccountId>,
+    /// Each RMD account's balance on 31 December of the year before (us.md §5.2, §5.3).
+    pub prior_year_end: BTreeMap<AccountId, f64>,
+    /// Each person's contributions by tax year (us.md §11).
+    pub ledger: BTreeMap<(PersonId, i32), Ledger>,
+    /// Each person's earnings by tax year: the previous year's wages for the Roth catch-up test
+    /// (us.md §11.1).
+    pub wages: BTreeMap<(PersonId, i32), f64>,
 }
 
 /// The changes a hook makes to [`UsState`].
@@ -149,36 +366,43 @@ pub struct UsEffects {
     pub single_from: Option<i32>,
     /// Roth basis used, by account.
     pub basis_used: Vec<(AccountId, f64)>,
-    /// Roth basis added by a contribution, by account.
+    /// Roth basis added by a contribution or a conversion, by account.
     pub basis_added: Vec<(AccountId, f64)>,
+    /// Contributions to add to a person's ledger for a tax year.
+    pub ledger: Vec<(PersonId, i32, Ledger)>,
+    /// Year-end balances, replacing the old.
+    pub prior_year_end: Vec<(AccountId, f64)>,
+    /// A person's earnings for a tax year, replacing the old.
+    pub wages: Vec<(PersonId, i32, f64)>,
 }
 
 /// The rules for one plan.
 #[derive(Clone, Debug)]
 pub struct UsRules {
-    filing: FilingStatus,
-    people: BTreeMap<PersonId, PersonFacts>,
-    figures: BTreeMap<i32, YearFigures>,
-    initial: UsState,
+    pub(crate) filing: FilingStatus,
+    pub(crate) people: BTreeMap<PersonId, PersonFacts>,
+    pub(crate) figures: BTreeMap<i32, YearFigures>,
+    pub(crate) initial: UsState,
+    pub(crate) facts: PlanFacts,
     run_warnings: Vec<Warning>,
-    targets: Vec<TargetSpec>,
     conversions: Vec<ConversionSpec>,
+    annuity_sources: Vec<KindId>,
+    targets: Vec<TargetSpec>,
 }
 
-/// The targets a drawdown phase or conversion may fill (docs/07 §7.4): none yet (#81). `Rules`
-/// and `Jurisdiction::targets` both call this, so they can't disagree (#106).
-pub(crate) fn target_specs() -> Vec<TargetSpec> {
-    Vec::new()
-}
-
-/// The conversions the pack allows (docs/07 §7.8): none yet (#81). `Rules` and
-/// `Jurisdiction::conversion_pairs` both call this (#106).
-pub(crate) fn conversion_pairs() -> Vec<ConversionSpec> {
-    Vec::new()
-}
-
-fn warning(code: &'static str, person: Option<PersonId>, data: serde_json::Value) -> Warning {
+pub(crate) fn warning(code: &'static str, person: Option<PersonId>, data: serde_json::Value) -> Warning {
     Warning { code, period: None, person, account: None, data }
+}
+
+/// A warning about one account in a period.
+pub(crate) fn about(
+    ctx: &PeriodCtx,
+    code: &'static str,
+    owner: &PersonId,
+    account: &AccountId,
+    data: serde_json::Value,
+) -> Warning {
+    Warning { code, period: Some(ctx.period), person: Some(owner.clone()), account: Some(account.clone()), data }
 }
 
 fn parts_for(owner: &PersonId, pairs: &[(Character, f64)]) -> IncomeParts {
@@ -186,6 +410,42 @@ fn parts_for(owner: &PersonId, pairs: &[(Character, f64)]) -> IncomeParts {
         parts: pairs.iter().filter(|(_, a)| *a != 0.0).map(|(c, a)| (owner.clone(), c.clone(), *a)).collect(),
         ..IncomeParts::default()
     }
+}
+
+/// The targets (us.md §15.1): one level of ordinary taxable income each, except `us.gains_zero_top`,
+/// on total taxable income. Each is the household's under joint filing, a person's under single.
+const TARGETS: [(&str, &str); 8] = [
+    ("us.zero_taxable", "Income the standard deduction covers"),
+    ("us.top_of_10", "Top of the 10% bracket"),
+    ("us.top_of_12", "Top of the 12% bracket"),
+    ("us.top_of_22", "Top of the 22% bracket"),
+    ("us.top_of_24", "Top of the 24% bracket"),
+    ("us.top_of_32", "Top of the 32% bracket"),
+    ("us.top_of_35", "Top of the 35% bracket"),
+    ("us.gains_zero_top", "Most taxable income with gains still taxed at 0%"),
+];
+
+/// The targets with `scope`: the household's under joint filing, a person's under single (us.md
+/// §15.1). `Rules` calls it with the plan's filing status, and `Jurisdiction::targets`, with no
+/// plan, with the per-person default (#106).
+pub(crate) fn target_specs(scope: TargetScope) -> Vec<TargetSpec> {
+    TARGETS.iter().map(|(id, label_key)| TargetSpec { id: (*id).to_owned(), scope, label_key }).collect()
+}
+
+/// The conversions the pack allows (us.md §5.4 "Model at 1.0"): traditional, SEP and SIMPLE IRAs
+/// to a Roth IRA; a 401(k) or 403(b) to a Roth 401(k) or 403(b) in the plan, or to a Roth IRA; a
+/// governmental 457(b) to a Roth IRA. The pack has no Roth 457(b) kind, so no in-plan pair for it.
+/// `Rules` and `Jurisdiction::conversion_pairs` both call it (#106).
+pub(crate) fn conversion_pairs() -> Vec<ConversionSpec> {
+    let pair = |from: &str, to: &str, label_key| ConversionSpec { from: from.to_owned(), to: to.to_owned(), label_key };
+    vec![
+        pair(TRAD_IRA, ROTH_IRA, "Convert to a Roth IRA"),
+        pair(SEP_IRA, ROTH_IRA, "Convert to a Roth IRA"),
+        pair(SIMPLE_IRA, ROTH_IRA, "Convert to a Roth IRA"),
+        pair(TRAD_401K, ROTH_401K, "Convert to Roth in the plan"),
+        pair(TRAD_401K, ROTH_IRA, "Convert to a Roth IRA"),
+        pair(GOV_457B, ROTH_IRA, "Convert to a Roth IRA"),
+    ]
 }
 
 impl UsRules {
@@ -197,29 +457,21 @@ impl UsRules {
         figures: BTreeMap<i32, YearFigures>,
         initial: UsState,
         notes: RunNotes,
+        facts: PlanFacts,
     ) -> Self {
         let mut run_warnings = Vec::new();
+        let account_warning = |code, account: &AccountId, data| Warning {
+            code,
+            period: None,
+            person: None,
+            account: Some(account.clone()),
+            data,
+        };
         if notes.state_tax {
             run_warnings.push(warning(STATE_TAX_NOT_COMPUTED, None, json!({ "not_computed": ["state_income_tax"] })));
         }
-        run_warnings.push(warning(
-            ACCOUNT_RULES_NOT_APPLIED,
-            None,
-            json!({ "not_applied": [
-                "contribution_limits",
-                "pre_tax_contribution_relief",
-                "early_withdrawal_additional_tax_pre_tax",
-                "required_minimum_distributions",
-                "conversions",
-                "inherited_accounts",
-            ] }),
-        ));
-        if notes.taxable_account {
-            run_warnings.push(warning(
-                DIVIDENDS_NOT_MODELLED,
-                None,
-                json!({ "not_modelled": ["brokerage_dividends"] }),
-            ));
+        for account in &notes.no_dividend_yield {
+            run_warnings.push(account_warning(DIVIDENDS_NOT_MODELLED, account, json!({ "dividend_yield": 0.0 })));
         }
         if notes.social_security_income {
             run_warnings.push(warning(
@@ -233,8 +485,12 @@ impl UsRules {
                 STUB_YEAR_PRORATED,
                 None,
                 json!({
-                    "prorated": ["brackets", "standard_deduction", "senior_deduction", "gains_limits", "niit_threshold"],
+                    "prorated": [
+                        "brackets", "standard_deduction", "senior_deduction", "gains_limits", "niit_threshold",
+                        "contribution_limits", "ira_phaseouts",
+                    ],
                     "fraction": fraction,
+                    "rmd_not_reduced_by_distributions_to_date": notes.stub_rmd_due,
                 }),
             ));
         }
@@ -246,14 +502,72 @@ impl UsRules {
                 run_warnings.push(warning(RMD_AGE_1959_UNSETTLED, Some(id.clone()), json!({ "age_used": 73 })));
             }
         }
+        for account in &notes.rmd_estimated {
+            run_warnings.push(account_warning(RMD_PRIOR_BALANCE_ESTIMATED, account, serde_json::Value::Null));
+        }
+        for owner in &notes.joint_table {
+            run_warnings.push(warning(RMD_JOINT_TABLE_NOT_USED, Some(owner.clone()), json!({ "table": "uniform" })));
+        }
+        if notes.roth {
+            run_warnings.push(warning(ROTH_FIVE_YEARS_ASSUMED, None, json!({ "not_modelled": ["five_year_periods"] })));
+        }
+        if notes.hsa {
+            run_warnings.push(warning(HSA_WITHDRAWALS_ASSUMED_MEDICAL, None, serde_json::Value::Null));
+        }
+        if notes.simple {
+            run_warnings.push(warning(
+                SIMPLE_FIRST_TWO_YEARS_NOT_MODELLED,
+                None,
+                json!({ "not_modelled": ["rate_25_percent", "conversion_bar"] }),
+            ));
+        }
+        for account in &notes.simple_employer_above {
+            run_warnings.push(account_warning(
+                SIMPLE_EMPLOYER_ABOVE_STATUTE,
+                account,
+                json!({ "match": 0.03, "non_elective": 0.02 }),
+            ));
+        }
+        // us.md §11.8: a `PackMaximum` account's maximum takes off what the period's other planned
+        // contributions of the owner, or of the household on a joint return, will take first; one
+        // the pack can't follow is named.
+        let joint = filing == FilingStatus::MarriedFilingJointly;
+        for target in facts.planned.iter().filter(|p| p.amount == PlannedAmount::Maximum) {
+            let mut unknown: Vec<(&AccountId, &str)> = facts
+                .planned
+                .iter()
+                .filter(|p| shares_limit(&facts, joint, &target.account, &p.account))
+                .filter_map(|p| match (p.window, p.scaled) {
+                    (Err(why), _) => Some((&p.account, why)),
+                    (_, true) => Some((&p.account, "scaled_by_event")),
+                    _ => None,
+                })
+                .collect();
+            unknown.dedup();
+            if !unknown.is_empty() {
+                let others: Vec<serde_json::Value> =
+                    unknown.iter().map(|(a, why)| json!({ "account": a, "reason": why })).collect();
+                run_warnings.push(account_warning(
+                    PACK_MAXIMUM_ESTIMATED,
+                    &target.account,
+                    json!({ "others": others }),
+                ));
+            }
+        }
+        let scope = match filing {
+            FilingStatus::MarriedFilingJointly => TargetScope::Household,
+            FilingStatus::Single => TargetScope::Person,
+        };
         Self {
             filing,
             people,
             figures,
             initial,
+            facts,
             run_warnings,
-            targets: target_specs(),
             conversions: conversion_pairs(),
+            annuity_sources: ANNUITY_SOURCES.iter().map(|k| (*k).to_owned()).collect(),
+            targets: target_specs(scope),
         }
     }
 
@@ -275,34 +589,48 @@ impl UsRules {
     /// Whether the owner is 59½ for the whole period (us.md §1.2, §4.3): one answer for the
     /// period, decided from its first month, so access opens from the first period that starts on
     /// or after the milestone and never before it (us.md §1.3).
-    fn reached_59_half(&self, owner: &PersonId, ctx: &PeriodCtx) -> bool {
+    pub(crate) fn reached_59_half(&self, owner: &PersonId, ctx: &PeriodCtx) -> bool {
         self.people.get(owner).and_then(|p| p.age_59_half).is_some_and(|m| m <= ctx.start)
     }
 
+    /// Whether the owner has left work for the whole period: it starts on or after the month after
+    /// the retirement month (us.md §1.3, §4.3). The model has one retirement month per person, for
+    /// every employer (§8 U5).
+    fn separated(&self, owner: &PersonId, ctx: &PeriodCtx) -> bool {
+        self.people.get(owner).is_some_and(|p| p.retirement.add_months(1) <= ctx.start)
+    }
+
     /// The Rule of 55 (us.md §4.3, [S12 §72(t)(2)(A)(v)]): the owner retired in or after the
-    /// calendar year they turned 55, and the whole period is after retirement: it starts on or after the
-    /// month after the retirement month (us.md §1.3, §4.3). A plan account
-    /// only: it doesn't apply to an IRA [S12 §72(t)(3)(A)]. The model has one retirement month per
-    /// person (§8 U5).
+    /// calendar year they turned 55, and the whole period is after retirement. A plan account
+    /// only: it doesn't apply to an IRA [S12 §72(t)(3)(A)].
     fn rule_of_55(&self, owner: &PersonId, kind: &str, ctx: &PeriodCtx) -> bool {
         PLAN_KINDS.contains(&kind)
-            && self.people.get(owner).is_some_and(|p| {
-                p.retirement.year >= p.birth.year.saturating_add(55) && p.retirement.add_months(1) <= ctx.start
-            })
+            && self.separated(owner, ctx)
+            && self.people.get(owner).is_some_and(|p| p.retirement.year >= p.birth.year.saturating_add(55))
+    }
+
+    /// Whether a governmental 457(b) may pay in the period because of age (us.md §1.2, §4.3
+    /// [S18 §457(d)(1)(A)(i)]): from the calendar year in which the owner attains 59½.
+    fn plan_age_457(&self, owner: &PersonId, ctx: &PeriodCtx) -> bool {
+        self.people
+            .get(owner)
+            .and_then(|p| p.birth.month_reaching_age(59))
+            .is_some_and(|m| m.add_months(6).year <= ctx.start.year)
     }
 
     /// A Roth withdrawal (us.md §4.4): basis first, as `TaxFree`, then earnings. From 59½ the
     /// earnings are a qualified distribution, `TaxFree` too (the five-year period is assumed met,
     /// §10). Before it they are income: [`EARLY_DISTRIBUTION`], or `PensionTaxable` where the Rule
     /// of 55 lifts the additional tax from a Roth 401(k). The ordering rule is the Roth IRA's
-    /// [S17 §408A(d)(4)(B)]; a Roth 401(k)'s pro-rata rule (§72(e)(8)) was not read (§4.4) and #81
-    /// settles it.
+    /// [S17 §408A(d)(4)(B)]; a Roth 401(k)'s pro-rata rule (§72(e)(8)) was not read (§4.4), so an
+    /// early Roth 401(k) withdrawal raises [`ROTH_401K_ORDERING_ASSUMED`].
     fn characterise_roth(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts {
         let state = ctx.state.get::<UsState>();
         let left = state.and_then(|s| s.roth_basis.get(acct.id)).copied().unwrap_or(0.0).max(0.0);
         let from_basis = gross.clamp(0.0, left);
         let earnings = gross - from_basis;
-        let earnings_character = if self.reached_59_half(acct.owner, ctx) {
+        let qualified = self.reached_59_half(acct.owner, ctx);
+        let earnings_character = if qualified {
             Character::TaxFree
         } else if self.rule_of_55(acct.owner, acct.kind, ctx) {
             Character::PensionTaxable
@@ -319,28 +647,35 @@ impl UsRules {
                 PackEffects::new(UsEffects { basis_used: vec![(acct.id.clone(), from_basis)], ..UsEffects::default() });
         }
         if early && state.is_some_and(|s| s.basis_unknown.contains(acct.id)) {
-            parts.warnings.push(Warning {
-                code: ROTH_BASIS_UNKNOWN,
-                period: Some(ctx.period),
-                person: Some(acct.owner.clone()),
-                account: Some(acct.id.clone()),
-                data: serde_json::Value::Null,
-            });
+            parts.warnings.push(about(ctx, ROTH_BASIS_UNKNOWN, acct.owner, acct.id, serde_json::Value::Null));
+        }
+        if !qualified && gross > 0.0 && acct.kind == ROTH_401K {
+            parts.warnings.push(about(
+                ctx,
+                ROTH_401K_ORDERING_ASSUMED,
+                acct.owner,
+                acct.id,
+                json!({ "basis_first": from_basis, "earnings": earnings }),
+            ));
         }
         parts
     }
-}
 
-impl UsRules {
     /// The figures for a tax year: its own, resolved in `prepare`, or the nearest year resolved.
-    fn year_figures(&self, tax_year: i32) -> Option<&YearFigures> {
+    pub(crate) fn year_figures(&self, tax_year: i32) -> Option<&YearFigures> {
         self.figures.range(..=tax_year).next_back().or_else(|| self.figures.iter().next()).map(|(_, f)| f)
     }
 
     /// The income of the people on one return, by what the computation needs (us.md §3.1, §3.8
     /// steps 1–2), and how many of them count as 65 (§1.2, §2.2). Only people alive in the period
-    /// count for age: the deceased is alive through the period of death (§2.3).
-    fn return_income(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, members: &[&PersonId]) -> ReturnIncome {
+    /// count for age: the deceased is alive through the period of death (§2.3). This is gross of
+    /// contributions; [`UsRules::pre_tax`] says what comes off.
+    pub(crate) fn return_income(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        members: &[&PersonId],
+    ) -> ReturnIncome {
         let mut out = ReturnIncome::default();
         for member in members {
             let amounts = income.by_person.get(*member).into_iter().flatten();
@@ -382,6 +717,222 @@ impl UsRules {
         }
         out
     }
+
+    /// Whether `person` is an active participant for the IRA deduction in the period (us.md §11.4
+    /// [S42 §219(g)(1), (g)(5)]), status being the year's: always in a year with `plan_money`, money
+    /// into their 401(k), 403(b), SEP or SIMPLE IRA (a 457(b) doesn't count); otherwise only if
+    /// they said yes and work in the period, before their retirement month. A "no" never overrides
+    /// a year with plan money (`contribute` warns, [`ACTIVE_PARTICIPANT_OVERRIDDEN`]).
+    pub(crate) fn is_active_participant(&self, ctx: &PeriodCtx, person: &PersonId, plan_money: bool) -> bool {
+        plan_money
+            || (self.facts.active_participant.get(person) == Some(&true)
+                && self.people.get(person).is_some_and(|p| ctx.start < p.retirement))
+    }
+
+    /// The members' ledger for the period's tax year, as the state holds it.
+    pub(crate) fn ledger(&self, ctx: &PeriodCtx, person: &PersonId) -> Ledger {
+        ctx.state
+            .get::<UsState>()
+            .and_then(|s| s.ledger.get(&(person.clone(), ctx.tax_year)))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// What the members' contributions take off their income this tax year (us.md §11.7).
+    fn pre_tax(&self, ctx: &PeriodCtx, members: &[&PersonId]) -> f64 {
+        members.iter().map(|m| self.ledger(ctx, m).pre_tax).sum()
+    }
+
+    /// The people on each return, and whose return it is (`None`: the household's joint return).
+    fn returns<'a>(
+        &self,
+        ctx: &PeriodCtx,
+        people: BTreeSet<&'a PersonId>,
+    ) -> Vec<(Option<&'a PersonId>, Vec<&'a PersonId>)> {
+        match self.filing_status(ctx) {
+            FilingStatus::MarriedFilingJointly => vec![(None, people.into_iter().collect())],
+            FilingStatus::Single => people.into_iter().map(|p| (Some(p), vec![p])).collect(),
+        }
+    }
+
+    /// The return's income net of contributions (us.md §11.7) and its figures.
+    fn net_return(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        members: &[&PersonId],
+    ) -> Option<(ReturnFigures, ReturnIncome, f64)> {
+        let year = self.year_figures(ctx.tax_year)?;
+        let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
+        let mut on_return = self.return_income(ctx, income, members);
+        let pre_tax = self.pre_tax(ctx, members);
+        on_return.ordinary -= pre_tax;
+        Some((fig, on_return, pre_tax))
+    }
+
+    /// The person's other half on a joint return, if alive in the period.
+    pub(crate) fn spouse<'a>(&self, ctx: &'a PeriodCtx, person: &PersonId) -> Option<&'a PersonId> {
+        match self.filing_status(ctx) {
+            FilingStatus::MarriedFilingJointly => ctx.alive.iter().find(|p| *p != person),
+            FilingStatus::Single => None,
+        }
+    }
+
+    /// The members of `person`'s return in the period.
+    pub(crate) fn members<'a>(&self, ctx: &'a PeriodCtx, person: &'a PersonId) -> Vec<&'a PersonId> {
+        let mut out = vec![person];
+        out.extend(self.spouse(ctx, person));
+        out
+    }
+
+    /// The return's modified AGI for the IRA limits (us.md §11.4 [S42 §219(g)(3)(A)]): AGI less
+    /// deferrals and the HSA deduction, but not the IRA deduction itself. `extra` is ledger the
+    /// state doesn't hold yet. For the Roth IRA, conversion income is left out
+    /// [S43 §408A(c)(3)(B)(i)].
+    pub(crate) fn ira_magi(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        members: &[&PersonId],
+        extra: &BTreeMap<PersonId, Ledger>,
+        roth: bool,
+    ) -> f64 {
+        let Some(year) = self.year_figures(ctx.tax_year) else { return 0.0 };
+        let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
+        let gross = federal::compute(&fig, &self.return_income(ctx, income, members), 0.0).agi;
+        let off: f64 = members
+            .iter()
+            .map(|m| {
+                let l = self.ledger(ctx, m).plus(&extra.get(*m).copied().unwrap_or_default());
+                l.pre_tax - l.ira_deducted + if roth { l.converted } else { 0.0 }
+            })
+            .sum();
+        gross - off
+    }
+
+    /// The required minimum distributions for the period (us.md §5.1–§5.3): for each owner alive
+    /// in it and each RMD account, from the first distribution calendar year, the balance on the
+    /// previous 31 December over the Uniform Lifetime divisor. A plan account starts from the later
+    /// of the applicable-age year and the year of the owner's retirement (§9 Q13). An owner's IRAs
+    /// are added together and taken pro rata to their balances (§5.2). The full year's amount, also
+    /// in a stub first period (§9 Q12).
+    fn rmds(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)> {
+        let state = ctx.state.get::<UsState>();
+        let mut out = Vec::new();
+        let mut ira_total: BTreeMap<&PersonId, f64> = BTreeMap::new();
+        for a in accts.iter().filter(|a| RMD_KINDS.contains(&a.kind.as_str()) && ctx.alive.contains(a.owner)) {
+            let Some(person) = self.people.get(a.owner) else { continue };
+            let Some(mut first) = milestones::rmd_first_year(person.birth) else { continue };
+            let plan = !IRA_RMD_KINDS.contains(&a.kind.as_str());
+            if plan {
+                first = first.max(person.retirement.year);
+            }
+            if ctx.tax_year < first {
+                continue;
+            }
+            let prior = state.and_then(|s| s.prior_year_end.get(a.id)).copied().unwrap_or(a.balance);
+            let amount = accounts::required_minimum(prior, ctx.tax_year - person.birth.year);
+            if plan {
+                out.push((a.id.clone(), amount.min(a.balance.max(0.0))));
+            } else {
+                *ira_total.entry(a.owner).or_insert(0.0) += amount;
+            }
+        }
+        for (owner, total) in ira_total {
+            let iras: Vec<&AccountView> = accts
+                .iter()
+                .filter(|a| a.owner == owner && IRA_RMD_KINDS.contains(&a.kind.as_str()) && a.balance > 0.0)
+                .collect();
+            let held: f64 = iras.iter().map(|a| a.balance).sum();
+            if held <= 0.0 {
+                continue;
+            }
+            let total = total.min(held);
+            out.extend(iras.iter().map(|a| (a.id.clone(), total * a.balance / held)));
+        }
+        out.retain(|(_, amount)| *amount > 0.0);
+        out
+    }
+
+    /// The level a target stands for, and whether it is measured on total taxable income
+    /// (us.md §15.1).
+    fn target_level(&self, ctx: &PeriodCtx, target: &str) -> Option<(f64, bool)> {
+        let year = self.year_figures(ctx.tax_year)?;
+        let share = if ctx.fraction.is_finite() && ctx.fraction > 0.0 { ctx.fraction.min(1.0) } else { 1.0 };
+        let brackets = match self.filing_status(ctx) {
+            FilingStatus::MarriedFilingJointly => year.brackets(BRACKETS_JOINT),
+            FilingStatus::Single => year.brackets(BRACKETS_SINGLE),
+        };
+        // The top of the band at `rate` is where the next band starts (§3.2).
+        let top_of = |rate: f64| {
+            let i = brackets.iter().position(|(_, r)| (r - rate).abs() < 1e-9)?;
+            brackets.get(i + 1).map(|(over, _)| over * share)
+        };
+        match target {
+            "us.zero_taxable" => Some((0.0, false)),
+            "us.top_of_10" => top_of(0.10).map(|l| (l, false)),
+            "us.top_of_12" => top_of(0.12).map(|l| (l, false)),
+            "us.top_of_22" => top_of(0.22).map(|l| (l, false)),
+            "us.top_of_24" => top_of(0.24).map(|l| (l, false)),
+            "us.top_of_32" => top_of(0.32).map(|l| (l, false)),
+            "us.top_of_35" => top_of(0.35).map(|l| (l, false)),
+            "us.gains_zero_top" => {
+                let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
+                Some((fig.zero_top, true))
+            }
+            _ => None,
+        }
+    }
+
+    /// The IRA checks at the end of a year (us.md §11.4, §9 Q21): what the settled income would
+    /// have allowed against what was paid in at the start of it.
+    fn ira_after_withdrawals(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> Vec<Warning> {
+        let mut out = Vec::new();
+        let none = BTreeMap::new();
+        for person in ctx.alive {
+            let l = self.ledger(ctx, person);
+            if l.ira_deducted <= 0.0 && l.ira_roth <= 0.0 {
+                continue;
+            }
+            let members = self.members(ctx, person);
+            // The same test of who is an active participant as `contribute` used (§11.4).
+            let spouse_active = self
+                .spouse(ctx, person)
+                .is_some_and(|s| self.is_active_participant(ctx, s, self.ledger(ctx, s).plan_active));
+            let active = self.is_active_participant(ctx, person, l.plan_active);
+            let Some(limit) = self.ira_limit(ctx, person) else { continue };
+            if l.ira_deducted > 0.0
+                && let Some(range) = self.deduction_range(ctx, active, spouse_active)
+            {
+                let magi = self.ira_magi(ctx, income, &members, &none, false);
+                let allowed = accounts::phased(limit, magi, range.0, range.1);
+                if l.ira_deducted > allowed + 0.005 {
+                    out.push(Warning {
+                        code: IRA_LIMIT_AFTER_WITHDRAWALS,
+                        period: Some(ctx.period),
+                        person: Some(person.clone()),
+                        account: None,
+                        data: json!({ "ira": "traditional", "contributed": l.ira_deducted, "allowed": allowed }),
+                    });
+                }
+            }
+            if l.ira_roth > 0.0 {
+                let range = self.roth_range(ctx);
+                let magi = self.ira_magi(ctx, income, &members, &none, true);
+                let allowed = accounts::phased(limit, magi, range.0, range.1);
+                if l.ira_roth > allowed + 0.005 {
+                    out.push(Warning {
+                        code: IRA_LIMIT_AFTER_WITHDRAWALS,
+                        period: Some(ctx.period),
+                        person: Some(person.clone()),
+                        account: None,
+                        data: json!({ "ira": "roth", "contributed": l.ira_roth, "allowed": allowed }),
+                    });
+                }
+            }
+        }
+        out
+    }
 }
 
 /// The label of the ordinary income taxed at `rate` (us.md §3.2): one for each of the seven
@@ -412,10 +963,14 @@ fn push_lines(
     fig: &ReturnFigures,
     income: &ReturnIncome,
     computed: &federal::Computed,
+    pre_tax: f64,
 ) {
     let mut line = |label_key: &'static str, base: f64, amount: f64| {
         lines.push(TaxLine { label_key, person: whose.cloned(), base, amount });
     };
+    if pre_tax > 0.0 {
+        line("Pre-tax contributions taken off income", pre_tax, 0.0);
+    }
     line("Federal adjusted gross income", computed.agi, 0.0);
     line("Federal standard deduction", computed.standard, 0.0);
     if income.aged > 0 && fig.senior > 0.0 {
@@ -447,6 +1002,20 @@ fn push_lines(
     }
 }
 
+/// `pack` with only the fields the kind `to` declares: a retitled account keeps the facts its new
+/// kind knows (us.md §6.2), so the plan still reads after a death.
+fn facts_for(to: &str, pack: &PackData) -> PackData {
+    let specs = kinds::kind_specs();
+    let known: Vec<&str> =
+        specs.iter().find(|k| k.id == to).map(|k| k.fields.fields.iter().map(|f| f.name).collect()).unwrap_or_default();
+    match pack.0.as_object() {
+        Some(map) => PackData(serde_json::Value::Object(
+            map.iter().filter(|(k, _)| known.contains(&k.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        )),
+        None => PackData::default(),
+    }
+}
+
 impl Rules for UsRules {
     fn initial_state(&self) -> PackState {
         PackState::new(self.initial.clone())
@@ -464,6 +1033,16 @@ impl Rules for UsRules {
         }
         for (account, added) in &effects.basis_added {
             *state.roth_basis.entry(account.clone()).or_insert(0.0) += added.max(0.0);
+        }
+        for (person, year, l) in &effects.ledger {
+            let entry = state.ledger.entry((person.clone(), *year)).or_default();
+            *entry = entry.plus(l);
+        }
+        for (account, balance) in &effects.prior_year_end {
+            state.prior_year_end.insert(account.clone(), *balance);
+        }
+        for (person, year, wages) in &effects.wages {
+            state.wages.insert((person.clone(), *year), *wages);
         }
     }
 
@@ -486,11 +1065,38 @@ impl Rules for UsRules {
                 value: *left,
             });
         }
+        for (account, balance) in &state.prior_year_end {
+            lines.push(StateLine {
+                label_key: "Balance on 31 December last year, for required distributions",
+                person: None,
+                account: Some(account.clone()),
+                value: *balance,
+            });
+        }
+        // Each person's latest year of contributions.
+        let mut latest: BTreeMap<&PersonId, (i32, &Ledger)> = BTreeMap::new();
+        for ((person, year), l) in &state.ledger {
+            if latest.get(person).is_none_or(|(y, _)| year > y) {
+                latest.insert(person, (*year, l));
+            }
+        }
+        for (person, (_, l)) in latest {
+            for (label_key, value) in [
+                (
+                    "Elective deferrals this year",
+                    l.deferrals + l.catch_up + l.deferrals_457 + l.catch_up_457 + l.simple_catch_up,
+                ),
+                ("IRA contributions this year", l.ira),
+                ("Pre-tax contributions this year", l.pre_tax),
+            ] {
+                lines.push(StateLine { label_key, person: Some(person.clone()), account: None, value });
+            }
+        }
         lines
     }
 
-    /// No streams yet (#82 adds Social Security); the run's warnings for what the skeleton doesn't
-    /// do, and the 1959 RMD warning (us.md §9 Q1).
+    /// No streams yet (#82 adds Social Security); the run's warnings for what the pack doesn't do
+    /// and for the simplifications that bear on the plan.
     fn entitlement_streams(&self) -> EntitlementOutput {
         EntitlementOutput { warnings: self.run_warnings.clone(), ..EntitlementOutput::default() }
     }
@@ -500,50 +1106,59 @@ impl Rules for UsRules {
         IncomeParts::default()
     }
 
-    /// No limits yet (#81): everything asked for lands, under [`ACCOUNT_RULES_NOT_APPLIED`]. The
-    /// member's own contribution to a Roth account adds to its basis, which comes out first and
-    /// untaxed (us.md §4.4 [S17 §408A(d)(4)(B)]).
+    /// The contribution limits, pre-tax relief and the employer's share (us.md §11; see
+    /// [`crate::contributions`]).
     fn contribute(
         &self,
-        _ctx: &PeriodCtx,
-        _income: &IncomeBreakdown,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
         accts: &[AccountView],
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult> {
-        req.iter()
-            .map(|r| {
-                let employee = r.employee.max(0.0);
-                let roth = accts.iter().any(|a| *a.id == r.account && ROTH_KINDS.contains(&a.kind.as_str()));
-                let effects = if roth && employee > 0.0 {
-                    PackEffects::new(UsEffects {
-                        basis_added: vec![(r.account.clone(), employee)],
-                        ..UsEffects::default()
-                    })
-                } else {
-                    PackEffects::none()
-                };
-                ContributionResult {
-                    account: r.account.clone(),
-                    to_pot: employee + r.employer.max(0.0),
-                    cost_to_member: employee,
-                    refused: 0.0,
-                    effects,
-                    warnings: Vec::new(),
-                }
-            })
-            .collect()
+        self.contribute_all(ctx, income, accts, req)
     }
 
-    /// No required distributions yet (#81).
-    fn required_withdrawals(&self, _ctx: &PeriodCtx, _accts: &[AccountView]) -> Vec<(AccountId, f64)> {
-        Vec::new()
+    /// The most the member may pay in this period under federal law (us.md §11.8; see
+    /// [`crate::contributions`]).
+    fn contribution_maximum(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        acct: &AccountView,
+        months: (YearMonth, YearMonth),
+    ) -> Option<f64> {
+        self.maximum(ctx, income, acct, months)
     }
 
-    /// Open. A Roth account stays open before 59½ on purpose: its additional tax falls on the
-    /// early part `characterise` marks (#66). The other kinds' access rules (us.md §4.3) come in
-    /// #81.
-    fn access(&self, _ctx: &PeriodCtx, _acct: &AccountView) -> Access {
-        Access::Open
+    /// Required minimum distributions (us.md §5; [`UsRules::rmds`]).
+    fn required_withdrawals(&self, ctx: &PeriodCtx, accts: &[AccountView]) -> Vec<(AccountId, f64)> {
+        self.rmds(ctx, accts)
+    }
+
+    /// Access for the whole period, decided from its first month (us.md §1.3, §4.3):
+    /// - a traditional 401(k) or 403(b), traditional, SEP or SIMPLE IRA bears the 10% additional
+    ///   tax on the gross before 59½ [S12 §72(t)(1)], which is exact with no basis (§4.1); a
+    ///   401(k) is open under the Rule of 55, and is penalised, not closed, while the owner works
+    ///   (§9 Q8);
+    /// - a governmental 457(b) is closed while the owner works, until the calendar year they reach
+    ///   59½ [S18 §457(d)(1)(A)], and never penalised [S13 §4974(c)] (§9 Q8);
+    /// - a Roth account stays open: its additional tax falls on the early part `characterise`
+    ///   marks (#66);
+    /// - an HSA is open: every withdrawal is assumed to pay medical costs (§4.2, §9 Q9).
+    fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access {
+        let owner = acct.owner;
+        let kind = acct.kind.as_str();
+        if PENALISED_KINDS.contains(&kind) {
+            if self.reached_59_half(owner, ctx) || self.rule_of_55(owner, kind, ctx) {
+                Access::Open
+            } else {
+                Access::Penalised { rate: federal::EARLY_DISTRIBUTION_RATE }
+            }
+        } else if kind == GOV_457B {
+            if self.plan_age_457(owner, ctx) || self.separated(owner, ctx) { Access::Open } else { Access::Closed }
+        } else {
+            Access::Open
+        }
     }
 
     /// How a withdrawal is income (us.md §4.1): a pre-tax account's in full; a Roth account's by
@@ -572,35 +1187,34 @@ impl Rules for UsRules {
         }
     }
 
-    /// Savings interest is income as it accrues (us.md §4.1). A brokerage account's dividends need
-    /// a yield assumption that #81 brings, and until then the run warns with [`DIVIDENDS_NOT_MODELLED`]; growth inside every other kind is not income until
-    /// withdrawn (§4.1).
-    fn characterise_growth(&self, _ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts {
+    /// Savings interest is income as it accrues; a brokerage account's dividends are its balance
+    /// times the scenario's yield for the period, all qualified (us.md §4.1, §9 Q11). With no yield
+    /// entered they are nil, with [`DIVIDENDS_NOT_MODELLED`]. Growth inside every other kind is not
+    /// income until withdrawn (§4.1).
+    fn characterise_growth(&self, ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts {
         match acct.role {
             Role::Cash => parts_for(acct.owner, &[(Character::Interest, growth.amount.max(0.0))]),
+            Role::Taxable => {
+                let yield_ = self.facts.accounts.get(acct.id).and_then(|a| a.dividend_yield).unwrap_or(0.0);
+                let share = if ctx.fraction.is_finite() && ctx.fraction > 0.0 { ctx.fraction.min(1.0) } else { 1.0 };
+                parts_for(acct.owner, &[(Character::Dividends, acct.balance.max(0.0) * yield_ * share)])
+            }
             _ => IncomeParts::default(),
         }
     }
 
-    /// Federal income tax (us.md §3, [`crate::federal`]): one return for the household under
-    /// joint filing, with lines for the household and one margin for both people; under single
-    /// filing one return for each person. State tax is not computed yet (#83,
-    /// [`STATE_TAX_NOT_COMPUTED`]).
+    /// Federal income tax (us.md §3, [`crate::federal`]) on income net of pre-tax contributions
+    /// (§11.7): one return for the household under joint filing, with lines for the household and
+    /// one margin for both people; under single filing one return for each person. State tax is
+    /// not computed yet (#83, [`STATE_TAX_NOT_COMPUTED`]).
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult {
         let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
         let mut result = TaxResult::default();
-        let Some(year) = self.year_figures(ctx.tax_year) else { return result };
-        let status = self.filing_status(ctx);
-        let fig = ReturnFigures::new(year, status, ctx.fraction);
-        let returns: Vec<(Option<&PersonId>, Vec<&PersonId>)> = match status {
-            FilingStatus::MarriedFilingJointly => vec![(None, people.into_iter().collect())],
-            FilingStatus::Single => people.into_iter().map(|p| (Some(p), vec![p])).collect(),
-        };
-        for (whose, members) in returns {
-            let on_return = self.return_income(ctx, income, &members);
+        for (whose, members) in self.returns(ctx, people) {
+            let Some((fig, on_return, pre_tax)) = self.net_return(ctx, income, &members) else { return result };
             let computed = federal::compute(&fig, &on_return, 0.0);
             result.total += computed.total;
-            push_lines(&mut result.lines, whose, &fig, &on_return, &computed);
+            push_lines(&mut result.lines, whose, &fig, &on_return, &computed, pre_tax);
             let (marginal_rate, next_threshold) = federal::margin(&fig, &on_return);
             for member in members {
                 result.margins.insert(member.clone(), Margin { marginal_rate, next_threshold });
@@ -609,10 +1223,15 @@ impl Rules for UsRules {
         result
     }
 
-    /// The survivor files single from the next tax year (us.md §2.3, §6.2, §9 Q6): the year of
-    /// death stays joint, since `on_death`'s changes apply from the next period and periods are
-    /// calendar years. Every account of the deceased becomes the survivor's as it was; the §6.2
-    /// kinds and the basis step-up come with #81.
+    /// What happens to each of the deceased's accounts (us.md §6.2): the survivor treats each as
+    /// their own. A traditional, SEP or SIMPLE IRA, and a traditional 401(k), 403(b) or 457(b),
+    /// becomes the survivor's traditional IRA; a Roth 401(k) or Roth IRA becomes their Roth IRA,
+    /// its basis carried; an HSA stays an HSA [S19 §223(f)(8)(A)]; a brokerage account's basis is
+    /// stepped up to its value at death [S20 §1014(a)(1)]; savings pass as they are. Each RMD
+    /// account's closing balance is already the next year's base (`end_period` runs first), so the
+    /// survivor's next RMD uses it with their own age (§6.2). A survivor under 59½ is warned for
+    /// each retirement account (§6.3, §9 Q16). Under joint filing the survivor files single from
+    /// the next tax year (§2.3, §9 Q6).
     fn on_death(&self, ctx: &PeriodCtx, who: &PersonId, accts: &[AccountView]) -> SurvivorChanges {
         let Some(survivor) = ctx.alive.iter().find(|p| *p != who) else {
             return SurvivorChanges {
@@ -620,15 +1239,34 @@ impl Rules for UsRules {
                 ..SurvivorChanges::default()
             };
         };
+        let under_59_half = self.people.get(survivor).and_then(|p| p.age_59_half).is_none_or(|m| m > ctx.end);
+        let mut warnings = Vec::new();
         let accounts = accts
             .iter()
             .filter(|a| a.owner == who)
             .map(|a| {
+                let kind = a.kind.as_str();
+                let to = match kind {
+                    TRAD_401K | GOV_457B | TRAD_IRA | SEP_IRA | SIMPLE_IRA => TRAD_IRA,
+                    ROTH_401K | ROTH_IRA => ROTH_IRA,
+                    other => other,
+                };
+                let retirement = RMD_KINDS.contains(&kind) || ROTH_KINDS.contains(&kind);
+                if retirement && under_59_half {
+                    warnings.push(Warning {
+                        code: INHERITED_AS_OWN_UNDER_59_HALF,
+                        period: Some(ctx.period),
+                        person: Some(survivor.clone()),
+                        account: Some(a.id.clone()),
+                        data: json!({ "kind": to }),
+                    });
+                }
+                let cost_basis = (a.role == Role::Taxable).then_some(a.balance.max(0.0));
                 let succession = Succession::Retitle {
                     owner: survivor.clone(),
-                    kind: a.kind.clone(),
-                    pack: a.pack.clone(),
-                    cost_basis: None,
+                    kind: to.to_owned(),
+                    pack: facts_for(to, a.pack),
+                    cost_basis,
                 };
                 (a.id.clone(), succession)
             })
@@ -640,37 +1278,89 @@ impl Rules for UsRules {
             }),
             FilingStatus::Single => PackEffects::none(),
         };
-        SurvivorChanges { accounts, effects, warnings: Vec::new() }
+        SurvivorChanges { accounts, effects, warnings }
     }
 
-    /// None yet (#81).
+    /// us.md §5.4 ([`conversion_pairs`]).
     fn conversions(&self) -> &[ConversionSpec] {
         &self.conversions
     }
 
+    /// A conversion is ordinary income of the owner, `PensionTaxable`, with no additional tax
+    /// [S17 §408A(d)(3)(A)(i)–(ii), (C); S15 §402A(c)(4)(A)] (us.md §5.4). It adds to the Roth
+    /// account's basis, which comes out first (§4.4), and to the owner's conversion income, which
+    /// the Roth IRA phase-out leaves out (§11.4). Refused for a pair the pack doesn't list, between
+    /// two owners, or from a 457(b) the plan may not yet pay (§4.3). The five-year clock on
+    /// converted amounts is not modelled (§5.4, [`ROTH_FIVE_YEARS_ASSUMED`]).
     fn characterise_conversion(
         &self,
-        _ctx: &PeriodCtx,
-        _from: &AccountView,
-        _to: &AccountView,
-        _amount: f64,
+        ctx: &PeriodCtx,
+        from: &AccountView,
+        to: &AccountView,
+        amount: f64,
     ) -> Result<IncomeParts, Issue> {
-        Err(issue("conversions_not_yet", "", "Roth conversions are not available in the US pack yet".to_owned()))
+        if !self.conversions.iter().any(|c| c.from == *from.kind && c.to == *to.kind) {
+            return Err(issue(
+                "conversion_not_allowed",
+                "conversions",
+                format!("The US pack does not convert a `{}` account to a `{}` account", from.kind, to.kind),
+            ));
+        }
+        if from.owner != to.owner {
+            return Err(issue(
+                "conversion_owner",
+                "conversions",
+                "A conversion moves money between one person's own accounts".to_owned(),
+            ));
+        }
+        if self.access(ctx, from) == Access::Closed {
+            return Err(issue(
+                "conversion_closed",
+                "conversions",
+                "The plan may not pay out of this 457(b) yet: the owner is still working and under 59½".to_owned(),
+            ));
+        }
+        let amount = amount.max(0.0);
+        let mut parts = parts_for(from.owner, &[(Character::PensionTaxable, amount)]);
+        parts.effects = PackEffects::new(UsEffects {
+            basis_added: vec![(to.id.clone(), amount)],
+            ledger: vec![(from.owner.clone(), ctx.tax_year, Ledger { converted: amount, ..Ledger::default() })],
+            ..UsEffects::default()
+        });
+        Ok(parts)
     }
 
-    /// None yet (#81).
+    /// Traditional IRAs and 401(k)-type accounts (docs/07 §7.11).
     fn annuity_sources(&self) -> &[KindId] {
-        &[]
+        &self.annuity_sources
     }
 
+    /// The whole amount buys the annuity: a US pre-tax account has no tax-free part to take first,
+    /// and the annuity pays ordinary income, fully taxable with no basis (us.md §4.1 [S31 "Fully
+    /// Taxable Payments"]). The purchase is not a distribution, so it bears no tax itself.
     fn annuity_purchase(
         &self,
         _ctx: &PeriodCtx,
-        _from: &AccountView,
-        _amount: f64,
+        from: &AccountView,
+        amount: f64,
         _tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {
-        Err(issue("annuities_not_yet", "", "Annuity purchases are not available in the US pack yet".to_owned()))
+        if !self.annuity_sources.iter().any(|k| k == from.kind) {
+            return Err(issue(
+                "annuity_source",
+                "annuities",
+                format!(
+                    "The US pack buys an annuity only from a traditional IRA or 401(k), not a `{}` account",
+                    from.kind
+                ),
+            ));
+        }
+        Ok(AnnuityFunding {
+            premium: amount.max(0.0),
+            tax_free_cash: 0.0,
+            income_character: Character::Annuity,
+            effects: PackEffects::none(),
+        })
     }
 
     /// Another property's gain for each owner by share, as a gain (us.md §13.3). With no basis
@@ -710,24 +1400,46 @@ impl Rules for UsRules {
         }
     }
 
-    /// None yet (#81).
+    /// us.md §15.1.
     fn targets(&self) -> &[TargetSpec] {
         &self.targets
     }
 
+    /// How much more ordinary income the return can take before reaching the target (us.md
+    /// §15.1): for a bracket top, until the ordinary part of taxable income (*TI* − *A*) reaches it;
+    /// for `us.zero_taxable`, until the deductions are used; for `us.gains_zero_top`, until total
+    /// taxable income reaches *Z*. Worked through the tax computation itself, so the seniors
+    /// deduction's phase-out and the pre-tax contributions count (§3.8, §11.7). The return is the
+    /// household's under joint filing; under single, `person`'s, or the one person alive.
     fn target_room(
         &self,
-        _ctx: &PeriodCtx,
-        _target: &TargetId,
-        _person: Option<&PersonId>,
-        _income: &IncomeBreakdown,
+        ctx: &PeriodCtx,
+        target: &TargetId,
+        person: Option<&PersonId>,
+        income: &IncomeBreakdown,
     ) -> f64 {
-        0.0
+        let Some((level, total)) = self.target_level(ctx, target) else { return 0.0 };
+        let members: Vec<&PersonId> = match (self.filing_status(ctx), person) {
+            (FilingStatus::MarriedFilingJointly, _) => {
+                let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
+                people.into_iter().collect()
+            }
+            (FilingStatus::Single, Some(p)) => vec![p],
+            (FilingStatus::Single, None) => match ctx.alive {
+                [one] => vec![one],
+                _ => return 0.0,
+            },
+        };
+        let Some((fig, on_return, _)) = self.net_return(ctx, income, &members) else { return 0.0 };
+        federal::room_below(&fig, &on_return, level, total)
     }
 
-    /// A net capital loss beyond the year's $3,000 is not carried forward yet (us.md §13.1): the
-    /// pack says so for each return that has one, with the loss and what the year allowed.
-    fn end_period(&self, ctx: &PeriodCtx, _accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd {
+    /// At the end of each period: each RMD account's closing balance becomes next year's base
+    /// (us.md §5.3; seam C2), each person's earnings are kept for next year's Roth catch-up test
+    /// (§11.1), the IRA phase-outs are tested again on the settled income (§11.4, §9 Q21), and a
+    /// net capital loss beyond the year's $3,000 is reported, since it is not carried forward yet
+    /// (§13.1).
+    fn end_period(&self, ctx: &PeriodCtx, accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd {
         let gains = |p: &PersonId| -> f64 {
             income
                 .by_person
@@ -743,7 +1455,7 @@ impl Rules for UsRules {
             FilingStatus::MarriedFilingJointly => vec![(None, people.iter().map(|p| gains(p)).sum())],
             FilingStatus::Single => people.iter().map(|p| (Some(*p), gains(p))).collect(),
         };
-        let warnings = returns
+        let mut warnings: Vec<Warning> = returns
             .into_iter()
             .filter(|(_, net)| *net < -federal::CAPITAL_LOSS_LIMIT)
             .map(|(whose, net)| Warning {
@@ -754,6 +1466,45 @@ impl Rules for UsRules {
                 data: json!({ "net_loss": -net, "allowed": federal::CAPITAL_LOSS_LIMIT }),
             })
             .collect();
-        PeriodEnd { effects: PackEffects::none(), warnings }
+        warnings.extend(self.ira_after_withdrawals(ctx, income));
+        let prior_year_end = accts
+            .iter()
+            .filter(|a| RMD_KINDS.contains(&a.kind.as_str()))
+            .map(|a| (a.id.clone(), a.balance.max(0.0)))
+            .collect();
+        let wages = ctx
+            .alive
+            .iter()
+            .map(|p| {
+                let earned = income.by_person.get(p).and_then(|m| m.get(&Character::Earnings)).copied().unwrap_or(0.0);
+                (p.clone(), ctx.tax_year, earned)
+            })
+            .collect();
+        PeriodEnd { effects: PackEffects::new(UsEffects { prior_year_end, wages, ..UsEffects::default() }), warnings }
+    }
+}
+
+/// Whether planned contributions to `other` bear on the limit of `target` (us.md §11): the same
+/// account; the owner's §402(g) deferrals (401(k), 403(b), SIMPLE IRA) or 457(b) deferrals; for
+/// an IRA, the IRAs and pre-tax contributions on the owner's return, which share its limit,
+/// §219(c) pay or MAGI; for an HSA, the owner's HSAs and, under a family limit, the household's
+/// family-coverage HSAs.
+pub(crate) fn shares_limit(facts: &PlanFacts, joint: bool, target: &AccountId, other: &AccountId) -> bool {
+    if target == other {
+        return true;
+    }
+    let (Some(t), Some(o)) = (facts.accounts.get(target), facts.accounts.get(other)) else { return false };
+    let same = t.owner == o.owner;
+    let deferral = |k: &str| matches!(k, TRAD_401K | ROTH_401K | SIMPLE_IRA);
+    match t.kind.as_str() {
+        TRAD_401K | ROTH_401K | SIMPLE_IRA => same && deferral(&o.kind),
+        GOV_457B => same && o.kind == GOV_457B,
+        TRAD_IRA | ROTH_IRA => {
+            (same || joint) && matches!(o.kind.as_str(), TRAD_IRA | ROTH_IRA | TRAD_401K | GOV_457B | SIMPLE_IRA | HSA)
+        }
+        HSA => {
+            o.kind == HSA && (same || (t.coverage == Some(Coverage::Family) && o.coverage == Some(Coverage::Family)))
+        }
+        _ => false,
     }
 }

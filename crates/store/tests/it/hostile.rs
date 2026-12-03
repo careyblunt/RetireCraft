@@ -4,6 +4,7 @@
 use std::path::Path;
 
 use craft_testkit::hostile::{HammerConfig, hammer};
+use retirecraft_store::decode_history;
 use retirecraft_store::format::{decode, decode_figures, encode};
 
 use crate::support::household;
@@ -79,4 +80,33 @@ fn deep_nesting_and_alias_bombs_in_figures_files_are_refused_not_followed() {
         bomb.push_str(&format!("l{i}: &l{i} [{refs}]\n"));
     }
     assert!(decode_figures(&bomb, file).is_err(), "an alias bomb read as a figures file");
+}
+
+#[test]
+fn damaged_history_files_never_panic() {
+    let seed = "year,stocks,bonds,inflation
+1990,0.12,0.08,0.04
+1991,-0.05,0.1,0.03
+1992,0.2,0.01,0.02
+";
+    hammer(&HammerConfig::new("retirecraft-store history csv", 400), seed.as_bytes(), |bytes| {
+        let text = String::from_utf8_lossy(bytes);
+        let _ = decode_history(&text, Path::new("history.csv"));
+    });
+    // A very long row and a very long file are refused or read, never followed past the caps.
+    let long = format!(
+        "year,stocks,bonds,inflation
+{}",
+        "1990,0.1,0.1,0.1
+"
+        .repeat(5000)
+    );
+    assert!(decode_history(&long, Path::new("history.csv")).is_err(), "more years than the cap were read");
+    let wide = format!(
+        "year,stocks,bonds,inflation
+1990,{}
+",
+        "9,".repeat(100_000)
+    );
+    assert!(decode_history(&wide, Path::new("history.csv")).is_err());
 }

@@ -10,12 +10,15 @@
 //! property (#86) follow, and the rest of the catalogue (§9.2) comes in M2.
 
 pub mod analysis;
+pub mod app;
 pub mod cascade;
 pub mod edit;
 pub mod error;
 pub mod events;
 pub mod facts;
+pub mod figures;
 pub mod history;
+pub mod import;
 pub mod pack_lists;
 pub mod packs;
 pub mod project;
@@ -396,6 +399,72 @@ pub const OPERATIONS: &[Op] = &[
         description: "Replace a scenario's pack decisions (the country pack's fields for the scenario). Refused if the pack's schema rejects them. Can be undone.",
         schema: scenarios::set_scenario_pack_schema,
         run: scenarios::set_scenario_pack,
+    },
+    Op {
+        name: figures::GET_FIGURES,
+        description: "A pack's figures for each tax year: the built-in ones, the user's changes, the ones a run uses, their sources, and how years after the last are filled. Give `pack` or `household`.",
+        schema: figures::get_figures_schema,
+        run: figures::get_figures,
+    },
+    Op {
+        name: figures::SET_FIGURES,
+        description: "Set, or with null clear, the user's change to figures of one tax year. Kept until saved, can be undone. The pack refuses a figure it does not have, a value out of range and a figure it derives from others.",
+        schema: figures::set_figures_schema,
+        run: figures::set_figures,
+    },
+    Op {
+        name: figures::LIST_FIGURES,
+        description: "A pack's tax years with the revision of each built-in year, and which years the user has changed. Give `pack` or `household`.",
+        schema: figures::of_pack_schema,
+        run: figures::list_figures,
+    },
+    Op {
+        name: figures::CHECK_FIGURES,
+        description: "For each tax year the user has changed figures for, whether the changes were made against an older revision of the built-in year, with the pack's warnings. Give `pack` or `household`.",
+        schema: figures::of_pack_schema,
+        run: figures::check_figures,
+    },
+    Op {
+        name: figures::RESET_FIGURES,
+        description: "Go back to the built-in values for the named figures of one tax year, or all of its changes. Can be undone.",
+        schema: figures::reset_figures_schema,
+        run: figures::reset_figures,
+    },
+    Op {
+        name: import::IMPORT_HISTORY,
+        description: "Read a returns history from a CSV file (year, stocks, bonds, inflation; rates as fractions) and give it back checked: `{history: {source, years}, first_year, last_year, count}`, where `history` is passed to `backtest` as its `history` unchanged. Nothing is saved.",
+        schema: import::import_history_schema,
+        run: import::import_history,
+    },
+    Op {
+        name: app::EXPORT_CSV,
+        description: "Not available yet: the projection table as CSV arrives in milestone M4. Always answers `not_yet`.",
+        schema: app::not_yet_schema,
+        run: app::export_csv,
+    },
+    Op {
+        name: app::EXPORT_REPORT,
+        description: "Not available yet: the printable report arrives in milestone M4. Always answers `not_yet`.",
+        schema: app::not_yet_schema,
+        run: app::export_report,
+    },
+    Op {
+        name: app::EXPORT_HOUSEHOLD,
+        description: "Not available yet: a copy of the household file arrives in milestone M4. Always answers `not_yet`.",
+        schema: app::not_yet_schema,
+        run: app::export_household,
+    },
+    Op {
+        name: app::ABOUT,
+        description: "This build's version and engine version, and each pack with the tax years it has figures for.",
+        schema: history::empty_schema,
+        run: app::about,
+    },
+    Op {
+        name: app::UPDATES,
+        description: "Not available yet: the update check is not built. Always answers `not_yet`.",
+        schema: app::not_yet_schema,
+        run: app::updates,
     },
     Op {
         name: history::UNDO,

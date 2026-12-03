@@ -4,15 +4,17 @@
 //!
 //! The skeleton (#79) holds the kinds and schemas, the regions, filing status, the 2026 figures and
 //! the scheduled changes, milestones and how later years are filled. Federal tax (#80, [`federal`])
-//! builds on it. The account rules (#81), Social Security (#82) and state tax (#83) are still to
-//! come; until they land, a projection says what it leaves out with a warning for each (rule 15;
-//! see [`rules`]).
+//! and the account rules (#81, [`accounts`], [`contributions`]) build on it. Social Security (#82)
+//! and state tax (#83) are still to come; until they land, a projection says what it leaves out
+//! with a warning for each (rule 15; see [`rules`]).
 //!
 //! The tax year is the calendar year (us.md §1.1). Every `PackData` reader rejects unknown fields
 //! and reports each problem with a path (R2), through one reader driven by the schemas the pack
 //! declares ([`schema`]).
 #![warn(missing_docs)]
 
+pub mod accounts;
+pub mod contributions;
 pub mod federal;
 pub mod figures;
 pub mod kinds;
@@ -23,21 +25,27 @@ pub mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use retirecraft_core::debt::{cleared_dates, debt_schedules};
+use retirecraft_core::model::account::ContributionRule;
+use retirecraft_core::model::event::{Effect, EventEnd};
 use retirecraft_core::model::plan::{Plan, bought_property_facts};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::model::stream::StreamDirection;
+use retirecraft_core::model::stream::{StreamBoundary, StreamDirection, growth_factor};
+use retirecraft_core::timeline::resolve_timeline;
 use retirecraft_core::{
     Character, ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue,
-    Jurisdiction, KindSpec, Milestone, RegionSpec, Rules, TargetSpec,
+    Jurisdiction, KindSpec, Milestone, RegionSpec, Rules, TargetScope, TargetSpec,
 };
+use retirecraft_core::{EventId, LiabilityId, YearMonth};
 
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
-    CONTRIBUTION_BASIS, FILING_STATUS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, ROTH_KINDS, SOCIAL_SECURITY,
-    TAXABLE,
+    ACTIVE_PARTICIPANT, CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE,
+    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, PRIOR_WAGES_OVER_THRESHOLD,
+    PRIOR_YEAR_END_BALANCE, RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE,
 };
+use crate::rules::{AccountFacts, Coverage, PersonFacts, PlanFacts, Planned, PlannedAmount, RunNotes, UsState};
 pub use crate::rules::{FilingStatus, UsRules};
-use crate::rules::{PersonFacts, RunNotes, UsState};
 use crate::schema::{issue, read};
 
 /// The US is planned on the calendar year (us.md §1.1).
@@ -71,6 +79,7 @@ struct Checked {
     people: BTreeMap<String, PersonFacts>,
     initial: UsState,
     notes: RunNotes,
+    facts: PlanFacts,
 }
 
 impl UsPack {
@@ -112,7 +121,9 @@ impl UsPack {
         for year in first..=last {
             by_year.insert(year, YearFigures::for_year(figs, year, &curve)?);
         }
-        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes))
+        let mut facts = checked.facts;
+        facts.planned = planned(plan, &curve, first, last);
+        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes, facts))
     }
 
     /// Everything the plan and figures say that the rules need, or every problem with them.
@@ -167,9 +178,19 @@ impl UsPack {
             _ => FilingStatus::Single,
         };
 
+        let first_tax_year = FISCAL_YEAR.tax_year_of(plan.start);
+        let mut facts = PlanFacts { first_tax_year, ..PlanFacts::default() };
         let mut people = BTreeMap::new();
         for (i, p) in plan.people.iter().enumerate() {
-            collect(read(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
+            let person = collect(read(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
+            // us.md §11.1: the Roth catch-up test for the plan's first year.
+            if person.as_ref().and_then(|f| f.flag(PRIOR_WAGES_OVER_THRESHOLD)) == Some(true) {
+                facts.prior_wages_over.insert(p.person.id.clone());
+            }
+            // us.md §11.4: an active participant for the IRA deduction, where the person says.
+            if let Some(active) = person.as_ref().and_then(|f| f.flag(ACTIVE_PARTICIPANT)) {
+                facts.active_participant.insert(p.person.id.clone(), active);
+            }
             let birth = p.person.birth;
             people.insert(
                 p.person.id.clone(),
@@ -193,6 +214,8 @@ impl UsPack {
         }
 
         let mut initial = UsState::default();
+        let mut notes = RunNotes::default();
+        let mut rmd_due_first_year = false;
         for (i, a) in plan.accounts.iter().enumerate() {
             let account = &a.account;
             match self.kinds.iter().find(|k| k.id == account.kind) {
@@ -209,11 +232,16 @@ impl UsPack {
                             "The role does not match the account kind".to_owned(),
                         ));
                     }
-                    let facts = collect(read(&kind.fields, &account.pack, &format!("accounts[{i}].account.pack")));
-                    collect(read(&kind.policy_fields, &a.policy.pack, &format!("accounts[{i}].policy.pack")));
+                    let found = collect(read(&kind.fields, &account.pack, &format!("accounts[{i}].account.pack")));
+                    let policy =
+                        collect(read(&kind.policy_fields, &a.policy.pack, &format!("accounts[{i}].policy.pack")));
+                    let contributes = !a.policy.contributions.is_empty()
+                        || !a.policy.one_time.is_empty()
+                        || a.policy.employer.is_some();
                     // us.md §4.4: the Roth basis is a fact, then pack state.
                     if ROTH_KINDS.contains(&account.kind.as_str()) {
-                        match facts.and_then(|f| f.number(CONTRIBUTION_BASIS)) {
+                        notes.roth = true;
+                        match found.as_ref().and_then(|f| f.number(CONTRIBUTION_BASIS)) {
                             Some(basis) => {
                                 initial.roth_basis.insert(account.id.clone(), basis);
                             }
@@ -223,6 +251,97 @@ impl UsPack {
                             }
                         }
                     }
+                    // us.md §5.3: the first year's RMD base is the 31 December balance entered, or
+                    // the balance observed, with a warning if the first year is an RMD year.
+                    if RMD_KINDS.contains(&account.kind.as_str()) {
+                        let observed = account
+                            .observations
+                            .iter()
+                            .filter(|o| o.as_of <= plan.start)
+                            .max_by_key(|o| o.as_of)
+                            .or_else(|| account.observations.first())
+                            .map_or(0.0, |o| o.balance);
+                        let entered = found.as_ref().and_then(|f| f.number(PRIOR_YEAR_END_BALANCE));
+                        initial.prior_year_end.insert(account.id.clone(), entered.unwrap_or(observed));
+                        let owner = plan.people.iter().find(|p| p.person.id == account.owner);
+                        // A plan account's RMD waits for retirement (us.md §5.1, §9 Q13).
+                        let plan_kind = !IRA_RMD_KINDS.contains(&account.kind.as_str());
+                        let due = owner.is_some_and(|p| {
+                            milestones::rmd_first_year(p.person.birth).is_some_and(|y| {
+                                y <= first_tax_year && (!plan_kind || p.policy.retirement.year <= first_tax_year)
+                            })
+                        });
+                        rmd_due_first_year |= due;
+                        if entered.is_none() && due {
+                            notes.rmd_estimated.push(account.id.clone());
+                        }
+                    }
+                    // us.md §11.6: an HSA that takes money needs its coverage (the issue that makes
+                    // these fields count, #81).
+                    if account.kind == HSA {
+                        notes.hsa = true;
+                        let given = found.as_ref();
+                        if contributes {
+                            for field in [COVERAGE, HDHP_COVERAGE] {
+                                if given.is_none_or(|f| !f.0.contains_key(field)) {
+                                    problems.push(issue(
+                                        "hsa_coverage_missing",
+                                        &format!("accounts[{i}].account.pack.{field}"),
+                                        "An HSA that is paid into needs its health plan coverage".to_owned(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if account.kind == SIMPLE_IRA {
+                        notes.simple = true;
+                        // us.md §11.3, §9 Q37(d): the statute's 3% match or 2% non-elective
+                        // contribution.
+                        if let Some(rule) = &a.policy.employer
+                            && (rule.fixed_percent > 0.02 + 1e-12
+                                || accounts::matched(&rule.tiers, f64::INFINITY) > 0.03 + 1e-12)
+                        {
+                            notes.simple_employer_above.push(account.id.clone());
+                        }
+                    }
+                    let dividend_yield = policy.as_ref().and_then(|f| f.number(DIVIDEND_YIELD));
+                    if account.kind == TAXABLE && dividend_yield.is_none() {
+                        notes.no_dividend_yield.push(account.id.clone());
+                    }
+                    let coverage = found
+                        .as_ref()
+                        .and_then(|f| f.choice(COVERAGE))
+                        .map(|c| if c == FAMILY { Coverage::Family } else { Coverage::SelfOnly });
+                    facts.accounts.insert(
+                        account.id.clone(),
+                        AccountFacts {
+                            owner: account.owner.clone(),
+                            kind: account.kind.clone(),
+                            employer: a.policy.employer.clone(),
+                            higher_limit: found.as_ref().and_then(|f| f.flag(HIGHER_LIMIT)).unwrap_or(false),
+                            coverage,
+                            hdhp: found.as_ref().and_then(|f| f.flag(HDHP_COVERAGE)).unwrap_or(false),
+                            dividend_yield,
+                            contributions: contributes,
+                        },
+                    );
+                }
+            }
+        }
+
+        // us.md §5.2, §9 Q7: an RMD owner whose spouse is more than 10 years younger.
+        if filing == FilingStatus::MarriedFilingJointly {
+            for p in &plan.people {
+                let has_rmd = plan
+                    .accounts
+                    .iter()
+                    .any(|a| a.account.owner == p.person.id && RMD_KINDS.contains(&a.account.kind.as_str()));
+                let younger = plan.people.iter().any(|q| {
+                    q.person.id != p.person.id
+                        && q.person.birth.year_month().months_until(p.person.birth.year_month()) < -120
+                });
+                if has_rmd && younger {
+                    notes.joint_table.push(p.person.id.clone());
                 }
             }
         }
@@ -266,27 +385,27 @@ impl UsPack {
         }
 
         // What the run's warnings speak of (rule 15): income entered as Social Security, which is
-        // not taxed yet (us.md §12.7, #82), and a first tax year shorter than a year (§3.8).
-        let notes = RunNotes {
-            social_security: has_social_security,
-            social_security_income: plan
-                .streams
-                .iter()
-                .any(|s| s.direction == StreamDirection::Income && s.character == Character::StatePension),
-            // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
-            stub_fraction: (plan.start.month != FISCAL_YEAR.start_month)
-                .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0),
-            state_tax: plan
-                .jurisdiction
-                .region
-                .iter()
-                .chain(plan.moves.iter().map(|m| &m.region))
-                .any(|r| !NO_INCOME_TAX_STATES.contains(&r.as_str())),
-            taxable_account: plan.accounts.iter().any(|a| a.account.kind == TAXABLE),
-        };
+        // not taxed yet (us.md §12.7, #82), a first tax year shorter than a year (§3.8), and a
+        // state whose tax is not computed yet (#83).
+        notes.social_security = has_social_security;
+        notes.social_security_income = plan
+            .streams
+            .iter()
+            .any(|s| s.direction == StreamDirection::Income && s.character == Character::StatePension);
+        // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
+        notes.stub_fraction = (plan.start.month != FISCAL_YEAR.start_month)
+            .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0);
+        // us.md §5.3, §9 Q12: a stub year's RMD is the whole year's.
+        notes.stub_rmd_due = notes.stub_fraction.is_some() && rmd_due_first_year;
+        notes.state_tax = plan
+            .jurisdiction
+            .region
+            .iter()
+            .chain(plan.moves.iter().map(|m| &m.region))
+            .any(|r| !NO_INCOME_TAX_STATES.contains(&r.as_str()));
 
         issues.extend(problems);
-        if issues.is_empty() { Ok(Checked { filing, people, initial, notes }) } else { Err(issues) }
+        if issues.is_empty() { Ok(Checked { filing, people, initial, notes, facts }) } else { Err(issues) }
     }
 }
 
@@ -324,9 +443,10 @@ impl Jurisdiction for UsPack {
         &self.dependant_fields
     }
 
-    /// What `Rules::targets` gives, from the same function (#106).
+    /// What `Rules::targets` gives, from the same function (#106), with the per-person scope: a
+    /// plan whose couple files jointly makes each target the household's (us.md §15.1).
     fn targets(&self, _tax_year: i32) -> Vec<TargetSpec> {
-        rules::target_specs()
+        rules::target_specs(TargetScope::Person)
     }
 
     /// What `Rules::conversions` gives, from the same function (#106).
@@ -353,5 +473,109 @@ impl Jurisdiction for UsPack {
 
     fn prepare(&self, plan: &Plan, figs: &FiguresTimeline, prices: &PriceLevel) -> Result<Box<dyn Rules>, Vec<Issue>> {
         self.rules(plan, figs, prices).map(|rules| Box::new(rules) as Box<dyn Rules>)
+    }
+}
+
+/// The scenario's recurring contributions as the pack reads them (us.md §11.8; [`Planned`]): each
+/// one's months resolved on the plan's timeline as the core resolves them, and a flat amount grown
+/// to each tax year from `first` to `last` as the core grows it (docs/07 §5.3).
+///
+/// A `DebtCleared` boundary needs each debt's cleared month. The pack schedules the debts as the
+/// plan enters them, which gives the core's month for a debt no event changes. A debt an event
+/// overpays, a sale clears or a purchase takes out has a month only the core's run settles, so
+/// only the contributions whose dates depend on it are left unresolved, with the reason
+/// `debt_cleared_date_unknown`; every other window is kept.
+fn planned(plan: &Plan, curve: &PriceCurve, first: i32, last: i32) -> Vec<Planned> {
+    let horizon = YearMonth { year: last, month: FISCAL_YEAR.start_month };
+    let (schedules, _) = debt_schedules(&plan.liabilities, &BTreeMap::new(), horizon);
+    let scheduled = cleared_dates(&schedules);
+    let mut unknown: BTreeSet<LiabilityId> = BTreeSet::new();
+    for effect in plan.events.iter().flat_map(|e| &e.effects) {
+        match effect {
+            Effect::Overpay { liability, .. } => {
+                unknown.insert(liability.clone());
+            }
+            Effect::SellProperty { property, .. } => unknown.extend(
+                plan.liabilities.iter().filter(|l| l.secured_on.as_ref() == Some(property)).map(|l| l.id.clone()),
+            ),
+            Effect::BuyProperty { loan: Some(loan), .. } => {
+                unknown.insert(loan.id.clone());
+            }
+            _ => {}
+        }
+    }
+    unknown.extend(plan.liabilities.iter().filter(|l| !scheduled.contains_key(&l.id)).map(|l| l.id.clone()));
+    // Every debt gets a month so the timeline resolves; an unknown one's is provisional, as the
+    // core seeds it, and nothing the pack keeps depends on it.
+    let mut cleared = scheduled;
+    for id in &unknown {
+        cleared.entry(id.clone()).or_insert(horizon);
+    }
+    let timeline = resolve_timeline(plan, &milestones::milestones(plan), &cleared).ok();
+    let mut out = Vec::new();
+    for a in &plan.accounts {
+        let id = &a.account.id;
+        let scaled = plan
+            .events
+            .iter()
+            .any(|e| e.effects.iter().any(|f| matches!(f, Effect::ScaleContribution { account, .. } if account == id)));
+        for c in &a.policy.contributions {
+            let window = if on_unknown_debt(plan, &c.start, &unknown, &mut Vec::new())
+                || on_unknown_debt(plan, &c.end, &unknown, &mut Vec::new())
+            {
+                Err("debt_cleared_date_unknown")
+            } else {
+                timeline
+                    .as_ref()
+                    .and_then(|t| Some((t.resolve(plan, &c.start).ok()?, t.resolve(plan, &c.end).ok()?)))
+                    .ok_or("dates_unresolved")
+            };
+            let amount = match &c.rule {
+                ContributionRule::FlatAmount { amount, growth } => PlannedAmount::Flat(
+                    (first..=last)
+                        .map(|year| {
+                            let start = YearMonth { year, month: FISCAL_YEAR.start_month }.max(plan.start);
+                            let elapsed = plan.start.months_until(start) as f64 / 12.0;
+                            (year, amount.max(0.0) * growth_factor(*growth, curve, 0.0, elapsed))
+                        })
+                        .collect(),
+                ),
+                ContributionRule::PercentOfEarnings { percent, step_up } => PlannedAmount::Percent {
+                    percent: *percent,
+                    step_up: *step_up,
+                    from: window.map_or(plan.start, |w| w.0),
+                },
+                ContributionRule::PackMaximum => PlannedAmount::Maximum,
+            };
+            out.push(Planned { account: id.clone(), window, amount, scaled });
+        }
+    }
+    out
+}
+
+/// Whether a boundary falls on the cleared month of a debt in `unknown`, directly or through the
+/// events it is anchored on.
+fn on_unknown_debt(
+    plan: &Plan,
+    boundary: &StreamBoundary,
+    unknown: &BTreeSet<LiabilityId>,
+    seen: &mut Vec<EventId>,
+) -> bool {
+    match boundary {
+        StreamBoundary::DebtCleared(id) => unknown.contains(id),
+        StreamBoundary::Event { id, .. } => {
+            if seen.contains(id) {
+                return false;
+            }
+            seen.push(id.clone());
+            plan.events.iter().filter(|e| e.id == *id).any(|e| {
+                on_unknown_debt(plan, &e.start, unknown, seen)
+                    || match &e.end {
+                        Some(EventEnd::Until(end)) => on_unknown_debt(plan, end, unknown, seen),
+                        _ => false,
+                    }
+            })
+        }
+        _ => false,
     }
 }

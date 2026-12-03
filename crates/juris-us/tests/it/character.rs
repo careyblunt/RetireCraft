@@ -140,8 +140,10 @@ fn the_member_s_own_roth_contributions_add_to_the_basis_and_the_employer_s_do_no
     let mut state = c.rules.initial_state();
     let months = (YearMonth { year: 2026, month: 1 }, YearMonth { year: 2026, month: 12 });
     let request = ContributionRequest { account: id.clone(), employee: 4_000.0, employer: 2_000.0, months };
-    let results =
-        c.rules.contribute(&ctx(2026, &alive, &state), &IncomeBreakdown::default(), &[c.view(&id, &owner)], &[request]);
+    // Pay to contribute from (us.md §11.4 [S42 §219(b)(1)]), well under the Roth IRA phase-out.
+    let mut earned = IncomeBreakdown::default();
+    earned.by_person.entry(owner.clone()).or_default().insert(Character::Earnings, 50_000.0);
+    let results = c.rules.contribute(&ctx(2026, &alive, &state), &earned, &[c.view(&id, &owner)], &[request]);
     for r in &results {
         c.rules.apply(&mut state, &r.effects);
     }

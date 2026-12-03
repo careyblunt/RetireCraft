@@ -148,6 +148,27 @@ pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
     serde_json::to_string(&json).map_err(|_| parse_error(file, ".", None, "the file cannot be read".to_owned()))
 }
 
+/// A figures file's text: `schema_version` and then `changes`, the JSON the pack reads (`{"years": {...}}`). The text
+/// is read back and compared before it is returned, so what is written is what `decode_figures` gives the pack.
+pub fn encode_figures(changes: &serde_json::Value) -> Result<String, StoreError> {
+    let not = |why: &str| StoreError::NotRepresentable(why.to_owned());
+    let serde_json::Value::Object(body) = changes else {
+        return Err(not("a figures file holds a set of named fields"));
+    };
+    let mut map = serde_json::Map::new();
+    map.insert("schema_version".to_owned(), serde_json::Value::from(FIGURES_SCHEMA_VERSION));
+    map.extend(body.iter().map(|(k, v)| (k.clone(), v.clone())));
+    let text =
+        serde_yaml_ng::to_string(&serde_json::Value::Object(map)).map_err(|_| not("the figures cannot be written"))?;
+    let back = decode_figures(&text, Path::new("figures")).map_err(|e| StoreError::NotRepresentable(e.to_string()))?;
+    let back: serde_json::Value =
+        serde_json::from_str(&back).map_err(|_| not("the figures do not read back as themselves"))?;
+    if back != *changes {
+        return Err(not("the figures do not read back as themselves (is a number NaN?)"));
+    }
+    Ok(text)
+}
+
 /// Runs the migrations from version `from` up to `to` on `value`, setting `schema_version` after each.
 pub fn migrate_value(value: &mut Value, from: u32, to: u32, chain: &[Migration]) -> Result<(), String> {
     for version in from..to {
