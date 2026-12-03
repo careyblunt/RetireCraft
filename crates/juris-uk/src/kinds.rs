@@ -69,8 +69,12 @@ fn when(field: &'static str, code: &'static str) -> Option<Condition> {
     Some(Condition { field, op: CmpOp::Eq, value: FieldValue::Choice(code) })
 }
 
+/// The person field for the share of the lifetime allowance used before 6 April 2024 (uk.md §3.3).
+pub const LIFETIME_ALLOWANCE_USED: &str = "lifetime_allowance_used_before_2024";
+
 /// Per-person facts (docs/07 §5.6 `UkPersonFacts`; uk.md §3.3, §3.7): the allowances a person has
-/// used across all schemes, and when they first took money flexibly.
+/// used across all schemes, the pre-2024 lifetime allowance percentage the standard transitional
+/// rule converts, and when they first took money flexibly.
 pub fn person_fields() -> FieldSet {
     FieldSet {
         fields: vec![
@@ -90,6 +94,19 @@ pub fn person_fields() -> FieldSet {
                     "lump_sum_and_death_benefit_allowance_used",
                     "Lump sum and death benefit allowance used",
                     money(),
+                    false,
+                )
+            },
+            FieldSpec {
+                help_key: Some(
+                    "If you took pension benefits before 6 April 2024: the percentage of the lifetime allowance \
+                     they used, from your scheme's statements. A quarter of the allowance this used comes off both \
+                     allowances above.",
+                ),
+                ..field(
+                    LIFETIME_ALLOWANCE_USED,
+                    "Lifetime allowance used before 6 April 2024",
+                    FieldType::Rate { min: Some(0.0), max: None },
                     false,
                 )
             },

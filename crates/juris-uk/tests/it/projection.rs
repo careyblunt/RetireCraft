@@ -31,7 +31,8 @@ fn a_uk_household_projects_and_says_what_is_not_computed() {
     assert_eq!(not_computed, Some(&json!({ "not_computed": ["capital_gains_tax"] })));
     assert!(codes.contains(&"uk.scottish_bands_not_published"), "{codes:?}");
     assert!(codes.contains(&"uk.entitlement_not_modelled"), "{codes:?}");
-    assert!(codes.contains(&"uk.pension_rules_not_applied"), "{codes:?}");
+    // The pension rules are applied (#76); only an annuity purchase would be named.
+    assert!(!codes.contains(&"uk.pension_rules_not_applied"), "{codes:?}");
     assert!(!codes.contains(&"uk.thresholds_held_after_freeze"), "{codes:?}");
 }
 

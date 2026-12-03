@@ -3,9 +3,10 @@
 //!
 //! The skeleton (#74) gives the regions, account and entitlement kinds with their schemas, the
 //! built-in figures for 2026/27 and the scheduled changes already in law, the milestones, and the
-//! access ages that go with them. Income tax (#75) is in [`income_tax`]. Pensions (#76), and
-//! capital gains tax, the State Pension, defined benefit schemes, ISAs and death (#77) follow.
-//! Until they do, the pack says so in every run (AGENTS.md rule 15): see [`rules`].
+//! access ages that go with them. Income tax (#75) is in [`income_tax`], pensions (#76) in
+//! [`pensions`]. Capital gains tax, annuity purchase, the State Pension, defined benefit schemes,
+//! ISAs and death (#77) follow. Until they do, the pack says so in every run (AGENTS.md rule 15):
+//! see [`rules`].
 #![warn(missing_docs)]
 
 pub mod book;
@@ -14,9 +15,9 @@ pub mod figures;
 pub mod income_tax;
 pub mod kinds;
 pub mod milestones;
+pub mod pensions;
 pub mod rules;
 
-use retirecraft_core::model::account::Role;
 use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::plan::{Plan, PlanAccount};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
@@ -24,7 +25,7 @@ use retirecraft_core::model::stream::StreamBoundary;
 use retirecraft_core::{Character, YearMonth};
 use retirecraft_core::{
     EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
-    RegionSpec, Rules, Warning,
+    PackData, RegionSpec, Rules, Warning,
 };
 use serde_json::{Value, json};
 
@@ -32,9 +33,13 @@ use crate::book::Book;
 use crate::data::{check, issue};
 use crate::figures::BUILT_IN_YEAR;
 pub use crate::figures::{PACK_ID, UkFigures};
-use crate::kinds::{GIA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND};
+use crate::kinds::{
+    DC_WORKPLACE, DEFINED_BENEFIT, GIA, LIFETIME_ALLOWANCE_USED, MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
+};
 use crate::milestones::{FISCAL, MIN_PENSION_AGE};
-use crate::rules::{People, UkRules};
+use crate::pensions::Method;
+use crate::rules::{PensionAccount, People, UkRules};
+use std::collections::BTreeMap;
 
 /// The UK pack.
 #[derive(Clone, Debug)]
@@ -125,6 +130,33 @@ fn has_rental(plan: &Plan) -> bool {
             Effect::Flow { character, .. } | Effect::LumpSum { character, .. } => *character == Character::Rental,
             _ => false,
         })
+}
+
+/// A number from pack data, if present and finite.
+fn number(data: &PackData, field: &str) -> Option<f64> {
+    data.0.get(field).and_then(Value::as_f64).filter(|n| n.is_finite())
+}
+
+/// Each workplace pension and SIPP: how money comes out (uk.md §3.5), the employer's matching
+/// tiers (#50), and the share of the latest observed balance already in drawdown (§3.2; seam
+/// walk-through S4).
+fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
+    plan.accounts
+        .iter()
+        .filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP))
+        .map(|a| {
+            let method = match a.policy.pack.0.get("access_method").and_then(Value::as_str) {
+                Some("ufpls") => Method::Ufpls,
+                _ => Method::Drawdown,
+            };
+            let balance = a.account.observations.iter().max_by_key(|o| o.as_of).map_or(0.0, |o| o.balance);
+            let crystallised = number(&a.account.pack, "crystallised").unwrap_or(0.0).max(0.0);
+            let drawdown_share =
+                if balance > 0.0 && balance.is_finite() { (crystallised / balance).clamp(0.0, 1.0) } else { 0.0 };
+            let tiers = a.policy.employer.as_ref().map(|e| e.tiers.clone()).unwrap_or_default();
+            (a.account.id.clone(), PensionAccount { method, tiers, drawdown_share })
+        })
+        .collect()
 }
 
 /// Whether the plan is ever in Scotland (uk.md §2.7).
@@ -266,16 +298,10 @@ impl UkPack {
         {
             out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
         }
-        if plan.accounts.iter().any(|a| a.account.role == Role::PreTaxPension) {
-            out.push(warning(
-                "uk.pension_rules_not_applied",
-                None,
-                json!({ "not_applied": [
-                    "tax_free_cash", "lump_sum_allowances", "money_purchase_annual_allowance",
-                    "relief_at_source_basic_rate_top_up", "net_pay_relief", "contribution_limits",
-                    "annual_allowance"
-                ] }),
-            ));
+        // The pension rules are applied (#76; uk.md §3, §5, §15); buying an annuity is not yet
+        // (§3.6), and the core refuses each purchase too.
+        if !plan.annuities.is_empty() {
+            out.push(warning("uk.pension_rules_not_applied", None, json!({ "not_applied": ["annuity_purchase"] })));
         }
         // Contributions are credited as asked: no ISA subscription limit (uk.md §13.1) and no
         // Lifetime ISA bonus or limit (§13.3) yet.
@@ -377,7 +403,40 @@ impl Jurisdiction for UkPack {
             held_after_freeze(plan),
             horizon(plan),
         )?;
+        let used = |field: &str| -> BTreeMap<String, f64> {
+            plan.people.iter().filter_map(|p| Some((p.person.id.clone(), number(&p.person.pack, field)?))).collect()
+        };
+        // uk.md §3.3 [S42, S43]: the standard transitional rule takes 25% of the lifetime allowance
+        // used before 6 April 2024 off each allowance, to no less than nil. The form takes it as a
+        // share of the standard lifetime allowance, which the pack reads as the £1,073,100 the
+        // lump sum and death benefit allowance carries over.
+        let lta = book.get(plan.start.year, "lump_sum_and_death_benefit_allowance").unwrap_or(0.0);
+        let pre_2024 = used(LIFETIME_ALLOWANCE_USED);
+        let seed = |field: &str| -> BTreeMap<String, f64> {
+            let mut out = used(field);
+            for (person, share) in &pre_2024 {
+                *out.entry(person.clone()).or_insert(0.0) += 0.25 * share * lta;
+            }
+            out
+        };
         let people = People {
+            retirements: plan.people.iter().map(|p| (p.person.id.clone(), p.policy.retirement)).collect(),
+            lsa_used: seed("lump_sum_allowance_used"),
+            lsdba_used: seed("lump_sum_and_death_benefit_allowance_used"),
+            mpaa_triggered: plan
+                .people
+                .iter()
+                .filter_map(|p| {
+                    let month = p.person.pack.0.get("mpaa_triggered")?;
+                    Some((p.person.id.clone(), serde_json::from_value::<YearMonth>(month.clone()).ok()?))
+                })
+                .collect(),
+            db_members: plan
+                .entitlements
+                .iter()
+                .filter(|e| e.entitlement.kind == DEFINED_BENEFIT)
+                .map(|e| e.entitlement.owner.clone())
+                .collect(),
             births: plan.people.iter().map(|p| (p.person.id.clone(), p.person.birth)).collect(),
             deaths: plan
                 .people
@@ -389,6 +448,6 @@ impl Jurisdiction for UkPack {
             marriage: marriage(plan),
         };
         let warnings = Self::run_warnings(plan, figs, &milestones::milestones(plan, &book));
-        Ok(Box::new(UkRules::new(book, people, warnings)))
+        Ok(Box::new(UkRules::new(book, people, pension_accounts(plan), warnings)))
     }
 }

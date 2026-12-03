@@ -187,9 +187,10 @@ fn dividends_straddling_the_basic_rate_limit_pay_both_dividend_rates() {
     close(result.margins.get("a").unwrap().marginal_rate, 0.45);
 }
 
-/// Records `gross` paid by `who` to a relief-at-source SIPP, through the pack's own `contribute`
-/// and `apply`, as the core does (docs/07 §6.1).
-fn after_ras(r: &dyn Rules, region: &str, who: &str, gross: f64) -> PackState {
+/// Records `gross` paid by `who`, who has `earnings`, to a relief-at-source SIPP, through the
+/// pack's own `contribute` and `apply`, as the core does (docs/07 §6.1). Relief needs relievable
+/// earnings (uk.md §15.1).
+fn after_ras(r: &dyn Rules, region: &str, who: &str, gross: f64, earnings: f64) -> PackState {
     let mut state = r.initial_state();
     let alive = ids(&[who]);
     let (id, owner, kind) = ("sipp".to_owned(), who.to_owned(), "uk.sipp".to_owned());
@@ -209,7 +210,8 @@ fn after_ras(r: &dyn Rules, region: &str, who: &str, gross: f64) -> PackState {
         employer: 0.0,
         months: (YearMonth { year: 2026, month: 4 }, YearMonth { year: 2027, month: 3 }),
     };
-    let results = r.contribute(&ctx(region, &alive, &state, 1.0), &IncomeBreakdown::default(), &[view], &[request]);
+    let pay = income(&[(who, Character::Earnings, earnings)]);
+    let results = r.contribute(&ctx(region, &alive, &state, 1.0), &pay, &[view], &[request]);
     for result in results {
         r.apply(&mut state, &result.effects);
     }
@@ -220,7 +222,7 @@ fn after_ras(r: &dyn Rules, region: &str, who: &str, gross: f64) -> PackState {
 fn relief_at_source_extends_the_basic_rate_band_and_reduces_adjusted_net_income() {
     let tax = |region: &str, earnings: f64, gross: f64| {
         let r = single(region).unwrap();
-        let state = after_ras(r.as_ref(), region, "a", gross);
+        let state = after_ras(r.as_ref(), region, "a", gross, earnings);
         let alive = ids(&["a"]);
         r.tax(&ctx(region, &alive, &state, 1.0), &income(&[("a", Character::Earnings, earnings)])).total
     };
@@ -376,7 +378,7 @@ fn cases() -> Result<Vec<Case>, Vec<Issue>> {
             });
         }
         let r = single(region)?;
-        let state = after_ras(r.as_ref(), region, "a", 8_000.0);
+        let state = after_ras(r.as_ref(), region, "a", 8_000.0, 8_000.0);
         let other = vec![("a", Character::Interest, 2_000.0)];
         let name = format!("{region} relief at source");
         out.push(Case { name, rules: r, state, region, alive: ids(&["a"]), fraction: 1.0, other, who: "a" });
