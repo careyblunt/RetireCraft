@@ -16,9 +16,9 @@ use std::rc::Rc;
 
 fn screen() -> ProjectionScreen {
     set_lang(craft::i18n::Lang::EN);
-    let mut session = Session::without_store();
+    let session = Session::without_store();
     if let Ok(household) = sample::household() {
-        session.hold(household);
+        let _ = session.hold(household);
     }
     let mut screen = ProjectionScreen::new(session, sample::ID, sample::SCENARIO);
     // The run goes on its own thread; a test has no frames to wait through.

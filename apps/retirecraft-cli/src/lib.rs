@@ -87,7 +87,7 @@ fn execute(command: Command, input: &mut dyn BufRead, out: &mut dyn Write) -> Re
 
 /// `project`: the operation through the registry, as the desktop app calls it, printed as a table or as JSON only.
 fn project(args: ProjectArgs, out: &mut dyn Write) -> Result<(), CliError> {
-    let mut session = retirecraft_ops::Session::open(args.data_dir.as_deref())?;
+    let session = retirecraft_ops::Session::open(args.data_dir.as_deref())?;
     let real = if args.real {
         Some(true)
     } else if args.nominal {
@@ -104,7 +104,7 @@ fn project(args: ProjectArgs, out: &mut dyn Write) -> Result<(), CliError> {
         "paths": args.paths,
         "seed": args.seed,
     });
-    let result = retirecraft_ops::call(&mut session, retirecraft_ops::project::NAME, request)?;
+    let result = retirecraft_ops::call(&session, retirecraft_ops::project::NAME, request)?;
     if args.json {
         serde_json::to_writer_pretty(&mut *out, &result).map_err(std::io::Error::from)?;
         writeln!(out)?;

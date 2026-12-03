@@ -51,10 +51,10 @@ fn uk_household() -> Household {
 
 #[test]
 fn a_uk_household_projects_through_ops_and_says_tax_is_not_computed() {
-    let mut session = Session::without_store();
-    session.hold(uk_household());
+    let session = Session::without_store();
+    session.hold(uk_household()).unwrap();
     let args = json!({ "household": "uk-test", "scenario": sample::SCENARIO, "method": "deterministic" });
-    let out: Output = serde_json::from_value(call(&mut session, "project", args).unwrap()).unwrap();
+    let out: Output = serde_json::from_value(call(&session, "project", args).unwrap()).unwrap();
     assert_eq!(out.pack, "uk");
     assert!(!out.periods.is_empty());
     assert!(out.warnings.iter().any(|w| w.code == "uk.tax_not_computed"), "{:?}", out.warnings);

@@ -53,8 +53,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         assumptions.deterministic_rate,
     ));
 
-    let mut session = Session::without_store();
-    session.hold(household.clone());
+    let session = Session::without_store();
+    session.hold(household.clone())?;
     let base = json!({"household": household.id, "scenario": scenario.id});
     let with = |extra: Value| -> Value {
         let mut args = base.clone();

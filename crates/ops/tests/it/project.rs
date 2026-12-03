@@ -9,12 +9,12 @@ use serde_json::{Value, json};
 
 /// A session holding the sample in memory.
 fn session() -> Session {
-    let mut session = Session::without_store();
-    session.hold(sample::household().unwrap());
+    let session = Session::without_store();
+    session.hold(sample::household().unwrap()).unwrap();
     session
 }
 
-fn project(session: &mut Session, args: Value) -> Result<Output, OpError> {
+fn project(session: &Session, args: Value) -> Result<Output, OpError> {
     call(session, "project", args).map(|value| serde_json::from_value(value).unwrap())
 }
 
@@ -30,7 +30,7 @@ fn sample_args() -> Value {
 #[test]
 fn the_sample_projects_one_period_a_year_from_its_start_to_after_the_last_death() {
     let household = sample::household().unwrap();
-    let out = project(&mut session(), sample_args()).unwrap();
+    let out = project(&session(), sample_args()).unwrap();
     let years: Vec<i32> = out.periods.iter().map(|p| p.tax_year).collect();
     assert_eq!(years.first(), Some(&household.as_of.year));
     assert!(years.windows(2).all(|w| w[1] == w[0] + 1), "one period a tax year: {years:?}");
@@ -45,7 +45,7 @@ fn the_sample_projects_one_period_a_year_from_its_start_to_after_the_last_death(
 
 #[test]
 fn every_result_carries_its_figures_years_with_sources_and_the_disclaimer() {
-    let out = project(&mut session(), sample_args()).unwrap();
+    let out = project(&session(), sample_args()).unwrap();
     assert!(!out.figures.years.is_empty());
     assert!(out.figures.years.iter().all(|y| !y.sources.is_empty() && !y.label.is_empty()), "R18: {:?}", out.figures);
     assert!(!out.disclaimer.code.is_empty() && !out.disclaimer.text.is_empty());
@@ -58,10 +58,10 @@ fn every_result_carries_its_figures_years_with_sources_and_the_disclaimer() {
 #[test]
 fn the_gui_s_path_through_the_registry_gives_what_call_gives() {
     // The desktop app runs the operation on a worker thread with a run control; the result must not depend on it.
-    let mut session = session();
+    let session = session();
     let mut args = sample_args();
     args["paths"] = json!(100);
-    let plain = call(&mut session, "project", args.clone()).unwrap();
+    let plain = call(&session, "project", args.clone()).unwrap();
     let control = RunControl::default();
     let with_control = call_with(&session, "project", args, Some(&control)).unwrap();
     assert_eq!(with_control, plain);
@@ -78,7 +78,7 @@ fn a_cancelled_run_is_refused_as_cancelled() {
 
 #[test]
 fn by_default_monte_carlo_gives_ordered_bands_for_every_tax_year_and_a_share_of_paths() {
-    let out = project(&mut session(), sample_args()).unwrap();
+    let out = project(&session(), sample_args()).unwrap();
     assert_eq!(serde_json::to_value(out.method).unwrap(), json!("monte_carlo"));
     let mc = out.monte_carlo.expect("a Monte Carlo result");
     assert!((0.0..=1.0).contains(&mc.success_rate));
@@ -93,13 +93,13 @@ fn by_default_monte_carlo_gives_ordered_bands_for_every_tax_year_and_a_share_of_
 
 #[test]
 fn the_same_input_and_seed_give_the_same_result_and_another_seed_other_paths() {
-    let mut session = session();
+    let session = session();
     let mut args = sample_args();
     args["paths"] = json!(200);
-    let first = project(&mut session, args.clone()).unwrap();
-    assert_eq!(project(&mut session, args.clone()).unwrap(), first, "R6");
+    let first = project(&session, args.clone()).unwrap();
+    assert_eq!(project(&session, args.clone()).unwrap(), first, "R6");
     args["seed"] = json!(7);
-    let other = project(&mut session, args).unwrap();
+    let other = project(&session, args).unwrap();
     assert_eq!(other.monte_carlo.as_ref().map(|m| m.paths), Some(200));
     assert_ne!(other.monte_carlo.map(|m| m.bands), first.monte_carlo.map(|m| m.bands));
 }
@@ -107,30 +107,30 @@ fn the_same_input_and_seed_give_the_same_result_and_another_seed_other_paths() {
 #[test]
 fn the_deterministic_method_runs_the_one_path_and_no_monte_carlo() {
     let mut args = sample_args();
-    let both = project(&mut session(), args.clone()).unwrap();
+    let both = project(&session(), args.clone()).unwrap();
     args["method"] = json!("deterministic");
-    let one = project(&mut session(), args).unwrap();
+    let one = project(&session(), args).unwrap();
     assert!(one.monte_carlo.is_none());
     assert_eq!(one.periods, both.periods, "the table is the same path either way");
 }
 
 #[test]
 fn a_draft_of_the_scenario_decisions_changes_the_result_and_saves_nothing() {
-    let mut session = session();
-    let saved = project(&mut session, sample_args()).unwrap();
+    let session = session();
+    let saved = project(&session, sample_args()).unwrap();
     let rate = saved.scenario_pack["rate"].as_f64().unwrap();
     let mut args = sample_args();
     args["scenario_pack"] = json!({"rate": (rate + 0.15).min(1.0)});
-    let higher = project(&mut session, args).unwrap();
+    let higher = project(&session, args).unwrap();
     assert!(higher.summary.total_tax > saved.summary.total_tax, "a higher rate takes more tax");
     let total = |out: &Output| out.periods.iter().map(|p| p.net_worth).sum::<f64>();
     assert!(total(&higher) < total(&saved), "and leaves less over the years");
-    assert_eq!(project(&mut session, sample_args()).unwrap(), saved, "the saved scenario is untouched");
+    assert_eq!(project(&session, sample_args()).unwrap(), saved, "the saved scenario is untouched");
 }
 
 #[test]
 fn the_form_comes_with_the_result_and_names_every_decision_the_scenario_holds() {
-    let out = project(&mut session(), sample_args()).unwrap();
+    let out = project(&session(), sample_args()).unwrap();
     assert!(!out.scenario_fields.is_empty());
     for key in out.scenario_pack.as_object().unwrap().keys() {
         assert!(out.scenario_fields.iter().any(|f| &f.name == key), "no field for `{key}`");
@@ -139,12 +139,12 @@ fn the_form_comes_with_the_result_and_names_every_decision_the_scenario_holds() 
 
 #[test]
 fn today_s_money_is_less_than_nominal_when_prices_rise() {
-    let mut session = session();
+    let session = session();
     let mut args = sample_args();
     args["real"] = json!(false);
-    let nominal = project(&mut session, args.clone()).unwrap();
+    let nominal = project(&session, args.clone()).unwrap();
     args["real"] = json!(true);
-    let real = project(&mut session, args).unwrap();
+    let real = project(&session, args).unwrap();
     assert!(!nominal.real && real.real);
     assert!(peak(&real) < peak(&nominal));
     // The first period's flows land at the plan's start, where prices are the plan's own.
@@ -155,14 +155,14 @@ fn today_s_money_is_less_than_nominal_when_prices_rise() {
 fn a_draft_with_a_field_the_pack_does_not_have_is_refused_with_its_path() {
     let mut args = sample_args();
     args["scenario_pack"] = json!({"rate": 0.2, "no_such_field": 1});
-    let error = project(&mut session(), args).unwrap_err();
+    let error = project(&session(), args).unwrap_err();
     assert_eq!(error.code(), "invalid_plan");
     assert!(error.issues().iter().any(|issue| issue.path.contains("no_such_field")), "R2: {error}");
 }
 
 #[test]
 fn refusals_have_stable_codes() {
-    let mut session = session();
+    let session = session();
     let cases = [
         (json!({"household": sample::ID, "scenario": "nope"}), "scenario_not_found"),
         (json!({"household": "nope", "scenario": "base"}), "no_data_root"),
@@ -175,10 +175,10 @@ fn refusals_have_stable_codes() {
         (json!({"household": sample::ID, "scenario": "base", "seed": MAX_SEED + 1}), "bad_arguments"),
     ];
     for (args, code) in cases {
-        let error = project(&mut session, args.clone()).unwrap_err();
+        let error = project(&session, args.clone()).unwrap_err();
         assert_eq!(error.code(), code, "{args}: {error}");
     }
-    assert_eq!(call(&mut session, "no_such_op", json!({})).unwrap_err().code(), "unknown_operation");
+    assert_eq!(call(&session, "no_such_op", json!({})).unwrap_err().code(), "unknown_operation");
 }
 
 #[test]
@@ -186,9 +186,9 @@ fn a_household_in_the_data_root_projects_as_the_one_held_in_memory() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::new(root.path());
     store.save(&sample::household().unwrap(), None).unwrap();
-    let mut from_disk = Session::new(store);
-    assert_eq!(project(&mut from_disk, sample_args()).unwrap(), project(&mut session(), sample_args()).unwrap());
-    let missing = project(&mut from_disk, json!({"household": "nobody", "scenario": "base"})).unwrap_err();
+    let from_disk = Session::new(store);
+    assert_eq!(project(&from_disk, sample_args()).unwrap(), project(&session(), sample_args()).unwrap());
+    let missing = project(&from_disk, json!({"household": "nobody", "scenario": "base"})).unwrap_err();
     assert_eq!(missing.code(), "household_not_found");
 }
 
@@ -209,8 +209,8 @@ fn a_figures_file_in_the_data_root_changes_the_run_and_marks_its_figures_edited(
     let root = tempfile::tempdir().unwrap();
     let store = Store::new(root.path());
     store.save(&sample::household().unwrap(), None).unwrap();
-    let mut session = Session::new(store);
-    let built = project(&mut session, sample_args()).unwrap();
+    let session = Session::new(store);
+    let built = project(&session, sample_args()).unwrap();
     assert!(!built.figures.edited, "no figures file, nothing edited");
     let year = built.figures.years[0].clone();
     let dir = root.path().join("figures");
@@ -226,19 +226,19 @@ fn a_figures_file_in_the_data_root_changes_the_run_and_marks_its_figures_edited(
 
     // No zero-rate band taxes all income.
     write(&file, year.tax_year, year.revision, "zero_rate_band: 0");
-    let edited = project(&mut session, sample_args()).unwrap();
+    let edited = project(&session, sample_args()).unwrap();
     assert!(edited.figures.edited);
     assert!(edited.summary.total_tax > built.summary.total_tax, "a smaller band takes more tax");
 
     // A change made against another revision keeps the user's value and says so (§8.2).
     write(&file, year.tax_year, year.revision + 1, "zero_rate_band: 0");
-    let stale = project(&mut session, sample_args()).unwrap();
+    let stale = project(&session, sample_args()).unwrap();
     assert_eq!(stale.summary.total_tax, edited.summary.total_tax);
     assert!(stale.warnings.len() > edited.warnings.len(), "{:?}", stale.warnings);
 
     // A figure the pack doesn't have is refused, naming the file.
     write(&file, year.tax_year, year.revision, "no_such_figure: 1");
-    let error = project(&mut session, sample_args()).unwrap_err();
+    let error = project(&session, sample_args()).unwrap_err();
     assert_eq!(error.code(), "invalid_plan");
     assert!(
         error.issues().iter().any(|i| i.path.contains(&name(&file)) && i.path.contains("no_such_figure")),
@@ -250,7 +250,7 @@ fn a_figures_file_in_the_data_root_changes_the_run_and_marks_its_figures_edited(
     let later_year = built.figures.years.iter().map(|y| y.tax_year).max().unwrap() + 1;
     let later = file_for(later_year);
     write(&later, later_year, year.revision, "zero_rate_band: 0");
-    let error = project(&mut session, sample_args()).unwrap_err();
+    let error = project(&session, sample_args()).unwrap_err();
     assert_eq!(error.code(), "invalid_plan");
     assert!(error.issues().iter().any(|i| i.path.contains(&name(&later))), "{error}");
 }
