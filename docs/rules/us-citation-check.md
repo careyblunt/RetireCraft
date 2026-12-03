@@ -15,7 +15,7 @@ Issue #70. Citation Checker pass (docs/07 §16.2) over `docs/rules/us.md` (PRs #
 
 - Sources: 88. Fetched: 87. NOT FETCHED: 1 (S86, Texas Constitution Art. 8 §24-a: statutes.capitol.texas.gov is a script viewer that returns an empty shell, and the tlc.texas.gov copy returned 404; a non-official mirror was not used).
 - Claims checked: about 500 returned OK (the checkers' own tallies, which are approximate; S60-S67 were not itemised by count).
-- MISMATCH: 10, all fixed in us.md (list below). None changes a figure of tax; one (M9) changes an effective date.
+- MISMATCH: 10, all fixed in us.md (list below). None changes a figure of tax; fix 7 changes an effective date.
 - UNCLEAR: 18 items from the checkers, merged into 8 new §9 questions, Q35 to Q42.
 - NOT FETCHED: 1.
 
