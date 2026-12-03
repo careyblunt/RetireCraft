@@ -236,3 +236,28 @@ fn access_opens_from_the_first_period_that_starts_on_or_after_its_date() {
         }
     }
 }
+
+#[test]
+fn a_property_sale_never_gives_a_loss_and_says_so_when_it_has_no_basis() {
+    // us.md §13.2, §13.3, §9 Q25.
+    use retirecraft_core::{PropertySale, PropertyUse};
+    use retirecraft_juris_us::rules::NO_COST_BASIS;
+    let c = case(person("ann", (1960, 6, 15)), ROTH_IRA, json!({}));
+    let alive = ["ann".to_owned()];
+    let state = c.rules.initial_state();
+    let sale = |cost_basis| PropertySale {
+        property: "cabin".to_owned(),
+        usage: PropertyUse::Other,
+        owners: vec![("ann".to_owned(), 1.0)],
+        share: 1.0,
+        proceeds: 200_000.0,
+        costs: 10_000.0,
+        cost_basis,
+        pack: PackData::default(),
+    };
+    let loss = c.rules.property_sale(&ctx(2026, &alive, &state), &sale(Some(300_000.0)));
+    assert!(loss.parts.iter().all(|(_, _, a)| *a >= 0.0), "{:?}", loss.parts);
+    assert!(loss.warnings.is_empty());
+    let unknown = c.rules.property_sale(&ctx(2026, &alive, &state), &sale(None));
+    assert!(unknown.warnings.iter().any(|w| w.code == NO_COST_BASIS));
+}
