@@ -1,0 +1,1 @@
+- docs/07 §14.7: the lead confirmed the performance targets against the CI runners' figures (#58).

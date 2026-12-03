@@ -1358,7 +1358,7 @@ A test reads `crates/core/src` and fails on any term from a deny-list of country
 - The test has its own cases for both lists: terms that must fail and near-misses that must pass.
 
 ### 14.7 Performance targets
-These are first targets, on the 4-core reference machine (§16.3). M1 measured them (#35, #59), and the lead confirms or changes them with the CI runners' figures in hand. The `what_if` target applies to the single path: an edit redraws it at once, and the fan bands follow (#58).
+These are first targets, on the 4-core reference machine (§16.3). M1 measured them (#35, #59). The lead confirmed them on 2026-12-03 against the CI runners' figures after #63 (bench run 47061223177, posted on #58): every target is met on the ubuntu-24.04 and windows-latest runners. The `what_if` target applies to the single path: an edit redraws it at once, and the fan bands follow (#58).
 
 | Operation | Target |
 |---|---|
