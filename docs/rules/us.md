@@ -10,11 +10,11 @@ This is the cited source of truth for the US pack (docs/07 P4, R4, R21, Appendix
 - **†** marks an item that docs/07 Appendix B singles out, or one where a Verifier could easily go wrong. The lead reads every † item against its source (§16.2).
 - **Model at 1.0** says which hook in docs/07 §6.1 (as now coded in `crates/core/src/juris.rs`) the rule belongs to, and what pack state it needs. **⚠ Seam** marks something the traits, as coded, seem unable to express. §8 collects them.
 - **Law / proposed.** "Law" means an enacted statute, a final regulation, or IRS guidance that describes one. A proposal is not a scheduled change (§6.4) and is listed as an open question.
-- **Years.** The US tax year is the calendar year (§1). "2026" means the tax year 2026. Figures are given for 2026 [S1] and for 2027, which the IRS published on 5 November 2026 [S2; S3].
+- **Years.** The US tax year is the calendar year (§1). "2026" means the tax year 2026. Figures are given for 2026 [S1] and for 2027, which the IRS published on 5 November 2026 [S2; S3]. 2026 is the latest built-in year until the Verifier has read the 2027 tables in the IRB text itself (§9 Q4).
 - **Amounts.** "Taxable income" is adjusted gross income (AGI) less the standard deduction and the other deductions §63(b) allows to a person who does not itemise [S7 §63(b)]. Bracket limits are always limits on taxable income.
 - **Rounding.** The statute rounds each *inflation increase* down to a multiple of $50 (or $25 where §3.3 says so) when the IRS sets a year's figures [S5 §1(f)(7); S7 §63(c)(7)(B)]. No rounding of tax itself was found for the rate schedules; the model computes tax in `f64` without rounding (P8). See §3.3 on the Tax Table, which does round in effect.
 - **US federal works are public domain.** The rules are stated in our own words anyway; a few short phrases are quoted where the wording matters. No `ATTRIBUTION.md` row is needed.
-- **How sources were read.** IRS PDFs were downloaded from irs.gov and read through `pdftotext`. Statutes were read on law.cornell.edu (LII), because every section page on uscode.house.gov returned "Page Not Found" on 2026-12-02 (the site said it was "operating in a temporary format" and was "current through Public Law 119-149 (November 23, 2026)"). Regulations were read on ecfr.gov. The Citation Checker should compare the LII text against uscode.house.gov when it is back (§9 Q15).
+- **How sources were read.** IRS PDFs were downloaded from irs.gov and read through `pdftotext`. Statutes were read on law.cornell.edu (LII), because every section page on uscode.house.gov returned "Page Not Found" on 2026-12-02 (the site said it was "operating in a temporary format" and was "current through Public Law 119-149 (November 23, 2026)"). Regulations were read on ecfr.gov. The lead accepted the LII text as read (§9 Q15). The check is repeated against an official copy when one can be fetched (§9 Q42).
 
 ---
 
@@ -35,7 +35,7 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03. "Edition" is 
 | S9 | 26 U.S.C. §6013(a), joint returns | https://www.law.cornell.edu/uscode/text/26/6013 | LII |
 | S10 | 26 U.S.C. §7703(a), determination of marital status | https://www.law.cornell.edu/uscode/text/26/7703 | LII |
 | S11 | 26 U.S.C. §1411, net investment income tax | https://www.law.cornell.edu/uscode/text/26/1411 | LII |
-| S12 | 26 U.S.C. §72(t)(1), (2)(A), (3)(A), (6), (9) | https://www.law.cornell.edu/uscode/text/26/72 | LII |
+| S12 | 26 U.S.C. §72(t)(1), (2)(A), (3)(A), (6), (9), (10) | https://www.law.cornell.edu/uscode/text/26/72 | LII |
 | S13 | 26 U.S.C. §4974(a)–(c) | https://www.law.cornell.edu/uscode/text/26/4974 | LII |
 | S14 | 26 U.S.C. §401(a)(9)(B)(iv), (a)(9)(C)(i) and (v); §401(k)(2)(B)(i) | https://www.law.cornell.edu/uscode/text/26/401 | LII |
 | S15 | 26 U.S.C. §402A(c)(4), (d)(2), (d)(4), (d)(5) | https://www.law.cornell.edu/uscode/text/26/402A | LII |
@@ -103,7 +103,7 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03. "Edition" is 
 | S77 | Illinois Publication 120, Retirement Income | https://tax.illinois.gov/content/dam/soi/en/web/tax/research/publications/pubs/documents/pub-120.pdf | R-12/25 |
 | S78 | Ohio 2025 IT 1040 booklet, pp. 10–11, 15–18, 20–26, 28–29, 44 | https://dam.assets.ohio.gov/image/upload/tax.ohio.gov/forms/ohio_individual/individual/2025/it1040-booklet.pdf | "accurate as of November 27, 2025" |
 | S79 | Ohio Department of Taxation, Annual Tax Rates (2005–2025) | https://tax.ohio.gov/individual/resources/annual-tax-rates | no page date; read again 2026-12-03 (HTTP 200); covers 2005–2025 only |
-| S80 | Revised Code of Washington 82.87.040, 82.87.050, 82.87.060 | https://app.leg.wa.gov/RCW/default.aspx?cite=82.87.040 (and .050, .060) | current |
+| S80 | Revised Code of Washington 82.87.020, 82.87.040, 82.87.050, 82.87.060 | https://app.leg.wa.gov/RCW/default.aspx?cite=82.87.040 (and .020, .050, .060) | current |
 | S81 | Washington DOR, "Do you owe capital gains tax?" (standard deduction by year) | https://dor.wa.gov/taxes-rates/other-taxes/capital-gains-tax/do-you-owe-capital-gains-tax | no page date |
 | S82 | Washington DOR, Summary of 2026 Legislation, pp. 7, 11 | https://dor.wa.gov/sites/default/files/2026-04/2026_Legislative_Report.pdf | April 2026 |
 | S83 | Tennessee DOR, Hall Income Tax Manual | https://www.tn.gov/content/dam/tn/revenue/documents/tax_manuals/august-2022/Hall-Income-Tax.pdf | August 2022 |
@@ -113,7 +113,7 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03. "Edition" is 
 | S87 | Alaska DOR Tax Division, annual report (history of the individual income tax) | https://tax.alaska.gov/programs/programs/reports/AnnualReport.aspx?Year=2021 | opened in full 2026-12-03 by the Citation Checker (first read as a search excerpt) |
 | S88 | South Dakota DOR, individual taxes | https://dor.sd.gov/individuals/taxes/ | opened in full 2026-12-03 by the Citation Checker (first read as a search excerpt) |
 
-**Not used, and why.** uscode.house.gov section pages returned "Page Not Found" (see Conventions). 26 U.S.C. §402(c)(9) (spousal rollover from an employer plan), §72(e)(8) (pro-rata recovery of basis), 26 CFR 1.403(b)-6(e)(7) (aggregating 403(b) RMDs) and §1811 of the Social Security Act (the Medicare age that ends the HSA additional tax) were not read; where a rule depends on them the spec says so and relies only on what the IRS publication states. Pub. 590-A was downloaded but nothing in part 1 depends on it. **Part 2:** ssa.gov refused every automated request (HTTP 403) on 2026-12-02 and 2026-12-03, so no SSA page (the planner pages, the COLA page, the Trustees Report) is cited; the Social Security rules come from the Social Security Act on LII. IRS Publications 523, 550, 590-A and 915 were downloaded but the rules were taken from the statute. California's leginfo site and New Hampshire's revenue and legislature sites returned 403; codes.ohio.gov and ilga.gov refused connections; tn.gov HTML pages reset the connection. HHS poverty guidelines and the Federal Register are not on the source list and were not read (§9 Q26).
+**Not used, and why.** uscode.house.gov section pages returned "Page Not Found" (see Conventions). 26 U.S.C. §402(c)(9) (spousal rollover from an employer plan), §72(e)(8) (pro-rata recovery of basis), 26 CFR 1.403(b)-6(e)(7) (aggregating 403(b) RMDs) and §1811 of the Social Security Act (the Medicare age that ends the HSA additional tax) were not read; where a rule depends on them the spec says so and relies only on what the IRS publication states. Pub. 590-A was downloaded but nothing in part 1 depends on it. **Part 2:** ssa.gov refused every automated request (HTTP 403) on 2026-12-02 and 2026-12-03, so no SSA page (the planner pages, the COLA page, the Trustees Report) is cited; the Social Security rules come from the Social Security Act on LII. IRS Publications 523, 550, 590-A and 915 were downloaded but the rules were taken from the statute. California's leginfo site and New Hampshire's revenue and legislature sites returned 403; codes.ohio.gov and ilga.gov refused connections; tn.gov HTML pages reset the connection. HHS poverty guidelines and the Federal Register are not on the source list and were not read. The lead decided that they are added as the source for `us.aca_ceiling_near` (§9 Q26).
 
 ---
 
@@ -135,7 +135,7 @@ The individual income tax is computed for a taxable year; the rate tables and fi
 | Applicable age for RMDs | the **calendar year** in which the person attains the age (§5.1) | [S22 (b)(1)] |
 | RMD divisor | the person's age "as of the employee's birthday in the relevant distribution calendar year" | [S23 (c)(1)] |
 
-**Model at 1.0.** The engine steps in months and stores the full date of birth (docs/07 §5.1). The 65 rules and the RMD rules are year-level and need no month convention. Only 59½ and the Rule of 55's age (which the IRS reads as a calendar-year test) bear on a month. For 59½ the pack must choose a convention; the proposal is the first month that begins on or after the date six calendar months after the 59th birthday, so access never opens early (§9 Q5).
+**Model at 1.0.** The engine steps in months and stores the full date of birth (docs/07 §5.1). The 65 rules and the RMD rules are year-level and need no month convention. Only 59½ and the Rule of 55's age (which the IRS reads as a calendar-year test) bear on a month. For 59½ the pack must choose a convention; the convention (decided, §9 Q5) is the first month that begins on or after the date six calendar months after the 59th birthday, so access never opens early.
 
 ---
 
@@ -153,8 +153,10 @@ The individual income tax is computed for a taxable year; the rate tables and fi
 - **Deductions in the year of death.** The decedent's standard deduction is what it would have been had they lived, except that the addition for age applies only if they were 65 or older at death [S26 "Decedent's final return", "Death of spouse"]. The same test applies to the senior deduction [S28 Schedule 1-A Part V example].
 
 ### 2.3 After the year of death: single, or qualifying surviving spouse
-- **Qualifying surviving spouse (QSS)**, which uses the joint table and the joint standard deduction [S1 Table 1 and §4.14; S26], is available for the **two** tax years after the year of death, but only to a survivor who (a) could have filed jointly for the year of death, (b) has not remarried, and (c) maintains a home that is the main home of a **dependent son, stepson, daughter or stepdaughter**, paying over half its cost [S6 §2(a)(1)–(2); S26 "Eligibility rules"].
-- Because condition (c) needs a dependent child, and dependants have no tax effect at 1.0 (docs/07 §5.8, §15.3), the pack can't test it. **At 1.0 the survivor files single from the tax year after the year of death.** For a survivor who would qualify, this overstates tax for two years. Listed in §10, and the choice is §9 Q6.
+- **Qualifying surviving spouse (QSS)**, which uses the joint table and the joint standard deduction [S1 Table 1 and §4.14; S26], is available for the **two** tax years after the year of death, but only to a survivor who (a) could have filed jointly for the year of death, (b) has not remarried, and (c) maintains a home that is the main home of a **dependent son, stepson, daughter or stepdaughter**¹, paying over half its cost [S6 §2(a)(1)–(2); S26 "Eligibility rules"].
+- Because condition (c) needs a dependent child, and dependants have no tax effect at 1.0 (docs/07 §5.8, §15.3), the pack can't test it. **At 1.0 the survivor files single from the tax year after the year of death.** For a survivor who would qualify, this overstates tax for two years. Listed in §10. The lead decided this, with no scenario fact for a dependent child at 1.0 (§9 Q6).
+
+¹ "Dependent" is the plain word. S26's third test is a child the person can claim as a dependent, or could claim as one except that the child had gross income of $5,200 or more, filed a joint return, or the person could be claimed as a dependent; foster children are excluded [S26 "Eligibility rules", test 3; §9 Q35]. The conclusion that the pack can't test it holds either way.
 
 **Model at 1.0.** Scenario field (docs/07 §5.6): filing status, `Single` or `MarriedFilingJointly`, validated against the household (MFJ needs two people; §19 q10 on two unmarried people is still open, and two single returns is the natural reading). `tax` reads the status from pack state. `on_death` returns, in `SurvivorChanges::effects`, a change of status to `Single` (`SurvivorChanges` has no status field; the trait's doc comment says `on_death` decides "any change of filing status", and pack state is where it lives). `on_death` runs at the end of the period of death and its changes apply from the next period [juris.rs `on_death`], and the core keeps the deceased in `PeriodCtx::alive` for the period of death (`sim/period.rs`: alive means death on or after the period start). So the period of death is taxed jointly on both people's income, as the law requires. Pack state: `filing_status`.
 
@@ -167,7 +169,7 @@ The individual income tax is computed for a taxable year; the rate tables and fi
 |---|---|---|
 | Wages; pension and annuity payments; taxable retirement-account distributions; interest; rents; other ordinary income | `Earnings`, `DefinedBenefit`, `Annuity`, `PensionTaxable`, `Interest`, `Rental`, `Other(..)` | ordinary income, rate schedules (§3.2) |
 | Qualified dividends | `Dividends` | part of "adjusted net capital gain" [S5 §1(h)(3)(B)], preferential rates (§3.5) |
-| Dividends that are not qualified | `Other("us.ordinary_dividends")` if the pack splits them (§9 Q11) | ordinary |
+| Dividends that are not qualified | not modelled at 1.0: every dividend is qualified (§9 Q11, §10) | |
 | Long-term capital gain (asset held more than one year [S21 §1222(3)]) | `RealisedGain`; `PropertyGain` (§13) | preferential rates (§3.5) |
 | Social Security benefits | `StatePension` | partly taxable by the provisional-income rule (§12.7); the taxable part is ordinary income |
 | Tax-free withdrawals (qualified Roth and HSA), gifts and inheritances | `TaxFree`, `PensionTaxFree`, `Windfall` | not income |
@@ -201,7 +203,7 @@ Tax on taxable income *x* is the base amount for the band plus the rate on the e
 
 - The base amounts are what the lower bands produce; each was checked by the spec author against the band limits and rates (for example 2026 joint: $11,600 + 22% × ($211,400 − $100,800) = $35,932). The Verifier should repeat the check.
 - **The seven rates are permanent law.** Public Law 119-21 §70101 amended §1(j) to make the tables in force for 2018–2025 permanent [S1 §2.01; S5 §1(j)(1), credits]. So there is no scheduled reversion.
-- **2027 is a published year.** IR-2026-133 of 5 November 2026 announced Rev. Proc. 2026-35 [S3], and IRB 2026-48 prints it [S4]. The irs.gov PDF of the revenue procedure still has the placeholder "[Release Date, 2026]" in §1 [S2]; the news release gives the same 2027 figures for the brackets [S3]. See §9 Q4.
+- **2027 is a published year.** IR-2026-133 of 5 November 2026 announced Rev. Proc. 2026-35 [S3], and IRB 2026-48 prints it [S4]. The irs.gov PDF of the revenue procedure still has the placeholder "[Release Date, 2026]" in §1 [S2]; the news release gives the same 2027 figures for the brackets [S3]. See §9 Q4: 2027 becomes a built-in year once the Verifier has read the 2027 tables in the IRB 2026-48 text itself, and until then 2026 is the latest built-in year.
 
 ### 3.3 Indexing, rounding, and the Tax Table †
 - **How the IRS indexes the brackets.** Each year's tables are the statutory tables in §1(j)(2) with the minimum and maximum of each band increased by a cost-of-living adjustment based on the chained CPI (C-CPI-U) for the twelve months to 31 August of the preceding year [S5 §1(f)(2)(A), (f)(3), (f)(6), (j)(3)(B)]. The base year is 2016, except that for the end of every band above 12% and the start of every band above 22% it is 2017 [S5 §1(j)(3)(B)(i)]. Each increase is rounded **down** to a multiple of **$50**; for single filers (unmarried, not a surviving spouse or head of household) the multiple is **$25** [S5 §1(f)(7), (j)(3)(B)(ii)].
@@ -254,14 +256,14 @@ So the preferential income sits **on top of** ordinary income: it is taxed at 0%
 **Law, for 2025 to 2028.** Public Law 119-21 §70103 added a deduction for taxable years beginning before 1 January 2029 [S8 §151(d)(5)(C)(i)], effective for taxable years beginning after 31 December 2024 [S8, note to §70103(c)].
 - **Amount.** $6,000 for each **qualified individual**: the taxpayer if they have attained 65 before the close of the year, and on a joint return the spouse on the same test [S8 (C)(i)–(ii)].
 - **Phase-out.** Each $6,000 is reduced (not below zero) by **6%** of modified AGI above **$75,000**, or **$150,000** on a joint return [S8 (C)(iii)(I)]. Schedule 1-A works it once and enters the same reduced amount for each qualified spouse, so on a joint return with two qualified people the total falls by 12% of the excess [S29 lines 37–43]. It is gone at $175,000 single and $250,000 joint.
-- **Modified AGI** is AGI plus foreign exclusions that the model never has [S8 (C)(iii)(II); S29 Part I], so for the model MAGI = AGI. AGI includes the taxable part of Social Security (§12.7).
+- **Modified AGI** is AGI plus three exclusions that the model never has: income excluded for Puerto Rico, the exclusions claimed on Form 2555, and American Samoa income (Form 4563) [S8 (C)(iii)(II); S29 Part I, line 2e], so for the model MAGI = AGI (§9 Q35). AGI includes the taxable part of Social Security (§12.7).
 - **Conditions.** A valid Social Security number for each qualified individual [S8 (C)(iv)]; and a married taxpayer must file jointly [S8 (C)(v)]. The model assumes every person has one, and only offers single and joint (§2.1).
 - **It is not part of the standard deduction.** It is a separate deduction in arriving at taxable income for a non-itemiser [S7 §63(b)(2) "the deduction for personal exemptions provided in section 151"], available whether or not the person itemises [S27 tip], and it adds to the age-65 addition [S27].
 - **Not indexed.** The $6,000, $75,000 and $150,000 are fixed in the statute [S8], and Rev. Proc. 2026-35 doesn't list it [S2; S3 says only that its personal-exemption figure "does not include the senior deduction"].
 - **Dates of birth.** The IRS states eligibility for 2026 as "born before January 2, 1962" [S29 lines 42a–42b], which is §1.2's rule.
 - **Year of death.** A spouse who died in the year qualifies only if 65 at death [S28, Schedule 1-A Part V example].
 
-**Advice: model it.** It is law for three of the plan years that matter most to a user retiring now, it is a few lines in `tax`, and in its phase-out each extra dollar of MAGI removes 6 cents of deduction per qualified person, so the marginal rate is the bracket rate × 1.06 (one qualified person) or × 1.12 (two), for example 22% × 1.12 = 24.64% between $150,000 and $250,000 of joint MAGI. A bracket-filling conversion needs to see that. A `ScheduledChange { from_tax_year: 2029, figure: senior_deduction, value: 0 }` ends it, citing [S8]. The lead decides (§9 Q2).
+**Decided: model it** (§9 Q2). It is law for three of the plan years that matter most to a user retiring now, it is a few lines in `tax`, and in its phase-out each extra dollar of MAGI removes 6 cents of deduction per qualified person, so the marginal rate is the bracket rate × 1.06 (one qualified person) or × 1.12 (two), for example 22% × 1.12 = 24.64% between $150,000 and $250,000 of joint MAGI. A bracket-filling conversion needs to see that. A `ScheduledChange { from_tax_year: 2029, figure: senior_deduction, value: 0 }` ends it, citing [S8].
 
 ### 3.7 The net investment income tax (NIIT) †
 **Law, permanent.** An individual owes, in addition to income tax, **3.8%** of the lesser of (a) net investment income, and (b) modified AGI over the threshold [S11 §1411(a)(1)].
@@ -269,15 +271,15 @@ So the preferential income sits **on top of** ordinary income: it is taxed at 0%
 - **Net investment income** is interest, dividends, annuities, royalties and rents (outside an active trade or business), and net gain from disposing of property, less allocable deductions [S11 §1411(c)(1)]. It **excludes any distribution** from a plan or arrangement under §401(a), §403(a), §403(b), §408, §408A or §457(b) [S11 §1411(c)(5)], so 401(k), 403(b), 457(b) and IRA withdrawals and Roth conversions are not investment income, though they raise MAGI.
 - **MAGI** is AGI plus a foreign-exclusion adjustment the model never has [S11 §1411(d)].
 
-**Mapping.** NII = `Interest` + `Dividends` (all) + `RealisedGain` + the taxable part of `PropertyGain` (§13.2) + `Rental` + `Other("us.ordinary_dividends")`. Not NII: `Earnings`, `DefinedBenefit`, `PensionTaxable`, `StatePension`, and `Annuity` (at 1.0 an annuity comes only from a pre-tax account, docs/07 §7.11, so it is a plan distribution). Rental is assumed passive (§10).
+**Mapping.** NII = `Interest` + `Dividends` (all) + `RealisedGain` + the taxable part of `PropertyGain` (§13.2) + `Rental`. Not NII: `Earnings`, `DefinedBenefit`, `PensionTaxable`, `StatePension`, and `Annuity` (at 1.0 an annuity comes only from a pre-tax account, docs/07 §7.11, so it is a plan distribution). Rental is assumed passive (§10).
 
-**Advice: model it.** It is short, its thresholds are fixed, and a retiree with a large taxable account crosses it. Its marginal effect on `PensionTaxable` income is +3.8 points whenever 0 < MAGI − threshold < NII, because a pension withdrawal raises MAGI though it is not NII. The lead decides (§9 Q3).
+**Decided: model it** (§9 Q3). It is short, its thresholds are fixed, and a retiree with a large taxable account crosses it. Its marginal effect on `PensionTaxable` income is +3.8 points whenever 0 < MAGI − threshold < NII, because a pension withdrawal raises MAGI though it is not NII.
 
 ### 3.8 Computing the tax: the order of operations for a Verifier
 For one tax year *y*, after the period's streams, withdrawals and conversions are settled. For a joint return, add both people's amounts; for single, one person's.
 
 1. **Ordinary income** *OI* = `Earnings` less pre-tax deferrals, deductible IRA and HSA contributions (§11.7) + `DefinedBenefit` + `Annuity` + `PensionTaxable` + `Interest` + `Rental` + `Other(..)`.
-2. **Preferential income**: *QD* = `Dividends` (all, unless §9 Q11 decides otherwise); *G* = `RealisedGain` + taxable `PropertyGain` (after the §121 exclusion, §13.2), netted, plus any loss carried forward (§13.1).
+2. **Preferential income**: *QD* = `Dividends` (all: every dividend is qualified, §9 Q11); *G* = `RealisedGain` + taxable `PropertyGain` (after the §121 exclusion, §13.2), netted, plus any loss carried forward (§13.1).
 3. **Taxable Social Security** *S* from `StatePension` by the provisional-income rule (§12.7), with *M* = *OI* + *QD* + max(*G*, −$3,000).
 4. **AGI** = *OI* + *S* + *QD* + max(*G*, −$3,000) (§13.1; −$1,500 is for separate returns, not modelled). **MAGI** = AGI (no tax-exempt interest or foreign income is modelled).
 5. **Standard deduction** *SD* = basic(status) + (number of 65+ people on the return) × additional(status) (§3.4).
@@ -316,7 +318,7 @@ Proposed kind ids are a suggestion for the pack issue.
 - **Annuities bought from a pre-tax account** (docs/07 §7.11) pay ordinary income (`Character::Annuity`), fully taxable with no basis [S31 "Fully Taxable Payments"].
 
 ### 4.2 What the HSA rule needs that the model doesn't have
-Whether an HSA withdrawal is tax-free depends on what it pays for. The model's spending has no medical tag, so `characterise` can't know. eelozano assumed HSA money pays qualified medical expenses. **Proposal at 1.0:** the same assumption (withdrawals `TaxFree`, access `Open`), stated on the limitations list; the alternative is to treat every HSA withdrawal as non-medical (income, +20% before 65), which overstates tax for most users. **⚠ Seam (minor), §8 U2.** The lead decides (§9 Q9).
+Whether an HSA withdrawal is tax-free depends on what it pays for. The model's spending has no medical tag, so `characterise` can't know. eelozano assumed HSA money pays qualified medical expenses. **Decided at 1.0 (§9 Q9):** the same assumption (withdrawals `TaxFree`, access `Open`), stated on the limitations list. Treating every HSA withdrawal as non-medical (income, +20% before 65) would overstate tax for most users. **⚠ Seam (minor), §8 U2.**
 
 ### 4.3 Access: 59½, the 10% additional tax, the Rule of 55, 457(b) †
 **The 10% additional tax.** A taxpayer who receives an amount from a **qualified retirement plan** owes an extra **10% of the part of it that is includible in gross income** [S12 §72(t)(1)]. "Qualified retirement plan" here means a §401(a) plan, a §403(a) annuity plan, a §403(b) contract, or an IRA (account or annuity) [S13 §4974(c)].
@@ -325,11 +327,11 @@ Whether an HSA withdrawal is tax-free depends on what it pays for. The model's s
 - on or after the day the person attains **59½** [(i)];
 - to a beneficiary or the estate after the death of the employee [(ii)] (§6.3);
 - **Rule of 55:** to an employee after **separation from service after attaining 55** [(v)]. The IRS reads this as separation in or after the **calendar year** in which the person reaches 55, and gives the example of a person who left at 49 and took a distribution in the year they reached 55, who doesn't qualify [S31 "Separation from service"]. It does **not** apply to an IRA [S12 §72(t)(3)(A)], so money rolled to an IRA loses it.
-- Other exceptions (disability, substantially equal periodic payments, medical expenses, and the rest of the list) are not modelled (§10). The age-50 rule for qualified public safety employees [S12 §72(t)(10); S31] is not modelled.
+- Other exceptions (disability, substantially equal periodic payments, medical expenses, and the rest of the list) are not modelled (§10). The rule for qualified public safety employees [S12 §72(t)(10); S31] is not modelled.
 
 **457(b).** A governmental 457(b) plan is not a "qualified retirement plan" in §4974(c)'s list [S13], so the 10% additional tax doesn't apply to it, except to amounts rolled into it from a qualified plan or IRA [S12 §72(t)(9)] (not modelled). But **the plan itself may not pay** before the calendar year the participant attains 59½ (governmental plans), severance from employment, or an unforeseeable emergency [S18 §457(d)(1)(A)].
 
-**401(k) in-service limits.** Elective deferrals in a 401(k) may not be distributed before severance from employment, death, disability, hardship, or, in a profit-sharing or stock bonus plan, 59½ [S14 §401(k)(2)(B)(i)]. Whether a particular plan pays in service is the plan's rule. See §9 Q8.
+**401(k) in-service limits.** Elective deferrals in a 401(k) may not be distributed before, among others, severance from employment, death, disability, hardship, or, in a profit-sharing or stock bonus plan, 59½ [S14 §401(k)(2)(B)(i)]. These are the events in scope; the statute lists more, such as plan termination (§401(k)(10), not read). Whether a particular plan pays in service is the plan's rule. **At 1.0** (§9 Q8) a 401(k) is `Penalised` while the owner works and is under 59½, as if the plan pays, and this is listed (§10). A governmental 457(b) is `Closed` in that case.
 
 **SIMPLE IRA.** Within two years of first participation in the employer's SIMPLE plan, the rate is **25%** [S12 §72(t)(6)]. The pack has no participation date; proposed: not modelled (§10).
 
@@ -366,16 +368,16 @@ Whether an HSA withdrawal is tax-free depends on what it pays for. The model's s
 | before 1 July 1949 | 70½ |
 | 1 July 1949 – 31 December 1950 | 72 |
 | 1 January 1951 – 31 December 1958 | 73 |
-| **1959** | **not settled** (below) |
+| **1959** | **73**, with a warning (below) |
 | 1 January 1960 or later | 75 |
 
-- **Born in 1959 †.** The statute says the applicable age is 73 for a person who "attains age 72 after December 31, 2022, and age 73 before January 1, 2033", and 75 for a person who "attains age 74 after December 31, 2032" [S14 §401(a)(9)(C)(v)(I)–(II)]. A person born in 1959 attains 73 in 2032 and 74 in 2033, so both clauses describe them. The final regulation leaves the paragraph for them **"[Reserved]"** [S22 (b)(2)(v)]. No enacted fix was found. This is §9 Q1, and the pack must not choose without the lead.
+- **Born in 1959 †.** The statute says the applicable age is 73 for a person who "attains age 72 after December 31, 2022, and age 73 before January 1, 2033", and 75 for a person who "attains age 74 after December 31, 2032" [S14 §401(a)(9)(C)(v)(I)–(II)]. A person born in 1959 attains 73 in 2032 and 74 in 2033, so both clauses describe them. The final regulation leaves the paragraph for them **"[Reserved]"** [S22 (b)(2)(v)]. No enacted fix was found. **Decided (§9 Q1):** the pack uses **73**, the reading the IRS proposed regulations of July 2024 take. No proposed regulation is in §0, so the Verifier reads its text and adds it as a source; if it is not 73 there, this returns to the lead. The pack raises the warning `us.rmd_age_1959_unsettled` on any 1959 birth.
 - **Required beginning date (RBD).** For an IRA (including SEP and SIMPLE IRAs): **1 April** of the year after the year the owner attains the applicable age [S25 (b)(1)(i)]. For a 401(k), 403(b) or governmental 457(b): 1 April after the **later** of that year and the year the employee **retires from the employer maintaining the plan**, except that a 5% owner of a non-governmental employer's plan uses the age year only, and a plan may choose the age year for everyone [S14 §401(a)(9)(C)(i); S22 (b)(1), (b)(3)–(4); S31 "Required beginning date"].
 - **Kinds with lifetime RMDs:** traditional 401(k)/403(b), governmental 457(b), traditional, SEP and SIMPLE IRAs. **Not** a Roth IRA during the owner's life [S25 (b)(1)(ii)], and **not** a designated Roth account (Roth 401(k)) before death [S15 §402A(d)(5)]; its balance is left out of the plan's RMD base [S23 (b)(3)]. An HSA and taxable accounts have none.
 
 ### 5.2 How much †
 - **Amount** for a distribution calendar year = the account balance at **31 December of the previous year** ÷ the **applicable denominator** [S23 (a)(1), (b)(1); S25 (b)(2)]. It never exceeds the balance [S23 (a)(1)].
-- **Denominator** = the Uniform Lifetime Table entry for the owner's age on their birthday in that year [S23 (c)(1)], unless the sole beneficiary is a spouse **more than 10 years younger**, when the Joint and Last Survivor Table applies [S23 (c)(2)] (not modelled at 1.0, §9 Q7).
+- **Denominator** = the Uniform Lifetime Table entry for the owner's age on their birthday in that year [S23 (c)(1)], unless the sole beneficiary is a spouse **more than 10 years younger**, when the Joint and Last Survivor Table applies [S23 (c)(2)] (not modelled at 1.0: the Uniform Lifetime Table is used for everyone, listed in §10, §9 Q7).
 - **Uniform Lifetime Table** [S24 (c), Table 2], applicable denominator by age:
 
 | Age | Div. | Age | Div. | Age | Div. | Age | Div. | Age | Div. |
@@ -400,11 +402,11 @@ Whether an HSA withdrawal is tax-free depends on what it pays for. The model's s
 
 ### 5.3 First-year timing †
 - **The law.** The RMD for the **first** distribution calendar year may be taken as late as **1 April of the next year**; every other year's must be taken by 31 December [S23 (a)(3)]. A person who waits therefore takes two RMDs in their second year, the second based on the 31 December balance after the first year [S23 (a)(3), (b)(1)].
-- **Proposal at 1.0:** take every RMD in its own calendar year, including the first. The April deferral is not modelled (§10). It is a timing choice that can only move income between two years, and modelling it needs a scenario decision per person. The lead decides (§9 Q10).
+- **Decided at 1.0 (§9 Q10):** take every RMD in its own calendar year, including the first. The April deferral is not modelled (§10). It is a timing choice that can only move income between two years, and modelling it needs a scenario decision per person.
 - **The plan's first period (docs/07 §19 q19, decision 5).** The model takes an RMD in period 0, from the prior year-end balance the user enters (`UsAccountFacts::prior_year_end_balance`), or failing that from the account's observation with the warning `us.rmd_prior_balance_estimated`. This is the right legal answer, because the RMD is due for the year whether or not the plan has a previous period.
-- **A stub first period.** The RMD is an annual amount owed by 31 December, not a rate per month; the law has no proration. **Proposal:** the full year's RMD in a stub period, less any distribution year-to-date facts record, not scaled by `fraction` (§9 Q12). eelozano prorated by the period's share of a year.
+- **A stub first period.** The RMD is an annual amount owed by 31 December, not a rate per month; the law has no proration. **Decided (§9 Q12):** the full year's RMD in a stub period, less any distribution year-to-date facts record, not scaled by `fraction`. eelozano prorated by the period's share of a year.
 
-**Model at 1.0.** `required_withdrawals(ctx, accts)`: for each owner alive in the period and each RMD kind, from the first distribution calendar year (the applicable-age year; for a plan account, the later of that and the owner's retirement year, if the user marks the plan as one that allows the later date, §9 Q13): balance at the previous 31 December ÷ divisor. IRAs per owner as a total, taken pro rata across their IRAs (eelozano's choice; the law lets any IRA pay it); plan accounts each separately. `end_period` records each pre-tax account's closing balance in pack state as the next year's prior balance (seam change C2, `docs/seam-walkthrough.md` case 10). Pack state: `prior_year_end[account]`. The milestone "start of required withdrawals" (Appendix B) is the January of the first distribution calendar year (§18).
+**Model at 1.0.** `required_withdrawals(ctx, accts)`: for each owner alive in the period and each RMD kind, from the first distribution calendar year (the applicable-age year; for a plan account, the later of that and the year of the owner's retirement month, for every plan account, §8 U5, §9 Q13): balance at the previous 31 December ÷ divisor. IRAs per owner as a total, taken pro rata across their IRAs (eelozano's choice; the law lets any IRA pay it); plan accounts each separately. `end_period` records each pre-tax account's closing balance in pack state as the next year's prior balance (seam change C2, `docs/seam-walkthrough.md` case 10). Pack state: `prior_year_end[account]`. The milestone "start of required withdrawals" (Appendix B) is the January of the first distribution calendar year (§18).
 
 ### 5.4 Roth conversions †
 - **Taxed as ordinary income.** A conversion of a traditional IRA (other than a Roth IRA) to a Roth IRA is treated as a distribution rolled into the Roth IRA: the amount that would have been income is included in gross income, and **§72(t) does not apply** [S17 §408A(d)(3)(A)(i)–(ii), (C)]. The same holds for a rollover from a 401(k), 403(b) or governmental 457(b) to a Roth IRA [S17 §408A(d)(3)(B), referring to eligible retirement plans] and for an **in-plan** rollover to a designated Roth account [S15 §402A(c)(4)(A)], which a plan may allow even for amounts not otherwise distributable [S15 §402A(c)(4)(E)].
@@ -425,7 +427,7 @@ docs/07 §15.3 lists "inherited retirement accounts" as a limitation for the US,
 - **Roth IRA.** The same election; as owner the spouse has no lifetime RMD [S25 (b)(1)(ii)]. A spouse who stays a beneficiary may delay RMDs until the owner would have reached the applicable age [S25 (b)(1)(ii)].
 - **401(k), 403(b), governmental 457(b).** The IRS lists rolling over to the spouse's own IRA among the spouse's choices for IRAs [S32]; for employer plans the spousal rollover section (§402(c)(9)) was not read. A spouse who stays in the plan may elect to be treated as the employee for RMD purposes, with distributions starting no earlier than when the employee would have reached the applicable age [S14 §401(a)(9)(B)(iv)].
 - **HSA.** If the spouse is the designated beneficiary, the HSA is treated as the spouse's own [S19 §223(f)(8)(A); S33].
-- **Taxable account.** The survivor's basis is the **fair market value at the date of death** [S20 §1014(a)(1)].
+- **Taxable account.** For the deceased's share, the survivor's basis is the **fair market value at the date of death** [S20 §1014(a)(1)]. For an asset held jointly, only the deceased's share is stepped up (§1014(b)(9), not read; §9 Q25, Q36).
 - **Cash.** Passes with no tax.
 - **The year of death.** The deceased's RMD for that year is still due [S23 (c)(1)]; if the spouse elects in the year of death, they take the deceased's remaining RMD for that year, not one of their own [S25 (c)(3)].
 
@@ -439,13 +441,13 @@ docs/07 §15.3 lists "inherited retirement accounts" as a limitation for the US,
 | Traditional 401(k)/403(b), governmental 457(b) | `Retitle { owner: survivor, kind: us.trad_ira }` | rollover to own IRA; the Rule of 55 and the 457(b) exemption are lost with it (§6.3) |
 | Roth 401(k)/403(b) | `Retitle { owner: survivor, kind: us.roth_ira }` | rollover to Roth IRA |
 | HSA | `Retitle { owner: survivor, kind: us.hsa }` | [S19 §223(f)(8)(A)] |
-| Taxable | `Retitle { owner: survivor, kind: us.taxable, cost_basis: Some(closing balance) }` | basis stepped up to value at death (seam change C8) |
+| Taxable | `Retitle { owner: survivor, kind: us.taxable, cost_basis: Some(closing balance) }` | basis of the deceased's share stepped up to value at death (seam change C8; §6.1) |
 | Savings | `MoveInto(survivor's savings)` or `Retitle` | no tax |
 
 Effects: filing status becomes `Single` from the next tax year (§2.3); `prior_year_end` for each retitled pre-tax account is that account's closing balance, so the survivor's RMD next year uses it with the survivor's own age and divisor (§5.2). The deceased's RMD for the year of death was already taken in that period (step 4 runs while the deceased is in `ctx.alive`). Pack state: as §2 and §5.
 
 ### 6.3 The simplification, and its warning
-Treating every account as the survivor's own is the IRS's usual case, and is exact for a survivor aged 59½ or more. For a **survivor under 59½** it is not the best choice in law: as a beneficiary they could withdraw with no 10% additional tax [S12 §72(t)(2)(A)(ii)], and a 457(b) or a 401(k) left in the plan keeps its own access rules. **Proposal:** at 1.0 retitle as above and raise `us.inherited_as_own_under_59_half` naming the account, so the user knows the result overstates the additional tax; an inherited-account kind (penalty-free, beneficiary RMDs) is first on the US inherited-accounts list after 1.0. The lead decides (§9 Q16).
+Treating every account as the survivor's own is the IRS's usual case, and is exact for a survivor aged 59½ or more. For a **survivor under 59½** it is not the best choice in law: as a beneficiary they could withdraw with no 10% additional tax [S12 §72(t)(2)(A)(ii)], and a 457(b) or a 401(k) left in the plan keeps its own access rules. **Decided (§9 Q16):** at 1.0 retitle as above and raise `us.inherited_as_own_under_59_half` naming the account, so the user knows the result overstates the additional tax; an inherited-account kind (penalty-free, beneficiary RMDs) is first on the US inherited-accounts list after 1.0.
 
 ---
 
@@ -465,9 +467,10 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
 | Compensation that a plan may count (§401(a)(17)) | $360,000 | $375,000 | [S34; S35] |
 
 - **One limit across all employers †.** §402(g) limits "the elective deferrals of any individual for any taxable year" [S39 §402(g)(1)(A)]. Pre-tax and designated Roth deferrals share it, and so do SIMPLE IRA deferrals, which §402(g)(3)(D) lists as elective deferrals [S39]. A person with two jobs has one $24,500 limit for 2026, not two.
-- **457(b) is separate †.** §457(c) caps what one person defers under 457(b) at the §457(b)(2) amount [S45]. Nothing read counts 401(k) or 403(b) deferrals against that cap. So a person with a 403(b) and a governmental 457(b) can defer up to both limits. This is easy to get wrong. The Citation Checker should confirm that no coordination rule was missed (§9 Q20).
+- **457(b) is separate †.** §457(c) caps what one person defers under 457(b) at the §457(b)(2) amount [S45]. Nothing read counts 401(k) or 403(b) deferrals against that cap. So a person with a 403(b) and a governmental 457(b) can defer up to both limits. This is easy to get wrong. **Decided (§9 Q20):** the two limits are separate. The Verifier confirms from §457 and §402(g) that no coordination rule was missed.
 - **Who gets a catch-up †.** The test is the year, not the birthday. An "eligible participant" is one "who would attain age 50 by the end of the taxable year" [S40 §414(v)(5)]. The higher amount applies to someone who reaches 60 but not 64 by the end of the year [S40 §414(v)(2)(B)(i)]. Notice 2025-67 says "who attain age 60, 61, 62, or 63 in 2026" [S34]. So the catch-up is available for the whole calendar year in which the person turns 50, from January.
 - **Catch-ups are limited by pay.** A catch-up is the lesser of the dollar amount and the person's compensation less their other elective deferrals [S40 §414(v)(2)(A)].
+- **A catch-up applies only once the ordinary limit is reached.** §414(v)(5)(B) adds a second test for eligibility: no other elective deferrals can be made because of a limit [S40 §414(v)(5)(B)]. So the pack allows the catch-up part of a request only after the ordinary limit is used up (§9 Q37).
 - **Catch-ups sit outside 415(c).** They are not counted against §415(c) [S40 §414(v)(3)(A)] (§11.2).
 - **The 457(b) special catch-up.** In the last three years before the plan's normal retirement age, a 457(b) may allow a higher amount [S45 §457(b)(3)]. A person using it gets no §414(v) catch-up in that plan [S40 §414(v)(6)(C)]. Not modelled (§10).
 
@@ -480,20 +483,20 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
 **Model at 1.0**
 - **Which hook.** `contribute`.
 - **Pack state.** Per person and tax year, the person's elective deferrals so far, split into 402(g) deferrals and 457(b) deferrals. Also the person's `Earnings` for each tax year, recorded by `end_period` from the settled income that C9 passes it. That record is the "previous year's wages".
-- **The deferral cap.** For each request on a 401(k), 403(b) or 457(b) account, the employee amount is capped at the remaining room: the limit, plus the catch-up for the person's age in the year, less deferrals already recorded. Anything over the cap is `refused`, with `us.deferral_limit` naming the limit.
+- **The deferral cap.** For each request on a 401(k), 403(b) or 457(b) account, the employee amount is capped at the remaining room: the limit, plus the catch-up for the person's age in the year, less deferrals already recorded. The catch-up part is allowed only once the ordinary limit is reached (§9 Q37). Anything over the cap is `refused`, with `us.deferral_limit` naming the limit.
 - **The pay cap.** The employee amount is also capped at the period's `Earnings` less other deferrals. With no earnings there is no deferral.
 - **Roth catch-up.** If the person's recorded `Earnings` for the previous tax year exceed that year's threshold, the catch-up part of a request on a **pre-tax** account is refused, with `us.roth_catch_up_required`, unless the user has a Roth 401(k) contribution to take it. The pack can't move the amount to the Roth account itself (⚠ Seam U8).
 - **One-employer approximation.** `Earnings` stands for "wages from the employer sponsoring the plan". This approximation is the same as U5 in part 1.
 - **The first period.** In the plan's first period there is no previous year in state. A person fact, "last year's wages from this employer were over the threshold" (yes/no), answers the test for the first year.
 
 ### 11.2 The 415(c) limit on annual additions †
-- **The limit.** Annual additions to a participant's defined contribution accounts with one employer may not exceed the lesser of the dollar amount and **100% of the participant's compensation** [S41 §415(c)(1)]. The dollar amount is **$72,000 for 2026** [S34] and **$75,000 for 2027** [S35].
+- **The limit.** Annual additions to a participant's defined contribution accounts may not exceed the lesser of the dollar amount and **100% of the participant's compensation** [S41 §415(c)(1)]. The dollar amount is **$72,000 for 2026** [S34] and **$75,000 for 2027** [S35].
 - **What counts.** Employee deferrals (pre-tax and Roth) and employer contributions count. Catch-ups do not [S40 §414(v)(3)(A)].
 - **SEP.** A SEP's employer contribution is capped by the same dollar amount [S39 §402(h)(2)(B)] (§11.3).
 - **Model at 1.0.**
   - **Which accounts.** The pack applies 415(c) per person across that person's 401(k), 403(b) and SEP accounts, as if one employer sponsored them all (U5).
   - **Order.** The employee deferral is taken first, within §11.1. The employer amount then fills the remaining 415(c) room. Any employer excess is `refused`, with `us.annual_additions_limit`.
-  - **457(b).** Whether a governmental 457(b) counts toward 415(c) was not read. Proposed: it does not (§9 Q20).
+  - **457(b).** Whether a governmental 457(b) counts toward 415(c) was not read. Decided: it does not (§9 Q20); the Verifier confirms from §415.
 
 ### 11.3 The employer's share and the match
 - **What the core sends.** The core works out the employer amount from the scenario's `EmployerRule` (a fixed share of earnings plus matching tiers). It passes that amount to the pack in `ContributionRequest::employer`.
@@ -502,7 +505,7 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
 - **Roth employer contributions.** These were not read and are not modelled. Every employer contribution lands pre-tax. A request that sends an employer amount to a Roth account is ⚠ Seam U8.
 - **SEP limit.** A SEP's employer contribution may not exceed the lesser of **25% of compensation** from that employer and the 415(c) dollar amount [S39 §402(h)(2)]. The pack uses the person's `Earnings` as compensation.
   - **Self-employed people.** For them, compensation is net earnings after deductions that were not read. Using `Earnings` overstates their limit (§10).
-- **SIMPLE IRA.** The employer either matches up to the "applicable percentage", **3%**, or makes a 2% non-elective contribution [S46 §408(p)(2)(A)(iii), (B)(i), (C)(ii)(I)]. An employer may elect a lower matching percentage, not below 1% [S46 §408(p)(2)(C)(ii)(II)]. A larger employer that makes the §408(p)(2)(E)(i)(II) election uses 4% for the match and 3% for the non-elective contribution [S46 §408(p)(2)(B)(iii), (C)(ii)(IV)]. The non-elective contribution counts pay only up to the §401(a)(17) limit and only for employees with at least $5,000 of pay [S46]. Which one is a plan fact, so the user sets `EmployerRule` to match. The pack raises `us.simple_employer_above_statute` if the rule exceeds 3% matched, or 2% fixed.
+- **SIMPLE IRA.** The employer either matches up to the "applicable percentage", **3%**, or makes a 2% non-elective contribution [S46 §408(p)(2)(A)(iii), (B)(i), (C)(ii)(I)]. An employer may elect a lower matching percentage, not below 1% [S46 §408(p)(2)(C)(ii)(II)]. A larger employer that makes the §408(p)(2)(E)(i)(II) election uses 4% for the match and 3% for the non-elective contribution [S46 §408(p)(2)(B)(iii), (C)(ii)(IV)]. The non-elective contribution counts pay only up to the §401(a)(17) limit and only for employees with at least $5,000 of pay [S46]. Which one is a plan fact, so the user sets `EmployerRule` to match. The pack raises `us.simple_employer_above_statute` if the rule exceeds the statutory 3% matched, or 2% fixed. It doesn't model the lower-match election or the larger employer's 4% and 3% election; both are listed in §10 (§9 Q37).
 - **Not modelled.** Vesting, true-up matches, and the extra SIMPLE non-elective contribution of $5,300 for 2026 [S34].
 
 ### 11.4 IRAs †
@@ -529,7 +532,7 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
   - **No nondeductible basis.** The model holds no nondeductible basis (part 1 §10). So the non-deductible part of a traditional IRA request is refused with `us.ira_not_deductible`, not added as basis.
   - **The Roth excess.** The excess over the Roth limit is refused with `us.roth_ira_income_limit`.
   - **Active participant.** This is a person fact. It defaults to "yes" in any year with an employee or employer contribution to that person's 401(k), 403(b), SEP or SIMPLE account. The statute's full definition [S42 §219(g)(5)] was not read.
-  - **Which year's AGI.** The phase-outs turn on the **year's** AGI, but `contribute` runs at step 2, before withdrawals are settled. Proposed: the pack tests against the AGI the period's streams give, then `end_period` raises `us.ira_limit_after_withdrawals` if the settled AGI would have allowed less. The contribution is not unwound (§9 Q21).
+  - **Which year's AGI.** The phase-outs turn on the **year's** AGI, but `contribute` runs at step 2, before withdrawals are settled. Decided (§9 Q21): the pack tests against the AGI the period's streams give, then `end_period` raises `us.ira_limit_after_withdrawals` if the settled AGI would have allowed less. The contribution is not unwound (§9 Q21).
 
 ### 11.5 SIMPLE IRA
 
@@ -542,7 +545,7 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
 | Catch-up, 50 or over, certain plans (§414(v)(2)(B)(iii)) | $3,850 | $3,850 | [S34; S35] |
 
 - **Which limit applies.** Whether a plan has the higher limit depends on the employer, which is a plan fact. The pack takes it as pack data on the account, "higher-limit SIMPLE", defaulting to no.
-- **Catch-up for higher-limit plans aged 60–63.** The notices give no separate figure for this case [S34; S35]. Proposed: the $3,850 applies at every age 50 or over in those plans (§9 Q20).
+- **Catch-up for higher-limit plans aged 60–63.** The notices give no separate figure for this case [S34; S35]. Decided: the $3,850 applies at every age 50 or over in those plans (§9 Q20); the Verifier confirms from §414(v).
 - **The 402(g) limit too.** SIMPLE deferrals also count toward the person's §402(g) limit [S39 §402(g)(3)(D)] (§11.1).
 - **No Roth catch-up rule.** It doesn't apply to SIMPLE IRAs (§11.1).
 
@@ -557,12 +560,13 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
 | HDHP out-of-pocket maximum, self-only / family | $8,500 / $17,000 | $8,700 / $17,400 | [S36; S37] |
 
 - **Monthly limits.** The yearly limit is the sum of monthly limits. Each month the person is an eligible individual counts 1/12 of the yearly figure for that month's coverage [S44 §223(b)(1)–(2)].
-- **Medicare †.** The limit is **zero** from the first month the person is entitled to Medicare [S44 §223(b)(7)]. Entitlement isn't automatic at 65 for someone who hasn't applied. The pack assumes it begins with the month of the 65th birthday, the same as the HSA access rule in part 1 §4.1 (§9 Q22).
+- **Medicare †.** The limit is **zero** from the first month the person is entitled to Medicare [S44 §223(b)(7)]. Entitlement isn't automatic at 65 for someone who hasn't applied. The pack assumes it begins with the month of the 65th birthday, the same as the HSA access rule in part 1 §4.1. Decided (§9 Q22); the Verifier confirms from §223.
 - **Model at 1.0.**
   - **Account facts.** Coverage type (self-only or family) and whether the person has HDHP coverage. The months of coverage follow the contribution's dates.
-  - **Spouses with family coverage.** How they divide the family limit (§223(b)(5)) was not read. Proposed, as eelozano does: one family limit per household, plus each spouse's own $1,000 if they are 55 or over (§9 Q22).
-  - **Employer contributions.** HSA contributions an employer makes count against the same limit. That is the usual reading, but the subsection was not read, so it is listed (§9 Q22).
+  - **Spouses with family coverage.** How they divide the family limit (§223(b)(5)) was not read. Decided (§9 Q22), as eelozano does: one family limit per household, plus each spouse's own $1,000 if they are 55 or over. The Verifier confirms from §223(b)(5).
+  - **Employer contributions.** HSA contributions an employer makes count against the same limit. That is the usual reading, but the subsection was not read. Decided (§9 Q22); the Verifier confirms from §223.
   - **The HDHP figures.** They are shown on the Figures screen, but the pack doesn't test a plan's deductible.
+  - **The last-month rule.** A person who is an eligible individual in the last month of the year is treated as eligible for all twelve months, with a testing period and a 10% additional tax [§223(b)(8), not read]. Not modelled; listed in §10 (§9 Q37).
 
 ### 11.7 How contributions change taxable income
 Part 1 §3.8 step 1 counts `Earnings` gross. Part 2 adds the following.
@@ -590,7 +594,7 @@ docs/07 Appendix A moves eelozano's `ContributionRule::FederalMaximum` to the US
 ## 12. Social Security
 
 ### 12.1 What the pack takes as input
-- **The primary insurance amount.** The pack does **not** compute it. The user enters each person's **benefit at full retirement age** (the primary insurance amount, PIA) in today's money, as on their Social Security statement (§9 Q17).
+- **The primary insurance amount.** The pack does **not** compute it. The user enters each person's **benefit at full retirement age** (the primary insurance amount, PIA) in today's money, as on their Social Security statement (accepted, §9 Q17).
   - The pack does not compute the PIA formula (42 U.S.C. §415(a)), earnings records or bend points. None of them was read.
   - What the statement assumes about future earnings was not read either. ssa.gov refused every automated request on 2026-12-02 and 2026-12-03, so no ssa.gov page is cited.
 - **Claim month.** This is a decision on the scenario: a year and month, from 62 to 70 (§12.3, §12.4).
@@ -625,13 +629,13 @@ The statute sets "retirement age" by the year in which a person reaches "early r
 | 2017–2021 | 1957–1961 | 66 + 2, 4, 6, 8, 10 months |
 | 2022 or later | 1962 or later | 67 |
 
-- **Source of the tables.** Both tables were derived by the spec author from §416(l). ssa.gov's own table could not be read. The Verifier should derive them again.
+- **Source of the tables.** Both tables were derived by the spec author from §416(l). ssa.gov's own table could not be read. The Verifier derives them again (§9 Q17).
 
 ### 12.3 Claiming before full retirement age †
 - **The reduction.** A benefit that starts before full retirement age is reduced by **5/9 of 1%** for each month, up to 36 months [S54 42 U.S.C. §402(q)(1)(A)]. Each month beyond 36 takes **5/12 of 1%** more [S54 §402(q)(9)(A)].
   - **Verifier example.** Full retirement age 67, claim at exactly 62: 60 months. The reduction is 36 × 5/9% + 24 × 5/12% = 20% + 10% = **30%**, so the benefit is 70% of the PIA.
-- **Earliest age.** The earliest claim is the month the person reaches 62 [S56 §416(l)(2)].
-  - **Open.** The regulation on the first month a person is entitled was not read. It sets whether the person must be 62 for the whole month. That decides whether someone not born on the 1st or 2nd starts the month after their 62nd birthday month (§9 Q23).
+- **Earliest age.** The earliest age is 62 [S56 §416(l)(2)]. The first month is below.
+  - **The first month.** The regulation on the first month a person is entitled was not read. It sets whether the person must be 62 for the whole month. **Decided (§9 Q23):** the first month is the month after the 62nd birthday month, except for people born on the 1st or 2nd, who start in the birthday month. The Verifier confirms this from 20 CFR part 404 subpart D.
 - **Rounding.** The statute rounds the reduction up to a multiple of $0.10 [S54 §402(q)(8)]. The model doesn't round (P8).
 - **Model.** Months before full retirement age = the months from the claim month to the month the person reaches full retirement age. The factor is fixed for life. The model doesn't recompute it at full retirement age (the "adjusted reduction period" of §402(q)(7) is not modelled).
 
@@ -639,7 +643,7 @@ The statute sets "retirement age" by the year in which a person reaches "early r
 - **The credit.** For each month after full retirement age, before 70, in which the person is fully insured and not receiving benefits, the benefit rises by the "applicable percentage". That is **2/3 of 1%** a month for anyone who first becomes eligible (reaches 62) after 2004 [S54 §402(w)(1), (2), (6)(D)], which is 8% a year.
   - **Verifier example.** Full retirement age 67, claim at 70: 36 × 2/3% = **24%**, so 124% of the PIA.
 - **No credit after 70.** No months count from the month the person reaches 70 [S54 §402(w)(2)(A)], so claiming later gains nothing. The pack refuses a claim month after the month of the 70th birthday with `us.claim_after_70`.
-- **When credits are paid.** Credits earned in a year are applied from the following January, except at 70 [S54 §402(w)(3)]. **Not modelled:** the model applies all credits from the claim month. That overstates the first year's benefit for a claim between full retirement age and 70. It is listed (§9 Q18, §10).
+- **When credits are paid.** Credits earned in a year are applied from the following January, except at 70 [S54 §402(w)(3)]. **Not modelled:** the model applies all credits from the claim month. That overstates the first year's benefit for a claim between full retirement age and 70. The lead accepted this (§9 Q18); it is listed (§10).
 - **Fully insured.** Assumed (§10).
 
 ### 12.5 Cost-of-living adjustment (COLA)
@@ -661,7 +665,7 @@ The statute sets "retirement age" by the year in which a person reaches "early r
     - a survivor stream starting `AtDeath(other)`, paying the larger of their own adjusted benefit and the widow(er)'s benefit at the survivor's age then.
     
     The core runs to known death months (life expectancy ages), so these boundaries are fixed for the run.
-  - **The widow(er)'s age.** If the survivor is under 60 when the other dies, the survivor benefit starts `AtAge(survivor, 60)`. The pack assumes the survivor claims it as soon as possible. Claiming the survivor benefit and the own benefit at different times (to let the own benefit grow) is not modelled (§9 Q19, §10).
+  - **The widow(er)'s age.** If the survivor is under 60 when the other dies, the survivor benefit starts `AtAge(survivor, 60)`. The pack assumes the survivor claims it as soon as possible. Claiming the survivor benefit and the own benefit at different times (to let the own benefit grow) is not modelled (accepted, §9 Q19; listed in §10).
   - **Two unmarried people.** There is no widow(er)'s benefit (docs/07 §19 q10). The pack uses marital status from the plan's filing status (§2).
 
 ### 12.7 How benefits are taxed: provisional income †
@@ -697,14 +701,14 @@ The statute sets "retirement age" by the year in which a person reaches "early r
 - **Carry-forward.** A net capital loss is carried to the next year and keeps its character: a net long-term loss stays long-term [S50 §1212(b)(1)]. Nothing in §1212(b) ends the carry-forward, so it lasts for the person's life.
 - **What reduces the carry-forward †.** It is reduced by the amount allowed against ordinary income, but only up to "adjusted taxable income" [S50 §1212(b)(2)]. Adjusted taxable income is taxable income plus the allowed loss and the deduction under §151 ("or any deduction in lieu thereof").
   - So in a year where taxable income would be below zero anyway, less of the $3,000 is used up.
-  - **Open.** Whether the 2025–2028 senior deduction, which §151(d)(5)(C) sets, counts as "the deduction allowed … under section 151" here was not settled by anything read (§9 Q24).
+  - **Decided (§9 Q24):** the 2025–2028 senior deduction, which §151(d)(5)(C) sets, is a deduction under §151, so it is added back in adjusted taxable income. The Verifier confirms the section it sits in.
 - **Joint returns.** Gains and losses on a joint return are netted together, because the couple is one taxpayer on that return (§2).
 - **Model at 1.0.** The lead's decision on the UK pack (seam C9: losses carry forward) is applied to the US pack too.
   - **Netting in `tax`.** *G* in step 2 of §3.8 is the return's netted `RealisedGain` + `PropertyGain` for the period, plus any carried-forward loss from pack state.
   - **If *G* < 0.** AGI includes max(*G*, −$3,000), and *A* (§3.5) is zero.
-  - **Recording the carry-forward.** `end_period` records the new carry-forward, −*G* − min($3,000, max(0, ATI)). Here ATI is taxable income + the allowed loss.
+  - **Recording the carry-forward.** `end_period` records the new carry-forward, −*G* − min($3,000, max(0, ATI)). Here ATI is taxable income + the allowed loss + the seniors deduction (§9 Q24).
   - **One character.** Every gain is long-term in the model (U4), so one carry-forward is enough.
-  - **The carry-forward on death.** It is not stated in anything read (§9 Q24). Proposed: after a death the survivor keeps only the share of the carry-forward that came from their own sales, and the pack can't tell whose that was. So the pack keeps half. This is a convention, listed.
+  - **The carry-forward on death.** It is not stated in anything read. Decided (§9 Q24): after a death the survivor keeps only the share of the carry-forward that came from their own sales, and the pack can't tell whose that was. So the pack keeps half. This is a convention, listed in §10.
 
 ### 13.2 Selling the main home: the §121 exclusion †
 - **The exclusion.** Gain on selling a property is excluded if, in the **5 years** before the sale, the person **owned** it and **used** it as their principal residence for periods adding up to **2 years** [S48 §121(a)]. The exclusion is up to **$250,000** [S48 §121(b)(1)].
@@ -729,12 +733,12 @@ The statute sets "retirement age" by the year in which a person reaches "early r
   - **Pack state.** The year of each person's last exclusion, for the two-year rule.
   - **Which limit.** Under joint filing, the pack applies $500,000 if (b)(2)(A) holds on those facts. Otherwise it applies each owner's $250,000. In the 2 years after a spouse's death it applies $500,000 to the survivor.
   - **What is taxed.** Gain above the exclusion is `Character::PropertyGain` for each owner, taxed as a long-term gain (§3.5). An excluded gain is not net investment income, because it is not in gross income [S11 §1411(c)].
-  - **No cost basis.** If `cost_basis` is `None`, the pack takes the basis as zero and raises `us.no_cost_basis`. That overstates the gain but never understates it (§9 Q25).
-- **Basis after a death.** The step-up of a deceased joint owner's share (§1014 [S20]) needs the property's basis reset. That is seam change C8 for accounts. For property it was not checked (§9 Q25).
+  - **No cost basis.** If `cost_basis` is `None`, the pack takes the basis as zero and raises `us.no_cost_basis`. That overstates the gain but never understates it (accepted, §9 Q25).
+- **Basis after a death.** The step-up of a deceased joint owner's share (§1014 [S20]) needs the property's basis reset. That is seam change C8 for accounts. Decided (§9 Q25): the step-up applies to the deceased's share only (§1014(b)(9), not read). For property the reset was not checked.
 
 ### 13.3 Other property
 - **The gain.** A sale of property that isn't the main home gives each owner, by share, a gain of proceeds − costs − basis. It is `PropertyGain`, long-term, since the model has no holding period (U4). A loss is a capital loss (§13.1).
-  - **Personal-use property.** Whether a loss on property held for personal use (a second home) is deductible was not read. Proposed: the pack floors a non-main-home `PropertyGain` at zero unless the property is marked "investment or rental", which can't understate tax (§9 Q25).
+  - **Personal-use property.** Whether a loss on property held for personal use (a second home) is deductible was not read. Decided (§9 Q25): the pack floors a non-main-home `PropertyGain` at zero unless the property is marked "investment or rental", which can't understate tax (§9 Q25).
 - **Depreciation recapture is not modelled.** The unrecaptured §1250 gain on a rental property is taxed at up to 25% (§1(h)), which part 1 §10 lists. The model taxes the whole gain at the long-term rates (§10).
 - **Rental gains and NIIT.** A gain on rental property is net investment income (part 1 §3.7).
 - **State tax.** This follows §17. Washington's capital gains tax exempts real estate [S80 RCW 82.87.050].
@@ -783,13 +787,13 @@ The statute sets "retirement age" by the year in which a person reaches "early r
   - **Not law.** A search result showed that H.R. 1834, which would extend the enhanced credit through 2028, passed the House on 8 January 2026 and was placed on the Senate calendar on 10 February 2026. The search result was read; the bill was not. Nothing read shows it enacted. It is a proposal, not law (§9 Q26; §19).
 - **Pub. L. 119-21 amends §36B from 2026 to 2028.** The eligibility change in subsection (e), such as lawful presence, applies to taxable years beginning after 31 December 2026 [S52, effective-date note to §71301]. The repeal of the special rule in (c)(1)(B), and the removal of the limit on advance payments in (f)(2)(B), apply to taxable years beginning after 31 December 2025 [S52, notes to §71302 and §71305]. Pre-enrolment verification applies after 31 December 2027 [S52, note to §71303] and a special-enrolment exception to plan years beginning after 31 December 2025 [S52, note to §71304]. They were noted, not read in full. They don't change the 400% ceiling.
 - **Household income.** It is MAGI: AGI plus excluded foreign income, tax-exempt interest, and the Social Security **not** included in income [S52 §36B(d)(2)(B)]. So all of the Social Security counts.
-- **Which poverty line.** It is the one most recently published when open enrolment begins [S52 §36B(d)(3)(B)], which for 2026 coverage means the 2025 guidelines. The guidelines are published by HHS, which is not on this spec's source list. They were **not read** (§9 Q26).
+- **Which poverty line.** It is the one most recently published when open enrolment begins [S52 §36B(d)(3)(B)], which for 2026 coverage means the 2025 guidelines. The guidelines are published by HHS, which is not on this spec's source list. They were **not read**. The lead decided that they are the source for `us.aca_ceiling_near` (§9 Q26).
 
 ### 15.3 Model at 1.0: a warning only
 - **Not modelled.** ACA subsidies (docs/07 §15.3).
 - **When the warning fires.** For a household with a person under 65 marked "buys Marketplace coverage" (a person fact, default no), `end_period` compares the year's household income (§15.2) with 400% of the poverty line for the household size. It raises `us.aca_ceiling_near` when income is within a margin of the ceiling, and `us.aca_ceiling_over` above it.
 - **The margin.** Proposed: 10% of the ceiling. That is a convention, not law.
-- **The figure.** The ceiling is a pack figure, 400% × the poverty line. It waits for the lead to approve a source for the guidelines (§9 Q26). Until then the warning names the rule and the user enters the poverty line.
+- **The figure.** The ceiling is a pack figure, 400% × the poverty line. Its source is the HHS poverty guidelines (aspe.hhs.gov or the Federal Register), which the lead approved (§9 Q26). They have not been read yet. Until they are, the warning names the rule and the user enters the poverty line.
 
 ---
 
@@ -813,7 +817,7 @@ The statute sets "retirement age" by the year in which a person reaches "early r
 - **What MAGI is.** AGI plus tax-exempt interest (and some foreign income) [S58 §1395r(i)(4)(A)]. On a joint return it is the return's MAGI [S58].
 - **Life-changing events.** If a death, marriage, divorce or other "major life changing event" means income has dropped significantly, a more recent year can be used [S58 §1395r(i)(4)(C)]. Not modelled. The warning text mentions it.
 
-Part B, 2026 premiums (on 2024 income) [S60]. The thresholds were confirmed from the page text, read 2026-12-03:
+Part B, 2026 premiums (on 2024 income) [S58; S60]. The thresholds were confirmed from the page text, read 2026-12-03:
 
 | Individual return MAGI | Joint return MAGI | Monthly IRMAA | Total monthly premium |
 |---|---|---|---|
@@ -824,7 +828,7 @@ Part B, 2026 premiums (on 2024 income) [S60]. The thresholds were confirmed from
 | > $205,000 and < $500,000 | > $410,000 and < $750,000 | $446.30 | $649.20 |
 | ≥ $500,000 | ≥ $750,000 | $487.00 | $689.90 |
 
-Part B, 2027 premiums (on 2025 income) [S61]:
+Part B, 2027 premiums (on 2025 income) [S58; S61]:
 
 | Individual return MAGI | Joint return MAGI | Monthly IRMAA | Total monthly premium |
 |---|---|---|---|
@@ -857,7 +861,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 - **Proposal: the verified set is the nine states without a wage tax plus the ten most populous states with one.** Together they hold **66.0%** of the population.
   - **The cut-off.** The ten taxed states in the set each have 8.88 million people or more (2.6% of the US or more). The next state by population, Washington (13th), is already in the set as a no-tax state. The first state left out is Arizona (14th, 7,623,818, 2.2%), and every state left out is smaller. Ten is where the list stops adding a state of more than 2.5% of the population.
   - **What the user sees outside the set.** Every other state gets the user-entered rate (§17.9). That covers 34.0% of people.
-- **What this part researched.** It covers the nine no-tax states and the five largest taxed states in detail (§17.2–§17.8). GA, NC, MI, NJ and VA are **proposed but not yet researched**. They need the same treatment before they ship. Until then they fall under §17.9.
+- **What this part researched.** It covers the nine no-tax states and the five largest taxed states in detail (§17.2–§17.8). GA, NC, MI, NJ and VA are **proposed but not yet researched**. They need the same treatment before they ship. Until then they fall under §17.9. The lead decided that the state research issue (#73) researches them before they join the set (§9 Q33).
 - **Sources.** Every state source below was read 2026-12-02 or 2026-12-03. Where a statute site refused the request, the item says so.
 
 ### 17.2 How the pack applies state tax
@@ -875,16 +879,16 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 |---|---|---|---|
 | Alaska | no individual income tax; repealed by the 1980 Legislature (AS 43.20) | [S87] | Department page, opened in full by the Citation Checker 2026-12-03 |
 | Florida | no personal income tax | [S84] | Department brochure, opened in full by the Citation Checker 2026-12-03 |
-| Nevada | no personal income tax; Const. Art. 10 §1 bars one | [S85] | Department page, opened in full by the Citation Checker 2026-12-03 |
+| Nevada | no personal income tax | [S85] | Department page, opened in full by the Citation Checker 2026-12-03 |
 | New Hampshire | the Interest and Dividends Tax is repealed for taxable periods beginning after 31 Dec 2024; NH never taxed wages | none confirmed | **NOT CONFIRMED** by a fetch: revenue.nh.gov returned 403 and gc.nh.gov reset the connection. Search excerpts of the NH DRA (Technical Information Release 2025-001) and of RSA 77:1 say "repealed … effective January 1, 2025". See §9 Q27 |
 | South Dakota | no personal income tax | [S88] | Department page, opened in full by the Citation Checker 2026-12-03 |
 | Tennessee | the Hall income tax (on interest and dividends) is "fully repealed for tax years beginning on or after January 1, 2021"; it never applied to wages | [S83] | Department manual, read |
-| Texas | no personal income tax; Const. Art. 8 §24-a bars a tax on individuals' net incomes | [S86] | Constitution text via search excerpt; not opened |
+| Texas | no personal income tax; Const. Art. 8 §24-a bars a tax on individuals' net incomes | [S86] | Constitution text via search excerpt; not opened. **Unverified** until the state research issue (#73) fetches the Texas constitution or cites the Comptroller's own page (§9 Q41) |
 | Washington | no tax on wages or retirement income for 2026 and 2027; a capital gains excise tax (§17.3.1); an income tax from 2028 (§19) | [S80; S81; S82] | Statute and department pages, read |
 | Wyoming | no personal income tax | none | **NOT CONFIRMED**: no Wyoming revenue department page was found (§9 Q27) |
 
 - **Model.** For AK, FL, NV, NH, SD, TN, TX and WY the state line is zero.
-- **Proposal.** Ship these eight as zero-tax states. They need only the lead's acceptance of these sources, and the Citation Checker should open each page listed as "not opened" (§9 Q27).
+- **Proposal.** Ship these eight as zero-tax states. They need only the lead's acceptance of these sources, and the state research issue (#73) opens each page listed as "not opened" (§9 Q27).
 
 #### 17.3.1 Washington's capital gains excise tax †
 - **Rate.** **7%** of Washington capital gains, plus **2.9%** of the part above **$1,000,000**, from 1 January 2025 [S80 RCW 82.87.040]. The top rate is 9.9%.
@@ -892,10 +896,10 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - The 2027 figure was not published on the page read. The indexing section (RCW 82.87.150) was not read (§9 Q28).
 - **Exempt.** All real estate, and assets held in 401(k), 403(b), 457(b), IRA, Roth IRA and similar retirement accounts [S80 RCW 82.87.050].
 - **Model at 1.0.**
-  - **What is taxed.** The state line = 7% × max(0, *G*ᵂ − deduction) + 2.9% × max(0, *G*ᵂ − $1,000,000) per household. *G*ᵂ is the period's netted `RealisedGain` from taxable accounts. `PropertyGain` is excluded.
-  - **Losses.** The tax starts from the federal net long-term gain [S82 p. 7 describes a 2026 change to that definition]. So losses net as they do federally within the year.
-  - **Carry-forward.** No carry-forward of a Washington loss was read. Proposed: none.
-  - **Where the $1M is applied.** Whether it applies per individual or per household was not settled by the text read (§9 Q28).
+  - **What is taxed.** The state line = 7% × max(0, *G*ᵂ − deduction) + 2.9% × the sum, over each person, of max(0, that person's *G*ᵂ − $1,000,000). The $1,000,000 is per person [S80 RCW 82.87.040(1)(b)]; spouses share only the standard deduction (§9 Q28, Q41). *G*ᵂ is the period's netted `RealisedGain` from taxable accounts. `PropertyGain` is excluded.
+  - **Losses.** The tax starts from the federal net long-term gain [S80 RCW 82.87.020; S82 p. 7 describes a 2026 change to that definition]. So losses net as they do federally within the year.
+  - **Carry-forward.** None: a negative gain has no carryover or carryback, except a federal carryforward attributable to sales allocated to Washington [S80 RCW 82.87.040(3)] (§9 Q41).
+  - **Where the $1M is applied.** Per person: RCW 82.87.040(1)(b) taxes "the portion of an individual's Washington capital gains exceeding $1,000,000" [S80] (decided, §9 Q28, Q41).
 
 ### 17.4 California (2026) †
 - **Rates.** 2026 schedules, published by the FTB [S65]. Each row is the upper bound of a band; the rate applies to the income in that band.
@@ -914,9 +918,9 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 
 - **Behavioral Health Services Tax.** Another **1%** on taxable income over **$1,000,000**, the same for every status [S67 line 62].
 - **Standard deduction 2026.** **$5,900** single and **$11,800** joint [S66].
-- **Exemption credits 2026.** Personal: **$158** single and **$316** joint. Senior (65+): one more credit per person, at the personal amount [S66; S67 shows $153 each for personal, blind and senior in 2025].
+- **Exemption credits 2026.** Personal: **$158** single and **$316** joint. Senior (65+): one more credit per person, **inferred** to be at the personal amount: [S66] prints only $158 single and $316 joint (the joint row is for the personal and senior exemption credit amount for joint filers or surviving spouses), and the $153 senior figure is from the 2025 booklet [S67] (§9 Q39).
   - **The phase-out.** Credits are reduced at high AGI. In 2025 that started above $252,203 single and $504,411 joint, at $6 per credit per $2,500 [S67, AGI Limitation Worksheet].
-  - **2026 thresholds: not published.** The FTB says the complete 2026 amounts follow "in late December" [S66]. Proposed: carry the 2025 thresholds forward by the 3.4% California CPI the FTB gives for 2026 [S66], marked as an estimate until published (§9 Q29).
+  - **2026 thresholds: not published.** The FTB says the complete 2026 amounts follow "in late December" [S66]. **Decided (§9 Q29):** no estimate. Later years follow the pack's indexing rule from the last published year (2025), and the Figures screen says so.
 - **Indexing.** Brackets, the standard deduction and credits rise each year by the California CPI, June to June: 3.4% for 2026 [S66]. 2027 figures are not published.
 - **The Tax Table.** The schedules apply when taxable income is over $100,000; below that the Tax Table is used [S65]. The model uses the schedules at every income, the same as part 1 §3.3.
 - **Income.**
@@ -924,7 +928,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - **Social Security is excluded** [S67 Schedule CA line 6].
   - **IRA, pension, 401(k) and 457 distributions are taxed** as federal, with "generally, no adjustments" [S67 lines 4–5].
   - **Capital gains are ordinary income:** "No special rate for long term capital gains exists" [S67 line 7a].
-- **HSA.** California's treatment of HSAs was not read (§9 Q29).
+- **HSA.** California's treatment of HSAs was not read. Listed in §10 (§9 Q29).
 - **Statute text: NOT CONFIRMED.** leginfo.legislature.ca.gov returned 403 for R&TC §§17041, 17043, 17054, 17073.5 and 17087. Every figure here is from FTB publications.
 - **Model.**
   - CA taxable income = federal AGI − taxable Social Security − standard deduction. The schedule applies to it, plus the 1% over $1M, less exemption credits after the phase-out.
@@ -932,7 +936,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - Year 2026 is a built-in year once the lead accepts the FTB schedules. 2027 waits for the FTB.
 
 ### 17.5 New York State (2026) †
-- **Rates.** Tax Law §601, for tax years after 2025 and before 2027 [S68 §601(a)(1)(vii), (c)(1)(vii)]. **Read through a fetch summary, not verbatim:** nysenate.gov refused direct download (403). The author checked each base amount against the bands, and all agree.
+- **Rates.** Tax Law §601, for tax years after 2025 and before 2027 [S68 §601(a)(1)(vii), (c)(1)(vii)]. **Read through a fetch summary, not verbatim:** nysenate.gov refused direct download (403). The author checked each base amount against the bands, and all agree. The state research issue (#73) re-reads S68 and S69 verbatim (§9 Q30, Q40).
 
 | Rate | Single, over – not over | Joint, over – not over |
 |---|---|---|
@@ -951,7 +955,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - **From 2033.** The top joint rate is 8.82% over $2,155,350 [S68 §601(a)(1)(ix)]. The rest of the 2033 table was not extracted (§9 Q30).
 - **Bands are not indexed.** No indexing provision was found in §601 [S68] (§19).
 - **Supplemental tax †.** Above NY AGI of **$107,650**, a supplemental tax recaptures the benefit of the lower brackets [S68 §601(d-5)]. Above $25,000,000 the whole income is taxed at 10.9% [S68]. The formula was read only in summary (§9 Q30).
-  - **Proposed for 1.0.** Do not model the recapture until the text is read verbatim, and raise `us.ny_supplemental_tax_not_modelled` when NY AGI is over $107,650. Without it, the tax is understated for those households.
+  - **Decided for 1.0 (§9 Q30).** Do not model the recapture until the text is read verbatim, and raise `us.ny_supplemental_tax_not_modelled` when NY AGI is over $107,650. Without it, the tax is understated for those households.
 - **Standard deduction.** **$8,000** single and **$16,050** joint for 2025 [S70]. There is no personal exemption.
   - **2026.** The 2026 instructions are not published. A fetch summary of §614 (not verbatim, so not listed as a source) says it adjusted the base amounts only for 2013–2017. If so, the amounts are unchanged for 2026. Not confirmed (§9 Q30).
 - **Income.**
@@ -963,6 +967,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 - **Model.**
   - NY taxable income = federal AGI − taxable Social Security − government pension income (an entitlement fact, "government pension", default no) − Σ per person min($20,000, that person's `PensionTaxable` + `Annuity` + non-government `DefinedBenefit`, from 59½) − standard deduction.
   - Whether a Roth conversion counts toward the $20,000 was not read. Proposed: no (§9 Q30).
+  - The $20,000 exclusion is applied to all `PensionTaxable`, `Annuity` and non-government `DefinedBenefit` income. The law allows periodic payments from employer plans and IRA or annuity distributions in any form, but not lump-sum 401(k), 403(b) or 457 distributions [S69 §612(c)(3-a); S70 line 29]. The simplification is kept and listed in §10 (§9 Q40).
   - New York City and Yonkers taxes are not modelled.
 
 ### 17.6 Pennsylvania †
@@ -995,7 +1000,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - **Retirement income †.** Subtracted to the extent it is federally taxed, **with no age condition**: qualified plans including 401(k), IRAs including Roth conversions, SEPs, governmental 457 plans, and Social Security [S77 Pub. 120; S75 line 5]. "You may include early distributions from qualified plans and IRAs" [S77].
   - **Capital gains** are taxed at the flat rate [S75].
 - **Model.** IL tax = 4.95% × max(0, federal AGI − taxable Social Security − `PensionTaxable` − `Annuity` from those plans − exemptions). Each exemption is $2,925, plus $1,000 per person 65+, and none above the AGI limit.
-  - **Defined benefit pensions.** Whether a `DefinedBenefit` pension is subtracted depends on whether it is a qualified plan. Proposed: subtract it (§9 Q31).
+  - **Defined benefit pensions.** Whether a `DefinedBenefit` pension is subtracted depends on whether it is a qualified plan. **Decided (§9 Q31):** subtract it. The state research issue (#73) reads 35 ILCS 5/203 to confirm.
 
 ### 17.8 Ohio (2025 is the latest published) †
 - **2026 and 2027: NOT CONFIRMED.** The 2025 IT 1040 booklet notes "law reference changes per H.B. 96, effective January 1, 2026" [S78].
@@ -1004,7 +1009,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 - **2025 schedule** [S78 p. 18, "accurate as of November 27, 2025"; S79]:
   - 0% up to $26,050;
   - $342 + 2.75% of the excess over $26,050, up to $100,000;
-  - $2,394.32 + 3.125% of the excess over $100,000.
+  - $2,394.32 + 3.125% of the excess over $100,000. Both sources print this figure (the 2024 base). The arithmetic from the line above gives $2,375.63 at $100,000, so the printed base is $18.69 higher. The pack uses the printed figure, as Ohio's own schedule (§9 Q40).
 - **Personal exemption, per person, by modified AGI (2025)** [S78 p. 17]:
   - $2,400 at $40,000 or less;
   - $2,150 from $40,001 to $80,000;
@@ -1020,11 +1025,11 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - **Retirement income credit.** Up to **$200** per return, by retirement income received on account of retirement: $0 to $500 gets nothing; then $25, $50, $80 and $130; $8,001 or more gets $200. It requires MAGI less exemptions under $100,000.
   - **Senior citizen credit.** **$50** per return at 65+, with the same income condition.
   - **Joint filing credit.** Amounts not extracted; not modelled.
-- **Proposal.** Ohio ships when the 2026 booklet is published (normally about December). Until then an Ohio household uses §17.9 with a warning. Building Ohio from the 2025 schedule would present an unconfirmed year as law.
+- **Decided (§9 Q32).** Ohio ships when the 2026 booklet is published (normally about December). Until then an Ohio household uses §17.9 with a warning. Building Ohio from the 2025 schedule would present an unconfirmed year as law.
 
 ### 17.9 States outside the verified set
-- **The rule.** A user-entered flat rate (docs/07 §15.3). Proposed base: federal AGI − taxable Social Security, floored at zero. Many states exclude Social Security; most do not tax it in full. This is an approximation, and the help text says so.
-- **The lead's choice.** Whether the base is AGI, AGI less Social Security, or federal taxable income (§9 Q33).
+- **The rule.** A user-entered flat rate (docs/07 §15.3). Base (decided, §9 Q33): federal AGI − taxable Social Security, floored at zero. Many states exclude Social Security; most do not tax it in full. This is an approximation, and the help text says so.
+- **The lead's choice.** AGI less Social Security, over AGI or federal taxable income (§9 Q33).
 - **Warning.** `us.state_rate_user_entered`, once per run, names the state.
 
 ---
@@ -1039,13 +1044,13 @@ Each milestone is per person and carries the day-level date in its label and a c
 | `us.age_59_half` | 59½ (part 1 §1.2, §9 Q5) | `access` on every retirement account; NY exclusion (§17.5) | [S12 §72(t)(2)(A)(i)] |
 | `us.catch_up_60_63` | the 60th birthday; the higher catch-up for the calendar years the person turns 60–63 | `contribute` | [S40 §414(v)(2)(B)(i), (E)] |
 | `us.age_60_survivor` | the 60th birthday: earliest widow(er)'s benefit (two people only) | `entitlement_streams` | [S56 §416(l)(2)] |
-| `us.ss_earliest` | 62, by the 1 January rule (§12.2, §9 Q23) | `entitlement_streams` | [S56 §416(l)(2); S57] |
+| `us.ss_earliest` | the earliest age, 62, by the 1 January rule (§12.2); the first month is §9 Q23 | `entitlement_streams` | [S56 §416(l)(2); S57] |
 | `us.medicare_65` | the 65th birthday | `contribute` (HSA stops), the Part B notice (§16.1), HSA access (part 1 §4.1), IRMAA (§16.2) | [S59 §426(a); S44 §223(b)(7)] |
 | `us.full_retirement_age` | the §12.2 table, by year of birth | `entitlement_streams` (no reduction from this month) | [S56 §416(l); S57] |
 | `us.ss_age_70` | the 70th birthday: credits stop | `entitlement_streams` | [S54 §402(w)(2)(A)] |
-| `us.rmd_start` | January of the first distribution calendar year: the year of the applicable age in the §5.1 table (73 for births 1951–1958, 75 for 1960 or later; 1959 is §9 Q1) | `required_withdrawals` | [S14 §401(a)(9)(C)(v); S22] |
+| `us.rmd_start` | January of the first distribution calendar year: the year of the applicable age in the §5.1 table (73 for births 1951–1959, 75 for 1960 or later; 1959 carries a warning, §9 Q1) | `required_withdrawals` | [S14 §401(a)(9)(C)(v); S22] |
 
-`us.age_55`, `us.age_60_survivor` and `us.ss_age_70` are not in Appendix B. They are proposed because the pack test needs a milestone for every age at which a hook changes. The lead may drop them (§9 Q34).
+`us.age_55`, `us.age_60_survivor` and `us.ss_age_70` are not in Appendix B. They are added because the pack test needs a milestone for every age at which a hook changes. The lead decided to add them (§9 Q34).
 
 ---
 
@@ -1061,16 +1066,17 @@ Each milestone is per person and carries the day-level date in its label and a c
 | 2027 | Part B premium and IRMAA tiers | §16 | [S61] | known year |
 | 2027–2032 | New York rates | §17.5 | [S68; S71] | known years in the statute |
 | 2033 | New York top rate 8.82% (rest of table not extracted) | §17.5 | [S68] | a scheduled change (§9 Q30) |
-| 2028 | **Washington income tax**: 9.9% of Washington base income above a $1,000,000 standard deduction (spouses share one) | §17.3 | [S82 p. 11: ESSB 6346, Ch. 238, Laws of 2026, "the income tax only applies to income earned in 2028 … and thereafter"] | **a scheduled change.** Whether it faces a referendum or a court challenge was not checked, and the definition of Washington base income was not read, so the pack can't model it yet (§9 Q28) |
+| 2029 | The seniors deduction ends | §3.6 | [S8 §151(d)(5)(C)(i)] | a scheduled change to zero (§9 Q2) |
 | 2026 | The 400% ACA ceiling returns | §15.2 | [S52] | already in force for 2026 |
 
 **Indexed figures in part 2.** The rules the pack applies are below.
-- **Plan and IRA limits.** Each year's figure, from the IRS notice. The figures timeline carries the latest year forward with inflation, rounded as the statute says. The rounding rules were not read for each limit (§9 Q20).
+- **Plan and IRA limits.** Each year's figure, from the IRS notice. The figures timeline carries the latest year forward with inflation, rounded as the statute says. The rounding rules were not read for each limit; the Verifier confirms them (§9 Q20).
 - **HSA.** The same. The $1,000 catch-up is fixed by statute [S44 §223(b)(3)(B)].
 - **Not indexed.** The §86 thresholds [S47] and the §121 exclusion [S48] are fixed in the statute. The §1211 $3,000 is fixed too [S49].
 - **Census population.** It isn't a figure the pack uses.
 
 **Proposed, not law** (not scheduled changes):
+- the 2028 **Washington income tax**: 9.9% of Washington base income above a $1,000,000 standard deduction (spouses share one) [S82 p. 11: ESSB 6346, Ch. 238, Laws of 2026, "the income tax only applies to income earned in 2028 … and thereafter"]. It is a proposal until it is in force, so it is not a `ScheduledChange` and the pack doesn't model it. Whether it faces a referendum or a court challenge was not checked, and the definition of Washington base income was not read (§17.3, §9 Q28);
 - an extension of the enhanced ACA credit (H.R. 1834, House-passed 8 January 2026; §15.2, §9 Q26);
 - any Social Security benefit cut (§12.8);
 - part 1's list.
@@ -1106,15 +1112,15 @@ Checked against the traits and types as coded in `crates/core/src/juris.rs`, `in
     - (a) Let `IncomeParts` carry an additional-tax amount, or a part with a dedicated `Character` the core charges at a rate rather than taxing.
     - (b) Let `access` return a rate together with a tax-free allowance for the period ("the first $B is penalty-free").
     - (c) At 1.0, treat a Roth account before 59½ as `Closed` beyond its tracked basis. That understates access but never understates tax, and it is listed.
-- **U2. No medical tag on spending.** An HSA withdrawal's tax depends on whether it pays qualified medical expenses [S19 §223(f)(1)–(2)], and spending carries no such tag (§4.2). Not a trait change if the lead accepts the eelozano assumption (§9 Q9).
-- **U3. Qualified and ordinary dividends share one `Character`.** This is expressible without a seam change. `characterise_growth` can return the non-qualified share as `Character::Other("us.ordinary_dividends")`, which income.rs allows as a pack character, from a fact on the account. Listed so that the pack issue decides (§9 Q11).
+- **U2. No medical tag on spending.** An HSA withdrawal's tax depends on whether it pays qualified medical expenses [S19 §223(f)(1)–(2)], and spending carries no such tag (§4.2). Not a trait change: the lead accepted the eelozano assumption (§9 Q9).
+- **U3. Qualified and ordinary dividends share one `Character`.** This is expressible without a seam change. `characterise_growth` can return the non-qualified share as `Character::Other("us.ordinary_dividends")`, which income.rs allows as a pack character, from a fact on the account. Not needed at 1.0: every dividend is qualified, with no new account field (§9 Q11).
 - **U4. Short-term gains.** `RealisedGain` carries no holding period. A limitation, not a trait change (§10).
 - **U5. The separation that the Rule of 55 and the plan RBD look at is per employer.**
   - **The model.** It has one retirement month per person (`PersonPolicy::retirement`), which `prepare` can read. That is expressible as an approximation.
-  - **Optional fix.** A per-account "separated from this employer" date would be pack data on the account if wanted (§9 Q13).
+  - **Optional fix.** A per-account "separated from this employer" date would be pack data on the account. The lead decided against it at 1.0 (§9 Q13).
   - **Part 2 uses the same approximation** for "wages from the employer sponsoring the plan" (Roth catch-up, §11.1), for one employer's 415(c) limit (§11.2), and for PA's "retired from service" (§17.6).
 - **U6. Filing status has no field in `SurvivorChanges`.** It goes through `effects` into pack state, which the trait's doc comment allows. Expressible. Noted so that the pack's state view shows it ("filing status: single from 2031").
-- **U7. Inherited accounts as a beneficiary.** Expressible later with `Succession::Retitle` to an inherited kind, as the UK's `uk.beneficiary_drawdown` does. Not needed at 1.0 if the lead accepts §6.3.
+- **U7. Inherited accounts as a beneficiary.** Expressible later with `Succession::Retitle` to an inherited kind, as the UK's `uk.beneficiary_drawdown` does. Not needed at 1.0: the lead accepted §6.3 (§9 Q16).
 - **U8. A contribution can't be sent to a different account (part 2).**
   - **What the request allows.** `ContributionRequest` names one account, and `ContributionResult` returns `to_pot` and `refused` for that same account.
   - **The Roth catch-up rule needs more.** The catch-up part of a high earner's pre-tax request must go to their designated Roth account (§11.1).
@@ -1145,100 +1151,142 @@ Checked against the traits and types as coded in `crates/core/src/juris.rs`, `in
   - **The conflict.** The statute's two clauses both describe them (73 and 75) [S14 §401(a)(9)(C)(v)]. The final regulation reserves the paragraph [S22 (b)(2)(v)]. No enacted fix was found.
   - **The choice.** 73 is the earlier age (safe for a penalty, worse for tax deferral); 75 is the later.
   - **Question.** Which does the pack use, and with what warning?
+  - **Decided (lead, 2026-12-03):** 73. The final regulation reserves the paragraph, and 73 is the reading the IRS proposed regulations of July 2024 take. The pack raises the warning `us.rmd_age_1959_unsettled` on any 1959 birth. The Verifier confirms the proposed-regulation text; if it is not 73 there, this returns to the lead (§5.1).
 - **Q2. The deduction for seniors (2025–2028).** Law [S8]. The Researcher advises modelling it, with a scheduled change to zero from 2029 (§3.6). Model or list?
+  - **Decided (lead, 2026-12-03):** Model it, with a `ScheduledChange` to zero from 2029 (§3.6).
 - **Q3. The net investment income tax.** Law, permanent, fixed thresholds [S11]. The Researcher advises modelling it (§3.7). Model or list?
+  - **Decided (lead, 2026-12-03):** Model it (§3.7).
 - **Q4. Is 2027 a built-in year now?**
   - The figures are published [S2; S3; S4], but the irs.gov PDF of Rev. Proc. 2026-35 still says "as in effect on [Release Date, 2026]" [S2], while IRB 2026-48 says 5 November 2026 [S4].
   - The Citation Checker should read the tables in the IRB text itself before the 2027 figures ship.
   - The 2027 plan, HSA and Medicare figures in part 2 (§11, §16) have no such problem [S35; S37; S61].
+  - **Decided (lead, 2026-12-03):** 2027 becomes a built-in year once the US pack's Verifier (D6) has read the 2027 tables in the IRB 2026-48 text itself. Until then 2026 is the latest built-in year (§3.2).
 - **Q5. Counting 59½ in months.** No source read defines how the half year is counted. Proposed: access opens in the first month starting on or after the date six calendar months after the 59th birthday (§1.2).
+  - **Decided (lead, 2026-12-03):** As proposed (§1.2).
 - **Q6. Qualifying surviving spouse.**
   - It needs a dependent child [S6 §2(a)(1)(B)], which the pack can't test at 1.0.
   - **Proposed.** Single from the year after death, listed (§2.3).
   - **Or** let the user mark "survivor will have a dependent child" as a scenario fact and apply QSS for two years?
+  - **Decided (lead, 2026-12-03):** As proposed: single from the year after death, listed in §10. No scenario fact at 1.0 (§2.3).
 - **Q7. Spouse more than 10 years younger.**
   - The Joint and Last Survivor Table then gives a smaller RMD [S23 (c)(2)].
   - The pack knows both dates of birth but not the beneficiary designation.
   - **Question.** Model it, assuming the spouse is sole beneficiary as §6 does, or list it?
+  - **Decided (lead, 2026-12-03):** List it (§10). The Uniform Lifetime Table is used for everyone (§5.2).
 - **Q8. In-service withdrawals from 401(k) and 457(b) plans.**
-  - **The statute.** A 457(b) can't pay before severance or 59½ [S18 §457(d)(1)(A)]. A 401(k) can't pay deferrals before severance, hardship, or 59½ in profit-sharing plans [S14 §401(k)(2)(B)]. The rest is plan rules.
+  - **The statute.** A 457(b) can't pay before severance or 59½ [S18 §457(d)(1)(A)]. A 401(k) can't pay deferrals before, among others, severance, hardship, or 59½ in profit-sharing plans [S14 §401(k)(2)(B)]. The rest is plan rules.
   - **Proposed.** 457(b) `Closed` while working and under 59½. 401(k) `Penalised` while working and under 59½, as if the plan pays, and listed.
   - **Or** `Closed` for both?
+  - **Decided (lead, 2026-12-03):** As proposed: 457(b) `Closed`, 401(k) `Penalised`, listed in §10 (§4.3).
 - **Q9. HSA withdrawals.** Assume they pay qualified medical expenses (tax-free), as eelozano does? Or tax them as non-medical, as income plus 20% before 65? (§4.2, §8 U2.)
+  - **Decided (lead, 2026-12-03):** Assume qualified medical expenses (tax-free), as eelozano does. Listed in §10 (§4.2).
 - **Q10. The April 1 deferral of the first RMD.** Proposed: not modelled; each RMD is taken in its own year (§5.3).
+  - **Decided (lead, 2026-12-03):** As proposed: not modelled (§5.3).
 - **Q11. Qualified dividends.** Treat every dividend from a taxable account as qualified? Or carry a "qualified share" on the account (default 100%) and tax the rest as ordinary (§8 U3)?
+  - **Decided (lead, 2026-12-03):** Every dividend is qualified at 1.0. Listed in §10. No new account field (§3.1, §8 U3).
 - **Q12. RMD in a stub first period.** Proposed: the full year's RMD less year-to-date distributions, not prorated (§5.3). eelozano prorated it.
+  - **Decided (lead, 2026-12-03):** As proposed: the full year's RMD less distributions to date (§5.3).
 - **Q13. Employer-plan RMDs while still working.**
   - The RBD is the later of the age year and the year the employee retires from that employer [S22 (b)(1)].
   - **Question.** Use the person's retirement month for every plan account (U5)? Or ignore the exception and start plan RMDs at the applicable age, as for IRAs?
+  - **Decided (lead, 2026-12-03):** Use the person's retirement month for every plan account (§5.3, §8 U5).
 - **Q14. Capital losses: resolved in part 2.** §13.1 applies §1211(b) and §1212(b) and carries losses forward, following the lead's decision for the UK pack (seam C9). Q24 lists what remains open.
+  - **Decided (lead, 2026-12-03):** Resolved already (§13.1).
 - **Q15. Statute text.**
   - uscode.house.gov was unavailable, so every section of the Code was read on LII (§0). Part 2 read Title 42 there too.
   - The Citation Checker should confirm that no law after Pub. L. 119-21 amended §§1, 63, 151, 401(a)(9), 1411 or 72(t). uscode.house.gov said it was current through Pub. L. 119-149 of 23 November 2026.
   - Part 2 adds §§36B, 86, 121, 219, 223(b), 402(g)/(h), 408A(c), 414(v), 415(c), 1211, 1212 and 42 U.S.C. §§402, 415, 416, 426 and 1395r.
+  - **Decided (lead, 2026-12-03):** Accepted as read; see Q42.
 - **Q16. Inherited accounts for a survivor under 59½.** Accept "treat as own" with a warning at 1.0 (§6.3)? Or add an inherited-IRA kind, with no 10% additional tax and beneficiary RMDs?
+  - **Decided (lead, 2026-12-03):** Treat as own, with a warning, at 1.0. No inherited-IRA kind (§6.3).
 
 **From part 2:**
 - **Q17. The Social Security inputs.**
   - **The PIA.** The pack takes the benefit at full retirement age in today's money and doesn't compute the formula (§12.1). Accept?
   - **Why ssa.gov is uncited.** ssa.gov refused every automated request, so the full retirement age tables were derived from §416(l). The Verifier should derive them again (§12.2).
+  - **Decided (lead, 2026-12-03):** Accept the entered PIA. The Verifier derives the full-retirement-age tables again (§12.1, §12.2).
 - **Q18. Delayed credits from the claim month.** The model applies all credits from the claim month, not from the next January [S54 §402(w)(3)] (§12.4). Accept the small overstatement, or model the January step?
+  - **Decided (lead, 2026-12-03):** Accept the small overstatement. Listed in §10 (§12.4).
 - **Q19. Survivor claiming.** The survivor is assumed to take the larger benefit as early as possible, from the month after the death, or 60 if later (§12.6). Accept, or add a survivor claim-age decision?
+  - **Decided (lead, 2026-12-03):** Accept (§12.6).
 - **Q20. Plan limits the sources left open.**
   - **457(b) coordination.** No coordination between §457(c) and §402(g) was found, so the two limits are separate (§11.1).
   - **457(b) and 415(c).** Proposed: a governmental 457(b) is not counted toward 415(c) (§11.2).
   - **Higher-limit SIMPLE at 60–63.** No separate catch-up was published; proposed: $3,850 (§11.5).
   - **Rounding.** The rounding rule for each limit when the figures timeline projects a later year was not read.
   - **Request to the Citation Checker.** Confirm each of these from §457, §415 and §414(v).
+  - **Decided (lead, 2026-12-03):** Accept each proposal. The Verifier confirms each from §457, §415 and §414(v), and the rounding rule when the figures timeline projects a later year (§11.1, §11.2, §11.5, §19).
 - **Q21. IRA phase-outs before withdrawals.** Test the IRA phase-outs on the AGI at step 2 and warn at `end_period` if the settled AGI would have allowed less (§11.4, U9)? Or refuse IRA contributions in any year with planned withdrawals?
+  - **Decided (lead, 2026-12-03):** Test on the step-2 AGI and warn at `end_period` (§11.4).
 - **Q22. HSA details.**
   - **Medicare.** Proposed: Medicare entitlement starts with the month of the 65th birthday.
   - **Family coverage.** One family limit per household, plus each spouse's own $1,000 at 55+.
   - **Employer contributions** count toward the limit.
   - None of these was read in the statute (§11.6).
+  - **Decided (lead, 2026-12-03):** Accept the three proposals. The Verifier confirms them from §223 (§11.6).
 - **Q23. The first month of Social Security.** The regulation on whether a person must be 62 for the whole month was not read (§12.3). Proposed: from the month after the 62nd birthday month, except for people born on the 1st or 2nd, who start in the birthday month. That is a guess to be confirmed from 20 CFR part 404 subpart D.
+  - **Decided (lead, 2026-12-03):** Accept the proposal. The Verifier confirms it from 20 CFR part 404 subpart D (§12.3).
 - **Q24. Capital-loss details.**
   - **The senior deduction.** Does it count in "adjusted taxable income" [S50 §1212(b)(2)(B)]?
   - **At a death.** What happens to a joint carry-forward? Proposed: half survives, as a convention (§13.1).
+  - **Decided (lead, 2026-12-03):** The seniors deduction is added back in adjusted taxable income, as a deduction under §151. The Verifier confirms the section it sits in. Joint carry-forward at a death: half survives, as a convention, listed in §10 (§13.1).
 - **Q25. Property-sale details.**
   - **No basis.** If no basis is entered, a zero basis with a warning (§13.2).
   - **Inherited property.** The basis step-up for inherited property (§1014) and its interaction with C8.
   - **Personal-use losses.** A loss on a non-main home that is not investment property is floored at zero (§13.3). The rule was not read.
+  - **Decided (lead, 2026-12-03):** Accept the proposals. The step-up applies to the deceased's share only (§1014(b)(9); see Q36c) (§13.2, §13.3).
 - **Q26. ACA.**
   - **The law.** It is the 400% ceiling for 2026 [S52]. No extension was found enacted. H.R. 1834 passed the House on 8 January 2026 and is a proposal.
   - **The poverty guidelines.** They are published by HHS (aspe.hhs.gov or the Federal Register), which is not on the source list. May the Rule Researcher add them as a source for `us.aca_ceiling_near` (§15)?
+  - **Decided (lead, 2026-12-03):** The 400% ceiling, as the law for 2026. Add the HHS poverty guidelines (aspe.hhs.gov or the Federal Register) to the source list for `us.aca_ceiling_near`. H.R. 1834 is a proposal, listed in §19 (§15.2, §15.3).
 - **Q27. The no-tax states confirmed only by search excerpts.** These are AK, FL, NV, NH, SD, TX and WY.
   - **New Hampshire.** Repeal of the Interest and Dividends Tax from 2025 was seen only in excerpts. Every NH site refused the request.
   - **Wyoming.** No revenue page was found.
   - **Request.** The Citation Checker should open each page (§17.3).
+  - **Decided (lead, 2026-12-03):** The state research issue (#73) opens each page (§17.3).
 - **Q28. Washington.**
   - **Capital gains.** The 2027 capital gains deduction, the indexing rule (RCW 82.87.150), and whether the $1,000,000 for the 2.9% tier is per person or per household (§17.3.1).
   - **The 2028 income tax.** Whether it is subject to referendum or challenge. The definition of Washington base income (§19).
+  - **Decided (lead, 2026-12-03):** Per person, as RCW 82.87.040(1)(b) reads (Q41b). The 2028 Washington income tax is a proposal until it is in force; listed in §19, not a `ScheduledChange` (§17.3.1).
 - **Q29. California.**
   - **Phase-out thresholds.** The 2026 thresholds are not published. Carry 2025 forward by 3.4% as an estimate, or wait (§17.4)?
   - **HSA.** Its treatment in California was not read.
   - **Statutes.** The statute text was not reachable.
+  - **Decided (lead, 2026-12-03):** No estimate. Later years follow the pack's indexing rule from the last published year, and the Figures screen says so. California HSA treatment: listed in §10 (§17.4).
 - **Q30. New York.**
   - **Read in summary only.** §601 and §612 were read only through a summary. The supplemental tax isn't modelled until read verbatim.
   - **Still to confirm.** The 2026 standard deduction; the 2033 table; capital gains as ordinary income; whether conversions use the $20,000 exclusion (§17.5).
+  - **Decided (lead, 2026-12-03):** The supplemental tax is a warning only until read verbatim. The state research issue (#73) re-reads New York verbatim (§17.5).
 - **Q31. Illinois.** The 35 ILCS 5/201, 203 and 204 text, and the exemption's indexing, were not reachable. Is a `DefinedBenefit` pension subtracted as qualified-plan income (§17.7)?
+  - **Decided (lead, 2026-12-03):** Yes: a `DefinedBenefit` pension is subtracted as qualified-plan income. The state research issue (#73) reads 35 ILCS 5/203 to confirm (§17.7).
 - **Q32. Ohio.**
   - **The gap.** No 2026 figures; HB 96 changes from 2026 were not read.
   - **Proposed.** Ohio uses the user rate with a warning until the 2026 booklet is published (§17.8). Accept?
+  - **Decided (lead, 2026-12-03):** Accept: Ohio uses the user rate, with a warning, until the 2026 booklet is published (§17.8).
 - **Q33. States outside the set.**
   - **The rate.** Base for the user-entered rate: AGI less Social Security (proposed), AGI, or federal taxable income (§17.9).
   - **GA, NC, MI, NJ and VA.** The second five need research before they join the set (§17.1).
+  - **Decided (lead, 2026-12-03):** The user-entered rate applies to AGI less Social Security. GA, NC, MI, NJ and VA: researched in the state research issue (#73) before they join the set (§17.1, §17.9).
 - **Q34. Extra milestones.** Are `us.age_55`, `us.age_60_survivor` and `us.ss_age_70` added, or exempted from the pack test (§18)?
+  - **Decided (lead, 2026-12-03):** Add the three milestones (§18).
 
 **From the citation check (#70).** Each item below is something the Citation Checker could not settle from the source; none is decided here.
 - **Q35. Wording against the sources (filing status, MAGI).** (a) §2.3 (line 155) says the home is of a "dependent" child; S26 test 3 says a child the person "can claim as a dependent or could claim as a dependent except that" the child had gross income of $5,200 or more, filed a joint return, or the person could be claimed as a dependent; foster children are excluded. Is the plain word acceptable? The conclusion (the pack cannot test it) holds. (b) §3.6 (line 256) says MAGI is "AGI plus foreign exclusions"; S29 line 2e lists Puerto Rico excluded income, Form 2555 exclusions and Form 4563 (American Samoa).
+  - **Decided (lead, 2026-12-03):** (a) Use the plain word, with a footnote giving S26's test (§2.3). (b) List the three exclusions S29 names (§3.6).
 - **Q36. Access and death wording.** (a) §4.3 (line 327) cites S12 §72(t)(10) for the age-50 rule ("age 50 or 25 years of service, whichever is earlier"); §0 does not list (t)(10) in S12. Add it and reword? (b) Lines 331 and 1163: the §401(k)(2)(B)(i) events are the in-scope subset; the statute and paragraph (10) list more (plan termination and others). Say "among others"? (c) §6 (line 427) says the survivor's taxable-account basis is fair market value at death [S20 §1014(a)(1)]; for jointly held assets that is the deceased's share only (§1014(b)(9), not read). Reword to "the deceased's share"? (Compare line 732 and Q25.)
+  - **Decided (lead, 2026-12-03):** Yes to all three: add (t)(10) to S12 (§0) and reword (§4.3); "among others" (§4.3, Q8); "the deceased's share" (§6.1, §6.2).
 - **Q37. Contribution rules not covered.** (a) §414(v)(5)(B) (S40) adds a second test for catch-up eligibility: no other elective deferrals can be made because of a limit (line 468). Does the spec say a catch-up applies only once the ordinary limit is reached? (b) Line 489 says annual additions "with one employer"; the §415(c)(1) text in S41 does not say so, and any aggregation rule is in other §415 subsections. Keep, widen S41, or reword? (c) §223(b)(8) (not in S44): a person who is an eligible individual in the last month of the year is treated as eligible for all twelve months, with a testing period and a 10% additional tax (lines 558, 561). Cover it, or list it in §10? (d) SIMPLE IRA (line 504, now corrected to the statute): what should `us.simple_employer_above_statute` compare against, given the lower-match and larger-employer 4%/3% elections?
+  - **Decided (lead, 2026-12-03):** (a) Yes: a catch-up applies only once the ordinary limit is reached (§11.1). (b) Reword to match S41 (§11.2). (c) List the last-month rule in §10 (§11.6). (d) Compare against the statutory 3% match; the lower-match and larger-employer elections are listed in §10 (§11.3).
 - **Q38. Earliest Social Security claim.** Line 632 and §18 cite S56 §416(l)(2) for "the earliest claim is the month the person reaches 62"; (l)(2) defines the early retirement age as 62 (60 for widow(er)s) and says nothing of the month. Reword to "the earliest age is 62" and leave the month to Q23?
+  - **Decided (lead, 2026-12-03):** Reword to "the earliest age is 62", leaving the month to Q23 (§12.3, §18).
 - **Q39. Medicare and California citations.** (a) Lines 815 and 826 say "(on 2024 income) [S60]" and "(on 2025 income) [S61]"; the CMS sheets do not state the income year, which comes from S58. Cite "[S58; S60]" and "[S58; S61]"? (b) Line 916: the 2026 senior exemption credit "at the personal amount" is an inference; S66 prints only $158 (single) and $316 (joint, in a row for "personal and senior exemption credit amount for joint filers or surviving spouses"); the $153 senior figure is from the 2025 booklet (S67). Accept, or mark "inferred"?
+  - **Decided (lead, 2026-12-03):** (a) Cite "[S58; S60]" and "[S58; S61]" (§16.2). (b) Mark it "inferred" (§17.4).
 - **Q40. New York and Ohio.** (a) The $20,000 exclusion (lines 960, 963) is modelled on all `PensionTaxable` + `Annuity` + non-government `DefinedBenefit`; S69 §612(c)(3-a) and S70 line 29 allow periodic payments from employer plans and IRA or annuity distributions in any form, but not lump-sum 401(k), 403(b) or 457 distributions. Limit non-IRA employer-plan amounts to periodic withdrawals, or keep the simplification and list it in §10? (b) The Ohio 2025 schedule printed in S78 p. 18 and S79 is inconsistent: "$342 + 2.75% over $26,050" gives $2,375.63 at $100,000, but both print "$2,394.32 + 3.125% over $100,000" (the 2024 base). Use the printed $2,394.32, or the arithmetic $2,375.63 (a difference of $18.69 above $100,000)? (c) The S68 revision date "2025-07-11" could not be confirmed in the summary read; S68 and S69 were read through a summary only (nysenate.gov refused automated requests).
+  - **Decided (lead, 2026-12-03):** (a) Keep the simplification and list it in §10 (§17.5). (b) Use the printed $2,394.32, as Ohio's own schedule; note the difference (§17.8). (c) The state research issue (#73) re-reads S68 and S69 verbatim (§17.5).
 - **Q41. Washington and the no-tax states.** (a) Line 896 says no carry-forward of a Washington loss was read; RCW 82.87.040(3) (in S80) allows no carryover or carryback of a negative gain, except a federal carryforward attributable to sales allocated to Washington. Cite it? (b) The model applies the $1,000,000 threshold per household (lines 894, 897, Q28), but RCW 82.87.040(1)(b) reads "the portion of an individual's Washington capital gains exceeding $1,000,000", which is per individual; the spouse-sharing wording is only in .060 for the standard deduction. This may settle Q28. (c) Line 877 cites "Const. Art. 10 §1 bars one" to S85, but the Nevada page does not mention the constitution; find a source or drop the clause. (d) Line 895's base (federal net long-term gain) sits in RCW 82.87.020, which is not in S80. (e) S86 (Texas Constitution Art. 8 §24-a) could not be fetched, so the Texas row is unverified.
+  - **Decided (lead, 2026-12-03):** (a) Cite it (§17.3.1). (b) Per person; this settles Q28's threshold question (§17.3.1). (c) Drop the clause unless a source is found (§17.3). (d) Widen S80 to include RCW 82.87.020 (§0). (e) The state research issue (#73) fetches the Texas constitution or cites the Comptroller's own page; until then the Texas row stays unverified (§17.3).
 - **Q42. Official copy of the Code.** §0 Conventions and Q15: on 2026-12-03 uscode.house.gov returned 404 ("temporary format") and govinfo.gov returned 502, so no check of LII against an official copy was possible; the Code claims were checked against LII only.
+  - **Decided (lead, 2026-12-03):** Accept LII. Repeat the check against an official copy when one can be fetched (the state research issue (#73) tries again) (§0 Conventions).
 
 ---
 
@@ -1253,10 +1301,11 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - The Tax Table's $50 bands: tax is computed by the rate schedule at every income (§3.3).
 - Credits of every kind, and the alternative minimum tax.
 - The seniors deduction from 2029 (it ends by law), and its SSN condition (assumed met) (§3.6).
+- The three exclusions that modified AGI adds back: Puerto Rico income, the exclusions claimed on Form 2555, and American Samoa income (Form 4563) (§3.6, §9 Q35).
 
 **Income**
 - Short-term capital gains: every realised gain is long-term (§3.1, §8 U4).
-- Non-qualified dividends, unless the pack adopts a qualified share (§9 Q11).
+- Non-qualified dividends: every dividend is treated as qualified (§3.5, §9 Q11).
 - Collectibles and unrecaptured §1250 gain (the 25% and 28% rates of §1(h)) (§3.5).
 - Rental income as anything but passive for the NIIT (§3.7).
 
@@ -1266,13 +1315,13 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - The SIMPLE IRA's 25% rate in the first two years, and its two-year bar on conversion (§4.3, §5.4).
 - Exceptions to the 10% additional tax other than 59½, death and the Rule of 55: disability, substantially equal periodic payments, medical expenses, first home, education, the public-safety age 50, and the rest (§4.3).
 - Separation from a particular employer: the Rule of 55 and the plan RBD use the person's one retirement date (§4.3, §8 U5).
-- Plan rules on in-service withdrawals beyond the statutory minimum (§4.3, §9 Q8).
+- Plan rules on in-service withdrawals beyond the statutory minimum: a 401(k) is treated as paying in service (`Penalised`) while the owner works and is under 59½ (§4.3, §9 Q8).
 - Amounts rolled into a 457(b) from other plans, and non-governmental 457(b) plans (§4.3).
-- HSA withdrawals for anything other than qualified medical expenses, unless the lead decides otherwise (§4.2, §9 Q9).
+- HSA withdrawals for anything other than qualified medical expenses: every withdrawal is assumed to pay them (§4.2, §9 Q9).
 
 **Required minimum distributions**
 - The deferral of the first RMD to 1 April of the next year (§5.3, §9 Q10).
-- The Joint and Last Survivor Table for a much younger spouse (§5.2, §9 Q7).
+- The Joint and Last Survivor Table for a much younger spouse: the Uniform Lifetime Table is used for everyone (§5.2, §9 Q7).
 - How the IRS lets several IRAs' RMDs be taken from any one: the model takes them pro rata (§5.2); 403(b) aggregation (§5.2).
 - Qualified charitable distributions and qualifying longevity annuity contracts.
 - The excise tax on a missed RMD: the model never misses one (§5.2).
@@ -1289,6 +1338,8 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - A self-employed person's compensation for a SEP: the model uses `Earnings` (§11.3).
 - Nondeductible IRA contributions. They are refused, not recorded as basis (§11.4).
 - HDHP deductible and out-of-pocket tests (§11.6).
+- The HSA last-month rule: a person who is an eligible individual in the last month of the year is treated as eligible for all twelve months (§11.6, §9 Q37).
+- The SIMPLE IRA's lower-match election and the larger employer's 4% match and 3% non-elective election: the pack compares against the statutory 3% match and 2% non-elective contribution (§11.3, §9 Q37).
 - Limits on contributions to more than one employer's plan beyond §402(g): one employer is assumed (§8 U5).
 
 **Social Security (part 2)**
@@ -1306,6 +1357,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - Gain on nonqualified use, partial exclusions, the nursing-home rule and military suspensions (§13.2).
 - Depreciation recapture: the whole gain is taxed at long-term rates (§13.3).
 - Losses on personal-use property: floored at zero unless the property is investment or rental (§13.3).
+- A joint capital-loss carry-forward at a death: half survives, as a convention (§13.1, §9 Q24).
 
 **Health (part 2)**
 - ACA subsidies: a warning only (§15).
@@ -1318,5 +1370,6 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - Local income taxes (§17.2).
 - Pennsylvania tax forgiveness, and PA basis in plan contributions (§17.6).
 - New York's supplemental tax: a warning until its text is read (§17.5).
-- California's treatment of HSAs (§17.4).
+- California's treatment of HSAs (§17.4, §9 Q29).
+- New York's $20,000 pension and annuity exclusion is applied to all `PensionTaxable`, `Annuity` and non-government `DefinedBenefit` income, including lump-sum employer-plan distributions the law excludes (§17.5, §9 Q40).
 - State estate and inheritance taxes (§14).
