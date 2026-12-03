@@ -4,7 +4,7 @@
 
 **Contents.** §0 Sources · §1 The tax year, ages and dates · §2 Filing status · §3 Federal income tax · §4 Account kinds, how withdrawals are taxed, and access · §5 Required minimum distributions and Roth conversions · §6 On death: what a surviving spouse inherits · §11 Contributions · §12 Social Security · §13 Capital losses and property sales · §14 Windfalls · §15 Targets and the ACA ceiling · §16 Medicare and IRMAA · §17 State income tax · §18 Milestones · §19 Scheduled changes and proposals · §7 Appendix E · §8 Seams · §9 Open questions · §10 What it doesn't model.
 
-This is the cited source of truth for the US pack (docs/07 P4, R4, R21, Appendix B). It contains no code and no figures file. Every rule and figure carries a citation `[Sn]` to the source list in §0, with the section or page read. **Part 1's sources (S1–S33) were read on 2026-12-02; part 2's (S34–S88) on 2026-12-02 or 2026-12-03.** Nothing here is taken from memory, and eelozano's US rules (`vendor/eelozano/crates/`) were used only as a list of what to look up. Where a source could not be fetched, or a point could not be confirmed, the item is left open and listed in §9.
+This is the cited source of truth for the US pack (docs/07 P4, R4, R21, Appendix B). It contains no code and no figures file. Every rule and figure carries a citation `[Sn]` to the source list in §0, with the section or page read. **Part 1's sources (S1–S33) were read on 2026-12-02; part 2's (S34–S88) on 2026-12-02 or 2026-12-03. The state research (issue #73) read S89–S140 and re-read S68, S69, S70 and S86 on 2026-12-03.** Nothing here is taken from memory, and eelozano's US rules (`vendor/eelozano/crates/`) were used only as a list of what to look up. Where a source could not be fetched, or a point could not be confirmed, the item is left open and listed in §9.
 
 **Conventions**
 - **†** marks an item that docs/07 Appendix B singles out, or one where a Verifier could easily go wrong. The lead reads every † item against its source (§16.2).
@@ -15,12 +15,13 @@ This is the cited source of truth for the US pack (docs/07 P4, R4, R21, Appendix
 - **Rounding.** The statute rounds each *inflation increase* down to a multiple of $50 (or $25 where §3.3 says so) when the IRS sets a year's figures [S5 §1(f)(7); S7 §63(c)(7)(B)]. No rounding of tax itself was found for the rate schedules; the model computes tax in `f64` without rounding (P8). See §3.3 on the Tax Table, which does round in effect.
 - **US federal works are public domain.** The rules are stated in our own words anyway; a few short phrases are quoted where the wording matters. No `ATTRIBUTION.md` row is needed.
 - **How sources were read.** IRS PDFs were downloaded from irs.gov and read through `pdftotext`. Statutes were read on law.cornell.edu (LII), because every section page on uscode.house.gov returned "Page Not Found" on 2026-12-02 (the site said it was "operating in a temporary format" and was "current through Public Law 119-149 (November 23, 2026)"). Regulations were read on ecfr.gov. The Citation Checker should compare the LII text against uscode.house.gov when it is back (§9 Q15).
+- **Official Code copy (#73, 2026-12-03; §9 Q42).** uscode.house.gov section pages still return "Page Not Found", but its download page serves the release point for Title 26, "current through Public Law 119-149 (November 23, 2026)" [S98]. That is an official copy. Spot checks against it: §151(d)(5)(C) ($6,000, 6% over $75,000 / $150,000, before 2029), §63(c)(7) ($15,750, indexed after 2025), §1(j)(1) and §1411(b) read as the spec states. The source credits of §§1, 2, 36B, 72, 86, 102, 121, 151, 219, 223, 401, 402, 402A, 408, 408A, 414, 415, 457, 1014, 1211, 1212, 1222, 1411, 4974, 6013 and 7703 show **no amendment after Pub. L. 119-21**, except §63: Pub. L. 119-108 §2(c) (11 September 2026) added §63(b)(8), a deduction for qualified net disaster losses, from 2025. That deduction is not modelled (§10). govinfo.gov now answers, but its newest US Code edition for Title 26 is 2024, which predates Pub. L. 119-21, so it was not used. Title 42 was not downloaded; the Social Security sections remain checked against LII only.
 
 ---
 
 ## 0. Sources
 
-S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03. "Edition" is the date or year the document itself shows.
+S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03; S89–S140 read 2026-12-03 (issue #73), when S68, S69, S70 and S86 were also read again. "Edition" is the date or year the document itself shows.
 
 | Id | Document | URL | Edition |
 |---|---|---|---|
@@ -91,9 +92,9 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03. "Edition" is 
 | S65 | California FTB, 2026 California Tax Rate Schedules | https://www.ftb.ca.gov/forms/2026/2026-540-tax-rate-schedules.pdf | 2026 |
 | S66 | California FTB, Tax News October 2026, "2026 Indexing" | https://www.ftb.ca.gov/about-ftb/newsroom/tax-news/2026/10.html | Oct. 2026 |
 | S67 | California FTB, 2025 Form 540 booklet: Filing Status; line 62 (Behavioral Health Services Tax); AGI Limitation Worksheet; Schedule CA (540) instructions, lines 4–7 | https://www.ftb.ca.gov/forms/2025/2025-540-booklet.pdf | 2025 (REV 04-26) |
-| S68 | New York Tax Law §601(a)(1)(vii)–(ix), (c)(1)(vii)–(viii), (d-5) | https://www.nysenate.gov/legislation/laws/TAX/601 | revision 2025-07-11; **read through a fetch summary only** |
-| S69 | New York Tax Law §612(a), (c)(3), (c)(3-a), (c)(3-c) | https://www.nysenate.gov/legislation/laws/TAX/612 | revision 2026-09-04; **read through a fetch summary only** |
-| S70 | New York IT-201-I (2025), Instructions for Form IT-201: Item A; lines 26, 29; standard deduction table; rate schedule p. 33 | https://www.tax.ny.gov/pdf/current_forms/it/it201i.pdf | 2025 |
+| S68 | New York Tax Law §601(a)(1)(B)(vii)–(ix), (c)(1)(B)(vii)–(ix), (d-5)–(d-7) | https://legislation.nysenate.gov/pdf/laws/TAX601 (first read at https://www.nysenate.gov/legislation/laws/TAX/601) | no date printed; current text served 2026-12-03, including L.2025 ch.59 Part B. **Read verbatim 2026-12-03 (#73)**; first read 2026-12-02 through a fetch summary. The "revision 2025-07-11" given before could not be confirmed |
+| S69 | New York Tax Law §612(a), (c)(3), (c)(3-a), (c)(3-b), (c)(3-c), (c)(48) | https://legislation.nysenate.gov/pdf/laws/TAX612 (first read at https://www.nysenate.gov/legislation/laws/TAX/612) | no date printed; includes the L.2026 ch.59 amendments. **Read verbatim 2026-12-03 (#73)**; first read through a fetch summary |
+| S70 | New York IT-201-I (2025), Instructions for Form IT-201: Item A; lines 26, 29 (including Married taxpayers and Beneficiaries); standard deduction table; rate schedule p. 33; tax computation worksheets 1–11, pp. 34–37 (#73) | https://www.tax.ny.gov/pdf/current_forms/it/it201i.pdf | 2025 |
 | S71 | New York DTF, "Recent legislation" (FY 2027 tax expenditure report page) | https://www.tax.ny.gov/data/stats/ter/fiscal-year27/recent-legislation.htm | Feb. 18, 2026 |
 | S72 | Pennsylvania Tax Reform Code of 1971 (Act 2), §§301, 302 | https://www.palegis.us/statutes/unconsolidated/law-information/view-statute?txtType=PDF&SessYr=1971&ActNum=0002.&SessInd=0 | current text, no date printed |
 | S73 | Pennsylvania 2025 PA-40 Instructions, pp. 1, 7 | https://www.pa.gov/content/dam/copapwp-pagov/en/revenue/documents/formsandpublications/formsforindividuals/pit/documents/2025/2025_pa-40in.pdf | 2025 |
@@ -109,11 +110,73 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03. "Edition" is 
 | S83 | Tennessee DOR, Hall Income Tax Manual | https://www.tn.gov/content/dam/tn/revenue/documents/tax_manuals/august-2022/Hall-Income-Tax.pdf | August 2022 |
 | S84 | Florida DOR, brochure GT-800025 (new residents) | https://floridarevenue.com/Forms_library/current/brochure/gt800025.pdf | opened in full 2026-12-03 by the Citation Checker (first read as a search excerpt) |
 | S85 | Nevada Department of Taxation, "Income Tax in Nevada" | https://tax.nv.gov/about-nevada-department-of-taxation/income-tax-in-nevada/ | opened in full 2026-12-03 by the Citation Checker (first read as a search excerpt) |
-| S86 | Texas Constitution Art. 8 §24-a | https://statutes.capitol.texas.gov/docviewer/?docName=CN.8.24-a.htm | **not opened**: the page is a script viewer; the Citation Checker also could not fetch it (§9 Q41) |
+| S86 | Texas Constitution Art. 8 §24-a (and §24-b) | https://tcss.legis.texas.gov/resources/CN/htm/CN.8.htm (the document file that the viewer at https://statutes.capitol.texas.gov/docviewer/?docName=CN.8.24-a.htm loads; a PDF is at …/CN/pdf/CN.8.pdf) | §24-a "Added Nov. 5, 2019"; §24-b "Added Nov. 4, 2025". **Read verbatim 2026-12-03 (#73)** on the Texas Legislature's own file server. Before that it was not opened, because the viewer is a script shell (§9 Q41) |
 | S87 | Alaska DOR Tax Division, annual report (history of the individual income tax) | https://tax.alaska.gov/programs/programs/reports/AnnualReport.aspx?Year=2021 | opened in full 2026-12-03 by the Citation Checker (first read as a search excerpt) |
 | S88 | South Dakota DOR, individual taxes | https://dor.sd.gov/individuals/taxes/ | opened in full 2026-12-03 by the Citation Checker (first read as a search excerpt) |
+| S89 | New York Laws of 2025 ch. 59 (S.3009-C/A.3009-C), Part B §§1–9: the §601 tables for 2026–2033 and (d-5)–(d-7) | https://legislation.nysenate.gov/pdf/bills/2025/S3009C ; status https://nyassembly.gov/leg/?default_fld=&bn=A03009&term=2025&Actions=Y | "05/09/2025 signed chap.59"; read verbatim 2026-12-03 |
+| S90 | New York Tax Law §614(a), (b), (f), standard deduction | https://legislation.nysenate.gov/pdf/laws/TAX614 | no date printed; read verbatim 2026-12-03 |
+| S91 | New York Tax Law §601-a, cost-of-living adjustment | https://legislation.nysenate.gov/pdf/laws/TAX601-A | no date printed; read verbatim 2026-12-03 |
+| S92 | New York Laws of 2026 ch. 59 (S.9009-C/A.10009-C): checked for amendments to §§601, 612, 614 | https://legislation.nysenate.gov/pdf/bills/2025/S9009C ; status https://nyassembly.gov/leg/?default_fld=&bn=A10009&term=2025&Summary=Y&Actions=Y | "05/28/2026 SIGNED CHAP.59"; read verbatim 2026-12-03 |
+| S93 | New York NYS-50-T-NYS, withholding tax tables and methods, p. 3 | https://www.tax.ny.gov/pdf/publications/withholding/nys50_t_nys.pdf | (1/26), effective 1 January 2026; read verbatim 2026-12-03 |
+| S94 | Illinois DOR, Income Tax Rates; Individual Income Tax Rates for Prior Years | https://tax.illinois.gov/research/taxrates/income.html ; https://tax.illinois.gov/research/taxrates/individualprioryears.html | no page date; read verbatim 2026-12-03 |
+| S95 | Illinois DOR question and answer 851, "What is the Illinois personal exemption allowance?" | https://tax.illinois.gov/questionsandanswers/answer.851.html | no page date; covers 2025 and 2026; read verbatim 2026-12-03 |
+| S96 | State of Wyoming, "About Wyoming" (Wyoming's Economy) | https://www.wyo.gov/about-wyoming | no page date; read verbatim 2026-12-03 |
+| S97 | Wyoming Legislature, LSO Legal and Budget/Fiscal Divisions, "Wyoming Statutory Tax Structure: Title 39" (interim committee material), p. 9, "Wyoming Tax Rates and Collections" | https://wyoleg.gov/InterimCommittee/2025/03-202506032-01WyomingtaxstructureratesandcollectionsJune32025.pdf | June 3, 2025; read verbatim 2026-12-03 |
+| S98 | United States Code, Title 26, release point 119-149 (one HTML file, PRELIMusc26.htm) | https://uscode.house.gov/download/releasepoints/us/pl/119/149/htm_usc26@119-149.zip | "current through Public Law 119-149 (November 23, 2026)"; downloaded and read 2026-12-03 |
+| S99 | Georgia DOR, 2025 IT-511 Individual Income Tax booklet: p. 8 (What's New), p. 14, p. 15 (filing status), pp. 16–17 (lines 8–16), pp. 21–22 (subtractions), p. 24 (retirement income exclusion) | https://dor.georgia.gov/document/document/2025-it-511-individual-income-tax-booklet/download | 2025; read verbatim 2026-12-03 |
+| S100 | Georgia Form 500 (2025): Schedule 1 p. 1 lines 7a–7f; p. 2 Retirement Income Exclusion worksheet lines 1–17 and footnote | https://apps.dor.ga.gov/FillableForms/webpdf/examples/2025GA500.pdf (linked from https://dor.georgia.gov/2025-500-individual-income-tax-return) | Rev. 07/09/25; read verbatim 2026-12-03 |
+| S101 | Georgia HB 463 (2026), Act 465, "Georgia Economic Growth and Tax Relief Act of 2026", as passed: §2-1 (O.C.G.A. §48-7-20(a.1)), §2-2 (§48-7-26(b)), §2-3 (§48-7-27(a)(1), (1.1), (5)(A)(xii)–(xiv)), §2-4, §5-1 | https://www.legis.ga.gov/api/legislation/document/20252026/249080 (also https://gov.georgia.gov/document/2026-signed-legislation/hb-463/download) | "26 HB 463/AP"; read verbatim 2026-12-03. The text extraction loses strike-through and underlining |
+| S102 | Georgia Office of Legislative Counsel, Summary of General Statutes Enacted, 2026 session: Act 465 (HB 463) p. 43; Act 374 (HB 1000) p. 41 | https://www.legis.ga.gov/api/document/docs/default-source/general-statutes/sumdoc2026_finalb6de4f3e-b2e8-49d5-bc38-34c4f39c2207.pdf | 2026; read verbatim 2026-12-03 |
+| S103 | Georgia DOR, Employer's Tax Guide 2026: p. 3 (What's New for Tax Year 2026) | https://dor.georgia.gov/document/document/2026-employers-tax-guide-updated-september-2026/download | revised September 2026; read verbatim 2026-12-03 |
+| S104 | Georgia DOR, "Important Tax Updates": 2026 Income Tax Changes | https://dor.georgia.gov/taxes/important-tax-updates | no page date; read verbatim 2026-12-03 |
+| S105 | Georgia HB 1437 (2022), as passed: §2-3 (§48-7-27(a)(5)(E)(i), $5,000 of earned income); §5-1(a) | https://gov.georgia.gov/document/2022-signed-legislation/hb-1437/download | "22 HB 1437/AP"; read verbatim 2026-12-03 |
+| S106 | Georgia HB 111 (2025), as passed: §1 (§48-7-20(a.1), 5.19%) | https://gov.georgia.gov/document/2025-signed-legislation/hb-111/download | "25 LC 59 0028-EC/AP"; read verbatim 2026-12-03 |
+| S107 | Georgia DOR, "Retirement Income Exclusion" | https://dor.georgia.gov/retirement-income-exclusion | no page date; read verbatim 2026-12-03 |
+| S108 | Georgia DOR, "Retirees - FAQ" | https://dor.georgia.gov/retirees-faq | no page date; read verbatim 2026-12-03; still says $4,000 of earned income (out of date) |
+| S109 | Ga. Comp. R. & Regs. 560-7-4-.02, retirement income exclusion | https://rules.sos.ga.gov/gac/560-7-4 | read 2026-12-03 **through a fetch summary** (curl was refused, 403); gives $4,000 of earned income (out of date) |
+| S110 | Georgia HB 266 (2025), as passed: §1 (§48-7-27(a)(5.1), military retirement), §3 | https://gov.georgia.gov/document/2025-signed-legislation/hb-266/download | "25 HB 266/AP"; read verbatim 2026-12-03 |
+| S111 | Georgia DOR, "Georgia Standard Deductions Increases" | https://dor.georgia.gov/georgia-standard-deductions-increases | no page date; read verbatim 2026-12-03 |
+| S112 | Georgia DOR, 2024 IT-511 booklet, p. 8 (What's New) | https://dor.georgia.gov/document/document/2024-it-511-individual-income-tax-booklet/download | 2024; read verbatim 2026-12-03 |
+| S113 | North Carolina DOR, D-401 2025 Individual Income Tax Instructions: p. 7, p. 12 (lines 1–6), p. 14 (lines 11, 15), pp. 17–20 (Schedule S lines 17–41), pp. 22–23 | https://www.ncdor.gov/2025-d-401-individual-income-tax-instructions/open | 2025; read verbatim 2026-12-03 |
+| S114 | North Carolina DOR, "Tax Rate Schedules" | https://www.ncdor.gov/taxes-forms/tax-rate-schedules | no page date; read verbatim 2026-12-03 |
+| S115 | North Carolina DOR, "2023 Personal Taxes Law Changes": G.S. 105-153.7(a), (a1) as enacted by S.L. 2023-134 s. 42.1.(a) | https://www.ncdor.gov/taxes-forms/information-tax-professionals/revenue-laws/2023-tax-law-changes/2023-personal-taxes-law-changes | no page date; read verbatim 2026-12-03 |
+| S116 | North Carolina DOR, "2025 Personal Taxes Law Changes": G.S. 105-153.7(a) | https://www.ncdor.gov/taxes-forms/information-tax-professionals/revenue-laws/2025-tax-law-changes/2025-personal-taxes-law-changes | no page date; read verbatim 2026-12-03 |
+| S117 | North Carolina DOR, NC-30, 2026 Income Tax Withholding Tables and Instructions for Employers: p. 1 (New for 2026), p. 6 | https://www.ncdor.gov/income-tax-withholding-tables-and-instructions-employers/open | marked "11-25"; read verbatim 2026-12-03 |
+| S118 | North Carolina DOR, "Important Notice: Impact of Recently Enacted Laws on North Carolina Individual and Corporate Income Tax Returns" | https://www.ncdor.gov/taxes-forms/information-tax-professionals/tax-bulletins-directives-and-other-important-notices/important-notices-and-frequently-asked-questions-personal-taxes/important-notice-impact-recently-enacted-laws-north-carolina-individual-and-corporate-income | 23 July 2026, updated 9 October 2026; read verbatim 2026-12-03 |
+| S119 | North Carolina DOR, "FAQs Regarding Recent Session Law Changes": Q1–Q6, Q10–Q12, Q15 | https://www.ncdor.gov/taxes-forms/corporate-income-franchise-tax/frequently-asked-questions-and-important-notices/faqs-regarding-recent-session-law-changes | 11 September 2026, updated 9 October 2026; read verbatim 2026-12-03 |
+| S120 | North Carolina DOR, Biennial Tax Expenditure Report 2025: individual income tax, PDF pp. 44, 45, 49 | https://www.ncdor.gov/documents/reports/north-carolina-biennial-tax-expenditure-report-2025pdf/open | January 2026; read verbatim 2026-12-03 |
+| S121 | New Jersey Division of Taxation, 2025 NJ-1040 instructions: pp. 3, 6–8, 12–16, 20–23 (lines 27–30, the line 28a chart, Worksheet D), lines 39–43, p. 54, p. 63 (rate schedules) | https://www.nj.gov/treasury/taxation/pdf/current/1040i.pdf | 2025; read verbatim 2026-12-03 |
+| S122 | New Jersey Division of Taxation, "Income Tax Rates" | https://www.nj.gov/treasury/taxation/taxtables.shtml | "Last Updated: Monday, 09/28/26"; read verbatim 2026-12-03 |
+| S123 | New Jersey Tax Rate Schedules, "2020 and After" (Tables A and B) | https://www.nj.gov/treasury/taxation/pdf/current/njtaxratesch.pdf | headed 2020; read verbatim 2026-12-03 |
+| S124 | New Jersey Division of Taxation, GIT-1 & 2, Retirement Income: pp. 3–4, 8–11, 14–15, 18–25 | https://www.nj.gov/treasury/taxation/pdf/pubs/tgi-ee/git1&2.pdf | January 2026; read verbatim 2026-12-03 |
+| S125 | New Jersey Division of Taxation, "Retirement Income Exclusions" | https://www.nj.gov/treasury/taxation/njit7.shtml | "Last Updated: Monday, 09/28/26"; read verbatim 2026-12-03 |
+| S126 | New Jersey Division of Taxation, 2025 Tax Updates handout | https://www.nj.gov/treasury/taxation/pdf/help/2025-update-handout.pdf | 2025; read verbatim 2026-12-03 |
+| S127 | Code of Virginia §58.1-320 (rates) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-320/ | history ends 1987, c. 9; read verbatim 2026-12-03 |
+| S128 | Code of Virginia §58.1-321(A) (filing threshold) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-321/ | history ends 2020, c. 606; read verbatim 2026-12-03 |
+| S129 | Code of Virginia §58.1-322 (Virginia taxable income) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-322/ | history ends 2017, c. 444; read verbatim 2026-12-03 |
+| S130 | Code of Virginia §58.1-322.01 (additions) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-322.01/ | read verbatim 2026-12-03 |
+| S131 | Code of Virginia §58.1-322.02 (subtractions 1, 3, 4, 11, 18, 24) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-322.02/ | history ends 2024, c. 217; read verbatim 2026-12-03 |
+| S132 | Code of Virginia §58.1-322.03 (deductions 1(b), 2, 5) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-322.03/ | history includes 2026, c. 7 and 2026 Sp. Sess. I, c. 1; read verbatim 2026-12-03 |
+| S133 | Code of Virginia §58.1-324 (married persons) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-324/ | read verbatim 2026-12-03 |
+| S134 | Code of Virginia §58.1-301(B) (conformity to the Internal Revenue Code) | https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-301/ | conformity date 31 December 2025; read verbatim 2026-12-03 |
+| S135 | Virginia Tax, 2025 Form 760 Resident Instructions: p. 1, pp. 9–12 (exemptions, filing status, age deduction worksheet, lines 11, 16, 17, Spouse Tax Adjustment worksheet), pp. 19–22, p. 35 (rate schedule) | https://www.tax.virginia.gov/sites/default/files/vatax-pdf/2025-760-instructions.pdf | 2025; read verbatim 2026-12-03 |
+| S136 | Virginia Tax, 2025 Form 760, lines 1–17 | https://www.tax.virginia.gov/sites/default/files/taxforms/individual-income-tax/2025/760-2025.pdf | 2025; read verbatim 2026-12-03 |
+| S137 | Virginia Tax, 2026 Form 760ES: §III rate schedule and worksheet lines 1–9 | https://www.tax.virginia.gov/sites/default/files/taxforms/individual-income-tax/2026/760es-2026.pdf | 2026; read verbatim 2026-12-03 |
+| S138 | Virginia Tax, 2026 Legislative Summary, pp. 8–9 | https://www.tax.virginia.gov/sites/default/files/inline-files/2026-legislative-summary.pdf | July 6, 2026; read verbatim 2026-12-03 |
+| S139 | Virginia Tax news, "New Virginia Tax Laws": Standard Deduction | https://tax.virginia.gov/news/new-virginia-tax-laws | July 7, 2026; read verbatim 2026-12-03 |
+| S140 | Virginia Tax, "Deductions" | https://tax.virginia.gov/deductions | no page date; read verbatim 2026-12-03 |
 
 **Not used, and why.** uscode.house.gov section pages returned "Page Not Found" (see Conventions). 26 U.S.C. §402(c)(9) (spousal rollover from an employer plan), §72(e)(8) (pro-rata recovery of basis), 26 CFR 1.403(b)-6(e)(7) (aggregating 403(b) RMDs) and §1811 of the Social Security Act (the Medicare age that ends the HSA additional tax) were not read; where a rule depends on them the spec says so and relies only on what the IRS publication states. Pub. 590-A was downloaded but nothing in part 1 depends on it. **Part 2:** ssa.gov refused every automated request (HTTP 403) on 2026-12-02 and 2026-12-03, so no SSA page (the planner pages, the COLA page, the Trustees Report) is cited; the Social Security rules come from the Social Security Act on LII. IRS Publications 523, 550, 590-A and 915 were downloaded but the rules were taken from the statute. California's leginfo site and New Hampshire's revenue and legislature sites returned 403; codes.ohio.gov and ilga.gov refused connections; tn.gov HTML pages reset the connection. HHS poverty guidelines and the Federal Register are not on the source list and were not read (§9 Q26).
+
+**Not reached in the state research (#73, 2026-12-03).**
+- **Michigan: nothing.** Every michigan.gov page and PDF tried (the Treasury tax pages and the 2025 MI-1040 book) returned 403 to curl and to the fetch tool, and legislature.mi.gov refused the connection. So §17.12 has no Michigan rules.
+- **North Carolina statutes.** Every ncleg.gov path (G.S. 105-153.3 to 105-153.8 in HTML and PDF, S.L. 2023-134, S.L. 2026-31, S.L. 2026-41 and its bill summary) returned a 403 challenge, to curl and to the fetch tool. The NC rules rest on DOR publications.
+- **New Jersey statutes.** pub.njleg.gov, lis.njleg.state.nj.us and njleg.gov refused connections. The NJ rules rest on Division of Taxation publications.
+- **Illinois statutes.** ilga.gov still refused connections (35 ILCS 5/201, 203, 204, and the Illinois Administrative Code).
+- **New Hampshire.** revenue.nh.gov, nh.gov and gencourt.state.nh.us returned 403 or refused the connection, to curl and to the fetch tool.
+- **Georgia.** O.C.G.A. §48-7-27(a)(5)(D) (when the age is measured) and the Social Security paragraph were not found in any enacted bill read. The Code's free online copy is hosted by a commercial publisher for the State and was not used. The legislature's search API needs a site token (401). The Office of Planning and Budget's 1 December 2026 determination (§17.10) was not found on opb.georgia.gov.
+- **Virginia.** The Acts of Assembly texts for 2026 c. 7 and 2026 Sp. Sess. I c. 1 were not read; their effect is taken from the codified §58.1-322.03 [S132] and the Department's summary [S138].
+- **Not yet published on 2026-12-03:** the 2026 IT-511 (GA), D-401 (NC), NJ-1040, Form 760 (VA) and IT-201-I (NY). The figures for 2026 come from statutes, enacted bills, withholding publications and Department pages, as each subsection says.
 
 ---
 
@@ -857,7 +920,18 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 - **Proposal: the verified set is the nine states without a wage tax plus the ten most populous states with one.** Together they hold **66.0%** of the population.
   - **The cut-off.** The ten taxed states in the set each have 8.88 million people or more (2.6% of the US or more). The next state by population, Washington (13th), is already in the set as a no-tax state. The first state left out is Arizona (14th, 7,623,818, 2.2%), and every state left out is smaller. Ten is where the list stops adding a state of more than 2.5% of the population.
   - **What the user sees outside the set.** Every other state gets the user-entered rate (§17.9). That covers 34.0% of people.
-- **What this part researched.** It covers the nine no-tax states and the five largest taxed states in detail (§17.2–§17.8). GA, NC, MI, NJ and VA are **proposed but not yet researched**. They need the same treatment before they ship. Until then they fall under §17.9.
+- **What this part researched.** It covers the nine no-tax states and the five largest taxed states in detail (§17.2–§17.8).
+- **The second five (issue #73, 2026-12-03).** GA, NC, NJ and VA are now researched (§17.10, §17.11, §17.13, §17.14). Michigan is **not**: no Michigan official host could be reached (§17.12). Where each stands for 2026:
+
+| State | §  | 2026 | 2027 | What holds it back |
+|---|---|---|---|---|
+| Georgia | §17.10 | ready to build, from the enacted Act and the Department | the rate and standard deduction steps are conditional on a 1 December 2026 determination not found | Q43, Q44 |
+| North Carolina | §17.11 | ready to build, from Department publications only | the rate is not settled | Q45, Q46 |
+| Michigan | §17.12 | **not researched**; stays under §17.9 | — | Q47 |
+| New Jersey | §17.13 | ready to build, from Division publications only (no statute read) | no change found; statute not read | Q48–Q51 |
+| Virginia | §17.14 | ready to build, from the Code and the Department | known (standard deduction $9,200 / $18,400) | Q52, Q53 |
+
+  - **Proposal.** The verified set is the nine no-tax states plus CA, NY, PA, IL, GA, NC, NJ and VA, with OH (§17.8) and MI (§17.12) joining when their figures can be read. Each state's "ready to build" needs the lead's acceptance of its sources and the open questions listed.
 - **Sources.** Every state source below was read 2026-12-02 or 2026-12-03. Where a statute site refused the request, the item says so.
 
 ### 17.2 How the pack applies state tax
@@ -876,15 +950,16 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 | Alaska | no individual income tax; repealed by the 1980 Legislature (AS 43.20) | [S87] | Department page, opened in full by the Citation Checker 2026-12-03 |
 | Florida | no personal income tax | [S84] | Department brochure, opened in full by the Citation Checker 2026-12-03 |
 | Nevada | no personal income tax; Const. Art. 10 §1 bars one | [S85] | Department page, opened in full by the Citation Checker 2026-12-03 |
-| New Hampshire | the Interest and Dividends Tax is repealed for taxable periods beginning after 31 Dec 2024; NH never taxed wages | none confirmed | **NOT CONFIRMED** by a fetch: revenue.nh.gov returned 403 and gc.nh.gov reset the connection. Search excerpts of the NH DRA (Technical Information Release 2025-001) and of RSA 77:1 say "repealed … effective January 1, 2025". See §9 Q27 |
+| New Hampshire | the Interest and Dividends Tax is repealed for taxable periods beginning after 31 Dec 2024; NH never taxed wages | none confirmed | **NOT CONFIRMED** by a fetch: revenue.nh.gov returned 403 and gc.nh.gov reset the connection. Tried again 2026-12-03 (#73): revenue.nh.gov, nh.gov and gencourt.state.nh.us returned 403 or refused, to curl and to the fetch tool. Search excerpts of the NH DRA (Technical Information Release 2025-001) and of RSA 77:1 say "repealed … effective January 1, 2025". See §9 Q27 |
 | South Dakota | no personal income tax | [S88] | Department page, opened in full by the Citation Checker 2026-12-03 |
 | Tennessee | the Hall income tax (on interest and dividends) is "fully repealed for tax years beginning on or after January 1, 2021"; it never applied to wages | [S83] | Department manual, read |
-| Texas | no personal income tax; Const. Art. 8 §24-a bars a tax on individuals' net incomes | [S86] | Constitution text via search excerpt; not opened |
+| Texas | no personal income tax; Const. Art. 8 §24-a: "The legislature may not impose a tax on the net incomes of individuals" (added 5 Nov 2019). §24-b, added 4 Nov 2025, also bars a tax on individuals' realized or unrealized capital gains | [S86] | **Verified**: constitution text read verbatim on the Texas Legislature's file server, 2026-12-03 (#73) |
 | Washington | no tax on wages or retirement income for 2026 and 2027; a capital gains excise tax (§17.3.1); an income tax from 2028 (§19) | [S80; S81; S82] | Statute and department pages, read |
-| Wyoming | no personal income tax | none | **NOT CONFIRMED**: no Wyoming revenue department page was found (§9 Q27) |
+| Wyoming | no personal income tax: "Wyoming does not possess an individual or corporate income tax" [S96]; the Legislative Service Office lists the individual income tax rate as 0% [S97 p. 9] | [S96; S97] | **Confirmed** by the State's own site and the Legislature's staff, read verbatim 2026-12-03 (#73). No revenue department page says so: revenue.wyo.gov and its excise division pages do not mention income tax. §9 Q54 |
 
 - **Model.** For AK, FL, NV, NH, SD, TN, TX and WY the state line is zero.
 - **Proposal.** Ship these eight as zero-tax states. They need only the lead's acceptance of these sources, and the Citation Checker should open each page listed as "not opened" (§9 Q27).
+- **After #73.** Every row is confirmed from an official page except New Hampshire, whose hosts refuse automated requests (§9 Q54). Texas is now verified [S86].
 
 #### 17.3.1 Washington's capital gains excise tax †
 - **Rate.** **7%** of Washington capital gains, plus **2.9%** of the part above **$1,000,000**, from 1 January 2025 [S80 RCW 82.87.040]. The top rate is 9.9%.
@@ -932,7 +1007,9 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - Year 2026 is a built-in year once the lead accepts the FTB schedules. 2027 waits for the FTB.
 
 ### 17.5 New York State (2026) †
-- **Rates.** Tax Law §601, for tax years after 2025 and before 2027 [S68 §601(a)(1)(vii), (c)(1)(vii)]. **Read through a fetch summary, not verbatim:** nysenate.gov refused direct download (403). The author checked each base amount against the bands, and all agree.
+**Re-read verbatim on 2026-12-03 (issue #73).** §601, §612 and §614 were read in full from the Senate's own law PDFs [S68; S69; S90], and the 2025 Act that set the tables was read against them [S89]. The 2026 budget law does not amend §601 or §614 [S92]. What changed from the first reading is listed at the end of this section.
+
+- **Rates.** Tax Law §601, for tax years "after two thousand twenty-five and before two thousand twenty-seven" [S68 §601(a)(1)(B)(vii), (c)(1)(B)(vii)]. The author checked each base amount against the bands, and all agree.
 
 | Rate | Single, over – not over | Joint, over – not over |
 |---|---|---|
@@ -946,24 +1023,86 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 | 10.3% | $5,000,000 – $25,000,000 | $5,000,000 – $25,000,000 |
 | 10.9% | over $25,000,000 | over $25,000,000 |
 
-- **2027–2032 (law).** The same bounds, at 3.8, 4.3, 5.05, 5.3, 5.8, 6.85, 9.65, 10.3 and 10.9% [S68 §601(a)(1)(viii), (c)(1)(viii)].
-  - **The Department's description.** Rates for certain brackets are "permanently reduced gradually over two years" from 2026, and the high-income rates are extended through 2032 [S71, dated 18 Feb 2026].
-  - **From 2033.** The top joint rate is 8.82% over $2,155,350 [S68 §601(a)(1)(ix)]. The rest of the 2033 table was not extracted (§9 Q30).
-- **Bands are not indexed.** No indexing provision was found in §601 [S68] (§19).
-- **Supplemental tax †.** Above NY AGI of **$107,650**, a supplemental tax recaptures the benefit of the lower brackets [S68 §601(d-5)]. Above $25,000,000 the whole income is taxed at 10.9% [S68]. The formula was read only in summary (§9 Q30).
-  - **Proposed for 1.0.** Do not model the recapture until the text is read verbatim, and raise `us.ny_supplemental_tax_not_modelled` when NY AGI is over $107,650. Without it, the tax is understated for those households.
-- **Standard deduction.** **$8,000** single and **$16,050** joint for 2025 [S70]. There is no personal exemption.
-  - **2026.** The 2026 instructions are not published. A fetch summary of §614 (not verbatim, so not listed as a source) says it adjusted the base amounts only for 2013–2017. If so, the amounts are unchanged for 2026. Not confirmed (§9 Q30).
+- **2027–2032 (law).** The same bounds, at 3.8, 4.3, 5.05, 5.3, 5.8, 6.85, 9.65, 10.3 and 10.9% [S68 §601(a)(1)(B)(viii), (c)(1)(B)(viii)]. The statute prints base amounts, each built from the previous rounded one:
+  - Joint: $652, $929, $1,146, $8,229, $17,605, $143,107, $417,616, $2,477,616.
+  - Single: $323, $461, $572, $4,110, $11,926, $70,983, $449,499, $2,509,499.
+  - **The Department's description.** Rates for certain brackets are "permanently reduced gradually over two years" from 2026, and the high-income rates are extended through 2032 [S71].
+- **From 2033 (law)** [S68 §601(a)(1)(B)(ix), (c)(1)(B)(ix)]. The 9.65%, 10.3% and 10.9% bands end:
+
+| Rate | Single, over – not over | Joint, over – not over |
+|---|---|---|
+| 3.8% | $0 – $8,500 | $0 – $17,150 |
+| 4.3% | $8,500 – $11,700 | $17,150 – $23,600 |
+| 5.05% | $11,700 – $13,900 | $23,600 – $27,900 |
+| 5.3% | $13,900 – $80,650 | $27,900 – $161,550 |
+| 5.8% | $80,650 – $215,400 | $161,550 – $323,200 |
+| 6.85% | $215,400 – $1,077,550 | $323,200 – $2,155,350 |
+| 8.82% | over $1,077,550 | over $2,155,350 |
+
+  Base amounts: single $323, $461, $572, $4,110, $11,926, $70,983; joint $652, $929, $1,146, $8,229, $17,605, $143,107.
+- **Bands are not indexed.** §601 has no indexing provision; it was read in full [S68]. §601-a indexed the tables and the standard deduction for 2013–2017 only [S91] (§19).
+- **Supplemental tax †.** When NY AGI is over **$107,650**, for every filing status, a supplemental tax recaptures the benefit of the lower brackets [S68 §601(d-5)]. NY tax = the table tax on NY taxable income + the supplemental tax. It needs **NY AGI** (*A*) as well as NY taxable income (*T*). With tab(*T*) the 2026 table tax and *f*(*x*) = min(50,000, *x*) ÷ 50,000:
+  - *A* ≤ $107,650: no supplemental tax.
+  - *A* > $25,000,000: supplemental tax = 10.90% × *T* − tab(*T*), so the total is 10.9% of *T* [S68 (d-5)(1)(B), (3)(B)].
+  - Otherwise: the supplemental tax is "the sum of the recapture base and the product of (i) the incremental benefit and (ii) the phase-in fraction" [S68 (d-5)(1)(A)(iv), (3)(A)(iv)]. The row is chosen by *T*; the phase-in fraction is *f* of the applicable amount, which is computed from *A*:
+
+  *Joint* [S68 (d-5)(1)(A)]
+
+| *T* over | *T* not over | Recapture base | Incremental benefit | Applicable amount |
+|---|---|---|---|---|
+| $27,900 | $161,550 | $0 | $333 | *A* − $107,650 |
+| $161,550 | $323,200 | $333 | $807 | *A* − $161,550 |
+| $323,200 | $2,155,350 | $1,140 | $3,071 | *A* − $323,200 |
+| $2,155,350 | $5,000,000 | $4,211 | $60,350 | *A* − $2,155,350 |
+| $5,000,000 | $25,000,000 | $64,561 | $32,500 | *A* − $5,000,000 |
+
+  If *T* is less than $27,900: supplemental tax = (5.40% × *T* − tab(*T*)) × *f*(*A* − $107,650).
+
+  *Single* [S68 (d-5)(3)(A)]
+
+| *T* over | *T* not over | Recapture base | Incremental benefit | Applicable amount |
+|---|---|---|---|---|
+| $80,650 | $215,400 | $0 | $567 | *A* − $107,650 |
+| $215,400 | $1,077,550 | $567 | $2,047 | *A* − $215,400 |
+| $1,077,550 | $5,000,000 | $2,614 | $30,172 | *A* − $1,077,550 |
+| $5,000,000 | $25,000,000 | $32,786 | $32,500 | *A* − $5,000,000 |
+
+  If *T* is less than $80,650: supplemental tax = (5.90% × *T* − tab(*T*)) × *f*(*A* − $107,650).
+  - **2027–2032** [S68 (d-6)]. The same form, including the $25,000,000 rule. Joint: the rate in the first line is 5.30%, and the base and benefit pairs are 0/333, 333/808, 1,141/3,393, 4,534/60,350 and 64,884/32,500. Single: 5.80%, and 0/568, 568/2,261, 2,829/30,172 and 33,001/32,500.
+  - **From 2033** [S68 (d-7)]. There is no $25,000,000 rule and no upper limit. Joint: 5.30%; 0/333, 333/808, 1,141/3,393, and above $2,155,350, 4,534/42,461 with applicable amount *A* − $2,155,350. Single: 5.80%; 0/568, 568/2,261, and above $1,077,550, 2,829/21,228 with applicable amount *A* − $1,077,550.
+  - **How the Department's worksheets differ.** The 2025 worksheets [S70 pp. 34–37] compute the first band as (5.5% × *T* − table tax) × fraction, not a fixed benefit, and round the fraction to four decimals. For 2026 that gives $332.60 joint and $567.35 single where the statute prints $333 and $567. The 2026 worksheets are not published. §9 Q55.
+  - **Worked examples, 2026** (statute formula). Joint, *A* = $150,000, *T* = $133,950: tab = $1,174 + 5.40% × $106,050 = $6,900.70; supplemental = $333 × $42,350 / $50,000 = $282.05; total **$7,182.75**. Single, *A* = $120,000, *T* = $112,000: tab = $4,191 + 5.90% × $31,350 = $6,040.65; supplemental = $567 × $12,350 / $50,000 = $140.05; total **$6,180.70**. The Verifier should repeat them.
+  - **Status for 1.0.** §9 Q30 made the supplemental tax a warning only until it was read verbatim. It now has been, so whether to model it is a new question for the lead (§9 Q55).
+- **Standard deduction.** **$8,000** single and **$16,050** joint [S70]. §614 sets $7,500 and $15,000, "adjusted by the cost of living adjustment prescribed in section six hundred one-a … for tax years two thousand thirteen through two thousand seventeen" only [S90 §614(a), (b), (f); S91]. So the amounts are frozen at the 2018 figures, and 2026 is the same as 2025. The statute does not print the adjusted figures; they come from S70. There is no personal exemption.
 - **Income.**
-  - **Starting point.** NY AGI is federal AGI with modifications [S69 §612(a)].
-  - **Social Security.** Subtracted to the extent it is federally taxable [S69 §612(c)(3-c)].
-  - **New York State, local government and federal pensions.** Subtracted in full [S69 §612(c)(3); S70 line 26].
-  - **Pension and annuity exclusion †.** Up to **$20,000 per person**, for a person who has reached **59½**. It covers IRA, 401(k), 403(b) and 457 payments [S69 §612(c)(3-a); S70 line 29]. Each spouse has their own $20,000, and one can't use the other's unused amount [S70].
-  - **Capital gains.** Taxed in the same schedule. That is an inference from the starting point; no preferential rate was found [S68; S69] (§9 Q30).
+  - **Starting point.** NY AGI is federal AGI "with the modifications specified in this section" [S69 §612(a)].
+  - **Social Security.** Subtracted "to the extent includible in gross income" federally [S69 §612(c)(3-c)].
+  - **New York State, local government and federal pensions.** Subtracted to the extent federally taxable, with no dollar limit [S69 §612(c)(3)(i)–(ii); S70 line 26].
+  - **Pension and annuity exclusion †.** Up to **$20,000 per person**, for amounts received after the person has "attained the age of fifty-nine and one-half" [S69 §612(c)(3-a); S70 line 29].
+    - **IRA and self-employed (Keogh) plan distributions** count "whether or not the payments are periodic in nature" [S69 (3-a)].
+    - **Employer-plan payments** (401(k), 403(b), 457, private pensions) count only as "periodic payments attributable to personal services performed by such individual prior to his retirement from employment" [S69 (3-a)].
+    - **A lump-sum distribution** taxed under §603 does not count [S69 (3-a)].
+    - **Married couples.** On a joint return it is computed as if each spouse filed separately; neither can use the other's unused part [S69; S70].
+    - **Beneficiaries.** A payment to a beneficiary is treated as a pension of the decedent, regardless of the beneficiary's age, and the decedent's $20,000 is shared among beneficiaries [S69 (3-a), last sentence; S70 line 29].
+    - **Cap shared with the disability exclusion.** (3-a) and (3-b) together cannot exceed $20,000 [S69 (3-b)]. The disability exclusion is not modelled.
+  - **Tips.** From 2026, up to $25,000 of tips allowed federally under §224 is subtracted [S69 §612(c)(48)]. Not modelled (§10).
+  - **Capital gains.** Taxed in the same schedule. §601 has no preferential rate; it was read in full [S68].
 - **Model.**
-  - NY taxable income = federal AGI − taxable Social Security − government pension income (an entitlement fact, "government pension", default no) − Σ per person min($20,000, that person's `PensionTaxable` + `Annuity` + non-government `DefinedBenefit`, from 59½) − standard deduction.
-  - Whether a Roth conversion counts toward the $20,000 was not read. Proposed: no (§9 Q30).
+  - NY AGI = federal AGI − taxable Social Security − government pension income (an entitlement fact, "government pension", default no) − Σ per person min($20,000, that person's qualifying amounts received from 59½).
+  - Qualifying amounts are `PensionTaxable` from IRAs, `Annuity`, non-government `DefinedBenefit`, and `PensionTaxable` from employer plans. The statute admits employer-plan amounts only when periodic; §9 Q40 decided to keep the simplification and list it (§10).
+  - NY taxable income = NY AGI − standard deduction. NY tax = table tax + supplemental tax (if the lead decides to model it, §9 Q55).
+  - Whether a Roth conversion counts toward the $20,000 is not settled by the text (§9 Q56).
   - New York City and Yonkers taxes are not modelled.
+- **What changed in the verbatim re-read (#73).**
+  1. Clause citations corrected to §601(a)(1)(B) and (c)(1)(B); (d-6) and (d-7) added.
+  2. The 2033 table, which was "not extracted", is now given in full, with its base amounts.
+  3. "Above $25,000,000 the whole income is taxed at 10.9%" is now precise: the test is on NY **AGI**, the total is 10.9% of NY **taxable income**, and from 2033 the rule no longer exists.
+  4. The supplemental tax formula is now stated (it was "read only in summary").
+  5. Government pensions: "subtracted in full" became "to the extent federally taxable, with no dollar limit", the statute's words.
+  6. The $20,000 exclusion: the statute admits employer-plan payments only when periodic, and excludes §603 lump sums; the beneficiary rule and the shared cap are added. The first reading said it "covers IRA, 401(k), 403(b) and 457 payments".
+  7. The standard deduction now rests on §614 and §601-a, read verbatim (it rested on a fetch summary not listed as a source).
+  8. New: §612(c)(48), the 2026 tips subtraction.
+  9. The rates, bounds, $107,650 trigger, $20,000, 59½, the starting point, the Social Security subtraction and the absence of indexing and of a gains rate are confirmed. NYS-50-T-NYS cites "Chapter 59 of the Laws of 2025 (Part A)" for the rate cuts [S93 p. 3], but the enacted bill puts them in **Part B** [S89]; Part B is cited here.
 
 ### 17.6 Pennsylvania †
 - **Rate.** **3.07%** flat [S72 Act 2 of 1971 §302; S73 p. 1]. The statute has no end date, so 2026 is 3.07%. The 2026 forms are not published.
@@ -985,17 +1124,21 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - **Statute site.** palegis.us was reachable. The Department's site now redirects from revenue.pa.gov to pa.gov.
 
 ### 17.7 Illinois
-- **Rate.** **4.95%** flat [S75 What's New; S76 "Effective January 1, 2026": "Tax rate 4.95%"]. The statute (35 ILCS 5/201) is **NOT CONFIRMED**: ilga.gov refused connections.
+**Re-read 2026-12-03 (issue #73).** The statutes (35 ILCS 5/201, 203, 204) are still **NOT CONFIRMED**: ilga.gov refused every connection, by every path tried (§0). The Department's pages were read instead [S94; S95], and S75–S77 again. What changed: the 65+ age test, the indexing base, the high-income limit's scope, and what Pub. 120 leaves out (marked "(#73)").
+- **Rate.** **4.95%** flat, "Effective July 1, 2017" [S94; S75 What's New; S76 "Effective January 1, 2026": "Tax rate 4.95%"]. The statute (35 ILCS 5/201) is **NOT CONFIRMED**: ilga.gov refused connections.
 - **Exemption.** **$2,925** per person for 2026 [S76] ($2,850 for 2025 [S75]). Each person 65 or over gets another **$1,000** [S75 line 10].
-  - **No exemption at high income.** None if federal AGI is over **$500,000** joint or **$250,000** for any other status [S75 line 10].
-  - **2026 figure.** The $2,925 is from the withholding booklet. The 2026 IL-1040 is not published.
-  - **Indexing.** How the exemption is indexed (35 ILCS 5/204) was not read (§9 Q31).
+  - **The age test (#73).** The extra $1,000 is for anyone who "turned 65 at any point during the tax year" [S95], so 65 by 31 December.
+  - **No exemption at high income.** None, including the $1,000 additions (#73), if federal AGI is over **$500,000** joint or **$250,000** for any other status [S75 line 10; S95].
+  - **2026 figure.** $2,925, from the withholding booklet [S76] and the Department's answer for tax years beginning 1 January 2026 [S95]. The 2026 IL-1040 is not published.
+  - **Indexing.** "The standard personal exemption is calculated using the basic exemption amount of $2,050 plus the cost-of-living adjustment" [S95] (#73). The index and rounding rule in 35 ILCS 5/204 were not read (§9 Q31), so the pack takes each year's figure from the Department, and later years follow the pack's indexing rule (§9 Q29's decision).
 - **Income.**
   - **Starting point.** Federal AGI [S75 line 1].
   - **Retirement income †.** Subtracted to the extent it is federally taxed, **with no age condition**: qualified plans including 401(k), IRAs including Roth conversions, SEPs, governmental 457 plans, and Social Security [S77 Pub. 120; S75 line 5]. "You may include early distributions from qualified plans and IRAs" [S77].
   - **Capital gains** are taxed at the flat rate [S75].
+  - **Not subtracted (#73).** Income "not from a qualified employee benefit plan", including deferred compensation and disability plans that are not government plans, and distributions taxed with ten-year averaging on Form 4972 [S77]. None of these arises in the model.
 - **Model.** IL tax = 4.95% × max(0, federal AGI − taxable Social Security − `PensionTaxable` − `Annuity` from those plans − exemptions). Each exemption is $2,925, plus $1,000 per person 65+, and none above the AGI limit.
   - **Defined benefit pensions.** Whether a `DefinedBenefit` pension is subtracted depends on whether it is a qualified plan. Proposed: subtract it (§9 Q31).
+  - **What Pub. 120 says (#73).** It subtracts income from "a qualified employee benefit plan including 401(k) plans reported on your U.S. 1040 or 1040-SR, Line 5b", a qualified plan being one "defined in Internal Revenue Code (IRC) Sections 402 through 408" [S77]. A private pension from a qualified plan, reported on line 5b, fits that text; government plans are listed separately. This supports Q31's decision, but it is the Department's publication, not 35 ILCS 5/203(a)(2)(F), which is still unread.
 
 ### 17.8 Ohio (2025 is the latest published) †
 - **2026 and 2027: NOT CONFIRMED.** The 2025 IT 1040 booklet notes "law reference changes per H.B. 96, effective January 1, 2026" [S78].
@@ -1026,6 +1169,192 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
 - **The rule.** A user-entered flat rate (docs/07 §15.3). Proposed base: federal AGI − taxable Social Security, floored at zero. Many states exclude Social Security; most do not tax it in full. This is an approximation, and the help text says so.
 - **The lead's choice.** Whether the base is AGI, AGI less Social Security, or federal taxable income (§9 Q33).
 - **Warning.** `us.state_rate_user_entered`, once per run, names the state.
+
+### 17.10 Georgia (2026) †
+Researched in issue #73, sources read 2026-12-03. The 2026 IT-511 and Form 500 are not published; 2026 comes from the enacted Act and the Department's 2026 publications.
+- **Rate.** **4.99%** flat for taxable years beginning on or after 1 January 2026 [S101 §2-1, O.C.G.A. §48-7-20(a.1); S101 §5-1]. The Act took effect on signature on 11 May 2026 and applies to the whole of 2026 [S102 p. 43; S103 p. 3]. The Department confirms 4.99% for 2026 [S103 p. 3; S104]. The 2025 rate was 5.19% [S99 p. 8; S106 §1].
+
+| Year | Rate | Standard deduction, joint | Standard deduction, single | Status |
+|---|---|---|---|---|
+| 2025 | 5.19% | $24,000 | $12,000 | law [S99 pp. 16–17] |
+| 2026 | 4.99% | $30,000 | $15,000 | law [S101 §§2-1, 2-3; S103 p. 3] |
+| 2027 | 4.865% | $30,750 | $15,375 | **conditional** (below) |
+| each later year | −0.125 points | +$750 | +$375 | conditional, until 3.99%, $36,000 and $18,000 (2034 at the earliest) |
+
+- **The steps from 2027 are conditional †** [S101 §2-1, §48-7-20(a.1); §2-3, §48-7-27(a)(1.1)].
+  - **The tests.** Each step is put off one year for each year in which, on 1 December, any of these holds: (i) the Governor's revenue estimate for the next fiscal year is not at least 3% above the current year's; (ii) the last fiscal year's net revenue was not higher than in each of the three years before it; (iii) the Revenue Shortfall Reserve does not exceed the projected cost of the next step.
+  - **Who decides.** The Office of Planning and Budget makes the determinations and reports them by 1 December each year. A rate step is put off whenever the standard deduction step is.
+  - **2027: NOT CONFIRMED.** No determination dated 1 December 2026 was found (§9 Q44).
+- **Filing status.** "Use the same status that is on your Federal return" [S99 p. 15].
+- **No personal exemption.** Personal exemptions were repealed from 2024, except for dependants [S112 p. 8]. The dependant deduction ($5,000 for 2026 [S101 §2-2]) is not modelled.
+- **No addition for age.** The 2025 standard deduction has none [S99 p. 16]. A $1,300 addition existed up to 2022 [S111].
+- **Indexing.** None. Later years change only by the steps in the statute [S101].
+- **Rounding.** The form rounds the tax to the nearest dollar [S99 p. 17]. The model does not round (P8).
+- **Income.**
+  - **Starting point.** Federal AGI: "Do not use Federal taxable income" [S99 p. 16, line 8].
+  - **Social Security** is subtracted to the extent it is in federal AGI [S99 p. 22, subtraction 5; S108].
+  - **Retirement income exclusion †** [S99 pp. 21, 24; S100 Sch. 1 p. 2; S101 §2-3, §48-7-27(a)(5)(A)(xiii)–(xiv)]:
+    - **Amounts per person.** Age 62–64, or under 62 and permanently and totally disabled: **$35,000**. Age 65 or over: **$65,000** for 2026, **$70,000** from 2027 [S101 (xiv)]. The 2027 rise has **no condition**.
+    - **Per person.** "Each must qualify on a separate basis", and income from jointly owned property is split 50/50 [S99 p. 24]. Neither spouse can use the other's unused amount [S109].
+    - **What counts.** Interest, dividends, capital gains and losses, net rents and royalties, taxable IRA distributions, taxable pensions and annuities, and other income [S100 lines 6–13; S105 §48-7-27(a)(5)(E)(i); S107].
+    - **Earned income** counts only up to **$5,000** per person [S105 (E)(i); S100 line 4; S112 p. 8]. Earning more does not end eligibility. The Department's FAQ and rule still say $4,000 [S108; S109]; the statute and the 2025 form say $5,000.
+    - **Losses.** The earned part and the unearned total are each floored at zero, so a loss in one cannot reduce the other [S100].
+    - **Not counted.** Social Security and other income not taxed in Georgia [S99 p. 24].
+    - **The age test.** Only "62 - 64 years of age" and "65 years of age or older" were read [S99; S100]. **When the age is measured is NOT CONFIRMED** (§9 Q43).
+    - **No account or early-withdrawal test.** The test is the person's age, not the account.
+    - **Roth conversions.** Whether a conversion is a "taxable IRA distribution" for the exclusion is not stated (§9 Q43).
+  - **Capital gains** are taxed at the flat rate. No special rate was found; this follows from the AGI starting point and the single rate [S99; S101].
+  - **Military retirement exclusion.** Up to $17,500 under 62 for 2026, more with Georgia earned income [S99 p. 21]; changed from 2027 [S110]. Not modelled (§10).
+  - **Overtime and tips subtractions,** up to $1,750 each for 2026–2028 [S101 §2-4]. Not modelled.
+- **Credits.** The low income credit (federal AGI under $20,000) and the credit for tax paid to another state are not modelled. The one-time surplus credit was for 2025 returns only [S102 p. 41].
+- **Model.** For a joint return, sum over both people; for single, one person.
+  - **Per person *p*, if 62 or over** (the age convention is §9 Q43):
+    - *E*ₚ = min($5,000, max(0, `Earnings`ₚ less pre-tax deferrals)).
+    - *U*ₚ = max(0, `Interest`ₚ + `Dividends`ₚ + *G*ₚ + `Rental`ₚ + `PensionTaxable`ₚ + `DefinedBenefit`ₚ + `Annuity`ₚ + `Other(..)`ₚ), with joint items split 50/50. *G*ₚ is *p*'s share of the net gain as it enters federal AGI (after the −$3,000 limit).
+    - *RIE*ₚ = min(cap, *E*ₚ + *U*ₚ). The cap is $35,000 at 62–64 and $65,000 at 65+ ($70,000 from 2027).
+  - *RIE*ₚ = 0 for a person under 62.
+  - GA taxable income = max(0, federal AGI − taxable Social Security − Σₚ *RIE*ₚ − standard deduction).
+  - GA tax = rate × GA taxable income.
+  - **Built-in years.** 2026 once the lead accepts the sources. 2027 waits for the 1 December 2026 determination: the $70,000 cap is certain, the rate and deduction are not.
+
+### 17.11 North Carolina (2026) †
+Researched in issue #73, sources read 2026-12-03. **No statute was read**: ncleg.gov refused every request (§0). Everything below is from Department of Revenue publications. The 2026 D-401 is due in January 2027 [S119 Q5].
+- **Rate.** A flat **3.99%** for tax years beginning after 2025 [S114; S116, describing G.S. 105-153.7(a); S117 p. 1 "New for 2026"]. One bracket [S120 PDF p. 44]. It was 4.25% for 2025 [S113 p. 7] and 4.5% for 2024 [S114].
+- **The 2027 rate is not settled †** (§9 Q45).
+  - **As the Department describes S.L. 2023-134** [S115, G.S. 105-153.7(a1); S114]: if General Fund revenue for a listed fiscal year exceeds its trigger, the rate for the next taxable year and after becomes the greater of the prior rate less 0.5 point and 2.49%. The triggers are FY 2025-26 $33.042 billion (for 2027), FY 2026-27 $34.10 billion (2028), FY 2027-28 $34.76 billion (2029), FY 2028-29 $35.75 billion (2030), FY 2029-30 $36.51 billion (2031), FY 2030-31 $38.0 billion (2032), FY 2031-32 $38.5 billion (2033) and FY 2032-33 $39.0 billion (2034). At most three cuts can bite before the 2.49% floor.
+  - **What the Department says now.** Further changes "may apply to tax years beginning with 2027 based on certain rate reduction triggers" [S114]. Whether the FY 2025-26 trigger was met, and who certifies it, was not found.
+  - **A possible later law.** A search-engine excerpt of a legislature summary says S.L. 2026-41 §44.1 replaced the triggers with fixed rates (3.49% for 2027–2029, 3.24% for 2030–2032, 2.99% from 2033). It could not be opened, so it is **not a source** here. The Department's 2026 notices mention S.L. 2026-41 only for gambling losses [S118; S119].
+- **Filing status.** The same as federal [S113 p. 12].
+- **Standard deduction.** **$12,750** single and **$25,500** joint [S113 p. 14; S120 PDF p. 45, "for tax years beginning on or after Jan. 1, 2022"]. No personal exemption, and "no additional NC standard deduction amount for taxpayers who are age 65 or older or blind" [S113 p. 14]. Not indexed: the General Assembly "did not enact legislation to increase" it for 2025 [S119 Q15]. The 2026 amount is assumed unchanged, since nothing read changes it (§9 Q46).
+- **Indexing.** None found.
+- **Income.**
+  - **Starting point.** Federal AGI [S113 p. 12 line 6], under the Code as of **5 July 2025** after S.L. 2026-31 §12.(a) [S118; S119 Q10–Q12]. The federal standard and Schedule 1-A deductions, including the deduction for seniors, are below AGI and do not apply in NC [S113 p. 17; S119 Q15].
+  - **Social Security** is deducted to the extent federally taxable [S113 p. 18, Schedule S line 19; S120 PDF p. 49].
+  - **Bailey government retirement benefits †.** Deducted in full to the extent in federal AGI [S113 p. 18, Schedule S line 20; S120 PDF p. 49], when both hold:
+    - **The plan.** A defined benefit plan of North Carolina, its local governments, or the federal government, including the military. The State's 401(k) and 457 plans also qualify for someone who "had contributed or contracted to contribute to the plan prior to August 12, 1989".
+    - **The service test.** Five or more years of creditable service on **12 August 1989**.
+    - **Not covered.** Local government 457 plans, 403(b) plans, and plans of other states; other plans "may or may not be excluded depending on rulings in the Bailey case" [S113 p. 18]. Beneficiaries are covered. No age test and no cap.
+  - **Uniformed services retired pay** with 20 years of service, or a medical retirement, is deductible, but not together with Bailey [S113 pp. 18–19, line 21].
+  - **Private pensions, IRAs, 401(k), 403(b), other 457 plans and annuities are taxed** as in federal AGI; Schedule S has no other retirement deduction and no age-based one [S113 pp. 18–20]. So early withdrawals and Roth conversions are taxed.
+  - **Capital gains** are taxed at the flat rate. This is an inference from the AGI starting point and the single rate; no NC text on gains was read (§9 Q46).
+- **Credits.** No retiree credit was found [S113 pp. 22–23]. Not modelled.
+- **Model.**
+  - NC taxable income = max(0, federal AGI − taxable Social Security − Bailey amounts − standard deduction).
+  - Bailey amounts = `DefinedBenefit`, plus `PensionTaxable` from a North Carolina State 401(k) or 457, of each person with the entitlement fact "Bailey-vested" (default no) (§9 Q46).
+  - NC tax = 3.99% × NC taxable income.
+  - **Built-in years.** 2026 once the lead accepts the Department sources. 2027 waits for Q45.
+
+### 17.12 Michigan: not researched
+- **Nothing could be read.** On 2026-12-03 every michigan.gov page and PDF tried (the Treasury tax pages, the 2025 MI-1040 instruction book) returned 403, to curl and to the fetch tool, and legislature.mi.gov refused the connection. No other official copy of MCL 206.30 or 206.51 was found.
+- **So no Michigan rule is stated here.** Nothing is taken from memory. Michigan stays under §17.9 (the user's rate) until a Researcher can read the Department of Treasury's 2025 MI-1040 book and Form 4884, the 2026 withholding guide, and MCL 206.30 and 206.51 (§9 Q47).
+
+### 17.13 New Jersey (2026) †
+Researched in issue #73, sources read 2026-12-03. **No statute was read**: the legislature's hosts refused connections (§0). Everything below is from the Division of Taxation. The 2026 NJ-1040 is not published.
+- **Rates.** The Division's schedules "2020 and After" [S123; S122, page updated 28 September 2026], identical to the 2025 schedules [S121 p. 63]. No later schedule is listed. N.J.S.A. 54A:2-1 is **NOT CONFIRMED**.
+
+| Rate | Single, over – not over | Joint, over – not over |
+|---|---|---|
+| 1.4% | $0 – $20,000 | $0 – $20,000 |
+| 1.75% | $20,000 – $35,000 | $20,000 – $50,000 |
+| 2.45% | — | $50,000 – $70,000 |
+| 3.5% | $35,000 – $40,000 | $70,000 – $80,000 |
+| 5.525% | $40,000 – $75,000 | $80,000 – $150,000 |
+| 6.37% | $75,000 – $500,000 | $150,000 – $500,000 |
+| 8.97% | $500,000 – $1,000,000 | $500,000 – $1,000,000 |
+| 10.75% | over $1,000,000 | over $1,000,000 |
+
+  - **How it is printed.** "Multiply, then subtract" [S121 p. 63]. Single subtracts $0, $70, $682.50, $1,492.50, $2,126.25, $15,126.25 and $32,926.25. Joint subtracts $0, $70, $420, $1,154.50, $2,775, $4,042.50, $17,042.50 and $34,842.50.
+  - **A $0.50 discrepancy.** Every amount agrees with the bands except joint 3.5%, where the arithmetic gives **$1,155.00**, not the printed $1,154.50 (§9 Q48). Don't choose: a Verifier should compute both.
+  - **The Tax Table** is used below $100,000 of taxable income [S121 p. 54]. The model uses the schedules at every income.
+- **Not indexed.** No indexing found; the schedule has not changed since 2020 [S122; S123].
+- **Filing status.** The federal status; a couple filing jointly federally must file jointly in NJ [S121 p. 6].
+- **No tax at or below the filing threshold †.** A return is needed only if NJ gross income (line 29, after the retirement exclusions) is more than **$20,000 joint or $10,000 single**; at or below that, the tax lines are skipped [S121 pp. 3, 20, 23]. One dollar above, tax is due on the whole of taxable income: a cliff.
+- **No standard deduction. Exemptions** are subtracted from NJ gross income [S121 lines 6–7, 30–39]:
+  - **$1,000** for each filer (self, and spouse on a joint return).
+  - **$1,000** more for each filer **65 or older on the last day of the tax year**.
+  - Blind, disabled and veteran exemptions are not modelled. No phase-out was found.
+- **Income †.** NJ does **not** start from federal AGI. It taxes categories of income, and a net loss in one category cannot reduce another; there is no carryback or carry-forward [S121 pp. 7–8, 12].
+  - **Wages.** Contributions to plans other than a 401(k) (403(b), 457, SEP, TSP) are taxed when earned; IRA contributions are not deductible [S121 p. 8 line 15; S124 p. 8].
+  - **Interest and dividends** are taxed. US obligations and NJ municipal bonds are exempt [S121 pp. 7–8].
+  - **Gains.** "Net gains or income from disposition of property" is its own category, netted within itself, and a net loss counts as zero [S121 Sch. NJ-DOP]. No special rate.
+  - **Rents.** A net loss counts as zero [S121 line 23].
+  - **Social Security and railroad retirement are exempt** [S121 p. 8].
+  - **Pensions, annuities, 401(k), 403(b) and 457 distributions** are taxed on line 20a; military pensions are exempt [S121 p. 13; S124 pp. 4, 14–15]. Contributions already taxed are recovered tax-free. 401(k) contributions from 1984 on were never taxed, so 401(k) withdrawals are fully taxable [S121 p. 14; S124 p. 14].
+  - **Traditional IRA.** Contributions were taxed when made, so a withdrawal is taxed only on the share that is earnings or untaxed rollovers: taxable share = (year-end value + the year's withdrawals − unrecovered contributions) ÷ (year-end value + the year's withdrawals) [S121 Worksheet C; S124 pp. 9–11].
+  - **Roth IRA.** Qualified distributions are excluded. A conversion is taxed on "any amount from the existing IRA that would be taxable if withdrawn", on line 20a [S121 p. 14; S124 pp. 8–10, 18].
+- **Pension exclusion (line 28a) †** [S121 p. 20; S124 pp. 18–21; S125].
+  - **Who.** A filer, or a spouse on a joint return, who is **62 or older on the last day of the tax year**, or disabled under Social Security rules.
+  - **The income test.** Total income (line 27) of **$150,000 or less**; above that there is none.
+  - **What it covers.** Line 20a income (pensions, annuities, IRA withdrawals) of a qualifying person. On a joint return the tier is set by the joint total income, but only a qualifying spouse's income is excluded [S124 p. 21].
+  - **Amount** = the lesser of the qualifying line 20a income and:
+
+| Total income (line 27) | Joint | Single |
+|---|---|---|
+| up to $100,000 | $100,000 | $75,000 |
+| $100,001 – $125,000 | 50% of line 20a | 37.5% of line 20a |
+| $125,001 – $150,000 | 25% of line 20a | 18.75% of line 20a |
+| over $150,000 | none | none |
+
+- **Other retirement income exclusion (line 28b) †** [S121 Worksheet D p. 21; S124 pp. 22–25; S125].
+  - **Who.** A filer or spouse 62 or older on the last day of the year, total income $150,000 or less, and earned income (wages and business income, combined if joint) of **$3,000 or less**.
+  - **Amount.** The unused part of the pension exclusion: the maximum less the line 28a amount, limited to the qualifying person's income. The maximum is $100,000 joint or $75,000 single up to $100,000 of total income; above that the worksheet and the publication's example use **50% / 37.5%, then 25% / 18.75%, of line 27** [S121 Worksheet D; S124 p. 25: 50% × $114,000 = $57,000], while the line 28a chart uses line 20a (§9 Q49).
+  - The special exclusion for people who can never receive Social Security is not modelled.
+- **Credits and relief** not modelled: the property tax deduction or credit, the NJ earned income and child credits, and the Senior Freeze, ANCHOR and Stay NJ programmes [S121; S126].
+- **2026 change.** Gains on qualified small business stock are exempt from 2026 (P.L. 2025, c.67) [S126]. Not modelled.
+- **Model.** For a joint return, sum both people; for single, one person.
+  - *W* = `Earnings` less 401(k) deferrals only. *I* = `Interest`. *D* = `Dividends`. *G* = max(0, netted `RealisedGain` + taxable `PropertyGain`). *R* = max(0, `Rental`). *P* = `DefinedBenefit` + `Annuity` + `PensionTaxable`, including conversions, at the federal taxable amounts (NJ basis is not tracked, §9 Q50).
+  - `StatePension`, `TaxFree`, `PensionTaxFree` and `Windfall` are excluded.
+  - Total income *TI* = *W* + *I* + *D* + *G* + *R* + *P* + `Other(..)`.
+  - *P_Q* = the part of *P* belonging to people 62 or over on 31 December.
+  - Pension exclusion *PE* = 0 if *TI* > $150,000 or no one is 62+. Otherwise min(*P_Q*, $100,000 J / $75,000 S) if *TI* ≤ $100,000; 0.50 J / 0.375 S × *P_Q* if *TI* ≤ $125,000; else 0.25 J / 0.1875 S × *P_Q*.
+  - Other retirement income exclusion *ORIE* = 0 unless *TI* ≤ $150,000, someone is 62+, and *W* ≤ $3,000. Otherwise max(0, *M* − *PE*), limited to the 62+ people's income in *TI* less *PE*. *M* is $100,000 J / $75,000 S if *TI* ≤ $100,000; above that it follows §9 Q49.
+  - NJ gross income *GI* = max(0, *TI* − *PE* − *ORIE*). If *GI* ≤ $20,000 J / $10,000 S, NJ tax = 0.
+  - Otherwise NJ taxable income = max(0, *GI* − $1,000 × filers − $1,000 × filers 65+ on 31 December), taxed by the schedule.
+  - **Cliffs.** Margins and `next_threshold` must see the steps at *TI* = $100,000, $125,000 and $150,000, at *W* = $3,000, and at the filing threshold.
+  - **Age 62.** The exclusions need age 62 on 31 December, a new state milestone (§9 Q51).
+
+### 17.14 Virginia (2026) †
+Researched in issue #73, sources read 2026-12-03. The Code was read on law.lis.virginia.gov. The 2026 Form 760 is not published; the 2026 Form 760ES is.
+- **Rates.** Fixed since 1990 [S127 §58.1-320]. **One schedule for every filing status**: Virginia has no separate joint bands. The 2025 schedule [S135 p. 35] and the 2026 760ES [S137 §III] print the same table.
+
+| Rate | Every status, over – not over | Tax at the lower bound |
+|---|---|---|
+| 2% | $0 – $3,000 | $0 |
+| 3% | $3,000 – $5,000 | $60 |
+| 5% | $5,000 – $17,000 | $120 |
+| 5.75% | over $17,000 | $720 |
+
+  - The tax may come from "either the tax table or the tax rate schedule" [S135 p. 11]. The model uses the schedule.
+- **No tax below the filing threshold †.** If Virginia AGI is under **$11,950** single or **$23,900** joint, the tax is zero [S136 line 9; S135 p. 10]. The statute measures the threshold on VAGI **plus** the age deduction [S128 §58.1-321(A)], the form on VAGI after it (§9 Q52). A cliff; not indexed.
+- **Filing status.** "In most cases" the federal status [S135 p. 9]. A couple filing jointly federally may still elect separate Virginia tax [S133 §58.1-324(B)].
+- **Spouse Tax Adjustment †.** Because the bands are shared, a joint return can cost more than two separate ones. A couple filing jointly "may reduce their tax by up to $259" when both spouses have income and their combined taxable income is over $3,000 [S135 p. 11 line 17; worksheet p. 12]. Its legal basis is the separate-tax election [S133 (B)(2)]; the $259 and the worksheet are the Department's (§9 Q52).
+- **Starting point.** Federal AGI with Virginia's additions and subtractions [S129 §58.1-322; S128], under the Code as of **31 December 2025** [S134 §58.1-301(B); S138 p. 8].
+- **Standard deduction 2026 †.** **$8,750** single and **$17,500** joint, only if the taxpayer did not itemise federally [S132 §58.1-322.03(1)(b)(v); S135 p. 11; S139; S140].
+  - **Later years (law).** 2027: **$9,200 / $18,400**. 2028 and 2029: **$9,300 / $18,600**. From 2030: back to **$3,000 / $6,000** [S132 (1)(b)(i), (vi), (vii); S138 p. 9, the 2026 Appropriation Act, HB 30, 2026 Sp. Sess. I, c. 1].
+  - The 2025 instructions still say the amounts "sunset after Taxable Year 2026" [S135 pp. 1, 11]; they predate that Act. The statute governs.
+- **Personal exemptions.** **$930** per person (one single, two joint), and another **$800** for each person 65 or over [S132 (2)(a)–(b); S135 p. 9; S137 line 4]. For 2025 the age test was "65 or older on or before January 1, 2026" [S135 p. 9]; the 2026 date follows by the same rule (inferred; §9 Q53). Not indexed.
+- **Age deduction †** [S132 (5); S135 pp. 9–10, worksheet lines 1–15]:
+  - **Born on or before 1 January 1939:** $12,000 per person, with no income test.
+  - **Born after 1 January 1939 and 65:** $12,000 per person, reduced $1 for each $1 by which "adjusted federal adjusted gross income" exceeds **$50,000** single or **$75,000** married. That figure is federal AGI less taxable Social Security.
+  - **Married couples.** Their joint figure is used whether they file jointly or separately. When both claim the income-based amount, the worksheet reduces the pooled $24,000 once by the excess and gives each half [S135 p. 10]. A spouse born on or before 1 January 1939 keeps the full $12,000.
+  - **Birth dates for 2025:** born on or before 1 January 1961 [S135 pp. 9–10]. For 2026, 1 January 1962 by the same rule (inferred; §9 Q53).
+  - **Not with certain credits.** A person who takes it may not claim the disability income subtraction, the credit for low-income individuals or the Virginia earned income credit; if one spouse claims one of those credits, neither may take the age deduction [S135 p. 9; S131 §58.1-322.02(4)]. The model claims no credits.
+- **Indexing.** None. Every figure is a fixed amount in the Code; the standard deduction changes only by statute [S127; S132].
+- **Income.**
+  - **Social Security** is subtracted to the extent federally taxable [S131 §58.1-322.02(3); S136 line 5].
+  - **Pensions, IRAs, 401(k), 403(b), 457 and annuities are taxed** as federally. Virginia has no general retirement exclusion; the subtractions found are narrow (contributions taxed by another state, military benefits up to $40,000 from 2025, Tier 2 railroad benefits) [S131 (11), (18); S135 Sch. ADJ]. Roth conversions, RMDs and early withdrawals are taxed through federal AGI.
+  - **Capital gains** are ordinary income. The only gains subtraction is for qualified Virginia technology investments [S131 (24)]; not modelled.
+  - **US obligation interest** is subtracted [S131 (1)]; not modelled, since the model does not separate Treasury interest (§10).
+- **Credits** not modelled: the credit for low-income individuals and the Virginia earned income credit (its refundable part runs through 2029 [S138 p. 9]).
+- **Model.**
+  - *S* = taxable Social Security. *X* = federal AGI − *S* (household total on a joint return).
+  - Age deduction *AD* = $12,000 × (people born on or before 1 January 1939) + max(0, $12,000 × *n* − max(0, *X* − $50,000 single / $75,000 joint)), where *n* is the number of people born after 1 January 1939 who are 65 by the age date.
+  - VAGI = *X* − *AD*. If VAGI < $11,950 single or $23,900 joint, VA tax = 0 (§9 Q52).
+  - VA taxable income *T* = max(0, VAGI − standard deduction − $930 × people − $800 × people 65+).
+  - VA tax = schedule(*T*) − STA.
+  - **STA (joint only)** [S135 p. 12]. For each spouse *i*, *L*ᵢ = that spouse's VAGI − ($930 + $800 if 65+). If either *L*ᵢ ≤ 0, STA = 0. Otherwise with *a* = min(*L*₁, *L*₂): STA = min($259, max(0, schedule(*T*) − schedule(min(*a*, *T*/2)) − schedule(max(*T* − *a*, *T*/2)))). Each spouse's VAGI follows account ownership, and joint accounts split 50/50 (a model convention; §9 Q53).
+  - **Built-in years.** 2026 and 2027 are fixed by statute; 2028–2029 are known; 2030 reverts.
+
 
 ---
 
@@ -1059,10 +1388,32 @@ Each milestone is per person and carries the day-level date in its label and a c
 | 2027 | HSA limits | §11.6 | [S37] | known year |
 | 2027 | the Roth catch-up final regulations apply | §11.1 | [S38] | 2026 runs on good faith; no figure changes |
 | 2027 | Part B premium and IRMAA tiers | §16 | [S61] | known year |
-| 2027–2032 | New York rates | §17.5 | [S68; S71] | known years in the statute |
-| 2033 | New York top rate 8.82% (rest of table not extracted) | §17.5 | [S68] | a scheduled change (§9 Q30) |
+| 2027–2032 | New York rates and supplemental tax (d-6) | §17.5 | [S68 §601(a)(1)(B)(viii), (c)(1)(B)(viii), (d-6); S71] | known years in the statute |
+| 2033 | New York tables: top rate 8.82%; the 9.65%, 10.3% and 10.9% bands end | §17.5 | [S68 §601(a)(1)(B)(ix), (c)(1)(B)(ix)] | a scheduled change; read verbatim (#73) |
+| 2033 | New York supplemental tax (d-7): no $25,000,000 rule | §17.5 | [S68 §601(d-7)] | a scheduled change |
+| 2026 | New York tips subtraction, up to $25,000 | §17.5 | [S69 §612(c)(48)] | law; not modelled |
 | 2028 | **Washington income tax**: 9.9% of Washington base income above a $1,000,000 standard deduction (spouses share one) | §17.3 | [S82 p. 11: ESSB 6346, Ch. 238, Laws of 2026, "the income tax only applies to income earned in 2028 … and thereafter"] | **a scheduled change.** Whether it faces a referendum or a court challenge was not checked, and the definition of Washington base income was not read, so the pack can't model it yet (§9 Q28) |
 | 2026 | The 400% ACA ceiling returns | §15.2 | [S52] | already in force for 2026 |
+
+**Found in the state research (#73).**
+
+| From | Figure or rule | Value | Source | Note |
+|---|---|---|---|---|
+| 2026 | Georgia rate; standard deduction | 4.99%; $30,000 joint / $15,000 single | [S101; S103] | law, for the whole of 2026 |
+| 2027 | Georgia retirement income exclusion at 65+ | $70,000 per person (62–64 stays $35,000) | [S101 §48-7-27(a)(5)(A)(xiv)] | law, **no condition** |
+| 2027 | Georgia rate; standard deduction | 4.865%; $30,750 / $15,375 | [S101 §2-1, §2-3] | **conditional** on the 1 December tests; not known (§9 Q44) |
+| 2028–2034 | Georgia rate and standard deduction | −0.125 point and +$750 / +$375 a year, to 3.99% and $36,000 / $18,000 | [S101] | conditional; each delay moves the rest a year |
+| 2027 | Georgia military retirement exclusion | changed | [S110] | law; not modelled |
+| 2026 | North Carolina rate | 3.99% | [S114; S116; S117] | law (as the Department describes it) |
+| 2027 | North Carolina rate | 3.49% if FY 2025-26 revenue exceeded $33.042 billion, otherwise 3.99%; or a fixed schedule if S.L. 2026-41 replaced the triggers | [S115; S114] | **not settled** (§9 Q45) |
+| 2028–2034 | North Carolina rate | −0.5 point per trigger met, floor 2.49% (S.L. 2023-134 as described) | [S115] | conditional; may be superseded (§9 Q45) |
+| 2026 | New Jersey: gains on qualified small business stock exempt | exempt | [S126] | law; not modelled |
+| 2027 | Virginia standard deduction | $9,200 single / $18,400 joint | [S132 (1)(b)(vi); S138 p. 9] | law |
+| 2028 | Virginia standard deduction | $9,300 / $18,600 (2028–2029) | [S132 (1)(b)(vii)] | law |
+| 2030 | Virginia standard deduction | $3,000 / $6,000 | [S132 (1)(b)(i)] | law (the temporary amounts end) |
+| 2030 | Virginia refundable earned income credit ends | — | [S138 p. 9] | not modelled |
+
+No scheduled change was found for New Jersey's rates or exclusions, or Virginia's rates and exemptions; none of them is indexed. Georgia and Virginia figures are fixed amounts; North Carolina's standard deduction is too.
 
 **Indexed figures in part 2.** The rules the pack applies are below.
 - **Plan and IRA limits.** Each year's figure, from the IRS notice. The figures timeline carries the latest year forward with inflation, rounded as the statute says. The rounding rules were not read for each limit (§9 Q20).
@@ -1240,6 +1591,42 @@ Checked against the traits and types as coded in `crates/core/src/juris.rs`, `in
 - **Q41. Washington and the no-tax states.** (a) Line 896 says no carry-forward of a Washington loss was read; RCW 82.87.040(3) (in S80) allows no carryover or carryback of a negative gain, except a federal carryforward attributable to sales allocated to Washington. Cite it? (b) The model applies the $1,000,000 threshold per household (lines 894, 897, Q28), but RCW 82.87.040(1)(b) reads "the portion of an individual's Washington capital gains exceeding $1,000,000", which is per individual; the spouse-sharing wording is only in .060 for the standard deduction. This may settle Q28. (c) Line 877 cites "Const. Art. 10 §1 bars one" to S85, but the Nevada page does not mention the constitution; find a source or drop the clause. (d) Line 895's base (federal net long-term gain) sits in RCW 82.87.020, which is not in S80. (e) S86 (Texas Constitution Art. 8 §24-a) could not be fetched, so the Texas row is unverified.
 - **Q42. Official copy of the Code.** §0 Conventions and Q15: on 2026-12-03 uscode.house.gov returned 404 ("temporary format") and govinfo.gov returned 502, so no check of LII against an official copy was possible; the Code claims were checked against LII only.
 
+**From the state research (#73).** Raised by the Rule Researcher on 2026-12-03. None is decided here.
+- **Q43. Georgia's retirement income exclusion (§17.10).**
+  - **(a) When the age counts.** Only "62 - 64" and "65 or older" were read; §48-7-27(a)(5)(D) was not reached. Does a person qualify for the whole year in which they reach the age, or only from the birthday? Proposed: reached by 31 December, NOT CONFIRMED.
+  - **(b) Roth conversions.** Is a conversion a "taxable IRA distribution" for the exclusion? If yes, a person of 62 or over can convert up to the cap free of Georgia tax. Proposed: yes, because the worksheet follows the federal taxable IRA amount, NOT CONFIRMED.
+  - **(c) A joint capital loss.** How the −$3,000 federal limit is split between spouses inside the exclusion is not stated. Proposed: by ownership, 50/50 for joint accounts.
+  - **(d) Disability.** The under-62 route for the permanently and totally disabled is not modelled (§10).
+- **Q44. Georgia 2027.** The rate (4.865%) and standard deduction ($30,750 / $15,375) steps depend on three tests determined by 1 December 2026, and no determination was found. Until one is: carry 2026's figures into 2027 with a warning, or assume the step? The 2027 $70,000 cap is unconditional.
+- **Q45. North Carolina 2027 †.** Two readings, neither confirmed from the statute: (A) the Department's description of S.L. 2023-134, under which 2027 is 3.49% only if FY 2025-26 General Fund revenue exceeded $33.042 billion, with later cuts on later triggers to a 2.49% floor; (B) an unopened summary saying S.L. 2026-41 §44.1 replaced the triggers with 3.49% (2027–2029), 3.24% (2030–2032) and 2.99% (2033 on). ncleg.gov refused every request. Who certifies the revenue figure, and when, was not read either. Proposed: 2026 is built in; 2027 waits for G.S. 105-153.7 and S.L. 2026-41 to be read.
+- **Q46. North Carolina details (§17.11).**
+  - **(a) Bailey.** A per-person fact "Bailey-vested" (default no) covering that person's government `DefinedBenefit`? Other states' and some federal plans "may or may not be excluded"; the statute was not read.
+  - **(b) Uniformed services retired pay.** Model it with a second fact, or leave it out (overstating tax for military retirees)?
+  - **(c) Inferences.** The 2026 standard deduction (unchanged) and capital gains as ordinary income rest on Department publications and inference; no statute was read.
+- **Q47. Michigan.** No Michigan source could be reached (§17.12). Keep Michigan under §17.9 until a Researcher can read it, or take the verified set without it? Either way, nothing about Michigan is stated in this spec.
+- **Q48. New Jersey sources.** No N.J.S.A. section was read; every NJ rule rests on Division publications, and 2026 on a schedule page dated 28 September 2026. Accept the Division's publications for 2026, or wait for the statutes? Also: the joint 3.5% band prints a subtraction of $1,154.50, where the bands give $1,155.00. Use the printed figure (tax jumps $0.50 at $70,000) or the arithmetic?
+- **Q49. New Jersey's other retirement income exclusion above $100,000.** The line 28a chart takes a percentage of pension income (line 20a); Worksheet D and the Division's $114,000 example take the percentage of total income (line 27). Reading line 27 gives a 62+ retiree with little earned income a large second exclusion; reading line 20a makes it zero in those tiers. N.J.S.A. 54A:6-15 was not read.
+- **Q50. New Jersey and retirement accounts.**
+  - **(a) Roth conversions.** The conversion goes on line 20a, and the pension exclusion covers line 20a, so on the forms' mechanics a conversion at 62+ can be excluded. No Division statement says so. Exclude, or tax in full?
+  - **(b) NJ basis.** IRA contributions and 403(b), 457 and SEP deferrals were taxed by NJ, so the NJ taxable share of a withdrawal is smaller than the federal one. The pack doesn't track NJ basis. Use federal amounts with a warning (`us.nj_basis_not_tracked`), or add a user-entered NJ basis per account?
+- **Q51. New Jersey modelling choices.**
+  - **(a) Owner of joint income.** When only one spouse is 62+, only that spouse's income is excluded. Split joint-account income 50/50?
+  - **(b) Gains on a joint return.** Netted per return (one line) or per spouse? Proposed: per return.
+  - **(c) Age 62.** The exclusions need a milestone at 62 (31 December rule), `us.nj_age_62`. Add it, or exempt it from the pack test?
+  - **(d) HSAs.** NJ's treatment of HSAs was not read.
+- **Q52. Virginia: the statute against the form.**
+  - **(a) Filing threshold.** The statute measures it on VAGI plus the age deduction [S128]; the form uses VAGI after it [S136]. Under the form, more retirees owe nothing.
+  - **(b) The age deduction for a couple.** Read per person, the statute would reduce each spouse's $12,000 by the full excess; the worksheet reduces the pooled $24,000 once. Proposed: the worksheet.
+  - **(c) The Spouse Tax Adjustment's cap.** The schedule gives at most $257.50 (5.75% × $17,000 − $720); the worksheet prints $259. The $259 and the worksheet are not in the Code. Use the formula or the printed cap?
+- **Q53. Virginia dates and splits.**
+  - **(a) The age date for 2026.** The extra exemption and age deduction follow the 2025 form's "on or before 1 January of the next year" rule; the 2026 date is inferred, as the 2026 form is not out.
+  - **(b) A federal qualifying surviving spouse.** How Virginia treats one was not found (the pack files the survivor single from the year after death, §2.3).
+  - **(c) Each spouse's VAGI** for the STA follows account ownership and splits joint accounts 50/50, a model convention.
+- **Q54. New Hampshire and Wyoming (§17.3).** New Hampshire's repeal of the Interest and Dividends Tax is still confirmed by no fetched page: every NH host refused. Wyoming is confirmed by the State's site and the Legislative Service Office [S96; S97], not by a revenue department page. Accept those two Wyoming sources, and ship New Hampshire as zero tax on the strength of the repeal date alone?
+- **Q55. New York's supplemental tax (§17.5).** §9 Q30 made it a warning until it was read verbatim; it now has been, and §17.5 states the formula for 2026, 2027–2032 and 2033 on. Model it now? If so: (a) the statute's fixed first-band benefit ($333 joint, $567 single for 2026) or the Department's worksheet method ($332.60 and $567.35, with the fraction rounded to four decimals)? (b) a convention for *T* exactly at $27,900 joint or $80,650 single, which falls in neither the "less than" rule nor the "greater than" row.
+- **Q56. New York and Roth conversions.** §612(c)(3-a) covers IRA distributions "whether or not the payments are periodic in nature". A conversion is a taxable IRA distribution, so the text can be read to include it; neither the statute nor the instructions address it. Q30 proposed no. Include conversions after 59½ in the $20,000, or not?
+- **Q57. The official Code copy (§0, Q42).** The uscode.house.gov release point for Title 26, current through Pub. L. 119-149, was read [S98]. It shows one amendment after Pub. L. 119-21 to a section the spec cites: Pub. L. 119-108 added §63(b)(8) (qualified net disaster losses), from 2025. Listed in §10 as not modelled; accept? Title 42 was not checked against an official copy; does the Citation Checker want that too?
+
 ---
 
 ## 10. What it doesn't model
@@ -1313,10 +1700,16 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - Part B premium: the user enters it as an expense (§16.1).
 
 **State tax (part 2)**
-- States outside the verified set (a user rate). Ohio until its 2026 figures are published. GA, NC, MI, NJ and VA until researched (§17.1, §17.8, §17.9).
+- States outside the verified set (a user rate). Ohio until its 2026 figures are published. Michigan, which could not be researched (§17.1, §17.8, §17.9, §17.12).
+- Georgia: the disability route to the retirement income exclusion, the military retirement exclusion, the overtime and tips subtractions, the dependant deduction and the low income credit (§17.10).
+- North Carolina: uniformed services retired pay, unless the lead decides otherwise (§17.11, §9 Q46).
+- New Jersey: NJ basis in IRAs and in 403(b), 457 and SEP plans; the disability route and the special exclusion; the blind, disabled and veteran exemptions; the property tax deduction or credit and other credits; the exemption for small business stock gains (§17.13).
+- Virginia: the low-income and earned income credits, the subtraction for US obligation interest, and other narrow subtractions (§17.14).
+- New York: the disability exclusion, the tips subtraction from 2026, and the periodic-payment test for employer-plan payments in the $20,000 exclusion (§17.5).
+- The federal deduction for qualified net disaster losses (§63(b)(8), added by Pub. L. 119-108) (§0, §9 Q57).
 - Part-year residence, and taxes on a former state's source income (§17.2).
 - Local income taxes (§17.2).
 - Pennsylvania tax forgiveness, and PA basis in plan contributions (§17.6).
-- New York's supplemental tax: a warning until its text is read (§17.5).
+- New York's supplemental tax: a warning until the lead decides whether to model it; its text is now read (§17.5, §9 Q55).
 - California's treatment of HSAs (§17.4).
 - State estate and inheritance taxes (§14).
