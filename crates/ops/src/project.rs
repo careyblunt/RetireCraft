@@ -537,7 +537,7 @@ fn monte_carlo_out(
 }
 
 /// Rounds `amount` to `digits` decimals (P8: once, at the boundary).
-fn round(amount: f64, digits: i32) -> f64 {
+pub(crate) fn round(amount: f64, digits: i32) -> f64 {
     let scale = 10f64.powi(digits);
     // Adding zero turns a negative zero into zero, so a tiny negative amount prints as 0, not -0.
     (amount * scale).round() / scale + 0.0

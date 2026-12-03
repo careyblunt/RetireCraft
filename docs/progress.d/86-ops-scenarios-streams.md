@@ -1,0 +1,1 @@
+- `retirecraft-ops` gets the rest of the model's write operations: scenarios, streams, policies, events, debts and property, with the removal cascade (a preview, then one journalled removal that strips every reference) and the pack's checks of `pack` fields when an item is written (#86).

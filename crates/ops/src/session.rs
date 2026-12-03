@@ -26,7 +26,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use retirecraft_core::Issue;
-use retirecraft_core::model::household::Household;
+use retirecraft_core::model::household::{Household, Scenario, compose};
 use retirecraft_core::validation::validate_household;
 use retirecraft_store::{FiguresFile, FileHash, Loaded, Store};
 
@@ -46,6 +46,17 @@ struct Entry {
     before: (Household, u64),
     /// The household after it, and its version.
     after: (Household, u64),
+}
+
+/// What a change to a household came to, before anything is swapped in.
+struct Tried<R> {
+    before: Household,
+    after: Household,
+    base: Option<FileHash>,
+    version: u64,
+    held: bool,
+    saved: u64,
+    result: R,
 }
 
 /// A household open in the session.
@@ -216,7 +227,8 @@ impl Session {
 
     /// Applies one change to the household `id` and journals it. `change` works on a copy and runs with the session's
     /// writer lock held, so it must not call back into the `Session`. If it fails, or leaves the household with more problems
-    /// of some kind than it had (country-free checks, §5.2), nothing is swapped in and nothing is journalled.
+    /// of some kind than it had (country-free checks, §5.2, and the pack's checks of the household's `pack` fields,
+    /// R2), nothing is swapped in and nothing is journalled.
     pub(crate) fn edit<R>(
         &self,
         op: &'static str,
@@ -224,6 +236,53 @@ impl Session {
         change: impl FnOnce(&mut Household) -> Result<R, OpError>,
     ) -> Result<R, OpError> {
         let _writer = self.writer();
+        let tried = self.try_change(id, change)?;
+        if tried.after == tried.before {
+            return Ok(tried.result);
+        }
+        let mut state = self.lock();
+        let after_version = state.next_version();
+        state.open.insert(
+            id.to_owned(),
+            Open {
+                household: tried.after.clone(),
+                base: tried.base,
+                held: tried.held,
+                version: after_version,
+                saved: tried.saved,
+            },
+        );
+        state.redo.clear();
+        state.undo.push(Entry {
+            op,
+            household: id.to_owned(),
+            before: (tried.before, tried.version),
+            after: (tried.after, after_version),
+        });
+        if state.undo.len() > JOURNAL_LIMIT {
+            state.undo.remove(0);
+        }
+        Ok(tried.result)
+    }
+
+    /// Runs `change` on a copy of the household `id`, with every check `edit` makes, and gives back what it returned
+    /// without changing anything: the session, its journal and the files are as they were.
+    pub(crate) fn preview<R>(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Household) -> Result<R, OpError>,
+    ) -> Result<R, OpError> {
+        let _writer = self.writer();
+        Ok(self.try_change(id, change)?.result)
+    }
+
+    /// The part of an edit that does not write: the household as it is, `change` applied to a copy, and the checks.
+    /// Called with the writer lock held.
+    fn try_change<R>(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Household) -> Result<R, OpError>,
+    ) -> Result<Tried<R>, OpError> {
         let current = self.lock().open.get(id).cloned();
         let (before, base, version, held, saved) = match current {
             Some(open) if open.held || open.dirty() => (open.household, open.base, open.version, open.held, open.saved),
@@ -249,23 +308,45 @@ impl Session {
         if !new.is_empty() {
             return Err(OpError::Invalid(new));
         }
-        if after == before {
-            return Ok(result);
+        if after != before {
+            let pack = self.pack_problems(&before, &after);
+            if !pack.is_empty() {
+                return Err(OpError::Invalid(pack));
+            }
         }
-        let mut state = self.lock();
-        let after_version = state.next_version();
-        state.open.insert(id.to_owned(), Open { household: after.clone(), base, held, version: after_version, saved });
-        state.redo.clear();
-        state.undo.push(Entry {
-            op,
-            household: id.to_owned(),
-            before: (before, version),
-            after: (after, after_version),
-        });
-        if state.undo.len() > JOURNAL_LIMIT {
-            state.undo.remove(0);
+        Ok(Tried { before, after, base, version, held, saved, result })
+    }
+
+    /// The pack's problems with the household's `pack` fields that `after` has and `before` did not (R2): the pack
+    /// checks each scenario's plan, as `project` does. Nothing is checked when the pack is not one this build has, when
+    /// the household has no scenario to compose a plan from, or when the figures do not load: `project` reports
+    /// those.
+    fn pack_problems(&self, before: &Household, after: &Household) -> Vec<Issue> {
+        let Some(jurisdiction) = crate::packs::pack(&after.jurisdiction.pack) else { return Vec::new() };
+        let Ok(files) = self.figures_files(&after.jurisdiction.pack) else { return Vec::new() };
+        let Ok((figures, _)) = crate::packs::figures(jurisdiction, &files) else { return Vec::new() };
+        let problems = |h: &Household, scenario: &Scenario| -> Vec<Issue> {
+            match compose(h, scenario) {
+                Ok(plan) => jurisdiction.validate(&plan, &figures),
+                Err(_) => Vec::new(),
+            }
+        };
+        let mut found = Vec::new();
+        for scenario in &after.scenarios {
+            let now = problems(after, scenario);
+            if now.is_empty() {
+                continue;
+            }
+            let earlier =
+                before.scenarios.iter().find(|s| s.id == scenario.id).map_or_else(Vec::new, |s| problems(before, s));
+            for issue in new_problems(&earlier, now) {
+                // Facts are the same in every scenario: report a problem once.
+                if !found.iter().any(|f: &Issue| f.code == issue.code && f.path == issue.path) {
+                    found.push(issue);
+                }
+            }
         }
-        Ok(result)
+        found
     }
 
     /// Undoes the latest change.

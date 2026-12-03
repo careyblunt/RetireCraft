@@ -1,0 +1,425 @@
+//! Scenario write operations (docs/07 §9.2, §5.3): scenarios, the policies in them, streams and the decisions a
+//! scenario holds (assumptions, drawdown, conversions, spending rule, stress tests, annuity purchases and moves). Every
+//! one changes the household through [`Session::edit`], so it is journalled, undoable and checked (§9.1).
+//!
+//! `create_scenario` and the `set_*` operations take the whole item as it is stored and replace what was there, as
+//! `add_*` and `update_*` do for the facts. Every operation takes `household` and, except for the scenario ones,
+//! `scenario` (the scenario's id).
+
+use retirecraft_core::model::account::AccountPolicy;
+use retirecraft_core::model::assumptions::Assumptions;
+use retirecraft_core::model::drawdown::DrawdownPolicy;
+use retirecraft_core::model::household::{EntitlementPolicy, Household, PersonPolicy, Scenario};
+use retirecraft_core::model::policy::{AnnuityEvent, ConversionPolicy, RegionMove};
+use retirecraft_core::model::stream::CashFlowStream;
+use retirecraft_core::returns::StressSequence;
+use retirecraft_core::spending::SpendingRule;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::cascade::{self, Change, Target};
+use crate::edit::{add, added, parse, remove_or_preview, replace};
+use crate::error::OpError;
+use crate::project::RunControl;
+use crate::session::Session;
+
+/// `list_scenarios`.
+pub const LIST_SCENARIOS: &str = "list_scenarios";
+/// `create_scenario`.
+pub const CREATE_SCENARIO: &str = "create_scenario";
+/// `clone_scenario`.
+pub const CLONE_SCENARIO: &str = "clone_scenario";
+/// `rename_scenario`.
+pub const RENAME_SCENARIO: &str = "rename_scenario";
+/// `delete_scenario`.
+pub const DELETE_SCENARIO: &str = "delete_scenario";
+/// `set_policy`.
+pub const SET_POLICY: &str = "set_policy";
+/// `add_stream`.
+pub const ADD_STREAM: &str = "add_stream";
+/// `update_stream`.
+pub const UPDATE_STREAM: &str = "update_stream";
+/// `remove_stream`.
+pub const REMOVE_STREAM: &str = "remove_stream";
+/// `set_assumptions`.
+pub const SET_ASSUMPTIONS: &str = "set_assumptions";
+/// `set_drawdown`.
+pub const SET_DRAWDOWN: &str = "set_drawdown";
+/// `set_conversions`.
+pub const SET_CONVERSIONS: &str = "set_conversions";
+/// `set_spending_rule`.
+pub const SET_SPENDING_RULE: &str = "set_spending_rule";
+/// `set_stress`.
+pub const SET_STRESS: &str = "set_stress";
+/// `set_annuity_purchases`.
+pub const SET_ANNUITY_PURCHASES: &str = "set_annuity_purchases";
+/// `set_moves`.
+pub const SET_MOVES: &str = "set_moves";
+
+/// The scenario `id` of `h`, for change.
+pub(crate) fn scenario_mut<'a>(h: &'a mut Household, id: &str) -> Result<&'a mut Scenario, OpError> {
+    let known: Vec<String> = h.scenarios.iter().map(|s| s.id.clone()).collect();
+    let household = h.id.clone();
+    h.scenarios.iter_mut().find(|s| s.id == id).ok_or_else(|| OpError::NoScenario {
+        household,
+        scenario: id.to_owned(),
+        known: known.join(", "),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OnlyHousehold {
+    household: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutScenario {
+    household: String,
+    scenario: Scenario,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CloneScenario {
+    household: String,
+    from: String,
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameScenario {
+    household: String,
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeleteScenario {
+    household: String,
+    id: String,
+    #[serde(default)]
+    confirm: bool,
+}
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum PolicyKind {
+    Person,
+    Account,
+    Entitlement,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetPolicy {
+    household: String,
+    scenario: String,
+    kind: PolicyKind,
+    id: String,
+    policy: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PutStream {
+    household: String,
+    scenario: String,
+    stream: CashFlowStream,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RemoveStream {
+    household: String,
+    scenario: String,
+    id: String,
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// `list_scenarios`: each scenario's id and name.
+pub fn list_scenarios(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let OnlyHousehold { household } = parse(args)?;
+    let h = session.household(&household)?;
+    let rows: Vec<Value> = h
+        .scenarios
+        .iter()
+        .map(|s| json!({ "id": s.id, "name": s.name, "streams": s.streams.len(), "events": s.events.len() }))
+        .collect();
+    Ok(json!({ "scenarios": rows }))
+}
+
+/// `create_scenario`.
+pub fn create_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let PutScenario { household, scenario } = parse(args)?;
+    let id = scenario.id.clone();
+    session.edit(CREATE_SCENARIO, &household, |h| add(&mut h.scenarios, scenario, |s| &s.id, "scenario"))?;
+    Ok(added(&id))
+}
+
+/// `clone_scenario`.
+pub fn clone_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let CloneScenario { household, from, id, name } = parse(args)?;
+    session.edit(CLONE_SCENARIO, &household, |h| {
+        let mut copy = scenario_mut(h, &from)?.clone();
+        copy.id = id.clone();
+        copy.name = name;
+        add(&mut h.scenarios, copy, |s| &s.id, "scenario")
+    })?;
+    Ok(added(&id))
+}
+
+/// `rename_scenario`.
+pub fn rename_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let RenameScenario { household, id, name } = parse(args)?;
+    session.edit(RENAME_SCENARIO, &household, |h| {
+        scenario_mut(h, &id)?.name = name;
+        Ok(())
+    })?;
+    Ok(added(&id))
+}
+
+/// `delete_scenario`: destructive, so it previews until `confirm: true` (§9.4). Nothing refers to a scenario.
+pub fn delete_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let DeleteScenario { household, id, confirm } = parse(args)?;
+    remove_or_preview(session, DELETE_SCENARIO, &household, ("scenario", &id), confirm, |h| {
+        let at = h
+            .scenarios
+            .iter()
+            .position(|s| s.id == id)
+            .ok_or_else(|| OpError::BadArgs(format!("there is no scenario with the id {id:?}")))?;
+        let gone = h.scenarios.remove(at);
+        Ok(vec![Change {
+            scenario: Some(gone.id.clone()),
+            item: format!("scenario {:?}", gone.name),
+            change: format!(
+                "removed with its {} streams, {} events and every decision in it",
+                gone.streams.len(),
+                gone.events.len()
+            ),
+        }])
+    })
+}
+
+/// `set_policy`: the person, account or entitlement policy of one scenario, replaced.
+pub fn set_policy(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let SetPolicy { household, scenario, kind, id, policy } = parse(args)?;
+    session.edit(SET_POLICY, &household, |h| {
+        let s = scenario_mut(h, &scenario)?;
+        let missing = || OpError::BadArgs(format!("the household has no such item with the id {id:?}"));
+        match kind {
+            PolicyKind::Person => {
+                let policy: PersonPolicy = parse(policy)?;
+                *s.people.get_mut(&id).ok_or_else(missing)? = policy;
+            }
+            PolicyKind::Account => {
+                let policy: AccountPolicy = parse(policy)?;
+                *s.accounts.get_mut(&id).ok_or_else(missing)? = policy;
+            }
+            PolicyKind::Entitlement => {
+                let policy: EntitlementPolicy = parse(policy)?;
+                *s.entitlements.get_mut(&id).ok_or_else(missing)? = policy;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(added(&id))
+}
+
+/// `add_stream`.
+pub fn add_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let PutStream { household, scenario, stream } = parse(args)?;
+    let id = stream.id.clone();
+    session
+        .edit(ADD_STREAM, &household, |h| add(&mut scenario_mut(h, &scenario)?.streams, stream, |x| &x.id, "stream"))?;
+    Ok(added(&id))
+}
+
+/// `update_stream`.
+pub fn update_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let PutStream { household, scenario, stream } = parse(args)?;
+    let id = stream.id.clone();
+    session.edit(UPDATE_STREAM, &household, |h| {
+        replace(&mut scenario_mut(h, &scenario)?.streams, stream, |x| &x.id, "stream")
+    })?;
+    Ok(added(&id))
+}
+
+/// `remove_stream`.
+pub fn remove_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let RemoveStream { household, scenario, id, confirm } = parse(args)?;
+    let target = Target::Stream { scenario, id: id.clone() };
+    remove_or_preview(session, REMOVE_STREAM, &household, ("stream", &id), confirm, |h| cascade::remove(h, target))
+}
+
+fn set<T: serde::de::DeserializeOwned>(
+    session: &Session,
+    op: &'static str,
+    args: Value,
+    key: &str,
+    apply: impl FnOnce(&mut Scenario, T),
+) -> Result<Value, OpError> {
+    let Value::Object(mut map) = args else {
+        return Err(OpError::BadArgs("the arguments must be an object".to_owned()));
+    };
+    let mut take = |name: &str| map.remove(name).ok_or_else(|| OpError::BadArgs(format!("missing field `{name}`")));
+    let household: String = parse(take("household")?)?;
+    let scenario: String = parse(take("scenario")?)?;
+    let value: T = parse(take(key)?)?;
+    if let Some(extra) = map.keys().next() {
+        return Err(OpError::BadArgs(format!("unknown field `{extra}`")));
+    }
+    session.edit(op, &household, |h| {
+        apply(scenario_mut(h, &scenario)?, value);
+        Ok(())
+    })?;
+    Ok(added(&scenario))
+}
+
+/// `set_assumptions`.
+pub fn set_assumptions(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_ASSUMPTIONS, args, "assumptions", |s, v: Assumptions| s.assumptions = v)
+}
+/// `set_drawdown`.
+pub fn set_drawdown(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_DRAWDOWN, args, "drawdown", |s, v: DrawdownPolicy| s.drawdown = v)
+}
+/// `set_conversions`.
+pub fn set_conversions(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_CONVERSIONS, args, "conversions", |s, v: Vec<ConversionPolicy>| s.conversions = v)
+}
+/// `set_spending_rule`.
+pub fn set_spending_rule(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_SPENDING_RULE, args, "spending_rule", |s, v: SpendingRule| s.spending_rule = v)
+}
+/// `set_stress`.
+pub fn set_stress(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_STRESS, args, "stress", |s, v: Vec<StressSequence>| s.stress = v)
+}
+/// `set_annuity_purchases`.
+pub fn set_annuity_purchases(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_ANNUITY_PURCHASES, args, "annuities", |s, v: Vec<AnnuityEvent>| s.annuities = v)
+}
+/// `set_moves`.
+pub fn set_moves(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_MOVES, args, "moves", |s, v: Vec<RegionMove>| s.moves = v)
+}
+
+// ---- schemas ----
+
+fn base(extra: Value, required: &[&str]) -> Value {
+    let mut properties = json!({ "household": {"type": "string", "description": "The household's id."} });
+    if let (Some(map), Some(more)) = (properties.as_object_mut(), extra.as_object()) {
+        map.extend(more.clone());
+    }
+    json!({ "type": "object", "additionalProperties": false, "required": required, "properties": properties })
+}
+
+fn scenario_id() -> Value {
+    json!({"type": "string", "description": "The scenario's id."})
+}
+
+/// The schema of `list_scenarios`.
+pub fn list_scenarios_schema() -> Value {
+    base(json!({}), &["household"])
+}
+/// The schema of `create_scenario`.
+pub fn create_scenario_schema() -> Value {
+    base(
+        json!({"scenario": {"type": "object", "description": "The scenario as stored: id, name, a policy for every person, account and entitlement, streams, assumptions and the other decisions."}}),
+        &["household", "scenario"],
+    )
+}
+/// The schema of `clone_scenario`.
+pub fn clone_scenario_schema() -> Value {
+    base(
+        json!({
+            "from": {"type": "string", "description": "The id of the scenario to copy."},
+            "id": {"type": "string", "description": "The copy's id."},
+            "name": {"type": "string", "description": "The copy's name."},
+        }),
+        &["household", "from", "id", "name"],
+    )
+}
+/// The schema of `rename_scenario`.
+pub fn rename_scenario_schema() -> Value {
+    base(
+        json!({"id": scenario_id(), "name": {"type": "string", "description": "The new name."}}),
+        &["household", "id", "name"],
+    )
+}
+/// The schema of `delete_scenario`.
+pub fn delete_scenario_schema() -> Value {
+    crate::edit::remove_schema("scenario")
+}
+/// The schema of `set_policy`.
+pub fn set_policy_schema() -> Value {
+    base(
+        json!({
+            "scenario": scenario_id(),
+            "kind": {"enum": ["person", "account", "entitlement"], "description": "Which policy."},
+            "id": {"type": "string", "description": "The person's, account's or entitlement's id."},
+            "policy": {"type": "object", "description": "The policy as stored, replacing the scenario's: a person's retirement month and life expectancy age; an account's contributions, one-time amounts, employer rule and pack fields; an entitlement's pack fields."},
+        }),
+        &["household", "scenario", "kind", "id", "policy"],
+    )
+}
+/// The schema of `add_stream` and `update_stream`.
+pub fn put_stream_schema() -> Value {
+    base(
+        json!({"scenario": scenario_id(), "stream": {"type": "object", "description": "The stream as stored; `update_stream` replaces the one with the same id."}}),
+        &["household", "scenario", "stream"],
+    )
+}
+/// The schema of `remove_stream`.
+pub fn remove_stream_schema() -> Value {
+    let mut schema = crate::edit::remove_schema("stream");
+    if let Some(map) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        map.insert("scenario".to_owned(), scenario_id());
+    }
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.push(json!("scenario"));
+    }
+    schema
+}
+/// The schema of a `set_*` operation that replaces the scenario's `key`.
+pub fn set_schema(key: &str, what: &str) -> Value {
+    base(json!({"scenario": scenario_id(), key: {"description": what}}), &["household", "scenario", key])
+}
+
+/// The schema of `set_assumptions`.
+pub fn set_assumptions_schema() -> Value {
+    set_schema(
+        "assumptions",
+        "The assumptions as stored: inflation, returns, volatility, shape, correlation, surplus rule and survivor factor.",
+    )
+}
+/// The schema of `set_drawdown`.
+pub fn set_drawdown_schema() -> Value {
+    set_schema("drawdown", "The drawdown policy as stored: `Proportional`, or `Phased` with its phases.")
+}
+/// The schema of `set_conversions`.
+pub fn set_conversions_schema() -> Value {
+    set_schema("conversions", "The scenario's whole list of conversion policies, replacing it; empty for none.")
+}
+/// The schema of `set_spending_rule`.
+pub fn set_spending_rule_schema() -> Value {
+    set_schema("spending_rule", "The spending rule as stored: `None`, or a `Guardrail`.")
+}
+/// The schema of `set_stress`.
+pub fn set_stress_schema() -> Value {
+    set_schema("stress", "The scenario's whole list of stress tests, replacing it; empty for none.")
+}
+/// The schema of `set_annuity_purchases`.
+pub fn set_annuity_purchases_schema() -> Value {
+    set_schema("annuities", "The scenario's whole list of annuity purchases, replacing it; empty for none.")
+}
+/// The schema of `set_moves`.
+pub fn set_moves_schema() -> Value {
+    set_schema("moves", "The scenario's whole list of moves between regions, replacing it; empty to stay put.")
+}
