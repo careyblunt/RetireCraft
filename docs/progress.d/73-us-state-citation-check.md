@@ -1,0 +1,1 @@
+- Citation check of the US state research in docs/rules/us.md (#73): about 52 sources opened, 13 text fixes (page references and wording, no tax figures), 5 new open questions (Q58 to Q62); NH, NC statute, MI, NJ legislature and IL statute hosts and S109 verbatim not reachable; record in docs/rules/us-citation-check.md.

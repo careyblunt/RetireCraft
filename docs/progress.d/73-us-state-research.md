@@ -1,0 +1,1 @@
+- US rule spec: adds Georgia, North Carolina, New Jersey and Virginia to §17 from official sources (Michigan could not be reached), re-reads New York §§601, 612 and 614 verbatim with the supplemental tax formula, verifies Texas and Wyoming, reads the official Title 26 release point, and lists Q43–Q57 (#73).

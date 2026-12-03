@@ -1167,3 +1167,51 @@ None on figures. No rate, threshold or deduction figure in my sources differs fr
 - §17.3 table, Washington row (L882): OK.
 - §19 row for 2028 Washington income tax (L1063), part of the scheduled-changes list: OK (S82 p. 11).
 - §17.3 table no-tax rows (not marked †, but the †-marked §17.1 total depends on them): AK, FL, NV, SD, TN OK; TX NOT FETCHED, so the Texas row stays unverified.
+
+---
+
+# Citation check of the US state research (#73, PR #97)
+
+Checked by the Citation Checker, independent of the Rule Researcher. Scope: `docs/rules/us.md` §0 rows S89 to S140 and the changed S68, S69, S70 and S86; §17.1 and §17.3; §17.5 New York; §17.7 Illinois; §17.10 to §17.14; and the new §9 Q43 to Q57. Main's "Decided (lead, 2026-12-03)" lines were not touched. Same method as above: each source opened from the official host the spec names, each worked example and table row recomputed.
+
+## Sources fetched and not fetched
+
+Fetched and read in full where it matters (PDF through `pdftotext -layout`, HTML through a tag stripper): S68 to S70, S86, S89 to S140 as far as they bear on the new text, and S98 (the Title 26 release point). Page numbers in the spec were checked against the printed page number for S99, S112, S113 and S135, and against the PDF page for the rest (S121 printed = PDF − 2; S135 printed = PDF − 6).
+
+Not fetched or only partly read:
+- New Hampshire hosts (403 to automated requests, no other official copy found): the NH claims in §17.x rest on the sources that could be read.
+- North Carolina General Assembly statute pages (ncleg.gov, 403): the S.L. 2023-134 triggers were read from the other official copies.
+- Michigan (michigan.gov 403, legislature.mi.gov refused): §17.12 states no rules, so nothing depends on them.
+- New Jersey Legislature (njleg hosts) and Illinois General Assembly (ilga.gov): refused. N.J.S.A. 54A:2-4 was not read (Q58).
+- S109 (Georgia): 403 to curl; read only through a fetch summary, so the exact words are not verified (Q61).
+- The Georgia OPB 1 December determination: not found on opb.georgia.gov (home and budget pages checked); the 2026 step to 4.99% rests on HB 463 as enrolled.
+
+## Tally
+
+About 52 sources checked.
+- OK: every figure, rate, threshold, date and worked example in scope. All arithmetic reproduced: NY §601 tables and the (d-5), (d-6), (d-7) supplemental tax ($7,182.75 and $6,180.70), the $20,000 pension exclusion, GA HB 463 ladder (4.99% for 2026, then −0.125 point a year, with +$750 and +$375 to the thresholds), NC 3.99%, NJ schedules ($1,154.50 against $1,155.00 printed), VA schedule, standard deduction and age deduction (state tax adjustment $257.50 by formula against $259 printed, already Q52c).
+- MISMATCH: 13 text fixes, none a figure of tax (all page references or wording).
+- UNCLEAR: 5 items, now Q58 to Q62.
+- NOT FETCHED: as listed above.
+- Michigan §17.12: confirmed it claims no rules.
+
+## MISMATCHes fixed in us.md
+
+1. S99 and S112 (§0 rows, and the personal exemption and `[S99 p. 8; S106 §1]` citations): the What's New item is on p. 9, not p. 8. Four places changed to p. 9.
+2. Georgia retirement exclusion split between spouses: `[S99 p. 24]` changed to `[S99 pp. 21, 24]` (the rule is on p. 21).
+3. Georgia $1,300 addition: "existed up to 2022" changed to "is listed for 2021 and 2022 [S111]; none is listed from 2024" (S111 says only "no changes" for 2023; Q62).
+4. `[S113 p. 17; S119 Q15]` changed to `[S113 p. 17; S119 Q14, Q15]` (both answers apply).
+5. New Jersey 401(k): the sentence now says contributions from 1984 on were not taxed unless over the federal elective deferral limit, so withdrawals are fully taxable except for pre-1984 or over-the-limit contributions [S121 pp. 13–14; S124 p. 14].
+6. Virginia: tax rate schedule cite p. 11 changed to p. 13; the filing threshold cite p. 10 changed to p. 11; `[S135 p. 11 line 17; worksheet p. 12]` changed to `[S135 p. 13 line 17; worksheet p. 12]`; age deduction `S135 pp. 9–10` changed to `pp. 9–11` (the born-on-or-before-1-January-1939 rule is on p. 11).
+7. New York supplemental tax: "(5.5% × T − table tax) × fraction" changed to "(5.5% joint, 6% single, × T − table tax) × fraction"; the single rate had been left out.
+
+## UNCLEAR items, added to us.md §9
+
+Q58 (NJ tax at or below the filing threshold is an inference), Q59 (NJ medical deduction, other deductions and $1,500 dependant exemption not stated or listed in §10), Q60 (NY head of household supplemental tables and the $3,100 and $11,200 standard deduction rows), Q61 (Georgia: unused-amount rule, S100 line 4, and the lost strike-through in S101), Q62 (when the Georgia $1,300 addition ended).
+
+## Dagger (†) items for the lead's reading
+
+- §17.10 Georgia ladder, 2026 step to 4.99%: OK against HB 463 as enrolled; the 1 December OPB determination itself was not found, so the first conditional step is unconfirmed by an official determination. Please read with Q61(c).
+- §17.5 New York supplemental tax and the $20,000 exclusion: OK after fix 7; Q56 and Q60 remain the lead's calls.
+- §17.13 New Jersey: figures OK; the filing-threshold cliff is the Researcher's inference (Q58) and sits inside the lead's reading of the tax at low income.
+- §17.12 Michigan: no rules claimed; nothing to read.
