@@ -209,12 +209,20 @@ fn a_point_standing_alone_on_a_crowded_line_still_gets_its_marker() {
     let names = labels(200);
     let style = ChartStyle::from_tokens(&tokens(Mode::Light));
     let line = Line::new(&names, &series);
+    // The last period stands alone, though its series has a value past the last label.
+    let mut long = vec![f64::NAN; 201];
+    long[199] = 5.0;
+    long[200] = 7.0;
+    let long_series = [Series { label: "s", values: &long }];
+    let lone_last = Line::new(&names, &long_series);
     with_painter(|p| {
-        let layout =
-            line.layout(p, Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 200.0)), &style, &|v| format!("{v}"));
+        let small = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 200.0));
+        let lone_layout = lone_last.layout(p, small, &style, &|v| format!("{v}"));
+        let layout = line.layout(p, small, &style, &|v| format!("{v}"));
         let marked = line.marked(&layout, &style, 0);
         let isolated: Vec<usize> = (0..200).filter(|i| i % 7 == 3).collect();
         assert!(isolated.iter().all(|i| marked.contains(i)), "{marked:?}");
+        assert!(lone_last.marked(&lone_layout, &style, 0).contains(&199), "a lone last point has its marker");
         assert!(line.marked(&layout, &style, 5).is_empty());
     });
 }

@@ -34,7 +34,6 @@ fn every_mark_holds_its_contrast_over_each_fill_it_can_lie_on_in_every_built_in_
                         }
                     };
                     assert!(style.edges.len() >= 8, "a style has an edge for each of eight series");
-                    assert!(style.edges.len() >= 8, "a style has an edge for each of eight series");
                     for i in 0..style.edges.len() {
                         check(format!("series {i} edge"), style.edge(i), &under);
                         check(format!("series {i} line"), style.line(i), &[surface]);

@@ -345,13 +345,14 @@ fn elide(painter: &Painter, text: &str, style: &ChartStyle, width: f32) -> Strin
     if fits(text) {
         return text.to_owned();
     }
-    let mut kept: Vec<char> = text.chars().collect();
-    while !kept.is_empty() {
-        kept.pop();
-        let cut: String = kept.iter().chain(std::iter::once(&'\u{2026}')).collect();
-        if fits(&cut) {
-            return cut;
-        }
+    let chars: Vec<char> = text.chars().collect();
+    let cut = |n: usize| -> String { chars.iter().take(n).chain(std::iter::once(&'\u{2026}')).collect() };
+    // The longest prefix that fits with the ellipsis; what fits only gets shorter as the prefix grows.
+    let (mut low, mut high) = (0, chars.len());
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if fits(&cut(mid)) { low = mid } else { high = mid - 1 }
     }
-    String::new()
+    let best = cut(low);
+    if fits(&best) { best } else { String::new() }
 }

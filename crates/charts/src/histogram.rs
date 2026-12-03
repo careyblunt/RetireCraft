@@ -26,8 +26,8 @@ pub struct Binned {
 pub const MAX_BINS: usize = 10_000;
 
 /// Sorts `values` into `bins` bins of equal width from the lowest value to the highest, which falls in the last bin.
-/// Asking for more than [`MAX_BINS`] gives that many. Values that are not [`drawable`] are left out. No values or no bins give none; values that are all equal fill one
-/// bin one wide.
+/// Asking for more than [`MAX_BINS`] gives that many. Values that are not [`drawable`] are left out. No values or no
+/// bins give none; values that are all equal fill one bin one wide.
 pub fn bin_values(values: &[f64], bins: usize) -> Binned {
     let usable: Vec<f64> = values.iter().copied().filter(|v| drawable(*v)).collect();
     let low = usable.iter().copied().fold(f64::INFINITY, f64::min);

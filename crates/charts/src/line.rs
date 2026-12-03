@@ -79,7 +79,7 @@ impl<'a> Line<'a> {
         let stride = ((style.marker_radius() * 3.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
         (0..self.len())
             .filter(|i| {
-                let alone = (*i == 0 || s.at(i - 1).is_none()) && s.at(i + 1).is_none();
+                let alone = (*i == 0 || s.at(i - 1).is_none()) && (i + 1 >= self.len() || s.at(i + 1).is_none());
                 s.at(*i).is_some() && (i % stride == 0 || alone)
             })
             .collect()
