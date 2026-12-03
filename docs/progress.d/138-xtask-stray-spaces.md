@@ -1,0 +1,1 @@
+- **xtask: stray-space check (#138).** `cargo xtask ci` gains a `strings` step (also `cargo xtask strings`) that flags a string literal in non-test code of `crates/` and `apps/` holding a newline plus indentation or two spaces in a row, which a missing `\` at a line end causes; a short allow-list in `xtask/src/strings.rs` covers padded CLI labels.
