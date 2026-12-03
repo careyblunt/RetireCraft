@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use retirecraft_store::{MAX_FILE_BYTES, Store, StoreError};
+use retirecraft_store::{FIGURES_SCHEMA_VERSION, MAX_FILE_BYTES, Store, StoreError};
 
 use crate::more::try_symlink;
 use crate::store::store;
@@ -38,6 +38,16 @@ fn only_the_pack_s_files_named_by_a_plain_year_are_read_in_year_order() {
     let first: serde_json::Value =
         serde_json::from_str(files.first().map_or("", |f| f.text.as_str())).unwrap_or_else(|e| panic!("{e}"));
     assert!(first.get("schema_version").is_none() && first.get("years").is_some(), "{first}");
+}
+
+#[test]
+fn a_figures_file_of_the_figures_version_opens_whatever_the_household_version() {
+    let (_dir, store) = store();
+    let file = figures_dir(&store).join("flat-2026.yaml");
+    let text = GOOD.replace("schema_version: 1", &format!("schema_version: {FIGURES_SCHEMA_VERSION}"));
+    fs::write(&file, text).unwrap_or_else(|e| panic!("{e}"));
+    let files = store.figures_files("flat").unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(files.len(), 1);
 }
 
 #[test]

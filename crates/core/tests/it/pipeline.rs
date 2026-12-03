@@ -630,6 +630,9 @@ struct Knobs {
     required: f64,
     /// An entitlement lump sum: its month, its owner and its amount.
     lump: Option<(YearMonth, &'static str, f64)>,
+    /// A member's maximum (`PackMaximum`) of this much for each month `contribution_maximum` is
+    /// asked about, so a pack that prorates by `months` shows whether the core prorates again.
+    per_month: Option<f64>,
 }
 
 /// The relief rate on what a member pays in: a test figure.
@@ -746,6 +749,15 @@ impl Rules for LedgerRules {
     }
     fn characterise_entitlement_lump(&self, ctx: &PeriodCtx, lump: &EntitlementLump) -> IncomeParts {
         self.inner.characterise_entitlement_lump(ctx, lump)
+    }
+    fn contribution_maximum(
+        &self,
+        _ctx: &PeriodCtx,
+        _income: &IncomeBreakdown,
+        _acct: &AccountView,
+        months: (YearMonth, YearMonth),
+    ) -> Option<f64> {
+        self.knobs.per_month.map(|each| each * (months.0.months_until(months.1) + 1) as f64)
     }
     fn contribute(
         &self,
@@ -1138,11 +1150,40 @@ fn a_pack_maximum_rule_pays_in_the_pack_s_maximum_like_any_other_amount() {
     assert!(part > 0.0 && part < member(p0), "half a year asks for less: {part} of {}", member(p0));
 }
 
-/// A pack with no maximum for the account says so, and the rule pays nothing (R5).
+/// The pack is asked for the whole period's maximum and the core prorates it once: with a pack
+/// whose maximum follows the length of `months`, a rule from July pays half a whole-year rule,
+/// whether or not another rule on the account runs all year (#69, the Orchestrator's ruling).
+#[test]
+fn a_pack_maximum_from_mid_year_pays_half_whatever_else_the_account_has() {
+    let pack = with_knobs(Knobs { per_month: Some(1_000.0), ..Knobs::default() });
+    let paid = |start: StreamBoundary, other: bool| {
+        let mut plan = pack_maximum_plan(start, vec![]);
+        if let Some(pension) = plan.accounts.first_mut() {
+            pension.policy.employer = None;
+            if other {
+                pension.policy.contributions.push(flat_contribution(1_200.0, StreamBoundary::PlanEnd));
+            }
+        }
+        let projection = run(&pack, &plan).expect("the plan runs");
+        member(&projection.periods[0])
+    };
+    for other in [false, true] {
+        let base =
+            if other { paid(StreamBoundary::PlanStart, true) - paid(StreamBoundary::PlanStart, false) } else { 0.0 };
+        let whole = paid(StreamBoundary::PlanStart, other) - base;
+        let half = paid(StreamBoundary::Date(ym(2026, 7)), other) - base;
+        assert!(whole > 0.0);
+        assert_close(half, whole / 2.0, if other { "with a flat rule beside it" } else { "alone" });
+    }
+}
+
+/// A pack with no maximum for the account says so, once, and the rule pays nothing (R5).
 #[test]
 fn a_pack_maximum_the_pack_cannot_give_is_a_warning_not_a_contribution() {
     let projection = run(&ledger(), &pack_maximum_plan(StreamBoundary::PlanStart, vec![])).expect("the plan runs");
-    assert!(codes(&projection).contains(&"contribution.pack_maximum_unsupported"), "{:?}", codes(&projection));
+    let unsupported = codes(&projection).iter().filter(|c| **c == "contribution.pack_maximum_unsupported").count();
+    assert_eq!(unsupported, 1, "once for the account, not once a period");
+    assert!(projection.periods.len() > 1);
     assert_eq!(member(&projection.periods[0]), 0.0);
 }
 

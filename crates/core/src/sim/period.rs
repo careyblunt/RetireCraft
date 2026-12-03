@@ -812,23 +812,25 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
             *s = Some(s.map_or((from, last), |(a, b)| (a.min(from), b.max(last))));
         }
     }
-    // `PackMaximum` rules: the pack's maximum for the account, its owner and the months the rules
-    // were active, times the share asked for, joins the member's amount before the match.
+    // `PackMaximum` rules: the pack's maximum for the account and its owner over the whole period,
+    // prorated by the share asked for (which holds each rule's active part of the period), joins
+    // the member's amount before the match.
+    let whole = (p.start, p.end.add_months(-1));
     for (i, a) in plan.accounts.iter().enumerate() {
         let share = maximum.get(i).copied().unwrap_or(0.0);
-        let Some(window) = span.get(i).copied().flatten() else { continue };
         if share <= 0.0 || !share.is_finite() {
             continue;
         }
         let Some(view) = st.accounts.iter().find(|d| d.id == a.account.id).map(DrawAccount::view) else { continue };
-        match run.rules.contribution_maximum(&co.ctx(&st.state), &acc.income, &view, window) {
+        match run.rules.contribution_maximum(&co.ctx(&st.state), &acc.income, &view, whole) {
             Some(most) if most.is_finite() => {
                 if let Some(e) = employee.get_mut(i) {
                     *e += share * most.max(0.0);
                 }
             }
             _ => {
-                let mut w = warning("contribution.pack_maximum_unsupported", Some(p.index), serde_json::Value::Null);
+                // Once a run for each account: the same in every period.
+                let mut w = warning("contribution.pack_maximum_unsupported", None, serde_json::Value::Null);
                 w.account = Some(a.account.id.clone());
                 push_warning(&mut st.warnings, w);
             }

@@ -15,6 +15,10 @@ use crate::error::StoreError;
 /// The schema version this build writes, and the newest it reads. A file with a higher one is refused (R7).
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
+/// The schema version of figures files this build writes, and the newest it reads (docs/07 §8.2). It is kept apart
+/// from [`CURRENT_SCHEMA_VERSION`], so a household migration never refuses a figures file.
+pub const FIGURES_SCHEMA_VERSION: u32 = 1;
+
 /// The largest household file read, in bytes. A household with years of scenarios is far smaller.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -114,8 +118,8 @@ pub fn decode_with(text: &str, file: &Path, current: u32, chain: &[Migration]) -
 }
 
 /// Reads a user's figures file (docs/07 §8.1, §8.2) with the household reader's guards: the size cap, the refusal of
-/// anchors and aliases, one document, and a `schema_version` that must be there and must not be newer than this
-/// build's. Figures files have had one version so far, so an older one is refused too. Returns the rest of the file as
+/// anchors and aliases, one document, and a `schema_version` that must be there and must not be newer than
+/// [`FIGURES_SCHEMA_VERSION`]. Figures files have had one version so far, so an older one is refused too. Returns the rest of the file as
 /// JSON text, `schema_version` left out, for the pack's `parse_overrides`: the store knows no pack's figures.
 pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
     if text.len() as u64 > MAX_FILE_BYTES {
@@ -123,14 +127,14 @@ pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
     }
     refuse_anchors(text, file)?;
     let found = peek_version(text, file)?;
-    if found > CURRENT_SCHEMA_VERSION {
-        return Err(StoreError::NewerSchema { path: file.to_path_buf(), found, supported: CURRENT_SCHEMA_VERSION });
+    if found > FIGURES_SCHEMA_VERSION {
+        return Err(StoreError::NewerSchema { path: file.to_path_buf(), found, supported: FIGURES_SCHEMA_VERSION });
     }
-    if found < CURRENT_SCHEMA_VERSION {
+    if found < FIGURES_SCHEMA_VERSION {
         return Err(StoreError::Migration {
             path: file.to_path_buf(),
             from: found,
-            to: CURRENT_SCHEMA_VERSION,
+            to: FIGURES_SCHEMA_VERSION,
             message: format!("there is no figures file of version {found}"),
         });
     }

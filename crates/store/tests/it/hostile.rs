@@ -64,3 +64,19 @@ fn damaged_figures_files_never_panic() {
         }
     });
 }
+
+#[test]
+fn deep_nesting_and_alias_bombs_in_figures_files_are_refused_not_followed() {
+    let file = Path::new("flat-2026.yaml");
+    let deep = format!("schema_version: 1\nyears: {}", "[".repeat(5000));
+    assert!(decode_figures(&deep, file).is_err());
+    let nested = format!("schema_version: 1\nyears: {}", "{a: ".repeat(2000));
+    assert!(decode_figures(&nested, file).is_err());
+
+    let mut bomb = String::from("schema_version: 1\nl0: &l0 [x, x, x, x, x, x, x, x, x]\n");
+    for i in 1..12 {
+        let refs = vec![format!("*l{}", i - 1); 9].join(", ");
+        bomb.push_str(&format!("l{i}: &l{i} [{refs}]\n"));
+    }
+    assert!(decode_figures(&bomb, file).is_err(), "an alias bomb read as a figures file");
+}
