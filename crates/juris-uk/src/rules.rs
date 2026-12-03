@@ -6,7 +6,7 @@
 //! defined benefit schemes ([`crate::entitlements`], §11, §12), the ISA and Lifetime ISA limits and
 //! bonus ([`crate::isas`], §13), what happens on death (§6) and the fill targets
 //! ([`crate::targets`], §19). Capital gains tax and property sales come with the second part of
-//! #77, and annuity purchase with #112. Until then each hook that stands in for them says so with a
+//! #77, and annuity purchase (#112, §3.6) is applied too. Until then each hook that stands in for them says so with a
 //! warning, and gains carry a tax line labelled as not computed, so no result looks like a real UK
 //! one (AGENTS.md rule 15, docs/07 R5). Every hook is a pure function of its arguments (R3).
 
@@ -29,7 +29,8 @@ use crate::isas::{Lifetime, subscribe};
 use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, GIA, ISA, LIFETIME_ISA, SCOTLAND, SIPP};
 use crate::milestones::{FISCAL, lisa_open_for_period, pension_open, pension_open_for_period};
 use crate::pensions::{
-    Allowances, AnnualAllowance, Method, relief_before_75, share_after, share_before, tax_free_room, withdraw,
+    Allowances, AnnualAllowance, Method, buy_annuity, relief_before_75, share_after, share_before, tax_free_room,
+    withdraw,
 };
 use crate::targets::{
     BASIC_RATE_TOP, HIGHER_RATE_TOP, Level, PERSONAL_ALLOWANCE, SCOTTISH_BASIC_TOP, SCOTTISH_HIGHER_TOP,
@@ -118,6 +119,10 @@ pub struct PensionAccount {
     /// The share of the balance in drawdown at the start (§3.2): the amount entered over the
     /// balance observed.
     pub drawdown_share: f64,
+    /// Whether an annuity planned from this pension can fall in payment, so buying it is a first
+    /// flexible access (uk.md §3.6, §3.7). Read from `plan.annuities`: the hook is not told which
+    /// purchase it prices, so one that can fall counts for every purchase from the account.
+    pub annuity_can_decrease: bool,
 }
 
 /// The label on the zero tax line that carries a person's gains until capital gains tax comes
@@ -160,6 +165,8 @@ pub struct UkRules {
     /// the run: what the pack does not compute.
     entitlements: EntitlementOutput,
     conversions: Vec<ConversionSpec>,
+    /// The kinds whose money may buy an annuity (uk.md §3.6).
+    annuity_sources: Vec<KindId>,
     targets: Vec<TargetSpec>,
     /// The plan's phases and conversions that fill a Scottish target (uk.md §19).
     scottish_fills: Vec<ScottishFill>,
@@ -283,6 +290,7 @@ impl UkRules {
             accounts,
             entitlements,
             conversions: conversion_pairs(),
+            annuity_sources: [DC_WORKPLACE, SIPP].into_iter().map(str::to_owned).collect(),
             targets: crate::targets::specs(),
             scottish_fills,
         }
@@ -1260,19 +1268,44 @@ impl Rules for UkRules {
         Ok(parts)
     }
 
-    /// None yet: annuity purchase comes with #112.
+    /// A workplace pension or SIPP can buy a lifetime annuity (uk.md §3.6).
     fn annuity_sources(&self) -> &[KindId] {
-        &[]
+        &self.annuity_sources
     }
 
+    /// Buying a lifetime annuity (uk.md §3.6): tax-free cash first when asked, a quarter of the
+    /// uncrystallised part within the allowances left, and the rest is the premium. The annuity's
+    /// income is pension income (`Character::Annuity`, §2.4). Buying one that can fall in payment
+    /// is a first flexible access and triggers the MPAA; a level, rising or price-linked one does
+    /// not (§3.7, §9 Q10). The split is by the crystallised share, so the share is unchanged.
     fn annuity_purchase(
         &self,
-        _ctx: &PeriodCtx,
-        _from: &AccountView,
-        _amount: f64,
-        _tax_free_first: bool,
+        ctx: &PeriodCtx,
+        from: &AccountView,
+        amount: f64,
+        tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {
-        Err(issue("annuity_not_modelled", "The UK pack does not model annuity purchases yet"))
+        let owner = from.owner;
+        let left = self.left(ctx, owner);
+        let share = self.share(ctx, from.id);
+        let p = buy_annuity(amount, from.balance, share, left, tax_free_first, self.new_access(ctx, owner));
+        let mut fx = UkEffects::default();
+        if p.tax_free > 0.0 {
+            // §3.3: the tax-free part uses both allowances.
+            fx.lsa_used.push((owner.clone(), p.tax_free));
+            fx.lsdba_used.push((owner.clone(), p.tax_free));
+        }
+        let can_decrease = self.accounts.get(from.id).is_some_and(|a| a.annuity_can_decrease);
+        let triggered = ctx.state.get::<UkState>().is_some_and(|s| s.mpaa_triggered.contains_key(owner));
+        if can_decrease && !triggered {
+            fx.mpaa_triggered.push((owner.clone(), self.trigger_month(ctx, owner)));
+        }
+        Ok(AnnuityFunding {
+            premium: p.premium,
+            tax_free_cash: p.tax_free,
+            income_character: Character::Annuity,
+            effects: PackEffects::new(fx),
+        })
     }
 
     /// A main home has full private residence relief (uk.md §14.3). Another property's gain for

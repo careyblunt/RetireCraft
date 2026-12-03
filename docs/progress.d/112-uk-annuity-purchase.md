@@ -1,0 +1,1 @@
+- UK pack: buying a lifetime annuity from a workplace pension or SIPP takes tax-free cash first within the lump sum allowances, buys the annuity with the rest as taxed pension income, and triggers the MPAA only when its income can fall; `uk.pension_rules_not_applied` no longer exists (#112).

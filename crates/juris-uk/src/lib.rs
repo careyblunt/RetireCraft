@@ -6,7 +6,7 @@
 //! access ages that go with them. Income tax (#75) is in [`income_tax`], pensions (#76) in
 //! [`pensions`]; the State Pension and defined benefit schemes (#77) in [`entitlements`], ISAs in
 //! [`isas`], the fill targets in [`targets`], and death in [`rules`]. Capital gains tax and
-//! property sales (the rest of #77) and annuity purchase (#112) follow. Until they do, the pack
+//! property sales (the rest of #77) follow; annuity purchase (#112) is in [`pensions`]. Until they do, the pack
 //! says so in every run (AGENTS.md rule 15): see [`rules`].
 #![warn(missing_docs)]
 
@@ -163,7 +163,10 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
             let crystallised = number(&a.account.pack, "crystallised").unwrap_or(0.0).max(0.0);
             let drawdown_share =
                 if balance > 0.0 && balance.is_finite() { (crystallised / balance).clamp(0.0, 1.0) } else { 0.0 };
-            (a.account.id.clone(), PensionAccount { method, drawdown_share })
+            // uk.md §3.6, §3.7: an annuity that can fall in payment triggers the MPAA.
+            let annuity_can_decrease =
+                plan.annuities.iter().any(|e| e.from == a.account.id && pensions::can_decrease(e.escalation));
+            (a.account.id.clone(), PensionAccount { method, drawdown_share, annuity_can_decrease })
         })
         .collect()
 }
@@ -443,11 +446,6 @@ impl UkPack {
             && has_rental(plan)
         {
             out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
-        }
-        // The pension rules are applied (#76; uk.md §3, §5, §15); buying an annuity is not yet
-        // (§3.6, #112), and the core refuses each purchase too.
-        if !plan.annuities.is_empty() {
-            out.push(warning("uk.pension_rules_not_applied", None, json!({ "not_applied": ["annuity_purchase"] })));
         }
         // R18: the scenario assumes frozen thresholds stay frozen after the freeze in law ends
         // (uk.md §2.12).
