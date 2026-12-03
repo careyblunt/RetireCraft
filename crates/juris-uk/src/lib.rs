@@ -137,8 +137,7 @@ fn number(data: &PackData, field: &str) -> Option<f64> {
     data.0.get(field).and_then(Value::as_f64).filter(|n| n.is_finite())
 }
 
-/// Each workplace pension and SIPP: how money comes out (uk.md §3.5), the employer's matching
-/// tiers (#50), and the share of the latest observed balance already in drawdown (§3.2; seam
+/// Each workplace pension and SIPP: how money comes out (uk.md §3.5) and the share of the latest observed balance already in drawdown (§3.2; seam
 /// walk-through S4).
 fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
     plan.accounts
@@ -153,8 +152,7 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
             let crystallised = number(&a.account.pack, "crystallised").unwrap_or(0.0).max(0.0);
             let drawdown_share =
                 if balance > 0.0 && balance.is_finite() { (crystallised / balance).clamp(0.0, 1.0) } else { 0.0 };
-            let tiers = a.policy.employer.as_ref().map(|e| e.tiers.clone()).unwrap_or_default();
-            (a.account.id.clone(), PensionAccount { method, tiers, drawdown_share })
+            (a.account.id.clone(), PensionAccount { method, drawdown_share })
         })
         .collect()
 }

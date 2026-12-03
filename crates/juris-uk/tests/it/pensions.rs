@@ -258,29 +258,30 @@ fn the_lump_sum_allowance_used_never_exceeds_the_allowance() {
 }
 
 #[test]
-fn after_a_ufpls_a_contribution_above_the_mpaa_is_refused() {
+fn after_a_ufpls_a_contribution_above_the_mpaa_is_credited_with_a_warning() {
     // Appendix E case 2. A UFPLS in 2026/27 triggers the MPAA (§3.7). In 2027/28 £12,000 gross
-    // asked against £10,000: £10,000 lands and £2,000 is refused. At relief at source the member
-    // pays 80% of the £10,000: £8,000.
+    // against £10,000: all £12,000 lands, £2,000 over, with a warning; the charge is not modelled
+    // (§15.5). At relief at source the member pays 80% of it: £9,600.
     let r = rules_for(retired(), json!({}), vec![pension("dc", "uk.sipp", json!({}), "ufpls")]).unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
     withdraw(r.as_ref(), &mut state, 2026, &pot, 10_000.0);
     let result = contribute(r.as_ref(), &mut state, 2027, &pot, 50_000.0, 12_000.0, 0.0);
-    close(result.to_pot, 10_000.0);
-    close(result.refused, 2_000.0);
-    close(result.cost_to_member, 8_000.0);
-    assert_eq!(codes(&result.warnings), vec!["uk.mpaa_contribution_refused"]);
-    // The relief-at-source record is the accepted amount (#75 review).
-    close(uk(&state).unwrap().ras_gross.get(&("a".to_owned(), 2027)).copied().unwrap(), 10_000.0);
+    close(result.to_pot, 12_000.0);
+    close(result.refused, 0.0);
+    close(result.cost_to_member, 9_600.0);
+    assert_eq!(codes(&result.warnings), vec!["uk.mpaa_exceeded"]);
+    let over = result.warnings.first().and_then(|w| w.data["over_by"].as_f64());
+    close(over.unwrap(), 2_000.0);
+    // The relief-at-source record is the accepted amount (#75 review): here all of it.
+    close(uk(&state).unwrap().ras_gross.get(&("a".to_owned(), 2027)).copied().unwrap(), 12_000.0);
 }
 
 #[test]
-fn the_employer_match_follows_the_amount_the_mpaa_accepts() {
-    // #50: a matched share follows what the member pays. Salary £50,000; the employer matches 100%
-    // of the first 5%. The member asks £3,000 (6%) and the core asks £2,500 of match (5%). With the
-    // MPAA's £10,000 already £6,000 used, £4,000 is left: the member's £a draws £a of match up to
-    // £2,500, so a + a = £4,000 gives £2,000 each.
+fn the_employer_match_is_credited_with_the_member_s_contribution_above_the_mpaa() {
+    // #50: a matched share follows what the member pays, and above the MPAA the member's
+    // contribution is still accepted (§15.5). The MPAA's £10,000 is £6,000 used; the member's
+    // £3,000 and the employer's £2,500 match both land, £11,500 in all, £1,500 over.
     let mut dc = pension("dc", "uk.dc_workplace", json!({ "relief": "relief_at_source" }), "ufpls");
     dc.policy.employer = Some(EmployerRule {
         fixed_percent: 0.0,
@@ -291,13 +292,11 @@ fn the_employer_match_follows_the_amount_the_mpaa_accepts() {
     let pot = View::new("dc", "uk.dc_workplace", 100_000.0, json!({ "relief": "relief_at_source" }));
     let first = contribute(r.as_ref(), &mut state, 2026, &pot, 50_000.0, 6_000.0, 0.0);
     close(first.to_pot, 6_000.0);
+    assert!(first.warnings.is_empty());
     let second = contribute(r.as_ref(), &mut state, 2026, &pot, 50_000.0, 3_000.0, 2_500.0);
-    close(second.to_pot, 4_000.0);
-    close(second.refused, 1_500.0);
-    let refused = second.warnings.iter().find(|w| w.code == "uk.mpaa_contribution_refused").map(|w| w.data.clone());
-    let refused = refused.unwrap();
-    close(refused["member_refused"].as_f64().unwrap(), 1_000.0);
-    close(refused["employer_refused"].as_f64().unwrap(), 500.0);
+    close(second.to_pot, 5_500.0);
+    let over = second.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").and_then(|w| w.data["over_by"].as_f64());
+    close(over.unwrap(), 1_500.0);
 }
 
 #[test]

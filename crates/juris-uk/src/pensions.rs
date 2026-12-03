@@ -1,12 +1,11 @@
 //! UK pension rules as pure functions of their inputs (uk.md §3, §5, §15): how a withdrawal from a
 //! defined contribution pot splits into tax-free cash and taxable income, which designates funds to
-//! drawdown and which triggers the money purchase annual allowance; how much of a contribution the
-//! MPAA accepts, with the employer's match following the member's accepted amount (#50); how much
-//! gets tax relief; and the annual allowance with its taper. [`crate::rules`] calls them from the
-//! hooks and turns their answers into parts, effects and warnings.
+//! drawdown and which triggers the money purchase annual allowance; which months of a contribution
+//! count against the MPAA and which get relief before 75; and the annual allowance with its taper.
+//! [`crate::rules`] calls them from the hooks and turns their answers into parts, effects and
+//! warnings.
 
 use retirecraft_core::YearMonth;
-use retirecraft_core::model::account::MatchTier;
 
 /// How money comes out of a defined contribution pension: a scenario decision (uk.md §3.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,64 +164,6 @@ pub fn share_before(months: (YearMonth, YearMonth), month: YearMonth) -> f64 {
     let (first, last) = months;
     let to = last.min(month.add_months(-1));
     if to < first { 0.0 } else { (first.months_until(to) + 1) as f64 / months_in(months) }
-}
-
-/// The employer's matched share of earnings for an employee paying `paid` of them, tier by tier.
-/// The same rule the core uses to build the request (docs/07 §5.3), so the pack can find the match
-/// on a smaller accepted amount.
-fn matched(tiers: &[MatchTier], paid: f64) -> f64 {
-    let mut remaining = paid.max(0.0);
-    let mut out = 0.0;
-    for tier in tiers {
-        if remaining <= 0.0 {
-            break;
-        }
-        let used = remaining.min(tier.employee_percent.max(0.0));
-        out += used * tier.match_percent.max(0.0);
-        remaining -= used;
-    }
-    out
-}
-
-/// The employer's contribution when the member pays `accepted` of the `asked` they requested:
-/// the matched part follows what the member pays (#50, Appendix E case 16); a fixed share does not.
-pub fn employer_for(asked: f64, employer: f64, accepted: f64, salary: f64, tiers: &[MatchTier]) -> f64 {
-    if salary <= 0.0 || tiers.is_empty() || accepted >= asked {
-        return employer.max(0.0);
-    }
-    let lost = (matched(tiers, asked / salary) - matched(tiers, accepted / salary)) * salary;
-    (employer - lost).max(0.0)
-}
-
-/// What a limit on money purchase inputs leaves of a request (uk.md §3.7, §15.3): the member's
-/// accepted amount and the employer's. `counted` is the share of the request's months the limit
-/// counts and `room` what is left of the limit. The member's amount is cut first, the match
-/// following it; the employer's own share only once the member pays nothing.
-pub fn within_limit(
-    asked: f64,
-    employer: f64,
-    counted: f64,
-    room: f64,
-    salary: f64,
-    tiers: &[MatchTier],
-) -> (f64, f64) {
-    let asked = asked.max(0.0);
-    let inputs = |a: f64| counted * (a + employer_for(asked, employer, a, salary, tiers));
-    if counted <= 0.0 || inputs(asked) <= room {
-        return (asked, employer.max(0.0));
-    }
-    let room = room.max(0.0);
-    if inputs(0.0) >= room {
-        let base = employer_for(asked, employer, 0.0, salary, tiers);
-        return (0.0, base.min(room / counted));
-    }
-    // The inputs rise with the member's amount; find where they meet the room.
-    let (mut lo, mut hi) = (0.0, asked);
-    for _ in 0..100 {
-        let mid = 0.5 * (lo + hi);
-        if inputs(mid) <= room { lo = mid } else { hi = mid }
-    }
-    (lo, employer_for(asked, employer, lo, salary, tiers))
 }
 
 /// The figures of the annual allowance test (uk.md §15.2), already scaled for a stub period.

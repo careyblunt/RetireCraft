@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use retirecraft_core::model::account::{MatchTier, Role};
+use retirecraft_core::model::account::Role;
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackEffects,
@@ -23,9 +23,7 @@ use crate::book::Book;
 use crate::income_tax::{self, Marriage, MarriageOutcome, PersonIncome, YearFigures};
 use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, LIFETIME_ISA, SCOTLAND, SIPP};
 use crate::milestones::{FISCAL, lisa_open_for_period, pension_open, pension_open_for_period};
-use crate::pensions::{
-    Allowances, AnnualAllowance, Method, share_after, share_before, tax_free_room, withdraw, within_limit,
-};
+use crate::pensions::{Allowances, AnnualAllowance, Method, share_after, share_before, tax_free_room, withdraw};
 
 /// One contribution to a defined contribution pension, as accepted (uk.md §15.5): what counts as a
 /// money purchase input, and when it accrued (C2).
@@ -91,8 +89,6 @@ pub struct UkEffects {
 pub struct PensionAccount {
     /// How money comes out (uk.md §3.5).
     pub method: Method,
-    /// The employer's matching tiers, so the match can follow the accepted amount (#50).
-    pub tiers: Vec<MatchTier>,
     /// The share of the balance in drawdown at the start (§3.2): the amount entered over the
     /// balance observed.
     pub drawdown_share: f64,
@@ -420,9 +416,8 @@ impl UkRules {
         parts
     }
 
-    /// One contribution to a workplace pension or SIPP (uk.md §3.7, §5, §15): the MPAA refuses
-    /// what is above it once it applies, the employer's match following the member's accepted
-    /// amount (#50); relief at source or net pay within relievable earnings and before 75; and
+    /// One contribution to a workplace pension or SIPP (uk.md §3.7, §5, §15): credited in full,
+    /// with a warning once inputs pass the MPAA; relief at source or net pay within relievable earnings and before 75; and
     /// the inputs recorded for the annual allowance test.
     fn pension_contribution(
         &self,
@@ -437,39 +432,29 @@ impl UkRules {
         let asked = r.employee.max(0.0);
         let employer = r.employer.max(0.0);
         let earnings = of(income, owner, &Character::Earnings);
-        let tiers = self.accounts.get(acct.id).map_or(&[][..], |a| a.tiers.as_slice());
         let (relieved_before, mpaa_before) = this_call.get(owner).copied().unwrap_or((0.0, 0.0));
         let mut warnings = Vec::new();
 
-        // §3.7, §15.3: once the MPAA applies, money purchase inputs after the trigger above
-        // £10,000 a year are refused (the Orchestrator's brief for #76; uk.md §15.5 would credit
-        // them and warn).
+        // §3.7, §15.3, §15.5: once the MPAA applies, money purchase inputs after the trigger are
+        // tested against £10,000 a year. Above it the contribution is still credited and the pack
+        // warns; the charge itself is not modelled. So the employer's match follows the member's
+        // contribution as accepted, which is all of it (#50).
+        let (member, employer_paid) = (asked, employer);
         let trigger = state.and_then(|s| s.mpaa_triggered.get(owner)).copied();
-        let (member, employer_paid) = match trigger {
-            Some(t) => {
-                let counts = share_after(r.months, t);
-                let room = self.mpaa_room(ctx, owner, t) - mpaa_before;
-                let (member, paid) = within_limit(asked, employer, counts, room, earnings, tiers);
-                let refused = asked + employer - member - paid;
-                if refused > 1e-9 {
-                    warnings.push(at(
-                        ctx,
-                        "uk.mpaa_contribution_refused",
-                        owner,
-                        Some(acct.id),
-                        json!({
-                            "allowance": self.limit(ctx, "money_purchase_annual_allowance"),
-                            "already_counted": self.limit(ctx, "money_purchase_annual_allowance") - room,
-                            "member_refused": asked - member,
-                            "employer_refused": employer - paid,
-                        }),
-                    ));
-                }
-                (member, paid)
-            }
-            None => (asked, employer),
-        };
         let counted_now = trigger.map_or(0.0, |t| share_after(r.months, t) * (member + employer_paid));
+        if let Some(t) = trigger {
+            let limit = self.limit(ctx, "money_purchase_annual_allowance");
+            let after = limit - (self.mpaa_room(ctx, owner, t) - mpaa_before) + counted_now;
+            if counted_now > 0.0 && after > limit + 1e-9 {
+                warnings.push(at(
+                    ctx,
+                    "uk.mpaa_exceeded",
+                    owner,
+                    Some(acct.id),
+                    json!({ "inputs_after_trigger": after, "allowance": limit, "over_by": after - limit }),
+                ));
+            }
+        }
 
         // §15.1: relief on the member's contributions before 75, up to relievable earnings.
         let net_pay = !relief_at_source(acct);
@@ -533,7 +518,7 @@ impl UkRules {
             account: r.account.clone(),
             to_pot,
             cost_to_member: cost.max(0.0),
-            refused: (asked + employer - to_pot).max(0.0),
+            refused: 0.0,
             effects: PackEffects::new(fx),
             warnings,
         }
