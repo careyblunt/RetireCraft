@@ -1,11 +1,11 @@
 //! The milestones (uk.md §18; docs/07 §6.1, Appendix C) and the age tests the hooks share with
 //! them, so a milestone and the hook it stands for can't disagree. Each milestone is per person,
-//! carries the day-level date in its label and a citation, and resolves to the month the date
+//! carries the day-level date as an argument of its label (#102) and a citation, and resolves to the month the date
 //! falls in: the birthday month (uk.md §1 point 3, §9 Q11).
 
 use retirecraft_core::model::plan::Plan;
 use retirecraft_core::time::days_in_month;
-use retirecraft_core::{Citation, Date, FiscalYear, Milestone, MilestoneChange, YearMonth};
+use retirecraft_core::{Citation, Date, FiscalYear, Label, LabelArg, Milestone, MilestoneChange, YearMonth};
 
 use crate::book::Book;
 use crate::figures::READ;
@@ -30,8 +30,9 @@ fn cite(document: &str, section: &str, url: &str) -> Citation {
     Citation { document: document.to_owned(), section: section.to_owned(), url: Some(url.to_owned()), read: READ }
 }
 
-fn iso(d: Date) -> String {
-    format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
+/// An age as a label argument.
+fn age_arg(age: u8) -> LabelArg {
+    LabelArg::Number(f64::from(age))
 }
 
 /// The normal minimum pension age in force in tax year `year` (uk.md §3.1), in whole years.
@@ -172,27 +173,42 @@ fn min_pension_age(who: &str, birth: Date, book: &Book) -> Vec<Milestone> {
     // The tax year a scheduled change raises the age, from the figures, not written in.
     let last = later.last().map_or(*first, |(month, _)| *month);
     let rise = (2011..=FISCAL.tax_year_of(last)).rev().find(|y| nmpa(book, *y) > nmpa(book, y.saturating_sub(1)));
+    // The note on a scheduled rise, as a placeholder pair the label carries as arguments (#102).
     let note = match rise {
-        Some(y) if !later.is_empty() || age_in(*first) != nmpa(book, y.saturating_sub(1)) => format!(
-            " (the minimum pension age rises to {} on {}, a change already in law)",
-            nmpa(book, y),
-            iso(period_start_date(FISCAL.start_of(y)))
-        ),
-        _ => String::new(),
+        Some(y) if !later.is_empty() || age_in(*first) != nmpa(book, y.saturating_sub(1)) => {
+            Some((nmpa(book, y), period_start_date(FISCAL.start_of(y))))
+        }
+        _ => None,
     };
     let access = "; pension access opens from the first tax year that starts on or after this date";
+    let reached = |month: YearMonth| {
+        let mut label = Label::plain(match note {
+            Some(_) => format!(
+                "Minimum pension age {{age}}, reached on {{date}}{access} (the minimum pension age rises to {{new_age}} on {{rise_date}}, a change already in law)"
+            ),
+            None => format!("Minimum pension age {{age}}, reached on {{date}}{access}"),
+        })
+        .with("age", age_arg(age_in(month)))
+        .with("date", LabelArg::Date(birthday(month)));
+        if let Some((new_age, on)) = note {
+            label = label.with("new_age", age_arg(new_age)).with("rise_date", LabelArg::Date(on));
+        }
+        label
+    };
     let changes: Vec<MilestoneChange> = later
         .iter()
         .map(|(month, opens)| MilestoneChange {
             when: *month,
             label: if *opens {
-                format!("Minimum pension age {} reached on {}{access}", age_in(*month), iso(birthday(*month)))
+                Label::plain(format!("Minimum pension age {{age}} reached on {{date}}{access}"))
+                    .with("age", age_arg(age_in(*month)))
+                    .with("date", LabelArg::Date(birthday(*month)))
             } else {
-                format!(
-                    "Pension access closes from the tax year starting {}: the minimum pension age rises to {}",
-                    iso(period_start_date(*month)),
-                    age_in(*month)
+                Label::plain(
+                    "Pension access closes from the tax year starting {date}: the minimum pension age rises to {age}",
                 )
+                .with("date", LabelArg::Date(period_start_date(*month)))
+                .with("age", age_arg(age_in(*month)))
             },
         })
         .collect();
@@ -200,7 +216,7 @@ fn min_pension_age(who: &str, birth: Date, book: &Book) -> Vec<Milestone> {
         who: who.to_owned(),
         code: MIN_PENSION_AGE.to_owned(),
         when: *first,
-        label: format!("Minimum pension age {}, reached on {}{access}{note}", age_in(*first), iso(birthday(*first))),
+        label: reached(*first),
         citation: citation.clone(),
         changes,
     }];
@@ -210,11 +226,7 @@ fn min_pension_age(who: &str, birth: Date, book: &Book) -> Vec<Milestone> {
             who: who.to_owned(),
             code: MIN_PENSION_AGE.to_owned(),
             when: *month,
-            label: format!(
-                "Minimum pension age {}, reached on {}{access}{note}",
-                age_in(*month),
-                iso(birthday(*month))
-            ),
+            label: reached(*month),
             citation,
             changes: Vec::new(),
         });
@@ -233,9 +245,12 @@ pub fn milestones(plan: &Plan, book: &Book) -> Vec<Milestone> {
         // uk.md did not read (§11.2), so the milestone is the plan's start: a stream anchored to
         // it starts at once.
         let reached = match state_pension_age(birth) {
-            Some(date) => Some((date.year_month(), format!("State Pension age, reached on {}", iso(date)))),
+            Some(date) => Some((
+                date.year_month(),
+                Label::plain("State Pension age, reached on {date}").with("date", LabelArg::Date(date)),
+            )),
             None if birth < EARLIEST_TABLED_BIRTH => {
-                Some((plan.start, "State Pension age, reached before the plan starts".to_owned()))
+                Some((plan.start, Label::plain("State Pension age, reached before the plan starts")))
             }
             None => None,
         };
@@ -258,7 +273,8 @@ pub fn milestones(plan: &Plan, book: &Book) -> Vec<Milestone> {
                 who: who.clone(),
                 code: AGE_75.to_owned(),
                 when: date.year_month(),
-                label: format!("75th birthday, on {}: pension tax relief ends and death benefits change", iso(date)),
+                label: Label::plain("75th birthday, on {date}: pension tax relief ends and death benefits change")
+                    .with("date", LabelArg::Date(date)),
                 citation: cite(
                     "Finance Act 2004 s.188 [S115]",
                     "uk.md §6.1, §15.1, §18; s.188(3)(a)",
@@ -273,7 +289,8 @@ pub fn milestones(plan: &Plan, book: &Book) -> Vec<Milestone> {
                 who: who.clone(),
                 code: LISA_AGE_60.to_owned(),
                 when: date.year_month(),
-                label: format!("60th birthday, on {}: Lifetime ISA withdrawals free of the charge", iso(date)),
+                label: Label::plain("60th birthday, on {date}: Lifetime ISA withdrawals free of the charge")
+                    .with("date", LabelArg::Date(date)),
                 citation: cite(
                     "Individual Savings Account Regulations 1998 (SI 1998/1870), Schedule [S94]",
                     "uk.md §13.3, §18, §9 Q31; para 4(1)",

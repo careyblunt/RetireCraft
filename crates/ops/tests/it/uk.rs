@@ -95,3 +95,28 @@ fn explain_year_for_the_uk_starts_a_tax_year_in_april_and_its_lines_add_up_to_it
         assert!((sum - total).abs() <= 0.005 * (lines.len() as f64 + 1.0), "{sum} vs {total}");
     }
 }
+
+/// A milestone's label comes as its key, its arguments and the English text (#102): the date is an argument and in
+/// the text as ISO, and never in the key.
+#[test]
+fn a_milestone_label_is_listed_as_key_arguments_and_english_text() {
+    let session = Session::without_store();
+    session.hold(uk_household()).unwrap();
+    let args = json!({ "household": "uk-test", "scenario": sample::SCENARIO });
+    let listed = call(&session, "list_milestones", args).unwrap();
+    let spa = listed["milestones"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["code"] == "uk.state_pension_age")
+        .unwrap_or_else(|| panic!("{listed}"))
+        .clone();
+    let label = &spa["label"];
+    let date = &label["args"]["date"]["Date"];
+    let part = |name: &str| date[name].as_u64().unwrap();
+    let iso = format!("{:04}-{:02}-{:02}", part("year"), part("month"), part("day"));
+    assert!(label["key"].as_str().unwrap().contains("{date}"), "{label}");
+    assert!(!label["key"].as_str().unwrap().contains(&iso), "{label}");
+    assert!(label["text"].as_str().unwrap().contains(&iso), "{label}");
+    assert!(!label["text"].as_str().unwrap().contains('{'), "{label}");
+}

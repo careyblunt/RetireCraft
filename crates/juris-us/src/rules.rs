@@ -425,10 +425,18 @@ const TARGETS: [(&str, &str); 8] = [
     ("us.gains_zero_top", "Most taxable income with gains still taxed at 0%"),
 ];
 
+/// The targets with `scope`: the household's under joint filing, a person's under single (us.md
+/// §15.1). `Rules` calls it with the plan's filing status, and `Jurisdiction::targets`, with no
+/// plan, with the per-person default (#106).
+pub(crate) fn target_specs(scope: TargetScope) -> Vec<TargetSpec> {
+    TARGETS.iter().map(|(id, label_key)| TargetSpec { id: (*id).to_owned(), scope, label_key }).collect()
+}
+
 /// The conversions the pack allows (us.md §5.4 "Model at 1.0"): traditional, SEP and SIMPLE IRAs
 /// to a Roth IRA; a 401(k) or 403(b) to a Roth 401(k) or 403(b) in the plan, or to a Roth IRA; a
 /// governmental 457(b) to a Roth IRA. The pack has no Roth 457(b) kind, so no in-plan pair for it.
-fn conversion_specs() -> Vec<ConversionSpec> {
+/// `Rules` and `Jurisdiction::conversion_pairs` both call it (#106).
+pub(crate) fn conversion_pairs() -> Vec<ConversionSpec> {
     let pair = |from: &str, to: &str, label_key| ConversionSpec { from: from.to_owned(), to: to.to_owned(), label_key };
     vec![
         pair(TRAD_IRA, ROTH_IRA, "Convert to a Roth IRA"),
@@ -550,8 +558,6 @@ impl UsRules {
             FilingStatus::MarriedFilingJointly => TargetScope::Household,
             FilingStatus::Single => TargetScope::Person,
         };
-        let targets =
-            TARGETS.iter().map(|(id, label_key)| TargetSpec { id: (*id).to_owned(), scope, label_key }).collect();
         Self {
             filing,
             people,
@@ -559,9 +565,9 @@ impl UsRules {
             initial,
             facts,
             run_warnings,
-            conversions: conversion_specs(),
+            conversions: conversion_pairs(),
             annuity_sources: ANNUITY_SOURCES.iter().map(|k| (*k).to_owned()).collect(),
-            targets,
+            targets: target_specs(scope),
         }
     }
 
@@ -1275,7 +1281,7 @@ impl Rules for UsRules {
         SurvivorChanges { accounts, effects, warnings }
     }
 
-    /// us.md §5.4 ([`conversion_specs`]).
+    /// us.md §5.4 ([`conversion_pairs`]).
     fn conversions(&self) -> &[ConversionSpec] {
         &self.conversions
     }

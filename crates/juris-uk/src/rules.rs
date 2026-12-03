@@ -167,7 +167,7 @@ pub struct UkRules {
 
 /// The one conversion pair (docs/07 §7.8; seam walk-through S2): tax-free cash from a workplace
 /// pension or SIPP into cash savings.
-fn conversion_pairs() -> Vec<ConversionSpec> {
+pub(crate) fn conversion_pairs() -> Vec<ConversionSpec> {
     [DC_WORKPLACE, SIPP]
         .into_iter()
         .map(|from| ConversionSpec { from: from.to_owned(), to: CASH.to_owned(), label_key: "Take tax-free cash" })

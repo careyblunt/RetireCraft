@@ -379,7 +379,8 @@ struct ListBalances {
     account: Option<String>,
 }
 
-/// `list_kinds`: the account and entitlement kinds of the household's pack, with their field schemas (§9.2).
+/// `list_kinds`: the account and entitlement kinds of the household's pack, with their field schemas, and the fields of
+/// a property's `pack` (§9.2, #104).
 pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OnlyHousehold { household } = parse(args)?;
     let h = session.household(&household)?;
@@ -388,6 +389,7 @@ pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Res
         "pack": pack.id(),
         "account_kinds": pack.kinds(),
         "entitlement_kinds": pack.entitlement_kinds(),
+        "property_fields": pack.property_schema(),
     }))
 }
 

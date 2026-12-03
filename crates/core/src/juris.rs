@@ -8,6 +8,8 @@
 //! settle, each solver trial works on a scratch copy of the state, and only the final trial's copy
 //! is kept (§6.1 "State within a period").
 
+use std::collections::BTreeMap;
+
 use crate::figures::{Citation, FiguresSource, FiguresTimeline};
 use crate::income::{Character, IncomeBreakdown, TaxResult};
 use crate::issue::{Issue, Warning};
@@ -18,8 +20,8 @@ use crate::model::price_level::PriceLevel;
 use crate::model::stream::CashFlowStream;
 use crate::pack_data::{PackData, PackEffects, PackState};
 use crate::property::PropertyUse;
-use crate::schema::{EntitlementSpec, FieldSet, KindSpec};
-use crate::time::{FiscalYear, YearMonth};
+use crate::schema::{EntitlementSpec, FieldSet, FieldSpec, KindSpec};
+use crate::time::{Date, FiscalYear, YearMonth};
 
 /// A region a pack lists, such as a state or a nation (§6.1). Defined in the seam PR (#23).
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
@@ -30,13 +32,100 @@ pub struct RegionSpec {
     pub label_key: &'static str,
 }
 
+/// One argument of a [`Label`] (§6.1 "Milestones", #102). The pack gives the value; whoever shows
+/// the label formats it for the locale: a date and an amount of money above all.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub enum LabelArg {
+    /// A calendar date.
+    Date(Date),
+    /// An amount of money, in the plan's currency.
+    Money(f64),
+    /// A plain number, such as an age.
+    Number(f64),
+    /// Text, shown as it is.
+    Text(String),
+}
+
+/// A translatable label with named arguments (#102). `key` is the English catalogue string, the
+/// key a translation is found by (R14), with a placeholder such as `{date}` for each argument; a
+/// label with no arguments is just its key. Packs never format an argument themselves.
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Label {
+    /// The English text, with named placeholders.
+    pub key: String,
+    /// The arguments, by placeholder name.
+    pub args: BTreeMap<String, LabelArg>,
+}
+
+impl Label {
+    /// A label with no arguments.
+    pub fn plain(key: impl Into<String>) -> Self {
+        Self { key: key.into(), args: BTreeMap::new() }
+    }
+
+    /// This label with the argument `name` set to `arg`.
+    #[must_use]
+    pub fn with(mut self, name: &str, arg: LabelArg) -> Self {
+        self.args.insert(name.to_owned(), arg);
+        self
+    }
+
+    /// `template`, a translation of the key or the key itself, with each placeholder replaced by
+    /// `format` of its argument. A placeholder with no argument, and a brace that opens none, are
+    /// left as they are.
+    pub fn render_with(&self, template: &str, format: impl Fn(&LabelArg) -> String) -> String {
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find('}').and_then(|close| self.args.get(&after[..close]).map(|arg| (close, arg))) {
+                Some((close, arg)) => {
+                    out.push_str(&format(arg));
+                    rest = &after[close + 1..];
+                }
+                None => {
+                    out.push('{');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The key with each placeholder replaced by `format` of its argument.
+    pub fn render(&self, format: impl Fn(&LabelArg) -> String) -> String {
+        self.render_with(&self.key, format)
+    }
+
+    /// The English rendering, with no locale: [`LabelArg::plain`] of each argument.
+    pub fn english(&self) -> String {
+        self.render(LabelArg::plain)
+    }
+}
+
+impl LabelArg {
+    /// The argument with no locale: a date as ISO `yyyy-mm-dd`, a whole number without a
+    /// fraction, money to two places, text as it is.
+    pub fn plain(&self) -> String {
+        match self {
+            Self::Date(d) => format!("{:04}-{:02}-{:02}", d.year, d.month, d.day),
+            Self::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{n:.0}"),
+            Self::Number(n) => n.to_string(),
+            Self::Money(m) => format!("{m:.2}"),
+            Self::Text(t) => t.clone(),
+        }
+    }
+}
+
 /// A later change to a milestone made by a scheduled change of law (§6.1 "Milestones").
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct MilestoneChange {
     /// The month it changes.
     pub when: YearMonth,
-    /// What changes, translatable.
-    pub label: String,
+    /// What changes, translatable, with its date as an argument (#102).
+    pub label: Label,
 }
 
 /// A dated age the law sets for a person, for the timeline (§5.9, §6.1). Information only: the
@@ -49,8 +138,9 @@ pub struct Milestone {
     pub code: MilestoneCode,
     /// The month.
     pub when: YearMonth,
-    /// What it is, translatable; it says when a scheduled change of law moved it.
-    pub label: String,
+    /// What it is, translatable, with any date as an argument (#102); it says when a scheduled
+    /// change of law moved it.
+    pub label: Label,
     /// The law that sets it.
     pub citation: Citation,
     /// Later changes a scheduled change of law makes, which the milestone pack test checks too.
@@ -272,7 +362,7 @@ pub struct PropertySale {
     pub costs: f64,
     /// The cost basis of the whole property, where entered.
     pub cost_basis: Option<f64>,
-    /// The property's pack facts.
+    /// The property's pack facts, as `Jurisdiction::property_schema` declares them (#104).
     pub pack: PackData,
 }
 
@@ -328,6 +418,27 @@ pub trait Jurisdiction: Send + Sync {
     fn person_fields(&self) -> &FieldSet;
     /// Per-dependant pack facts; empty at 1.0 (§5.8).
     fn dependant_fields(&self) -> &FieldSet;
+    /// Per-property pack facts (§5.6, §5.7, #104), declared and checked as an account kind's are:
+    /// `validate` and `prepare` read each property's `pack` against them, and the sale hook sees
+    /// them on [`PropertySale::pack`]. Empty, the default, for a pack that takes none.
+    fn property_schema(&self) -> Vec<FieldSpec> {
+        Vec::new()
+    }
+    /// The bands and allowances a drawdown phase or conversion may fill in the tax year starting
+    /// in `tax_year` (§7.4, #106), without a plan, so a form can offer them before a run. The
+    /// pack's `Rules::targets` gives the same list, built by the same function. Empty, the
+    /// default, for none.
+    fn targets(&self, tax_year: i32) -> Vec<TargetSpec> {
+        let _ = tax_year;
+        Vec::new()
+    }
+    /// The conversions the pack allows in the tax year starting in `tax_year` (§7.8, #106),
+    /// without a plan: the same list as `Rules::conversions`, built by the same function. Empty,
+    /// the default, for none.
+    fn conversion_pairs(&self, tax_year: i32) -> Vec<ConversionSpec> {
+        let _ = tax_year;
+        Vec::new()
+    }
     /// Dated ages the law sets for each person, for the timeline (§5.9). Pure; reads births and
     /// figures only.
     fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone>;

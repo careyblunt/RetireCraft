@@ -483,3 +483,73 @@ fn a_file_that_cannot_be_read_is_an_error_on_undo_and_keeps_the_journal() {
     assert_ne!(error.code(), "nothing_to_undo", "{error}");
     assert!(session.can_undo_redo().0, "the journal is kept");
 }
+
+/// A property of the sample's person, with `pack` as its pack facts (#104).
+fn property_with(pack: Value) -> Value {
+    json!({
+        "id": "cottage", "name": "Cottage", "usage": "Other", "owners": [["alex", 1.0]],
+        "observations": [{"as_of": {"year": 2026, "month": 1}, "value": 200000.0}],
+        "cost_basis": 150000.0, "growth": "None", "pack": pack,
+    })
+}
+
+#[test]
+fn a_property_s_pack_fact_is_listed_checked_saved_and_read_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+
+    // The pack declares the field, so a client can build the form.
+    let listed = call(&session, "list_kinds", json!({"household": sample::ID})).unwrap();
+    let field = listed["property_fields"][0]["name"].as_str().unwrap().to_owned();
+
+    let facts = json!({ field.as_str(): 0.25 });
+    call(&session, "add_property", json!({"household": sample::ID, "property": property_with(facts.clone())})).unwrap();
+    call(&session, "save", json!({})).unwrap();
+    let reopened = Session::new(store);
+    let read = serde_json::to_value(household(&reopened)).unwrap();
+    assert_eq!(read["properties"][0]["pack"], facts, "the fact comes back as it was written");
+
+    // The same fact out of its range is refused by the pack, and nothing changes.
+    let before = household(&session);
+    let wrong = property_with(json!({ field.as_str(): 2.0 }));
+    let error = call(&session, "update_property", json!({"household": sample::ID, "property": wrong})).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan", "{error}");
+    assert!(error.issues().iter().any(|i| i.path.ends_with(&format!("pack.{field}"))), "{:?}", error.issues());
+    assert_eq!(household(&session), before);
+}
+
+#[test]
+fn a_property_fact_the_pack_does_not_declare_is_refused_with_its_path() {
+    let session = session();
+    let before = household(&session);
+    let property = property_with(json!({"undeclared": 1.0}));
+    let error = call(&session, "add_property", json!({"household": sample::ID, "property": property})).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan", "{error}");
+    assert!(
+        error.issues().iter().any(|i| i.code.starts_with("flat.") && i.path.ends_with("pack.undeclared")),
+        "{:?}",
+        error.issues()
+    );
+    assert_eq!(household(&session), before);
+}
+
+#[test]
+fn targets_and_conversion_pairs_are_listed_for_a_pack_with_no_household() {
+    let empty = Session::without_store();
+    for (op, key) in [("list_targets", "targets"), ("list_conversion_pairs", "conversion_pairs")] {
+        let listed = call(&empty, op, json!({"pack": "flat"})).unwrap();
+        assert!(!listed[key].as_array().unwrap().is_empty(), "{op}: {listed}");
+        let year = listed["tax_year"].as_i64().unwrap();
+        // A year given is the year listed, and the flat pack's lists do not change with it.
+        let later = call(&empty, op, json!({"pack": "flat", "tax_year": year + 5})).unwrap();
+        assert_eq!(later["tax_year"], year + 5);
+        assert_eq!(later[key], listed[key], "{op}");
+        // Every pack this build has answers, and an unknown one is said to be unknown.
+        for pack in ["uk", "us"] {
+            assert!(call(&empty, op, json!({"pack": pack})).unwrap()[key].is_array(), "{op} {pack}");
+        }
+        assert_eq!(call(&empty, op, json!({"pack": "nowhere"})).unwrap_err().code(), "unknown_pack");
+    }
+}

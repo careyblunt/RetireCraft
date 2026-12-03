@@ -109,3 +109,18 @@ pub struct Plan {
     /// Real or nominal display.
     pub display: DisplayPrefs,
 }
+
+/// The pack facts of every property a `BuyProperty` event in `plan` creates, each with its path in
+/// the plan (`events[i].effects[j].property.pack`), so a pack checks them against its
+/// `property_schema` as it checks the household's properties (#104).
+pub fn bought_property_facts(plan: &Plan) -> Vec<(String, &PackData)> {
+    let mut out = Vec::new();
+    for (i, event) in plan.events.iter().enumerate() {
+        for (j, effect) in event.effects.iter().enumerate() {
+            if let crate::model::event::Effect::BuyProperty { property, .. } = effect {
+                out.push((format!("events[{i}].effects[{j}].property.pack"), &property.pack));
+            }
+        }
+    }
+    out
+}

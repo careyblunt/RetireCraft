@@ -246,3 +246,22 @@ fn a_file_with_an_alias_is_refused_before_it_expands() {
     assert!(matches!(err, Err(StoreError::Parse { ref message, .. }) if message.contains("anchors")), "{err:?}");
     assert!(started.elapsed() < Duration::from_secs(5), "the refusal took {:?}", started.elapsed());
 }
+
+/// A file written before properties had pack facts (#104) has no `pack` on its properties. It still opens, as the same
+/// schema version, with each property's facts empty.
+#[test]
+fn a_file_whose_properties_have_no_pack_still_loads_with_empty_facts() {
+    let (_dir, store) = store();
+    let h = household();
+    assert!(!h.properties.is_empty(), "the fixture has a property");
+    saved(&store, &h, None);
+    edit_file(&store, &h.id, |v| {
+        let Some(properties) = v["properties"].as_sequence_mut() else { panic!("no properties") };
+        for property in properties {
+            property.as_mapping_mut().and_then(|m| m.remove("pack")).unwrap_or_else(|| panic!("no pack: {property:?}"));
+        }
+    });
+    let loaded = store.load(&h.id).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(loaded.migrated_from, None, "no migration: the schema version is unchanged");
+    assert_eq!(loaded.household, h, "an absent pack reads as the empty one the household had");
+}

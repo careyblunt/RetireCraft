@@ -47,7 +47,9 @@ pub struct Property {
     pub cost_basis: Option<f64>,
     /// How its value grows: inflation (the default), fixed or none.
     pub growth: GrowthRule,
-    /// Empty at 1.0.
+    /// Its pack facts, checked against the pack's `property_schema` (§5.6, #104). Optional on
+    /// disk: a file written before #104 has none, which reads as empty.
+    #[serde(default)]
     pub pack: PackData,
 }
 

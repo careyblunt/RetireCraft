@@ -28,13 +28,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use retirecraft_core::debt::{cleared_dates, debt_schedules};
 use retirecraft_core::model::account::ContributionRule;
 use retirecraft_core::model::event::{Effect, EventEnd};
-use retirecraft_core::model::plan::Plan;
+use retirecraft_core::model::plan::{Plan, bought_property_facts};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::model::stream::{StreamBoundary, StreamDirection, growth_factor};
 use retirecraft_core::timeline::resolve_timeline;
 use retirecraft_core::{
-    Character, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec,
-    Milestone, RegionSpec, Rules,
+    Character, ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue,
+    Jurisdiction, KindSpec, Milestone, RegionSpec, Rules, TargetScope, TargetSpec,
 };
 use retirecraft_core::{EventId, LiabilityId, YearMonth};
 
@@ -205,9 +205,12 @@ impl UsPack {
         for (i, d) in plan.dependants.iter().enumerate() {
             collect(read(&self.dependant_fields, &d.pack, &format!("dependants[{i}].pack")));
         }
-        // The seam has no schema for property facts, so the pack takes none at 1.0.
+        let property_fields = FieldSet { fields: self.property_schema() };
         for (i, p) in plan.properties.iter().enumerate() {
-            collect(read(&FieldSet::default(), &p.pack, &format!("properties[{i}].pack")));
+            collect(read(&property_fields, &p.pack, &format!("properties[{i}].pack")));
+        }
+        for (at, pack) in bought_property_facts(plan) {
+            collect(read(&property_fields, pack, &at));
         }
 
         let mut initial = UsState::default();
@@ -438,6 +441,17 @@ impl Jurisdiction for UsPack {
 
     fn dependant_fields(&self) -> &FieldSet {
         &self.dependant_fields
+    }
+
+    /// What `Rules::targets` gives, from the same function (#106), with the per-person scope: a
+    /// plan whose couple files jointly makes each target the household's (us.md §15.1).
+    fn targets(&self, _tax_year: i32) -> Vec<TargetSpec> {
+        rules::target_specs(TargetScope::Person)
+    }
+
+    /// What `Rules::conversions` gives, from the same function (#106).
+    fn conversion_pairs(&self, _tax_year: i32) -> Vec<ConversionSpec> {
+        rules::conversion_pairs()
     }
 
     /// us.md §18. They read the dates of birth and the plan's states only.

@@ -45,8 +45,8 @@ pub use income::{Character, IncomeBreakdown, Margin, TaxLine, TaxResult};
 pub use issue::{Issue, Warning};
 pub use juris::{
     Access, AccountView, AnnuityFunding, ContributionRequest, ContributionResult, ConversionSpec, EntitlementLump,
-    EntitlementOutput, Growth, IncomeParts, Jurisdiction, Milestone, MilestoneChange, PeriodCtx, PeriodEnd,
-    PropertySale, RegionSpec, Rules, StateLine, Succession, SurvivorChanges, TargetScope, TargetSpec,
+    EntitlementOutput, Growth, IncomeParts, Jurisdiction, Label, LabelArg, Milestone, MilestoneChange, PeriodCtx,
+    PeriodEnd, PropertySale, RegionSpec, Rules, StateLine, Succession, SurvivorChanges, TargetScope, TargetSpec,
 };
 pub use model::ids::{
     AccountId, ContributionId, CurrencyCode, DependantId, EntitlementId, EntitlementKindId, EventId, HouseholdId,

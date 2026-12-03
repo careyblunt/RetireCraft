@@ -30,8 +30,8 @@ use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::model::stream::{StreamBoundary, Who};
 use retirecraft_core::{Character, YearMonth};
 use retirecraft_core::{
-    EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
-    PackData, RegionSpec, Rules, Warning,
+    ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction,
+    KindSpec, Milestone, PackData, RegionSpec, Rules, TargetSpec, Warning,
 };
 use serde_json::{Value, json};
 
@@ -288,8 +288,12 @@ impl UkPack {
         for (i, d) in plan.dependants.iter().enumerate() {
             issues.extend(check(&d.pack, &self.dependant_fields, &format!("dependants[{i}].pack")));
         }
+        let property_fields = FieldSet { fields: self.property_schema() };
         for (i, p) in plan.properties.iter().enumerate() {
-            issues.extend(check(&p.pack, &FieldSet::default(), &format!("properties[{i}].pack")));
+            issues.extend(check(&p.pack, &property_fields, &format!("properties[{i}].pack")));
+        }
+        for (at, pack) in retirecraft_core::model::plan::bought_property_facts(plan) {
+            issues.extend(check(pack, &property_fields, &at));
         }
         for (i, a) in plan.accounts.iter().enumerate() {
             let at = format!("accounts[{i}]");
@@ -508,6 +512,16 @@ impl Jurisdiction for UkPack {
     /// Empty at 1.0 (docs/07 §5.8).
     fn dependant_fields(&self) -> &FieldSet {
         &self.dependant_fields
+    }
+
+    /// What `Rules::targets` gives, from the same function (#106; uk.md §19).
+    fn targets(&self, _tax_year: i32) -> Vec<TargetSpec> {
+        targets::specs()
+    }
+
+    /// The pairs `Rules::conversions` gives, from the same function (#106).
+    fn conversion_pairs(&self, _tax_year: i32) -> Vec<ConversionSpec> {
+        rules::conversion_pairs()
     }
 
     fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone> {
