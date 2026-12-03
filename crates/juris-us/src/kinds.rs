@@ -38,6 +38,21 @@ pub const ROTH_KINDS: &[&str] = &[ROTH_401K, ROTH_IRA];
 /// The employer-plan kinds, to which the Rule of 55 applies (us.md §4.3; not an IRA, §72(t)(3)(A)).
 pub const PLAN_KINDS: &[&str] = &[TRAD_401K, ROTH_401K];
 
+/// The owner's own non-Roth IRAs, whose required distributions are worked out for each and may be
+/// taken from any of them (us.md §5.2 [S25 (e)(1)(i), (e)(2)(i)]).
+pub const IRA_RMD_KINDS: &[&str] = &[TRAD_IRA, SEP_IRA, SIMPLE_IRA];
+
+/// The pre-tax kinds that bear the §72(t) additional tax before 59½ (us.md §4.3): every
+/// qualified retirement plan and IRA [S13 §4974(c)]; not a governmental 457(b) [S12 §72(t)(9)].
+pub const PENALISED_KINDS: &[&str] = &[TRAD_401K, TRAD_IRA, SEP_IRA, SIMPLE_IRA];
+
+/// The kinds a person's being an active participant turns on for the IRA deduction (us.md §11.4).
+pub const ACTIVE_PARTICIPANT_KINDS: &[&str] = &[TRAD_401K, ROTH_401K, SEP_IRA, SIMPLE_IRA];
+
+/// The kinds whose money may buy an annuity (docs/07 §7.11): traditional IRAs and 401(k)-type
+/// accounts, whose annuity pays ordinary income (us.md §4.1 [S31 "Fully Taxable Payments"]).
+pub const ANNUITY_SOURCES: &[&str] = &[TRAD_401K, TRAD_IRA, SEP_IRA, SIMPLE_IRA];
+
 /// `prior_year_end_balance`: the first year's RMD base (us.md §5.3).
 pub const PRIOR_YEAR_END_BALANCE: &str = "prior_year_end_balance";
 /// `contribution_basis`: what has gone into a Roth account and comes out first (us.md §4.4).
@@ -48,6 +63,13 @@ pub const HIGHER_LIMIT: &str = "higher_limit";
 pub const COVERAGE: &str = "coverage";
 /// `hdhp_coverage`: whether the owner has HDHP coverage (us.md §11.6).
 pub const HDHP_COVERAGE: &str = "hdhp_coverage";
+/// The code for self-only HDHP coverage (us.md §11.6).
+pub const SELF_ONLY: &str = "self_only";
+/// The code for family HDHP coverage (us.md §11.6).
+pub const FAMILY: &str = "family";
+/// `dividend_yield`: the share of a brokerage account's balance paid as dividends each year, an
+/// assumption on the scenario, not law (us.md §4.1).
+pub const DIVIDEND_YIELD: &str = "dividend_yield";
 
 /// `filing_status`, the scenario's one decision here (us.md §2).
 pub const FILING_STATUS: &str = "filing_status";
@@ -138,8 +160,8 @@ pub fn kind_specs() -> Vec<KindSpec> {
                     COVERAGE,
                     "Health plan coverage",
                     FieldType::Choice(vec![
-                        ChoiceSpec { code: "self_only", label_key: "Self-only" },
-                        ChoiceSpec { code: "family", label_key: "Family" },
+                        ChoiceSpec { code: SELF_ONLY, label_key: "Self-only" },
+                        ChoiceSpec { code: FAMILY, label_key: "Family" },
                     ]),
                     "Whether the high-deductible health plan covers only you or your family. It sets the \
                      yearly contribution limit.",
@@ -153,7 +175,18 @@ pub fn kind_specs() -> Vec<KindSpec> {
                 ),
             ],
         ),
-        kind(TAXABLE, Role::Taxable, "Taxable brokerage account", Vec::new()),
+        KindSpec {
+            policy_fields: FieldSet {
+                fields: vec![field(
+                    DIVIDEND_YIELD,
+                    "Dividend yield",
+                    FieldType::Rate { min: Some(0.0), max: Some(1.0) },
+                    "The share of the account's value paid out as dividends each year. Dividends are taxed in the \
+                     year they are paid, as qualified dividends.",
+                )],
+            },
+            ..kind(TAXABLE, Role::Taxable, "Taxable brokerage account", Vec::new())
+        },
         kind(SAVINGS, Role::Cash, "Savings", Vec::new()),
     ]
 }

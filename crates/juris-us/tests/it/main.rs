@@ -1,6 +1,8 @@
 //! Integration tests for `retirecraft-juris-us` (AGENTS.md rule 30: one binary per crate).
 
 #[cfg(test)]
+mod accounts;
+#[cfg(test)]
 mod character;
 #[cfg(test)]
 mod figures;

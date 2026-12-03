@@ -4,15 +4,17 @@
 //!
 //! The skeleton (#79) holds the kinds and schemas, the regions, filing status, the 2026 figures and
 //! the scheduled changes, milestones and how later years are filled. Federal tax (#80, [`federal`])
-//! builds on it. The account rules (#81), Social Security (#82) and state tax (#83) are still to
-//! come; until they land, a projection says what it leaves out with a warning for each (rule 15;
-//! see [`rules`]).
+//! and the account rules (#81, [`accounts`], [`contributions`]) build on it. Social Security (#82)
+//! and state tax (#83) are still to come; until they land, a projection says what it leaves out
+//! with a warning for each (rule 15; see [`rules`]).
 //!
 //! The tax year is the calendar year (us.md §1.1). Every `PackData` reader rejects unknown fields
 //! and reports each problem with a path (R2), through one reader driven by the schemas the pack
 //! declares ([`schema`]).
 #![warn(missing_docs)]
 
+pub mod accounts;
+pub mod contributions;
 pub mod federal;
 pub mod figures;
 pub mod kinds;
@@ -33,11 +35,12 @@ use retirecraft_core::{
 
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
-    CONTRIBUTION_BASIS, FILING_STATUS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, ROTH_KINDS, SOCIAL_SECURITY,
-    TAXABLE,
+    CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE, HIGHER_LIMIT, HSA,
+    MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, PRIOR_WAGES_OVER_THRESHOLD, PRIOR_YEAR_END_BALANCE, RMD_KINDS,
+    ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE,
 };
+use crate::rules::{AccountFacts, Coverage, PersonFacts, PlanFacts, RunNotes, UsState};
 pub use crate::rules::{FilingStatus, UsRules};
-use crate::rules::{PersonFacts, RunNotes, UsState};
 use crate::schema::{issue, read};
 
 /// The US is planned on the calendar year (us.md §1.1).
@@ -71,6 +74,7 @@ struct Checked {
     people: BTreeMap<String, PersonFacts>,
     initial: UsState,
     notes: RunNotes,
+    facts: PlanFacts,
 }
 
 impl UsPack {
@@ -112,7 +116,7 @@ impl UsPack {
         for year in first..=last {
             by_year.insert(year, YearFigures::for_year(figs, year, &curve)?);
         }
-        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes))
+        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes, checked.facts))
     }
 
     /// Everything the plan and figures say that the rules need, or every problem with them.
@@ -167,9 +171,15 @@ impl UsPack {
             _ => FilingStatus::Single,
         };
 
+        let first_tax_year = FISCAL_YEAR.tax_year_of(plan.start);
+        let mut facts = PlanFacts { first_tax_year, ..PlanFacts::default() };
         let mut people = BTreeMap::new();
         for (i, p) in plan.people.iter().enumerate() {
-            collect(read(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
+            let person = collect(read(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
+            // us.md §11.1: the Roth catch-up test for the plan's first year.
+            if person.and_then(|f| f.flag(PRIOR_WAGES_OVER_THRESHOLD)) == Some(true) {
+                facts.prior_wages_over.insert(p.person.id.clone());
+            }
             let birth = p.person.birth;
             people.insert(
                 p.person.id.clone(),
@@ -190,6 +200,7 @@ impl UsPack {
         }
 
         let mut initial = UsState::default();
+        let mut notes = RunNotes::default();
         for (i, a) in plan.accounts.iter().enumerate() {
             let account = &a.account;
             match self.kinds.iter().find(|k| k.id == account.kind) {
@@ -206,11 +217,16 @@ impl UsPack {
                             "The role does not match the account kind".to_owned(),
                         ));
                     }
-                    let facts = collect(read(&kind.fields, &account.pack, &format!("accounts[{i}].account.pack")));
-                    collect(read(&kind.policy_fields, &a.policy.pack, &format!("accounts[{i}].policy.pack")));
+                    let found = collect(read(&kind.fields, &account.pack, &format!("accounts[{i}].account.pack")));
+                    let policy =
+                        collect(read(&kind.policy_fields, &a.policy.pack, &format!("accounts[{i}].policy.pack")));
+                    let contributes = !a.policy.contributions.is_empty()
+                        || !a.policy.one_time.is_empty()
+                        || a.policy.employer.is_some();
                     // us.md §4.4: the Roth basis is a fact, then pack state.
                     if ROTH_KINDS.contains(&account.kind.as_str()) {
-                        match facts.and_then(|f| f.number(CONTRIBUTION_BASIS)) {
+                        notes.roth = true;
+                        match found.as_ref().and_then(|f| f.number(CONTRIBUTION_BASIS)) {
                             Some(basis) => {
                                 initial.roth_basis.insert(account.id.clone(), basis);
                             }
@@ -220,6 +236,92 @@ impl UsPack {
                             }
                         }
                     }
+                    // us.md §5.3: the first year's RMD base is the 31 December balance entered, or
+                    // the balance observed, with a warning if the first year is an RMD year.
+                    if RMD_KINDS.contains(&account.kind.as_str()) {
+                        let observed = account
+                            .observations
+                            .iter()
+                            .filter(|o| o.as_of <= plan.start)
+                            .max_by_key(|o| o.as_of)
+                            .or_else(|| account.observations.first())
+                            .map_or(0.0, |o| o.balance);
+                        let entered = found.as_ref().and_then(|f| f.number(PRIOR_YEAR_END_BALANCE));
+                        initial.prior_year_end.insert(account.id.clone(), entered.unwrap_or(observed));
+                        let owner = plan.people.iter().find(|p| p.person.id == account.owner);
+                        let due = owner.is_some_and(|p| {
+                            milestones::rmd_first_year(p.person.birth).is_some_and(|y| y <= first_tax_year)
+                        });
+                        if entered.is_none() && due {
+                            notes.rmd_estimated.push(account.id.clone());
+                        }
+                    }
+                    // us.md §11.6: an HSA that takes money needs its coverage (the issue that makes
+                    // these fields count, #81).
+                    if account.kind == HSA {
+                        notes.hsa = true;
+                        let given = found.as_ref();
+                        if contributes {
+                            for field in [COVERAGE, HDHP_COVERAGE] {
+                                if given.is_none_or(|f| !f.0.contains_key(field)) {
+                                    problems.push(issue(
+                                        "hsa_coverage_missing",
+                                        &format!("accounts[{i}].account.pack.{field}"),
+                                        "An HSA that is paid into needs its health plan coverage".to_owned(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if account.kind == SIMPLE_IRA {
+                        notes.simple = true;
+                        // us.md §11.3, §9 Q37(d): the statute's 3% match or 2% non-elective
+                        // contribution.
+                        if let Some(rule) = &a.policy.employer
+                            && (rule.fixed_percent > 0.02 + 1e-12
+                                || accounts::matched(&rule.tiers, f64::INFINITY) > 0.03 + 1e-12)
+                        {
+                            notes.simple_employer_above.push(account.id.clone());
+                        }
+                    }
+                    let dividend_yield = policy.as_ref().and_then(|f| f.number(DIVIDEND_YIELD));
+                    if account.kind == TAXABLE && dividend_yield.is_none() {
+                        notes.no_dividend_yield.push(account.id.clone());
+                    }
+                    let coverage = found
+                        .as_ref()
+                        .and_then(|f| f.choice(COVERAGE))
+                        .map(|c| if c == FAMILY { Coverage::Family } else { Coverage::SelfOnly });
+                    facts.accounts.insert(
+                        account.id.clone(),
+                        AccountFacts {
+                            owner: account.owner.clone(),
+                            kind: account.kind.clone(),
+                            employer: a.policy.employer.clone(),
+                            higher_limit: found.as_ref().and_then(|f| f.flag(HIGHER_LIMIT)).unwrap_or(false),
+                            coverage,
+                            hdhp: found.as_ref().and_then(|f| f.flag(HDHP_COVERAGE)).unwrap_or(false),
+                            dividend_yield,
+                            contributions: contributes,
+                        },
+                    );
+                }
+            }
+        }
+
+        // us.md §5.2, §9 Q7: an RMD owner whose spouse is more than 10 years younger.
+        if filing == FilingStatus::MarriedFilingJointly {
+            for p in &plan.people {
+                let has_rmd = plan
+                    .accounts
+                    .iter()
+                    .any(|a| a.account.owner == p.person.id && RMD_KINDS.contains(&a.account.kind.as_str()));
+                let younger = plan.people.iter().any(|q| {
+                    q.person.id != p.person.id
+                        && q.person.birth.year_month().months_until(p.person.birth.year_month()) < -120
+                });
+                if has_rmd && younger {
+                    notes.joint_table.push(p.person.id.clone());
                 }
             }
         }
@@ -263,27 +365,25 @@ impl UsPack {
         }
 
         // What the run's warnings speak of (rule 15): income entered as Social Security, which is
-        // not taxed yet (us.md §12.7, #82), and a first tax year shorter than a year (§3.8).
-        let notes = RunNotes {
-            social_security: has_social_security,
-            social_security_income: plan
-                .streams
-                .iter()
-                .any(|s| s.direction == StreamDirection::Income && s.character == Character::StatePension),
-            // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
-            stub_fraction: (plan.start.month != FISCAL_YEAR.start_month)
-                .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0),
-            state_tax: plan
-                .jurisdiction
-                .region
-                .iter()
-                .chain(plan.moves.iter().map(|m| &m.region))
-                .any(|r| !NO_INCOME_TAX_STATES.contains(&r.as_str())),
-            taxable_account: plan.accounts.iter().any(|a| a.account.kind == TAXABLE),
-        };
+        // not taxed yet (us.md §12.7, #82), a first tax year shorter than a year (§3.8), and a
+        // state whose tax is not computed yet (#83).
+        notes.social_security = has_social_security;
+        notes.social_security_income = plan
+            .streams
+            .iter()
+            .any(|s| s.direction == StreamDirection::Income && s.character == Character::StatePension);
+        // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
+        notes.stub_fraction = (plan.start.month != FISCAL_YEAR.start_month)
+            .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0);
+        notes.state_tax = plan
+            .jurisdiction
+            .region
+            .iter()
+            .chain(plan.moves.iter().map(|m| &m.region))
+            .any(|r| !NO_INCOME_TAX_STATES.contains(&r.as_str()));
 
         issues.extend(problems);
-        if issues.is_empty() { Ok(Checked { filing, people, initial, notes }) } else { Err(issues) }
+        if issues.is_empty() { Ok(Checked { filing, people, initial, notes, facts }) } else { Err(issues) }
     }
 }
 

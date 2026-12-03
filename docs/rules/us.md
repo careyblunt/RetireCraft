@@ -1736,6 +1736,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 **Retirement accounts**
 - After-tax (nondeductible) basis in a traditional IRA or plan, and the pro-rata rule (§4.1, §5.4).
 - The Roth five-year periods: qualified-distribution periods are assumed met, and the five-year clock on conversions is not modelled (§4.1, §5.4).
+- The Roth 401(k)'s pro-rata recovery of basis (§72(e)(8)) on a non-qualified distribution: it was not read, so every Roth kind uses the Roth IRA's ordering rule, basis first, and an early Roth 401(k) withdrawal says so (§4.4).
 - The SIMPLE IRA's 25% rate in the first two years, and its two-year bar on conversion (§4.3, §5.4).
 - Exceptions to the 10% additional tax other than 59½, death and the Rule of 55: disability, substantially equal periodic payments, medical expenses, first home, education, the public-safety age 50, and the rest (§4.3).
 - Separation from a particular employer: the Rule of 55 and the plan RBD use the person's one retirement date (§4.3, §8 U5).
