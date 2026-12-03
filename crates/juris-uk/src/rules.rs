@@ -1,9 +1,10 @@
-//! The UK pack's compiled rules: the skeleton (#74). Access ages follow the milestones (uk.md §3.1,
-//! §13.3). Income tax, capital gains tax, tax-free cash and the pension allowances, contribution
-//! relief and limits, the State Pension, defined benefit schemes and the rules on death come with
-//! #75, #76 and #77. Until then each hook that stands in for them says so with a warning, and the
-//! tax hook returns a zero line labelled as not computed, so no result looks like a real UK one
-//! (AGENTS.md rule 15, docs/07 R5). Every hook is a pure function of its arguments (R3).
+//! The UK pack's compiled rules. Access ages follow the milestones (uk.md §3.1, §13.3). Income tax
+//! is computed (#75; uk.md §2, §5.2, §16.3, in [`crate::income_tax`]). Capital gains tax,
+//! tax-free cash and the pension allowances, contribution relief and limits, the State Pension,
+//! defined benefit schemes and the rules on death come with #76 and #77. Until then each hook that
+//! stands in for them says so with a warning, and gains carry a tax line labelled as not computed,
+//! so no result looks like a real UK one (AGENTS.md rule 15, docs/07 R5). Every hook is a pure
+//! function of its arguments (R3).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,27 +13,52 @@ use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackEffects,
     PackState, PeriodCtx, PeriodEnd, PersonId, PropertySale, PropertyUse, Rules, StateLine, Succession,
-    SurvivorChanges, TargetId, TargetSpec, TaxLine, TaxResult, Warning,
+    SurvivorChanges, TargetId, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
 };
 use serde_json::{Value, json};
 
 use crate::book::Book;
-use crate::kinds::{BENEFICIARY_DRAWDOWN, DC_WORKPLACE, LIFETIME_ISA, SIPP};
+use crate::income_tax::{self, Marriage, MarriageOutcome, PersonIncome, YearFigures};
+use crate::kinds::{BENEFICIARY_DRAWDOWN, DC_WORKPLACE, LIFETIME_ISA, SCOTLAND, SIPP};
 use crate::milestones::{lisa_open_for_period, pension_open_for_period};
 
-/// The pack keeps no state yet; this is the value its `PackState` wraps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct UkState;
+/// The pack's state (uk.md §2.1 "Model at 1.0"): each person's gross relief-at-source
+/// contributions in each tax year (§5.2), keyed by tax year so no start-of-year hook is needed
+/// (docs/07 §6.1).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UkState {
+    /// Gross relief-at-source contributions by person and tax year.
+    pub ras_gross: BTreeMap<(PersonId, i32), f64>,
+}
 
-/// The label on the zero tax line every period carries until #75.
-pub const TAX_NOT_COMPUTED: &str = "UK tax not computed yet";
+/// Changes to [`UkState`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UkEffects {
+    /// Gross relief-at-source contributions to add, by person and tax year.
+    pub ras_gross: Vec<(PersonId, i32, f64)>,
+}
+
+/// The label on the zero tax line that carries a person's gains until capital gains tax comes
+/// with #77.
+pub const CGT_NOT_COMPUTED: &str = "UK capital gains tax not computed yet";
+
+/// Facts about the household that the tax rules read, fixed for the run.
+#[derive(Clone, Debug, Default)]
+pub struct People {
+    /// Each person's date of birth.
+    pub births: BTreeMap<PersonId, Date>,
+    /// The month each person is assumed to die (docs/07 §5.9).
+    pub deaths: BTreeMap<PersonId, YearMonth>,
+    /// A Marriage Allowance election: who gives, who receives (uk.md §16.3).
+    pub marriage: Option<(PersonId, PersonId)>,
+}
 
 /// The rules for one plan.
 #[derive(Clone, Debug)]
 pub struct UkRules {
     book: Book,
-    births: BTreeMap<PersonId, Date>,
-    /// Warnings raised once for the run: what the skeleton does not compute.
+    people: People,
+    /// Warnings raised once for the run: what the pack does not compute.
     warnings: Vec<Warning>,
 }
 
@@ -51,19 +77,99 @@ fn issue(code: &str, message: &str) -> Issue {
     Issue { code: format!("uk.{code}"), path: String::new(), message: message.to_owned(), citation: None }
 }
 
+/// Whether a relief-at-source scheme takes this account's contributions (uk.md §5.1): a SIPP always,
+/// a workplace pension when its relief field says so.
+fn relief_at_source(acct: &AccountView) -> bool {
+    match acct.kind.as_str() {
+        SIPP => true,
+        DC_WORKPLACE => acct.pack.0.get("relief").and_then(Value::as_str) == Some("relief_at_source"),
+        _ => false,
+    }
+}
+
+/// One person's income for the year by component (uk.md §2.4, §2.11 step 1), and their gains,
+/// which income tax leaves to capital gains tax.
+fn components(parts: Option<&BTreeMap<Character, f64>>) -> (PersonIncome, f64) {
+    let mut income = PersonIncome::default();
+    let mut gains = 0.0;
+    // The core hands finite amounts; anything else is left out rather than spread through the
+    // computation (R9).
+    for (character, amount) in parts.into_iter().flatten().filter(|(_, a)| a.is_finite()) {
+        let slot = match character {
+            Character::Earnings
+            | Character::StatePension
+            | Character::DefinedBenefit
+            | Character::Annuity
+            | Character::PensionTaxable
+            | Character::Other(_) => &mut income.nsnd,
+            Character::Rental => &mut income.property,
+            Character::Interest => &mut income.savings,
+            Character::Dividends => &mut income.dividends,
+            Character::RealisedGain | Character::PropertyGain => &mut gains,
+            // Not income (uk.md §2.4).
+            Character::PensionTaxFree | Character::TaxFree | Character::Windfall => continue,
+        };
+        *slot += amount;
+    }
+    (income, gains)
+}
+
+/// A period's household, as the income tax computation takes it.
+struct Year {
+    people: Vec<PersonId>,
+    incomes: Vec<PersonIncome>,
+    gains: Vec<f64>,
+    figures: YearFigures,
+    marriage: Option<Marriage>,
+}
+
 impl UkRules {
-    /// Rules from the run's figures, each person's date of birth, and the run-level warnings.
-    pub fn new(book: Book, births: BTreeMap<PersonId, Date>, warnings: Vec<Warning>) -> Self {
-        Self { book, births, warnings }
+    /// Rules from the run's figures, the household's facts, and the run-level warnings.
+    pub fn new(book: Book, people: People, warnings: Vec<Warning>) -> Self {
+        Self { book, people, warnings }
+    }
+
+    /// Everyone with income or alive in the period, their income by component, the year's figures
+    /// and any Marriage Allowance election in force.
+    fn year(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> Year {
+        let ids: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
+        let people: Vec<PersonId> = ids.into_iter().cloned().collect();
+        let ras = ctx.state.get::<UkState>();
+        let (incomes, gains) = people
+            .iter()
+            .map(|p| {
+                let (mut inc, gains) = components(income.by_person.get(p));
+                inc.ras_gross = ras.and_then(|s| s.ras_gross.get(&(p.clone(), ctx.tax_year))).copied().unwrap_or(0.0);
+                (inc, gains)
+            })
+            .unzip();
+        // uk.md §2.2, §2.7: the region in force for the period decides Scottish rates.
+        let figures = YearFigures::new(&self.book, ctx.tax_year, ctx.fraction, ctx.region == Some(SCOTLAND));
+        // uk.md §16.3: the election holds while both are alive; it lapses after the receiver's death.
+        let marriage = self.people.marriage.as_ref().and_then(|(giver, receiver)| {
+            let alive = |p: &PersonId| ctx.alive.contains(p);
+            if !alive(giver) || !alive(receiver) {
+                return None;
+            }
+            let index = |p: &PersonId| people.iter().position(|q| q == p);
+            let receiver_dies = self.people.deaths.get(receiver).is_some_and(|m| *m >= ctx.start && *m < ctx.end);
+            Some(Marriage { giver: index(giver)?, receiver: index(receiver)?, receiver_dies })
+        });
+        Year { people, incomes, gains, figures, marriage }
     }
 }
 
 impl Rules for UkRules {
     fn initial_state(&self) -> PackState {
-        PackState::new(UkState)
+        PackState::new(UkState::default())
     }
 
-    fn apply(&self, _state: &mut PackState, _effects: &PackEffects) {}
+    fn apply(&self, state: &mut PackState, effects: &PackEffects) {
+        let (Some(state), Some(effects)) = (state.get_mut::<UkState>(), effects.get::<UkEffects>()) else { return };
+        for (person, year, amount) in &effects.ras_gross {
+            *state.ras_gross.entry((person.clone(), *year)).or_insert(0.0) += amount;
+        }
+    }
 
     fn state_view(&self, _state: &PackState) -> Vec<StateLine> {
         Vec::new()
@@ -80,22 +186,34 @@ impl Rules for UkRules {
     }
 
     /// Stub (#76): everything asked for lands, with no relief and no limit; the run-level warning
-    /// `uk.pension_rules_not_applied` says so.
+    /// `uk.pension_rules_not_applied` says so. What it does record is the member's gross
+    /// contribution to a relief-at-source scheme, which extends their rate limits and reduces
+    /// their adjusted net income in `tax` (uk.md §2.5, §5.2).
     fn contribute(
         &self,
-        _ctx: &PeriodCtx,
+        ctx: &PeriodCtx,
         _income: &IncomeBreakdown,
-        _accts: &[AccountView],
+        accts: &[AccountView],
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult> {
         req.iter()
-            .map(|r| ContributionResult {
-                account: r.account.clone(),
-                to_pot: r.employee.max(0.0) + r.employer.max(0.0),
-                cost_to_member: r.employee.max(0.0),
-                refused: 0.0,
-                effects: PackEffects::none(),
-                warnings: Vec::new(),
+            .map(|r| {
+                let employee = r.employee.max(0.0);
+                let ras = accts.iter().find(|a| *a.id == r.account).filter(|a| relief_at_source(a) && employee > 0.0);
+                let effects = match ras {
+                    Some(a) => {
+                        PackEffects::new(UkEffects { ras_gross: vec![(a.owner.clone(), ctx.tax_year, employee)] })
+                    }
+                    None => PackEffects::none(),
+                };
+                ContributionResult {
+                    account: r.account.clone(),
+                    to_pot: employee + r.employer.max(0.0),
+                    cost_to_member: employee,
+                    refused: 0.0,
+                    effects,
+                    warnings: Vec::new(),
+                }
             })
             .collect()
     }
@@ -112,7 +230,7 @@ impl Rules for UkRules {
     /// charge until a period that starts on or after the 60th birthday (uk.md §13.3). The rule
     /// that funds designated before 6 April 2028 keep paying (§9 Q7) comes with #76.
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access {
-        let Some(birth) = self.births.get(acct.owner).copied() else { return Access::Open };
+        let Some(birth) = self.people.births.get(acct.owner).copied() else { return Access::Open };
         match acct.kind.as_str() {
             DC_WORKPLACE | SIPP => {
                 if pension_open_for_period(birth, ctx.start, &self.book) {
@@ -168,27 +286,44 @@ impl Rules for UkRules {
         }
     }
 
-    /// Stub (#75): interest and dividends are not yet counted as income.
-    fn characterise_growth(&self, _ctx: &PeriodCtx, _acct: &AccountView, _growth: Growth) -> IncomeParts {
-        IncomeParts::default()
+    /// A cash account's return is interest, savings income of its owner (uk.md §16.1). ISA and
+    /// Lifetime ISA growth is free of tax (§13.1) and a pension's is not income while invested
+    /// (§16.1). A general investment account's interest and dividends are not split out yet: the
+    /// run-level warning `uk.tax_not_computed` names them.
+    fn characterise_growth(&self, _ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts {
+        match acct.role {
+            Role::Cash if growth.amount > 0.0 => parts_for(acct.owner, &[(Character::Interest, growth.amount)]),
+            _ => IncomeParts::default(),
+        }
     }
 
-    /// Stub (#75): no tax. Each person gets one line, labelled as not computed, with the income it
-    /// would tax as its base, so the inspector never shows a zero as a real result; the run-level
-    /// warning `uk.tax_not_computed` says the same.
+    /// Income tax for each person (uk.md §2.11), in lines band by band with the allowance, its
+    /// taper and any Marriage Allowance shown; each person's margin on their next pound of pension
+    /// income, which in the taper is 1.5 times the band rate (§2.5). Gains are shown on a line of
+    /// their own, labelled as not computed until capital gains tax comes with #77.
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult {
-        let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
-        let mut result = TaxResult::default();
-        for person in people {
-            let base = income.by_person.get(person).map_or(0.0, |parts| {
-                parts
-                    .iter()
-                    .filter(|(c, _)| !matches!(c, Character::PensionTaxFree | Character::TaxFree | Character::Windfall))
-                    .map(|(_, a)| *a)
-                    .sum()
-            });
-            result.lines.push(TaxLine { label_key: TAX_NOT_COMPUTED, person: Some(person.clone()), base, amount: 0.0 });
-            result.margins.insert(person.clone(), Margin { marginal_rate: 0.0, next_threshold: None });
+        let year = self.year(ctx, income);
+        let household = income_tax::household(&year.figures, &year.incomes, year.marriage);
+        let mut result = TaxResult { total: household.total.v.max(0.0), ..TaxResult::default() };
+        for (i, ((person, tax), gains)) in year.people.iter().zip(&household.people).zip(&year.gains).enumerate() {
+            for line in &tax.lines {
+                result.lines.push(TaxLine {
+                    label_key: line.label,
+                    person: Some(person.clone()),
+                    base: line.base,
+                    amount: line.amount,
+                });
+            }
+            if *gains != 0.0 {
+                result.lines.push(TaxLine {
+                    label_key: CGT_NOT_COMPUTED,
+                    person: Some(person.clone()),
+                    base: *gains,
+                    amount: 0.0,
+                });
+            }
+            let (marginal_rate, next_threshold) = income_tax::margin(&year.figures, &year.incomes, year.marriage, i);
+            result.margins.insert(person.clone(), Margin { marginal_rate, next_threshold });
         }
         result
     }
@@ -271,7 +406,7 @@ impl Rules for UkRules {
         }
     }
 
-    /// None yet: the targets of uk.md §19 need the tax of #75.
+    /// None yet: the targets of uk.md §19 come with #77.
     fn targets(&self) -> &[TargetSpec] {
         &[]
     }
@@ -286,7 +421,54 @@ impl Rules for UkRules {
         0.0
     }
 
-    fn end_period(&self, _ctx: &PeriodCtx, _accts: &[AccountView], _income: &IncomeBreakdown) -> PeriodEnd {
-        PeriodEnd::default()
+    /// The cliffs of the period's settled income (docs/07 §6.3), each with the amount by which
+    /// income crossed it: a savings allowance cut by income above the basic or higher rate limit
+    /// (uk.md §2.8), and a Marriage Allowance election that could not apply this year (§16.3).
+    /// Each fires only once income has crossed the cliff, not when it comes within reach of one.
+    fn end_period(&self, ctx: &PeriodCtx, _accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd {
+        let year = self.year(ctx, income);
+        let household = income_tax::household(&year.figures, &year.incomes, year.marriage);
+        let at = |code, person: Option<&PersonId>, data| Warning {
+            code,
+            period: Some(ctx.period),
+            person: person.cloned(),
+            account: None,
+            data,
+        };
+        let mut warnings = Vec::new();
+        for (person, tax) in year.people.iter().zip(&household.people) {
+            if tax.savings_allowance_lost > 0.0 {
+                warnings.push(at(
+                    "uk.savings_allowance_reduced",
+                    Some(person),
+                    json!({
+                        "savings_allowance": tax.savings_allowance,
+                        "full_allowance": year.figures.full_savings_allowance(),
+                        "over_by": tax.over_savings_limit,
+                    }),
+                ));
+            }
+        }
+        if let (Some(m), Some(outcome)) = (year.marriage, household.marriage) {
+            let reason = match outcome {
+                MarriageOutcome::Applied { .. } => None,
+                MarriageOutcome::GiverIncomeAboveAllowance { over } => {
+                    Some((m.giver, "giver_income_above_allowance", over))
+                }
+                MarriageOutcome::ReceiverAboveBasicRate { over } => {
+                    Some((m.receiver, "receiver_above_basic_rate", over))
+                }
+                // The couple's tax would rise by this much (Orchestrator ruling on #107).
+                MarriageOutcome::WouldCostMore { extra } => Some((m.giver, "would_cost_more", extra)),
+            };
+            if let Some((who, reason, over)) = reason {
+                warnings.push(at(
+                    "uk.marriage_allowance_not_applied",
+                    year.people.get(who),
+                    json!({ "reason": reason, "over_by": over }),
+                ));
+            }
+        }
+        PeriodEnd { warnings, ..PeriodEnd::default() }
     }
 }

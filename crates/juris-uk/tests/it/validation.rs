@@ -68,3 +68,17 @@ fn each_problem_in_pack_data_is_reported_with_its_path() {
     assert!(has("uk.wrong_type", "entitlements[0].entitlement.pack.qualifying_years"), "{found:?}");
     assert!(has("uk.field_not_applicable", "entitlements[0].entitlement.pack.weekly_forecast"), "{found:?}");
 }
+
+#[test]
+fn marriage_allowance_needs_a_couple_and_a_giver_in_it() {
+    // uk.md §16.3: the allowance passes between the two people of a couple.
+    let path = "pack.marriage_allowance_from";
+    let mut single = plan(Some("eng"), vec![person("a", date(1965, 1, 1))]);
+    single.pack.0 = json!({ "marriage_allowance_from": "a" });
+    assert!(issues(&single).iter().any(|i| i.code == "uk.marriage_allowance_needs_a_couple" && i.path == path));
+    let mut couple = plan(Some("eng"), vec![person("a", date(1965, 1, 1)), person("b", date(1966, 2, 2))]);
+    couple.pack.0 = json!({ "marriage_allowance_from": "c" });
+    assert!(issues(&couple).iter().any(|i| i.code == "uk.marriage_allowance_unknown_person" && i.path == path));
+    couple.pack.0 = json!({ "marriage_allowance_from": "b" });
+    assert!(issues(&couple).is_empty(), "{:?}", issues(&couple));
+}
