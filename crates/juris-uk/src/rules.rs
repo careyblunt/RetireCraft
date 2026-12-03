@@ -135,6 +135,13 @@ pub struct UkRules {
     /// Warnings raised once for the run: what the pack does not compute.
     warnings: Vec<Warning>,
     conversions: Vec<ConversionSpec>,
+    targets: Vec<TargetSpec>,
+}
+
+/// The targets a drawdown phase or conversion may fill (docs/07 §7.4): none yet, the targets of
+/// uk.md §19 come with #77. `Rules` and `Jurisdiction::targets` both call this (#106).
+pub(crate) fn target_specs() -> Vec<TargetSpec> {
+    Vec::new()
 }
 
 /// The one conversion pair (docs/07 §7.8; seam walk-through S2): tax-free cash from a workplace
@@ -248,7 +255,7 @@ impl UkRules {
         accounts: BTreeMap<AccountId, PensionAccount>,
         warnings: Vec<Warning>,
     ) -> Self {
-        Self { book, people, accounts, warnings, conversions: conversion_pairs() }
+        Self { book, people, accounts, warnings, conversions: conversion_pairs(), targets: target_specs() }
     }
 
     /// Figure `id` in the period's tax year, unscaled.
@@ -999,7 +1006,7 @@ impl Rules for UkRules {
 
     /// None yet: the targets of uk.md §19 come with #77.
     fn targets(&self) -> &[TargetSpec] {
-        &[]
+        &self.targets
     }
 
     fn target_room(

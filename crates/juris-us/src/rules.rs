@@ -161,6 +161,20 @@ pub struct UsRules {
     figures: BTreeMap<i32, YearFigures>,
     initial: UsState,
     run_warnings: Vec<Warning>,
+    targets: Vec<TargetSpec>,
+    conversions: Vec<ConversionSpec>,
+}
+
+/// The targets a drawdown phase or conversion may fill (docs/07 §7.4): none yet (#81). `Rules`
+/// and `Jurisdiction::targets` both call this, so they can't disagree (#106).
+pub(crate) fn target_specs() -> Vec<TargetSpec> {
+    Vec::new()
+}
+
+/// The conversions the pack allows (docs/07 §7.8): none yet (#81). `Rules` and
+/// `Jurisdiction::conversion_pairs` both call this (#106).
+pub(crate) fn conversion_pairs() -> Vec<ConversionSpec> {
+    Vec::new()
 }
 
 fn warning(code: &'static str, person: Option<PersonId>, data: serde_json::Value) -> Warning {
@@ -232,7 +246,15 @@ impl UsRules {
                 run_warnings.push(warning(RMD_AGE_1959_UNSETTLED, Some(id.clone()), json!({ "age_used": 73 })));
             }
         }
-        Self { filing, people, figures, initial, run_warnings }
+        Self {
+            filing,
+            people,
+            figures,
+            initial,
+            run_warnings,
+            targets: target_specs(),
+            conversions: conversion_pairs(),
+        }
     }
 
     /// The filing status for the period (us.md §2): the scenario's, until the tax year after a
@@ -623,7 +645,7 @@ impl Rules for UsRules {
 
     /// None yet (#81).
     fn conversions(&self) -> &[ConversionSpec] {
-        &[]
+        &self.conversions
     }
 
     fn characterise_conversion(
@@ -690,7 +712,7 @@ impl Rules for UsRules {
 
     /// None yet (#81).
     fn targets(&self) -> &[TargetSpec] {
-        &[]
+        &self.targets
     }
 
     fn target_room(

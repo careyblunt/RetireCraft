@@ -25,7 +25,7 @@ pub mod rules;
 
 use std::collections::BTreeMap;
 
-use retirecraft_core::model::plan::Plan;
+use retirecraft_core::model::plan::{Plan, bought_property_facts};
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::model::stream::{
     CashFlowStream, GrowthRule, SpendingClass, StreamBoundary, StreamDirection, StreamKind, Who,
@@ -119,6 +119,9 @@ impl FlatPack {
         }
         for (i, p) in plan.properties.iter().enumerate() {
             issues.extend(PropertyData::parse(&p.pack, &format!("properties[{i}].pack")).err().into_iter().flatten());
+        }
+        for (at, pack) in bought_property_facts(plan) {
+            issues.extend(PropertyData::parse(pack, &at).err().into_iter().flatten());
         }
         for (i, a) in plan.accounts.iter().enumerate() {
             match self.kinds.iter().find(|k| k.id == a.account.kind) {

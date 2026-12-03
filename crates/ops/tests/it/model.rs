@@ -1019,3 +1019,42 @@ fn a_shared_sale_stays_while_any_scenario_still_buys_what_it_sells() {
     assert!(alt.events.iter().all(|e| e.id != "sell-cottage"), "alt buys none, so it does not sell");
     projects(&session);
 }
+
+/// A property bought through an event carries pack facts as a household's property does, and the pack checks them
+/// against the same schema (#104).
+#[test]
+fn a_bought_property_s_pack_facts_are_checked_against_the_property_schema() {
+    let session = held(rich());
+    let buy = |pack: Value| {
+        value(&event(
+            "buy-cabin",
+            StreamBoundary::Date(ym(2040, 1)),
+            None,
+            vec![Effect::BuyProperty {
+                property: PlannedProperty {
+                    id: "cabin".to_owned(),
+                    name: "Cabin".to_owned(),
+                    usage: PropertyUse::Other,
+                    owners: vec![("alex".to_owned(), 1.0)],
+                    growth: GrowthRule::None,
+                    pack: PackData(pack),
+                },
+                price: 50_000.0,
+                costs: 0.0,
+                from: Some("savings".to_owned()),
+                loan: None,
+            }],
+        ))
+    };
+    let before = household(&session);
+    let error = run(&session, "add_event", json!({"scope": "household", "event": buy(json!({"undeclared": 1.0}))}))
+        .unwrap_err();
+    assert_eq!(error.code(), "invalid_plan", "{error}");
+    assert!(
+        error.issues().iter().any(|i| i.code.starts_with("flat.") && i.path.ends_with("property.pack.undeclared")),
+        "{:?}",
+        error.issues()
+    );
+    assert_eq!(household(&session), before);
+    run(&session, "add_event", json!({"scope": "household", "event": buy(json!({"gain_exempt_share": 0.5}))})).unwrap();
+}

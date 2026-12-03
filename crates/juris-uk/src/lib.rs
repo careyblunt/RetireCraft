@@ -25,7 +25,7 @@ use retirecraft_core::model::stream::StreamBoundary;
 use retirecraft_core::{Character, YearMonth};
 use retirecraft_core::{
     ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction,
-    KindSpec, Milestone, PackData, RegionSpec, Rules, Warning,
+    KindSpec, Milestone, PackData, RegionSpec, Rules, TargetSpec, Warning,
 };
 use serde_json::{Value, json};
 
@@ -228,6 +228,9 @@ impl UkPack {
         for (i, p) in plan.properties.iter().enumerate() {
             issues.extend(check(&p.pack, &property_fields, &format!("properties[{i}].pack")));
         }
+        for (at, pack) in retirecraft_core::model::plan::bought_property_facts(plan) {
+            issues.extend(check(pack, &property_fields, &at));
+        }
         for (i, a) in plan.accounts.iter().enumerate() {
             let at = format!("accounts[{i}]");
             match self.kinds.iter().find(|k| k.id == a.account.kind) {
@@ -377,6 +380,11 @@ impl Jurisdiction for UkPack {
     /// Empty at 1.0 (docs/07 §5.8).
     fn dependant_fields(&self) -> &FieldSet {
         &self.dependant_fields
+    }
+
+    /// What `Rules::targets` gives, from the same function (#106).
+    fn targets(&self, _tax_year: i32) -> Vec<TargetSpec> {
+        rules::target_specs()
     }
 
     /// The pairs `Rules::conversions` gives, from the same function (#106).

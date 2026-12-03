@@ -23,12 +23,12 @@ pub mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use retirecraft_core::model::plan::Plan;
+use retirecraft_core::model::plan::{Plan, bought_property_facts};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::model::stream::StreamDirection;
 use retirecraft_core::{
-    Character, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec,
-    Milestone, RegionSpec, Rules,
+    Character, ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue,
+    Jurisdiction, KindSpec, Milestone, RegionSpec, Rules, TargetSpec,
 };
 
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
@@ -188,6 +188,9 @@ impl UsPack {
         for (i, p) in plan.properties.iter().enumerate() {
             collect(read(&property_fields, &p.pack, &format!("properties[{i}].pack")));
         }
+        for (at, pack) in bought_property_facts(plan) {
+            collect(read(&property_fields, pack, &at));
+        }
 
         let mut initial = UsState::default();
         for (i, a) in plan.accounts.iter().enumerate() {
@@ -319,6 +322,16 @@ impl Jurisdiction for UsPack {
 
     fn dependant_fields(&self) -> &FieldSet {
         &self.dependant_fields
+    }
+
+    /// What `Rules::targets` gives, from the same function (#106).
+    fn targets(&self, _tax_year: i32) -> Vec<TargetSpec> {
+        rules::target_specs()
+    }
+
+    /// What `Rules::conversions` gives, from the same function (#106).
+    fn conversion_pairs(&self, _tax_year: i32) -> Vec<ConversionSpec> {
+        rules::conversion_pairs()
     }
 
     /// us.md §18. They read the dates of birth and the plan's states only.
