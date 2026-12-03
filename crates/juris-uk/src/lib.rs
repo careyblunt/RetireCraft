@@ -447,6 +447,23 @@ impl UkPack {
         {
             out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
         }
+        // uk.md §3.6: the purchase hook is not told which annuity it prices, so an account that funds
+        // several, some of which can fall in payment, treats every purchase from it as triggering
+        // the MPAA.
+        for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
+            let from: Vec<bool> = plan
+                .annuities
+                .iter()
+                .filter(|e| e.from == a.account.id)
+                .map(|e| pensions::can_decrease(e.escalation))
+                .collect();
+            if from.contains(&true) && from.contains(&false) {
+                out.push(Warning {
+                    account: Some(a.account.id.clone()),
+                    ..warning("uk.annuity_mpaa_assumed", Some(a.account.owner.clone()), json!({}))
+                });
+            }
+        }
         // R18: the scenario assumes frozen thresholds stay frozen after the freeze in law ends
         // (uk.md §2.12).
         if held_after_freeze(plan) {

@@ -944,6 +944,10 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - Access by whole period: a pension or a Lifetime ISA opens from the first tax year that starts on or after the birthday, up to a year after the law allows it (§1).
 - Part-year Scottish or Welsh status, and a different status for two people in one household (§2.2, §8 S8).
 
+**Pensions**
+- The MPAA trigger month for an annuity that can fall is the drawdown rule's (the retirement month if inside the period, else the period's first month); the law triggers at the first annuity payment (§3.6, §3.7).
+- An account that funds several annuities, some of which can fall, treats every purchase from it as triggering the MPAA, and the pack says so (`uk.annuity_mpaa_assumed`; §3.6).
+
 **Income tax**
 - Gift Aid (it would extend the bands and reduce adjusted net income like relief at source).
 - Blind Person's Allowance, and Married Couple's Allowance for those born before 6 April 1935 [S33].
