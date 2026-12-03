@@ -64,6 +64,15 @@ pub const STUB_YEAR_PRORATED: &str = "us.stub_year_prorated";
 /// Raised once a run for each person with year-to-date facts in a plan that starts in January: the
 /// first year is whole, so the facts are not used (us.md §3.8 "Stub period").
 pub const YEAR_TO_DATE_IGNORED: &str = "us.year_to_date_ignored";
+/// Raised for a person whose year-to-date contributions are over a limit, or whose deferrals are
+/// over the base limit with no catch-up for their age (us.md §11.1, §11.4, §11.6).
+pub const YEAR_TO_DATE_OVER_LIMIT: &str = "us.year_to_date_over_limit";
+/// Raised for a person with a SIMPLE IRA or governmental 457(b) when year-to-date facts are used:
+/// their contributions to date are not asked for, so those limits start the year unused (us.md §10).
+pub const YEAR_TO_DATE_NOT_ASKED: &str = "us.year_to_date_contributions_not_asked";
+/// Raised for a person whose year-to-date distributions are more than the pensions and withdrawals
+/// they gave, which should include them (us.md §5.3).
+pub const YEAR_TO_DATE_INCONSISTENT: &str = "us.year_to_date_distributions_exceed_withdrawals";
 /// Raised at a death in a joint household whose capital-loss carry-forward is more than nil: the
 /// survivor keeps half and the other half is lost, a convention (us.md §13.1, §9 Q24, §10).
 pub const CAPITAL_LOSS_CARRY_HALVED: &str = "us.capital_loss_carry_halved";
@@ -240,8 +249,10 @@ pub struct YearToDate {
     pub other: f64,
     /// Federal income tax already paid or withheld.
     pub tax_paid: f64,
-    /// Required distributions already taken.
-    pub distributions: f64,
+    /// IRA distributions already taken, which count toward the IRA required distribution.
+    pub ira_distributions: f64,
+    /// Plan distributions already taken, which count toward the plan required distributions.
+    pub plan_distributions: f64,
     /// Pre-tax 401(k) or 403(b) deferrals.
     pub pre_tax_deferrals: f64,
     /// Roth 401(k) or 403(b) deferrals.
@@ -460,6 +471,66 @@ pub struct UsRules {
     targets: Vec<TargetSpec>,
 }
 
+/// What the year-to-date facts get wrong or leave out (rule 15; us.md §10, §11, §5.3).
+fn year_to_date_warnings(
+    ytd: &BTreeMap<PersonId, YearToDate>,
+    people: &BTreeMap<PersonId, PersonFacts>,
+    year: &YearFigures,
+    facts: &PlanFacts,
+) -> Vec<Warning> {
+    let mut out = Vec::new();
+    for (id, y) in ytd {
+        let Some(person) = people.get(id) else { continue };
+        let catch_up = accounts::catch_up(person.birth.year, facts.first_tax_year);
+        let over = |what: &str, amount: f64, limit: f64| {
+            (amount > limit + 1e-9).then(|| {
+                warning(
+                    YEAR_TO_DATE_OVER_LIMIT,
+                    Some(id.clone()),
+                    json!({ "what": what, "paid": amount, "limit": limit }),
+                )
+            })
+        };
+        let base = year.get("elective_deferral_limit");
+        let catch_up_limit = match catch_up {
+            accounts::CatchUp::None => 0.0,
+            accounts::CatchUp::From50 => year.get("catch_up_50"),
+            accounts::CatchUp::From60To63 => year.get("catch_up_60_63"),
+        };
+        let deferred = y.pre_tax_deferrals.max(0.0) + y.roth_deferrals.max(0.0);
+        out.extend(over("deferrals", deferred, base + catch_up_limit));
+        let ira_catch_up = if catch_up == accounts::CatchUp::None { 0.0 } else { year.get("ira_catch_up") };
+        out.extend(over("ira", y.ira_deducted.max(0.0) + y.ira_roth.max(0.0), year.get("ira_limit") + ira_catch_up));
+        let family =
+            facts.accounts.values().any(|a| a.owner == *id && a.kind == HSA && a.coverage == Some(Coverage::Family));
+        let hsa_catch_up = if facts.first_tax_year.saturating_sub(person.birth.year) >= 55 {
+            year.get("hsa_catch_up_55")
+        } else {
+            0.0
+        };
+        let hsa_limit = year.get(if family { "hsa_family" } else { "hsa_self_only" }) + hsa_catch_up;
+        out.extend(over("hsa", y.hsa.max(0.0), hsa_limit));
+        let others: Vec<&str> = facts
+            .accounts
+            .values()
+            .filter(|a| a.owner == *id && matches!(a.kind.as_str(), SIMPLE_IRA | GOV_457B))
+            .map(|a| a.kind.as_str())
+            .collect();
+        if !others.is_empty() {
+            out.push(warning(YEAR_TO_DATE_NOT_ASKED, Some(id.clone()), json!({ "kinds": others })));
+        }
+        let distributed = y.ira_distributions.max(0.0) + y.plan_distributions.max(0.0);
+        if distributed > y.pensions.max(0.0) + 1e-9 {
+            out.push(warning(
+                YEAR_TO_DATE_INCONSISTENT,
+                Some(id.clone()),
+                json!({ "distributions": distributed, "pensions_and_withdrawals": y.pensions }),
+            ));
+        }
+    }
+    out
+}
+
 pub(crate) fn warning(code: &'static str, person: Option<PersonId>, data: serde_json::Value) -> Warning {
     Warning { code, period: None, person, account: None, data }
 }
@@ -542,6 +613,9 @@ impl UsRules {
         }
         for account in &notes.no_dividend_yield {
             run_warnings.push(account_warning(DIVIDENDS_NOT_MODELLED, account, json!({ "dividend_yield": 0.0 })));
+        }
+        if let (Some(ytd), Some(year)) = (&facts.year_to_date, figures.get(&facts.first_tax_year)) {
+            run_warnings.extend(year_to_date_warnings(ytd, &people, year, &facts));
         }
         for person in &notes.year_to_date_ignored {
             run_warnings.push(warning(YEAR_TO_DATE_IGNORED, Some(person.clone()), serde_json::Value::Null));
@@ -664,8 +738,14 @@ impl UsRules {
         }
     }
 
+    /// The period's share of a year, as the core scales a flat amount (docs/07 §5.3): `fraction`
+    /// whatever year-to-date facts say, since the amount is for the period's own months.
+    pub(crate) fn period_fraction(ctx: &PeriodCtx) -> f64 {
+        if ctx.fraction.is_finite() && ctx.fraction > 0.0 { ctx.fraction.min(1.0) } else { 1.0 }
+    }
+
     /// What a person's first tax year has already brought, when it counts in the period.
-    fn year_to_date(&self, ctx: &PeriodCtx, person: &PersonId) -> Option<&YearToDate> {
+    pub(crate) fn year_to_date(&self, ctx: &PeriodCtx, person: &PersonId) -> Option<&YearToDate> {
         if self.full_year(ctx) { self.facts.year_to_date.as_ref()?.get(person) } else { None }
     }
 
@@ -929,9 +1009,9 @@ impl UsRules {
     /// $250,000 for each spouse who is not barred; a surviving spouse who sells within 2 years of
     /// the death gets $500,000 if neither spouse was barred (§121(b)(2)–(4)). The two-year rule bars
     /// anyone who took an exclusion in the 2 years before, counted in whole tax years and
-    /// against the taxpayer where the month is not known: someone who took one in 2026 is barred through 2028 (§9 Q25). The
-    /// 2 years after a death are counted the same way, so they end with the next tax year. An
-    /// excluded gain is not income, so it is not net investment income either (§3.7).
+    /// against the taxpayer where the month is not known: someone who took one in 2026 is barred
+    /// through 2028 (§9 Q25, the Orchestrator's ruling on #133). The 2 years after a death are
+    /// counted the same way, so they end with the next tax year. An excluded gain is not income, so it is not net investment income either (§3.7).
     fn home_exclusion(&self, ctx: &PeriodCtx, gains: Vec<(PersonId, f64)>) -> (Vec<(PersonId, f64)>, PackEffects) {
         let state = ctx.state.get::<UsState>();
         let barred = |p: &PersonId| {
@@ -981,7 +1061,8 @@ impl UsRules {
                     slot.1 = own - excluded * own / total;
                 }
             }
-            took.extend(claimants.into_iter().map(|p| (p.clone(), ctx.tax_year)));
+            // Someone already barred took no exclusion now (§13.2).
+            took.extend(claimants.into_iter().filter(|p| !barred(p)).map(|p| (p.clone(), ctx.tax_year)));
         }
         let effects = if took.is_empty() {
             PackEffects::none()
@@ -1004,10 +1085,12 @@ impl UsRules {
         let mut plan_amounts: Vec<(&PersonId, AccountId, f64)> = Vec::new();
         // What each owner took earlier in a stub first year, which the year's requirement is net
         // of (us.md §5.3, §9 Q12).
-        let mut taken: BTreeMap<&PersonId, f64> = accts
-            .iter()
-            .filter_map(|a| Some((a.owner, self.year_to_date(ctx, a.owner)?.distributions.max(0.0))))
-            .collect();
+        let taken_by = |pick: fn(&YearToDate) -> f64| -> BTreeMap<&PersonId, f64> {
+            accts.iter().filter_map(|a| Some((a.owner, pick(self.year_to_date(ctx, a.owner)?).max(0.0)))).collect()
+        };
+        // Each kind's distributions satisfy only its own requirement (§5.2).
+        let mut taken_ira = taken_by(|y| y.ira_distributions);
+        let mut taken_plan = taken_by(|y| y.plan_distributions);
         for a in accts.iter().filter(|a| RMD_KINDS.contains(&a.kind.as_str()) && ctx.alive.contains(a.owner)) {
             let Some(person) = self.people.get(a.owner) else { continue };
             let Some(mut first) = milestones::rmd_first_year(person.birth) else { continue };
@@ -1035,8 +1118,7 @@ impl UsRules {
             if held <= 0.0 {
                 continue;
             }
-            // The IRAs' total is reduced first, then the plan accounts' (§5.3).
-            let used = taken.get_mut(owner).map_or(0.0, |t| {
+            let used = taken_ira.get_mut(owner).map_or(0.0, |t| {
                 let used = t.min(total);
                 *t -= used;
                 used
@@ -1045,7 +1127,7 @@ impl UsRules {
             out.extend(iras.iter().map(|a| (a.id.clone(), total * a.balance / held)));
         }
         for (owner, id, amount) in plan_amounts {
-            let used = taken.get_mut(owner).map_or(0.0, |t| {
+            let used = taken_plan.get_mut(owner).map_or(0.0, |t| {
                 let used = t.min(amount);
                 *t -= used;
                 used

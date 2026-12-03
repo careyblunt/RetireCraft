@@ -4,19 +4,23 @@
 
 use std::collections::BTreeMap;
 
-use retirecraft_core::model::account::Role;
+use retirecraft_core::model::account::{Contribution, ContributionRule, Role};
+use retirecraft_core::model::event::{Effect, Event, EventCategory, PlannedProperty};
+use retirecraft_core::model::plan::Plan;
+use retirecraft_core::model::stream::{GrowthRule, StreamBoundary};
 use retirecraft_core::{
-    AccountView, Character, IncomeBreakdown, PackData, PackState, PeriodCtx, PropertySale, PropertyUse, Rules,
-    YearMonth,
+    AccountView, Character, ContributionRequest, IncomeBreakdown, Jurisdiction, PackData, PackEffects, PackState,
+    PeriodCtx, PropertySale, PropertyUse, Rules, YearMonth,
 };
-use retirecraft_juris_us::UsRules;
-use retirecraft_juris_us::kinds::TRAD_IRA;
+use retirecraft_juris_us::kinds::{HSA, ROTH_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA};
 use retirecraft_juris_us::rules::{
-    CAPITAL_LOSS_CARRY_HALVED, NO_COST_BASIS, PROPERTY_BASIS_NOT_STEPPED_UP, STUB_YEAR_PRORATED, YEAR_TO_DATE_IGNORED,
+    CAPITAL_LOSS_CARRY_HALVED, NO_COST_BASIS, PROPERTY_BASIS_NOT_STEPPED_UP, STUB_YEAR_PRORATED, UsEffects,
+    YEAR_TO_DATE_IGNORED, YEAR_TO_DATE_INCONSISTENT, YEAR_TO_DATE_NOT_ASKED, YEAR_TO_DATE_OVER_LIMIT,
 };
+use retirecraft_juris_us::{UsPack, UsRules};
 use serde_json::{Value, json};
 
-use crate::support::{Who, ctx, household, joint, person, plan, rules, single};
+use crate::support::{Who, account, ctx, figures, household, joint, person, plan, rules, single};
 
 fn income(parts: &[(&str, Character, f64)]) -> IncomeBreakdown {
     let mut by_person: BTreeMap<String, BTreeMap<Character, f64>> = BTreeMap::new();
@@ -272,7 +276,7 @@ fn stub_rules(ytd: Option<Value>, birth: (i32, u8, u8)) -> UsRules {
 }
 
 fn stub_ctx<'a>(alive: &'a [String], state: &'a PackState) -> PeriodCtx<'a> {
-    PeriodCtx { fraction: 0.5, ..ctx(2026, alive, state) }
+    PeriodCtx { fraction: 0.5, start: YearMonth { year: 2026, month: 7 }, ..ctx(2026, alive, state) }
 }
 
 #[test]
@@ -287,7 +291,8 @@ fn a_stub_year_with_year_to_date_facts_uses_the_whole_years_figures_with_them_co
 
     let with = stub_rules(Some(json!({ "pensions_and_withdrawals": 40_000.0 })), (1980, 6, 15));
     let state = with.initial_state();
-    // 40,000 so far + 40,000 in the plan = 80,000 on the whole year's figures: 8,770 (single, 2026).
+    // 40,000 so far + 40,000 in the plan = 80,000 on the whole year's figures. Standard deduction
+    // 16,100 (§3.4), so TI = 63,900; tax = 5,800 + 22% × (63,900 − 50,400) = 5,800 + 2,970 = 8,770.
     assert!(close(with.tax(&stub_ctx(&who, &state), &pension).total, 8_770.0));
     assert!(!with.entitlement_streams().warnings.iter().any(|w| w.code == STUB_YEAR_PRORATED));
     // Tax already paid comes off: 8,770 − 3,000 = 5,770, and the lines still add up.
@@ -321,8 +326,10 @@ fn year_to_date_distributions_reduce_the_stub_years_required_distribution_and_sa
     let whole = required(None);
     assert!(whole > 1_000.0);
     // §5.3, §9 Q12: the year's amount less what was taken.
-    assert!(close(required(Some(json!({ "required_distributions_taken": 1_000.0 }))), whole - 1_000.0));
-    assert!(close(required(Some(json!({ "required_distributions_taken": 1.0e9 }))), 0.0));
+    assert!(close(required(Some(json!({ "ira_distributions_taken": 1_000.0 }))), whole - 1_000.0));
+    assert!(close(required(Some(json!({ "ira_distributions_taken": 1.0e9 }))), 0.0));
+    // Plan distributions satisfy only the plan's requirement, not the IRA's.
+    assert!(close(required(Some(json!({ "plan_distributions_taken": 1.0e9 }))), whole));
 }
 
 #[test]
@@ -365,4 +372,213 @@ fn a_loss_carried_in_from_before_the_plan_is_used_in_its_first_year() {
     assert!(tax(&rules, &state, 2026, &["ann"], &parts) < tax(&plain, &plain.initial_state(), 2026, &["ann"], &parts));
     end_year(&rules, &mut state, 2026, &["ann"], &parts);
     assert!(close(carried(&rules, &state, "ann"), 5_000.0));
+}
+
+/// Ann (born in `birth`) with `accounts`, starting July 2026, with `ytd` as her year-to-date facts.
+fn stub_plan(birth: (i32, u8, u8), accounts: Vec<Value>, ytd: Value) -> Plan {
+    let mut p = plan(&household(&[person("ann", birth)], Some("tx"), accounts, single()));
+    p.start = YearMonth { year: 2026, month: 7 };
+    if let Some(first) = p.people.first_mut() {
+        first.person.pack = PackData(json!({ "year_to_date": ytd }));
+    }
+    p
+}
+
+fn second_half() -> (YearMonth, YearMonth) {
+    (YearMonth { year: 2026, month: 7 }, YearMonth { year: 2026, month: 12 })
+}
+
+fn view<'a>(id: &'a String, owner: &'a String, kind: &'a String, pack: &'a PackData) -> AccountView<'a> {
+    AccountView { id, owner, kind, role: Role::Other, balance: 0.0, cost_basis: None, pack }
+}
+
+#[test]
+fn year_to_date_hsa_contributions_are_counted_against_the_whole_years_limit() {
+    // §11.6: self-only, 2026: $4,400 for twelve months of coverage. With $2,000 paid before the plan
+    // starts in July, the room is 4,400 − 2,000 = 2,400, not the six months' 2,200 less 2,000.
+    let hsa = account("h", "ann", HSA, "HealthWrapper", 0.0, json!({ "coverage": "self_only", "hdhp_coverage": true }));
+    let r = rules(&stub_plan((1981, 5, 1), vec![hsa], json!({ "hsa_contributions": 2_000.0 })));
+    let (id, owner, kind, pack) = ("h".to_owned(), "ann".to_owned(), HSA.to_owned(), PackData::default());
+    let state = r.initial_state();
+    let who = alive(&["ann"]);
+    let max =
+        r.contribution_maximum(&stub_ctx(&who, &state), &income(&[]), &view(&id, &owner, &kind, &pack), second_half());
+    assert!(max.is_some_and(|m| close(m, 2_400.0)), "{max:?}");
+}
+
+#[test]
+fn a_flat_contribution_in_a_stub_year_is_scaled_by_the_periods_fraction_for_the_maximum() {
+    // §11.8: a flat $12,000 a year to one 401(k), for the half year the plan covers: 6,000, as the
+    // core scales it. A PackMaximum 401(k) beside it has 24,500 − 6,000 = 18,500 of the year's limit.
+    let accounts = vec![
+        account("k", "ann", TRAD_401K, "PreTaxPension", 0.0, json!({})),
+        account("s", "ann", TRAD_401K, "PreTaxPension", 0.0, json!({})),
+    ];
+    let mut p = stub_plan((1981, 5, 1), accounts, json!({}));
+    for (id, rule) in [
+        ("k", ContributionRule::FlatAmount { amount: 12_000.0, growth: GrowthRule::None }),
+        ("s", ContributionRule::PackMaximum),
+    ] {
+        if let Some(a) = p.accounts.iter_mut().find(|a| a.account.id == id) {
+            a.policy.contributions.push(Contribution {
+                id: id.to_owned(),
+                name: id.to_owned(),
+                rule,
+                start: StreamBoundary::PlanStart,
+                end: StreamBoundary::PlanEnd,
+            });
+        }
+    }
+    let r = rules(&p);
+    let (id, owner, kind, pack) = ("s".to_owned(), "ann".to_owned(), TRAD_401K.to_owned(), PackData::default());
+    let state = r.initial_state();
+    let who = alive(&["ann"]);
+    let pay = income(&[("ann", Character::Earnings, 100_000.0)]);
+    let max = r.contribution_maximum(&stub_ctx(&who, &state), &pay, &view(&id, &owner, &kind, &pack), second_half());
+    assert!(max.is_some_and(|m| close(m, 18_500.0)), "{max:?}");
+}
+
+#[test]
+fn wages_to_date_let_an_ira_contribution_in_a_period_with_no_earnings() {
+    // §11.4: an IRA contribution is within pay. Ann earned 30,000 before the plan started and has
+    // none after, so 5,000 is within pay; with no year-to-date wages nothing is.
+    let paid = |ytd: Value| {
+        let ira = account("i", "ann", ROTH_IRA, "TaxFreeWrapper", 0.0, json!({}));
+        let r = rules(&stub_plan((1981, 5, 1), vec![ira], ytd));
+        let (id, owner, kind, pack) = ("i".to_owned(), "ann".to_owned(), ROTH_IRA.to_owned(), PackData::default());
+        let state = r.initial_state();
+        let who = alive(&["ann"]);
+        let request =
+            ContributionRequest { account: id.clone(), employee: 5_000.0, employer: 0.0, months: second_half() };
+        let out = r.contribute(&stub_ctx(&who, &state), &income(&[]), &[view(&id, &owner, &kind, &pack)], &[request]);
+        out.first().map_or(0.0, |o| o.to_pot)
+    };
+    assert!(close(paid(json!({ "earnings": 30_000.0 })), 5_000.0));
+    assert!(close(paid(json!({})), 0.0));
+}
+
+#[test]
+fn year_to_date_facts_that_cannot_be_right_or_leave_a_limit_unseeded_say_so() {
+    let simple = account("s", "ann", SIMPLE_IRA, "PreTaxPension", 0.0, json!({}));
+    let r = rules(&stub_plan(
+        (1981, 5, 1),
+        vec![simple],
+        // Under 50, so no catch-up: 30,000 is over the 24,500 limit. 3,000 of distributions are more
+        // than the 1,000 of withdrawals given.
+        json!({ "pre_tax_deferrals": 30_000.0, "ira_distributions_taken": 3_000.0, "pensions_and_withdrawals": 1_000.0 }),
+    ));
+    let warnings = r.entitlement_streams().warnings;
+    let has = |code: &str| warnings.iter().any(|w| w.code == code);
+    assert!(has(YEAR_TO_DATE_OVER_LIMIT), "{warnings:?}");
+    assert!(has(YEAR_TO_DATE_NOT_ASKED));
+    assert!(has(YEAR_TO_DATE_INCONSISTENT));
+}
+
+#[test]
+fn a_joint_carry_forward_is_entered_once_and_split_between_the_two() {
+    let mut h = household(&[person("ann", (1975, 2, 1)), person("ben", (1978, 9, 9))], Some("ca"), Vec::new(), joint());
+    let set = |h: &mut retirecraft_core::model::household::Household, who: usize, amount: f64| {
+        if let Some(p) = h.people.get_mut(who) {
+            p.pack = PackData(json!({ "capital_loss_carryforward": amount }));
+        }
+    };
+    set(&mut h, 0, 8_000.0);
+    assert!(UsPack::new().validate(&plan(&h), &figures()).is_empty());
+    let rules = rules(&plan(&h));
+    let mut state = rules.initial_state();
+    assert!(close(carried(&rules, &state, "ann"), 4_000.0) && close(carried(&rules, &state, "ben"), 4_000.0));
+    let both = alive(&["ann", "ben"]);
+    let changes = rules.on_death(&ctx(2026, &both, &state), &"ben".to_owned(), &[]);
+    rules.apply(&mut state, &changes.effects);
+    assert!(close(carried(&rules, &state, "ann"), 4_000.0), "the survivor keeps half");
+    assert!(changes.warnings.iter().any(|w| w.code == CAPITAL_LOSS_CARRY_HALVED && w.data["lost"] == 4_000.0));
+
+    set(&mut h, 1, 1_000.0);
+    let found = UsPack::new().validate(&plan(&h), &figures());
+    assert!(found.iter().any(|i| i.code == "us.capital_loss_carryforward_entered_twice"
+        && i.path == "people[1].person.pack.capital_loss_carryforward"));
+}
+
+#[test]
+fn a_step_up_warning_covers_a_property_bought_by_an_event() {
+    let mut p =
+        plan(&household(&[person("ann", (1960, 6, 15)), person("ben", (1962, 2, 2))], Some("ca"), Vec::new(), joint()));
+    p.events.push(Event {
+        id: "buy".to_owned(),
+        name: "Buy".to_owned(),
+        category: EventCategory::Debt,
+        about: None,
+        start: StreamBoundary::Date(YearMonth { year: 2028, month: 1 }),
+        end: None,
+        effects: vec![Effect::BuyProperty {
+            property: PlannedProperty {
+                id: "cabin".to_owned(),
+                name: "Cabin".to_owned(),
+                usage: PropertyUse::Other,
+                owners: vec![("ann".to_owned(), 0.5), ("ben".to_owned(), 0.5)],
+                growth: GrowthRule::None,
+                pack: PackData::default(),
+            },
+            price: 100_000.0,
+            costs: 0.0,
+            from: None,
+            loan: None,
+        }],
+        note: String::new(),
+    });
+    let rules = rules(&p);
+    let state = rules.initial_state();
+    let both = alive(&["ann", "ben"]);
+    let changes = rules.on_death(&ctx(2030, &both, &state), &"ben".to_owned(), &[]);
+    assert!(changes.warnings.iter().any(|w| w.code == PROPERTY_BASIS_NOT_STEPPED_UP && w.data["property"] == "cabin"));
+}
+
+#[test]
+fn only_some_people_with_year_to_date_facts_leaves_the_stub_prorated_and_names_who_is_missing() {
+    let mut p = plan(&household(
+        &[person("ann", (1980, 6, 15)), person("ben", (1981, 6, 15))],
+        Some("ca"),
+        Vec::new(),
+        single(),
+    ));
+    p.start = YearMonth { year: 2026, month: 7 };
+    if let Some(first) = p.people.first_mut() {
+        first.person.pack = PackData(json!({ "year_to_date": {} }));
+    }
+    let warnings = rules(&p).entitlement_streams().warnings;
+    let stub = warnings.iter().find(|w| w.code == STUB_YEAR_PRORATED);
+    assert!(stub.is_some_and(|w| w.data["year_to_date_missing"] == json!(["ben"])), "{warnings:?}");
+}
+
+#[test]
+fn tax_paid_above_the_years_tax_leaves_nothing_to_pay_and_no_refund() {
+    let r = stub_rules(Some(json!({ "federal_tax_paid": 50_000.0 })), (1980, 6, 15));
+    let state = r.initial_state();
+    let who = alive(&["ann"]);
+    let result = r.tax(&stub_ctx(&who, &state), &income(&[("ann", Character::PensionTaxable, 40_000.0)]));
+    assert!(close(result.total, 0.0), "{}", result.total);
+    assert!(close(result.lines.iter().map(|l| l.amount).sum::<f64>(), 0.0));
+}
+
+#[test]
+fn on_a_joint_return_a_barred_spouse_leaves_250000_and_takes_no_new_exclusion() {
+    let rules = rules_for(&[person("ann", (1960, 6, 15)), person("ben", (1962, 2, 2))], joint());
+    let mut state = rules.initial_state();
+    rules.apply(
+        &mut state,
+        &PackEffects::new(UsEffects { exclusion_year: vec![("ben".to_owned(), 2026)], ..UsEffects::default() }),
+    );
+    let who = alive(&["ann", "ben"]);
+    let owners = [("ann", 0.5), ("ben", 0.5)];
+    let sale = rules.property_sale(&ctx(2027, &who, &state), &main_home(&owners, 700_000.0, Some(1.0), json!({})));
+    // §121(b)(2): Ben is barred, so only Ann's 250,000 applies: 700,000 − 250,000 = 450,000, half each.
+    assert!(close(taxed(&sale, "ann"), 225_000.0) && close(taxed(&sale, "ben"), 225_000.0), "{:?}", sale.parts);
+    rules.apply(&mut state, &sale.effects);
+    let view = rules.state_view(&state);
+    let years: Vec<(&str, f64)> = view
+        .iter()
+        .filter(|l| l.label_key == "Tax year of the last main-home exclusion")
+        .filter_map(|l| Some((l.person.as_deref()?, l.value)))
+        .collect();
+    assert!(years.contains(&("ann", 2027.0)) && years.contains(&("ben", 2026.0)), "{years:?}");
 }

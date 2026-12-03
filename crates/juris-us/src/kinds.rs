@@ -118,8 +118,11 @@ pub const YTD_SOCIAL_SECURITY: &str = "social_security";
 pub const YTD_OTHER: &str = "other_income";
 /// In `year_to_date`: federal income tax already paid or withheld this year.
 pub const YTD_TAX_PAID: &str = "federal_tax_paid";
-/// In `year_to_date`: required minimum distributions already taken this year.
-pub const YTD_DISTRIBUTIONS: &str = "required_distributions_taken";
+/// In `year_to_date`: IRA distributions already taken this year, which count toward the IRA
+/// required distribution.
+pub const YTD_IRA_DISTRIBUTIONS: &str = "ira_distributions_taken";
+/// In `year_to_date`: distributions from 401(k), 403(b) and 457(b) plans already taken this year.
+pub const YTD_PLAN_DISTRIBUTIONS: &str = "plan_distributions_taken";
 /// In `year_to_date`: pre-tax 401(k) or 403(b) deferrals so far this year.
 pub const YTD_PRE_TAX_DEFERRALS: &str = "pre_tax_deferrals";
 /// In `year_to_date`: Roth 401(k) or 403(b) deferrals so far this year.
@@ -312,7 +315,8 @@ pub fn person_fields() -> FieldSet {
                 CAPITAL_LOSS_CARRYFORWARD,
                 "Capital loss carried forward to the plan's first year",
                 money(),
-                "A net capital loss from earlier years that your last tax return carries forward, as a positive                  amount. On a joint return, enter the couple's amount once, for either of you.",
+                "A net capital loss from earlier years that your last tax return carries forward, as a positive \
+                amount. On a joint return, enter the couple's amount once, for either of you.",
             ),
             FieldSpec {
                 name: YEAR_TO_DATE,
@@ -398,11 +402,18 @@ fn year_to_date_fields() -> FieldSet {
                  the year's tax.",
             ),
             field(
-                YTD_DISTRIBUTIONS,
-                "Required distributions taken so far this year",
+                YTD_IRA_DISTRIBUTIONS,
+                "IRA distributions taken so far this year",
                 money(),
-                "The required minimum distributions already taken this year. They reduce the year's \
-                 requirement; list the taxable part again under pensions and withdrawals.",
+                "What you have already taken from your IRAs this year. It reduces the year's required \
+                distribution from your IRAs; list the taxable part again under pensions and withdrawals.",
+            ),
+            field(
+                YTD_PLAN_DISTRIBUTIONS,
+                "401(k), 403(b) and 457(b) distributions taken so far",
+                money(),
+                "What you have already taken from your workplace plans this year. It reduces the year's \
+                required distribution from them; list the taxable part again under pensions and withdrawals.",
             ),
             field(
                 YTD_PRE_TAX_DEFERRALS,

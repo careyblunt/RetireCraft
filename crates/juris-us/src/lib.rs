@@ -237,12 +237,36 @@ impl UsPack {
             collect(read(&property_fields, &p.pack, &format!("properties[{i}].pack")));
         }
         facts.properties = plan.properties.iter().map(|p| (p.id.clone(), p.owners.clone())).collect();
+        facts.properties.extend(plan.events.iter().flat_map(|e| &e.effects).filter_map(|effect| match effect {
+            Effect::BuyProperty { property, .. } => Some((property.id.clone(), property.owners.clone())),
+            _ => None,
+        }));
         for (at, pack) in bought_property_facts(plan) {
             collect(read(&property_fields, pack, &at));
         }
 
         let mut initial = UsState::default();
-        initial.loss_carry.extend(carry_in.into_iter().filter(|(_, c)| *c > 0.0));
+        // us.md §13.1: a joint return's carry-forward is kept half for each of the two, so the
+        // couple's amount is entered once and split.
+        if filing == FilingStatus::MarriedFilingJointly {
+            if let Some((second, _)) = carry_in.get(1) {
+                let at = plan.people.iter().position(|p| p.person.id == *second).unwrap_or(0);
+                problems.push(issue(
+                    "capital_loss_carryforward_entered_twice",
+                    &format!("people[{at}].person.pack.capital_loss_carryforward"),
+                    "On a joint return the capital loss carried forward is the couple's: enter it once, for either \
+                    person"
+                        .to_owned(),
+                ));
+            }
+            let total: f64 = carry_in.iter().map(|(_, c)| c.max(0.0)).sum();
+            let each = total / plan.people.len().max(1) as f64;
+            if each > 0.0 {
+                initial.loss_carry.extend(plan.people.iter().map(|p| (p.person.id.clone(), each)));
+            }
+        } else {
+            initial.loss_carry.extend(carry_in.into_iter().filter(|(_, c)| *c > 0.0));
+        }
         let mut notes = RunNotes { year_to_date_ignored: notes_ignored, ..RunNotes::default() };
         let mut rmd_due_first_year = false;
         for (i, a) in plan.accounts.iter().enumerate() {
@@ -664,7 +688,8 @@ fn year_to_date_of(g: &schema::Fields) -> YearToDate {
         benefits: n(kinds::YTD_SOCIAL_SECURITY),
         other: n(kinds::YTD_OTHER),
         tax_paid: n(kinds::YTD_TAX_PAID),
-        distributions: n(kinds::YTD_DISTRIBUTIONS),
+        ira_distributions: n(kinds::YTD_IRA_DISTRIBUTIONS),
+        plan_distributions: n(kinds::YTD_PLAN_DISTRIBUTIONS),
         pre_tax_deferrals: n(kinds::YTD_PRE_TAX_DEFERRALS),
         roth_deferrals: n(kinds::YTD_ROTH_DEFERRALS),
         ira_deducted: n(kinds::YTD_IRA_DEDUCTIBLE),
