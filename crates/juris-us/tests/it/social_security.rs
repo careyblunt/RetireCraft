@@ -336,7 +336,8 @@ fn ira_magi_sees_social_security_taxed_on_income_after_deferrals() {
     // 7,500; taxable = min(17,000, 0.85 × 6,000 + min(7,500, 4,500)) = 5,100 + 4,500 = 9,600
     // (§12.7). AGI = 30,000 + 9,600 = $39,600, and the IRA MAGI is the same, with no IRA deduction
     // to add back (§11.4). Working §86 on the gross $40,000 first gives P = 50,000, taxable
-    // 0.85 × 16,000 + 4,500 = 18,100, and 40,000 + 18,100 − 10,000 = $48,100.
+    // min(0.85 × 20,000, 0.85 × 16,000 + 4,500) = min(17,000, 18,100) = 17,000, capped at 85% of
+    // B (§12.7 [S47 §86(a)(2)]), and 40,000 + 17,000 − 10,000 = $47,000.
     let r = rules(&plan(&household(&[person("ann", (1980, 6, 15))], Some("tx"), Vec::new(), single())));
     let mut held = UsState::default();
     held.ledger
