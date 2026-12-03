@@ -207,10 +207,10 @@ impl UsPack {
                 facts.active_participant.insert(p.person.id.clone(), active);
             }
             // us.md §13.1: a loss carried in from before the plan.
-            if let Some(carry) = person.as_ref().and_then(|f| f.number(kinds::CAPITAL_LOSS_CARRYFORWARD)) {
-                if carry > 0.0 {
-                    carry_in.push((p.person.id.clone(), carry));
-                }
+            if let Some(carry) =
+                person.as_ref().and_then(|f| f.number(kinds::CAPITAL_LOSS_CARRYFORWARD)).filter(|c| *c > 0.0)
+            {
+                carry_in.push((p.person.id.clone(), carry));
             }
             // docs/07 §7.7, us.md §3.8: what the first year has already brought.
             if let Some(Read::Group(g)) = person.as_ref().and_then(|f| f.0.get(YEAR_TO_DATE)) {
