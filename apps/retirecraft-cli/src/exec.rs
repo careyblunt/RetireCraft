@@ -88,11 +88,11 @@ fn merge_saved(result: &mut Value, saved: Value) {
     let (Value::Object(map), Value::Object(saved)) = (result, saved) else { return };
     let mut nested = serde_json::Map::new();
     for (key, value) in saved {
-        if key == "warnings" {
-            if let (Some(Value::Array(own)), Value::Array(more)) = (map.get_mut("warnings"), &value) {
-                own.extend(more.iter().cloned());
-                continue;
-            }
+        if key == "warnings"
+            && let (Some(Value::Array(own)), Value::Array(more)) = (map.get_mut("warnings"), &value)
+        {
+            own.extend(more.iter().cloned());
+            continue;
         }
         // What the operation itself returned under that name is not overwritten: the save goes under `save`.
         if map.contains_key(&key) && key != "warnings" {
