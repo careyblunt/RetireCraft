@@ -164,7 +164,7 @@ impl<'a> BandBar<'a> {
     }
 
     /// Tier `index`'s numbers; `None` past the last tier.
-    pub fn reading(&self, index: usize) -> Option<TierReading<'a>> {
+    pub fn readout(&self, index: usize) -> Option<TierReading<'a>> {
         let tier = self.tiers.get(index)?;
         let (ranges, _) = self.ranges();
         let (from, to, open) = *ranges.get(index)?;
@@ -183,7 +183,7 @@ impl<'a> BandBar<'a> {
 
     /// Every tier, for the "show as table" view.
     pub fn table(&self) -> Vec<TierReading<'a>> {
-        (0..self.len()).filter_map(|i| self.reading(i)).collect()
+        (0..self.len()).filter_map(|i| self.readout(i)).collect()
     }
 
     /// The bar in numbers.

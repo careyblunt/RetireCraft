@@ -22,8 +22,11 @@ pub struct Binned {
     pub counts: Vec<f64>,
 }
 
+/// The most bins [`bin_values`] makes, whatever it is asked for.
+pub const MAX_BINS: usize = 10_000;
+
 /// Sorts `values` into `bins` bins of equal width from the lowest value to the highest, which falls in the last bin.
-/// Values that are not [`drawable`] are left out. No values or no bins give none; values that are all equal fill one
+/// Asking for more than [`MAX_BINS`] gives that many. Values that are not [`drawable`] are left out. No values or no bins give none; values that are all equal fill one
 /// bin one wide.
 pub fn bin_values(values: &[f64], bins: usize) -> Binned {
     let usable: Vec<f64> = values.iter().copied().filter(|v| drawable(*v)).collect();
@@ -32,6 +35,7 @@ pub fn bin_values(values: &[f64], bins: usize) -> Binned {
     if usable.is_empty() || bins == 0 {
         return Binned::default();
     }
+    let bins = bins.min(MAX_BINS);
     let (bins, width) = if high > low { (bins, (high - low) / bins as f64) } else { (1, 1.0) };
     let mut counts = vec![0.0; bins];
     for v in usable {
@@ -103,19 +107,24 @@ impl<'a> Histogram<'a> {
         (0..self.len()).map(|i| self.count(i)).sum()
     }
 
-    /// Bin `index`'s numbers; `None` past the last bin.
-    pub fn bin(&self, index: usize) -> Option<Bin> {
+    /// Bin `index`'s numbers, for a readout; `None` past the last bin.
+    pub fn readout(&self, index: usize) -> Option<Bin> {
+        self.bin_of(index, self.total())
+    }
+
+    fn bin_of(&self, index: usize, total: f64) -> Option<Bin> {
         let from = *self.edges.get(index)?;
         let to = *self.edges.get(index + 1)?;
         (index < self.len()).then(|| {
-            let (count, total) = (self.count(index), self.total());
+            let count = self.count(index);
             Bin { index, from, to, count, share: (total > 0.0).then(|| count / total) }
         })
     }
 
     /// Every bin, for the "show as table" view.
     pub fn table(&self) -> Vec<Bin> {
-        (0..self.len()).filter_map(|i| self.bin(i)).collect()
+        let total = self.total();
+        (0..self.len()).filter_map(|i| self.bin_of(i, total)).collect()
     }
 
     /// The histogram in numbers.
@@ -139,7 +148,16 @@ impl<'a> Histogram<'a> {
     ) -> PlotLayout {
         let high = (0..self.len()).map(|i| self.count(i)).fold(0.0, f64::max);
         let p = plan(painter, rect, style, (0.0, high), value_label, &[]);
-        PlotLayout { plot: p.plot, low: p.low, high: p.high, ticks: p.ticks, periods: self.len(), slots: true }
+        // Counts that are whole numbers get grid lines on whole numbers.
+        let whole = (0..self.len()).all(|i| self.count(i).fract() == 0.0);
+        let ticks = if whole {
+            let kept: Vec<f64> = p.ticks.iter().copied().filter(|t| t.fract() == 0.0).collect();
+            if kept.len() >= 2 { kept } else { vec![0.0, high.ceil().max(1.0)] }
+        } else {
+            p.ticks
+        };
+        let top = ticks.last().copied().unwrap_or(0.0).max(p.high);
+        PlotLayout { plot: p.plot, low: p.low, high: top, ticks, periods: self.len(), slots: true }
     }
 
     /// Paints the histogram into `rect`, with the count axis's text written by `value_label` and the bins' edges by

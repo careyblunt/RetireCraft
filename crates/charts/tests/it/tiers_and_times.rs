@@ -107,3 +107,17 @@ fn timeline_items_come_in_time_order_inside_the_plot_and_are_found_by_position()
         assert!(timeline.item_rect(&layout, &style, entries.len()).is_none());
     });
 }
+
+#[test]
+fn a_very_long_row_name_does_not_squeeze_the_plot_away() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let long = "a very long row name ".repeat(30);
+    let items = [Item { label: "i", start: 1.0, end: None }];
+    let rows = [Row { label: &long, items: &items }];
+    let timeline = Timeline::new(&rows);
+    with_painter(|p| {
+        let layout = timeline.paint(p, rect(), &style, &|v| format!("{v}"), Some(0));
+        assert!(layout.plot.width() >= rect().width() / 2.0, "plot {:?}", layout.plot);
+    });
+    assert_eq!(timeline.readout(0).unwrap().label, "i");
+}

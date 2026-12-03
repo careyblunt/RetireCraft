@@ -156,6 +156,13 @@ fn frame(
 }
 
 impl StackedArea<'_> {
+    /// The segments of series `series` that are drawn, each named by the period it starts at (it runs to the next):
+    /// those with a value at both ends. A period with no value leaves a gap, not a wedge down to the pile's top.
+    pub fn drawn_segments(&self, series: usize) -> Vec<usize> {
+        let Some(s) = self.series.get(series) else { return Vec::new() };
+        (1..self.len()).filter(|i| s.at(i - 1).is_some() && s.at(*i).is_some()).map(|i| i - 1).collect()
+    }
+
     /// Paints the area into `rect`, with the value axis's text written by `value_label`, and a marker on period
     /// `selected`.
     pub fn paint(
@@ -173,9 +180,9 @@ impl StackedArea<'_> {
         let (all, _) = stacks(self.series, self.len());
         let at = |i: usize, s: usize| all.get(i).and_then(|stack| stack.get(s)).copied();
         for s in 0..self.series.len() {
-            for i in 1..self.len() {
-                let (Some(a), Some(b)) = (at(i - 1, s), at(i, s)) else { continue };
-                let (x0, x1) = (layout.x(i - 1), layout.x(i));
+            for i in self.drawn_segments(s) {
+                let (Some(a), Some(b)) = (at(i, s), at(i + 1, s)) else { continue };
+                let (x0, x1) = (layout.x(i), layout.x(i + 1));
                 let corners = [
                     pos2(x0, layout.y(a.low)),
                     pos2(x1, layout.y(b.low)),
@@ -184,12 +191,26 @@ impl StackedArea<'_> {
                 ];
                 fill_polygon(painter, &corners, style.fill(s), style.pattern(s), style.edge(s), style);
             }
+            // Each run of periods with a value is its own pair of edges, so a gap shows as a gap.
             let edge = PathStroke::new(style.grid_width, style.edge(s));
-            let line = |pick: fn(&crate::stacked::Slice) -> f64| -> Vec<Pos2> {
-                (0..self.len()).filter_map(|i| at(i, s).map(|sl| pos2(layout.x(i), layout.y(pick(&sl))))).collect()
-            };
-            painter.add(Shape::line(line(|s| s.high), edge.clone()));
-            painter.add(Shape::line(line(|s| s.low), edge));
+            let present = |i: usize| self.series.get(s).and_then(|series| series.at(i)).is_some();
+            let mut run: Vec<usize> = Vec::new();
+            for i in 0..=self.len() {
+                if i < self.len() && present(i) {
+                    run.push(i);
+                    continue;
+                }
+                if run.len() > 1 {
+                    for pick in [|sl: &Slice| sl.high, |sl: &Slice| sl.low] {
+                        let pts: Vec<Pos2> = run
+                            .iter()
+                            .filter_map(|k| at(*k, s).map(|sl| pos2(layout.x(*k), layout.y(pick(&sl)))))
+                            .collect();
+                        painter.add(Shape::line(pts, edge.clone()));
+                    }
+                }
+                run.clear();
+            }
         }
         if let Some(index) = selected.filter(|i| *i < self.len()) {
             let x = layout.x(index);

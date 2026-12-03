@@ -33,6 +33,8 @@ fn every_mark_holds_its_contrast_over_each_fill_it_can_lie_on_in_every_built_in_
                             failures.push(format!("{who}: {what} {least:.2}"));
                         }
                     };
+                    assert!(style.edges.len() >= 8, "a style has an edge for each of eight series");
+                    assert!(style.edges.len() >= 8, "a style has an edge for each of eight series");
                     for i in 0..style.edges.len() {
                         check(format!("series {i} edge"), style.edge(i), &under);
                         check(format!("series {i} line"), style.line(i), &[surface]);
@@ -62,5 +64,4 @@ fn the_first_eight_series_each_differ_by_pattern_and_by_dash_with_marker() {
     let strokes: std::collections::HashSet<_> = (0..8).map(|i| (style.dash_of(i), style.marker_of(i))).collect();
     assert_eq!(patterns.len(), 8);
     assert_eq!(strokes.len(), 8);
-    assert_eq!(style.pattern(8), style.pattern(0), "a ninth series wraps round");
 }

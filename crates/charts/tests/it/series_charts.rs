@@ -188,3 +188,50 @@ fn any_input_paints_without_panicking() {
         }
     });
 }
+
+#[test]
+fn a_missing_value_leaves_a_gap_in_an_area_not_a_wedge() {
+    let pos = [5.0, 5.0, 5.0];
+    let neg = [-3.0, f64::NAN, -3.0];
+    let series = [Series { label: "pos", values: &pos }, Series { label: "neg", values: &neg }];
+    let names = labels(3);
+    let area = StackedArea::new(&names, &series);
+    assert_eq!(area.drawn_segments(0), [0, 1]);
+    assert!(area.drawn_segments(1).is_empty(), "no segment of the series with a gap reaches over it");
+    assert!(area.drawn_segments(9).is_empty());
+}
+
+#[test]
+fn a_point_standing_alone_on_a_crowded_line_still_gets_its_marker() {
+    // 200 periods in a narrow plot: markers are thinned, but an isolated point has no line to show it.
+    let values: Vec<f64> = (0..200).map(|i| if i % 7 == 3 { f64::from(i) } else { f64::NAN }).collect();
+    let series = [Series { label: "s", values: &values }];
+    let names = labels(200);
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let line = Line::new(&names, &series);
+    with_painter(|p| {
+        let layout =
+            line.layout(p, Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 200.0)), &style, &|v| format!("{v}"));
+        let marked = line.marked(&layout, &style, 0);
+        let isolated: Vec<usize> = (0..200).filter(|i| i % 7 == 3).collect();
+        assert!(isolated.iter().all(|i| marked.contains(i)), "{marked:?}");
+        assert!(line.marked(&layout, &style, 5).is_empty());
+    });
+}
+
+#[test]
+fn a_huge_bin_count_is_capped_and_whole_counts_get_whole_ticks() {
+    let binned = bin_values(&[1.0, 2.0, 3.0], usize::MAX);
+    assert!(binned.counts.len() <= retirecraft_charts::histogram::MAX_BINS);
+    assert_eq!(binned.counts.iter().sum::<f64>(), 3.0);
+    let (edges, counts) = ([0.0, 1.0, 2.0, 3.0], [1.0, 2.0, 1.0]);
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    with_painter(|p| {
+        let h = Histogram::new(&edges, &counts);
+        let layout = h.layout(p, rect(), &style, &|v| format!("{v}"));
+        assert!(layout.ticks.iter().all(|t| t.fract() == 0.0), "{:?}", layout.ticks);
+        assert!(layout.high >= 2.0);
+        assert_eq!(h.readout(1).unwrap().count, 2.0);
+        assert!(h.readout(3).is_none());
+    });
+}

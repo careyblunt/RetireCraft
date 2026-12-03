@@ -71,6 +71,20 @@ impl<'a> Line<'a> {
         crate::data::summary(self.labels, self.series, false)
     }
 
+    /// The periods of series `series` that get a marker: every point not crowded by the one before it, and every
+    /// point that stands alone between gaps (which would otherwise be invisible).
+    pub fn marked(&self, layout: &PlotLayout, style: &ChartStyle, series: usize) -> Vec<usize> {
+        let Some(s) = self.series.get(series) else { return Vec::new() };
+        let step = layout.plot.width() / self.len().saturating_sub(1).max(1) as f32;
+        let stride = ((style.marker_radius() * 3.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
+        (0..self.len())
+            .filter(|i| {
+                let alone = (*i == 0 || s.at(i - 1).is_none()) && s.at(i + 1).is_none();
+                s.at(*i).is_some() && (i % stride == 0 || alone)
+            })
+            .collect()
+    }
+
     /// Paints the lines into `rect`, with the value axis's text written by `value_label`, and a marker on period
     /// `selected`.
     pub fn paint(
@@ -93,11 +107,6 @@ impl<'a> Line<'a> {
         paint_labels(painter, plot, style, &places);
 
         let radius = style.marker_radius();
-        // A marker on every point that is not crowded by the one before it.
-        let stride = ((radius * 3.0)
-            / (plot.width() / self.len().saturating_sub(1).max(1) as f32).max(f32::MIN_POSITIVE))
-        .ceil()
-        .max(1.0) as usize;
         for (s, series) in self.series.iter().enumerate() {
             let stroke = Stroke::new(style.line_width, style.line(s));
             // Each run of consecutive values is its own line, so a gap shows as a gap.
@@ -113,7 +122,7 @@ impl<'a> Line<'a> {
                     }
                 }
             }
-            for i in (0..self.len()).step_by(stride) {
+            for i in self.marked(&layout, style, s) {
                 if let Some(v) = series.at(i) {
                     paint_marker(painter, style.marker_of(s), pos2(layout.x(i), layout.y(v)), radius, style.line(s));
                 }

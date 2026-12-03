@@ -164,6 +164,11 @@ impl<'a> Timeline<'a> {
         all
     }
 
+    /// Entry `index`'s numbers, for a readout; `None` past the last.
+    pub fn readout(&self, index: usize) -> Option<Entry<'a>> {
+        self.entries().into_iter().nth(index)
+    }
+
     /// Every item as a table row, for the "show as table" view; the same as [`Timeline::entries`].
     pub fn table(&self) -> Vec<Entry<'a>> {
         self.entries()
@@ -213,7 +218,8 @@ impl<'a> Timeline<'a> {
         let measure = |text: String| painter.layout_no_wrap(text, style.font.clone(), style.text).size();
         let line = measure("0".to_owned()).y;
         let clear = style.clearance();
-        let gutter = self.rows.iter().map(|r| measure(r.label.to_owned()).x).fold(0.0, f32::max) + clear;
+        let gutter = (self.rows.iter().map(|r| measure(r.label.to_owned()).x).fold(0.0, f32::max) + clear)
+            .min(rect.width() / 3.0);
         let top = rect.top() + style.marker_radius();
         let bottom = rect.bottom() - line - clear;
         let rows = self.rows.len();
@@ -228,7 +234,7 @@ impl<'a> Timeline<'a> {
 
     /// Where entry `index` (as [`Timeline::entries`] numbers them) is drawn: a bar's rectangle, a point's square.
     pub fn item_rect(&self, layout: &TimelineLayout, style: &ChartStyle, index: usize) -> Option<Rect> {
-        let entry = self.entries().into_iter().nth(index)?;
+        let entry = self.readout(index)?;
         Some(entry_rect(layout, style, &entry))
     }
 
@@ -272,7 +278,7 @@ impl<'a> Timeline<'a> {
             painter.text(
                 pos2(plot.left() - style.clearance(), band.center().y),
                 Align2::RIGHT_CENTER,
-                row.label,
+                elide(painter, row.label, style, (plot.left() - rect.left() - style.clearance()).max(0.0)),
                 style.font.clone(),
                 style.text,
             );
@@ -331,4 +337,21 @@ fn entry_rect(layout: &TimelineLayout, style: &ChartStyle, entry: &Entry<'_>) ->
             vec2(style.marker_radius() * 2.0, style.marker_radius() * 2.0),
         ),
     }
+}
+
+/// `text`, cut short with an ellipsis if it is wider than `width`.
+fn elide(painter: &Painter, text: &str, style: &ChartStyle, width: f32) -> String {
+    let fits = |t: &str| painter.layout_no_wrap(t.to_owned(), style.font.clone(), style.text).size().x <= width;
+    if fits(text) {
+        return text.to_owned();
+    }
+    let mut kept: Vec<char> = text.chars().collect();
+    while !kept.is_empty() {
+        kept.pop();
+        let cut: String = kept.iter().chain(std::iter::once(&'\u{2026}')).collect();
+        if fits(&cut) {
+            return cut;
+        }
+    }
+    String::new()
 }
