@@ -1,13 +1,15 @@
 //! The US pack's compiled rules for one plan (docs/07 §6.1). Every hook is a pure function of its
 //! arguments (R3); pack state changes only through [`UsEffects`].
 //!
-//! **What this skeleton does.** Filing status, and the survivor's change to single (us.md §2); the
-//! Roth character split before 59½ (§4.4, #66); withdrawals' characters (§4.1). **What it does not
-//! do yet, and says so** (rule 15): federal and state tax (#80, #83) give no tax, with the warning
-//! [`TAX_NOT_COMPUTED`]; contribution limits, access and the 10% additional tax, required
-//! distributions, conversions and the §6.2 successions (#81) are not applied, with
-//! [`ACCOUNT_RULES_NOT_APPLIED`]; Social Security (#82) pays nothing, with
-//! [`SOCIAL_SECURITY_NOT_PAID`]. Each warning is raised once per run, with the run's other
+//! **What it does.** Filing status, and the survivor's change to single (us.md §2); the Roth
+//! character split before 59½ (§4.4, #66); withdrawals' characters (§4.1); federal income tax
+//! (§3, [`crate::federal`]), with the §72(t) additional tax on the early part of a Roth withdrawal.
+//! **What it does not do yet, and says so** (rule 15): state tax (#83) is not computed, with the
+//! warning [`STATE_TAX_NOT_COMPUTED`]; contribution limits and relief, access and the 10% additional
+//! tax on pre-tax accounts, required distributions, conversions and the §6.2 successions (#81) are
+//! not applied, with [`ACCOUNT_RULES_NOT_APPLIED`]; Social Security (#82) pays nothing, with
+//! [`SOCIAL_SECURITY_NOT_PAID`], and benefits entered as income are not taxed, with
+//! [`SOCIAL_SECURITY_NOT_TAXED`]. Each warning is raised once per run, with the run's other
 //! warnings, through `entitlement_streams`.
 //!
 //! **The #66 approach.** §72(t) charges its 10% on the part of an early withdrawal that is income,
@@ -28,6 +30,7 @@ use retirecraft_core::{
 };
 use serde_json::json;
 
+use crate::federal::{self, ReturnFigures, ReturnIncome};
 use crate::figures::YearFigures;
 use crate::kinds::{PLAN_KINDS, ROTH_KINDS};
 use crate::milestones;
@@ -37,8 +40,21 @@ use crate::schema::issue;
 /// additional tax (us.md §4.3, §4.4, §8 U1; #66).
 pub const EARLY_DISTRIBUTION: &str = "us.early_distribution";
 
-/// Raised once a run while federal and state tax are not computed (#80, #83).
-pub const TAX_NOT_COMPUTED: &str = "us.tax_not_computed";
+/// Raised once a run while state income tax is not computed (#83). Federal tax is (us.md §3).
+pub const STATE_TAX_NOT_COMPUTED: &str = "us.state_tax_not_computed";
+/// Raised once a run when a plan has income marked as Social Security, which is not yet taxed by
+/// the provisional-income rule (us.md §12.7, #82): it is left out of taxable income.
+pub const SOCIAL_SECURITY_NOT_TAXED: &str = "us.social_security_not_taxed";
+/// Raised once a run when the plan starts after January, so its first tax year is a stub whose
+/// bands, deductions and thresholds are scaled by its share of the year (us.md §3.8 "Stub period",
+/// docs/07 §7.7). The pack takes no year-to-date facts yet.
+pub const STUB_YEAR_PRORATED: &str = "us.stub_year_prorated";
+/// Raised for a period whose net capital loss is more than the $3,000 a year allows against other
+/// income: the rest is not carried forward yet (us.md §13.1).
+pub const CAPITAL_LOSS_NOT_CARRIED: &str = "us.capital_loss_not_carried_forward";
+/// Raised when a main home is sold: its gain is left out of income, since the §121 exclusion is
+/// not applied yet (us.md §13.2).
+pub const MAIN_HOME_SALE_NOT_TAXED: &str = "us.main_home_sale_not_taxed";
 /// Raised once a run while the account rules are not applied (#81).
 pub const ACCOUNT_RULES_NOT_APPLIED: &str = "us.account_rules_not_applied";
 /// Raised when a plan has Social Security, which pays nothing yet (#82).
@@ -72,6 +88,36 @@ pub struct PersonFacts {
     pub retirement: YearMonth,
     /// The month access opens at 59½ (us.md §1.2, §9 Q5).
     pub age_59_half: Option<YearMonth>,
+    /// The month they die: the month they reach their life-expectancy age, as the core counts it.
+    pub death: Option<YearMonth>,
+}
+
+impl PersonFacts {
+    /// Whether the person counts as 65 for `tax_year` (us.md §1.2): they attain 65 before the year
+    /// closes, the IRS counting an age as reached on the day before the birthday, so for 2026
+    /// someone "born before January 2, 1962" [S26; S29 lines 42a–42b]. In the year they die, only
+    /// if they were 65 at death (§2.2 [S26; S28 Schedule 1-A Part V example]).
+    pub fn counts_as_65(&self, tax_year: i32) -> bool {
+        let year = tax_year.saturating_sub(64);
+        let by_year_end =
+            self.birth.year < year || (self.birth.year == year && self.birth.month == 1 && self.birth.day == 1);
+        let at_death = match self.death {
+            Some(death) if death.year == tax_year => self.birth.month_reaching_age(65).is_some_and(|m| m <= death),
+            _ => true,
+        };
+        by_year_end && at_death
+    }
+}
+
+/// What a plan has that the run's warnings speak of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RunNotes {
+    /// A Social Security entitlement, which pays nothing yet (#82).
+    pub social_security: bool,
+    /// Income marked as Social Security (`StatePension`), which is not taxed yet (#82).
+    pub social_security_income: bool,
+    /// A first tax year shorter than a year (us.md §3.8 "Stub period").
+    pub stub: bool,
 }
 
 /// The pack's state through a run (docs/07 §6.1 "Pack state").
@@ -118,25 +164,46 @@ fn parts_for(owner: &PersonId, pairs: &[(Character, f64)]) -> IncomeParts {
 }
 
 impl UsRules {
-    /// The rules, from what `prepare` resolved. `has_social_security` says whether the plan has a
-    /// Social Security entitlement, which pays nothing yet.
+    /// The rules, from what `prepare` resolved. `notes` say what the plan has that the run's
+    /// warnings speak of.
     pub fn new(
         filing: FilingStatus,
         people: BTreeMap<PersonId, PersonFacts>,
         figures: BTreeMap<i32, YearFigures>,
         initial: UsState,
-        has_social_security: bool,
+        notes: RunNotes,
     ) -> Self {
         let mut run_warnings = vec![
-            warning(TAX_NOT_COMPUTED, None, json!({ "detail": "Federal and state income tax are not computed yet." })),
+            warning(
+                STATE_TAX_NOT_COMPUTED,
+                None,
+                json!({ "detail": "State income tax is not computed yet; the tax shown is federal only." }),
+            ),
             warning(
                 ACCOUNT_RULES_NOT_APPLIED,
                 None,
-                json!({ "detail": "Contribution limits, early-withdrawal additional tax, required minimum \
+                json!({ "detail": "Contribution limits, the tax relief on pre-tax contributions, the \
+                                   early-withdrawal additional tax on pre-tax accounts, required minimum \
                                    distributions, conversions and inherited accounts are not applied yet." }),
             ),
         ];
-        if has_social_security {
+        if notes.social_security_income {
+            run_warnings.push(warning(
+                SOCIAL_SECURITY_NOT_TAXED,
+                None,
+                json!({ "detail": "Social Security income is left out of taxable income until the \
+                                   provisional-income rule is applied." }),
+            ));
+        }
+        if notes.stub {
+            run_warnings.push(warning(
+                STUB_YEAR_PRORATED,
+                None,
+                json!({ "detail": "The first tax year is part of a year: its brackets, deductions and \
+                                   thresholds are scaled by its share of the year." }),
+            ));
+        }
+        if notes.social_security {
             run_warnings.push(warning(
                 SOCIAL_SECURITY_NOT_PAID,
                 None,
@@ -222,6 +289,122 @@ impl UsRules {
             });
         }
         parts
+    }
+}
+
+impl UsRules {
+    /// The figures for a tax year: its own, resolved in `prepare`, or the nearest year resolved.
+    fn year_figures(&self, tax_year: i32) -> Option<&YearFigures> {
+        self.figures.range(..=tax_year).next_back().or_else(|| self.figures.iter().next()).map(|(_, f)| f)
+    }
+
+    /// The income of the people on one return, by what the computation needs (us.md §3.1, §3.8
+    /// steps 1–2), and how many of them count as 65 (§1.2, §2.2). Only people alive in the period
+    /// count for age: the deceased is alive through the period of death (§2.3).
+    fn return_income(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, members: &[&PersonId]) -> ReturnIncome {
+        let mut out = ReturnIncome::default();
+        for member in members {
+            let amounts = income.by_person.get(*member).into_iter().flatten();
+            for (character, amount) in amounts {
+                let amount = *amount;
+                match character {
+                    // Ordinary income (§3.1).
+                    Character::Earnings
+                    | Character::DefinedBenefit
+                    | Character::Annuity
+                    | Character::PensionTaxable => out.ordinary += amount,
+                    // Ordinary income that is also net investment income (§3.1, §3.7).
+                    Character::Interest | Character::Rental => {
+                        out.ordinary += amount;
+                        out.interest_and_rent += amount;
+                    }
+                    // Every dividend is qualified (§3.1, §9 Q11).
+                    Character::Dividends => out.dividends += amount,
+                    // Every gain is long-term (§3.1, §8 U4); gains and losses net on the return
+                    // (§13.1).
+                    Character::RealisedGain | Character::PropertyGain => out.gains += amount,
+                    // The early part of a withdrawal: ordinary income that also bears the §72(t)
+                    // additional tax (§4.3, §4.4; #66).
+                    Character::Other(code) if code == EARLY_DISTRIBUTION => {
+                        out.ordinary += amount;
+                        out.early += amount;
+                    }
+                    // Any other pack character is other ordinary income (§3.1).
+                    Character::Other(_) => out.ordinary += amount,
+                    // Social Security's taxable part comes with #82 (§12.7, [`SOCIAL_SECURITY_NOT_TAXED`]).
+                    Character::StatePension => {}
+                    // Not income (§3.1).
+                    Character::PensionTaxFree | Character::TaxFree | Character::Windfall => {}
+                }
+            }
+            let aged =
+                ctx.alive.contains(*member) && self.people.get(*member).is_some_and(|p| p.counts_as_65(ctx.tax_year));
+            out.aged += u32::from(aged);
+        }
+        out
+    }
+}
+
+/// The label of the ordinary income taxed at `rate` (us.md §3.2): one for each of the seven
+/// statutory rates, and one for any other a user's figures give.
+fn ordinary_label(rate: f64) -> &'static str {
+    const LABELS: [(f64, &str); 7] = [
+        (0.10, "Federal tax on ordinary income at 10%"),
+        (0.12, "Federal tax on ordinary income at 12%"),
+        (0.22, "Federal tax on ordinary income at 22%"),
+        (0.24, "Federal tax on ordinary income at 24%"),
+        (0.32, "Federal tax on ordinary income at 32%"),
+        (0.35, "Federal tax on ordinary income at 35%"),
+        (0.37, "Federal tax on ordinary income at 37%"),
+    ];
+    LABELS
+        .iter()
+        .find(|(r, _)| (r - rate).abs() < 1e-9)
+        .map_or("Federal tax on ordinary income at a rate from your figures", |(_, label)| label)
+}
+
+/// The tax lines of one return, for the tax-year inspector (docs/07 §6.2): first the amounts the
+/// tax is worked from, which carry no tax; then the ordinary income by bracket (us.md §3.2), the
+/// gains and qualified dividends by band (§3.5), the NIIT (§3.7) and the additional tax on early
+/// distributions (§4.3). The lines' tax adds up to the return's.
+fn push_lines(
+    lines: &mut Vec<TaxLine>,
+    whose: Option<&PersonId>,
+    fig: &ReturnFigures,
+    income: &ReturnIncome,
+    computed: &federal::Computed,
+) {
+    let mut line = |label_key: &'static str, base: f64, amount: f64| {
+        lines.push(TaxLine { label_key, person: whose.cloned(), base, amount });
+    };
+    line("Federal adjusted gross income", computed.agi, 0.0);
+    line("Federal standard deduction", computed.standard, 0.0);
+    if income.aged > 0 && fig.senior > 0.0 {
+        line("Federal deduction for seniors", computed.senior, 0.0);
+    }
+    line("Federal taxable income", computed.taxable, 0.0);
+    for (rate, base, amount) in fig.bracket_parts(computed.ordinary_taxed) {
+        line(ordinary_label(rate), base, amount);
+    }
+    if computed.zero > 0.0 {
+        line("Federal tax on gains and qualified dividends at 0%", computed.zero, 0.0);
+    }
+    if computed.fifteen > 0.0 {
+        let amount = federal::GAINS_RATE_MIDDLE * computed.fifteen;
+        line("Federal tax on gains and qualified dividends at 15%", computed.fifteen, amount);
+    }
+    if computed.twenty > 0.0 {
+        line(
+            "Federal tax on gains and qualified dividends at 20%",
+            computed.twenty,
+            federal::GAINS_RATE_TOP * computed.twenty,
+        );
+    }
+    if computed.niit > 0.0 {
+        line("Net investment income tax", computed.niit_base, computed.niit);
+    }
+    if computed.additional > 0.0 {
+        line("Additional tax on early distributions", income.early, computed.additional);
     }
 }
 
@@ -360,28 +543,29 @@ impl Rules for UsRules {
         }
     }
 
-    /// No tax yet (#80, #83): a zero line that says so, and the run carries [`TAX_NOT_COMPUTED`].
-    /// Under joint filing the line is the household's; otherwise one for each person. The base is
-    /// 0 too: with no tax computed there is no taxable income to show.
+    /// Federal income tax (us.md §3, [`crate::federal`]): one return for the household under
+    /// joint filing, with lines for the household and one margin for both people; under single
+    /// filing one return for each person. State tax is not computed yet (#83,
+    /// [`STATE_TAX_NOT_COMPUTED`]).
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult {
         let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
         let mut result = TaxResult::default();
-        match self.filing_status(ctx) {
-            FilingStatus::MarriedFilingJointly => result.lines.push(TaxLine {
-                label_key: "US tax is not computed yet",
-                person: None,
-                base: 0.0,
-                amount: 0.0,
-            }),
-            FilingStatus::Single => result.lines.extend(people.iter().map(|p| TaxLine {
-                label_key: "US tax is not computed yet",
-                person: Some((*p).clone()),
-                base: 0.0,
-                amount: 0.0,
-            })),
-        }
-        for p in people {
-            result.margins.insert(p.clone(), Margin { marginal_rate: 0.0, next_threshold: None });
+        let Some(year) = self.year_figures(ctx.tax_year) else { return result };
+        let status = self.filing_status(ctx);
+        let fig = ReturnFigures::new(year, status, ctx.fraction);
+        let returns: Vec<(Option<&PersonId>, Vec<&PersonId>)> = match status {
+            FilingStatus::MarriedFilingJointly => vec![(None, people.into_iter().collect())],
+            FilingStatus::Single => people.into_iter().map(|p| (Some(p), vec![p])).collect(),
+        };
+        for (whose, members) in returns {
+            let on_return = self.return_income(ctx, income, &members);
+            let computed = federal::compute(&fig, &on_return, 0.0);
+            result.total += computed.total;
+            push_lines(&mut result.lines, whose, &fig, &on_return, &computed);
+            let (marginal_rate, next_threshold) = federal::margin(&fig, &on_return);
+            for member in members {
+                result.margins.insert(member.clone(), Margin { marginal_rate, next_threshold });
+            }
         }
         result
     }
@@ -453,12 +637,21 @@ impl Rules for UsRules {
     /// Another property's gain for each owner by share, as a gain (us.md §13.3). With no basis
     /// entered the basis is zero, with a warning (§13.2, §9 Q25). A loss is floored at zero: the
     /// pack can't yet mark a property as held for investment or rental, so every other property is
-    /// treated as held for personal use (§13.3, §9 Q25). A main home's §121 exclusion comes with
-    /// #80; until then its sale gives no income, and no tax is computed for any income
-    /// ([`TAX_NOT_COMPUTED`]).
+    /// treated as held for personal use (§13.3, §9 Q25). A main home's §121 exclusion (§13.2) is
+    /// not applied yet: its sale gives no income, and the pack says so with
+    /// [`MAIN_HOME_SALE_NOT_TAXED`].
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {
         if sale.usage == PropertyUse::MainHome {
-            return IncomeParts::default();
+            return IncomeParts {
+                warnings: vec![Warning {
+                    code: MAIN_HOME_SALE_NOT_TAXED,
+                    period: Some(ctx.period),
+                    person: None,
+                    account: None,
+                    data: json!({ "property": sale.property }),
+                }],
+                ..IncomeParts::default()
+            };
         }
         let mut warnings = Vec::new();
         if sale.cost_basis.is_none() {
@@ -493,7 +686,35 @@ impl Rules for UsRules {
         0.0
     }
 
-    fn end_period(&self, _ctx: &PeriodCtx, _accts: &[AccountView], _income: &IncomeBreakdown) -> PeriodEnd {
-        PeriodEnd::default()
+    /// A net capital loss beyond the year's $3,000 is not carried forward yet (us.md §13.1): the
+    /// pack says so for each return that has one, with the loss and what the year allowed.
+    fn end_period(&self, ctx: &PeriodCtx, _accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd {
+        let gains = |p: &PersonId| -> f64 {
+            income
+                .by_person
+                .get(p)
+                .into_iter()
+                .flatten()
+                .filter(|(c, _)| matches!(c, Character::RealisedGain | Character::PropertyGain))
+                .map(|(_, a)| a)
+                .sum()
+        };
+        let people: Vec<&PersonId> = income.by_person.keys().collect();
+        let returns: Vec<(Option<&PersonId>, f64)> = match self.filing_status(ctx) {
+            FilingStatus::MarriedFilingJointly => vec![(None, people.iter().map(|p| gains(p)).sum())],
+            FilingStatus::Single => people.iter().map(|p| (Some(*p), gains(p))).collect(),
+        };
+        let warnings = returns
+            .into_iter()
+            .filter(|(_, net)| *net < -federal::CAPITAL_LOSS_LIMIT)
+            .map(|(whose, net)| Warning {
+                code: CAPITAL_LOSS_NOT_CARRIED,
+                period: Some(ctx.period),
+                person: whose.cloned(),
+                account: None,
+                data: json!({ "net_loss": -net, "allowed": federal::CAPITAL_LOSS_LIMIT }),
+            })
+            .collect();
+        PeriodEnd { effects: PackEffects::none(), warnings }
     }
 }

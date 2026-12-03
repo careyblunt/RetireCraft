@@ -1,0 +1,363 @@
+//! Federal income tax on one return for one tax year (us.md §3), as a pure computation the `tax`
+//! hook calls: the order of operations of us.md §3.8, the rate schedules (§3.2), the standard
+//! deduction and its addition for age (§3.4), long-term gains and qualified dividends stacked on
+//! top of ordinary income (§3.5), the deduction for seniors and its phase-out (§3.6), the net
+//! investment income tax (§3.7), and the §72(t) additional tax on the early part of a withdrawal
+//! (§4.3, §4.4, §8 U1; #66).
+//!
+//! **What is not here yet.** Taxable Social Security (§12.7, #82) is zero, so provisional income
+//! adds nothing to AGI; the pack warns while a plan has Social Security. A capital loss beyond the
+//! year's $3,000 is not carried forward (§13.1); the pack warns when one arises. State tax is #83.
+//!
+//! **Margins (§3.8, docs/07 §6.2, §6.3).** The marginal rate is the rate on the next dollar of
+//! `PensionTaxable` income through the whole computation, so it includes the gains pushed from 0%
+//! to 15% (§3.5), the seniors-deduction phase-out (§3.6) and the NIIT (§3.7). The next threshold is
+//! found from the points where any part of the computation turns (each bracket edge, the gains
+//! limits, the phase-out's start and end, the NIIT threshold), then checked against the tax itself,
+//! so a turn the list misses is still found.
+
+use crate::figures::{
+    AGE_ADDITION_MARRIED, AGE_ADDITION_UNMARRIED, BRACKETS_JOINT, BRACKETS_SINGLE, GAINS_FIFTEEN_TOP_JOINT,
+    GAINS_FIFTEEN_TOP_SINGLE, GAINS_ZERO_TOP_JOINT, GAINS_ZERO_TOP_SINGLE, NIIT_RATE, NIIT_THRESHOLD_JOINT,
+    NIIT_THRESHOLD_SINGLE, SENIOR_DEDUCTION, SENIOR_PHASEOUT_JOINT, SENIOR_PHASEOUT_RATE, SENIOR_PHASEOUT_SINGLE,
+    STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE, YearFigures,
+};
+use crate::rules::FilingStatus;
+
+/// The rate on the part of the preferential income above the zero-rate amount, up to the 15% one
+/// (us.md §3.5 [S5 §1(h)(1)(C)]).
+pub const GAINS_RATE_MIDDLE: f64 = 0.15;
+/// The rate on the part above the maximum 15% rate amount (us.md §3.5 [S5 §1(h)(1)(D)]).
+pub const GAINS_RATE_TOP: f64 = 0.20;
+/// The §72(t) additional tax: 10% of the part of an early distribution included in income (us.md
+/// §4.3 [S12 §72(t)(1)]). A rate the statute fixes, so it is not a figure that indexes.
+pub const EARLY_DISTRIBUTION_RATE: f64 = 0.10;
+/// The most of a net capital loss allowed against other income in a year (us.md §3.8 step 4,
+/// §13.1 [S49 §1211(b)]); fixed in the statute.
+pub const CAPITAL_LOSS_LIMIT: f64 = 3_000.0;
+
+/// One year's figures for one return: the status's own, scaled by the period's share of the year
+/// for a stub (us.md §3.8 "Stub period", docs/07 §7.7). Rates are never scaled.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReturnFigures {
+    /// The rate schedule: (over, rate) rows (§3.2).
+    pub brackets: Vec<(f64, f64)>,
+    /// The basic standard deduction (§3.4).
+    pub standard: f64,
+    /// The addition for each person on the return who is 65 (§3.4).
+    pub age_addition: f64,
+    /// The deduction for seniors, per qualified person; 0 from 2029 (§3.6).
+    pub senior: f64,
+    /// The rate at which it phases out (§3.6).
+    pub senior_rate: f64,
+    /// The modified AGI where the phase-out starts (§3.6).
+    pub senior_start: f64,
+    /// The maximum zero rate amount, *Z* (§3.5).
+    pub zero_top: f64,
+    /// The maximum 15% rate amount, *F* (§3.5).
+    pub fifteen_top: f64,
+    /// The NIIT rate (§3.7).
+    pub niit_rate: f64,
+    /// The NIIT threshold (§3.7).
+    pub niit_threshold: f64,
+}
+
+impl ReturnFigures {
+    /// The figures for `status` from a year's figures, scaled by `fraction` of the year (1 for a
+    /// full year).
+    pub fn new(year: &YearFigures, status: FilingStatus, fraction: f64) -> Self {
+        let share = if fraction.is_finite() && fraction > 0.0 { fraction.min(1.0) } else { 1.0 };
+        let (brackets, standard, addition, start, zero, fifteen, niit) = match status {
+            FilingStatus::MarriedFilingJointly => (
+                BRACKETS_JOINT,
+                STANDARD_DEDUCTION_JOINT,
+                AGE_ADDITION_MARRIED,
+                SENIOR_PHASEOUT_JOINT,
+                GAINS_ZERO_TOP_JOINT,
+                GAINS_FIFTEEN_TOP_JOINT,
+                NIIT_THRESHOLD_JOINT,
+            ),
+            // §3.4: the unmarried addition is for someone "not married and not a surviving spouse",
+            // which is every single filer the pack offers (§2.1, §2.3).
+            FilingStatus::Single => (
+                BRACKETS_SINGLE,
+                STANDARD_DEDUCTION_SINGLE,
+                AGE_ADDITION_UNMARRIED,
+                SENIOR_PHASEOUT_SINGLE,
+                GAINS_ZERO_TOP_SINGLE,
+                GAINS_FIFTEEN_TOP_SINGLE,
+                NIIT_THRESHOLD_SINGLE,
+            ),
+        };
+        Self {
+            brackets: year.brackets(brackets).iter().map(|(over, rate)| (over * share, *rate)).collect(),
+            standard: year.get(standard) * share,
+            age_addition: year.get(addition) * share,
+            senior: year.get(SENIOR_DEDUCTION) * share,
+            senior_rate: year.get(SENIOR_PHASEOUT_RATE),
+            senior_start: year.get(start) * share,
+            zero_top: year.get(zero) * share,
+            fifteen_top: year.get(fifteen) * share,
+            niit_rate: year.get(NIIT_RATE),
+            niit_threshold: year.get(niit) * share,
+        }
+    }
+
+    /// The tax on `x` of ordinary taxable income by the rate schedule, *T*(*x*) (§3.2, §3.3: the
+    /// schedule at every income, not the Tax Table).
+    pub fn schedule_tax(&self, x: f64) -> f64 {
+        self.bracket_parts(x).iter().map(|(_, _, amount)| amount).sum()
+    }
+
+    /// `x` split by the schedule: (rate, the part of `x` in that bracket, the tax on it), for each
+    /// bracket `x` reaches.
+    pub fn bracket_parts(&self, x: f64) -> Vec<(f64, f64, f64)> {
+        let mut parts = Vec::new();
+        let mut rows = self.brackets.iter().peekable();
+        while let Some((over, rate)) = rows.next() {
+            if x <= *over {
+                break;
+            }
+            let top = rows.peek().map_or(x, |(next, _)| next.min(x));
+            let base = top - over;
+            parts.push((*rate, base, base * rate));
+        }
+        parts
+    }
+}
+
+/// One return's income for the year, by what the computation needs (us.md §3.8 steps 1–2). Under
+/// joint filing it is both people's; under single, one person's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReturnIncome {
+    /// Ordinary income, *OI* (§3.1, §3.8 step 1), including the early part of a withdrawal.
+    pub ordinary: f64,
+    /// Qualified dividends, *QD*: every dividend (§3.1, §9 Q11).
+    pub dividends: f64,
+    /// Long-term gains and losses, netted: `RealisedGain` + `PropertyGain` (§3.8 step 2, §13.1).
+    pub gains: f64,
+    /// Interest and rent: the net investment income that is also ordinary income (§3.7).
+    pub interest_and_rent: f64,
+    /// The part of withdrawals taken early, which bears the §72(t) additional tax (§4.3, §4.4).
+    pub early: f64,
+    /// The people on the return who count as 65 for the year (§1.2, §2.2, §3.4, §3.6).
+    pub aged: u32,
+}
+
+/// The computation for one return, step by step (us.md §3.8), with each amount the tax lines show.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Computed {
+    /// Adjusted gross income, which is also modified AGI (§3.8 step 4, §3.6, §3.7).
+    pub agi: f64,
+    /// The standard deduction with its additions for age (step 5).
+    pub standard: f64,
+    /// The deduction for seniors after its phase-out (step 6).
+    pub senior: f64,
+    /// Taxable income, *TI* (step 7).
+    pub taxable: f64,
+    /// Whether the worksheet's result is below the schedule on all of *TI* (§3.5 step 7). When it
+    /// isn't, the whole of *TI* is taxed by the schedule and nothing at the gains rates.
+    pub stacked: bool,
+    /// The ordinary part taxed by the schedule: *O*, or *TI* when not stacked.
+    pub ordinary_taxed: f64,
+    /// The preferential income taxed at 0%, 15% and 20%: *z*, *f*, *t* (§3.5 steps 4–6).
+    pub zero: f64,
+    /// See [`Computed::zero`].
+    pub fifteen: f64,
+    /// See [`Computed::zero`].
+    pub twenty: f64,
+    /// The worksheet's tax: the ordinary part by the schedule and the rest at the gains rates
+    /// (§3.5 steps 1–6).
+    pub worksheet: f64,
+    /// The schedule's tax on all of taxable income, *T*(*TI*) (§3.5 step 7).
+    pub schedule: f64,
+    /// The regular tax, the lesser of the two (step 8).
+    pub regular: f64,
+    /// The amount the NIIT is charged on: the lesser of net investment income and MAGI over the
+    /// threshold (§3.7).
+    pub niit_base: f64,
+    /// The NIIT (step 9).
+    pub niit: f64,
+    /// The §72(t) additional tax (§4.3).
+    pub additional: f64,
+    /// Everything: the regular tax, the NIIT and the additional tax.
+    pub total: f64,
+}
+
+/// The adjusted gross income (us.md §3.8 step 4) with `extra` more ordinary income: a net capital
+/// loss counts only to $3,000 (§13.1 [S49 §1211(b)]). Taxable Social Security is #82.
+fn agi(income: &ReturnIncome, extra: f64) -> f64 {
+    income.ordinary + extra + income.dividends + income.gains.max(-CAPITAL_LOSS_LIMIT)
+}
+
+/// The deduction for seniors at `magi` (us.md §3.6 [S8 §151(d)(5)(C)(iii)(I); S29 lines 37–43]):
+/// worked once and taken for each qualified person, never below zero.
+fn senior_deduction(fig: &ReturnFigures, aged: u32, magi: f64) -> f64 {
+    let each = (fig.senior - fig.senior_rate * (magi - fig.senior_start).max(0.0)).max(0.0);
+    f64::from(aged) * each
+}
+
+/// AGI less both deductions, before the floor at zero: taxable income wherever it is positive.
+fn raw_taxable(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
+    let agi = agi(income, extra);
+    agi - fig.standard - f64::from(income.aged) * fig.age_addition - senior_deduction(fig, income.aged, agi)
+}
+
+/// The tax on `income` with `extra` more ordinary income (us.md §3.8).
+pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Computed {
+    // Steps 1–4. MAGI is AGI: the model has none of the exclusions either MAGI adds back (§3.6,
+    // §3.7, §9 Q35).
+    let agi = agi(income, extra);
+    // Step 5 (§3.4 [S7 §63(c)(1), (f)]).
+    let standard = fig.standard + f64::from(income.aged) * fig.age_addition;
+    // Step 6 (§3.6).
+    let senior = senior_deduction(fig, income.aged, agi);
+    // Step 7.
+    let taxable = (agi - standard - senior).max(0.0);
+
+    // Step 8: the Qualified Dividends and Capital Gain Tax Worksheet (§3.5 [S28 p. 38]). A net
+    // loss leaves no gain to stack (§3.5, §13.1).
+    let preferential = income.dividends.max(0.0) + income.gains.max(0.0);
+    let ordinary = (taxable - preferential).max(0.0);
+    let inside = taxable.min(preferential);
+    let zero_cap = taxable.min(fig.zero_top);
+    let zero = zero_cap - ordinary.min(zero_cap);
+    let fifteen = (inside - zero).min((taxable.min(fig.fifteen_top) - (ordinary + zero)).max(0.0)).max(0.0);
+    let twenty = (inside - zero - fifteen).max(0.0);
+    let worksheet = fig.schedule_tax(ordinary) + GAINS_RATE_MIDDLE * fifteen + GAINS_RATE_TOP * twenty;
+    let schedule = fig.schedule_tax(taxable);
+    // §3.5 step 7: never more than the schedule on all of taxable income.
+    let stacked = worksheet <= schedule;
+    let regular = worksheet.min(schedule);
+
+    // Step 9 (§3.7 [S11 §1411(a)(1)]). Net investment income: interest, rent, every dividend and
+    // the net gain, which is never below zero; plan distributions are not in it (§3.7).
+    let investment = (income.interest_and_rent + income.dividends + income.gains.max(0.0)).max(0.0);
+    let niit_base = investment.min((agi - fig.niit_threshold).max(0.0));
+    let niit = fig.niit_rate * niit_base;
+
+    // The §72(t) additional tax on the early part (§4.3, §4.4; #66).
+    let additional = EARLY_DISTRIBUTION_RATE * income.early.max(0.0);
+
+    let (ordinary_taxed, zero, fifteen, twenty) =
+        if stacked { (ordinary, zero, fifteen, twenty) } else { (taxable, 0.0, 0.0, 0.0) };
+    Computed {
+        agi,
+        standard,
+        senior,
+        taxable,
+        stacked,
+        ordinary_taxed,
+        zero,
+        fifteen,
+        twenty,
+        worksheet,
+        schedule,
+        regular,
+        niit_base,
+        niit,
+        additional,
+        total: regular + niit + additional,
+    }
+}
+
+/// Slopes closer than this are the same rate.
+const SAME_RATE: f64 = 1e-7;
+/// Turning points closer than this to the income are ignored: the rate is the one that follows.
+const NEAR: f64 = 1e-6;
+/// Past the last turning point the tax is a straight line; this far on stands for its end.
+const FAR: f64 = 1e9;
+
+/// The extra ordinary income `d` at which taxable income before its floor reaches `target`
+/// (us.md §3.8 step 7). It rises by at least $1 for each $1 of `d`, so bisection over
+/// [0, target − now] finds it; `None` if it is already there.
+fn extra_for_taxable(fig: &ReturnFigures, income: &ReturnIncome, target: f64) -> Option<f64> {
+    let now = raw_taxable(fig, income, 0.0);
+    if !target.is_finite() || target <= now {
+        return None;
+    }
+    let (mut lo, mut hi) = (0.0_f64, target - now);
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if raw_taxable(fig, income, mid) < target {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo <= 1e-9 * hi.max(1.0) {
+            break;
+        }
+    }
+    Some(hi)
+}
+
+/// Where the computation may turn, as extra ordinary income from where the return stands (us.md
+/// §3.8 "Margins"): the edges of the schedule and the gains limits, met by taxable income or by its
+/// ordinary part; the seniors deduction's start and end; the NIIT threshold, and the point past it
+/// where MAGI's excess overtakes net investment income.
+fn turning_points(fig: &ReturnFigures, income: &ReturnIncome) -> Vec<f64> {
+    let preferential = income.dividends.max(0.0) + income.gains.max(0.0);
+    let mut taxable_at = vec![0.0, preferential, fig.zero_top, fig.fifteen_top];
+    taxable_at.extend([preferential + fig.zero_top, preferential + fig.fifteen_top]);
+    for (over, _) in &fig.brackets {
+        taxable_at.extend([*over, preferential + over]);
+    }
+    let mut points: Vec<f64> = taxable_at.into_iter().filter_map(|t| extra_for_taxable(fig, income, t)).collect();
+
+    let investment = (income.interest_and_rent + income.dividends + income.gains.max(0.0)).max(0.0);
+    let mut agi_at = vec![fig.niit_threshold, fig.niit_threshold + investment];
+    if income.aged > 0 && fig.senior > 0.0 && fig.senior_rate > 0.0 {
+        agi_at.extend([fig.senior_start, fig.senior_start + fig.senior / fig.senior_rate]);
+    }
+    let now = agi(income, 0.0);
+    points.extend(agi_at.into_iter().map(|a| a - now));
+
+    points.retain(|d| d.is_finite() && *d > NEAR);
+    points.sort_by(f64::total_cmp);
+    points.dedup_by(|a, b| (*a - *b).abs() <= NEAR);
+    points
+}
+
+/// The marginal rate on the next dollar of ordinary income, and how many more dollars before it
+/// changes (us.md §3.8 "Margins", docs/07 §6.2): `None` if it never does.
+///
+/// Between two turning points every part of the computation is a straight line in the extra
+/// income, so the rate can change only at a turning point, or inside a segment where the worksheet
+/// and the schedule on all of taxable income cross (§3.5 step 7): their difference is a straight
+/// line there too, so the crossing is found exactly.
+pub fn margin(fig: &ReturnFigures, income: &ReturnIncome) -> (f64, Option<f64>) {
+    let tax = |d: f64| compute(fig, income, d).total;
+    let mut points = turning_points(fig, income);
+    let last = points.last().copied().unwrap_or(0.0);
+    points.push(last + FAR);
+    let first = points.first().copied().unwrap_or(FAR);
+    let base = compute(fig, income, 0.0);
+    let step = (0.5 * first).min(1.0);
+    let rate = (tax(step) - base.total) / step;
+    // Whether the rate just after `d`, up to `room` on, differs from `rate`.
+    let turns_at = |d: f64, room: f64| {
+        let probe = (0.5 * room).min(1.0);
+        ((tax(d + probe) - tax(d)) / probe - rate).abs() > SAME_RATE
+    };
+
+    let (mut from, mut gap_from) = (0.0, base.worksheet - base.schedule);
+    let mut rest = points.iter().copied().peekable();
+    while let Some(to) = rest.next() {
+        let at_to = compute(fig, income, to);
+        let gap_to = at_to.worksheet - at_to.schedule;
+        if (gap_from < 0.0 && gap_to > 0.0) || (gap_from > 0.0 && gap_to < 0.0) {
+            let cross = from + (to - from) * gap_from / (gap_from - gap_to);
+            if cross > NEAR && turns_at(cross, to - cross) {
+                return (rate, Some(cross));
+            }
+        }
+        if let Some(next) = rest.peek().copied()
+            && turns_at(to, next - to)
+        {
+            return (rate, Some(to));
+        }
+        from = to;
+        gap_from = gap_to;
+    }
+    (rate, None)
+}
