@@ -76,7 +76,10 @@ fn explain_year_for_the_uk_starts_a_tax_year_in_april_and_its_lines_add_up_to_it
     )
     .unwrap();
     // The first period may be a stub from the plan's start; a later one is a whole tax year.
-    for period in table.periods.iter().skip(1).step_by(8) {
+    // The sample earns pay above the personal allowance, so some whole tax years owe tax and have lines to add up.
+    let taxed: Vec<_> = table.periods.iter().skip(1).filter(|p| p.taxes > 0.0).collect();
+    assert!(!taxed.is_empty(), "a tax year with tax to explain");
+    for period in taxed.into_iter().take(4) {
         let args =
             json!({ "household": "uk-test", "scenario": sample::SCENARIO, "tax_year": period.tax_year, "real": false });
         let out = call(&session, "explain_year", args).unwrap();
@@ -86,6 +89,7 @@ fn explain_year_for_the_uk_starts_a_tax_year_in_april_and_its_lines_add_up_to_it
         let start = out["start"].as_str().unwrap();
         assert_eq!(start, format!("{}-04", period.tax_year), "a UK tax year starts in April");
         let lines = out["tax"]["lines"].as_array().unwrap();
+        assert!(!lines.is_empty(), "tax of {} is explained by lines", period.tax_year);
         let sum: f64 = lines.iter().map(|l| l["amount"].as_f64().unwrap()).sum();
         let total = out["tax"]["total"].as_f64().unwrap();
         assert!((sum - total).abs() <= 0.005 * (lines.len() as f64 + 1.0), "{sum} vs {total}");
