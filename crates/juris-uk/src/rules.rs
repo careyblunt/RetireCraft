@@ -1059,7 +1059,7 @@ impl Rules for UkRules {
     /// the MPAA (§6.2, §3.7). An ISA or cash withdrawal is not income (§13.1, §16.1). A general
     /// investment account's withdrawal realises a gain at average cost (§14.2): X × (1 − B/V);
     /// with no basis it is taken as nil, so the whole withdrawal is gain, and the pack warns
-    /// (`uk.gia_basis_missing`), as for a property sale (uk.md §14.2, Orchestrator ruling on #130).
+    /// (`uk.gia_basis_taken_as_nil`), as for a property sale (uk.md §14.2, Orchestrator ruling on #130).
     fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts {
         let owner = acct.owner;
         match acct.role {
@@ -1097,7 +1097,11 @@ impl Rules for UkRules {
                     parts.warnings.push(Warning {
                         period: Some(ctx.period),
                         account: Some(acct.id.clone()),
-                        ..warning("uk.gia_basis_missing", Some(owner.clone()), json!({ "basis_taken_as": 0.0 }))
+                        ..warning(
+                            "uk.gia_basis_taken_as_nil",
+                            Some(owner.clone()),
+                            json!({ "gain_treated_as_whole": gross }),
+                        )
                     });
                 }
                 parts
@@ -1168,6 +1172,10 @@ impl Rules for UkRules {
         let tax_free = self.died_under_75(ctx, who);
         let survivor_isa = accts.iter().find(|a| a.owner == survivor && a.kind.as_str() == ISA).map(|a| a.id.clone());
         let mut fx = UkEffects::default();
+        // uk.md §14.1: the deceased's unused losses lapse; they don't pass to the survivor.
+        if let Some(lost) = ctx.state.get::<UkState>().and_then(|s| s.cgt_losses.get(who)).copied() {
+            fx.cgt_losses.push((who.clone(), -lost));
+        }
         let mut isa_passed = 0.0;
         let accounts = accts
             .iter()
@@ -1350,9 +1358,9 @@ impl Rules for UkRules {
             vec![Warning {
                 period: Some(ctx.period),
                 ..warning(
-                    "uk.property_basis_missing",
+                    "uk.property_basis_taken_as_nil",
                     None,
-                    json!({ "property": sale.property, "basis_taken_as": 0.0 }),
+                    json!({ "property": sale.property, "gain_treated_as_whole": sale.proceeds - sale.costs }),
                 )
             }]
         } else {
@@ -1360,8 +1368,27 @@ impl Rules for UkRules {
         };
         let basis = sale.cost_basis.unwrap_or(0.0);
         let gain = sale.proceeds - sale.costs - basis * sale.share;
+        // uk.md §14.3, §6.4: the share of an owner who has died passed to the survivor, who is
+        // taxed on it with their own, with one exempt amount.
+        let mut owners: Vec<(PersonId, f64)> = Vec::new();
+        let mut inherited = 0.0;
+        for (p, share) in &sale.owners {
+            if ctx.alive.contains(p) || ctx.alive.is_empty() {
+                owners.push((p.clone(), *share));
+            } else {
+                inherited += share;
+            }
+        }
+        if inherited != 0.0
+            && let Some(survivor) = ctx.alive.first()
+        {
+            match owners.iter_mut().find(|(p, _)| p == survivor) {
+                Some((_, share)) => *share += inherited,
+                None => owners.push((survivor.clone(), inherited)),
+            }
+        }
         IncomeParts {
-            parts: sale.owners.iter().map(|(p, share)| (p.clone(), Character::PropertyGain, gain * share)).collect(),
+            parts: owners.iter().map(|(p, share)| (p.clone(), Character::PropertyGain, gain * share)).collect(),
             warnings,
             ..IncomeParts::default()
         }

@@ -248,7 +248,7 @@ fn a_general_investment_account_withdrawal_realises_a_gain_at_average_cost() {
     // No cost basis is taken as nil: the whole £2,500 is gain, and the pack says so (§14.2).
     let unknown = withdraw(r.as_ref(), 10_000.0, None, 2_500.0);
     close(parts_of(&unknown, &Character::RealisedGain), 2_500.0);
-    assert!(unknown.warnings.iter().any(|w| w.code == "uk.gia_basis_missing"));
+    assert!(unknown.warnings.iter().any(|w| w.code == "uk.gia_basis_taken_as_nil"));
 }
 
 fn sale(usage: PropertyUse, basis: Option<f64>) -> PropertySale {
@@ -294,7 +294,7 @@ fn the_main_home_has_full_relief_and_a_missing_basis_is_taken_as_nil_and_said() 
     let unknown = sell(pair.as_ref(), &sale(PropertyUse::Other, None));
     let a: f64 = unknown.parts.iter().filter(|(p, _, _)| p == "a").map(|(_, _, g)| g).sum();
     close(a, 117_600.0);
-    assert!(unknown.warnings.iter().any(|w| w.code == "uk.property_basis_missing"));
+    assert!(unknown.warnings.iter().any(|w| w.code == "uk.property_basis_taken_as_nil"));
 }
 
 #[test]
@@ -317,6 +317,8 @@ fn property_proceeds_into_an_isa_are_refused() {
     p.accounts.push(account("isa", "a", "uk.isa", Role::TaxFreeWrapper, json!({}), json!({})));
     p.accounts.push(account("lisa", "a", "uk.lifetime_isa", Role::TaxFreeWrapper, json!({}), json!({})));
     p.accounts.push(account("cash", "a", "uk.cash", Role::Cash, json!({}), json!({})));
+    p.accounts.push(account("sipp", "a", "uk.sipp", Role::PreTaxPension, json!({}), json!({})));
+    p.accounts.push(account("gia", "a", "uk.gia", Role::Taxable, json!({}), json!({})));
     let sell_into = |to: &str| Event {
         id: format!("sell-{to}"),
         name: "sell".to_owned(),
@@ -333,16 +335,25 @@ fn property_proceeds_into_an_isa_are_refused() {
         note: String::new(),
     };
     let found = |p: &retirecraft_core::model::plan::Plan| {
-        uk.validate(p, &figures(&uk)).into_iter().filter(|i| i.code == "uk.property_proceeds_into_isa").count()
+        uk.validate(p, &figures(&uk))
+            .into_iter()
+            .filter(|i| i.code == "uk.property_proceeds_into_tax_advantaged_account")
+            .count()
     };
     p.events.push(sell_into("cash"));
+    p.events.push(sell_into("gia"));
     assert_eq!(found(&p), 0);
     p.events.push(sell_into("isa"));
     p.events.push(sell_into("lisa"));
-    assert_eq!(found(&p), 2);
-    let issue =
-        uk.validate(&p, &figures(&uk)).into_iter().find(|i| i.code == "uk.property_proceeds_into_isa").map(|i| i.path);
-    assert_eq!(issue.as_deref(), Some("events[1].effects[0].proceeds_to"));
+    // A pension would skip the annual allowance and the MPAA, and later come out 25% tax-free.
+    p.events.push(sell_into("sipp"));
+    assert_eq!(found(&p), 3);
+    let issue = uk
+        .validate(&p, &figures(&uk))
+        .into_iter()
+        .find(|i| i.code == "uk.property_proceeds_into_tax_advantaged_account")
+        .map(|i| i.path);
+    assert_eq!(issue.as_deref(), Some("events[2].effects[0].proceeds_to"));
 }
 
 #[test]
@@ -396,4 +407,46 @@ fn the_margin_is_the_slope_of_the_tax_with_gains_too() {
             assert!((slope - margin.marginal_rate).abs() < 1e-6, "{taxable}: slope {slope}, margin {margin:?}");
         }
     }
+}
+
+#[test]
+fn a_dead_owner_s_share_of_the_gain_is_the_survivor_s() {
+    // §14.3, §6.4: "a" and "b" own 50/50 and "a" has died; "b" sells all of it later. Gain =
+    // £200,000 − £4,000 − £250,000 × 0.5 = £71,000 for a half sale, all of it "b"'s (one exempt
+    // amount), not £35,500 on a person who is gone.
+    let r = rules("eng", &["a", "b"], json!({})).unwrap();
+    let state = r.initial_state();
+    let alive = ids(&["b"]);
+    let mut s = sale(PropertyUse::Other, Some(250_000.0));
+    s.owners = vec![("a".to_owned(), 0.5), ("b".to_owned(), 0.5)];
+    let parts = r.property_sale(&ctx("eng", &alive, &state, 1.0), &s);
+    assert!(parts.parts.iter().all(|(p, _, _)| p == "b"), "{:?}", parts.parts);
+    let total: f64 = parts.parts.iter().map(|(_, _, g)| g).sum();
+    close(total, 71_000.0);
+}
+
+#[test]
+fn a_deceased_person_s_losses_lapse() {
+    // §14.1: unused losses are not passed to the survivor.
+    let r = rules("eng", &["a", "b"], json!({})).unwrap();
+    let mut state = r.initial_state();
+    let both = ids(&["a", "b"]);
+    let loss = income(&[("a", Character::RealisedGain, -5_000.0)]);
+    let end = r.end_period(&ctx("eng", &both, &state, 1.0), &[], &loss);
+    r.apply(&mut state, &end.effects);
+    let shown = |state: &PackState| r.state_view(state).iter().any(|l| l.label_key == "Capital losses carried forward");
+    assert!(shown(&state));
+    let changes = r.on_death(&ctx("eng", &both, &state, 1.0), &"a".to_owned(), &[]);
+    r.apply(&mut state, &changes.effects);
+    assert!(!shown(&state));
+}
+
+#[test]
+fn the_tax_is_continuous_across_the_basic_rate_limit_with_gains() {
+    // §14.4: no cliff. Taxable income a hair either side of £37,700, with £10,000 of gains: the
+    // tax moves by no more than the highest combined rate (40% + 24%) times the width.
+    let eps = 0.01;
+    let below = gains_at(single("eng").unwrap().as_ref(), "eng", 37_700.0 - eps, 10_000.0).total;
+    let above = gains_at(single("eng").unwrap().as_ref(), "eng", 37_700.0 + eps, 10_000.0).total;
+    assert!((above - below).abs() < 2.0 * eps * 0.64 + 1e-9, "{below} {above}");
 }
