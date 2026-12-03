@@ -22,7 +22,7 @@ use crate::drawdown::{DrawdownStrategy, ProportionalDrawdown};
 use crate::grid::Period;
 use crate::income::{Character, IncomeBreakdown};
 use crate::issue::Warning;
-use crate::juris::{AccountView, ContributionRequest, Growth, IncomeParts, PeriodCtx};
+use crate::juris::{Access, AccountView, ContributionRequest, Growth, IncomeParts, PeriodCtx};
 use crate::model::account::{ContributionRule, MatchTier, Role, StepUp};
 use crate::model::ids::{AccountId, PersonId, StreamId};
 use crate::model::policy::{AnnuityAmount, ConversionRule, Escalation};
@@ -500,7 +500,7 @@ fn run_period(
         acc.expense_line(&item.event, amount);
         if let Some(i) = from {
             // A named account pays what it holds; settle takes the rest through the drawdown order.
-            forced_withdrawal(run, &co, i, amount, &mut acc, st);
+            named_withdrawal(run, &co, i, amount, &mut acc, st);
         }
     }
 
@@ -527,7 +527,7 @@ fn run_period(
     let base_tax = rules.tax(&co.ctx(&st.state), &acc.income).total;
     acc.taxes = base_tax;
     let withdrawn: f64 = acc.withdrawals.values().sum();
-    let cash = acc.cash_in + withdrawn - acc.cost - base_tax - acc.expenses;
+    let cash = acc.cash_in + withdrawn - acc.cost - base_tax - acc.expenses - acc.penalties;
     let mut drawdown_phase = None;
     if cash >= 0.0 {
         acc.surplus = cash;
@@ -567,7 +567,7 @@ fn run_period(
         acc.income = result.income;
         acc.taxes += result.tax;
         acc.withdrawal_taxes = result.tax;
-        acc.penalties = result.penalty;
+        acc.penalties += result.penalty;
         for w in result.warnings {
             push_warning(&mut st.warnings, w);
         }
@@ -721,9 +721,10 @@ fn run_period(
     snapshot
 }
 
-/// Takes up to `amount` from account `i` as cash in the period, taxed through `characterise`:
-/// a required withdrawal, a named account paying an outflow, conversion tax paid from a chosen
-/// account. Records it as a withdrawal.
+/// Takes up to `amount` from account `i` as cash in the period, taxed through `characterise`, and
+/// records it as a withdrawal. It does not look at the account's access. Its only direct caller is
+/// step 4, the pack's required withdrawals; a named outflow and conversion tax paid from a chosen
+/// account go through `named_withdrawal`, which asks the access first.
 fn forced_withdrawal(run: &PreparedRun, co: &Coord, i: usize, amount: f64, acc: &mut Acc, st: &mut PathState) {
     let rules = run.rules.as_ref();
     let Some(a) = st.accounts.get(i) else { return };
@@ -738,6 +739,33 @@ fn forced_withdrawal(run: &PreparedRun, co: &Coord, i: usize, amount: f64, acc: 
     if let Some(a) = st.accounts.get_mut(i) {
         let taken = debit(a, amount);
         acc.withdrawn(&id, taken);
+    }
+}
+
+/// A withdrawal the plan names an account for (a one-time outflow, conversion tax): the account's
+/// access for the period decides it, as it does in the solver (§7.1 step 7). `Closed`, or a
+/// penalty of 100% or more, takes nothing and raises `forced_withdrawal_account_closed`; settle
+/// then meets the amount through the drawdown order, as it does an outflow that names no account.
+/// `Penalised` takes the money and charges the penalty on what was taken, as the solver does.
+fn named_withdrawal(run: &PreparedRun, co: &Coord, i: usize, amount: f64, acc: &mut Acc, st: &mut PathState) {
+    let Some(a) = st.accounts.get(i) else { return };
+    if a.balance <= 0.0 || amount <= 0.0 {
+        return;
+    }
+    if a.access == Access::Closed || a.unusable_penalty() {
+        let mut w = warning("forced_withdrawal_account_closed", Some(co.period.index), serde_json::Value::Null);
+        w.account = Some(a.id.clone());
+        push_warning(&mut st.warnings, w);
+        return;
+    }
+    let rate = a.penalty_rate();
+    let id = a.id.clone();
+    let before = acc.withdrawals.get(&id).copied().unwrap_or(0.0);
+    forced_withdrawal(run, co, i, amount, acc, st);
+    let taken = acc.withdrawals.get(&id).copied().unwrap_or(0.0) - before;
+    if rate > 0.0 && taken > 0.0 {
+        acc.penalties += taken * rate;
+        st.once("penalty".to_string(), warning("access_penalty_paid", Some(co.period.index), serde_json::Value::Null));
     }
 }
 
@@ -1103,7 +1131,7 @@ fn conversions(run: &PreparedRun, co: &Coord, years_elapsed: f64, acc: &mut Acc,
                 acc.conversion_tax += extra;
                 if let Some(payer) = rc.pay_tax_from {
                     let before_forced: f64 = acc.withdrawals.values().sum();
-                    forced_withdrawal(run, co, payer, extra, acc, st);
+                    named_withdrawal(run, co, payer, extra, acc, st);
                     acc.forced += acc.withdrawals.values().sum::<f64>() - before_forced;
                 }
             }

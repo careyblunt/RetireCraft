@@ -1,0 +1,1 @@
+- A forced withdrawal from a named account (a one-time outflow, conversion tax) now follows the pack's access: closed pays nothing and warns, penalised pays the penalty (#115).
