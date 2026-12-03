@@ -350,6 +350,8 @@ The savings and property rates for 2027/28 are the law (22% / 42% / 47%) and go 
 
 The pack test in docs/07 §6.1 (milestone date = first period in which `access` changes) must allow for the middle case, where `access` changes three times. The label says it depends on the scheduled change. Figures: a `ScheduledChange { from_tax_year: 2028, figure: nmpa, value: 57 }` with [S36]; not indexed. Pack state: none.
 
+**Annuity purchase before NMPA.** `annuity_purchase` refuses (`uk.annuity_before_minimum_pension_age`) when `access` is not `Open` for the period, so a pension cannot buy an annuity before the NMPA in force. The one exception is funds already in drawdown (§9 Q7): then the amount may be at most the share in drawdown times the balance, and a larger one is refused, not shrunk (§3.1).
+
 ### 3.2 Crystallised and uncrystallised funds
 - A DC pot is **uncrystallised** until funds are designated to drawdown, used to buy an annuity, or paid out as an uncrystallised funds lump sum. A member designates a chosen amount into a **flexi-access drawdown fund**; the rest of the pot can stay uncrystallised [S51; S52].
 - A tax-free lump sum with drawdown (a PCLS, §3.4) can be taken only when funds first come out of uncrystallised rights; it cannot be taken again from a fund already designated, and no new PCLS arises when an existing drawdown fund buys an annuity [S47, on drawdown entitlement and on existing drawdown funds; S53].
@@ -959,6 +961,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - All of it (§17), so salary sacrifice shows no saving on it; and the salary sacrifice limit from 2029-30 (§15.6).
 
 **Pensions: access and allowances**
+- An account that funds several annuities, some of which can fall, treats every purchase from it as triggering the MPAA, and the pack says so (`uk.annuity_mpaa_assumed`; §3.6).
 - Protected pension ages, uniformed services schemes and ill-health early access (§3.1).
 - Protections of the LSA and LSDBA, enhancement factors, and pre-2006 lump sum rights (§3.3).
 - Transitional tax-free amount certificates, and the 100% LSDBA reduction for a serious ill-health lump sum taken under 75 before 6 April 2024 (§3.3; FA 2024 Sch 9 paras 127, 128(6)(a)(i), 129(1)).
@@ -971,6 +974,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - Carry-forward of unused annual allowance; contributions above the allowance raise a warning that names it (§15.4).
 - The annual allowance charge itself, and Scheme Pays (§15.5).
 - DB pension input amounts in the annual allowance test (§15.5).
+- The MPAA trigger month for an annuity that can fall is the drawdown rule's (the retirement month if inside the period, else the period's first month); the law triggers at the first annuity payment (§3.6, §3.7).
 - The MPAA test in its trigger year, which counts only inputs after the trigger (§3.7, §8 S3).
 
 **Defined benefit schemes**
