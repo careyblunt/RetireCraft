@@ -626,6 +626,8 @@ struct Knobs {
     annuity: Option<(f64, f64)>,
     /// The month a pre-tax pension opens; closed before it.
     pretax_opens: Option<YearMonth>,
+    /// A penalty rate on the pre-tax pension while it is open otherwise: `Access::Penalised`.
+    pretax_penalty: Option<f64>,
     /// The share of each pre-tax pension's balance that must come out each period.
     required: f64,
     /// An entitlement lump sum: its month, its owner and its amount.
@@ -782,6 +784,9 @@ impl Rules for LedgerRules {
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access {
         match self.knobs.pretax_opens {
             Some(opens) if acct.kind == PRETAX && ctx.start < opens => Access::Closed,
+            _ if acct.kind == PRETAX && self.knobs.pretax_penalty.is_some() => {
+                Access::Penalised { rate: self.knobs.pretax_penalty.unwrap_or(0.0) }
+            }
             _ => self.inner.access(ctx, acct),
         }
     }
@@ -982,6 +987,78 @@ fn conversion_cash_pays_a_named_outflow_in_the_same_period() {
     assert_close(p0.balances["cash"], 7_000.0, "cash left");
     assert_close(p0.balances["pension"], 40_000.0, "pension left");
     assert_close(p0.liabilities["mortgage"], 0.0, "the mortgage is cleared");
+}
+
+/// A 10,000 lump sum out of the pension in July 2026, with a pension and a cash account of 100,000
+/// each and `salary` a year coming in, at a tax rate of zero so only access shows.
+fn named_outflow_plan(salary_a_year: f64) -> Plan {
+    let mut plan = plan(0.0, vec![person("a", date(1960, 6, 15), ym(2026, 1), 70)]);
+    plan.accounts.push(account("pension", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.accounts.push(account("cash", "a", CASH, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    if salary_a_year > 0.0 {
+        plan.streams.push(salary("a", salary_a_year, StreamBoundary::PlanEnd));
+    }
+    plan.events.push(event(
+        "out",
+        StreamBoundary::Date(ym(2026, 7)),
+        vec![Effect::LumpSum {
+            direction: StreamDirection::Expense,
+            amount: 10_000.0,
+            real: false,
+            character: Character::Earnings,
+            account: Some("pension".into()),
+            counterparty: None,
+        }],
+    ));
+    plan
+}
+
+/// #115: an outflow that names a closed account takes nothing from it. The pack's `access` decides,
+/// as it does for the solver: the amount is met through the drawdown order, from the other account,
+/// and the warning names the account.
+#[test]
+fn a_named_outflow_from_a_closed_account_is_met_elsewhere() {
+    let pack = with_knobs(Knobs { pretax_opens: Some(ym(2030, 1)), ..Knobs::default() });
+    let projection = run(&pack, &named_outflow_plan(0.0)).expect("the plan runs");
+    let p0 = &projection.periods[0];
+    assert_close(withdrawn(p0, "pension"), 0.0, "nothing from the closed account");
+    assert_close(withdrawn(p0, "cash"), 10_000.0, "the outflow is met from the other account");
+    assert_close(p0.balances["pension"], 100_000.0, "the pension is untouched");
+    assert_close(p0.balances["cash"], 90_000.0, "cash paid it");
+    assert!(
+        projection.warnings.iter().any(|w| w.code == "forced_withdrawal_account_closed"
+            && w.account.as_deref() == Some("pension")
+            && w.period == Some(0)),
+        "{:?}",
+        codes(&projection)
+    );
+}
+
+/// #115: an outflow that names a penalised account is paid from it, and the penalty is charged on
+/// what was taken, as the solver charges it.
+#[test]
+fn a_named_outflow_from_a_penalised_account_pays_the_penalty() {
+    let pack = with_knobs(Knobs { pretax_penalty: Some(0.1), ..Knobs::default() });
+    // The salary of 1,000 covers the 1,000 penalty, so settle draws nothing more.
+    let projection = run(&pack, &named_outflow_plan(1_000.0)).expect("the plan runs");
+    let p0 = &projection.periods[0];
+    assert_close(withdrawn(p0, "pension"), 10_000.0, "the named account pays");
+    assert_close(p0.access_penalties, 1_000.0, "the penalty on what was taken");
+    assert_close(p0.balances["pension"], 90_000.0, "the pension fell by the withdrawal");
+    assert_close(p0.balances["cash"], 100_000.0, "nothing else is touched");
+    assert!(codes(&projection).contains(&"access_penalty_paid"), "{:?}", codes(&projection));
+    assert!(!codes(&projection).contains(&"forced_withdrawal_account_closed"));
+}
+
+/// #115: with the account open, the outflow comes out of it, with no penalty and no warning.
+#[test]
+fn a_named_outflow_from_an_open_account_is_unchanged() {
+    let projection = run(&ledger(), &named_outflow_plan(0.0)).expect("the plan runs");
+    let p0 = &projection.periods[0];
+    assert_close(withdrawn(p0, "pension"), 10_000.0, "the named account pays");
+    assert_close(withdrawn(p0, "cash"), 0.0, "nothing from the other account");
+    assert_close(p0.access_penalties, 0.0, "no penalty");
+    assert!(!codes(&projection).contains(&"forced_withdrawal_account_closed"));
 }
 
 // ---------------------------------------------------------------------------------------------
