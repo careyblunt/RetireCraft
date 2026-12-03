@@ -1,0 +1,19 @@
+[package]
+name = "retirecraft-juris-us"
+description = "RetireCraft's US pack: account and entitlement kinds, filing status, figures, milestones and the rules of docs/rules/us.md (docs/07 §6, Appendix B)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+retirecraft-core = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+
+[lints]
+workspace = true

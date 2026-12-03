@@ -1,0 +1,692 @@
+//! The US pack's figures (docs/07 §6.4, R4): the built-in 2026 year, the scheduled changes in law,
+//! the reader for a user's figures file and how later years are filled.
+//!
+//! **2026 is the latest built-in year.** 2027's figures are published, but the lead decided that
+//! 2027 becomes a built-in year only once the US Verifier has read the 2027 tables in the IRB
+//! 2026-48 text itself (us.md §9 Q4).
+//!
+//! **What a year holds.** The federal income tax figures (us.md §3.2–§3.7) and the contribution
+//! limits (§11.1–§11.6). State figures (§17), Medicare and IRMAA (§16) and the poverty guidelines
+//! for the ACA warning (§15) come with the issues that use them.
+//!
+//! **Later years.** The pack indexes (`LaterYears::Indexed`, §6.4): each indexed figure is the last
+//! known year's, raised by the scenario's price level and rounded down to its statutory step; a
+//! figure the statute fixes is held; then every scheduled change that has taken effect applies.
+//! [`FIGURES`] says, for each figure, which it is and why.
+
+use std::collections::BTreeMap;
+
+use retirecraft_core::model::price_level::{PriceCurve, index_to};
+use retirecraft_core::{
+    Citation, FigureOverrides, FigureValue, Figures, FiguresSource, FiguresTimeline, Issue, LaterYears, PackData,
+    ScheduledChange, Warning,
+};
+use serde_json::{Map, Value, json};
+
+use crate::schema::{child, issue};
+use crate::sources;
+
+/// The pack's id, on its figures.
+pub const PACK_ID: &str = "us";
+
+/// The tax years with built-in figures (us.md §9 Q4).
+pub const BUILT_IN_YEARS: [i32; 1] = [2026];
+
+/// The revision of the built-in 2026 year (R4). Raised to correct an error, with a release note.
+pub const REVISION_2026: u32 = 1;
+
+/// How a figure is carried into a year past the last known one (§6.4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Indexing {
+    /// Indexed by prices and rounded down to a multiple of this step.
+    Step(f64),
+    /// Indexed by prices, with no rounding: the statute's rounding rule for it was not read
+    /// (us.md §19, §9 Q20; the Verifier confirms).
+    Unrounded,
+    /// Fixed in the statute: never indexed.
+    Fixed,
+    /// Set by the statute as a multiple of another figure, so a later year takes that figure,
+    /// once indexed, times `by`.
+    Scaled {
+        /// The figure it follows.
+        of: &'static str,
+        /// The multiple.
+        by: f64,
+    },
+}
+
+/// What kind of value a figure is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Kind {
+    /// An amount of money, zero or more.
+    Amount,
+    /// A rate, from 0 to 1.
+    Rate,
+    /// A rate schedule: rows of `{ "over": <amount>, "rate": <rate> }`, the first over 0, each
+    /// higher than the last. The thresholds index; the rates never do.
+    Brackets,
+}
+
+/// One figure the pack holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FigureSpec {
+    /// Its name in the figures and in a user's file; its `FigureId` is `us.<name>`.
+    pub name: &'static str,
+    /// What it is.
+    pub kind: Kind,
+    /// How it is carried into later years.
+    pub indexing: Indexing,
+}
+
+const fn amount(name: &'static str, indexing: Indexing) -> FigureSpec {
+    FigureSpec { name, kind: Kind::Amount, indexing }
+}
+
+const fn rate(name: &'static str) -> FigureSpec {
+    FigureSpec { name, kind: Kind::Rate, indexing: Indexing::Fixed }
+}
+
+/// The joint rate schedule (us.md §3.2). Thresholds step by $50 (§3.3).
+pub const BRACKETS_JOINT: &str = "brackets_joint";
+/// The single rate schedule (us.md §3.2). Thresholds step by $25 (§3.3).
+pub const BRACKETS_SINGLE: &str = "brackets_single";
+/// The basic standard deduction, joint (us.md §3.4).
+pub const STANDARD_DEDUCTION_JOINT: &str = "standard_deduction_joint";
+/// The basic standard deduction, single (us.md §3.4).
+pub const STANDARD_DEDUCTION_SINGLE: &str = "standard_deduction_single";
+/// The additional amount for age, each, married (us.md §3.4).
+pub const AGE_ADDITION_MARRIED: &str = "age_addition_married";
+/// The additional amount for age, unmarried (us.md §3.4).
+pub const AGE_ADDITION_UNMARRIED: &str = "age_addition_unmarried";
+/// The maximum zero rate amount for gains, joint (us.md §3.5).
+pub const GAINS_ZERO_TOP_JOINT: &str = "gains_zero_top_joint";
+/// The maximum zero rate amount for gains, single (us.md §3.5).
+pub const GAINS_ZERO_TOP_SINGLE: &str = "gains_zero_top_single";
+/// The maximum 15% rate amount, joint (us.md §3.5).
+pub const GAINS_FIFTEEN_TOP_JOINT: &str = "gains_fifteen_top_joint";
+/// The maximum 15% rate amount, single (us.md §3.5).
+pub const GAINS_FIFTEEN_TOP_SINGLE: &str = "gains_fifteen_top_single";
+/// The deduction for seniors, per qualified person (us.md §3.6).
+pub const SENIOR_DEDUCTION: &str = "senior_deduction";
+/// The rate at which it phases out (us.md §3.6).
+pub const SENIOR_PHASEOUT_RATE: &str = "senior_phaseout_rate";
+/// Where its phase-out starts, single (us.md §3.6).
+pub const SENIOR_PHASEOUT_SINGLE: &str = "senior_phaseout_single";
+/// Where its phase-out starts, joint (us.md §3.6).
+pub const SENIOR_PHASEOUT_JOINT: &str = "senior_phaseout_joint";
+/// The net investment income tax rate (us.md §3.7).
+pub const NIIT_RATE: &str = "niit_rate";
+/// The NIIT threshold, joint (us.md §3.7).
+pub const NIIT_THRESHOLD_JOINT: &str = "niit_threshold_joint";
+/// The NIIT threshold, single (us.md §3.7).
+pub const NIIT_THRESHOLD_SINGLE: &str = "niit_threshold_single";
+
+/// Every figure, with how it carries into later years. Each row cites the us.md section that sets
+/// its step; where a step was not read, it is unrounded until the Verifier confirms it (§9 Q20).
+pub const FIGURES: &[FigureSpec] = &[
+    // §3.2–§3.3: brackets step by $50, single by $25 [S5 §1(f)(7), (j)(3)(B)(ii)].
+    FigureSpec { name: BRACKETS_JOINT, kind: Kind::Brackets, indexing: Indexing::Step(50.0) },
+    FigureSpec { name: BRACKETS_SINGLE, kind: Kind::Brackets, indexing: Indexing::Step(25.0) },
+    // §3.4: the standard deduction and the age addition step by $50 [S7 §63(c)(7); S5 §1(f)(7)(A)].
+    // The joint amount is 200% of the single one [S7 §63(c)(2)(A)].
+    amount(STANDARD_DEDUCTION_JOINT, Indexing::Scaled { of: STANDARD_DEDUCTION_SINGLE, by: 2.0 }),
+    amount(STANDARD_DEDUCTION_SINGLE, Indexing::Step(50.0)),
+    amount(AGE_ADDITION_MARRIED, Indexing::Step(50.0)),
+    amount(AGE_ADDITION_UNMARRIED, Indexing::Step(50.0)),
+    // §3.5: the gains limits step by $50 [S5 §1(j)(5)(C)].
+    amount(GAINS_ZERO_TOP_JOINT, Indexing::Step(50.0)),
+    // The single zero-rate limit is half the joint one [S5 §1(j)(5)(B)(i)(III)].
+    amount(GAINS_ZERO_TOP_SINGLE, Indexing::Scaled { of: GAINS_ZERO_TOP_JOINT, by: 0.5 }),
+    amount(GAINS_FIFTEEN_TOP_JOINT, Indexing::Step(50.0)),
+    amount(GAINS_FIFTEEN_TOP_SINGLE, Indexing::Step(50.0)),
+    // §3.6: fixed in the statute, not indexed [S8]; ends from 2029 by a scheduled change.
+    amount(SENIOR_DEDUCTION, Indexing::Fixed),
+    rate(SENIOR_PHASEOUT_RATE),
+    amount(SENIOR_PHASEOUT_SINGLE, Indexing::Fixed),
+    amount(SENIOR_PHASEOUT_JOINT, Indexing::Fixed),
+    // §3.7: §1411 has no adjustment [S11].
+    rate(NIIT_RATE),
+    amount(NIIT_THRESHOLD_JOINT, Indexing::Fixed),
+    amount(NIIT_THRESHOLD_SINGLE, Indexing::Fixed),
+    // §11.1: plan limits. Their rounding steps were not read (§19, §9 Q20).
+    amount("elective_deferral_limit", Indexing::Unrounded),
+    amount("deferral_limit_457b", Indexing::Unrounded),
+    amount("catch_up_50", Indexing::Unrounded),
+    amount("catch_up_60_63", Indexing::Unrounded),
+    // §11.1: the Roth catch-up wage threshold rounds down to $5,000 [S40 §414(v)(7)(E)].
+    amount("roth_catch_up_wage_threshold", Indexing::Step(5_000.0)),
+    amount("compensation_limit", Indexing::Unrounded),
+    // §11.2.
+    amount("annual_additions_limit", Indexing::Unrounded),
+    // §11.4: IRAs.
+    amount("ira_limit", Indexing::Unrounded),
+    amount("ira_catch_up", Indexing::Unrounded),
+    amount("ira_deduction_phaseout_single_from", Indexing::Unrounded),
+    amount("ira_deduction_phaseout_single_to", Indexing::Unrounded),
+    amount("ira_deduction_phaseout_joint_from", Indexing::Unrounded),
+    amount("ira_deduction_phaseout_joint_to", Indexing::Unrounded),
+    amount("ira_deduction_phaseout_spouse_from", Indexing::Unrounded),
+    amount("ira_deduction_phaseout_spouse_to", Indexing::Unrounded),
+    amount("roth_ira_phaseout_single_from", Indexing::Unrounded),
+    amount("roth_ira_phaseout_single_to", Indexing::Unrounded),
+    amount("roth_ira_phaseout_joint_from", Indexing::Unrounded),
+    amount("roth_ira_phaseout_joint_to", Indexing::Unrounded),
+    // §11.5: SIMPLE IRAs.
+    amount("simple_deferral_limit", Indexing::Unrounded),
+    amount("simple_deferral_limit_higher", Indexing::Unrounded),
+    amount("simple_catch_up_50", Indexing::Unrounded),
+    amount("simple_catch_up_60_63", Indexing::Unrounded),
+    amount("simple_catch_up_higher", Indexing::Unrounded),
+    // §11.6: HSAs. The $1,000 at 55 is fixed in the statute [S44 §223(b)(3)(B)].
+    amount("hsa_self_only", Indexing::Unrounded),
+    amount("hsa_family", Indexing::Unrounded),
+    amount("hsa_catch_up_55", Indexing::Fixed),
+    amount("hdhp_min_deductible_self_only", Indexing::Unrounded),
+    amount("hdhp_min_deductible_family", Indexing::Unrounded),
+    amount("hdhp_out_of_pocket_self_only", Indexing::Unrounded),
+    amount("hdhp_out_of_pocket_family", Indexing::Unrounded),
+];
+
+/// The spec of the figure named `name`.
+pub fn spec(name: &str) -> Option<&'static FigureSpec> {
+    FIGURES.iter().find(|f| f.name == name)
+}
+
+/// The 2026 figures. Every value is from us.md, with the section and source in the comment.
+fn data_2026() -> Value {
+    let rows = |rows: &[(f64, f64)]| -> Value {
+        Value::Array(rows.iter().map(|(over, rate)| json!({ "over": over, "rate": rate })).collect())
+    };
+    let figures: Vec<(&str, Value)> = vec![
+        // us.md §3.2 [S1 §4.01 Table 1]: married filing jointly.
+        (
+            BRACKETS_JOINT,
+            rows(&[
+                (0.0, 0.10),
+                (24_800.0, 0.12),
+                (100_800.0, 0.22),
+                (211_400.0, 0.24),
+                (403_550.0, 0.32),
+                (512_450.0, 0.35),
+                (768_700.0, 0.37),
+            ]),
+        ),
+        // us.md §3.2 [S1 §4.01 Table 3]: single.
+        (
+            BRACKETS_SINGLE,
+            rows(&[
+                (0.0, 0.10),
+                (12_400.0, 0.12),
+                (50_400.0, 0.22),
+                (105_700.0, 0.24),
+                (201_775.0, 0.32),
+                (256_225.0, 0.35),
+                (640_600.0, 0.37),
+            ]),
+        ),
+        // us.md §3.4 [S1 §4.14(1), (3)].
+        (STANDARD_DEDUCTION_JOINT, json!(32_200.0)),
+        (STANDARD_DEDUCTION_SINGLE, json!(16_100.0)),
+        (AGE_ADDITION_MARRIED, json!(1_650.0)),
+        (AGE_ADDITION_UNMARRIED, json!(2_050.0)),
+        // us.md §3.5 [S1 §4.03].
+        (GAINS_ZERO_TOP_JOINT, json!(98_900.0)),
+        (GAINS_ZERO_TOP_SINGLE, json!(49_450.0)),
+        (GAINS_FIFTEEN_TOP_JOINT, json!(613_700.0)),
+        (GAINS_FIFTEEN_TOP_SINGLE, json!(545_500.0)),
+        // us.md §3.6 [S8 §151(d)(5)(C)(i), (iii)(I)].
+        (SENIOR_DEDUCTION, json!(6_000.0)),
+        (SENIOR_PHASEOUT_RATE, json!(0.06)),
+        (SENIOR_PHASEOUT_SINGLE, json!(75_000.0)),
+        (SENIOR_PHASEOUT_JOINT, json!(150_000.0)),
+        // us.md §3.7 [S11 §1411(a)(1), (b)].
+        (NIIT_RATE, json!(0.038)),
+        (NIIT_THRESHOLD_JOINT, json!(250_000.0)),
+        (NIIT_THRESHOLD_SINGLE, json!(200_000.0)),
+        // us.md §11.1 [S34].
+        ("elective_deferral_limit", json!(24_500.0)),
+        ("deferral_limit_457b", json!(24_500.0)),
+        ("catch_up_50", json!(8_000.0)),
+        ("catch_up_60_63", json!(11_250.0)),
+        ("roth_catch_up_wage_threshold", json!(150_000.0)),
+        ("compensation_limit", json!(360_000.0)),
+        // us.md §11.2 [S34].
+        ("annual_additions_limit", json!(72_000.0)),
+        // us.md §11.4 [S34].
+        ("ira_limit", json!(7_500.0)),
+        ("ira_catch_up", json!(1_100.0)),
+        ("ira_deduction_phaseout_single_from", json!(81_000.0)),
+        ("ira_deduction_phaseout_single_to", json!(91_000.0)),
+        ("ira_deduction_phaseout_joint_from", json!(129_000.0)),
+        ("ira_deduction_phaseout_joint_to", json!(149_000.0)),
+        ("ira_deduction_phaseout_spouse_from", json!(242_000.0)),
+        ("ira_deduction_phaseout_spouse_to", json!(252_000.0)),
+        ("roth_ira_phaseout_single_from", json!(153_000.0)),
+        ("roth_ira_phaseout_single_to", json!(168_000.0)),
+        ("roth_ira_phaseout_joint_from", json!(242_000.0)),
+        ("roth_ira_phaseout_joint_to", json!(252_000.0)),
+        // us.md §11.5 [S34].
+        ("simple_deferral_limit", json!(17_000.0)),
+        ("simple_deferral_limit_higher", json!(18_100.0)),
+        ("simple_catch_up_50", json!(4_000.0)),
+        ("simple_catch_up_60_63", json!(5_250.0)),
+        ("simple_catch_up_higher", json!(3_850.0)),
+        // us.md §11.6 [S36 §2.01; S44 §223(b)(3)].
+        ("hsa_self_only", json!(4_400.0)),
+        ("hsa_family", json!(8_750.0)),
+        ("hsa_catch_up_55", json!(1_000.0)),
+        ("hdhp_min_deductible_self_only", json!(1_700.0)),
+        ("hdhp_min_deductible_family", json!(3_400.0)),
+        ("hdhp_out_of_pocket_self_only", json!(8_500.0)),
+        ("hdhp_out_of_pocket_family", json!(17_000.0)),
+    ];
+    Value::Object(figures.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
+}
+
+fn sources_2026() -> Vec<Citation> {
+    vec![
+        sources::s1("§4.01 Tables 1 and 3, §4.03, §4.14"),
+        sources::s5("§1(f)(7), (j)(3)(B), (j)(5)(C)"),
+        sources::s7("§63(c)(7)"),
+        sources::s8("§151(d)(5)(C)"),
+        sources::s11("§1411(a)(1), (b)"),
+        sources::s34("2026 limits"),
+        sources::s36("§2.01"),
+        sources::s40("§414(v)(7)(E)"),
+        sources::s44("§223(b)(3)"),
+    ]
+}
+
+/// The scheduled changes in law (us.md §19 and part 1's list): the deduction for seniors ends from
+/// 2029 [S8 §151(d)(5)(C)(i)] (§3.6, §9 Q2). State changes (§19's #73 table) come with the state
+/// figures.
+fn scheduled_changes() -> Vec<ScheduledChange> {
+    vec![ScheduledChange {
+        from_tax_year: 2029,
+        figure: format!("{PACK_ID}.{SENIOR_DEDUCTION}"),
+        value: FigureValue::Amount(0.0),
+        source: sources::s8("§151(d)(5)(C)(i): taxable years beginning before 1 January 2029"),
+    }]
+}
+
+/// One figure's value.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FigureVal {
+    /// An amount or a rate.
+    Scalar(f64),
+    /// A rate schedule: (over, rate) rows.
+    Brackets(Vec<(f64, f64)>),
+}
+
+/// One tax year's figures, checked: every figure in [`FIGURES`], each in range.
+#[derive(Clone, Debug, PartialEq)]
+pub struct YearFigures {
+    values: BTreeMap<&'static str, FigureVal>,
+}
+
+impl YearFigures {
+    /// An amount or a rate, by name; 0 for a name the pack doesn't hold or a schedule.
+    pub fn get(&self, name: &str) -> f64 {
+        match self.values.get(name) {
+            Some(FigureVal::Scalar(v)) => *v,
+            _ => 0.0,
+        }
+    }
+
+    /// A rate schedule, by name; empty for a name the pack doesn't hold or a scalar.
+    pub fn brackets(&self, name: &str) -> &[(f64, f64)] {
+        match self.values.get(name) {
+            Some(FigureVal::Brackets(rows)) => rows,
+            _ => &[],
+        }
+    }
+
+    /// Reads one year's figures, found at `path`.
+    ///
+    /// # Errors
+    /// A figure missing, unknown or out of range, each with its path.
+    pub fn parse(data: &PackData, path: &str) -> Result<Self, Vec<Issue>> {
+        let mut issues = Vec::new();
+        let Some(map) = data.0.as_object() else {
+            return Err(vec![issue("not_an_object", path, "Expected a set of named figures".to_owned())]);
+        };
+        for key in map.keys().filter(|k| spec(k).is_none()) {
+            issues.push(issue("unknown_figure", &child(path, key), format!("Unknown figure `{key}`")));
+        }
+        let mut values = BTreeMap::new();
+        for spec in FIGURES {
+            let at = child(path, spec.name);
+            match map.get(spec.name) {
+                None => issues.push(issue("missing_figure", &at, format!("Missing figure `{}`", spec.name))),
+                Some(value) => {
+                    if let Some(v) = read_figure(spec, value, &at, &mut issues) {
+                        values.insert(spec.name, v);
+                    }
+                }
+            }
+        }
+        if issues.is_empty() { Ok(Self { values }) } else { Err(issues) }
+    }
+
+    /// These figures carried `factor` of price rises on (§6.4): each indexed figure raised and
+    /// rounded down to its step, each fixed figure and every rate held, and each scaled figure
+    /// set from the figure it follows once that is indexed.
+    pub fn indexed(&self, factor: f64) -> Self {
+        let index = |v: f64, indexing: Indexing| match indexing {
+            Indexing::Step(step) => index_to(v, step, factor),
+            Indexing::Unrounded => index_to(v, 0.0, factor),
+            Indexing::Fixed | Indexing::Scaled { .. } => v,
+        };
+        let mut values: BTreeMap<&'static str, FigureVal> = FIGURES
+            .iter()
+            .filter_map(|spec| {
+                let value = match self.values.get(spec.name)? {
+                    FigureVal::Scalar(v) if spec.kind == Kind::Amount => FigureVal::Scalar(index(*v, spec.indexing)),
+                    FigureVal::Scalar(v) => FigureVal::Scalar(*v),
+                    FigureVal::Brackets(rows) => FigureVal::Brackets(
+                        rows.iter().map(|(over, rate)| (index(*over, spec.indexing), *rate)).collect(),
+                    ),
+                };
+                Some((spec.name, value))
+            })
+            .collect();
+        for spec in FIGURES {
+            if let Indexing::Scaled { of, by } = spec.indexing
+                && let Some(FigureVal::Scalar(source)) = values.get(of).cloned()
+            {
+                values.insert(spec.name, FigureVal::Scalar(source * by));
+            }
+        }
+        Self { values }
+    }
+
+    /// These figures with a scheduled change applied, if it names a scalar figure the pack holds.
+    fn with_change(mut self, change: &ScheduledChange) -> Self {
+        let name = change.figure.strip_prefix(&format!("{PACK_ID}.")).unwrap_or(&change.figure);
+        let value = match change.value {
+            FigureValue::Amount(v) | FigureValue::Rate(v) => v,
+            FigureValue::Age { .. } | FigureValue::Date(_) => return self,
+        };
+        if let Some(spec) = spec(name)
+            && spec.kind != Kind::Brackets
+        {
+            self.values.insert(spec.name, FigureVal::Scalar(value));
+        }
+        self
+    }
+
+    /// The figures for `tax_year` from `figs`: a known year's own; for a later year, the last
+    /// known year's indexed by `prices` (or held, if the timeline says so) with every scheduled
+    /// change since applied; for an earlier year, the first known year's (§6.4).
+    ///
+    /// # Errors
+    /// No known year, or a known year whose figures don't read.
+    pub fn for_year(figs: &FiguresTimeline, tax_year: i32, prices: &PriceCurve) -> Result<Self, Vec<Issue>> {
+        let parse = |year: i32, f: &Figures| Self::parse(&f.data, &format!("figures.{year}"));
+        if let Some(f) = figs.known.get(&tax_year) {
+            return parse(tax_year, f);
+        }
+        let Some((last, f)) = figs.known.range(..tax_year).next_back() else {
+            return match figs.known.iter().next() {
+                Some((first, f)) => parse(*first, f),
+                None => Err(vec![issue(
+                    "no_figures",
+                    "figures",
+                    "The US pack needs figures for at least one tax year".to_owned(),
+                )]),
+            };
+        };
+        let known = parse(*last, f)?;
+        let factor = match figs.later_years {
+            LaterYears::Indexed => prices.over_fiscal_years(*last, tax_year),
+            LaterYears::Held => 1.0,
+        };
+        let mut year = known.indexed(factor);
+        for change in figs.scheduled.iter().filter(|c| c.from_tax_year > *last && c.from_tax_year <= tax_year) {
+            year = year.with_change(change);
+        }
+        Ok(year)
+    }
+}
+
+fn read_number(value: &Value, kind: Kind, at: &str, issues: &mut Vec<Issue>) -> Option<f64> {
+    let Some(n) = value.as_f64().filter(|n| n.is_finite()) else {
+        issues.push(issue("wrong_type", at, "Expected a number".to_owned()));
+        return None;
+    };
+    let ok = match kind {
+        Kind::Rate => (0.0..=1.0).contains(&n),
+        Kind::Amount | Kind::Brackets => n >= 0.0,
+    };
+    if ok {
+        Some(n)
+    } else {
+        let message = if kind == Kind::Rate { "A rate must be from 0 to 1" } else { "An amount must be zero or more" };
+        issues.push(issue("out_of_range", at, message.to_owned()));
+        None
+    }
+}
+
+fn read_figure(spec: &FigureSpec, value: &Value, at: &str, issues: &mut Vec<Issue>) -> Option<FigureVal> {
+    if spec.kind != Kind::Brackets {
+        return read_number(value, spec.kind, at, issues).map(FigureVal::Scalar);
+    }
+    let Some(rows) = value.as_array().filter(|rows| !rows.is_empty()) else {
+        issues.push(issue("wrong_type", at, "A rate schedule must be a list of rows".to_owned()));
+        return None;
+    };
+    let before = issues.len();
+    let mut out = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let at = format!("{at}[{i}]");
+        let Some(map) = row.as_object() else {
+            issues.push(issue("wrong_type", &at, "A row must have `over` and `rate`".to_owned()));
+            continue;
+        };
+        for key in map.keys().filter(|k| *k != "over" && *k != "rate") {
+            issues.push(issue("unknown_field", &child(&at, key), format!("Unknown field `{key}`")));
+        }
+        let over = map.get("over").and_then(|v| read_number(v, Kind::Amount, &child(&at, "over"), issues));
+        let rate = map.get("rate").and_then(|v| read_number(v, Kind::Rate, &child(&at, "rate"), issues));
+        match (over, rate) {
+            (Some(over), Some(rate)) => out.push((over, rate)),
+            (over, rate) => {
+                if over.is_none() && !map.contains_key("over") {
+                    issues.push(issue("missing_field", &child(&at, "over"), "Missing field `over`".to_owned()));
+                }
+                if rate.is_none() && !map.contains_key("rate") {
+                    issues.push(issue("missing_field", &child(&at, "rate"), "Missing field `rate`".to_owned()));
+                }
+            }
+        }
+    }
+    if issues.len() > before {
+        return None;
+    }
+    let starts_at_zero = out.first().is_some_and(|(over, _)| *over == 0.0);
+    let rising = out.windows(2).all(|w| matches!(w, [a, b] if b.0 > a.0));
+    if !starts_at_zero || !rising {
+        issues.push(issue(
+            "bad_schedule",
+            at,
+            "A rate schedule's first row must be over 0, and each row over more than the one before".to_owned(),
+        ));
+        return None;
+    }
+    Some(FigureVal::Brackets(out))
+}
+
+/// The US pack's figures.
+#[derive(Clone, Debug)]
+pub struct UsFigures {
+    years: [i32; 1],
+    scheduled: Vec<ScheduledChange>,
+}
+
+impl Default for UsFigures {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UsFigures {
+    /// The pack's figures.
+    pub fn new() -> Self {
+        Self { years: BUILT_IN_YEARS, scheduled: scheduled_changes() }
+    }
+}
+
+/// One year's changes in a user's file: the revision they were made against and each figure changed.
+type Changes = (u32, Vec<(&'static FigureSpec, FigureVal)>);
+
+/// Reads one year's changes from a user's file, found at `path`.
+fn read_changes(data: &PackData, path: &str) -> Result<Changes, Vec<Issue>> {
+    let mut issues = Vec::new();
+    let Some(map) = data.0.as_object() else {
+        return Err(vec![issue("not_an_object", path, "Expected a set of named figures".to_owned())]);
+    };
+    let revision = match map.get("revision") {
+        None => {
+            issues.push(issue("missing_field", &child(path, "revision"), "Missing field `revision`".to_owned()));
+            None
+        }
+        Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
+            Some(r) => Some(r),
+            None => {
+                let at = child(path, "revision");
+                issues.push(issue("wrong_type", &at, "`revision` must be a whole number".to_owned()));
+                None
+            }
+        },
+    };
+    let mut changes = Vec::new();
+    for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "revision") {
+        let at = child(path, key);
+        match spec(key) {
+            None => issues.push(issue("unknown_figure", &at, format!("Unknown figure `{key}`"))),
+            Some(spec) => {
+                if let Some(v) = read_figure(spec, value, &at, &mut issues) {
+                    changes.push((spec, v));
+                }
+            }
+        }
+    }
+    match revision {
+        Some(r) if issues.is_empty() => Ok((r, changes)),
+        _ => Err(issues),
+    }
+}
+
+/// A figure's value as it is written in the figures.
+fn written(value: &FigureVal) -> Value {
+    match value {
+        FigureVal::Scalar(v) => json!(v),
+        FigureVal::Brackets(rows) => {
+            Value::Array(rows.iter().map(|(over, rate)| json!({ "over": over, "rate": rate })).collect())
+        }
+    }
+}
+
+impl FiguresSource for UsFigures {
+    fn built_in_years(&self) -> &[i32] {
+        &self.years
+    }
+
+    fn built_in(&self, tax_year: i32) -> Option<Figures> {
+        (tax_year == 2026).then(|| Figures {
+            pack: PACK_ID,
+            tax_year,
+            revision: REVISION_2026,
+            sources: sources_2026(),
+            data: PackData(data_2026()),
+        })
+    }
+
+    fn scheduled(&self) -> &[ScheduledChange] {
+        &self.scheduled
+    }
+
+    /// Reads `{"years": {"2026": {"revision": 1, "standard_deduction_single": 16500}}}`: each year
+    /// names the built-in revision it was changed from and the figures changed, by the names in
+    /// [`FIGURES`] (docs/07 §8.2).
+    fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>> {
+        let root: Value = serde_json::from_str(text)
+            .map_err(|e| vec![issue("figures_syntax", "", format!("The figures file is not valid JSON: {e}"))])?;
+        let mut issues = Vec::new();
+        let mut years = BTreeMap::new();
+        let Some(top) = root.as_object() else {
+            return Err(vec![issue("not_an_object", "", "Expected a set of named fields".to_owned())]);
+        };
+        for key in top.keys().filter(|k| k.as_str() != "years") {
+            issues.push(issue("unknown_field", key, format!("Unknown field `{key}`")));
+        }
+        match top.get("years") {
+            None => issues.push(issue("missing_field", "years", "Missing field `years`".to_owned())),
+            Some(Value::Object(by_year)) => {
+                for (key, value) in by_year {
+                    let path = format!("years.{key}");
+                    let data = PackData(value.clone());
+                    match (key.parse::<i32>(), read_changes(&data, &path)) {
+                        (Ok(year), Ok(_)) => {
+                            years.insert(year, data);
+                        }
+                        (Err(_), parsed) => {
+                            issues.push(issue("bad_year", &path, format!("`{key}` is not a tax year")));
+                            issues.extend(parsed.err().into_iter().flatten());
+                        }
+                        (Ok(_), Err(found)) => issues.extend(found),
+                    }
+                }
+            }
+            Some(_) => issues.push(issue("wrong_type", "years", "`years` must be a set of named years".to_owned())),
+        }
+        if issues.is_empty() { Ok(FigureOverrides { years }) } else { Err(issues) }
+    }
+
+    /// The built-in year with the user's figures in place of its own. A figure the user set to its
+    /// built-in value keeps the built-in JSON, so `edited` stays false for it. A change made
+    /// against another revision keeps the user's value with a `us.figures_revised` warning that
+    /// carries both values (docs/07 §8.2).
+    fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>> {
+        let path = format!("years.{}", built.tax_year);
+        let own = YearFigures::parse(&built.data, "figures");
+        let change = read_changes(changes, &path);
+        let (own, (revision, changes)) = match (own, change) {
+            (Ok(own), Ok(change)) => (own, change),
+            (own, change) => {
+                return Err(own.err().into_iter().flatten().chain(change.err().into_iter().flatten()).collect());
+            }
+        };
+        let mut data = built.data.0.as_object().cloned().unwrap_or_else(Map::new);
+        let mut warnings = Vec::new();
+        for (spec, value) in changes {
+            if own.values.get(spec.name) == Some(&value) {
+                continue;
+            }
+            let yours = written(&value);
+            if revision != built.revision {
+                warnings.push(Warning {
+                    code: "us.figures_revised",
+                    period: None,
+                    person: None,
+                    account: None,
+                    data: json!({
+                        "tax_year": built.tax_year,
+                        "figure": spec.name,
+                        "built_in": own.values.get(spec.name).map(written),
+                        "yours": yours,
+                        "changed_from_revision": revision,
+                        "revision": built.revision,
+                    }),
+                });
+            }
+            data.insert(spec.name.to_owned(), yours);
+        }
+        Ok((Figures { data: PackData(Value::Object(data)), ..built.clone() }, warnings))
+    }
+
+    /// The pack indexes later years from the last known one (us.md §3.3, §19; docs/07 §6.4).
+    fn later_years(&self) -> LaterYears {
+        LaterYears::Indexed
+    }
+}

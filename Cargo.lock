@@ -5461,6 +5461,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "retirecraft-juris-us"
+version = "0.0.0"
+dependencies = [
+ "craft-testkit",
+ "retirecraft-core",
+ "serde_json",
+]
+
+[[package]]
 name = "retirecraft-money"
 version = "0.0.0"
 dependencies = [
@@ -5479,6 +5488,7 @@ dependencies = [
  "retirecraft-core",
  "retirecraft-flat",
  "retirecraft-juris-uk",
+ "retirecraft-juris-us",
  "retirecraft-money",
  "retirecraft-ops",
  "retirecraft-store",

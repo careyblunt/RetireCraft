@@ -1,0 +1,1 @@
+- Adds the US pack skeleton (`retirecraft-juris-us`): account and income kinds with their schemas, filing status across a death, the 2026 figures with the seniors deduction ending in 2029, the milestones of us.md §18, and the #66 Roth character split; tax, accounts, Social Security and state tax are stubs that warn (#80 to #83).
