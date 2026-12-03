@@ -15,7 +15,7 @@ use retirecraft_core::{
 use retirecraft_juris_us::kinds::{HSA, ROTH_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA};
 use retirecraft_juris_us::rules::{
     CAPITAL_LOSS_CARRY_HALVED, NO_COST_BASIS, PROPERTY_BASIS_NOT_STEPPED_UP, STUB_YEAR_PRORATED, UsEffects,
-    YEAR_TO_DATE_IGNORED, YEAR_TO_DATE_INCONSISTENT, YEAR_TO_DATE_NOT_ASKED, YEAR_TO_DATE_OVER_LIMIT,
+    YEAR_TO_DATE_IGNORED, YEAR_TO_DATE_NOT_ASKED, YEAR_TO_DATE_OVER_LIMIT,
 };
 use retirecraft_juris_us::{UsPack, UsRules};
 use serde_json::{Value, json};
@@ -471,7 +471,6 @@ fn year_to_date_facts_that_cannot_be_right_or_leave_a_limit_unseeded_say_so() {
     let has = |code: &str| warnings.iter().any(|w| w.code == code);
     assert!(has(YEAR_TO_DATE_OVER_LIMIT), "{warnings:?}");
     assert!(has(YEAR_TO_DATE_NOT_ASKED));
-    assert!(has(YEAR_TO_DATE_INCONSISTENT));
 }
 
 #[test]
@@ -581,4 +580,80 @@ fn on_a_joint_return_a_barred_spouse_leaves_250000_and_takes_no_new_exclusion() 
         .filter_map(|l| Some((l.person.as_deref()?, l.value)))
         .collect();
     assert!(years.contains(&("ann", 2027.0)) && years.contains(&("ben", 2026.0)), "{years:?}");
+}
+
+#[test]
+fn wages_to_date_make_no_room_for_deferrals_in_a_period_with_no_pay() {
+    // §11.1: a deferral comes out of pay the period pays. Ann retires in May, the plan starts in July,
+    // and she has earned 60,000 and deferred 10,000 so far. The wages to date only cover the 10,000
+    // already deferred, so a PackMaximum 401(k) has no room in a stub with no earnings.
+    let k = account("k", "ann", TRAD_401K, "PreTaxPension", 0.0, json!({}));
+    let who = Who { retires: (2026, 5), ..person("ann", (1961, 5, 1)) };
+    let mut p = plan(&household(&[who], Some("tx"), vec![k], single()));
+    p.start = YearMonth { year: 2026, month: 7 };
+    if let Some(first) = p.people.first_mut() {
+        first.person.pack =
+            PackData(json!({ "year_to_date": { "earnings": 60_000.0, "pre_tax_deferrals": 10_000.0 } }));
+    }
+    let r = rules(&p);
+    let (id, owner, kind, pack) = ("k".to_owned(), "ann".to_owned(), TRAD_401K.to_owned(), PackData::default());
+    let state = r.initial_state();
+    let who = alive(&["ann"]);
+    let max =
+        r.contribution_maximum(&stub_ctx(&who, &state), &income(&[]), &view(&id, &owner, &kind, &pack), second_half());
+    assert!(max.is_some_and(|m| close(m, 0.0)), "{max:?}");
+}
+
+#[test]
+fn the_415c_room_counts_the_wages_to_date() {
+    // §11.2: the lesser of $72,000 and pay, less additions so far. Pay is 50,000 to date plus 50,000
+    // in the stub, so 72,000 − 20,000 deferred = 52,000 (not 50,000 − 20,000 = 30,000). The employer
+    // asks 120% of the stub's 50,000 = 60,000, so 8,000 is refused.
+    let k = account("k", "ann", TRAD_401K, "PreTaxPension", 0.0, json!({}));
+    let mut p = stub_plan((1981, 5, 1), vec![k], json!({ "earnings": 50_000.0, "pre_tax_deferrals": 20_000.0 }));
+    if let Some(a) = p.accounts.first_mut() {
+        a.policy.employer =
+            Some(retirecraft_core::model::account::EmployerRule { fixed_percent: 1.2, tiers: Vec::new() });
+    }
+    let r = rules(&p);
+    let (id, owner, kind, pack) = ("k".to_owned(), "ann".to_owned(), TRAD_401K.to_owned(), PackData::default());
+    let state = r.initial_state();
+    let who = alive(&["ann"]);
+    let request = ContributionRequest { account: id.clone(), employee: 0.0, employer: 60_000.0, months: second_half() };
+    let pay = income(&[("ann", Character::Earnings, 50_000.0)]);
+    let out = r.contribute(&stub_ctx(&who, &state), &pay, &[view(&id, &owner, &kind, &pack)], &[request]);
+    let room = out.first().and_then(|o| o.warnings.iter().find(|w| w.code == "us.annual_additions_limit"));
+    assert!(room.is_some_and(|w| w.data["room"] == 52_000.0 && w.data["refused"] == 8_000.0), "{out:?}");
+}
+
+#[test]
+fn a_family_hsa_limit_is_checked_once_for_the_household() {
+    // §11.6: one family limit, 8,750 in 2026. Each spouse's 5,000 is under it; together they are over.
+    let hsa = |id: &str, owner: &str| {
+        account(id, owner, HSA, "HealthWrapper", 0.0, json!({ "coverage": "family", "hdhp_coverage": true }))
+    };
+    let mut p = plan(&household(
+        &[person("ann", (1981, 5, 1)), person("ben", (1982, 5, 1))],
+        Some("tx"),
+        vec![hsa("a", "ann"), hsa("b", "ben")],
+        joint(),
+    ));
+    p.start = YearMonth { year: 2026, month: 7 };
+    for member in &mut p.people {
+        member.person.pack = PackData(json!({ "year_to_date": { "hsa_contributions": 5_000.0 } }));
+    }
+    let warnings = rules(&p).entitlement_streams().warnings;
+    let over: Vec<_> = warnings.iter().filter(|w| w.code == YEAR_TO_DATE_OVER_LIMIT).collect();
+    assert!(over.len() == 1 && over[0].data["what"] == "hsa_family", "{warnings:?}");
+}
+
+#[test]
+fn a_zero_carry_forward_is_not_entered_twice() {
+    let mut h = household(&[person("ann", (1975, 2, 1)), person("ben", (1978, 9, 9))], Some("ca"), Vec::new(), joint());
+    for (who, amount) in [(0, 8_000.0), (1, 0.0)] {
+        if let Some(p) = h.people.get_mut(who) {
+            p.pack = PackData(json!({ "capital_loss_carryforward": amount }));
+        }
+    }
+    assert!(UsPack::new().validate(&plan(&h), &figures()).is_empty());
 }

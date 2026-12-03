@@ -70,9 +70,6 @@ pub const YEAR_TO_DATE_OVER_LIMIT: &str = "us.year_to_date_over_limit";
 /// Raised for a person with a SIMPLE IRA or governmental 457(b) when year-to-date facts are used:
 /// their contributions to date are not asked for, so those limits start the year unused (us.md §10).
 pub const YEAR_TO_DATE_NOT_ASKED: &str = "us.year_to_date_contributions_not_asked";
-/// Raised for a person whose year-to-date distributions are more than the pensions and withdrawals
-/// they gave, which should include them (us.md §5.3).
-pub const YEAR_TO_DATE_INCONSISTENT: &str = "us.year_to_date_distributions_exceed_withdrawals";
 /// Raised at a death in a joint household whose capital-loss carry-forward is more than nil: the
 /// survivor keeps half and the other half is lost, a convention (us.md §13.1, §9 Q24, §10).
 pub const CAPITAL_LOSS_CARRY_HALVED: &str = "us.capital_loss_carry_halved";
@@ -479,6 +476,7 @@ fn year_to_date_warnings(
     facts: &PlanFacts,
 ) -> Vec<Warning> {
     let mut out = Vec::new();
+    let (mut family_paid, mut family_limit, mut family_catch_up) = (0.0, 0.0, 0.0);
     for (id, y) in ytd {
         let Some(person) = people.get(id) else { continue };
         let catch_up = accounts::catch_up(person.birth.year, facts.first_tax_year);
@@ -508,8 +506,14 @@ fn year_to_date_warnings(
         } else {
             0.0
         };
-        let hsa_limit = year.get(if family { "hsa_family" } else { "hsa_self_only" }) + hsa_catch_up;
-        out.extend(over("hsa", y.hsa.max(0.0), hsa_limit));
+        if family {
+            // One family limit for the household (§11.6, §9 Q22): checked once, below.
+            family_paid += y.hsa.max(0.0);
+            family_limit = year.get("hsa_family");
+            family_catch_up += hsa_catch_up;
+        } else {
+            out.extend(over("hsa", y.hsa.max(0.0), year.get("hsa_self_only") + hsa_catch_up));
+        }
         let others: Vec<&str> = facts
             .accounts
             .values()
@@ -519,14 +523,13 @@ fn year_to_date_warnings(
         if !others.is_empty() {
             out.push(warning(YEAR_TO_DATE_NOT_ASKED, Some(id.clone()), json!({ "kinds": others })));
         }
-        let distributed = y.ira_distributions.max(0.0) + y.plan_distributions.max(0.0);
-        if distributed > y.pensions.max(0.0) + 1e-9 {
-            out.push(warning(
-                YEAR_TO_DATE_INCONSISTENT,
-                Some(id.clone()),
-                json!({ "distributions": distributed, "pensions_and_withdrawals": y.pensions }),
-            ));
-        }
+    }
+    if family_paid > family_limit + family_catch_up + 1e-9 {
+        out.push(warning(
+            YEAR_TO_DATE_OVER_LIMIT,
+            None,
+            json!({ "what": "hsa_family", "paid": family_paid, "limit": family_limit + family_catch_up }),
+        ));
     }
     out
 }
@@ -1011,7 +1014,8 @@ impl UsRules {
     /// anyone who took an exclusion in the 2 years before, counted in whole tax years and
     /// against the taxpayer where the month is not known: someone who took one in 2026 is barred
     /// through 2028 (§9 Q25, the Orchestrator's ruling on #133). The 2 years after a death are
-    /// counted the same way, so they end with the next tax year. An excluded gain is not income, so it is not net investment income either (§3.7).
+    /// counted the same way, so they end with the next tax year. An excluded gain is not income,
+    /// so it is not net investment income either (§3.7).
     fn home_exclusion(&self, ctx: &PeriodCtx, gains: Vec<(PersonId, f64)>) -> (Vec<(PersonId, f64)>, PackEffects) {
         let state = ctx.state.get::<UsState>();
         let barred = |p: &PersonId| {

@@ -405,8 +405,8 @@ fn year_to_date_fields() -> FieldSet {
                 YTD_IRA_DISTRIBUTIONS,
                 "IRA distributions taken so far this year",
                 money(),
-                "What you have already taken from your IRAs this year. It reduces the year's required \
-                distribution from your IRAs; list the taxable part again under pensions and withdrawals.",
+                "What you have already taken from your traditional, SEP and SIMPLE IRAs this year. It reduces the year's required \
+                distribution from them; list the taxable part again under pensions and withdrawals.",
             ),
             field(
                 YTD_PLAN_DISTRIBUTIONS,
