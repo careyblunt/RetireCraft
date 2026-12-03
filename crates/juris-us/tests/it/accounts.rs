@@ -307,6 +307,30 @@ fn the_ira_deduction_phases_out_on_agi_net_of_the_year_s_deferrals() {
 }
 
 #[test]
+fn the_ira_deduction_sees_social_security_taxed_on_income_after_deferrals() {
+    // us.md §11.4, §12.7: single, an active participant (she defers $10,000 into a 401(k)), with
+    // $53,000 of wages and B = $60,000 of Social Security. The IRA's MAGI is AGI with §86 worked
+    // on income after the deferral [S42 §219(g)(3)(A)]:
+    // M = 53,000 − 10,000 = 43,000; P = 43,000 + 30,000 = 73,000 > $34,000. First tier
+    // min(30,000, 19,500) = 19,500; taxable = min(0.85 × 60,000 = 51,000, 0.85 × 39,000 +
+    // min(19,500, 4,500)) = 33,150 + 4,500 = 37,650. MAGI = 43,000 + 37,650 = 80,650, below the
+    // $81,000 start of the 2026 phase-out (§11.4 [S34]), so the whole $7,500 is deductible.
+    // Working §86 on the gross $53,000 and taking the deferral off afterwards would give P =
+    // 83,000, taxable 0.85 × 49,000 + 4,500 = 46,150 (under the 51,000 cap), and MAGI 53,000 +
+    // 46,150 − 10,000 = 89,150: inside 81,000–91,000, a reduction of 7,500 × 8,150 / 10,000 =
+    // 6,112.50, rounded down to 6,110, leaving $1,390.
+    let accts = [acct("k", "ann", TRAD_401K, 0.0, json!({})), acct("i", "ann", TRAD_IRA, 0.0, json!({}))];
+    let r = rules(&plan_of(vec![person("ann", (1981, 5, 1))], &accts, single()));
+    let state = r.initial_state();
+    let mut income = earned(&[("ann", 53_000.0)]);
+    income.by_person.entry("ann".to_owned()).or_default().insert(Character::StatePension, 60_000.0);
+    let reqs = [request("i", 7_500.0, 0.0), request("k", 10_000.0, 0.0)];
+    let out = contribute(&r, &alive(&["ann"]), &state, &income, &accts, &reqs);
+    assert!(close(out[0].cost_to_member, 7_500.0), "{}", out[0].cost_to_member);
+    assert!(close(out[0].refused, 0.0), "{}", out[0].refused);
+}
+
+#[test]
 fn an_hsa_counts_only_the_months_before_medicare_and_credits_the_excess_with_a_warning() {
     // us.md §11.6 [S44 §223(b)(1)–(3), (b)(7)]: self-only, 2026, $4,400 a year and $1,000 from 55.
     // Ann turns 65 in July 2026, so January to June count: 6/12 × (4,400 + 1,000) = 2,700.

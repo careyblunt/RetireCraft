@@ -330,27 +330,23 @@ fn the_deceaseds_delayed_credits_carry_over_to_the_survivor() {
 }
 
 #[test]
-fn ira_magi_sees_social_security_taxed_on_income_after_deferrals() {
+fn the_tax_path_works_social_security_from_income_after_deferrals() {
     // Single, B = $20,000, wages $40,000, $10,000 deferred to a 401(k) (§11.7). M = 40,000 −
     // 10,000 = 30,000; P = 30,000 + 10,000 = 40,000 > $34,000. First tier min(10,000, 7,500) =
     // 7,500; taxable = min(17,000, 0.85 × 6,000 + min(7,500, 4,500)) = 5,100 + 4,500 = 9,600
-    // (§12.7). AGI = 30,000 + 9,600 = $39,600, and the IRA MAGI is the same, with no IRA deduction
-    // to add back (§11.4). Working §86 on the gross $40,000 first gives P = 50,000, taxable
-    // min(0.85 × 20,000, 0.85 × 16,000 + 4,500) = min(17,000, 18,100) = 17,000, capped at 85% of
-    // B (§12.7 [S47 §86(a)(2)]), and 40,000 + 17,000 − 10,000 = $47,000.
+    // (§12.7). AGI = 30,000 + 9,600 = $39,600. Working §86 on the gross $40,000 first would give
+    // P = 50,000, taxable min(0.85 × 20,000, 0.85 × 16,000 + 4,500) = min(17,000, 18,100) =
+    // 17,000, capped at 85% of B (§12.7 [S47 §86(a)(2)]), and 40,000 + 17,000 − 10,000 = $47,000.
     let r = rules(&plan(&household(&[person("ann", (1980, 6, 15))], Some("tx"), Vec::new(), single())));
     let mut held = UsState::default();
     held.ledger
         .insert(("ann".to_owned(), 2026), Ledger { deferrals: 10_000.0, pre_tax: 10_000.0, ..Ledger::default() });
     let state = PackState::new(held);
     let alive = ["ann".to_owned()];
-    let at = ctx(2026, &alive, &state);
     let paid = income(&[("ann", Character::StatePension, 20_000.0), ("ann", Character::Earnings, 40_000.0)]);
-    let agi = r.tax(&at, &paid).lines.iter().find(|l| l.label_key == "Federal adjusted gross income").unwrap().base;
+    let result = r.tax(&ctx(2026, &alive, &state), &paid);
+    let agi = result.lines.iter().find(|l| l.label_key == "Federal adjusted gross income").unwrap().base;
     assert!(close(agi, 39_600.0), "{agi}");
-    let ann = "ann".to_owned();
-    let magi = r.ira_magi(&at, &paid, &[&ann], &BTreeMap::new(), false);
-    assert!(close(magi, agi), "{magi}");
 }
 
 #[test]

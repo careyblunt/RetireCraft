@@ -767,7 +767,7 @@ impl UsRules {
     /// state doesn't hold yet. For the Roth IRA, conversion income is left out
     /// [S43 §408A(c)(3)(B)(i)]. The adjustments go into the computation, not after it, so the
     /// taxable part of Social Security (§12.7), which isn't linear, is worked from the right *M*.
-    pub fn ira_magi(
+    pub(crate) fn ira_magi(
         &self,
         ctx: &PeriodCtx,
         income: &IncomeBreakdown,
