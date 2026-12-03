@@ -1,5 +1,5 @@
-//! A US household prepared and projected through the registry (#79). Until the tax hook is filled
-//! (#80), the run must say tax was not worked out, never show a tax of nothing as real (rule 15).
+//! A US household prepared and projected through the registry (#79). Federal tax is worked out (#80); what is
+//! still stubbed, such as state tax, the run must say so and never show as real (rule 15).
 
 use retirecraft_core::model::household::Household;
 use retirecraft_ops::project::Output;
