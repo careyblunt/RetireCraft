@@ -96,4 +96,5 @@ fn the_targets_and_conversion_pairs_without_a_plan_are_the_prepared_rules_own() 
     assert_eq!(pack.targets(year), rules.targets());
     assert_eq!(pack.conversion_pairs(year), rules.conversions());
     assert!(!rules.conversions().is_empty(), "the comparison is of something");
+    assert!(!rules.targets().is_empty(), "the comparison is of something");
 }
