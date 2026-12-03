@@ -389,3 +389,51 @@ fn a_cost_basis_is_refused_for_an_account_whose_role_has_none() {
     assert!(matches!(call(&session, "record_balance", args), Err(OpError::BadArgs(_))));
     assert_eq!(household(&session), before);
 }
+
+#[test]
+fn edits_and_saves_from_two_threads_lose_nothing_and_never_fail_spuriously() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+    let each = 15;
+    let editor = |tag: &'static str, session: Session| {
+        std::thread::spawn(move || {
+            for i in 0..each {
+                add_account(&session, &format!("{tag}{i}")).unwrap();
+                // A save from either thread may land between any two edits.
+                call(&session, "save", json!({})).unwrap();
+            }
+        })
+    };
+    let (a, b) = (editor("a", session.clone()), editor("b", session.clone()));
+    a.join().unwrap();
+    b.join().unwrap();
+    call(&session, "save", json!({})).unwrap();
+    let on_disk = store.load(sample::ID).unwrap().household;
+    for tag in ["a", "b"] {
+        for i in 0..each {
+            let id = format!("{tag}{i}");
+            assert!(on_disk.accounts.iter().any(|x| x.id == id), "{id} is missing");
+        }
+    }
+    assert_eq!(on_disk, household(&session));
+    // Every edit is in the journal: undoing them all gives back the start.
+    while call(&session, "undo", json!({})).is_ok() {}
+    assert_eq!(household(&session), sample::household().unwrap());
+}
+
+#[test]
+fn undo_after_the_file_changed_outside_the_session_finds_nothing_to_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+    add_account(&session, "extra").unwrap();
+    call(&session, "save", json!({})).unwrap();
+    let mut elsewhere = store.load(sample::ID).unwrap();
+    elsewhere.household.name = "Renamed elsewhere".to_owned();
+    store.save(&elsewhere.household, Some(&elsewhere.hash)).unwrap();
+    assert_eq!(call(&session, "undo", json!({})).unwrap_err().code(), "nothing_to_undo");
+    assert_eq!(household(&session).name, "Renamed elsewhere", "the other program's version stands");
+}

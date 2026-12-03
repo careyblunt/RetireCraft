@@ -2,9 +2,14 @@
 //! changes made to them.
 //!
 //! A [`Session`] is a handle: cloning it gives another handle on the same state, so the desktop window, a worker
-//! thread and an MCP server all see one model (rule 14). The state sits behind a lock that is held only to read or
-//! swap in-memory values, never across disk access or a projection: a read hands out a copy (a snapshot), so a Monte
-//! Carlo run is not blocked by an edit and does not see one half done, and a slow disk does not stall the window.
+//! thread and an MCP server all see one model (rule 14).
+//!
+//! Two locks. The *writer* lock serialises every operation that changes state or touches the file (`edit`, `undo`,
+//! `redo`, `save` and `hold`): each holds it for its whole run, file access included, so writes queue behind one
+//! another and none sees a state another is half way through changing. The *state* lock is held only briefly, to take
+//! a snapshot or swap in a new state, never across disk access or a projection. Readers (`household`, a projection)
+//! take only the state lock, so a slow save never blocks the window, a read hands out a copy, and a Monte Carlo run
+//! does not see an edit half done. Always take the writer lock before the state lock, never the other way round.
 //!
 //! Every write goes through [`Session::edit`], which checks the result, swaps it in, and records an `Entry` holding
 //! the household before and after. `undo` and `redo` replay those entries (§9.1); a new write clears what could be
@@ -87,6 +92,8 @@ impl State {
 #[derive(Debug, Default)]
 struct Inner {
     store: Option<Store>,
+    /// Serialises writers; see the module comment. Held before `state`.
+    writer: Mutex<()>,
     state: Mutex<State>,
 }
 
@@ -117,7 +124,8 @@ pub struct Session {
 }
 
 /// The problems `after` has more of than `before`, by code. Counting by code, not by path, because removing an earlier
-/// item shifts the paths of the problems after it, and those are not new.
+/// item shifts the paths of the problems after it, and those are not new. Known limit: a write that fixes one problem
+/// of a code and adds another of the same code is not caught.
 fn new_problems(before: &[Issue], after: Vec<Issue>) -> Vec<Issue> {
     let count = |issues: &[Issue], code: &str| issues.iter().filter(|i| i.code == code).count();
     let worse: Vec<String> =
@@ -128,7 +136,7 @@ fn new_problems(before: &[Issue], after: Vec<Issue>) -> Vec<Issue> {
 impl Session {
     /// A session over the households in `store`.
     pub fn new(store: Store) -> Self {
-        Session { inner: Arc::new(Inner { store: Some(store), state: Mutex::default() }) }
+        Session { inner: Arc::new(Inner { store: Some(store), writer: Mutex::default(), state: Mutex::default() }) }
     }
 
     /// A session over the data root: `data_dir` if given, else the one [`Store::locate`] finds. Nothing is created.
@@ -150,6 +158,7 @@ impl Session {
     /// # Errors
     /// A household of that id is open with unsaved changes: they would be lost.
     pub fn hold(&self, household: Household) -> Result<(), OpError> {
+        let _writer = self.writer();
         let mut state = self.lock();
         let id = household.id.clone();
         if state.open.get(&id).is_some_and(Open::dirty) {
@@ -206,7 +215,7 @@ impl Session {
     }
 
     /// Applies one change to the household `id` and journals it. `change` works on a copy and runs with the session's
-    /// lock held, so it must not call back into the `Session`. If it fails, or leaves the household with more problems
+    /// writer lock held, so it must not call back into the `Session`. If it fails, or leaves the household with more problems
     /// of some kind than it had (country-free checks, §5.2), nothing is swapped in and nothing is journalled.
     pub(crate) fn edit<R>(
         &self,
@@ -214,18 +223,15 @@ impl Session {
         id: &str,
         change: impl FnOnce(&mut Household) -> Result<R, OpError>,
     ) -> Result<R, OpError> {
-        // The file is read before the lock is taken; it is used only if the session has no unsaved copy by then.
-        let needs_file = self.lock().open.get(id).is_none_or(|open| !open.held && !open.dirty());
-        let loaded = if needs_file { Some(self.load(id)?) } else { None };
-
-        let mut state = self.lock();
-        let current = state.open.get(id).cloned();
-        let (before, base, version, held, saved) = match (current, loaded) {
-            (Some(open), _) if open.held || open.dirty() => {
-                (open.household, open.base, open.version, open.held, open.saved)
-            }
-            (existing, Some(loaded)) => {
-                // The file is the household. If it is not the one the journal was made against, the journal is stale.
+        let _writer = self.writer();
+        let current = self.lock().open.get(id).cloned();
+        let (before, base, version, held, saved) = match current {
+            Some(open) if open.held || open.dirty() => (open.household, open.base, open.version, open.held, open.saved),
+            existing => {
+                // No unsaved copy: the file is the household. If it is not the one the journal was made against,
+                // the journal is stale.
+                let loaded = self.load(id)?;
+                let mut state = self.lock();
                 let version = match existing {
                     Some(open) if open.base.as_ref() == Some(&loaded.hash) => open.version,
                     Some(_) => {
@@ -236,7 +242,6 @@ impl Session {
                 };
                 (loaded.household, Some(loaded.hash), version, false, version)
             }
-            (_, None) => return Err(OpError::Internal("an open household is missing".to_owned())),
         };
         let mut after = before.clone();
         let result = change(&mut after)?;
@@ -247,6 +252,7 @@ impl Session {
         if after == before {
             return Ok(result);
         }
+        let mut state = self.lock();
         let after_version = state.next_version();
         state.open.insert(id.to_owned(), Open { household: after.clone(), base, held, version: after_version, saved });
         state.redo.clear();
@@ -267,6 +273,8 @@ impl Session {
     /// # Errors
     /// [`OpError::NothingToUndo`] when the journal is empty.
     pub fn undo(&self) -> Result<Replayed, OpError> {
+        let _writer = self.writer();
+        self.check_journal(true)?;
         let mut state = self.lock();
         let entry = state.undo.pop().ok_or(OpError::NothingToUndo)?;
         let replayed = Replayed { op: entry.op, household: entry.household.clone() };
@@ -283,6 +291,8 @@ impl Session {
     /// # Errors
     /// [`OpError::NothingToRedo`] when nothing has been undone since the last write.
     pub fn redo(&self) -> Result<Replayed, OpError> {
+        let _writer = self.writer();
+        self.check_journal(false)?;
         let mut state = self.lock();
         let entry = state.redo.pop().ok_or(OpError::NothingToRedo)?;
         let replayed = Replayed { op: entry.op, household: entry.household.clone() };
@@ -294,14 +304,34 @@ impl Session {
         Ok(replayed)
     }
 
+    /// Before an undo or redo of a household that has no unsaved changes: if its file is not the one the journal was
+    /// made against, the journal is dropped and there is nothing to replay. Called with the writer lock held.
+    fn check_journal(&self, undo: bool) -> Result<(), OpError> {
+        let (id, open) = {
+            let state = self.lock();
+            let entry = if undo { state.undo.last() } else { state.redo.last() };
+            let Some(entry) = entry else { return Ok(()) };
+            (entry.household.clone(), state.open.get(&entry.household).cloned())
+        };
+        let Some(open) = open else { return Ok(()) };
+        if open.held || open.dirty() {
+            return Ok(());
+        }
+        if self.load(&id).map_or(true, |loaded| open.base.as_ref() != Some(&loaded.hash)) {
+            self.lock().forget(&id);
+            return Err(if undo { OpError::NothingToUndo } else { OpError::NothingToRedo });
+        }
+        Ok(())
+    }
+
     /// Writes the household `only`, or every household with unsaved changes, through the store (atomic, and refused
-    /// if the file changed since it was loaded: R7, R8). A household that is saved stays open and clean, unless it
-    /// was changed again while the file was being written.
+    /// if the file changed since it was loaded: R7, R8). A household that is saved stays open and clean.
     ///
     /// # Errors
     /// No data root, a household held in memory only, or the store refuses the write. Households saved before the
     /// failing one stay saved.
     pub fn save(&self, only: Option<&str>) -> Result<Vec<SavedHousehold>, OpError> {
+        let _writer = self.writer();
         let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
         let ids: Vec<String> = {
             let state = self.lock();
@@ -322,7 +352,7 @@ impl Session {
         };
         let mut saved = Vec::new();
         for id in ids {
-            // Copy what is to be written, write with the lock released, then record the result.
+            // Copy what is to be written and write with the state lock released; the writer lock keeps others out.
             let (household, base, version) = match self.lock().open.get(&id) {
                 Some(open) => (open.household.clone(), open.base.clone(), open.version),
                 None => continue,
@@ -337,7 +367,12 @@ impl Session {
         Ok(saved)
     }
 
-    /// The lock, recovered if a thread panicked while holding it: the state changes only by whole swaps under the
+    /// The writer lock, recovered as [`Session::lock`] is.
+    fn writer(&self) -> MutexGuard<'_, ()> {
+        self.inner.writer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The state lock, recovered if a thread panicked while holding it: the state changes only by whole swaps under the
     /// lock, so what a panic leaves is a state that was valid.
     fn lock(&self) -> MutexGuard<'_, State> {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner)
