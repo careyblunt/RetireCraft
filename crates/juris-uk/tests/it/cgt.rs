@@ -411,8 +411,8 @@ fn the_margin_is_the_slope_of_the_tax_with_gains_too() {
 
 #[test]
 fn a_dead_owner_s_share_of_the_gain_is_the_survivor_s() {
-    // §14.3, §6.4: "a" and "b" own 50/50 and "a" has died; "b" sells all of it later. Gain =
-    // £200,000 − £4,000 − £250,000 × 0.5 = £71,000 for a half sale, all of it "b"'s (one exempt
+    // §14.3, §6.4: "a" and "b" own 50/50 and "a" has died; "b" later sells a half share. Gain =
+    // £200,000 − £4,000 − £250,000 × 0.5 = £71,000, all of it "b"'s (one exempt
     // amount), not £35,500 on a person who is gone.
     let r = rules("eng", &["a", "b"], json!({})).unwrap();
     let state = r.initial_state();
@@ -442,11 +442,15 @@ fn a_deceased_person_s_losses_lapse() {
 }
 
 #[test]
-fn the_tax_is_continuous_across_the_basic_rate_limit_with_gains() {
-    // §14.4: no cliff. Taxable income a hair either side of £37,700, with £10,000 of gains: the
-    // tax moves by no more than the highest combined rate (40% + 24%) times the width.
+fn a_scottish_higher_rate_does_not_make_the_gains_a_cliff() {
+    // §14.1, §14.4, s.1J(6): a Scottish taxpayer is judged by the UK bands, so crossing the
+    // Scottish higher rate threshold (£31,092 of taxable income, 21% to 42%) must not move gains
+    // to 24%. If it did, £10,000 of gains would jump by 6% of the £6,608 of band left, about £396.
+    // So the tax a hair either side differs by no more than the steepest rate (42% + 24%) times
+    // the width.
     let eps = 0.01;
-    let below = gains_at(single("eng").unwrap().as_ref(), "eng", 37_700.0 - eps, 10_000.0).total;
-    let above = gains_at(single("eng").unwrap().as_ref(), "eng", 37_700.0 + eps, 10_000.0).total;
-    assert!((above - below).abs() < 2.0 * eps * 0.64 + 1e-9, "{below} {above}");
+    let at = |taxable: f64| gains_at(single("sct").unwrap().as_ref(), "sct", taxable, 10_000.0).total;
+    let (below, above) = (at(31_092.0 - eps), at(31_092.0 + eps));
+    assert!(above >= below, "{below} {above}");
+    assert!(above - below < 2.0 * eps * 0.66 + 1e-9, "{below} {above}");
 }
