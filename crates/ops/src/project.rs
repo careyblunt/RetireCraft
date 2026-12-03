@@ -421,7 +421,7 @@ fn check(args: &Args) -> Result<(), OpError> {
 }
 
 /// Runs the operation.
-pub fn run(session: &mut Session, args: &Args) -> Result<Output, OpError> {
+pub fn run(session: &Session, args: &Args) -> Result<Output, OpError> {
     run_with(session, args, None)
 }
 

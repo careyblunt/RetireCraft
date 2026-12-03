@@ -28,8 +28,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     set_lang(craft::i18n::Lang::EN);
     let household = retirecraft_store::format::decode(TEXT, std::path::Path::new("bench-60.yaml"))?.household;
     let (id, scenario) = (household.id.clone(), household.scenarios.first().map(|s| s.id.clone()).unwrap_or_default());
-    let mut session = Session::without_store();
-    session.hold(household);
+    let session = Session::without_store();
+    session.hold(household)?;
     // The screen's first run is not timed.
     let mut screen = ProjectionScreen::new(session, id, scenario);
     screen.wait();

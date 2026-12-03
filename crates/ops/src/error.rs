@@ -15,7 +15,7 @@ pub enum OpError {
     BadArgs(String),
     /// The household could not be read, or no household has that id.
     #[error("{0}")]
-    Store(#[from] StoreError),
+    Store(StoreError),
     /// The operation needs the data root, and this session has none.
     #[error("there is no data folder to read households from")]
     NoDataRoot,
@@ -38,6 +38,12 @@ pub enum OpError {
     /// The household and scenario cannot be projected: each problem with its path.
     #[error("the plan can't be projected: {}", describe(.0))]
     Invalid(Vec<Issue>),
+    /// There is no change to undo.
+    #[error("there is nothing to undo")]
+    NothingToUndo,
+    /// There is no undone change to redo.
+    #[error("there is nothing to redo")]
+    NothingToRedo,
     /// The caller cancelled the run.
     #[error("the run was cancelled")]
     Cancelled,
@@ -49,6 +55,16 @@ pub enum OpError {
     Internal(String),
 }
 
+/// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
+impl From<StoreError> for OpError {
+    fn from(error: StoreError) -> Self {
+        match error {
+            StoreError::Invalid(issues) => OpError::Invalid(issues),
+            other => OpError::Store(other),
+        }
+    }
+}
+
 impl OpError {
     /// The stable code, for scripts, MCP clients and the GUI's translations.
     pub fn code(&self) -> &'static str {
@@ -57,12 +73,17 @@ impl OpError {
             OpError::BadArgs(_) => "bad_arguments",
             OpError::Store(StoreError::NotFound { .. }) => "household_not_found",
             OpError::Store(StoreError::BadId(_)) => "bad_household_id",
+            OpError::Store(StoreError::ChangedOnDisk { .. }) => "changed_on_disk",
+            OpError::Store(StoreError::NewerSchema { .. }) => "newer_schema",
+            OpError::Store(StoreError::Locked { .. }) => "locked",
             OpError::Store(_) => "store",
             OpError::NoDataRoot => "no_data_root",
             OpError::NoScenario { .. } => "scenario_not_found",
             OpError::UnknownPack(_) => "unknown_pack",
             OpError::UnknownCurrency(_) => "unknown_currency",
             OpError::Invalid(_) => "invalid_plan",
+            OpError::NothingToUndo => "nothing_to_undo",
+            OpError::NothingToRedo => "nothing_to_redo",
             OpError::Cancelled => "cancelled",
             OpError::NotFinite(_) => "not_finite",
             OpError::Internal(_) => "internal",

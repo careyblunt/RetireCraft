@@ -1,0 +1,1 @@
+- `retirecraft-ops` gets a shared, journalled `Session` (undo, redo and save through the registry) and its first write operations: add, update and remove for people, dependants, accounts and entitlements (#85).
