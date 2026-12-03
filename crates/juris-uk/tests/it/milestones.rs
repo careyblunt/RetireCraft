@@ -203,3 +203,14 @@ fn a_lifetime_isa_is_charged_before_60_and_open_from_then() {
         }
     }
 }
+
+#[test]
+fn someone_born_before_the_table_has_reached_state_pension_age_at_the_plan_s_start() {
+    // uk.md §11.2: everyone born before 6 October 1954 reached it before 2020.
+    let all = milestones_of(&[("a", date(1950, 3, 1)), ("b", date(1954, 10, 5))], &[]);
+    for who in ["a", "b"] {
+        let spa = find(&all, who, "uk.state_pension_age");
+        assert_eq!(spa.len(), 1, "{who}");
+        assert_eq!(spa[0].when, crate::fixture::START, "{who}");
+    }
+}

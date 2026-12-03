@@ -20,6 +20,9 @@ pub const AGE_75: &str = "uk.age_75";
 /// The 60th birthday, for a Lifetime ISA holder (uk.md §13.3, §9 Q31).
 pub const LISA_AGE_60: &str = "uk.lisa_age_60";
 
+/// The earliest birth the State Pension age table of uk.md §11.2 covers.
+const EARLIEST_TABLED_BIRTH: Date = Date { year: 1954, month: 10, day: 6 };
+
 /// The UK tax year: 6 April to 5 April (uk.md §1).
 pub const FISCAL: FiscalYear = FiscalYear { start_month: 4 };
 
@@ -85,7 +88,7 @@ fn band_month(birth: Date) -> YearMonth {
 /// rules were not read: everyone born then reached it before 2020 (uk.md §11.2).
 pub fn state_pension_age(birth: Date) -> Option<Date> {
     let d = |year, month, day| Date { year, month, day };
-    if birth < d(1954, 10, 6) {
+    if birth < EARLIEST_TABLED_BIRTH {
         None
     } else if birth < d(1960, 4, 6) {
         // Para 1(6): the 66th birthday.
@@ -181,12 +184,22 @@ pub fn milestones(plan: &Plan, book: &Book) -> Vec<Milestone> {
         let who = &p.person.id;
         let birth = p.person.birth;
         out.extend(min_pension_age(who, birth, book));
-        if let Some(date) = state_pension_age(birth) {
+        // Someone born before 6 October 1954 reached State Pension age before 2026 under rules
+        // uk.md did not read (§11.2), so the milestone is the plan's start: a stream anchored to
+        // it starts at once.
+        let reached = match state_pension_age(birth) {
+            Some(date) => Some((date.year_month(), format!("State Pension age, reached on {}", iso(date)))),
+            None if birth < EARLIEST_TABLED_BIRTH => {
+                Some((plan.start, "State Pension age, reached before the plan starts".to_owned()))
+            }
+            None => None,
+        };
+        if let Some((when, label)) = reached {
             out.push(Milestone {
                 who: who.clone(),
                 code: STATE_PENSION_AGE.to_owned(),
-                when: date.year_month(),
-                label: format!("State Pension age, reached on {}", iso(date)),
+                when,
+                label,
                 citation: cite(
                     "Pensions Act 1995 Sch.4 [S74], as amended by Pensions Act 2014 s.26 [S75]",
                     "uk.md §11.2, §18; Sch.4 para 1(6)-(10)",
