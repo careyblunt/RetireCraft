@@ -736,12 +736,8 @@ impl UkRules {
         self.people.births.get(who).and_then(|b| b.month_reaching_age(75)).is_none_or(|m75| died < m75)
     }
 
-    /// The level a target sets on a person's income this period (uk.md §19): the allowance, a
-    /// limit on taxable income above it, or adjusted net income for the taper. `None` for
-    /// `uk.tax_free_only`, which is not a level.
     /// uk.md §19: a warning for each Scottish target that may be filled in a period outside
-    /// Scotland, naming the rest-of-UK target it holds at, or saying
-    /// it is paused.
+    /// Scotland, naming the rest-of-UK target it holds at, or saying it is paused.
     fn scottish_target_warnings(&self, ctx: &PeriodCtx) -> Vec<Warning> {
         if ctx.region == Some(SCOTLAND) {
             return Vec::new();
@@ -762,6 +758,10 @@ impl UkRules {
             .collect()
     }
 
+    /// The level a target sets on a person's income this period (uk.md §19): the allowance, a
+    /// limit on taxable income above it, or adjusted net income for the taper. `None` for
+    /// `uk.tax_free_only`, which is not a level, and for a Scottish target with no
+    /// rest-of-UK equivalent outside Scotland, which is paused.
     fn target_level(&self, ctx: &PeriodCtx, target: &str) -> Option<Level> {
         let scottish = ctx.region == Some(SCOTLAND);
         // uk.md §19: outside Scotland a Scottish target holds at its rest-of-UK equivalent, or
@@ -1334,11 +1334,7 @@ impl Rules for UkRules {
         let Some(inc) = year.incomes.get(i) else { return 0.0 };
         // The Marriage Allowance the person transfers this year, as the tax computes it.
         let household = income_tax::household(&year.figures, &year.incomes, year.marriage);
-        let transferred = household
-            .people
-            .get(i)
-            .and_then(|t| t.lines.iter().find(|l| l.label == "Marriage Allowance transferred to partner"))
-            .map_or(0.0, |l| l.base);
+        let transferred = household.people.get(i).map_or(0.0, |t| t.marriage_transferred);
         room_to(&year.figures, inc, transferred, level)
     }
 

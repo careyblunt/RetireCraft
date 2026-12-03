@@ -276,6 +276,9 @@ pub struct PersonTax {
     pub savings_allowance_lost: f64,
     /// How far taxable income passes the limit that cut the savings allowance.
     pub over_savings_limit: f64,
+    /// The Marriage Allowance the person transfers to their partner (uk.md §16.3): nil unless
+    /// they are the giver and the election applies.
+    pub marriage_transferred: f64,
     /// The lines.
     pub lines: Vec<Line>,
 }
@@ -464,6 +467,7 @@ fn person(
         savings_allowance: sa,
         savings_allowance_lost: sa_lost,
         over_savings_limit: over_sa.max(0.0),
+        marriage_transferred: transferred.v,
         lines: lines.0.unwrap_or_default(),
     }
 }

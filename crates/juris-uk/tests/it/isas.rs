@@ -225,3 +225,36 @@ fn a_lifetime_isa_paid_into_at_40_or_over_when_it_holds_nothing_is_refused() {
     p.accounts[0].account.observations[0].balance = 5_000.0;
     assert!(prepared(&p).is_ok());
 }
+
+#[test]
+fn the_age_40_test_is_on_the_first_payment_not_the_plan_s_start() {
+    // §13.3 [S92]: the first payment must be made before 40. Born 1 January 1988, "a" is 38 when
+    // the plan starts in April 2026 and 40 in January 2028.
+    use retirecraft_core::model::account::{Contribution, ContributionRule};
+    use retirecraft_core::model::stream::Who;
+    let with_payments_from = |start: StreamBoundary| {
+        let mut lisa = isa("lisa", "uk.lifetime_isa");
+        lisa.account.observations[0].balance = 0.0;
+        lisa.policy.contributions.push(Contribution {
+            id: "c".to_owned(),
+            name: "c".to_owned(),
+            rule: ContributionRule::FlatAmount { amount: 1_000.0, growth: GrowthRule::None },
+            start,
+            end: StreamBoundary::PlanEnd,
+        });
+        let mut p: Plan = plan(Some("eng"), vec![person("a", date(1988, 1, 1))]);
+        p.accounts.push(lisa);
+        p
+    };
+    let refused =
+        |p: &Plan| prepared(p).err().unwrap_or_default().iter().any(|i| i.code == "uk.lifetime_isa_opened_after_40");
+    // Payments from 42, in January 2030: the first is after 40.
+    assert!(refused(&with_payments_from(StreamBoundary::AtAge(Who::Person("a".to_owned()), 42))));
+    // From the plan's start, at 38: before 40.
+    assert!(!refused(&with_payments_from(StreamBoundary::PlanStart)));
+    // From retirement, which only the timeline places: not refused, but the run says it can't tell.
+    let unknown = with_payments_from(StreamBoundary::AtRetirement("a".to_owned()));
+    assert!(!refused(&unknown));
+    let warnings = prepared(&unknown).unwrap().entitlement_streams().warnings;
+    assert!(warnings.iter().any(|w| w.code == "uk.lifetime_isa_first_payment_unknown"), "{warnings:?}");
+}

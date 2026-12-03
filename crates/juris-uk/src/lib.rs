@@ -24,10 +24,10 @@ pub mod targets;
 
 use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule};
 use retirecraft_core::model::event::Effect;
-use retirecraft_core::model::plan::Plan;
+use retirecraft_core::model::plan::{Plan, PlanAccount};
 use retirecraft_core::model::policy::ConversionRule;
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::model::stream::StreamBoundary;
+use retirecraft_core::model::stream::{StreamBoundary, Who};
 use retirecraft_core::{Character, YearMonth};
 use retirecraft_core::{
     EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
@@ -169,6 +169,56 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
 }
 
 /// Whether the plan is ever in Scotland (uk.md §2.7).
+/// When a Lifetime ISA that holds nothing at the plan's start first takes a payment, against its
+/// holder's 40th birthday month (uk.md §13.3 [S92]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LisaFirstPayment {
+    /// Not a Lifetime ISA, not empty, no payments, or a payment before 40.
+    Allowed,
+    /// Every planned payment is on or after the 40th birthday month.
+    AtOrAfter40,
+    /// None is known to be before 40, and some payment's month rests on the timeline: an
+    /// employer's contributions, or a boundary such as retirement or a milestone.
+    Unknown,
+}
+
+fn lisa_first_payment(plan: &Plan, a: &PlanAccount) -> LisaFirstPayment {
+    if a.account.kind != LIFETIME_ISA {
+        return LisaFirstPayment::Allowed;
+    }
+    let Some(person) = plan.people.iter().find(|p| p.person.id == a.account.owner) else {
+        return LisaFirstPayment::Allowed;
+    };
+    let balance = a.account.observations.iter().filter(|o| o.as_of <= plan.start).max_by_key(|o| o.as_of);
+    let Some(forty) = person.person.birth.month_reaching_age(40) else { return LisaFirstPayment::Allowed };
+    if balance.is_some_and(|o| o.balance > 0.0) {
+        return LisaFirstPayment::Allowed;
+    }
+    let month_of = |b: &StreamBoundary| match b {
+        StreamBoundary::PlanStart => Some(plan.start),
+        StreamBoundary::Date(m) => Some((*m).max(plan.start)),
+        StreamBoundary::AtAge(Who::Person(who), age) if *who == a.account.owner => {
+            person.person.birth.month_reaching_age(*age).map(|m| m.max(plan.start))
+        }
+        _ => None,
+    };
+    let starts: Vec<Option<YearMonth>> = a
+        .policy
+        .contributions
+        .iter()
+        .map(|c| month_of(&c.start))
+        .chain(a.policy.one_time.iter().map(|o| month_of(&o.date)))
+        .chain(a.policy.employer.iter().map(|_| None))
+        .collect();
+    if starts.is_empty() || starts.iter().flatten().any(|m| *m < forty) {
+        LisaFirstPayment::Allowed
+    } else if starts.iter().any(Option::is_none) {
+        LisaFirstPayment::Unknown
+    } else {
+        LisaFirstPayment::AtOrAfter40
+    }
+}
+
 fn ever_scottish(plan: &Plan) -> bool {
     plan.jurisdiction.region.as_deref() == Some(SCOTLAND) || plan.moves.iter().any(|m| m.region == SCOTLAND)
 }
@@ -274,19 +324,14 @@ impl UkPack {
         issues
     }
 
-    /// A Lifetime ISA that takes payments though its holder was 40 or over at the plan's start
-    /// with nothing in it: its first payment must be made before 40 (uk.md §13.3 [S92]), so it
-    /// can't have been opened.
+    /// A Lifetime ISA that holds nothing at the plan's start and whose first planned payment is on
+    /// or after its holder's 40th birthday month: the first payment must be made before 40
+    /// (uk.md §13.3 [S92]), so it can't be opened. Where the first payment can't be placed
+    /// without the timeline, `run_warnings` says so instead.
     fn lisa_problems(plan: &Plan) -> Vec<Issue> {
         let mut issues = Vec::new();
-        for (i, a) in plan.accounts.iter().enumerate().filter(|(_, a)| a.account.kind == LIFETIME_ISA) {
-            let Some(person) = plan.people.iter().find(|p| p.person.id == a.account.owner) else { continue };
-            let forty = person.person.birth.month_reaching_age(40);
-            let balance = a.account.observations.iter().filter(|o| o.as_of <= plan.start).max_by_key(|o| o.as_of);
-            let empty = balance.is_none_or(|o| o.balance <= 0.0);
-            let pays =
-                !a.policy.contributions.is_empty() || !a.policy.one_time.is_empty() || a.policy.employer.is_some();
-            if pays && empty && forty.is_some_and(|m| m <= plan.start) {
+        for (i, a) in plan.accounts.iter().enumerate() {
+            if lisa_first_payment(plan, a) == LisaFirstPayment::AtOrAfter40 {
                 issues.push(issue(
                     "lifetime_isa_opened_after_40",
                     &format!("accounts[{i}].account"),
@@ -297,9 +342,6 @@ impl UkPack {
         issues
     }
 
-    /// A phase that fills `uk.tax_free_only` from a pension taken as uncrystallised funds pension
-    /// lump sums: a quarter of each is tax-free and the rest taxable, so no withdrawal is tax-free
-    /// only (uk.md §3.5, §19; seam walk-through S7).
     /// uk.md §19: a Scottish target needs a Scottish taxpayer in some period of the plan.
     fn scottish_target_problems(plan: &Plan) -> Vec<Issue> {
         if ever_scottish(plan) {
@@ -328,6 +370,9 @@ impl UkPack {
             .collect()
     }
 
+    /// A phase that fills `uk.tax_free_only` from a pension taken as uncrystallised funds pension
+    /// lump sums: a quarter of each is tax-free and the rest taxable, so no withdrawal is tax-free
+    /// only (uk.md §3.5, §19; seam walk-through S7).
     fn tax_free_only_problems(plan: &Plan) -> Vec<Issue> {
         let DrawdownPolicy::Phased(phases) = &plan.drawdown else { return Vec::new() };
         let mut issues = Vec::new();
@@ -400,6 +445,14 @@ impl UkPack {
         // (uk.md §2.12).
         if held_after_freeze(plan) {
             out.push(warning("uk.thresholds_held_after_freeze", None, json!({})));
+        }
+        // uk.md §13.3 [S92]: an empty Lifetime ISA whose first payment the pack can't place
+        // without the timeline, so can't tell whether it comes before its holder is 40.
+        for a in plan.accounts.iter().filter(|a| lisa_first_payment(plan, a) == LisaFirstPayment::Unknown) {
+            out.push(Warning {
+                account: Some(a.account.id.clone()),
+                ..warning("uk.lifetime_isa_first_payment_unknown", Some(a.account.owner.clone()), json!({}))
+            });
         }
         // uk.md §3.1, §9 Q7: someone aged 55 or 56 on 6 April 2028.
         for m in milestones.iter().filter(|m| m.code == MIN_PENSION_AGE && !m.changes.is_empty()) {

@@ -412,6 +412,20 @@ pub fn problems(plan: &Plan, book: &Book) -> Vec<Issue> {
                         "A defined benefit pension can't start before the normal minimum pension age".to_owned(),
                     ));
                 }
+                // §12.5: a bridging pension is paid until State Pension age, so one that starts on
+                // or after it is never paid.
+                let spa = birth.and_then(state_pension_age).map(|d| d.year_month());
+                if number(facts, "bridging_pension").is_some_and(|b| b > 0.0)
+                    && let (Some(start), Some(spa)) = (start, spa)
+                    && start >= spa
+                {
+                    issues.push(issue(
+                        "db_bridging_never_paid",
+                        &at("bridging_pension", false),
+                        "A bridging pension is paid only until State Pension age, and this pension starts at or                          after it, so it can't be paid"
+                            .to_owned(),
+                    ));
+                }
                 // §12.5: the step-down is at State Pension age, which is always inside the window
                 // from the 60th birthday to the later of the 65th and State Pension age, so only
                 // its size is tested, in today's money against the full rate of the plan's first

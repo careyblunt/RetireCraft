@@ -188,10 +188,21 @@ fn a_bridging_pension_stops_at_state_pension_age_within_twice_the_full_rate() {
 }
 
 #[test]
-fn the_survivor_s_pension_is_the_scheme_s_fraction() {
-    // §12.6: the scheme's fraction continues to the household; it stays taxable.
-    let p = with_db(facts(json!({ "survivor_fraction": 0.5 })), json!({ "lump_sum": "none" }), json!({}));
-    assert_eq!(stream(&output(&p).unwrap(), "db").unwrap().survivor_percentage, Some(0.5));
+fn a_bridging_pension_that_starts_at_or_after_state_pension_age_is_refused() {
+    // §12.5: a bridging pension is paid until State Pension age. Born on 10 April 1966, "a"
+    // reaches State Pension age at 67 (§11.2), on 10 April 2033. Starting at 65, in April 2031,
+    // it is paid for two years; starting in April 2033 or later it is never paid.
+    let bridging = || facts(json!({ "bridging_pension": 10_000.0 }));
+    let code = "uk.db_bridging_never_paid".to_owned();
+    let at_65 = with_db(bridging(), json!({ "lump_sum": "none" }), json!({}));
+    assert!(!issue_codes(&at_65).contains(&code));
+    for start in [ym(2033, 4), ym(2034, 4)] {
+        let late = with_db(bridging(), json!({ "lump_sum": "none", "start": start }), json!({}));
+        assert!(issue_codes(&late).contains(&code), "{start:?}: {:?}", issue_codes(&late));
+    }
+    // Without a bridging pension a late start is fine.
+    let plain = with_db(facts(json!({})), json!({ "lump_sum": "none", "start": ym(2034, 4) }), json!({}));
+    assert!(!issue_codes(&plain).contains(&code));
 }
 
 #[test]

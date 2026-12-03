@@ -349,3 +349,28 @@ fn each_period_outside_scotland_warns_that_a_scottish_target_is_held_or_paused()
         }
     }
 }
+
+#[test]
+fn a_marriage_allowance_giver_s_personal_allowance_room_falls_by_the_amount_transferred() {
+    // uk.md §16.3: "a" has a £8,000 pension and gives Marriage Allowance to "b", who earns
+    // £30,000 at the basic rate. The amount is 10% of £12,570, £1,257, rounded up to £1,260
+    // (s.55B(5)), so "a"'s allowance is 12,570 − 1,260 = £11,310 and the room under it is
+    // 11,310 − 8,000 = £3,310, where without the election it is 12,570 − 8,000 = £4,570.
+    let couple = |pack: serde_json::Value| {
+        let mut p = plan(Some("eng"), vec![person("a", date(1960, 5, 15)), person("b", date(1960, 5, 15))]);
+        p.pack = PackData(pack);
+        prepared(&p)
+    };
+    let mut inc = IncomeBreakdown::default();
+    inc.by_person.entry("a".to_owned()).or_default().insert(Character::PensionTaxable, 8_000.0);
+    inc.by_person.entry("b".to_owned()).or_default().insert(Character::Earnings, 30_000.0);
+    let alive = vec!["a".to_owned(), "b".to_owned()];
+    let room_of = |r: &dyn Rules| {
+        let state = r.initial_state();
+        r.target_room(&ctx("eng", &alive, &state), &"uk.personal_allowance".to_owned(), Some(&"a".to_owned()), &inc)
+    };
+    let giving = couple(json!({ "marriage_allowance_from": "a" })).unwrap();
+    let not = couple(json!({})).unwrap();
+    close(room_of(giving.as_ref()), 3_310.0);
+    close(room_of(not.as_ref()), 4_570.0);
+}
