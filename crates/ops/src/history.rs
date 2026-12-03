@@ -23,7 +23,10 @@ fn none(args: &Value) -> Result<(), OpError> {
 }
 
 fn replayed(r: crate::session::Replayed) -> Value {
-    json!({ "operation": r.op, "household": r.household })
+    match r.figures {
+        Some((pack, tax_year)) => json!({ "operation": r.op, "figures": {"pack": pack, "tax_year": tax_year} }),
+        None => json!({ "operation": r.op, "household": r.household }),
+    }
 }
 
 /// `undo`: puts back the household as it was before the latest change.
@@ -45,7 +48,8 @@ struct SaveArgs {
     household: Option<String>,
 }
 
-/// `save`: writes the household, or every household with unsaved changes, to the data root.
+/// `save`: writes the household, or every household with unsaved changes and every figures file changed, to the data
+/// root.
 pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let args: SaveArgs = if args.is_null() {
         SaveArgs { household: None }
@@ -57,7 +61,17 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
         .into_iter()
         .map(|s| json!({ "household": s.household, "written": s.written, "warnings": s.warnings }))
         .collect();
-    Ok(json!({ "saved": saved }))
+    // Saving everything also writes the figures files changed in the session (§8.1); saving one household does not.
+    let figures: Vec<Value> = if args.household.is_none() {
+        session
+            .save_figures()?
+            .into_iter()
+            .map(|f| json!({ "pack": f.pack, "tax_year": f.tax_year, "exists": f.exists }))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Ok(if figures.is_empty() { json!({ "saved": saved }) } else { json!({ "saved": saved, "figures": figures }) })
 }
 
 /// The schema of `undo` and `redo`.

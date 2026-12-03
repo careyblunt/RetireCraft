@@ -336,6 +336,52 @@ impl Store {
         Ok(files)
     }
 
+    /// Writes the user's figures file for `pack` and `tax_year` (§8.1): `changes` is the JSON the pack reads, or `None`
+    /// to remove the file, since a year with nothing changed has none. The write is atomic and never goes through a
+    /// link; the folder is made when the first file is written.
+    pub fn save_figures(
+        &self,
+        pack: &str,
+        tax_year: i32,
+        changes: Option<&serde_json::Value>,
+    ) -> Result<(), StoreError> {
+        check_id(pack)?;
+        if !(1..=9999).contains(&tax_year) {
+            return Err(StoreError::NotRepresentable(format!("{tax_year} is not a tax year")));
+        }
+        let dir = self.root.join("figures");
+        let path = dir.join(format!("{pack}-{tax_year}.yaml"));
+        let Some(changes) = changes else {
+            plain_file_or_absent(&path)?;
+            return match fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(StoreError::io(path, e)),
+                _ => Ok(()),
+            };
+        };
+        let text = format::encode_figures(changes)?;
+        fs::create_dir_all(&self.root).map_err(|e| StoreError::io(&self.root, e))?;
+        ensure_dir(&dir)?;
+        plain_file_or_absent(&path)?;
+        atomic_write(&path, text.as_bytes()).map_err(|e| StoreError::io(&path, e))
+    }
+
+    /// Reads a returns history file (§7.5) with the household reader's guards: at most [`MAX_FILE_BYTES`], a regular file
+    /// and never a link, then [`crate::history::decode_history`]. The caller has resolved and checked the path.
+    pub fn read_history(path: &Path) -> Result<Vec<retirecraft_core::historical::HistoricalYear>, StoreError> {
+        let bytes = read_capped(path)?.ok_or_else(|| StoreError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "there is no such file"),
+        })?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| StoreError::Parse {
+            path: path.to_path_buf(),
+            yaml_path: ".".to_owned(),
+            line: None,
+            column: None,
+            message: "the file is not UTF-8 text".to_owned(),
+        })?;
+        crate::history::decode_history(text, path)
+    }
+
     fn households_dir(&self) -> PathBuf {
         self.root.join("households")
     }
@@ -372,7 +418,7 @@ pub fn check_id(id: &str) -> Result<(), StoreError> {
 /// Reads a regular file, at most [`MAX_FILE_BYTES`]; `None` if it does not exist. The file is opened once and the
 /// opened handle is checked, so what was checked is what is read. A link, a device or a folder is refused, so a
 /// household file cannot be a way to another file.
-fn read_capped(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+pub(crate) fn read_capped(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
     // A look before opening keeps a device or a named pipe from being opened at all.
     plain_file_or_absent(path)?;
     let mut options = OpenOptions::new();

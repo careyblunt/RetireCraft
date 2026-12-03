@@ -22,32 +22,54 @@
 //! a user's other edit has made stale.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use crate::packs;
 use crate::queries::Figs;
 use crate::warning::OpWarning;
 use retirecraft_core::Issue;
 use retirecraft_core::model::household::{Household, Scenario, compose};
 use retirecraft_core::validation::validate_household;
 use retirecraft_store::{FiguresFile, FileHash, Loaded, Store};
+use serde_json::Value;
 
 use crate::error::OpError;
 
 /// How many changes the journal keeps for undo. The oldest is dropped past this.
 pub const JOURNAL_LIMIT: usize = 200;
 
+/// What a journalled change changed.
+#[derive(Debug, Clone)]
+enum Change {
+    /// A household: it before the change and its version, and after.
+    Household { before: Box<(Household, u64)>, after: Box<(Household, u64)> },
+    /// One figures file (§8.1): the year's changes before and after, `None` for no file.
+    Figures { pack: String, tax_year: i32, before: Option<Value>, after: Option<Value> },
+}
+
 /// One journalled change: enough to undo it and to redo it.
 #[derive(Debug, Clone)]
 struct Entry {
     /// The operation that made it.
     op: &'static str,
-    /// The household it changed.
+    /// The household it changed; empty for a change to figures, which belong to a pack.
     household: String,
-    /// The household before the change, and its version.
-    before: (Household, u64),
-    /// The household after it, and its version.
-    after: (Household, u64),
+    change: Change,
+}
+
+/// One figures file the session has changed (§8.1): what it holds now, and what the disk held when the session first
+/// changed it, so that undoing back to that is clean, and a save can tell that the file changed meanwhile (R8).
+#[derive(Debug, Clone)]
+struct FigEdit {
+    now: Option<Value>,
+    disk: Option<Value>,
+}
+
+impl FigEdit {
+    fn dirty(&self) -> bool {
+        self.now != self.disk
+    }
 }
 
 /// What a change to a household came to, before anything is swapped in.
@@ -110,6 +132,9 @@ struct State {
     redo: Vec<Entry>,
     /// The last version number given out.
     versions: u64,
+    /// The figures files changed in this session, by pack and tax year. They are read as if saved: a run uses them
+    /// before they are written.
+    figures: BTreeMap<(String, i32), FigEdit>,
 }
 
 impl State {
@@ -137,8 +162,21 @@ struct Inner {
 pub struct Replayed {
     /// The operation that was undone or redone.
     pub op: &'static str,
-    /// The household it changed.
-    pub household: String,
+    /// The household it changed; `None` for a change to figures.
+    pub household: Option<String>,
+    /// The pack and tax year of the figures file it changed; `None` for a change to a household.
+    pub figures: Option<(String, i32)>,
+}
+
+/// What a save did to one figures file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedFigures {
+    /// The pack's id.
+    pub pack: String,
+    /// The tax year the file is for.
+    pub tax_year: i32,
+    /// Whether the file now exists: false when the save removed it, as no figure is changed any more.
+    pub exists: bool,
 }
 
 /// What a save did to one household.
@@ -207,7 +245,8 @@ impl Session {
 
     /// Whether any open household has changes that are not saved.
     pub fn is_dirty(&self) -> bool {
-        self.lock().open.values().any(|open| open.dirty() && !open.held)
+        let state = self.lock();
+        state.open.values().any(|open| open.dirty() && !open.held) || state.figures.values().any(FigEdit::dirty)
     }
 
     /// The ids of the households with unsaved changes.
@@ -223,11 +262,88 @@ impl Session {
 
     /// The user's figures files for the pack `pack` (§8.1). A session with no data root has none, so a run uses the
     /// built-in figures.
+    /// What the session has changed in them but not yet saved is applied: a run sees the figures as the user does.
     pub(crate) fn figures_files(&self, pack: &str) -> Result<Vec<FiguresFile>, OpError> {
-        match &self.inner.store {
-            Some(store) => Ok(store.figures_files(pack)?),
-            None => Ok(Vec::new()),
+        let on_disk = match &self.inner.store {
+            Some(store) => store.figures_files(pack)?,
+            None => Vec::new(),
+        };
+        let changed: Vec<(i32, Option<Value>)> = {
+            let state = self.lock();
+            state.figures.iter().filter(|((p, _), _)| p == pack).map(|((_, y), e)| (*y, e.now.clone())).collect()
+        };
+        Ok(changed.into_iter().fold(on_disk, |files, (year, now)| self.with_year(files, pack, year, now)))
+    }
+
+    /// `files` with the file of `tax_year` replaced by `now`, or left out when `now` is `None`.
+    fn with_year(
+        &self,
+        mut files: Vec<FiguresFile>,
+        pack: &str,
+        tax_year: i32,
+        now: Option<Value>,
+    ) -> Vec<FiguresFile> {
+        files.retain(|f| f.tax_year != tax_year);
+        if let Some(value) = now {
+            files.push(FiguresFile { tax_year, path: self.figures_path(pack, tax_year), text: value.to_string() });
         }
+        files.sort_by_key(|f| f.tax_year);
+        files
+    }
+
+    fn figures_path(&self, pack: &str, tax_year: i32) -> PathBuf {
+        let root = self.inner.store.as_ref().map_or_else(PathBuf::new, |s| s.root().to_path_buf());
+        root.join("figures").join(format!("{pack}-{tax_year}.yaml"))
+    }
+
+    /// Changes one year's figures file (§8.1) and journals it, as [`Session::edit`] does a household: `change` is
+    /// given what the year's file holds (`None` for none) and returns what it should hold. The pack checks the result
+    /// with every other file (a figure it does not have, a value out of range, a figure it derives), and nothing
+    /// changes if it refuses. Nothing is written until `save`. The pack's warnings, such as a change made against an
+    /// older revision, come back.
+    pub(crate) fn edit_figures(
+        &self,
+        op: &'static str,
+        pack: &str,
+        tax_year: i32,
+        change: impl FnOnce(Option<Value>) -> Result<Option<Value>, OpError>,
+    ) -> Result<Vec<OpWarning>, OpError> {
+        let jurisdiction = packs::pack(pack).ok_or_else(|| OpError::UnknownPack(pack.to_owned()))?;
+        let _writer = self.writer();
+        let files = self.figures_files(pack)?;
+        let before: Option<Value> = files
+            .iter()
+            .find(|f| f.tax_year == tax_year)
+            .map(|f| serde_json::from_str(&f.text).map_err(|e| OpError::Internal(format!("figures: {e}"))))
+            .transpose()?;
+        let after = change(before.clone())?;
+        let candidate = self.with_year(files, pack, tax_year, after.clone());
+        let (_, found) = packs::figures(jurisdiction, &candidate).map_err(OpError::Invalid)?;
+        let warnings: Vec<OpWarning> = found.iter().map(OpWarning::from).collect();
+        if after == before {
+            return Ok(warnings);
+        }
+        let disk = match &self.inner.store {
+            Some(store) => store
+                .figures_files(pack)?
+                .into_iter()
+                .find(|f| f.tax_year == tax_year)
+                .and_then(|f| serde_json::from_str(&f.text).ok()),
+            None => None,
+        };
+        let mut state = self.lock();
+        let edit = state.figures.entry((pack.to_owned(), tax_year)).or_insert(FigEdit { now: before.clone(), disk });
+        edit.now = after.clone();
+        state.redo.clear();
+        state.undo.push(Entry {
+            op,
+            household: String::new(),
+            change: Change::Figures { pack: pack.to_owned(), tax_year, before, after },
+        });
+        if state.undo.len() > JOURNAL_LIMIT {
+            state.undo.remove(0);
+        }
+        Ok(warnings)
     }
 
     /// A snapshot of the household `id`: the session's copy while it has unsaved changes or is held, else the file as
@@ -291,8 +407,10 @@ impl Session {
         state.undo.push(Entry {
             op,
             household: id.to_owned(),
-            before: (tried.before, tried.version),
-            after: (tried.after, after_version),
+            change: Change::Household {
+                before: Box::new((tried.before, tried.version)),
+                after: Box::new((tried.after, after_version)),
+            },
         });
         if state.undo.len() > JOURNAL_LIMIT {
             state.undo.remove(0);
@@ -437,11 +555,7 @@ impl Session {
         self.check_journal(true)?;
         let mut state = self.lock();
         let entry = state.undo.pop().ok_or(OpError::NothingToUndo)?;
-        let replayed = Replayed { op: entry.op, household: entry.household.clone() };
-        if let Some(open) = state.open.get_mut(&entry.household) {
-            open.household = entry.before.0.clone();
-            open.version = entry.before.1;
-        }
+        let replayed = Self::replay(&mut state, &entry, true);
         state.redo.push(entry);
         Ok(replayed)
     }
@@ -455,13 +569,29 @@ impl Session {
         self.check_journal(false)?;
         let mut state = self.lock();
         let entry = state.redo.pop().ok_or(OpError::NothingToRedo)?;
-        let replayed = Replayed { op: entry.op, household: entry.household.clone() };
-        if let Some(open) = state.open.get_mut(&entry.household) {
-            open.household = entry.after.0.clone();
-            open.version = entry.after.1;
-        }
+        let replayed = Self::replay(&mut state, &entry, false);
         state.undo.push(entry);
         Ok(replayed)
+    }
+
+    /// Puts back what `entry` changed: its earlier state when `undo`, else its later one.
+    fn replay(state: &mut State, entry: &Entry, undo: bool) -> Replayed {
+        match &entry.change {
+            Change::Household { before, after } => {
+                let (household, version) = if undo { &**before } else { &**after };
+                if let Some(open) = state.open.get_mut(&entry.household) {
+                    open.household = household.clone();
+                    open.version = *version;
+                }
+                Replayed { op: entry.op, household: Some(entry.household.clone()), figures: None }
+            }
+            Change::Figures { pack, tax_year, before, after } => {
+                if let Some(edit) = state.figures.get_mut(&(pack.clone(), *tax_year)) {
+                    edit.now = if undo { before.clone() } else { after.clone() };
+                }
+                Replayed { op: entry.op, household: None, figures: Some((pack.clone(), *tax_year)) }
+            }
+        }
     }
 
     /// Before an undo or redo of a household that has no unsaved changes: if its file is not the one the journal was
@@ -523,6 +653,41 @@ impl Session {
                 open.saved = version;
             }
             saved.push(SavedHousehold { household: id, written: result.written, warnings: result.warnings });
+        }
+        Ok(saved)
+    }
+
+    /// Writes the figures files changed since they were last saved (§8.1), each atomically, or removes the file of a
+    /// year with no figure changed any more. A file that is not what the session found when it first changed it is
+    /// refused with `changed_on_disk` (R8). Files saved before the failing one stay saved.
+    ///
+    /// # Errors
+    /// No data root, a file that changed on disk, or the store refuses the write.
+    pub fn save_figures(&self) -> Result<Vec<SavedFigures>, OpError> {
+        let _writer = self.writer();
+        let dirty: Vec<((String, i32), FigEdit)> =
+            self.lock().figures.iter().filter(|(_, e)| e.dirty()).map(|(k, e)| (k.clone(), e.clone())).collect();
+        if dirty.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
+        let mut saved = Vec::new();
+        for ((pack, tax_year), edit) in dirty {
+            let on_disk: Option<Value> = store
+                .figures_files(&pack)?
+                .into_iter()
+                .find(|f| f.tax_year == tax_year)
+                .and_then(|f| serde_json::from_str(&f.text).ok());
+            if on_disk != edit.disk {
+                return Err(OpError::Store(retirecraft_store::StoreError::ChangedOnDisk {
+                    path: self.figures_path(&pack, tax_year),
+                }));
+            }
+            store.save_figures(&pack, tax_year, edit.now.as_ref())?;
+            if let Some(entry) = self.lock().figures.get_mut(&(pack.clone(), tax_year)) {
+                entry.disk = edit.now.clone();
+            }
+            saved.push(SavedFigures { pack, tax_year, exists: edit.now.is_some() });
         }
         Ok(saved)
     }

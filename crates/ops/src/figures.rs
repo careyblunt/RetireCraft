@@ -1,0 +1,183 @@
+//! The figures group (docs/07 §9.2, §6.4, §8.2): what a pack's built-in figures are for each tax year, what the user
+//! has changed, and what a run uses; and the change itself.
+//!
+//! The built-in figures are the pack's and change only through the yearly figures procedure, a revision at a time (R4).
+//! What the user changes is a file of overrides in the data root (`figures/<pack>-<year>.yaml`), kept apart from every
+//! household because it belongs to the pack. `set_figures` changes it through the session's journal, so it can be
+//! undone and is written by `save`, and the pack refuses what is not a figure it has, is out of range or is derived
+//! from others.
+
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::edit::parse;
+use crate::error::OpError;
+use crate::packs::{self, pack};
+use crate::project::RunControl;
+use crate::session::Session;
+use crate::warning::{OpWarning, with_warnings};
+
+/// `get_figures`.
+pub const GET_FIGURES: &str = "get_figures";
+/// `set_figures`.
+pub const SET_FIGURES: &str = "set_figures";
+
+/// Which pack's figures: the pack itself, or the one a household plans under.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GetArgs {
+    #[serde(default)]
+    pack: Option<String>,
+    #[serde(default)]
+    household: Option<String>,
+    #[serde(default)]
+    tax_year: Option<i32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetArgs {
+    #[serde(default)]
+    pack: Option<String>,
+    #[serde(default)]
+    household: Option<String>,
+    tax_year: i32,
+    figures: Map<String, Value>,
+}
+
+fn pack_of(session: &Session, pack_id: Option<String>, household: Option<String>) -> Result<String, OpError> {
+    match (pack_id, household) {
+        (Some(p), None) => Ok(p),
+        (None, Some(h)) => Ok(session.household(&h)?.jurisdiction.pack),
+        _ => Err(OpError::BadArgs("give `pack` or `household`, one of them".to_owned())),
+    }
+}
+
+/// `get_figures`: for each tax year with built-in figures (or the one asked for): the built-in figures, the user's
+/// changes, the figures a run uses and whether they differ from the built-in ones, with the sources; then how years
+/// after the last one are filled and the law already made for them (§6.4). Warnings are the pack's, such as a change
+/// made against an older revision of the built-in year (§8.2).
+pub fn get_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let GetArgs { pack: pack_id, household, tax_year } = parse(args)?;
+    let pack_id = pack_of(session, pack_id, household)?;
+    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let source = jurisdiction.figures();
+    let files = session.figures_files(&pack_id)?;
+    let (timeline, found) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
+    let changes_of = |year: i32| -> Option<Value> {
+        let file = files.iter().find(|f| f.tax_year == year)?;
+        serde_json::from_str::<Value>(&file.text).ok()?.get("years")?.get(year.to_string()).cloned()
+    };
+    let wanted = |year: &i32| tax_year.is_none_or(|t| t == *year);
+    if let Some(t) = tax_year
+        && !timeline.known.contains_key(&t)
+    {
+        return Err(OpError::BadArgs(format!(
+            "the pack {pack_id:?} has no built-in figures for the tax year starting in {t}; its years are: {}",
+            join(source.built_in_years())
+        )));
+    }
+    let years: Vec<Value> = timeline
+        .known
+        .iter()
+        .filter(|(year, _)| wanted(year))
+        .map(|(year, effective)| {
+            let built = source.built_in(*year);
+            json!({
+                "tax_year": year,
+                "label": jurisdiction.tax_year_label(*year),
+                "revision": built.as_ref().map(|b| b.revision),
+                "built_in": built.as_ref().map(|b| &b.data),
+                "changes": changes_of(*year),
+                "effective": &effective.data,
+                "edited": built.as_ref().is_some_and(|b| b.data != effective.data),
+                "sources": &effective.sources,
+            })
+        })
+        .collect();
+    let result = json!({
+        "pack": pack_id,
+        "years": years,
+        "edited": timeline.edited,
+        "later_years": timeline.later_years,
+        "scheduled": &timeline.scheduled,
+    });
+    Ok(with_warnings(result, found.iter().map(OpWarning::from).collect()))
+}
+
+fn join(years: &[i32]) -> String {
+    years.iter().map(i32::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// `set_figures`: sets, or with `null` clears, the user's change to figures of one tax year. A year whose last change
+/// is cleared has no file. The change is recorded against the built-in year's current revision (§8.2). The pack's
+/// refusals come back as `invalid_plan` with the pack's own codes, such as `uk.derived_figure`; nothing changes then.
+pub fn set_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let SetArgs { pack: pack_id, household, tax_year, figures } = parse(args)?;
+    let pack_id = pack_of(session, pack_id, household)?;
+    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    if figures.is_empty() || figures.contains_key("revision") {
+        return Err(OpError::BadArgs(
+            "`figures` names the figures to set (a value) or clear (null), and not `revision`, which is the built-in \
+             year's"
+                .to_owned(),
+        ));
+    }
+    // A year with no built-in figures has no revision; the pack's check then refuses it with `figures_year_unknown`.
+    let revision = jurisdiction.figures().built_in(tax_year).map_or(0, |b| b.revision);
+    let year_key = tax_year.to_string();
+    let mut changed = Value::Null;
+    let warnings = session.edit_figures(SET_FIGURES, &pack_id, tax_year, |file| {
+        let mut years =
+            file.as_ref().and_then(|f| f.get("years")).and_then(Value::as_object).cloned().unwrap_or_default();
+        let mut year = years.get(&year_key).and_then(Value::as_object).cloned().unwrap_or_default();
+        for (id, value) in &figures {
+            if value.is_null() {
+                year.remove(id);
+            } else {
+                year.insert(id.clone(), value.clone());
+            }
+        }
+        year.remove("revision");
+        years.remove(&year_key);
+        if year.is_empty() {
+            // Nothing is changed any more: the year has no file.
+            return Ok(if years.is_empty() { None } else { Some(json!({ "years": years })) });
+        }
+        let mut with_revision = Map::new();
+        with_revision.insert("revision".to_owned(), json!(revision));
+        with_revision.extend(year);
+        changed = Value::Object(with_revision.clone());
+        years.insert(year_key.clone(), Value::Object(with_revision));
+        Ok(Some(json!({ "years": years })))
+    })?;
+    Ok(with_warnings(json!({ "pack": pack_id, "tax_year": tax_year, "changes": changed }), warnings))
+}
+
+/// The schema of `get_figures`.
+pub fn get_figures_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false,
+        "properties": {
+            "pack": {"type": "string", "description": "The pack's id; give this or `household`."},
+            "household": {"type": "string", "description": "A household's id: its pack's figures."},
+            "tax_year": {"type": "integer", "description": "The year the tax year starts in; every year when left out."}
+        }
+    })
+}
+
+/// The schema of `set_figures`.
+pub fn set_figures_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["tax_year", "figures"],
+        "properties": {
+            "pack": {"type": "string", "description": "The pack's id; give this or `household`."},
+            "household": {"type": "string", "description": "A household's id: its pack's figures."},
+            "tax_year": {"type": "integer", "description": "The year the tax year starts in; it must have built-in figures."},
+            "figures": {
+                "type": "object",
+                "description": "Each figure's id and the value to use for it, or null to go back to the built-in one. Only figures the pack has, and not those it derives from others."
+            }
+        }
+    })
+}

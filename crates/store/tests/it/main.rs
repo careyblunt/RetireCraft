@@ -2,6 +2,7 @@
 
 #[cfg(test)]
 mod figures;
+mod history;
 mod hostile;
 mod migrations;
 mod more;

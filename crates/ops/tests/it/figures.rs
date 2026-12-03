@@ -1,0 +1,235 @@
+//! The figures group, import, the app group and the exports, through the registry (docs/07 §9.2). Each check is a
+//! relation (changed, restored, refused with a code), not a value we chose (rule 28).
+
+use retirecraft_ops::packs::pack;
+use retirecraft_ops::{OpError, Session, call, sample};
+use retirecraft_store::Store;
+use serde_json::{Value, json};
+
+fn session() -> Session {
+    let session = Session::without_store();
+    session.hold(sample::household().unwrap()).unwrap();
+    session
+}
+
+fn figures(session: &Session) -> Value {
+    call(session, "get_figures", json!({"household": sample::ID})).unwrap()
+}
+
+fn first_year(figures: &Value) -> i64 {
+    figures["years"][0]["tax_year"].as_i64().unwrap()
+}
+
+fn project(session: &Session) -> Value {
+    call(session, "project", json!({"household": sample::ID, "scenario": sample::SCENARIO})).unwrap()["periods"].clone()
+}
+
+fn set_band(session: &Session, value: Value) -> Result<Value, OpError> {
+    let year = first_year(&figures(session));
+    call(
+        session,
+        "set_figures",
+        json!({"household": sample::ID, "tax_year": year, "figures": {"zero_rate_band": value}}),
+    )
+}
+
+#[test]
+fn with_no_changes_the_effective_figures_are_the_packs_built_in_ones() {
+    let got = figures(&session());
+    assert_eq!(got["edited"], false);
+    let source = pack("flat").unwrap().figures();
+    let years = got["years"].as_array().unwrap();
+    assert_eq!(years.len(), source.built_in_years().len());
+    for year in years {
+        let built = source.built_in(year["tax_year"].as_i64().unwrap() as i32).unwrap();
+        assert_eq!(year["built_in"], serde_json::to_value(&built.data).unwrap());
+        assert_eq!(year["effective"], year["built_in"]);
+        assert_eq!(year["changes"], Value::Null);
+        assert_eq!(year["edited"], false);
+        assert!(!year["sources"].as_array().unwrap().is_empty(), "R18: every year has its sources");
+    }
+    assert!(got["later_years"] == "indexed" || got["later_years"] == "held", "{}", got["later_years"]);
+}
+
+#[test]
+fn setting_a_figure_changes_the_projection_and_undo_and_redo_replay_it() {
+    let session = session();
+    let before = project(&session);
+    let set = set_band(&session, json!(0.0)).unwrap();
+    assert_eq!(set["changes"]["zero_rate_band"], 0.0);
+    let after = project(&session);
+    assert_ne!(after, before, "the figure is used by the run");
+    let shown = figures(&session);
+    assert_eq!(shown["edited"], true);
+    assert_ne!(shown["years"][0]["effective"], shown["years"][0]["built_in"]);
+    assert_eq!(shown["years"][0]["changes"]["zero_rate_band"], 0.0);
+
+    let undone = call(&session, "undo", json!({})).unwrap();
+    assert_eq!(undone["operation"], "set_figures");
+    assert_eq!(project(&session), before);
+    assert_eq!(figures(&session)["edited"], false);
+    call(&session, "redo", json!({})).unwrap();
+    assert_eq!(project(&session), after);
+}
+
+#[test]
+fn clearing_the_last_change_goes_back_to_the_built_in_figures() {
+    let session = session();
+    let before = project(&session);
+    set_band(&session, json!(0.0)).unwrap();
+    set_band(&session, Value::Null).unwrap();
+    assert_eq!(project(&session), before);
+    assert_eq!(figures(&session)["edited"], false);
+    // Two writes, so two undos; the third has nothing to undo.
+    call(&session, "undo", json!({})).unwrap();
+    call(&session, "undo", json!({})).unwrap();
+    assert!(matches!(call(&session, "undo", json!({})), Err(OpError::NothingToUndo)));
+}
+
+#[test]
+fn a_figure_the_pack_refuses_is_an_error_with_its_codes_and_changes_nothing() {
+    let session = session();
+    let year = first_year(&figures(&session));
+    // Out of range, and a figure the pack does not have.
+    for bad in [json!({"zero_rate_band": -1.0}), json!({"no_such_figure": 1.0})] {
+        let error =
+            call(&session, "set_figures", json!({"pack": "flat", "tax_year": year, "figures": bad})).unwrap_err();
+        assert_eq!(error.code(), "invalid_plan", "{error}");
+        assert!(!error.issues().is_empty());
+    }
+    let error =
+        call(&session, "set_figures", json!({"pack": "flat", "tax_year": 1900, "figures": {"zero_rate_band": 1.0}}))
+            .unwrap_err();
+    assert!(error.issues().iter().any(|i| i.code == "figures_year_unknown"), "{error}");
+    assert!(matches!(call(&session, "undo", json!({})), Err(OpError::NothingToUndo)), "nothing was journalled");
+}
+
+#[test]
+fn the_uk_packs_derived_figure_is_refused_with_its_code() {
+    let session = Session::without_store();
+    let shown = call(&session, "get_figures", json!({"pack": "uk"})).unwrap();
+    let year = first_year(&shown);
+    let error = call(
+        &session,
+        "set_figures",
+        json!({"pack": "uk", "tax_year": year, "figures": {"higher_rate_limit": 100000}}),
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), "invalid_plan");
+    assert!(error.issues().iter().any(|i| i.code.ends_with("derived_figure")), "{:?}", error.issues());
+    assert_eq!(call(&session, "get_figures", json!({"pack": "uk"})).unwrap()["edited"], false);
+    // A figure it does take is accepted.
+    call(&session, "set_figures", json!({"pack": "uk", "tax_year": year, "figures": {"personal_allowance": 13000}}))
+        .unwrap();
+    assert_eq!(call(&session, "get_figures", json!({"pack": "uk"})).unwrap()["edited"], true);
+}
+
+#[test]
+fn a_changed_figure_is_written_by_save_and_read_by_the_next_session_and_undo_makes_it_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+    assert!(!session.is_dirty());
+    set_band(&session, json!(0.0)).unwrap();
+    assert!(session.is_dirty());
+    assert!(store.figures_files("flat").unwrap().is_empty(), "nothing is on disk until the save");
+
+    let saved = call(&session, "save", json!({})).unwrap();
+    assert_eq!(saved["figures"][0]["pack"], "flat");
+    assert!(!session.is_dirty());
+    assert_eq!(store.figures_files("flat").unwrap().len(), 1);
+    assert_eq!(figures(&Session::new(store.clone()))["edited"], true);
+
+    call(&session, "undo", json!({})).unwrap();
+    assert!(session.is_dirty(), "the file still holds the change");
+    call(&session, "save", json!({})).unwrap();
+    assert!(store.figures_files("flat").unwrap().is_empty(), "no change left, no file");
+
+    // Undoing back to what is on disk leaves the session clean.
+    call(&session, "redo", json!({})).unwrap();
+    call(&session, "undo", json!({})).unwrap();
+    assert!(!session.is_dirty());
+}
+
+#[test]
+fn a_figures_file_that_changed_on_disk_is_not_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+    set_band(&session, json!(0.0)).unwrap();
+    let year = i32::try_from(first_year(&figures(&session))).unwrap();
+    store
+        .save_figures("flat", year, Some(&json!({"years": {year.to_string(): {"revision": 1, "zero_rate_band": 7.0}}})))
+        .unwrap();
+    let error = call(&session, "save", json!({})).unwrap_err();
+    assert_eq!(error.code(), "changed_on_disk");
+}
+
+#[test]
+fn the_export_entries_and_the_update_check_say_not_yet_and_do_nothing() {
+    let session = session();
+    for op in ["export_csv", "export_report", "export_household", "updates"] {
+        let error = call(&session, op, json!({})).unwrap_err();
+        assert_eq!(error.code(), "not_yet", "{op}");
+        assert!(error.to_string().contains(op));
+    }
+}
+
+#[test]
+fn about_names_the_version_and_every_pack_with_its_figure_years() {
+    let about = call(&Session::without_store(), "about", json!({})).unwrap();
+    assert!(!about["version"].as_str().unwrap().is_empty() && !about["engine_version"].as_str().unwrap().is_empty());
+    let ids: Vec<&str> = about["packs"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
+    assert!(ids.contains(&"uk") && ids.contains(&"us"), "{ids:?}");
+    assert!(about["packs"].as_array().unwrap().iter().all(|p| !p["figure_years"].as_array().unwrap().is_empty()));
+}
+
+const CSV: &str = "year,stocks,bonds,inflation\n1990,0.12,0.08,0.04\n1991,-0.05,0.10,0.03\n";
+
+#[test]
+fn a_history_imports_from_text_or_a_file_as_what_backtest_takes() {
+    let session = Session::without_store();
+    let text = call(&session, "import_history", json!({"csv": CSV})).unwrap();
+    assert_eq!(text["count"], 2);
+    assert_eq!(text["first_year"], 1990);
+    assert_eq!(text["last_year"], 1991);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("returns.csv");
+    std::fs::write(&file, CSV).unwrap();
+    let from_file = call(&session, "import_history", json!({"path": file, "source": "my returns"})).unwrap();
+    assert_eq!(from_file["years"], text["years"]);
+    assert_eq!(from_file["source"], "my returns");
+}
+
+#[test]
+fn a_malformed_history_is_refused_with_a_code_and_never_panics() {
+    let session = Session::without_store();
+    for bad in [
+        "",
+        "year,stocks\n1990,1\n",
+        "year,stocks,bonds,inflation\n1990,x,0,0\n",
+        "\u{0}\u{1}\u{2}",
+        "year,stocks,bonds,inflation\n1990,0,0,0\n1992,0,0,0\n",
+        "year,stocks,bonds,inflation\n1990,-1,0,0\n",
+    ] {
+        let error = call(&session, "import_history", json!({"csv": bad})).unwrap_err();
+        assert!(["import_invalid", "invalid_plan"].contains(&error.code()), "{bad:?}: {error}");
+    }
+    // Neither or both sources; a file that is not there.
+    assert_eq!(call(&session, "import_history", json!({})).unwrap_err().code(), "bad_arguments");
+    assert_eq!(
+        call(&session, "import_history", json!({"csv": CSV, "path": "x.csv"})).unwrap_err().code(),
+        "bad_arguments"
+    );
+    assert_eq!(call(&session, "import_history", json!({"path": "no-such-file.csv"})).unwrap_err().code(), "store");
+    // A file over the cap, and one that is not text.
+    let dir = tempfile::tempdir().unwrap();
+    let binary = dir.path().join("b.csv");
+    std::fs::write(&binary, [0xff, 0xfe, 0x00, 0x80]).unwrap();
+    assert_eq!(call(&session, "import_history", json!({"path": binary})).unwrap_err().code(), "import_invalid");
+    let big = dir.path().join("big.csv");
+    std::fs::write(&big, vec![b'a'; 8 * 1024 * 1024 + 1]).unwrap();
+    assert_eq!(call(&session, "import_history", json!({"path": big})).unwrap_err().code(), "import_invalid");
+}

@@ -44,6 +44,19 @@ pub enum OpError {
     /// There is no undone change to redo.
     #[error("there is nothing to redo")]
     NothingToRedo,
+    /// The operation is in the catalogue (§9.2) and is not built yet. Nothing was done: an empty file or a made-up
+    /// result would pass as success (rule 15).
+    #[error("`{op}` is not available yet: {until}")]
+    NotYet {
+        /// The operation.
+        op: &'static str,
+        /// What it waits for, in English.
+        until: &'static str,
+    },
+    /// A file to import is not what it should be: too large, not text, or not in the format. The problem is named by
+    /// line and column, never by what the file holds.
+    #[error("the file cannot be imported: {0}")]
+    BadImport(StoreError),
     /// The caller cancelled the run.
     #[error("the run was cancelled")]
     Cancelled,
@@ -84,6 +97,8 @@ impl OpError {
             OpError::Invalid(_) => "invalid_plan",
             OpError::NothingToUndo => "nothing_to_undo",
             OpError::NothingToRedo => "nothing_to_redo",
+            OpError::NotYet { .. } => "not_yet",
+            OpError::BadImport(_) => "import_invalid",
             OpError::Cancelled => "cancelled",
             OpError::NotFinite(_) => "not_finite",
             OpError::Internal(_) => "internal",
