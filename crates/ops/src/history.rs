@@ -57,28 +57,50 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
     } else {
         serde_json::from_value(args).map_err(|e| OpError::BadArgs(e.to_string()))?
     };
-    let saved = session.save(args.household.as_deref())?;
+    // Households and figures files are each tried in full, and what is written stays written. When something fails
+    // after something else was saved, the result lists what was saved and carries a warning per kind of failure
+    // (`household_not_saved`, `figures_not_saved`); the first failure is the error only when nothing was saved.
+    let (saved, mut household_failures) = session.save_partly(args.household.as_deref())?;
     let saved: Vec<Value> = saved
         .into_iter()
         .map(|s| json!({ "household": s.household, "written": s.written, "warnings": s.warnings }))
         .collect();
     // Saving everything also writes the figures files changed in the session (§8.1); saving one household does not.
-    // Households already written stay written if a figures file then fails, so the result says what was saved and
-    // carries the failure as the warning `figures_not_saved`; the failure is the error only when nothing was saved.
-    let (figures, failed) = if args.household.is_none() { session.save_figures_partly() } else { (Vec::new(), None) };
+    let (figures, mut figures_failures) =
+        if args.household.is_none() { session.save_figures_partly() } else { (Vec::new(), Vec::new()) };
     let figures: Vec<Value> =
         figures.into_iter().map(|f| json!({ "pack": f.pack, "tax_year": f.tax_year, "exists": f.exists })).collect();
     let mut warnings = Vec::new();
-    if let Some(error) = failed {
-        if saved.is_empty() && figures.is_empty() {
-            return Err(error);
+    if saved.is_empty() && figures.is_empty() {
+        if !household_failures.is_empty() {
+            return Err(household_failures.remove(0).error);
         }
+        if !figures_failures.is_empty() {
+            return Err(figures_failures.remove(0).error);
+        }
+    }
+    if let Some(first) = household_failures.first() {
+        let failed: Vec<Value> =
+            household_failures.iter().map(|f| json!({ "household": f.household, "code": f.error.code() })).collect();
+        warnings.push(
+            OpWarning::new(
+                "household_not_saved",
+                format!("Not every household was saved ({}); what is listed was saved.", first.error),
+            )
+            .with_data(json!({ "code": first.error.code(), "failed": failed })),
+        );
+    }
+    if let Some(first) = figures_failures.first() {
+        let failed: Vec<Value> = figures_failures
+            .iter()
+            .map(|f| json!({ "pack": f.pack, "tax_year": f.tax_year, "code": f.error.code() }))
+            .collect();
         warnings.push(
             OpWarning::new(
                 "figures_not_saved",
-                format!("The changes to figures were not all saved ({error}); what is listed was saved."),
+                format!("The changes to figures were not all saved ({}); what is listed was saved.", first.error),
             )
-            .with_data(json!({ "code": error.code() })),
+            .with_data(json!({ "code": first.error.code(), "failed": failed })),
         );
     }
     let result =

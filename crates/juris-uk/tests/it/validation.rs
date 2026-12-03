@@ -82,3 +82,19 @@ fn marriage_allowance_needs_a_couple_and_a_giver_in_it() {
     couple.pack.0 = json!({ "marriage_allowance_from": "b" });
     assert!(issues(&couple).is_empty(), "{:?}", issues(&couple));
 }
+
+/// The targets and conversion pairs the pack gives without a plan are the ones a prepared run's rules give (#106).
+#[test]
+fn the_targets_and_conversion_pairs_without_a_plan_are_the_prepared_rules_own() {
+    let pack = UkPack::new();
+    let mut p = plan(Some("eng"), vec![person("a", date(1965, 5, 1))]);
+    p.accounts.push(workplace_pension("dc", "a"));
+    let rules = pack
+        .prepare(&p, &figures(&pack), &retirecraft_core::model::price_level::PriceLevel::Constant(0.02))
+        .unwrap_or_else(|e| panic!("{e:?}"));
+    let year = pack.fiscal_year().tax_year_of(p.start);
+    assert_eq!(pack.targets(year), rules.targets());
+    assert_eq!(pack.conversion_pairs(year), rules.conversions());
+    assert!(!rules.conversions().is_empty(), "the comparison is of something");
+    assert!(!rules.targets().is_empty(), "the comparison is of something");
+}

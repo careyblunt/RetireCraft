@@ -30,16 +30,24 @@ fn a_uk_household_projects_and_says_what_is_not_computed() {
     let not_computed = projection.warnings.iter().find(|w| w.code == "uk.tax_not_computed").map(|w| &w.data);
     assert_eq!(not_computed, Some(&json!({ "not_computed": ["capital_gains_tax"] })));
     assert!(codes.contains(&"uk.scottish_bands_not_published"), "{codes:?}");
-    assert!(codes.contains(&"uk.entitlement_not_modelled"), "{codes:?}");
+    // The State Pension is modelled (#77): it pays from State Pension age, the 67th birthday on
+    // 15 May 2033 (uk.md §11.2), and nothing before.
+    assert!(!codes.contains(&"uk.entitlement_not_modelled"), "{codes:?}");
+    let paid = |year: i32| {
+        projection.periods.iter().find(|p| p.tax_year == year).and_then(|p| p.income_by_stream.get("sp-a")).copied()
+    };
+    assert_eq!(paid(2032).unwrap_or(0.0), 0.0);
+    assert!(paid(2033).is_some_and(|a| a > 0.0));
     // The pension rules are applied (#76); only an annuity purchase would be named.
     assert!(!codes.contains(&"uk.pension_rules_not_applied"), "{codes:?}");
     assert!(!codes.contains(&"uk.thresholds_held_after_freeze"), "{codes:?}");
 }
 
-/// Each assumption the skeleton makes for the user is named in the run (R18; AGENTS.md rule 15):
-/// contributions credited with no ISA or Lifetime ISA rules, and thresholds held after the freeze.
+/// An assumption the pack makes for the user is named in the run (R18; AGENTS.md rule 15):
+/// thresholds held after the freeze. A Lifetime ISA contribution is no longer named, since its
+/// limits and bonus are applied (#77; uk.md §13.3).
 #[test]
-fn a_contribution_and_a_held_freeze_are_each_named_in_the_run() {
+fn a_held_freeze_is_named_in_the_run_and_a_lifetime_isa_contribution_is_not() {
     let pack = UkPack::new();
     let mut p = plan(Some("eng"), vec![person("a", date(1980, 5, 15))]);
     let mut lisa = account("lisa", "a", "uk.lifetime_isa", Role::TaxFreeWrapper, json!({}), json!({}));
@@ -60,7 +68,7 @@ fn a_contribution_and_a_held_freeze_are_each_named_in_the_run() {
             .collect::<Vec<_>>()
     };
     let before = codes(&p);
-    assert!(before.contains(&"uk.contribution_rules_not_applied"), "{before:?}");
+    assert!(!before.contains(&"uk.contribution_rules_not_applied"), "{before:?}");
     assert!(!before.contains(&"uk.thresholds_held_after_freeze"), "{before:?}");
     p.pack = PackData(json!({ "after_freeze": "held" }));
     let after = codes(&p);

@@ -4,7 +4,7 @@
 use retirecraft_core::model::account::Role;
 use retirecraft_core::{ConversionSpec, EntitlementSpec, FieldSet, FieldSpec, FieldType, KindSpec};
 
-use crate::data::FIXED_AMOUNT_KIND;
+use crate::data::{FIXED_AMOUNT_KIND, GAIN_EXEMPT_SHARE};
 
 /// The pre-tax pension kind.
 pub const PRETAX: &str = "flat.pretax";
@@ -81,6 +81,19 @@ pub fn scenario_fields() -> FieldSet {
             unit_key: None,
         }],
     }
+}
+
+/// A property's facts (#104): one optional field, so the seam has a property schema to test.
+pub fn property_schema() -> Vec<FieldSpec> {
+    vec![FieldSpec {
+        name: GAIN_EXEMPT_SHARE,
+        label_key: "Share of a gain not taxed",
+        ty: FieldType::Rate { min: Some(0.0), max: Some(1.0) },
+        required: false,
+        shown_when: None,
+        help_key: Some("The share of the gain on selling this property that the flat pack does not tax."),
+        unit_key: None,
+    }]
 }
 
 /// The one conversion pair.

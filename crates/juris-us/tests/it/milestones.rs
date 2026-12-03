@@ -60,7 +60,7 @@ fn milestones_come_in_the_order_of_the_ages_they_stand_for() {
         let dates: Vec<YearMonth> = order.iter().map(|code| when(&found, "ann", code).unwrap()).collect();
         assert!(dates.windows(2).all(|w| w[0] < w[1]), "born {birth:?}: {dates:?}");
         // Each carries a citation and a label (R18, R14).
-        assert!(found.iter().all(|m| !m.citation.document.is_empty() && !m.label.is_empty()));
+        assert!(found.iter().all(|m| !m.citation.document.is_empty() && !m.label.key.is_empty()));
     }
 }
 
@@ -90,7 +90,7 @@ fn a_1959_birth_says_its_rmd_age_is_unsettled_and_no_other_year_does() {
         let people = [person("ann", (year, 5, 5))];
         let found = milestones_of(&people, "ca");
         let label = &found.iter().find(|m| m.code == "us.rmd_start").unwrap().label;
-        assert_eq!(label.contains("1959"), unsettled, "{label}");
+        assert_eq!(label.key.contains("1959"), unsettled, "{label:?}");
         let plan = plan(&household(&people, Some("ca"), Vec::new(), single()));
         let warned = rules(&plan)
             .entitlement_streams()

@@ -1,0 +1,1 @@
+- `save` tries every household and figures year, lists what was written and warns `household_not_saved` or `figures_not_saved` with each failure; an undo or redo whose file cannot be read returns that error and keeps the journal (#121).

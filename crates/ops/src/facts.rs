@@ -181,7 +181,7 @@ pub fn record_debt_balance_schema() -> Value {
 pub fn add_property_schema() -> Value {
     put(
         "property",
-        "The property as stored: id, name, usage (MainHome or Other), owners (person id and share, summing to 1), value observations, cost basis, growth rule and an empty pack.",
+        "The property as stored: id, name, usage (MainHome or Other), owners (person id and share, summing to 1), value observations, cost basis, growth rule and pack (the pack's property facts, as `list_kinds` gives them in `property_fields`; may be left out).",
     )
 }
 /// The schema of `update_property`.

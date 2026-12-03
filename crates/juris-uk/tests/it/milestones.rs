@@ -4,7 +4,7 @@
 
 use retirecraft_core::model::account::Role;
 use retirecraft_core::model::price_level::PriceLevel;
-use retirecraft_core::{Access, AccountView, Date, Jurisdiction, Milestone, PackData, PeriodCtx, YearMonth};
+use retirecraft_core::{Access, AccountView, Date, Jurisdiction, LabelArg, Milestone, PackData, PeriodCtx, YearMonth};
 use retirecraft_juris_uk::UkPack;
 use retirecraft_juris_uk::milestones::state_pension_age;
 use serde_json::json;
@@ -52,7 +52,8 @@ fn the_minimum_pension_age_is_55_or_57_by_the_date_of_the_birthday_and_closes_ag
     assert_eq!(Some(m[0].when), caught.month_reaching_age(55));
     let changes: Vec<YearMonth> = m[0].changes.iter().map(|c| c.when).collect();
     assert_eq!(changes, vec![ym(2028, 4), caught.month_reaching_age(57).unwrap()]);
-    assert!(m[0].label.contains("2028"), "the label names the scheduled change: {}", m[0].label);
+    let text = m[0].label.english();
+    assert!(text.contains("2028"), "the label names the scheduled change: {text}");
     // A second milestone on the 57th birthday (uk.md §3.1).
     assert_eq!(m.get(1).map(|m| m.when), caught.month_reaching_age(57));
 
@@ -106,7 +107,19 @@ fn milestones_carry_the_day_level_date_and_a_citation() {
     let birth = date(1965, 5, 5);
     let all = milestones_of(&[("a", birth)], &["a"]);
     let spa = find(&all, "a", "uk.state_pension_age")[0];
-    assert!(spa.label.contains("2032-05-05"), "{}", spa.label);
+    assert!(spa.label.english().contains("2032-05-05"), "{:?}", spa.label);
+    // The date is an argument, for the interface to format, and never inside the key (#102).
+    assert_eq!(spa.label.args.get("date"), Some(&LabelArg::Date(date(2032, 5, 5))));
+    for m in &all {
+        for label in std::iter::once(&m.label).chain(m.changes.iter().map(|c| &c.label)) {
+            let year_in_key = label.key.as_bytes().windows(4).any(|w| w.iter().all(u8::is_ascii_digit));
+            assert!(!year_in_key, "a date in the key: {label:?}");
+            assert!(
+                label.args.keys().all(|name| label.key.contains(&format!("{{{name}}}"))),
+                "every argument has its placeholder: {label:?}"
+            );
+        }
+    }
     assert!(all.iter().all(|m| !m.citation.document.is_empty() && m.citation.url.is_some()));
     assert_eq!(Some(find(&all, "a", "uk.age_75")[0].when), birth.month_reaching_age(75));
     assert_eq!(Some(find(&all, "a", "uk.lisa_age_60")[0].when), birth.month_reaching_age(60));

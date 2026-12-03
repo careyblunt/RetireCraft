@@ -136,7 +136,7 @@ fn milestone(who: &str, code: &str, when: YearMonth) -> Milestone {
         who: who.into(),
         code: code.into(),
         when,
-        label: code.into(),
+        label: retirecraft_core::Label::plain(code),
         citation: Citation { document: "test".into(), section: "1".into(), url: None, read: date(2026, 12, 2) },
         changes: vec![],
     }
@@ -720,4 +720,17 @@ fn a_straddling_events_skipped_one_time_effects_are_reported() {
         .map(|w| w.data["event"].as_str().unwrap())
         .collect();
     assert_eq!(named, ["straddle"]);
+}
+
+/// A label's placeholders are filled from its arguments (#102); a placeholder with no argument and a stray brace are
+/// left as they are, so a translation that names a missing argument still shows.
+#[test]
+fn a_label_fills_its_placeholders_and_leaves_what_it_cannot_fill() {
+    use retirecraft_core::{Date, Label, LabelArg};
+    let label = Label::plain("Reached at {age} on {date}; {missing} {")
+        .with("age", LabelArg::Number(67.0))
+        .with("date", LabelArg::Date(Date { year: 2032, month: 5, day: 5 }));
+    assert_eq!(label.english(), "Reached at 67 on 2032-05-05; {missing} {");
+    // A translation reorders the placeholders and the same arguments fill it.
+    assert_eq!(label.render_with("{date}: {age}", LabelArg::plain), "2032-05-05: 67");
 }

@@ -19,6 +19,7 @@ pub mod facts;
 pub mod figures;
 pub mod history;
 pub mod import;
+pub mod pack_lists;
 pub mod packs;
 pub mod project;
 pub mod queries;
@@ -334,10 +335,22 @@ pub const OPERATIONS: &[Op] = &[
         run: scenarios::set_drawdown,
     },
     Op {
+        name: pack_lists::LIST_TARGETS,
+        description: "List the bands and allowances a pack lets a drawdown phase or a conversion fill. With `pack` (and an optional `tax_year`) it needs no household and gives the pack's defaults, which a plan may change, such as a target's scope; with the optional `household` and `scenario` it gives that scenario's own list.",
+        schema: pack_lists::of_pack_schema,
+        run: pack_lists::list_targets,
+    },
+    Op {
         name: scenarios::SET_CONVERSIONS,
         description: "Replace a scenario's conversions. Can be undone.",
         schema: scenarios::set_conversions_schema,
         run: scenarios::set_conversions,
+    },
+    Op {
+        name: pack_lists::LIST_CONVERSION_PAIRS,
+        description: "List the conversions a pack allows, from one account kind to another. With `pack` (and an optional `tax_year`) it needs no household and gives the pack's defaults; with the optional `household` and `scenario` it gives that scenario's own list.",
+        schema: pack_lists::of_pack_schema,
+        run: pack_lists::list_conversion_pairs,
     },
     Op {
         name: scenarios::SET_SPENDING_RULE,

@@ -425,3 +425,39 @@ fn a_reset_without_confirm_previews_and_changes_nothing_and_journals_nothing() {
     assert_eq!(call(&session, "undo", json!({})).unwrap()["operation"], "set_figures");
     assert!(matches!(call(&session, "undo", json!({})), Err(OpError::NothingToUndo)));
 }
+
+#[test]
+fn a_save_that_fails_on_one_figures_year_tries_the_others_and_names_each_failure() {
+    let (_dir, store, session) = on_disk();
+    // One changed year in each of two packs; "flat" sorts before "uk", so the failing year comes first.
+    let flat_year = first_year(&figures(&session));
+    set_band(&session, json!(0.0)).unwrap();
+    let (uk_year, id, value) = a_number(&session, "uk");
+    let changed = value.as_f64().unwrap() * 0.5;
+    call(&session, "set_figures", json!({"pack": "uk", "tax_year": uk_year, "figures": {id: changed}})).unwrap();
+    // The flat year's file is changed by hand, so its save is refused.
+    write_band_by_hand(&store, flat_year, &json!(1.0));
+
+    let saved = call(&session, "save", json!({})).unwrap();
+    assert_eq!(saved["figures"].as_array().unwrap().len(), 1, "the year after the failure is written");
+    assert_eq!(saved["figures"][0]["pack"], "uk");
+    let warning = saved["warnings"].as_array().unwrap().iter().find(|w| w["code"] == "figures_not_saved").unwrap();
+    assert_eq!(warning["data"]["failed"][0]["pack"], "flat");
+    assert_eq!(warning["data"]["failed"][0]["tax_year"], flat_year);
+    assert_eq!(warning["data"]["failed"][0]["code"], "changed_on_disk");
+    assert!(session.is_dirty(), "the refused year is still unsaved");
+}
+
+#[test]
+fn a_figures_file_that_cannot_be_read_is_an_error_on_undo_and_keeps_the_journal() {
+    let (dir, _store, session) = on_disk();
+    let year = first_year(&figures(&session));
+    set_band(&session, json!(0.0)).unwrap();
+    call(&session, "save", json!({})).unwrap();
+    // A malformed file for another year of the same pack.
+    std::fs::write(dir.path().join("figures").join(format!("flat-{}.yaml", year + 7)), "not: [a figures file").unwrap();
+
+    let error = call(&session, "undo", json!({})).unwrap_err();
+    assert_ne!(error.code(), "nothing_to_undo", "{error}");
+    assert!(session.can_undo_redo().0, "the journal is kept");
+}

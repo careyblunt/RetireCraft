@@ -127,3 +127,33 @@ pub fn figures(pack: &UkPack) -> FiguresTimeline {
         }
     }
 }
+
+/// An entitlement of kind `kind` for `owner`, with its facts and the scenario's decisions.
+pub fn entitlement(id: &str, owner: &str, kind: &str, facts: Value, policy: Value) -> PlanEntitlement {
+    PlanEntitlement {
+        entitlement: Entitlement {
+            id: id.to_owned(),
+            owner: owner.to_owned(),
+            name: id.to_owned(),
+            kind: kind.to_owned(),
+            pack: PackData(facts),
+        },
+        policy: EntitlementPolicy { pack: PackData(policy) },
+    }
+}
+
+/// The plan's rules, prepared at 2% inflation.
+pub fn prepared(p: &Plan) -> Result<Box<dyn retirecraft_core::Rules>, Vec<retirecraft_core::Issue>> {
+    let uk = UkPack::new();
+    uk.prepare(p, &figures(&uk), &retirecraft_core::model::price_level::PriceLevel::Constant(0.02))
+}
+
+/// The plan run through the core at 2% inflation and no investment return.
+pub fn project(p: &Plan) -> Result<retirecraft_core::sim::projection::Projection, Vec<retirecraft_core::Issue>> {
+    use retirecraft_core::model::assumptions::StrategyRates;
+    use retirecraft_core::returns::FixedReturns;
+    let uk = UkPack::new();
+    let price = retirecraft_core::model::price_level::PriceLevel::Constant(0.02);
+    let run = retirecraft_core::sim::prepare_run(p, &uk, &figures(&uk), &price)?;
+    Ok(retirecraft_core::sim::simulate(&run, &FixedReturns::new(StrategyRates::default()), 0))
+}
