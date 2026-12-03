@@ -1,5 +1,5 @@
-//! A US household prepared and projected through the registry (#79). Until the tax hook is filled
-//! (#80), the run must say tax was not worked out, never show a tax of nothing as real (rule 15).
+//! A US household prepared and projected through the registry (#79). Federal tax is worked out (#80); what is
+//! still stubbed, such as state tax, the run must say so and never show as real (rule 15).
 
 use retirecraft_core::model::household::Household;
 use retirecraft_ops::project::Output;
@@ -47,7 +47,7 @@ fn household() -> Household {
 }
 
 #[test]
-fn a_us_household_projects_and_says_its_tax_is_not_computed_yet() {
+fn a_us_household_projects_with_federal_tax_and_says_state_tax_is_not_computed_yet() {
     let session = Session::without_store();
     session.hold(household()).unwrap();
     let args = json!({ "household": "us-test", "scenario": "base", "method": "deterministic" });
@@ -55,7 +55,7 @@ fn a_us_household_projects_and_says_its_tax_is_not_computed_yet() {
     assert_eq!(out.pack, "us");
     assert!(out.periods.len() > 1);
     assert!(out.figures.years.iter().all(|y| !y.sources.is_empty()), "R18");
-    // The stub is never shown as a real result: no tax, and a warning that says why.
-    assert!(out.periods.iter().all(|p| p.taxes == 0.0));
-    assert!(out.warnings.iter().any(|w| w.code == "us.tax_not_computed"), "{:?}", out.warnings);
+    // Withdrawals from a pre-tax IRA are taxed federally (#80); state tax is still a stub, and says so (rule 15).
+    assert!(out.periods.iter().any(|p| p.taxes > 0.0));
+    assert!(out.warnings.iter().any(|w| w.code == "us.state_tax_not_computed"), "{:?}", out.warnings);
 }

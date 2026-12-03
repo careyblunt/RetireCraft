@@ -2,16 +2,18 @@
 //! law. `docs/rules/us.md` ("us.md") is the cited source of truth for every rule and figure here
 //! (P4, R21); each one names its section in a comment.
 //!
-//! This is the skeleton (#79): the kinds and schemas, the regions, filing status, the 2026 figures
-//! and the scheduled changes, milestones and how later years are filled. Federal tax (#80), the
-//! account rules (#81), Social Security (#82) and state tax (#83) build on it; until they land, a
-//! projection says what it leaves out with a warning for each (rule 15; see [`rules`]).
+//! The skeleton (#79) holds the kinds and schemas, the regions, filing status, the 2026 figures and
+//! the scheduled changes, milestones and how later years are filled. Federal tax (#80, [`federal`])
+//! builds on it. The account rules (#81), Social Security (#82) and state tax (#83) are still to
+//! come; until they land, a projection says what it leaves out with a warning for each (rule 15;
+//! see [`rules`]).
 //!
 //! The tax year is the calendar year (us.md §1.1). Every `PackData` reader rejects unknown fields
 //! and reports each problem with a path (R2), through one reader driven by the schemas the pack
 //! declares ([`schema`]).
 #![warn(missing_docs)]
 
+pub mod federal;
 pub mod figures;
 pub mod kinds;
 pub mod milestones;
@@ -23,15 +25,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use retirecraft_core::model::plan::Plan;
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
+use retirecraft_core::model::stream::StreamDirection;
 use retirecraft_core::{
-    EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
-    RegionSpec, Rules,
+    Character, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec,
+    Milestone, RegionSpec, Rules,
 };
 
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
-use crate::kinds::{CONTRIBUTION_BASIS, FILING_STATUS, MARRIED_FILING_JOINTLY, ROTH_KINDS, SOCIAL_SECURITY};
+use crate::kinds::{
+    CONTRIBUTION_BASIS, FILING_STATUS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, ROTH_KINDS, SOCIAL_SECURITY,
+    TAXABLE,
+};
 pub use crate::rules::{FilingStatus, UsRules};
-use crate::rules::{PersonFacts, UsState};
+use crate::rules::{PersonFacts, RunNotes, UsState};
 use crate::schema::{issue, read};
 
 /// The US is planned on the calendar year (us.md §1.1).
@@ -64,7 +70,7 @@ struct Checked {
     filing: FilingStatus,
     people: BTreeMap<String, PersonFacts>,
     initial: UsState,
-    has_social_security: bool,
+    notes: RunNotes,
 }
 
 impl UsPack {
@@ -106,7 +112,7 @@ impl UsPack {
         for year in first..=last {
             by_year.insert(year, YearFigures::for_year(figs, year, &curve)?);
         }
-        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.has_social_security))
+        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes))
     }
 
     /// Everything the plan and figures say that the rules need, or every problem with them.
@@ -167,7 +173,12 @@ impl UsPack {
             let birth = p.person.birth;
             people.insert(
                 p.person.id.clone(),
-                PersonFacts { birth, retirement: p.policy.retirement, age_59_half: milestones::age_59_half(birth) },
+                PersonFacts {
+                    birth,
+                    retirement: p.policy.retirement,
+                    age_59_half: milestones::age_59_half(birth),
+                    death: birth.month_reaching_age(p.policy.life_expectancy_age),
+                },
             );
         }
         for (i, d) in plan.dependants.iter().enumerate() {
@@ -251,8 +262,28 @@ impl UsPack {
             }
         }
 
+        // What the run's warnings speak of (rule 15): income entered as Social Security, which is
+        // not taxed yet (us.md §12.7, #82), and a first tax year shorter than a year (§3.8).
+        let notes = RunNotes {
+            social_security: has_social_security,
+            social_security_income: plan
+                .streams
+                .iter()
+                .any(|s| s.direction == StreamDirection::Income && s.character == Character::StatePension),
+            // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
+            stub_fraction: (plan.start.month != FISCAL_YEAR.start_month)
+                .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0),
+            state_tax: plan
+                .jurisdiction
+                .region
+                .iter()
+                .chain(plan.moves.iter().map(|m| &m.region))
+                .any(|r| !NO_INCOME_TAX_STATES.contains(&r.as_str())),
+            taxable_account: plan.accounts.iter().any(|a| a.account.kind == TAXABLE),
+        };
+
         issues.extend(problems);
-        if issues.is_empty() { Ok(Checked { filing, people, initial, has_social_security }) } else { Err(issues) }
+        if issues.is_empty() { Ok(Checked { filing, people, initial, notes }) } else { Err(issues) }
     }
 }
 
