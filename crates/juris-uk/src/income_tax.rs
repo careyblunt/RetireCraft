@@ -25,6 +25,7 @@
 use std::ops::{Add, Mul, Sub};
 
 use crate::book::Book;
+use crate::targets::Level;
 
 /// An amount and its rate of change as one person's NSND income rises.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -636,4 +637,39 @@ pub fn margin(f: &YearFigures, incomes: &[PersonIncome], marriage: Option<Marria
         turns = more;
     }
     (rate, None)
+}
+
+/// How much more NSND income, such as a pension withdrawal, a person can have before it reaches
+/// `level` (uk.md §19; docs/07 §6.1 `target_room`), given their income now and the Marriage
+/// Allowance they transfer (§16.3). Never negative. NSND sits at the bottom of the stack (§2.8), so
+/// the level is on it alone; rental income counts with it in the years it is not its own class
+/// (§2.4). In the taper the allowance falls by £1 for every £2 of adjusted net income above the
+/// limit (§2.5), so the level moves as income rises and is solved for: the allowance before the
+/// rounding of s.35(3), as the margins use.
+pub fn room_to(f: &YearFigures, income: &PersonIncome, transferred: f64, level: Level) -> f64 {
+    let own_property = f.property.is_some() && f.scottish.is_none();
+    let property = income.property.max(0.0);
+    let nsnd = income.nsnd.max(0.0) + if own_property { 0.0 } else { property };
+    let other = if own_property { property } else { 0.0 } + income.savings.max(0.0) + income.dividends.max(0.0);
+    let g = income.ras_gross.max(0.0);
+    let at = match level {
+        // §2.5: adjusted net income is net income less the gross relief-at-source contributions.
+        Level::AdjustedNetIncome(limit) => limit + g - other,
+        Level::Allowance | Level::AboveAllowance(_) => {
+            // §5.2: relief at source extends a limit, not the allowance.
+            let limit = if let Level::AboveAllowance(limit) = level { limit + g } else { 0.0 };
+            let given = transferred.max(0.0);
+            // The whole allowance: x = PA − M + K, while adjusted net income stays at or below
+            // the income limit.
+            let whole = f.pa - given + limit;
+            if whole + other - g <= f.taper {
+                whole
+            } else {
+                // In the taper: x = PA − (x + other − g − T) / 2 − M + K.
+                let tapered = (f.pa - given + limit + (f.taper + g - other) / 2.0) / 1.5;
+                if f.pa - (tapered + other - g - f.taper) / 2.0 > 0.0 { tapered } else { limit }
+            }
+        }
+    };
+    (at - nsnd).max(0.0)
 }
