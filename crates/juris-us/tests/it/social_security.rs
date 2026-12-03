@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use retirecraft_core::model::assumptions::StrategyRates;
 use retirecraft_core::model::household::Household;
-use retirecraft_core::model::price_level::PriceLevel;
+use retirecraft_core::model::price_level::{PriceLevel, PricePath};
 use retirecraft_core::model::stream::{CashFlowStream, GrowthRule, StreamBoundary, Who as Whom};
 use retirecraft_core::returns::FixedReturns;
 use retirecraft_core::sim::{prepare_run, simulate};
@@ -187,32 +187,39 @@ fn claiming_later_never_lowers_the_benefit_and_full_retirement_age_pays_the_pia(
     }
 }
 
+/// The benefit of someone already paid $2,000 a month, in each tax year of a run at `prices`.
+fn paid_by_year(policy: Value, prices: PriceLevel) -> BTreeMap<i32, f64> {
+    let h = with_benefit(
+        household(&[person("ann", (1955, 6, 15))], Some("tx"), Vec::new(), single()),
+        "ann",
+        json!({ "benefit_at_full_retirement_age": 2_000.0, "in_payment": 2_000.0 }),
+        policy,
+    );
+    let p = plan(&h);
+    let run = prepare_run(&p, &UsPack::new(), &figures(), &prices).unwrap();
+    let projection = simulate(&run, &FixedReturns::new(StrategyRates::default()), 0);
+    projection.periods.iter().filter_map(|q| Some((q.tax_year, *q.income_by_stream.get("ss_ann")?))).collect()
+}
+
+#[test]
+fn the_benefit_does_not_fall_in_a_year_prices_fall() {
+    // §12.5 [S55 §415(i)]: no COLA in a year with no CPI rise. Prices fall 3% in 2027, the
+    // second period, so 2028's benefit, grown over 2027, is no lower than 2027's.
+    let path = PricePath { start: ym(2026, 1), assumed: 0.025, rates: vec![0.025, -0.03, 0.025] };
+    let paid = paid_by_year(json!({}), PriceLevel::Path(path));
+    assert!(close(paid[&2026], 24_000.0), "{paid:?}");
+    assert!(paid[&2028] >= paid[&2027] - 1e-6, "{paid:?}");
+}
+
 #[test]
 fn the_benefit_rises_each_year_by_the_inflation_path_or_the_fixed_cola_entered() {
     // §12.5: the COLA is the plan's inflation (2.5% here) unless a fixed rate is entered. One
     // year's benefit over the year before's is 1 + the rate.
     let ratio = |policy: Value| {
-        let h = with_benefit(
-            household(&[person("ann", (1955, 6, 15))], Some("tx"), Vec::new(), single()),
-            "ann",
-            json!({ "benefit_at_full_retirement_age": 2_000.0, "in_payment": 2_000.0 }),
-            policy,
-        );
-        let p = plan(&h);
-        let run = prepare_run(&p, &UsPack::new(), &figures(), &PriceLevel::Constant(0.025)).unwrap();
-        let projection = simulate(&run, &FixedReturns::new(StrategyRates::default()), 0);
-        let paid = |year: i32| {
-            projection
-                .periods
-                .iter()
-                .find(|q| q.tax_year == year)
-                .and_then(|q| q.income_by_stream.get("ss_ann"))
-                .copied()
-        };
-        let (first, second) = (paid(2026).unwrap(), paid(2027).unwrap());
+        let paid = paid_by_year(policy, PriceLevel::Constant(0.025));
         // In payment from the plan start: twelve months of $2,000 in 2026.
-        assert!(close(first, 24_000.0), "{first}");
-        second / first
+        assert!(close(paid[&2026], 24_000.0), "{paid:?}");
+        paid[&2027] / paid[&2026]
     };
     assert!(close(ratio(json!({})), 1.025));
     assert!(close(ratio(json!({ "cola_rate": 0.03 })), 1.03));
@@ -308,7 +315,7 @@ fn the_run_names_what_social_security_does_not_model_and_an_assumed_claim_month(
     let own = find(&found, "ss_ann");
     assert_eq!(own.start, StreamBoundary::Date(ym(2032, 6)));
     assert!(close(own.annual_amount, 24_000.0));
-    assert_eq!(own.growth, GrowthRule::Inflation { floor: None, cap: None });
+    assert_eq!(own.growth, GrowthRule::Inflation { floor: Some(0.0), cap: None });
 }
 
 #[test]
@@ -345,6 +352,34 @@ fn income(parts: &[(&str, Character, f64)]) -> IncomeBreakdown {
         *by_person.entry((*who).to_owned()).or_default().entry(character.clone()).or_default() += amount;
     }
     IncomeBreakdown { by_person }
+}
+
+#[test]
+fn the_pub_915_worksheet_1_example_taxes_2990_of_5980() {
+    // Pub 915 (2026), Worksheet 1, Example 1 [S142]: single; box 5 benefits $5,980; a pension of
+    // $18,600, wages of $9,400 and interest of $990, $28,990 in all. Line 2: 5,980 × 50% = 2,990.
+    // Line 8: 2,990 + 28,990 = 31,980. Line 10: 31,980 − 25,000 = 6,980. Line 12: 6,980 − 9,000,
+    // floored, 0. Line 14: min(6,980, 9,000) × 50% = 3,490. Line 15: min(2,990, 3,490) = 2,990.
+    // Line 18: 5,980 × 85% = 5,083. Line 19: min(2,990 + 0, 5,083) = $2,990.
+    assert!(close(taxable_benefits(5_980.0, 28_990.0, BASE_SINGLE, ADJUSTED_BASE_SINGLE), 2_990.0));
+}
+
+#[test]
+fn a_stub_year_scales_the_base_amounts_with_the_brackets() {
+    // §3.8 "Stub period": half a year scales the single base amounts to $12,500 and $17,000.
+    // B = $10,000 and M = $10,000: P = 15,000, so taxable = min(5,000, (15,000 − 12,500) / 2) =
+    // $1,250. A full year's $25,000 base would tax none of it.
+    let r = rules(&plan(&household(&[person("ann", (1980, 6, 15))], Some("tx"), Vec::new(), single())));
+    let alive = ["ann".to_owned()];
+    let state = r.initial_state();
+    let mut half = ctx(2026, &alive, &state);
+    half.fraction = 0.5;
+    let result = r.tax(
+        &half,
+        &income(&[("ann", Character::StatePension, 10_000.0), ("ann", Character::PensionTaxable, 10_000.0)]),
+    );
+    let taxable = result.lines.iter().find(|l| l.label_key == "Taxable part of Social Security benefits").unwrap();
+    assert!(close(taxable.base, 1_250.0), "{}", taxable.base);
 }
 
 #[test]

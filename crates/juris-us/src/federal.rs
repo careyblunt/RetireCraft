@@ -64,8 +64,8 @@ pub struct ReturnFigures {
     pub niit_rate: f64,
     /// The NIIT threshold (§3.7).
     pub niit_threshold: f64,
-    /// The base amount for Social Security (§12.7). Fixed in the statute, and not scaled for a
-    /// stub year: §3.8 "Stub period" doesn't list it.
+    /// The base amount for Social Security (§12.7), fixed in the statute; scaled for a stub year
+    /// like the brackets and the standard deduction (§3.8 "Stub period").
     pub benefits_base: f64,
     /// The adjusted base amount (§12.7), likewise.
     pub benefits_adjusted_base: f64,
@@ -110,8 +110,8 @@ impl ReturnFigures {
             fifteen_top: year.get(fifteen) * share,
             niit_rate: year.get(NIIT_RATE),
             niit_threshold: year.get(niit) * share,
-            benefits_base,
-            benefits_adjusted_base,
+            benefits_base: benefits_base * share,
+            benefits_adjusted_base: benefits_adjusted_base * share,
         }
     }
 

@@ -402,9 +402,11 @@ pub fn read_plan(plan: &Plan, filing: FilingStatus) -> Result<SocialSecurity, Ve
     Ok(SocialSecurity { streams, warnings })
 }
 
-/// The COLA assumption (us.md §12.5): the pack's inflation path, or a fixed yearly rate entered.
+/// The COLA assumption (us.md §12.5): the pack's inflation path, floored at zero since no COLA is
+/// paid in a year with no CPI rise and benefits never fall with prices [S55 §415(i)]; or a fixed
+/// yearly rate entered, which the field holds at zero or more.
 fn cola(policy: &Fields) -> GrowthRule {
-    policy.number(COLA_RATE).map_or(GrowthRule::Inflation { floor: None, cap: None }, GrowthRule::Fixed)
+    policy.number(COLA_RATE).map_or(GrowthRule::Inflation { floor: Some(0.0), cap: None }, GrowthRule::Fixed)
 }
 
 /// A widow(er)'s benefit for one survivor.

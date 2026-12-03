@@ -465,7 +465,7 @@ impl UsRules {
                 json!({
                     "prorated": [
                         "brackets", "standard_deduction", "senior_deduction", "gains_limits", "niit_threshold",
-                        "contribution_limits", "ira_phaseouts",
+                        "contribution_limits", "ira_phaseouts", "social_security_base_amounts",
                     ],
                     "fraction": fraction,
                     "rmd_not_reduced_by_distributions_to_date": notes.stub_rmd_due,

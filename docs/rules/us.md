@@ -166,6 +166,7 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03; S89–S140 re
 | S139 | Virginia Tax news, "New Virginia Tax Laws": Standard Deduction | https://tax.virginia.gov/news/new-virginia-tax-laws | July 7, 2026; read verbatim 2026-12-03 |
 | S140 | Virginia Tax, "Deductions" | https://tax.virginia.gov/deductions | no page date; read verbatim 2026-12-03 |
 | S141 | IRS Publication 590-A (2025), "Contributions to IRAs": Worksheet 1-2 line 4, Worksheet 2-2 line 8 (rounding of the phase-out) | https://www.irs.gov/pub/irs-pdf/p590a.pdf | 2025; cited in the review of #119, 2026-12-03 |
+| S142 | IRS Publication 915 (2026), Social Security and Equivalent Railroad Retirement Benefits: Worksheet 1, Example 1 | https://www.irs.gov/publications/p915 | 2026 ("for use in preparing 2026 returns"); read 2026-12-03 for #82 |
 
 **Not used, and why.** uscode.house.gov section pages returned "Page Not Found" (see Conventions). 26 U.S.C. §402(c)(9) (spousal rollover from an employer plan), §72(e)(8) (pro-rata recovery of basis), 26 CFR 1.403(b)-6(e)(7) (aggregating 403(b) RMDs) and §1811 of the Social Security Act (the Medicare age that ends the HSA additional tax) were not read; where a rule depends on them the spec says so and relies only on what the IRS publication states. Pub. 590-A was downloaded but nothing in part 1 depends on it. **Part 2:** ssa.gov refused every automated request (HTTP 403) on 2026-12-02 and 2026-12-03, so no SSA page (the planner pages, the COLA page, the Trustees Report) is cited; the Social Security rules come from the Social Security Act on LII. IRS Publications 523, 550, 590-A and 915 were downloaded but the rules were taken from the statute. California's leginfo site and New Hampshire's revenue and legislature sites returned 403; codes.ohio.gov and ilga.gov refused connections; tn.gov HTML pages reset the connection. HHS poverty guidelines and the Federal Register are not on the source list and were not read. The lead decided that they are added as the source for `us.aca_ceiling_near` (§9 Q26).
 
@@ -358,7 +359,7 @@ For one tax year *y*, after the period's streams, withdrawals and conversions ar
 9. **NIIT** = 0.038 × min(NII, max(0, MAGI − threshold)) (§3.7).
 10. **Total federal tax** = 8 + 9. The 10% (or 20%, 25%) additional taxes on early withdrawals are reported by the core apart from tax (`Access::Penalised`, §4.3). No credits are modelled. State tax is its own line (§17).
 
-**Stub period.** docs/07 §7.7: without year-to-date facts the pack scales the bands, the standard deduction, the senior deduction's thresholds and amounts, and the NIIT threshold by `PeriodCtx::fraction`, and raises `stub_year_prorated`; with them, it uses the full year's figures with those amounts counted first. US law has no proration; this is a modelling convention.
+**Stub period.** docs/07 §7.7: without year-to-date facts the pack scales the bands, the standard deduction, the senior deduction's thresholds and amounts, the NIIT threshold, and the Social Security base and adjusted base amounts (§12.7) by `PeriodCtx::fraction`, and raises `stub_year_prorated`; with them, it uses the full year's figures with those amounts counted first. US law has no proration; this is a modelling convention.
 
 **Margins.** `marginal_rate` is the finite difference of steps 1–9 for a small rise in `PensionTaxable`; under joint filing both people carry the same margin (`TaxResult::margins`, income.rs). It includes the gains push (§3.5), the senior phase-out (§3.6), NIIT (§3.7) and the Social Security torpedo (§12.7). `next_threshold` is the distance to the next change in that rate, including the points where *Z*, *F*, the phase-out limits and the NIIT threshold bite.
 
@@ -722,7 +723,7 @@ The statute sets "retirement age" by the year in which a person reaches "early r
 - **The law.** Benefits rise each year by the rise in the CPI from the third quarter of the previous computation year to the third quarter of this one [S55 42 U.S.C. §415(i)(1)], "rounded to the nearest one-tenth of 1 percent" [S55 §415(i)(1)]. The increase is effective with December benefits [S55 §415(i)(2)(A)(ii)]. The index is the one "prepared by the Department of Labor". Which CPI series that is was not read.
 - **Low trust fund.** If the trust fund ratio is low, the statute can use the lower of CPI and wage growth [S55 §415(i)(1)]. Not modelled.
 - **Published COLAs.** The figures for benefits paid in 2026 and 2027 were not read, because ssa.gov refused the request. The model doesn't need them: the PIA is entered in today's money.
-- **Model at 1.0.** A scenario assumption on the stream's `GrowthRule`: `Inflation` (the default, the pack's inflation path), or `Fixed(rate)`. Either applies from plan start, before and after the claim. In the real system the PIA is indexed by wages before 62 and by COLA after. The model's single index is an assumption, shown on the assumptions page.
+- **Model at 1.0.** A scenario assumption on the stream's `GrowthRule`: `Inflation` (the default, the pack's inflation path), or `Fixed(rate)`. Either applies from plan start, before and after the claim. The inflation path is floored at zero: no COLA is paid in a year with no CPI rise, so benefits never fall with prices [S55 §415(i)] (lead, #82). A fixed rate is entered as zero or more. In the real system the PIA is indexed by wages before 62 and by COLA after. The model's single index is an assumption, shown on the assumptions page.
 
 ### 12.6 The widow(er)'s benefit †
 - **Amount.** A widow(er)'s benefit equals the deceased's PIA [S54 §402(e)(2)(A)].
@@ -732,9 +733,11 @@ The statute sets "retirement age" by the year in which a person reaches "early r
 - **Own and survivor benefit together.** A person entitled to their own retirement benefit and to a widow(er)'s benefit receives the widow(er)'s benefit only to the extent it exceeds their own [S54 §402(k)(3)(A)]. In effect they receive the larger of the two.
 - **Other conditions.** Remarriage, disability before 60 and the length of the marriage were not modelled (§10).
 - **Model at 1.0.**
-  - **The streams.** When the plan has two people and both have `us.social_security`, `entitlement_streams` yields for each one:
-    - their own stream, ending `AtDeath(self)` or, if earlier, `AtDeath(other)`;
-    - a survivor stream starting `AtDeath(other)`, paying the larger of their own adjusted benefit and the widow(er)'s benefit at the survivor's age then.
+  - **The streams.** When the plan has two married people and the one who dies first has `us.social_security`, `entitlement_streams` yields for the survivor (lead, #82: the survivor needn't have `us.social_security` of their own; without it, their own benefit is nil):
+    - their own stream, if any, ending `AtDeath(self)` or, if earlier, where the survivor stream starts;
+    - a survivor stream starting `AtDeath(other)` (or at 60, below), paying the larger of their own adjusted benefit and the widow(er)'s benefit at the survivor's age then.
+    - **An own claim after the survivor benefit starts (lead, #82).** The survivor stream pays the widow(er)'s benefit alone until the survivor's own claim month, then the larger of the two from that month.
+  - **Order of the limit (pending the Verifier, #84).** The widow(er)'s benefit is reduced for the survivor's age first, then held to the 82½% limit.
     
     The core runs to known death months (life expectancy ages), so these boundaries are fixed for the run.
   - **The widow(er)'s age.** If the survivor is under 60 when the other dies, the survivor benefit starts `AtAge(survivor, 60)`. The pack assumes the survivor claims it as soon as possible. Claiming the survivor benefit and the own benefit at different times (to let the own benefit grow) is not modelled (accepted, §9 Q19; listed in §10).
@@ -753,6 +756,7 @@ The statute sets "retirement age" by the year in which a person reaches "early r
 - If *P* > *a*: taxable = min(0.85 *B*, 0.85 (*P* − *a*) + min(the first-tier amount, (*a* − *b*)/2)) [S47 §86(a)(2)]. Here "the first-tier amount" is the amount the line above gives. (*a* − *b*)/2 is $4,500 single and $6,000 joint.
 - **Never more than 85%** of the benefit.
 - **The torpedo.** Each extra dollar of other income can bring 50 or 85 cents more of benefit into tax. Part 1's `marginal_rate` sees this as a higher margin. The Verifier should check margins across *b* and *a*.
+- **Pub 915 example.** Worksheet 1, Example 1 [S142]: single, *B* = $5,980, other income $28,990 (pension, wages and interest). *P* = $31,980; taxable = min(2,990, 6,980 / 2) = **$2,990**.
 - **Verifier example.** Joint, *B* = $40,000, *M* = $40,000. *P* = $60,000 > $44,000. First-tier amount = min(20,000, (60,000 − 32,000)/2 = 14,000) = 14,000. Taxable = min(34,000, 0.85 × 16,000 + min(14,000, 6,000)) = min(34,000, 13,600 + 6,000) = **$19,600**.
 - **Not modelled.** Married filing separately if the spouses lived together at any time in the year, where the base amounts are zero [S47 §86(c)(1)(C), (c)(2)(C)]. Repayments (§86(d)(2)).
 - **Model at 1.0.** `tax` step 3 (§3.8). Tax-exempt interest: the model has none unless an income is characterised `TaxFree`, which the pack treats as neither income nor part of *M*. Listed (§10).
