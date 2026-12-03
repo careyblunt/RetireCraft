@@ -3,4 +3,8 @@
 #[cfg(test)]
 mod project;
 #[cfg(test)]
+mod session;
+#[cfg(test)]
+mod uk;
+#[cfg(test)]
 mod us;

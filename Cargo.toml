@@ -47,6 +47,7 @@ winapi-util = "0.1"
 retirecraft-core = { path = "crates/core" }
 retirecraft-money = { path = "crates/money" }
 retirecraft-flat = { path = "crates/juris-test" }
+retirecraft-juris-uk = { path = "crates/juris-uk" }
 retirecraft-juris-us = { path = "crates/juris-us" }
 retirecraft-icon = { path = "crates/icon" }
 retirecraft-store = { path = "crates/store" }

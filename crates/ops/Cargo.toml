@@ -9,13 +9,14 @@ repository.workspace = true
 publish.workspace = true
 
 [features]
-# The flat test pack in the pack registry (docs/07 §6.5, §12.7). It is the only pack until M2, so both apps turn it
-# on; a release build leaves it off once the US and UK packs exist.
+# The flat test pack in the pack registry (docs/07 §6.5, §12.7). Both apps turn it on while its sample is the one
+# they show; a release build leaves it off once the US and UK packs are complete. The UK pack is always built in.
 flat = ["dep:retirecraft-flat"]
 
 [dependencies]
 retirecraft-core = { workspace = true }
 retirecraft-flat = { workspace = true, optional = true }
+retirecraft-juris-uk = { workspace = true }
 retirecraft-juris-us = { workspace = true }
 retirecraft-money = { workspace = true }
 retirecraft-store = { workspace = true }

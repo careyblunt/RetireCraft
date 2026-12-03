@@ -756,7 +756,7 @@ pub fn figures_timeline(source: &dyn FiguresSource, overrides: &FigureOverrides)
 - **A run uses a timeline, not one year.** A plan that starts in a known year uses that year's figures, then each later known year's, and only then indexes.
 - Built-in figures for each tax year are frozen functions, as in eelozano (`tax_year_2026()`). A new year adds a function. An error in a published year is corrected by raising that year's `revision`, with a release note (P5, R4). Nothing else edits an old year.
 - **Scheduled changes.** Law that is already made for a future year is not an estimate and is not indexed. Examples are the UK minimum pension age rising in 2028, State Pension age rises, and announced rate changes. The pack lists each as a `ScheduledChange` with its citation. For a year past the last known one, the pack indexes from the last known year and then applies every scheduled change that has taken effect.
-- **Indexing past the last known year.** Figures for later years are indexed from the last known year by the scenario's price level and rounded down to the statutory step (ported `index_to`).
+- **Indexing past the last known year.** Figures for later years are indexed from the last known year by the scenario's price level and rounded to the statutory step as each pack's rules specify (for example, the UK statutes round up; the ported `index_to` rounds down).
   - A pack may mark a figure **frozen**: not indexed, held flat in cash terms by law. UK thresholds frozen by statute are an example.
   - A frozen figure carries the year until which the freeze is legislated, after which an assumption chosen in the scenario applies.
 - **Every figure carries a citation:** document, section and date read. Every result screen shows the latest tax year with published figures and says how later years are filled (indexed, or held for the test pack), and links to the sources (R18).
@@ -1019,7 +1019,8 @@ RetireCraft/
 - **Change detection (R8).** The GUI and an agent's MCP server can have the same household open at once. Each session remembers the hash of the file it loaded.
   - Before a write, the session compares that hash with the file on disk. If they differ, the write is refused with `OpError::changed_on_disk`.
   - The GUI checks the file when its window gains focus and every few seconds. With no unsaved changes it reloads quietly. With unsaved changes it asks the user which version to keep, and the other goes to `.history`.
-  - The CLI and the MCP server load, change and write within one call, so they see the refusal only in a true race, and they report it.
+  - A `Session` is shared by every holder of it (the window, its worker threads, an MCP server in the same process). A household with unsaved changes lives in the session, with the hash of the file it was loaded from; one without is read from its file each time, so a session never shows or builds on a stale copy and never rewrites a file the user did not change. Saving takes a copy, writes with the session's lock released, and keeps the household dirty if it changed meanwhile.
+  - A CLI run makes one session per call and loads, changes and writes within it, so it sees the refusal only in a true race, and it reports it.
 
 ### 8.3 eelozano households (test converter at 1.0; import after 1.0)
 - **Not a 1.0 feature.** eelozano's product is new and has few users, so an import serves almost nobody yet. The lead will discuss it with eelozano's author before any work starts (§19 q5). There is no `import_eelozano` operation, no menu entry and no documentation for it at 1.0.
@@ -1040,9 +1041,9 @@ This is the mechanism behind P5.
 ## 9. Operations, command line and MCP
 
 ### 9.1 `retirecraft-ops`
-- One registry of operations, each `fn(&mut Session, Value) -> Result<Value, OpError>` with a JSON schema. This is CashCraft's `ops.rs` pattern.
-- The GUI's panels call the same operations (rule 14). The GUI holds one `Session` (the open household and caches) and sends commands. Undo and redo work on these commands.
-- `OpError` is a `thiserror` enum with a stable code and English text for the CLI and MCP. The GUI translates it by code.
+- One registry of operations, each `fn(&Session, Value, Option<&RunControl>) -> Result<Value, OpError>` with a JSON schema. This is CashCraft's `ops.rs` pattern.
+- The GUI's panels call the same operations (rule 14). The GUI holds one `Session`, a cloneable handle on shared state with interior mutability: the open households, and a journal of every write (the household before and after, 200 entries). Undo and redo replay the journal; a new write clears redo; undoing back to the saved state leaves the session clean. A running projection works on a snapshot, so an edit does not block it.
+- `OpError` is a `thiserror` enum with a stable code and English text for the CLI and MCP. The GUI translates it by code. Codes include `invalid_plan` (with the problems, also for a household the store refuses to save), `changed_on_disk` (R8), `newer_schema` (R7), `locked`, `nothing_to_undo` and `nothing_to_redo` (also given when the household's file changed outside the session, which drops its journal); any other store failure is `store`.
 - **Amounts** come out as numbers rounded to the currency's minor unit, with the currency code beside them. In output, `"real": true` means in today's money; `false` means nominal.
 
 ### 9.2 Catalogue at 1.0
@@ -1061,7 +1062,14 @@ This is the mechanism behind P5.
 | Figures | `list_figures` (built-in and user, with year, source and edited flag), `get_figures`, `check_figures` (validate a user file), `reset_figures` |
 | Import | `import_history` (a returns CSV). The CashCraft and eelozano imports come after 1.0 (§10, §8.3). |
 | Export | `export_csv` (projection table), `export_report` (printable HTML or PDF; PDF after 1.0), `export_household` (copy the YAML file) |
+| Session | `undo`, `redo`, `save` (§9.1: the journal's two replays, and the write of changed households to the data root; `save` takes an optional `household`) |
 | App | `about` (version, engine version, packs, figure years), `updates` (check only) |
+
+**Argument shapes (people, dependants, accounts, entitlements; #85).** Every operation takes `household` (the id).
+- `add_person`, `update_person`: `person` (the whole item as stored); `add_person` also takes `policy` (`retirement`, `life_expectancy_age`), required when the household has scenarios, and gives it to each. `add_dependant`, `update_dependant`: `dependant`. `add_account`, `update_account`: `account`; its `role` is set from its kind. `add_entitlement`, `update_entitlement`: `entitlement`. Each returns `{id}`; `update_*` replaces the item with that id.
+- `remove_person`, `remove_dependant`, `remove_account`, `remove_entitlement`: `id` and `confirm: true`. They remove the item's scenario policies, and are refused with `invalid_plan` listing each reference while a stream, event or drawdown stack still refers to the item (the cascade of §5.2 comes with #86).
+- `record_balance`: `account`, `as_of` (a month), `balance`, optional `cost_basis`; replaces the observation of that month. `list_balances`: optional `account`; gives `{currency, balances: [{account, as_of, balance, cost_basis}]}`. `list_kinds`: gives `{pack, account_kinds, entitlement_kinds}`.
+- `undo`, `redo`: no arguments; give `{operation, household}`, or `nothing_to_undo` / `nothing_to_redo`. A new write clears redo. `save`: optional `household`; gives `{saved: [{household, written, warnings}]}`.
 
 ### 9.3 `retirecraft-cli` (RFC-0018)
 - Subcommands mirror the groups above, for example `retirecraft-cli project --household "Ours" --scenario "Retire at 60" --real`, `retirecraft-cli scenario clone …` and `retirecraft-cli figures check file.yaml`.
@@ -1080,7 +1088,7 @@ This is the mechanism behind P5.
 - **Confined means no child processes** (RFC-0015). Nothing in 1.0 starts one. The later CashCraft integration is designed around this (§10.4).
 - **The shared RFC-0015 escape-test table** runs in CI.
 - **Advice guard.** Every MCP tool description that returns results carries the same sentence: "Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions." `compare` returns differences, never a "best" scenario. This reduces the risk and does not remove it: RetireCraft can't control what the user's own agent goes on to say, and the user guide says so.
-- **Destructive operations** (`delete_*`, `remove_person`, `remove_account`, `remove_dependant`, `remove_liability`, `remove_property`, `remove_stream`, `remove_event`, `restore_snapshot`, `reset_figures`) require `confirm: true`, or a preview token where the operation has a preview. The description says to ask the user first. This is CashCraft's preview-then-apply token pattern.
+- **Destructive operations** (`delete_*`, `remove_person`, `remove_account`, `remove_dependant`, `remove_entitlement`, `remove_liability`, `remove_property`, `remove_stream`, `remove_event`, `restore_snapshot`, `reset_figures`) require `confirm: true`, or a preview token where the operation has a preview. The description says to ask the user first. This is CashCraft's preview-then-apply token pattern.
   - **Preview tokens.** A preview returns a token that is a hash of the previewed change and of the household file as it then was. So it works across separate CLI runs with nothing kept in memory, and it stops working if either has changed.
 - **Language.** The MCP server is in English whatever the app's language (CashCraft convention).
 

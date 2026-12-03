@@ -1,0 +1,274 @@
+//! The UK country pack (docs/07 §6, Appendix C), from the cited rule specification
+//! `docs/rules/uk.md`, which is its source of truth (P4, R21).
+//!
+//! This is the skeleton (#74): the regions, account and entitlement kinds with their schemas, the
+//! built-in figures for 2026/27 and the scheduled changes already in law, the milestones, and the
+//! access ages that go with them. Income tax and capital gains tax (#75), pensions (#76), and the
+//! State Pension, defined benefit schemes, ISAs and death (#77) follow. Until they do, the pack
+//! says so in every run (AGENTS.md rule 15): see [`rules`].
+#![warn(missing_docs)]
+
+pub mod book;
+pub mod data;
+pub mod figures;
+pub mod kinds;
+pub mod milestones;
+pub mod rules;
+
+use std::collections::BTreeMap;
+
+use retirecraft_core::model::account::Role;
+use retirecraft_core::model::plan::{Plan, PlanAccount};
+use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
+use retirecraft_core::{
+    EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
+    RegionSpec, Rules, Warning,
+};
+use serde_json::{Value, json};
+
+use crate::book::Book;
+use crate::data::{check, issue};
+pub use crate::figures::{PACK_ID, UkFigures};
+use crate::milestones::{FISCAL, MIN_PENSION_AGE};
+use crate::rules::UkRules;
+
+/// The UK pack.
+#[derive(Clone, Debug)]
+pub struct UkPack {
+    regions: Vec<RegionSpec>,
+    kinds: Vec<KindSpec>,
+    entitlement_kinds: Vec<EntitlementSpec>,
+    person_fields: FieldSet,
+    dependant_fields: FieldSet,
+    scenario_fields: FieldSet,
+    figures: UkFigures,
+}
+
+impl Default for UkPack {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The last tax year a plan's figures may be needed for: the year of the latest 121st birthday.
+fn horizon(plan: &Plan) -> i32 {
+    plan.people.iter().map(|p| p.person.birth.year.saturating_add(121)).max().unwrap_or(plan.start.year)
+}
+
+/// Whether the scenario holds frozen thresholds after the freeze in law ends (uk.md §2.12).
+fn held_after_freeze(plan: &Plan) -> bool {
+    plan.pack.0.get("after_freeze").and_then(Value::as_str) == Some("held")
+}
+
+impl UkPack {
+    /// The pack.
+    pub fn new() -> Self {
+        Self {
+            regions: kinds::regions(),
+            kinds: kinds::kind_specs(),
+            entitlement_kinds: kinds::entitlement_specs(),
+            person_fields: kinds::person_fields(),
+            dependant_fields: FieldSet::default(),
+            scenario_fields: kinds::scenario_fields(),
+            figures: UkFigures::new(),
+        }
+    }
+
+    fn region_issue(&self, region: Option<&str>, path: &str) -> Option<Issue> {
+        match region {
+            None => Some(issue(
+                "region_missing",
+                path,
+                "Choose where the household lives: England, Wales, Northern Ireland or Scotland".to_owned(),
+            )),
+            Some(r) if !self.regions.iter().any(|spec| spec.id == r) => {
+                Some(issue("unknown_region", path, format!("`{r}` is not a UK region: use eng, wls, nir or sct")))
+            }
+            Some(_) => None,
+        }
+    }
+
+    /// Every problem with the plan's pack data and figures (R2).
+    fn problems(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        if plan.jurisdiction.pack != PACK_ID {
+            issues.push(issue("wrong_pack", "jurisdiction.pack", "This plan is for another pack".to_owned()));
+        }
+        // uk.md §2.2, §2.7: the region decides whether Scottish rates apply.
+        issues.extend(self.region_issue(plan.jurisdiction.region.as_deref(), "jurisdiction.region"));
+        for (i, m) in plan.moves.iter().enumerate() {
+            issues.extend(self.region_issue(Some(&m.region), &format!("moves[{i}].region")));
+        }
+        issues.extend(check(&plan.pack, &self.scenario_fields, "pack"));
+        for (i, p) in plan.people.iter().enumerate() {
+            issues.extend(check(&p.person.pack, &self.person_fields, &format!("people[{i}].person.pack")));
+        }
+        for (i, d) in plan.dependants.iter().enumerate() {
+            issues.extend(check(&d.pack, &self.dependant_fields, &format!("dependants[{i}].pack")));
+        }
+        for (i, p) in plan.properties.iter().enumerate() {
+            issues.extend(check(&p.pack, &FieldSet::default(), &format!("properties[{i}].pack")));
+        }
+        for (i, a) in plan.accounts.iter().enumerate() {
+            let at = format!("accounts[{i}]");
+            match self.kinds.iter().find(|k| k.id == a.account.kind) {
+                None => {
+                    issues.push(issue("unknown_kind", &format!("{at}.account.kind"), "Unknown account kind".to_owned()))
+                }
+                Some(kind) => {
+                    if kind.role != a.account.role {
+                        let message = "The role does not match the account kind".to_owned();
+                        issues.push(issue("wrong_role", &format!("{at}.account.role"), message));
+                    }
+                    issues.extend(check(&a.account.pack, &kind.fields, &format!("{at}.account.pack")));
+                    issues.extend(check(&a.policy.pack, &kind.policy_fields, &format!("{at}.policy.pack")));
+                }
+            }
+        }
+        for (i, e) in plan.entitlements.iter().enumerate() {
+            let at = format!("entitlements[{i}]");
+            match self.entitlement_kinds.iter().find(|k| k.id == e.entitlement.kind) {
+                None => issues.push(issue(
+                    "unknown_entitlement_kind",
+                    &format!("{at}.entitlement.kind"),
+                    "Unknown entitlement kind".to_owned(),
+                )),
+                Some(kind) => {
+                    issues.extend(check(&e.entitlement.pack, &kind.fields, &format!("{at}.entitlement.pack")));
+                    issues.extend(check(&e.policy.pack, &kind.policy_fields, &format!("{at}.policy.pack")));
+                }
+            }
+        }
+        if let Err(found) = Book::new(figs, |_| 1.0, false, plan.start.year) {
+            issues.extend(found);
+        }
+        issues
+    }
+
+    /// The figures of each tax year with no price growth: enough for the ages, which are never
+    /// indexed.
+    fn age_book(plan: &Plan, figs: &FiguresTimeline) -> Book {
+        Book::new(figs, |_| 1.0, true, horizon(plan)).unwrap_or_default()
+    }
+
+    /// What the skeleton does not compute, said once for the run (AGENTS.md rule 15).
+    fn run_warnings(plan: &Plan, milestones: &[Milestone]) -> Vec<Warning> {
+        let warning = |code, person, data| Warning { code, period: None, person, account: None, data };
+        // The data holds codes, not English, so a catalogue can name each part (R14).
+        let mut out =
+            vec![warning("uk.tax_not_computed", None, json!({ "not_computed": ["income_tax", "capital_gains_tax"] }))];
+        if plan.accounts.iter().any(|a| a.account.role == Role::PreTaxPension) {
+            out.push(warning(
+                "uk.pension_rules_not_applied",
+                None,
+                json!({ "not_applied": [
+                    "tax_free_cash", "lump_sum_allowances", "money_purchase_annual_allowance",
+                    "contribution_relief_and_limits", "annual_allowance"
+                ] }),
+            ));
+        }
+        // Contributions are credited as asked: no ISA subscription limit (uk.md §13.1) and no
+        // Lifetime ISA bonus or limit (§13.3) yet.
+        let asks = |a: &PlanAccount| {
+            !a.policy.contributions.is_empty() || !a.policy.one_time.is_empty() || a.policy.employer.is_some()
+        };
+        if plan.accounts.iter().any(asks) {
+            out.push(warning(
+                "uk.contribution_rules_not_applied",
+                None,
+                json!({ "not_applied": ["isa_annual_limit", "lifetime_isa_bonus", "lifetime_isa_limits"] }),
+            ));
+        }
+        // R18: the scenario assumes frozen thresholds stay frozen after the freeze in law ends
+        // (uk.md §2.12).
+        if held_after_freeze(plan) {
+            out.push(warning("uk.thresholds_held_after_freeze", None, json!({})));
+        }
+        for e in &plan.entitlements {
+            out.push(warning(
+                "uk.entitlement_not_modelled",
+                Some(e.entitlement.owner.clone()),
+                json!({ "entitlement": e.entitlement.id, "kind": e.entitlement.kind }),
+            ));
+        }
+        // uk.md §3.1, §9 Q7: someone aged 55 or 56 on 6 April 2028.
+        for m in milestones.iter().filter(|m| m.code == MIN_PENSION_AGE && !m.changes.is_empty()) {
+            out.push(warning(
+                "uk.nmpa_transition_unsettled",
+                Some(m.who.clone()),
+                json!({ "closes": m.changes.first().map(|c| c.when.to_string()) }),
+            ));
+        }
+        out
+    }
+}
+
+impl Jurisdiction for UkPack {
+    fn id(&self) -> &'static str {
+        PACK_ID
+    }
+
+    fn regions(&self) -> &[RegionSpec] {
+        &self.regions
+    }
+
+    /// 6 April to 5 April, modelled as April to March (uk.md §1).
+    fn fiscal_year(&self) -> FiscalYear {
+        FISCAL
+    }
+
+    /// "2026/27" (uk.md §1; docs/07 §5.1).
+    fn tax_year_label(&self, start_year: i32) -> String {
+        format!("{start_year}/{:02}", start_year.saturating_add(1).rem_euclid(100))
+    }
+
+    fn kinds(&self) -> &[KindSpec] {
+        &self.kinds
+    }
+
+    fn entitlement_kinds(&self) -> &[EntitlementSpec] {
+        &self.entitlement_kinds
+    }
+
+    fn person_fields(&self) -> &FieldSet {
+        &self.person_fields
+    }
+
+    /// Empty at 1.0 (docs/07 §5.8).
+    fn dependant_fields(&self) -> &FieldSet {
+        &self.dependant_fields
+    }
+
+    fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone> {
+        milestones::milestones(plan, &Self::age_book(plan, figs))
+    }
+
+    fn scenario_fields(&self) -> &FieldSet {
+        &self.scenario_fields
+    }
+
+    fn figures(&self) -> &dyn FiguresSource {
+        &self.figures
+    }
+
+    fn validate(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Issue> {
+        self.problems(plan, figs)
+    }
+
+    fn prepare(&self, plan: &Plan, figs: &FiguresTimeline, prices: &PriceLevel) -> Result<Box<dyn Rules>, Vec<Issue>> {
+        let issues = self.problems(plan, figs);
+        if !issues.is_empty() {
+            return Err(issues);
+        }
+        let curve = PriceCurve::new(prices, FISCAL);
+        let book = Book::new(
+            figs,
+            |year| curve.over_fiscal_years(year.saturating_sub(1), year),
+            held_after_freeze(plan),
+            horizon(plan),
+        )?;
+        let births: BTreeMap<_, _> = plan.people.iter().map(|p| (p.person.id.clone(), p.person.birth)).collect();
+        let warnings = Self::run_warnings(plan, &milestones::milestones(plan, &book));
+        Ok(Box::new(UkRules::new(book, births, warnings)))
+    }
+}
