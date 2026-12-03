@@ -156,7 +156,10 @@ pub fn update_event(session: &Session, args: Value, _: Option<&RunControl>) -> R
 pub fn remove_event(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let RemoveEvent { household, scope, scenario, id, confirm } = parse(args)?;
     let target = Target::Event { scenario: scope_of(scope, scenario)?, id: id.clone() };
-    remove_or_preview(session, REMOVE_EVENT, &household, ("event", &id), confirm, |h| cascade::remove(h, target))
+    let dates = cascade::Dates::of(session, &household);
+    remove_or_preview(session, REMOVE_EVENT, &household, ("event", &id), confirm, |h| {
+        cascade::remove(h, target, &dates)
+    })
 }
 
 /// `set_event_override`: the scenario's override of a shared event, replaced.

@@ -6,6 +6,7 @@
 //! `add_*` and `update_*` do for the facts. Every operation takes `household` and, except for the scenario ones,
 //! `scenario` (the scenario's id).
 
+use retirecraft_core::PackData;
 use retirecraft_core::model::account::AccountPolicy;
 use retirecraft_core::model::assumptions::Assumptions;
 use retirecraft_core::model::drawdown::DrawdownPolicy;
@@ -53,6 +54,8 @@ pub const SET_SPENDING_RULE: &str = "set_spending_rule";
 pub const SET_STRESS: &str = "set_stress";
 /// `set_annuity_purchases`.
 pub const SET_ANNUITY_PURCHASES: &str = "set_annuity_purchases";
+/// `set_scenario_pack`.
+pub const SET_SCENARIO_PACK: &str = "set_scenario_pack";
 /// `set_moves`.
 pub const SET_MOVES: &str = "set_moves";
 
@@ -254,7 +257,10 @@ pub fn update_stream(session: &Session, args: Value, _: Option<&RunControl>) -> 
 pub fn remove_stream(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let RemoveStream { household, scenario, id, confirm } = parse(args)?;
     let target = Target::Stream { scenario, id: id.clone() };
-    remove_or_preview(session, REMOVE_STREAM, &household, ("stream", &id), confirm, |h| cascade::remove(h, target))
+    let dates = cascade::Dates::of(session, &household);
+    remove_or_preview(session, REMOVE_STREAM, &household, ("stream", &id), confirm, |h| {
+        cascade::remove(h, target, &dates)
+    })
 }
 
 fn set<T: serde::de::DeserializeOwned>(
@@ -308,6 +314,11 @@ pub fn set_annuity_purchases(session: &Session, args: Value, _: Option<&RunContr
 /// `set_moves`.
 pub fn set_moves(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     set(session, SET_MOVES, args, "moves", |s, v: Vec<RegionMove>| s.moves = v)
+}
+
+/// `set_scenario_pack`: the scenario's pack decisions, replaced; the pack's scenario schema checks them (R2).
+pub fn set_scenario_pack(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    set(session, SET_SCENARIO_PACK, args, "pack", |s, v: Value| s.pack = PackData(v))
 }
 
 // ---- schemas ----
@@ -422,4 +433,16 @@ pub fn set_annuity_purchases_schema() -> Value {
 /// The schema of `set_moves`.
 pub fn set_moves_schema() -> Value {
     set_schema("moves", "The scenario's whole list of moves between regions, replacing it; empty to stay put.")
+}
+
+/// The schema of `set_scenario_pack`.
+pub fn set_scenario_pack_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["household", "scenario", "pack"],
+        "properties": {
+            "household": {"type": "string", "description": "The household's id."},
+            "scenario": scenario_id(),
+            "pack": {"type": "object", "description": "The pack's decisions for the scenario, replacing them; `list_kinds` and the pack's scenario fields say which."}
+        }
+    })
 }

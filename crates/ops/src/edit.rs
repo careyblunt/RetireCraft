@@ -157,8 +157,9 @@ pub(crate) fn remove_target(
 ) -> Result<Value, OpError> {
     let args: Remove = parse(args)?;
     let target = kind(args.id.clone());
+    let dates = cascade::Dates::of(session, &args.household);
     remove_or_preview(session, op, &args.household, (target.what(), &args.id), args.confirm, |h| {
-        cascade::remove(h, target)
+        cascade::remove(h, target, &dates)
     })
 }
 

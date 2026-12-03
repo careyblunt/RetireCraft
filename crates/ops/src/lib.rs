@@ -347,6 +347,12 @@ pub const OPERATIONS: &[Op] = &[
         run: queries::debt_schedule,
     },
     Op {
+        name: scenarios::SET_SCENARIO_PACK,
+        description: "Replace a scenario's pack decisions (the country pack's fields for the scenario). Refused if the pack's schema rejects them. Can be undone.",
+        schema: scenarios::set_scenario_pack_schema,
+        run: scenarios::set_scenario_pack,
+    },
+    Op {
         name: history::UNDO,
         description: "Undo the latest change made in this session.",
         schema: history::empty_schema,

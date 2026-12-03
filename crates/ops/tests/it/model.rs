@@ -321,7 +321,9 @@ fn removing_a_person_takes_their_streams_and_shares_their_part_and_refuses_when_
     let home = after.properties.iter().find(|p| p.id == "home").unwrap();
     assert_eq!(home.owners, [("alex".to_owned(), 1.0)], "the share passes to the other owner");
     for scenario in &after.scenarios {
-        assert!(scenario.streams.iter().all(|s| s.id != "sam-pay" && s.id != "rent"), "owned or timed by Sam");
+        assert!(scenario.streams.iter().all(|s| s.id != "sam-pay"), "owned by Sam");
+        let rent = scenario.streams.iter().find(|s| s.id == "rent").unwrap();
+        assert!(matches!(rent.end, StreamBoundary::Date(_)), "timed by Sam: it keeps its end, as a month");
     }
 
     // Someone who owns an account is not removed: nothing is left to own it. The preview says so as well.
@@ -352,16 +354,26 @@ fn an_event_whose_only_effect_is_taken_goes_with_it_and_so_does_what_is_anchored
     let session = held(rich());
     let removed = run(&session, "remove_liability", json!({"id": "mortgage", "confirm": true})).unwrap();
     let after = household(&session);
-    // `payoff` starts when the debt is cleared; `clear` loses its overpayment but keeps its lump sum.
-    assert!(after.events.iter().all(|e| e.id != "payoff"));
+    // `payoff` starts when the debt is cleared: it keeps its timing, as a month. `clear` loses its overpayment but
+    // keeps its lump sum.
+    let payoff = after.events.iter().find(|e| e.id == "payoff").unwrap();
+    assert!(matches!(payoff.start, StreamBoundary::Date(_)));
+    assert!(
+        removed["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["item"] == "event \"payoff\"" && c["change"].as_str().unwrap().starts_with("start fixed at "))
+    );
     let clear = after.events.iter().find(|e| e.id == "clear").unwrap();
     assert_eq!(clear.effects.len(), 1);
-    assert!(removed["changes"].as_array().unwrap().iter().any(|c| c["item"] == "event \"payoff\""));
 
-    // Removing `uni` removes `after-uni`, which starts when it ends.
+    // Removing `uni` keeps `after-uni`, which starts when it ends, at the month that is today.
     let session = held(rich());
     run(&session, "remove_event", json!({"id": "uni", "scope": "household", "confirm": true})).unwrap();
-    assert!(household(&session).events.iter().all(|e| e.id != "after-uni"));
+    let after = household(&session);
+    assert!(matches!(after.events.iter().find(|e| e.id == "after-uni").unwrap().start, StreamBoundary::Date(_)));
+    projects(&session);
 }
 
 #[test]
@@ -391,7 +403,7 @@ fn undoing_a_cascade_restores_every_reference_in_one_step_and_redo_removes_them_
 }
 
 #[test]
-fn an_optional_reference_is_cleared_and_what_it_times_is_removed() {
+fn an_optional_reference_is_cleared_and_what_it_times_keeps_its_date() {
     let mut h = rich();
     let Some(base) = h.scenarios.first_mut() else { return };
     base.annuities.push(AnnuityEvent {
@@ -435,11 +447,13 @@ fn an_optional_reference_is_cleared_and_what_it_times_is_removed() {
     call(&session, "undo", json!({})).unwrap();
     assert_eq!(household(&session), before);
 
-    // The move and the stress test are timed by Sam, so they go; the annuity stays and loses its survivor.
+    // The move and the stress test are timed by Sam: they stay, at the month they resolve to. The annuity loses its
+    // survivor.
     run(&session, "remove_person", json!({"id": "sam", "confirm": true})).unwrap();
     let after = household(&session);
     let base = after.scenarios.iter().find(|s| s.id == "base").unwrap();
-    assert!(base.moves.is_empty() && base.stress.is_empty());
+    assert!(matches!(base.moves[0].from, StreamBoundary::Date(_)));
+    assert!(matches!(base.stress[0].start, StressStart::Boundary(StreamBoundary::Date(_))));
     assert_eq!(base.annuities.len(), 1);
     assert_eq!(base.annuities[0].survivor, None);
     assert!(!names(&after, "sam"));
@@ -664,4 +678,55 @@ fn the_timeline_dates_a_debt_clearing_the_schedule_falls_and_neither_changes_any
     assert!(matches!(missing, OpError::BadArgs(_)));
     assert_eq!(household(&session), before);
     assert_eq!(session.can_undo_redo(), (false, false));
+}
+
+#[test]
+fn a_shared_event_timed_by_a_removed_person_keeps_each_scenario_s_own_month() {
+    let mut h = rich();
+    h.events.push(event(
+        "sam-leaves",
+        StreamBoundary::AtRetirement("sam".to_owned()),
+        Some(EventEnd::For { months: 12 }),
+        vec![expense_flow()],
+    ));
+    // Sam retires later in the other scenario.
+    h.scenarios[1].people.insert("sam".to_owned(), PersonPolicy { retirement: ym(2040, 6), life_expectancy_age: 90 });
+    let session = held(h);
+    let previewed = run(&session, "remove_person", json!({"id": "sam"})).unwrap();
+    assert!(previewed["changes"].as_array().unwrap().iter().any(|c| c["change"] == "start fixed at 2034-02"));
+    run(&session, "remove_person", json!({"id": "sam", "confirm": true})).unwrap();
+    let after = household(&session);
+    let shared = after.events.iter().find(|e| e.id == "sam-leaves").unwrap();
+    assert_eq!(shared.start, StreamBoundary::Date(ym(2034, 2)), "fixed in the first scenario");
+    let alt = after.scenarios.iter().find(|s| s.id == "alt").unwrap();
+    assert_eq!(alt.event_overrides["sam-leaves"].start, Some(StreamBoundary::Date(ym(2040, 6))));
+    assert!(!after.scenarios[0].event_overrides.contains_key("sam-leaves"));
+    projects(&session);
+}
+
+#[test]
+fn a_scenario_s_pack_decisions_are_set_checked_against_the_pack_and_undone() {
+    let session = held(rich());
+    let before = household(&session);
+    run(&session, "set_scenario_pack", json!({"scenario": "base", "pack": {"rate": 0.1}})).unwrap();
+    let after = household(&session);
+    assert_eq!(after.scenarios[0].pack.0, json!({"rate": 0.1}));
+    assert_ne!(after, before);
+    let refused =
+        run(&session, "set_scenario_pack", json!({"scenario": "base", "pack": {"rate": "high"}})).unwrap_err();
+    assert_eq!(refused.code(), "invalid_plan");
+    assert_eq!(household(&session), after);
+    call(&session, "undo", json!({})).unwrap();
+    assert_eq!(household(&session), before);
+}
+
+#[test]
+fn a_debt_schedule_warns_when_an_event_overpays_the_debt_and_not_otherwise() {
+    let session = held(rich());
+    let schedule = run(&session, "debt_schedule", json!({"scenario": "base", "liability": "mortgage"})).unwrap();
+    assert_eq!(schedule["overpayments_included"], false);
+    assert_eq!(schedule["warnings"][0]["code"], "debt_schedule_without_overpayments");
+    run(&session, "remove_event", json!({"scope": "household", "id": "clear", "confirm": true})).unwrap();
+    let schedule = run(&session, "debt_schedule", json!({"scenario": "base", "liability": "mortgage"})).unwrap();
+    assert_eq!(schedule["warnings"], json!([]));
 }

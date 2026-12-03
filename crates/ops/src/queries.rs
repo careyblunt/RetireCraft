@@ -2,7 +2,9 @@
 //! every dated thing resolved to months, and a debt's schedule. They prepare the run as `project` does, so they give the
 //! dates the projection uses, and they change nothing.
 
+use retirecraft_core::Warning;
 use retirecraft_core::debt::debt_schedule as schedule_of;
+use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::household::compose;
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::sim::{PreparedRun, prepare_run};
@@ -40,14 +42,14 @@ struct OfDebt {
     liability: String,
 }
 
-struct Prepared {
-    run: PreparedRun,
+pub(crate) struct Prepared {
+    pub(crate) run: PreparedRun,
     jurisdiction: &'static dyn Jurisdiction,
     figures: FiguresTimeline,
     currency: Currency,
 }
 
-fn prepare(session: &Session, household: &str, scenario: &str) -> Result<Prepared, OpError> {
+pub(crate) fn prepare(session: &Session, household: &str, scenario: &str) -> Result<Prepared, OpError> {
     let mut h = session.household(household)?;
     let chosen = scenario_mut(&mut h, scenario)?.clone();
     let jurisdiction = pack(&h.jurisdiction.pack).ok_or_else(|| OpError::UnknownPack(h.jurisdiction.pack.clone()))?;
@@ -113,8 +115,26 @@ pub fn debt_schedule(session: &Session, args: Value, _: Option<&RunControl>) -> 
             })
         })
         .collect();
+    // Rule 15: what is left out is said in the result, as a warning the GUI shows, whenever an event would change it.
+    let overpaid = p
+        .run
+        .plan()
+        .events
+        .iter()
+        .any(|e| e.effects.iter().any(|x| matches!(x, Effect::Overpay { liability: l, .. } if *l == debt.id)));
+    let warnings: Vec<Warning> = overpaid
+        .then(|| Warning {
+            code: "debt_schedule_without_overpayments",
+            period: None,
+            person: None,
+            account: None,
+            data: json!({ "debt": debt.id }),
+        })
+        .into_iter()
+        .collect();
     Ok(json!({
         "debt": schedule.id,
+        "warnings": warnings,
         "currency": p.currency.code(),
         "opening": round(schedule.opening, digits),
         "cleared": schedule.cleared,
