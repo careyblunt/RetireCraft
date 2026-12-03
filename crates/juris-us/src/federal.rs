@@ -361,3 +361,41 @@ pub fn margin(fig: &ReturnFigures, income: &ReturnIncome) -> (f64, Option<f64>) 
     }
     (rate, None)
 }
+
+/// How much more ordinary income the return can have before its measure passes `level` (us.md
+/// §15.1): with `total`, taxable income, *TI*; otherwise its ordinary part, *TI* − *A*, which is
+/// what the deductions and brackets fill first (§3.5). Worked through [`compute`], so the
+/// deductions, their phase-out and a floor at zero all count. Never negative.
+pub fn room_below(fig: &ReturnFigures, income: &ReturnIncome, level: f64, total: bool) -> f64 {
+    let preferential = income.dividends.max(0.0) + income.gains.max(0.0);
+    let measure = |d: f64| {
+        let c = compute(fig, income, d);
+        if total { c.taxable } else { (c.taxable - preferential).max(0.0) }
+    };
+    if !level.is_finite() || measure(0.0) > level {
+        return 0.0;
+    }
+    // The measure rises by at least $1 for each $1 once past the deductions, so this is past the
+    // level; doubling covers anything the bound misses.
+    let deductions = fig.standard + f64::from(income.aged) * (fig.age_addition + fig.senior);
+    let mut hi = level.max(0.0) + deductions + preferential + income.gains.min(0.0).abs() + income.ordinary.abs() + 1.0;
+    for _ in 0..64 {
+        if measure(hi) > level {
+            break;
+        }
+        hi *= 2.0;
+    }
+    let mut lo = 0.0_f64;
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if measure(mid) <= level {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+        if hi - lo <= 1e-9 * hi.max(1.0) {
+            break;
+        }
+    }
+    lo
+}
