@@ -456,7 +456,7 @@ fn every_result_of_the_group_carries_the_figures_and_the_disclaimer() {
 
 #[test]
 fn a_sustainable_level_the_search_could_not_name_has_no_factor_and_no_amount() {
-    // Spending that no plan can pay, at a rate the search cannot reach even with the spending at zero.
+    // No savings and only essential spending, which a discretionary-only search cannot scale: the target is out of reach.
     let mut h = sample::household().unwrap();
     for account in &mut h.accounts {
         for o in &mut account.observations {
@@ -465,11 +465,8 @@ fn a_sustainable_level_the_search_could_not_name_has_no_factor_and_no_amount() {
     }
     let session = Session::without_store();
     session.hold(h).unwrap();
-    let out = sustainable(&session, json!({"rate": 1.0}));
+    let out = sustainable(&session, json!({"rate": 1.0, "scope": "discretionary_only"}));
     let chosen = &out["chosen"];
-    if chosen["outcome"] != json!("found") {
-        assert!(chosen["factor"].is_null() && chosen["annual_spending"].is_null(), "{chosen}");
-    } else {
-        assert!(chosen["factor"].is_number());
-    }
+    assert_ne!(chosen["outcome"], json!("found"), "the input must not reach the target: {chosen}");
+    assert!(chosen["factor"].is_null() && chosen["annual_spending"].is_null(), "{chosen}");
 }

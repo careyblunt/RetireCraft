@@ -754,16 +754,16 @@ fn level_json(level: &SpendingLevel, digits: i32) -> Result<Value, OpError> {
 pub fn sustainable_spending(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let SustainableArgs { household, scenario, rate, band, scope, paths, seed } = parse(args)?;
     check_paths_and_seed(paths, seed)?;
-    let snapshot = Snapshot::take(session, &household)?;
-    let ctx = snapshot.ctx(&scenario)?;
-    let seed = seed.unwrap_or(DEFAULT_SEED);
-    let defaults = SustainableConfig::default();
     if let Some(rate) = rate {
         check_share("rate", rate, false)?;
     }
     for share in band.iter().flatten() {
         check_share("band", *share, false)?;
     }
+    let snapshot = Snapshot::take(session, &household)?;
+    let ctx = snapshot.ctx(&scenario)?;
+    let seed = seed.unwrap_or(DEFAULT_SEED);
+    let defaults = SustainableConfig::default();
     let config = SustainableConfig {
         target: rate.unwrap_or(defaults.target),
         band: band.unwrap_or(defaults.band),
