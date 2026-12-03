@@ -16,6 +16,7 @@ flat = ["dep:retirecraft-flat"]
 [dependencies]
 retirecraft-core = { workspace = true }
 retirecraft-flat = { workspace = true, optional = true }
+retirecraft-juris-us = { workspace = true }
 retirecraft-money = { workspace = true }
 retirecraft-store = { workspace = true }
 serde = { workspace = true }
