@@ -83,7 +83,6 @@ fn bad_arguments_give_bad_args_and_leave_the_household_unchanged() {
         ("add_account", json!({"household": sample::ID, "account": new_account("x"), "surprise": true})),
         ("add_account", json!({"household": sample::ID})),
         ("update_account", json!({"household": sample::ID, "account": new_account("not-there")})),
-        ("remove_account", json!({"household": sample::ID, "id": "pension"})),
         ("remove_account", json!({"household": sample::ID, "id": "not-there", "confirm": true})),
         ("undo", json!({"surprise": true})),
     ];
@@ -146,11 +145,8 @@ fn people_dependants_and_entitlements_are_added_updated_and_removed() {
     call(&session, "remove_person", json!({"household": sample::ID, "id": "sam", "confirm": true})).unwrap();
     assert_eq!(household(&session), start);
 
-    let mut entitlement =
-        json!({"id": "state", "owner": "alex", "name": "State pension", "kind": "flat.fixed_amount", "pack": {}});
-    let added = call(&session, "add_entitlement", json!({"household": sample::ID, "entitlement": entitlement}));
-    // The kind's own fields are the pack's to check when the plan is projected, so the add itself succeeds.
-    added.unwrap();
+    let mut entitlement = json!({"id": "state", "owner": "alex", "name": "State pension", "kind": "flat.fixed_amount", "pack": {"annual_amount": 5000.0}});
+    call(&session, "add_entitlement", json!({"household": sample::ID, "entitlement": entitlement})).unwrap();
     entitlement["name"] = json!("State pension, forecast");
     call(&session, "update_entitlement", json!({"household": sample::ID, "entitlement": entitlement})).unwrap();
     call(&session, "remove_entitlement", json!({"household": sample::ID, "id": "state", "confirm": true})).unwrap();

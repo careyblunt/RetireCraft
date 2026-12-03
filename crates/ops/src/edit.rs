@@ -3,13 +3,12 @@
 //! journals the change for undo and redo (§9.1).
 //!
 //! `add_*` and `update_*` take the whole item as it is stored (§5.2, §5.5, §5.8); `update_*` replaces the item with the
-//! same id. `remove_*` is destructive (§9.4, R12): it needs `confirm: true`, and it takes the item's scenario policies
-//! with it so no scenario is left unable to project (§5.2). An item that something else still refers to, such as a
-//! stream or an event of a person being removed, is not removed: the error lists each reference (`invalid_plan`).
+//! same id. `remove_*` is destructive (§9.4, R12) and takes what refers to the item with it (§5.2): without `confirm`
+//! it only previews, listing each change, and with `confirm: true` it makes them in one journalled edit
+//! ([`crate::cascade`]). An account or an entitlement owned by a person being removed is not taken with them: the
+//! removal is refused (`invalid_plan`).
 //!
-//! What these checks do not do yet: the pack's checks of an item's `pack` fields (R2) run when the plan is projected,
-//! not when the item is written; and removal does not rewrite streams, events or drawdown stacks that refer to the
-//! item (§5.2's cascade).
+//! The pack's checks of an item's `pack` fields (R2) run when the item is written, as part of [`Session::edit`].
 
 use retirecraft_core::Jurisdiction;
 use retirecraft_core::YearMonth;
@@ -21,10 +20,12 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::cascade::{self, Change, Target};
 use crate::error::OpError;
 use crate::packs::pack;
 use crate::project::RunControl;
-use crate::session::Session;
+use crate::session::{Figures, Session};
+use crate::warning::OpWarning;
 
 /// `add_person`.
 pub const ADD_PERSON: &str = "add_person";
@@ -57,7 +58,7 @@ pub const LIST_BALANCES: &str = "list_balances";
 /// `remove_entitlement`.
 pub const REMOVE_ENTITLEMENT: &str = "remove_entitlement";
 
-fn parse<T: DeserializeOwned>(args: Value) -> Result<T, OpError> {
+pub(crate) fn parse<T: DeserializeOwned>(args: Value) -> Result<T, OpError> {
     serde_json::from_value(args).map_err(|e| OpError::BadArgs(e.to_string()))
 }
 
@@ -107,7 +108,7 @@ fn pack_of(h: &Household) -> Option<&'static dyn Jurisdiction> {
     pack(&h.jurisdiction.pack)
 }
 
-fn add<T>(list: &mut Vec<T>, item: T, id_of: impl Fn(&T) -> &str, what: &str) -> Result<(), OpError> {
+pub(crate) fn add<T>(list: &mut Vec<T>, item: T, id_of: impl Fn(&T) -> &str, what: &str) -> Result<(), OpError> {
     if list.iter().any(|x| id_of(x) == id_of(&item)) {
         return Err(OpError::BadArgs(format!("there is already a {what} with the id {:?}", id_of(&item))));
     }
@@ -115,7 +116,7 @@ fn add<T>(list: &mut Vec<T>, item: T, id_of: impl Fn(&T) -> &str, what: &str) ->
     Ok(())
 }
 
-fn replace<T>(list: &mut [T], item: T, id_of: impl Fn(&T) -> &str, what: &str) -> Result<(), OpError> {
+pub(crate) fn replace<T>(list: &mut [T], item: T, id_of: impl Fn(&T) -> &str, what: &str) -> Result<(), OpError> {
     match list.iter_mut().find(|x| id_of(x) == id_of(&item)) {
         Some(slot) => {
             *slot = item;
@@ -125,28 +126,49 @@ fn replace<T>(list: &mut [T], item: T, id_of: impl Fn(&T) -> &str, what: &str) -
     }
 }
 
-fn take<T>(list: &mut Vec<T>, id: &str, id_of: impl Fn(&T) -> &str, what: &str) -> Result<(), OpError> {
-    match list.iter().position(|x| id_of(x) == id) {
-        Some(at) => {
-            list.remove(at);
-            Ok(())
-        }
-        None => Err(OpError::BadArgs(format!("there is no {what} with the id {id:?}"))),
+/// A removal, or the preview of one (§9.4): without `confirm: true` nothing is changed and the result lists what the
+/// removal would change; with it, `change` is made as one journalled edit. `change` removes the item and what refers to
+/// it, and says what it changed besides.
+pub(crate) fn remove_or_preview(
+    session: &Session,
+    op: &'static str,
+    household: &str,
+    (what, id): (&str, &str),
+    confirm: bool,
+    change: impl FnOnce(&mut Household, &Figures<'_>) -> Result<Vec<Change>, OpError>,
+) -> Result<Value, OpError> {
+    if confirm {
+        let edited = session.edit_with(op, household, change)?;
+        return Ok(crate::warning::with_warnings(json!({ "id": id, "changes": edited.result }), edited.warnings));
     }
+    let edited = session.preview(household, change)?;
+    Ok(crate::warning::with_warnings(
+        json!({
+            "preview": true,
+            "remove": { "kind": what, "id": id },
+            "changes": edited.result,
+            "next": "Nothing was changed. Ask the user, then call again with `confirm: true`; it can be undone with `undo`.",
+        }),
+        edited.warnings,
+    ))
 }
 
-fn confirmed(args: &Remove, what: &str) -> Result<(), OpError> {
-    if args.confirm {
-        Ok(())
-    } else {
-        Err(OpError::BadArgs(format!(
-            "removing a {what} is destructive: ask the user, then pass `confirm: true` (it can be undone with `undo`)"
-        )))
-    }
+pub(crate) fn remove_target(
+    session: &Session,
+    op: &'static str,
+    args: Value,
+    kind: fn(String) -> Target,
+) -> Result<Value, OpError> {
+    let args: Remove = parse(args)?;
+    let target = kind(args.id.clone());
+    remove_or_preview(session, op, &args.household, (target.what(), &args.id), args.confirm, |h, figs| {
+        let dates = cascade::Dates::from(h, figs.get());
+        cascade::remove(h, target, &dates)
+    })
 }
 
-fn added(id: &str) -> Value {
-    json!({ "id": id })
+pub(crate) fn added(id: &str, warnings: Vec<OpWarning>) -> Value {
+    crate::warning::with_warnings(json!({ "id": id }), warnings)
 }
 
 // ---- people ----
@@ -155,7 +177,7 @@ fn added(id: &str) -> Value {
 pub fn add_person(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutPerson { household, person, policy } = parse(args)?;
     let id = person.id.clone();
-    session.edit(ADD_PERSON, &household, |h| {
+    let edited = session.edit(ADD_PERSON, &household, |h| {
         add(&mut h.people, person, |p| &p.id, "person")?;
         if !h.scenarios.is_empty() {
             let policy = policy.ok_or_else(|| {
@@ -171,7 +193,7 @@ pub fn add_person(session: &Session, args: Value, _: Option<&RunControl>) -> Res
         }
         Ok(())
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_person`.
@@ -183,22 +205,13 @@ pub fn update_person(session: &Session, args: Value, _: Option<&RunControl>) -> 
         ));
     }
     let id = person.id.clone();
-    session.edit(UPDATE_PERSON, &household, |h| replace(&mut h.people, person, |p| &p.id, "person"))?;
-    Ok(added(&id))
+    let edited = session.edit(UPDATE_PERSON, &household, |h| replace(&mut h.people, person, |p| &p.id, "person"))?;
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_person`.
 pub fn remove_person(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let args: Remove = parse(args)?;
-    confirmed(&args, "person")?;
-    session.edit(REMOVE_PERSON, &args.household, |h| {
-        take(&mut h.people, &args.id, |p| &p.id, "person")?;
-        for scenario in &mut h.scenarios {
-            scenario.people.remove(&args.id);
-        }
-        Ok(())
-    })?;
-    Ok(added(&args.id))
+    remove_target(session, REMOVE_PERSON, args, Target::Person)
 }
 
 // ---- dependants ----
@@ -207,30 +220,27 @@ pub fn remove_person(session: &Session, args: Value, _: Option<&RunControl>) -> 
 pub fn add_dependant(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutDependant { household, dependant } = parse(args)?;
     let id = dependant.id.clone();
-    session.edit(ADD_DEPENDANT, &household, |h| {
+    let edited = session.edit(ADD_DEPENDANT, &household, |h| {
         reject_pack_data(h, &dependant)?;
         add(&mut h.dependants, dependant, |d| &d.id, "dependant")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_dependant`.
 pub fn update_dependant(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutDependant { household, dependant } = parse(args)?;
     let id = dependant.id.clone();
-    session.edit(UPDATE_DEPENDANT, &household, |h| {
+    let edited = session.edit(UPDATE_DEPENDANT, &household, |h| {
         reject_pack_data(h, &dependant)?;
         replace(&mut h.dependants, dependant, |d| &d.id, "dependant")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_dependant`.
 pub fn remove_dependant(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let args: Remove = parse(args)?;
-    confirmed(&args, "dependant")?;
-    session.edit(REMOVE_DEPENDANT, &args.household, |h| take(&mut h.dependants, &args.id, |d| &d.id, "dependant"))?;
-    Ok(added(&args.id))
+    remove_target(session, REMOVE_DEPENDANT, args, Target::Dependant)
 }
 
 /// A dependant carries no pack data at 1.0, and a pack rejects any (§5.8, R2).
@@ -267,39 +277,30 @@ fn check_account(h: &Household, account: &mut Account) -> Result<(), OpError> {
 pub fn add_account(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutAccount { household, mut account } = parse(args)?;
     let id = account.id.clone();
-    session.edit(ADD_ACCOUNT, &household, |h| {
+    let edited = session.edit(ADD_ACCOUNT, &household, |h| {
         check_account(h, &mut account)?;
         for scenario in &mut h.scenarios {
             scenario.accounts.entry(id.clone()).or_insert_with(AccountPolicy::default);
         }
         add(&mut h.accounts, account, |a| &a.id, "account")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_account`.
 pub fn update_account(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutAccount { household, mut account } = parse(args)?;
     let id = account.id.clone();
-    session.edit(UPDATE_ACCOUNT, &household, |h| {
+    let edited = session.edit(UPDATE_ACCOUNT, &household, |h| {
         check_account(h, &mut account)?;
         replace(&mut h.accounts, account, |a| &a.id, "account")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_account`.
 pub fn remove_account(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let args: Remove = parse(args)?;
-    confirmed(&args, "account")?;
-    session.edit(REMOVE_ACCOUNT, &args.household, |h| {
-        take(&mut h.accounts, &args.id, |a| &a.id, "account")?;
-        for scenario in &mut h.scenarios {
-            scenario.accounts.remove(&args.id);
-        }
-        Ok(())
-    })?;
-    Ok(added(&args.id))
+    remove_target(session, REMOVE_ACCOUNT, args, Target::Account)
 }
 
 // ---- entitlements ----
@@ -325,39 +326,30 @@ fn check_entitlement(h: &Household, entitlement: &Entitlement) -> Result<(), OpE
 pub fn add_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutEntitlement { household, entitlement } = parse(args)?;
     let id = entitlement.id.clone();
-    session.edit(ADD_ENTITLEMENT, &household, |h| {
+    let edited = session.edit(ADD_ENTITLEMENT, &household, |h| {
         check_entitlement(h, &entitlement)?;
         for scenario in &mut h.scenarios {
             scenario.entitlements.entry(id.clone()).or_insert_with(EntitlementPolicy::default);
         }
         add(&mut h.entitlements, entitlement, |e| &e.id, "entitlement")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `update_entitlement`.
 pub fn update_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutEntitlement { household, entitlement } = parse(args)?;
     let id = entitlement.id.clone();
-    session.edit(UPDATE_ENTITLEMENT, &household, |h| {
+    let edited = session.edit(UPDATE_ENTITLEMENT, &household, |h| {
         check_entitlement(h, &entitlement)?;
         replace(&mut h.entitlements, entitlement, |e| &e.id, "entitlement")
     })?;
-    Ok(added(&id))
+    Ok(added(&id, edited.warnings))
 }
 
 /// `remove_entitlement`.
 pub fn remove_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let args: Remove = parse(args)?;
-    confirmed(&args, "entitlement")?;
-    session.edit(REMOVE_ENTITLEMENT, &args.household, |h| {
-        take(&mut h.entitlements, &args.id, |e| &e.id, "entitlement")?;
-        for scenario in &mut h.scenarios {
-            scenario.entitlements.remove(&args.id);
-        }
-        Ok(())
-    })?;
-    Ok(added(&args.id))
+    remove_target(session, REMOVE_ENTITLEMENT, args, Target::Entitlement)
 }
 
 // ---- kinds and balances ----
@@ -402,7 +394,7 @@ pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Res
 /// `record_balance`: one observation on an account; an observation of the same month is replaced.
 pub fn record_balance(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let a: RecordBalance = parse(args)?;
-    session.edit(RECORD_BALANCE, &a.household, |h| {
+    let edited = session.edit(RECORD_BALANCE, &a.household, |h| {
         let account = h
             .accounts
             .iter_mut()
@@ -427,7 +419,7 @@ pub fn record_balance(session: &Session, args: Value, _: Option<&RunControl>) ->
         }
         Ok(())
     })?;
-    Ok(json!({ "account": a.account, "as_of": a.as_of }))
+    Ok(crate::warning::with_warnings(json!({ "account": a.account, "as_of": a.as_of }), edited.warnings))
 }
 
 /// `list_balances`: the observations of one account, or of every account, oldest first.
@@ -485,7 +477,7 @@ pub fn list_balances_schema() -> Value {
 
 // ---- schemas ----
 
-fn put(key: &str, what: &str, extra: Option<(&str, Value)>) -> Value {
+pub(crate) fn put(key: &str, what: &str, extra: Option<(&str, Value)>) -> Value {
     let mut properties = json!({
         "household": {"type": "string", "description": "The household's id."},
     });
@@ -503,17 +495,17 @@ fn put(key: &str, what: &str, extra: Option<(&str, Value)>) -> Value {
     })
 }
 
-fn remove_schema(what: &str) -> Value {
+pub(crate) fn remove_schema(what: &str) -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
-        "required": ["household", "id", "confirm"],
+        "required": ["household", "id"],
         "properties": {
             "household": {"type": "string", "description": "The household's id."},
             "id": {"type": "string", "description": format!("The {what}'s id.")},
             "confirm": {
-                "const": true,
-                "description": "Must be true. Destructive: ask the user first. It can be undone with `undo` until the session ends."
+                "type": "boolean",
+                "description": "Leave out to preview: nothing is changed and the result lists everything the removal would change. Pass true to remove, after asking the user. Destructive; it can be undone with `undo` until the session ends."
             }
         }
     })

@@ -6,16 +6,23 @@
 //! and the CLI reach the core and the packs only through it (R1).
 //!
 //! The thin slice (#34) brought `project`. The first write operations (#85) are the people, dependants, accounts and
-//! entitlements of a household, with `undo`, `redo` and `save`; the rest of the catalogue (§9.2) comes in M2.
+//! entitlements of a household, with `undo`, `redo` and `save`; scenarios, streams, policies, events, debts and
+//! property (#86) follow, and the rest of the catalogue (§9.2) comes in M2.
 
+pub mod cascade;
 pub mod edit;
 pub mod error;
+pub mod events;
+pub mod facts;
 pub mod history;
 pub mod packs;
 pub mod project;
+pub mod queries;
 #[cfg(feature = "flat")]
 pub mod sample;
+pub mod scenarios;
 pub mod session;
+pub mod warning;
 
 use serde_json::Value;
 
@@ -60,7 +67,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::REMOVE_PERSON,
-        description: "Remove a person and their scenario policies. Destructive: ask the user first, then pass `confirm: true`. Refused, listing each reference, while an account, event or stream still refers to them.",
+        description: "Remove a person, their scenario policies and what refers to them in streams, events and drawdown stacks. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone. Refused while an account or an entitlement is still owned by them.",
         schema: edit::remove_person_schema,
         run: edit::remove_person,
     },
@@ -78,7 +85,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::REMOVE_DEPENDANT,
-        description: "Remove a dependant. Destructive: ask the user first, then pass `confirm: true`. Refused while an event or stream still refers to them.",
+        description: "Remove a dependant and what refers to them in events. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
         schema: edit::remove_dependant_schema,
         run: edit::remove_dependant,
     },
@@ -96,7 +103,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::REMOVE_ACCOUNT,
-        description: "Remove an account and its scenario policies. Destructive: ask the user first, then pass `confirm: true`. Refused while an event, stream or drawdown stack still refers to it.",
+        description: "Remove an account, its scenario policies and what refers to it in events, drawdown stacks, conversions and annuity purchases. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
         schema: edit::remove_account_schema,
         run: edit::remove_account,
     },
@@ -132,9 +139,219 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::REMOVE_ENTITLEMENT,
-        description: "Remove an entitlement and its scenario policies. Destructive: ask the user first, then pass `confirm: true`.",
+        description: "Remove an entitlement and its scenario policies. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
         schema: edit::remove_entitlement_schema,
         run: edit::remove_entitlement,
+    },
+    Op {
+        name: facts::ADD_LIABILITY,
+        description: "Add a debt (a mortgage, a loan or another debt). Can be undone.",
+        schema: facts::add_liability_schema,
+        run: facts::add_liability,
+    },
+    Op {
+        name: facts::UPDATE_LIABILITY,
+        description: "Replace the debt with the same id. Can be undone.",
+        schema: facts::update_liability_schema,
+        run: facts::update_liability,
+    },
+    Op {
+        name: facts::REMOVE_LIABILITY,
+        description: "Remove a debt and what refers to it in events. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
+        schema: facts::remove_liability_schema,
+        run: facts::remove_liability,
+    },
+    Op {
+        name: facts::RECORD_DEBT_BALANCE,
+        description: "Record what is owed on a debt for a month; one already recorded for that month is replaced. Can be undone.",
+        schema: facts::record_debt_balance_schema,
+        run: facts::record_debt_balance,
+    },
+    Op {
+        name: facts::ADD_PROPERTY,
+        description: "Add a property (a home or other property). Can be undone.",
+        schema: facts::add_property_schema,
+        run: facts::add_property,
+    },
+    Op {
+        name: facts::UPDATE_PROPERTY,
+        description: "Replace the property with the same id. Can be undone.",
+        schema: facts::update_property_schema,
+        run: facts::update_property,
+    },
+    Op {
+        name: facts::REMOVE_PROPERTY,
+        description: "Remove a property and what refers to it in events and debts. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
+        schema: facts::remove_property_schema,
+        run: facts::remove_property,
+    },
+    Op {
+        name: facts::RECORD_PROPERTY_VALUE,
+        description: "Record a property's value for a month; one already recorded for that month is replaced. Can be undone.",
+        schema: facts::record_property_value_schema,
+        run: facts::record_property_value,
+    },
+    Op {
+        name: events::LIST_EVENTS,
+        description: "List the household's shared events and, given `scenario`, that scenario's own events, with its overrides applied.",
+        schema: events::list_events_schema,
+        run: events::list_events,
+    },
+    Op {
+        name: events::ADD_EVENT,
+        description: "Add an event: shared by every scenario (`scope: household`) or in one scenario (`scope: scenario`). Can be undone.",
+        schema: events::put_event_schema,
+        run: events::add_event,
+    },
+    Op {
+        name: events::UPDATE_EVENT,
+        description: "Replace the event with the same id in the given scope. Can be undone.",
+        schema: events::put_event_schema,
+        run: events::update_event,
+    },
+    Op {
+        name: events::REMOVE_EVENT,
+        description: "Remove an event and what is anchored to it. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
+        schema: events::remove_event_schema,
+        run: events::remove_event,
+    },
+    Op {
+        name: events::SET_EVENT_OVERRIDE,
+        description: "Set one scenario's override of a shared event: switch it off, move it, or scale its amounts. Can be undone.",
+        schema: events::set_event_override_schema,
+        run: events::set_event_override,
+    },
+    Op {
+        name: events::CLEAR_EVENT_OVERRIDE,
+        description: "Clear one scenario's override of a shared event. Can be undone.",
+        schema: events::of_event_schema,
+        run: events::clear_event_override,
+    },
+    Op {
+        name: events::DETACH_EVENT,
+        description: "Copy a shared event into one scenario, with that scenario's override applied, and switch the shared one off there. Can be undone.",
+        schema: events::of_event_schema,
+        run: events::detach_event,
+    },
+    Op {
+        name: scenarios::LIST_SCENARIOS,
+        description: "List a household's scenarios.",
+        schema: scenarios::list_scenarios_schema,
+        run: scenarios::list_scenarios,
+    },
+    Op {
+        name: scenarios::CREATE_SCENARIO,
+        description: "Add a scenario, given whole, with a policy for every person, account and entitlement. Can be undone.",
+        schema: scenarios::create_scenario_schema,
+        run: scenarios::create_scenario,
+    },
+    Op {
+        name: scenarios::CLONE_SCENARIO,
+        description: "Copy a scenario under a new id and name. Can be undone.",
+        schema: scenarios::clone_scenario_schema,
+        run: scenarios::clone_scenario,
+    },
+    Op {
+        name: scenarios::RENAME_SCENARIO,
+        description: "Rename a scenario. Can be undone.",
+        schema: scenarios::rename_scenario_schema,
+        run: scenarios::rename_scenario,
+    },
+    Op {
+        name: scenarios::DELETE_SCENARIO,
+        description: "Delete a scenario with everything decided in it. Preview first: without `confirm` nothing is changed. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
+        schema: scenarios::delete_scenario_schema,
+        run: scenarios::delete_scenario,
+    },
+    Op {
+        name: scenarios::SET_POLICY,
+        description: "Replace one scenario's policy for a person (retirement month, life expectancy age), an account (contributions, employer rule) or an entitlement (claiming). Can be undone.",
+        schema: scenarios::set_policy_schema,
+        run: scenarios::set_policy,
+    },
+    Op {
+        name: scenarios::ADD_STREAM,
+        description: "Add an income or spending stream to a scenario. Can be undone.",
+        schema: scenarios::put_stream_schema,
+        run: scenarios::add_stream,
+    },
+    Op {
+        name: scenarios::UPDATE_STREAM,
+        description: "Replace the stream with the same id in a scenario. Can be undone.",
+        schema: scenarios::put_stream_schema,
+        run: scenarios::update_stream,
+    },
+    Op {
+        name: scenarios::REMOVE_STREAM,
+        description: "Remove a stream and what refers to it. Preview first: without `confirm` nothing is changed and the result lists everything the removal would change. Destructive: ask the user, then call again with `confirm: true`. Can be undone.",
+        schema: scenarios::remove_stream_schema,
+        run: scenarios::remove_stream,
+    },
+    Op {
+        name: scenarios::SET_ASSUMPTIONS,
+        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Can be undone.",
+        schema: scenarios::set_assumptions_schema,
+        run: scenarios::set_assumptions,
+    },
+    Op {
+        name: scenarios::SET_DRAWDOWN,
+        description: "Replace a scenario's drawdown policy. Can be undone.",
+        schema: scenarios::set_drawdown_schema,
+        run: scenarios::set_drawdown,
+    },
+    Op {
+        name: scenarios::SET_CONVERSIONS,
+        description: "Replace a scenario's conversions. Can be undone.",
+        schema: scenarios::set_conversions_schema,
+        run: scenarios::set_conversions,
+    },
+    Op {
+        name: scenarios::SET_SPENDING_RULE,
+        description: "Replace a scenario's spending rule. Can be undone.",
+        schema: scenarios::set_spending_rule_schema,
+        run: scenarios::set_spending_rule,
+    },
+    Op {
+        name: scenarios::SET_STRESS,
+        description: "Replace a scenario's stress tests. Can be undone.",
+        schema: scenarios::set_stress_schema,
+        run: scenarios::set_stress,
+    },
+    Op {
+        name: scenarios::SET_ANNUITY_PURCHASES,
+        description: "Replace a scenario's annuity purchases. Can be undone.",
+        schema: scenarios::set_annuity_purchases_schema,
+        run: scenarios::set_annuity_purchases,
+    },
+    Op {
+        name: scenarios::SET_MOVES,
+        description: "Replace a scenario's moves between regions. Can be undone.",
+        schema: scenarios::set_moves_schema,
+        run: scenarios::set_moves,
+    },
+    Op {
+        name: queries::LIST_MILESTONES,
+        description: "List the dated ages the household's pack sets for each person, such as the age a state pension can start.",
+        schema: queries::of_scenario_schema,
+        run: queries::list_milestones,
+    },
+    Op {
+        name: queries::LIST_TIMELINE,
+        description: "List every dated entry of a scenario, and each event's span, resolved to months.",
+        schema: queries::of_scenario_schema,
+        run: queries::list_timeline,
+    },
+    Op {
+        name: queries::DEBT_SCHEDULE,
+        description: "A debt's month-by-month interest, payment and balance, and the month it is cleared, as its own terms give them. Overpayments made by events are not included.",
+        schema: queries::debt_schedule_schema,
+        run: queries::debt_schedule,
+    },
+    Op {
+        name: scenarios::SET_SCENARIO_PACK,
+        description: "Replace a scenario's pack decisions (the country pack's fields for the scenario). Refused if the pack's schema rejects them. Can be undone.",
+        schema: scenarios::set_scenario_pack_schema,
+        run: scenarios::set_scenario_pack,
     },
     Op {
         name: history::UNDO,
