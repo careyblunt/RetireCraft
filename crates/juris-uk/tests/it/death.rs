@@ -180,8 +180,6 @@ fn every_account_of_the_deceased_is_listed_and_no_other() {
     let mut listed: Vec<&str> = changes.accounts.iter().map(|(a, _)| a.as_str()).collect();
     listed.sort_unstable();
     assert_eq!(listed, vec!["cash", "dc", "isa", "lisa"]);
-    // Nothing is said to be left undone without a general investment account.
-    assert!(!changes.warnings.iter().any(|w| w.code == "uk.death_rules_not_applied"));
 }
 
 #[test]
@@ -209,4 +207,22 @@ fn the_state_pension_stops_at_death_and_a_db_pension_passes_its_fraction() {
     }
     let db = out.streams.iter().find(|s| s.id == "db").unwrap();
     assert_eq!(db.survivor_percentage, Some(0.5));
+}
+
+#[test]
+fn a_general_investment_account_passes_with_its_cost_basis_reset_to_its_value() {
+    // §14.2 [S107 s.62(1)], §8 S12 (C8): the survivor acquires it at its market value at death, so
+    // it is retitled with the basis set to its balance, not moved into an account whose basis
+    // would be added to.
+    let mut p = couple(74, true);
+    p.accounts.push(account("gia", "a", "uk.gia", Role::Taxable, json!({}), json!({})));
+    let (_, changes) = die(&p, 2034).unwrap();
+    let Some(Succession::Retitle { owner, kind, cost_basis, .. }) = succession(&changes.accounts, "gia") else {
+        panic!("the account is retitled")
+    };
+    assert_eq!((owner.as_str(), kind.as_str()), ("b", "uk.gia"));
+    // The views in this test hold £50,000 each.
+    assert_eq!(*cost_basis, Some(50_000.0));
+    // Nothing is left undone to name.
+    assert!(!changes.warnings.iter().any(|w| w.code == "uk.death_rules_not_applied"));
 }

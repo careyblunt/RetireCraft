@@ -1,5 +1,5 @@
 //! A UK household through the core's run (docs/07 §7.1): it projects, and says in every run what
-//! UK tax is not computed yet, so no result passes for a real one (AGENTS.md rule 15).
+//! the pack does not compute (AGENTS.md rule 15).
 
 use retirecraft_core::PackData;
 use retirecraft_core::model::account::{OneTimeContribution, Role};
@@ -25,10 +25,9 @@ fn a_uk_household_projects_and_says_what_is_not_computed() {
 
     assert!(!projection.periods.is_empty());
     let codes: Vec<&str> = projection.warnings.iter().map(|w| w.code).collect();
-    assert!(codes.contains(&"uk.tax_not_computed"), "{codes:?}");
-    // Income tax is computed (#75); capital gains tax is not yet.
-    let not_computed = projection.warnings.iter().find(|w| w.code == "uk.tax_not_computed").map(|w| &w.data);
-    assert_eq!(not_computed, Some(&json!({ "not_computed": ["capital_gains_tax"] })));
+    // Income tax (#75) and capital gains tax (#77) are computed, and this plan has no general
+    // investment account, so there is nothing left to name.
+    assert!(!codes.contains(&"uk.tax_not_computed"), "{codes:?}");
     assert!(codes.contains(&"uk.scottish_bands_not_published"), "{codes:?}");
     // The State Pension is modelled (#77): it pays from State Pension age, the 67th birthday on
     // 15 May 2033 (uk.md §11.2), and nothing before.

@@ -5,9 +5,10 @@
 //! built-in figures for 2026/27 and the scheduled changes already in law, the milestones, and the
 //! access ages that go with them. Income tax (#75) is in [`income_tax`], pensions (#76) in
 //! [`pensions`]; the State Pension and defined benefit schemes (#77) in [`entitlements`], ISAs in
-//! [`isas`], the fill targets in [`targets`], and death in [`rules`]. Capital gains tax and
-//! property sales (the rest of #77) and annuity purchase (#112) follow. Until they do, the pack
-//! says so in every run (AGENTS.md rule 15): see [`rules`].
+//! [`isas`], the fill targets in [`targets`], and death in [`rules`]. Capital gains tax, the cost
+//! basis of a general investment account and property sales (uk.md §14, the rest of #77) are in
+//! [`income_tax`] and [`rules`]. Annuity purchase (#112) follows; until it does, the pack says
+//! so in every run (AGENTS.md rule 15): see [`rules`].
 #![warn(missing_docs)]
 
 pub mod book;
@@ -28,7 +29,7 @@ use retirecraft_core::model::plan::{Plan, PlanAccount};
 use retirecraft_core::model::policy::ConversionRule;
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::model::stream::{StreamBoundary, Who};
-use retirecraft_core::{Character, YearMonth};
+use retirecraft_core::{Character, PropertyUse, YearMonth};
 use retirecraft_core::{
     ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction,
     KindSpec, Milestone, PackData, RegionSpec, Rules, TargetSpec, Warning,
@@ -40,7 +41,8 @@ use crate::data::{check, issue};
 use crate::figures::BUILT_IN_YEAR;
 pub use crate::figures::{PACK_ID, UkFigures};
 use crate::kinds::{
-    DC_WORKPLACE, DEFINED_BENEFIT, GIA, LIFETIME_ALLOWANCE_USED, LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
+    DC_WORKPLACE, DEFINED_BENEFIT, GIA, ISA, LIFETIME_ALLOWANCE_USED, LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND,
+    SIPP,
 };
 use crate::milestones::{FISCAL, MIN_PENSION_AGE};
 use crate::pensions::Method;
@@ -127,6 +129,15 @@ fn scottish_in_or_after(plan: &Plan, year: i32) -> bool {
         region = Some(to);
     }
     region == Some(SCOTLAND)
+}
+
+/// Whether the plan holds or buys a property that is not the main home: a sale of it is taxed on
+/// a gain (uk.md §14.3).
+fn has_taxable_property(plan: &Plan) -> bool {
+    plan.properties.iter().any(|p| p.usage != PropertyUse::MainHome)
+        || plan.events.iter().flat_map(|e| &e.effects).any(
+            |effect| matches!(effect, Effect::BuyProperty { property, .. } if property.usage != PropertyUse::MainHome),
+        )
 }
 
 /// Whether any income in the plan is rent: a stream, or an event's flow or lump sum (uk.md §2.4).
@@ -331,8 +342,36 @@ impl UkPack {
             Ok(_) => issues.extend(entitlements::problems(plan, &Self::age_book(plan, figs))),
         }
         issues.extend(Self::lisa_problems(plan));
+        issues.extend(Self::isa_proceeds_problems(plan));
         issues.extend(Self::tax_free_only_problems(plan));
         issues.extend(Self::scottish_target_problems(plan));
+        issues
+    }
+
+    /// A property sale whose proceeds go into an ISA or a Lifetime ISA. Proceeds are placed by the
+    /// core and don't pass through `contribute`, so they would bypass the £20,000 and £4,000
+    /// limits and the Lifetime ISA bonus rules: the pack refuses them (uk.md §13.1, §13.3; the
+    /// Orchestrator's ruling on #77). The user can sell into cash and subscribe from there.
+    fn isa_proceeds_problems(plan: &Plan) -> Vec<Issue> {
+        let mut issues = Vec::new();
+        for (i, event) in plan.events.iter().enumerate() {
+            for (j, effect) in event.effects.iter().enumerate() {
+                let Effect::SellProperty { proceeds_to, .. } = effect else { continue };
+                let wrapper = plan
+                    .accounts
+                    .iter()
+                    .any(|a| a.account.id == *proceeds_to && matches!(a.account.kind.as_str(), ISA | LIFETIME_ISA));
+                if wrapper {
+                    issues.push(issue(
+                        "property_proceeds_into_isa",
+                        &format!("events[{i}].effects[{j}].proceeds_to"),
+                        format!(
+                            "Property sale proceeds can't go straight into `{proceeds_to}`, an ISA: they would                              skip its subscription limits. Send them to a cash account and subscribe from there"
+                        ),
+                    ));
+                }
+            }
+        }
         issues
     }
 
@@ -420,12 +459,21 @@ impl UkPack {
     fn run_warnings(plan: &Plan, figs: &FiguresTimeline, milestones: &[Milestone]) -> Vec<Warning> {
         let warning = |code, person, data| Warning { code, period: None, person, account: None, data };
         // The data holds codes, not English, so a catalogue can name each part (R14).
-        let mut not_computed = vec!["capital_gains_tax"];
+        let mut out = Vec::new();
         // A general investment account's interest and dividends while invested (uk.md §14.2).
         if plan.accounts.iter().any(|a| a.account.kind == GIA) {
-            not_computed.push("general_investment_account_income");
+            out.push(warning(
+                "uk.tax_not_computed",
+                None,
+                json!({ "not_computed": ["general_investment_account_income"] }),
+            ));
         }
-        let mut out = vec![warning("uk.tax_not_computed", None, json!({ "not_computed": not_computed }))];
+        // uk.md §14.2, §8 S12: after a death the survivor's inherited share of a property that is
+        // not the main home is at market value and their own share at cost, but the plan holds
+        // one cost basis for the whole property, so a later sale's gain is overstated.
+        if plan.people.len() > 1 && has_taxable_property(plan) {
+            out.push(warning("uk.property_basis_at_death_not_split", None, json!({})));
+        }
         // docs/07 §7.7: a first period shorter than a tax year gets the bands, allowances and
         // limits scaled by its share of the year; year-to-date facts are not read yet.
         if plan.start.month != FISCAL.start_month {

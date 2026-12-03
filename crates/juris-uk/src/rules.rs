@@ -5,10 +5,10 @@
 //! allowance as a warning, and the tax-free cash conversion. #77 adds the State Pension and
 //! defined benefit schemes ([`crate::entitlements`], §11, §12), the ISA and Lifetime ISA limits and
 //! bonus ([`crate::isas`], §13), what happens on death (§6) and the fill targets
-//! ([`crate::targets`], §19). Capital gains tax and property sales come with the second part of
-//! #77, and annuity purchase with #112. Until then each hook that stands in for them says so with a
-//! warning, and gains carry a tax line labelled as not computed, so no result looks like a real UK
-//! one (AGENTS.md rule 15, docs/07 R5). Every hook is a pure function of its arguments (R3).
+//! ([`crate::targets`], §19), and capital gains tax with the cost basis of a general investment
+//! account and property sales (§14, in [`crate::income_tax`] and here). Annuity purchase comes
+//! with #112 and until then says so with a warning (AGENTS.md rule 15, docs/07 R5). Every hook is
+//! a pure function of its arguments (R3).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,6 +81,8 @@ pub struct UkState {
     /// Taxable pension income each person has drawn in the latest period: the period's index and
     /// the amount (§19 `uk.tax_free_only`).
     pub pension_taxable_drawn: BTreeMap<PersonId, (usize, f64)>,
+    /// Net capital losses carried forward, by person (§14.1, §8 S13).
+    pub cgt_losses: BTreeMap<PersonId, f64>,
 }
 
 /// Changes to [`UkState`].
@@ -108,6 +110,9 @@ pub struct UkEffects {
     pub lisa_subscribed: Vec<(PersonId, i32, f64)>,
     /// Taxable pension income drawn, by person, in the period with this index.
     pub pension_taxable_drawn: Vec<(PersonId, usize, f64)>,
+    /// Capital losses carried forward to add, by person; negative where losses brought forward
+    /// were used.
+    pub cgt_losses: Vec<(PersonId, f64)>,
 }
 
 /// What the pack reads about a defined contribution pension, fixed for the run.
@@ -119,10 +124,6 @@ pub struct PensionAccount {
     /// balance observed.
     pub drawdown_share: f64,
 }
-
-/// The label on the zero tax line that carries a person's gains until capital gains tax comes
-/// with #77.
-pub const CGT_NOT_COMPUTED: &str = "UK capital gains tax not computed yet";
 
 /// Facts about the household that the tax rules read, fixed for the run.
 #[derive(Clone, Debug, Default)]
@@ -229,11 +230,10 @@ fn relief_at_source(acct: &AccountView) -> bool {
     }
 }
 
-/// One person's income for the year by component (uk.md §2.4, §2.11 step 1), and their gains,
-/// which income tax leaves to capital gains tax.
-fn components(parts: Option<&BTreeMap<Character, f64>>) -> (PersonIncome, f64) {
+/// One person's income for the year by component (uk.md §2.4, §2.11 step 1), with their gains
+/// and losses netted, which income tax leaves to capital gains tax (§14.1).
+fn components(parts: Option<&BTreeMap<Character, f64>>) -> PersonIncome {
     let mut income = PersonIncome::default();
-    let mut gains = 0.0;
     // The core hands finite amounts; anything else is left out rather than spread through the
     // computation (R9).
     for (character, amount) in parts.into_iter().flatten().filter(|(_, a)| a.is_finite()) {
@@ -247,20 +247,19 @@ fn components(parts: Option<&BTreeMap<Character, f64>>) -> (PersonIncome, f64) {
             Character::Rental => &mut income.property,
             Character::Interest => &mut income.savings,
             Character::Dividends => &mut income.dividends,
-            Character::RealisedGain | Character::PropertyGain => &mut gains,
+            Character::RealisedGain | Character::PropertyGain => &mut income.gains,
             // Not income (uk.md §2.4).
             Character::PensionTaxFree | Character::TaxFree | Character::Windfall => continue,
         };
         *slot += amount;
     }
-    (income, gains)
+    income
 }
 
 /// A period's household, as the income tax computation takes it.
 struct Year {
     people: Vec<PersonId>,
     incomes: Vec<PersonIncome>,
-    gains: Vec<f64>,
     /// Net pay contributions taken off each person's earnings (uk.md §5.3).
     net_pay: Vec<f64>,
     figures: YearFigures,
@@ -374,10 +373,11 @@ impl UkRules {
         let people: Vec<PersonId> = ids.into_iter().cloned().collect();
         let state = ctx.state.get::<UkState>();
         let mut net_pay = Vec::with_capacity(people.len());
-        let (incomes, gains) = people
+        let incomes = people
             .iter()
             .map(|p| {
-                let (mut inc, gains) = components(income.by_person.get(p));
+                let mut inc = components(income.by_person.get(p));
+                inc.losses_brought_forward = state.and_then(|s| s.cgt_losses.get(p)).copied().unwrap_or(0.0);
                 let key = (p.clone(), ctx.tax_year);
                 inc.ras_gross = state.and_then(|s| s.ras_gross.get(&key)).copied().unwrap_or(0.0);
                 // uk.md §5.3, §2.11 step 1: net pay contributions come off earnings before tax.
@@ -388,9 +388,9 @@ impl UkRules {
                     .clamp(0.0, of(income, p, &Character::Earnings));
                 inc.nsnd -= deducted;
                 net_pay.push(deducted);
-                (inc, gains)
+                inc
             })
-            .unzip();
+            .collect();
         // uk.md §2.2, §2.7: the region in force for the period decides Scottish rates.
         let figures = YearFigures::new(&self.book, ctx.tax_year, ctx.fraction, ctx.region == Some(SCOTLAND));
         // uk.md §16.3: the election holds while both are alive; it lapses after the receiver's death.
@@ -403,7 +403,7 @@ impl UkRules {
             let receiver_dies = self.people.deaths.get(receiver).is_some_and(|m| *m >= ctx.start && *m < ctx.end);
             Some(Marriage { giver: index(giver)?, receiver: index(receiver)?, receiver_dies })
         });
-        Year { people, incomes, gains, net_pay, figures, marriage }
+        Year { people, incomes, net_pay, figures, marriage }
     }
 
     /// A withdrawal from a workplace pension or SIPP (uk.md §3.4, §3.5, §3.7): its tax-free and
@@ -835,6 +835,14 @@ impl Rules for UkRules {
         }
         add(&mut state.isa_subscribed, &effects.isa_subscribed);
         add(&mut state.lisa_subscribed, &effects.lisa_subscribed);
+        for (person, delta) in &effects.cgt_losses {
+            let kept = (state.cgt_losses.get(person).copied().unwrap_or(0.0) + delta).max(0.0);
+            if kept > 1e-9 {
+                state.cgt_losses.insert(person.clone(), kept);
+            } else {
+                state.cgt_losses.remove(person);
+            }
+        }
         for (person, period, amount) in &effects.pension_taxable_drawn {
             let entry = state.pension_taxable_drawn.entry(person.clone()).or_insert((*period, 0.0));
             if entry.0 != *period {
@@ -864,6 +872,14 @@ impl Rules for UkRules {
                 person: Some(person.clone()),
                 account: None,
                 value: (total("lump_sum_and_death_benefit_allowance") - used(&state.lsdba_used)).max(0.0),
+            });
+        }
+        for (person, loss) in state.cgt_losses.iter().filter(|(_, loss)| **loss > 0.0) {
+            lines.push(StateLine {
+                label_key: "Capital losses carried forward",
+                person: Some(person.clone()),
+                account: None,
+                value: *loss,
             });
         }
         for (account, share) in state.drawdown_share.iter().filter(|(_, share)| **share > 0.0) {
@@ -1093,13 +1109,15 @@ impl Rules for UkRules {
 
     /// Income tax for each person (uk.md §2.11), in lines band by band with the allowance, its
     /// taper and any Marriage Allowance shown; each person's margin on their next pound of pension
-    /// income, which in the taper is 1.5 times the band rate (§2.5). Gains are shown on a line of
-    /// their own, labelled as not computed until capital gains tax comes with #77.
+    /// income, which in the taper is 1.5 times the band rate (§2.5). Capital gains tax comes after
+    /// income tax, on each person's gains net of losses, with the exempt amount and any losses
+    /// brought forward (§14.1, §14.4); the margin counts the move of gains from the lower rate to
+    /// the higher that a pound of pension income can cause.
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult {
         let year = self.year(ctx, income);
         let household = income_tax::household(&year.figures, &year.incomes, year.marriage);
         let mut result = TaxResult { total: household.total.v.max(0.0), ..TaxResult::default() };
-        for (i, ((person, tax), gains)) in year.people.iter().zip(&household.people).zip(&year.gains).enumerate() {
+        for (i, (person, tax)) in year.people.iter().zip(&household.people).enumerate() {
             // uk.md §5.3: net pay contributions taken off earnings before tax.
             if let Some(deducted) = year.net_pay.get(i).copied().filter(|d| *d > 0.0) {
                 result.lines.push(TaxLine {
@@ -1117,14 +1135,6 @@ impl Rules for UkRules {
                     amount: line.amount,
                 });
             }
-            if *gains != 0.0 {
-                result.lines.push(TaxLine {
-                    label_key: CGT_NOT_COMPUTED,
-                    person: Some(person.clone()),
-                    base: *gains,
-                    amount: 0.0,
-                });
-            }
             let (marginal_rate, next_threshold) = income_tax::margin(&year.figures, &year.incomes, year.marriage, i);
             result.margins.insert(person.clone(), Margin { marginal_rate, next_threshold });
         }
@@ -1139,9 +1149,9 @@ impl Rules for UkRules {
     /// is tax-free [S61; S65]). An ISA or Lifetime ISA passes into the survivor's first ISA, or
     /// becomes one, as an additional permitted subscription that uses none of the survivor's own
     /// limit and bears no Lifetime ISA charge (§6.3, §13.3 [S93]); the continuing-account phase
-    /// and the time limits are not modelled (§6.4, §10). Cash and a general investment account
-    /// pass as they are; the general investment account's cost basis at death belongs to capital
-    /// gains tax and is named as not applied. The State Pension stops at death (§11.7), and a DB
+    /// and the time limits are not modelled (§6.4, §10). Cash passes as it is. A general investment
+    /// account stays a separate account, now the survivor's, with its cost basis reset to its
+    /// value at death (§14.2, §8 S12). The State Pension stops at death (§11.7), and a DB
     /// pension's survivor fraction is its stream's (§12.6).
     fn on_death(&self, ctx: &PeriodCtx, who: &PersonId, accts: &[AccountView]) -> SurvivorChanges {
         let Some(survivor) = ctx.alive.iter().find(|p| *p != who) else { return SurvivorChanges::default() };
@@ -1149,7 +1159,6 @@ impl Rules for UkRules {
         let survivor_isa = accts.iter().find(|a| a.owner == survivor && a.kind.as_str() == ISA).map(|a| a.id.clone());
         let mut fx = UkEffects::default();
         let mut isa_passed = 0.0;
-        let mut gia = false;
         let accounts = accts
             .iter()
             .filter(|a| a.owner == who)
@@ -1173,10 +1182,18 @@ impl Rules for UkRules {
                             None => retitle(ISA, PackData(json!({}))),
                         }
                     }
-                    kind => {
-                        gia |= kind == GIA;
-                        retitle(kind, a.pack.clone())
+                    GIA => {
+                        // uk.md §14.2 [S107 s.62(1)]: the survivor acquires it at its market value
+                        // at death, so the cost basis is reset to the balance (§8 S12, C8). A
+                        // `MoveInto` would add the two bases, which is not that.
+                        Succession::Retitle {
+                            owner: survivor.clone(),
+                            kind: GIA.to_owned(),
+                            pack: a.pack.clone(),
+                            cost_basis: Some(a.balance.max(0.0)),
+                        }
                     }
+                    kind => retitle(kind, a.pack.clone()),
                 };
                 (a.id.clone(), succession)
             })
@@ -1189,15 +1206,6 @@ impl Rules for UkRules {
                 survivor,
                 None,
                 json!({ "from": who, "additional_permitted_subscription": isa_passed }),
-            ));
-        }
-        if gia {
-            warnings.push(at(
-                ctx,
-                "uk.death_rules_not_applied",
-                who,
-                None,
-                json!({ "not_applied": ["general_investment_account_cost_basis"] }),
             ));
         }
         SurvivorChanges { accounts, effects: PackEffects::new(fx), warnings }
@@ -1388,6 +1396,16 @@ impl Rules for UkRules {
         }
         warnings.extend(self.pension_tests(ctx, &year));
         warnings.extend(self.scottish_target_warnings(ctx));
-        PeriodEnd { warnings, ..PeriodEnd::default() }
+        // uk.md §14.1, §8 S13 (C9): a net loss of the period is carried forward, and losses
+        // brought forward that its gains used are taken off.
+        let losses: Vec<(PersonId, f64)> = year
+            .people
+            .iter()
+            .zip(&household.people)
+            .map(|(person, tax)| (person.clone(), tax.loss_added - tax.loss_used))
+            .filter(|(_, delta)| delta.is_finite() && *delta != 0.0)
+            .collect();
+        let effects = PackEffects::new(UkEffects { cgt_losses: losses, ..UkEffects::default() });
+        PeriodEnd { effects, warnings }
     }
 }

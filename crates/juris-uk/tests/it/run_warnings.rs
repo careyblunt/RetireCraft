@@ -63,12 +63,9 @@ fn a_general_investment_account_s_income_is_named_as_not_computed() {
     let not_computed =
         |p: &Plan| run_warnings(p).map(|ws| ws.into_iter().find(|w| w.code == "uk.tax_not_computed").map(|w| w.data));
     let mut p = one("eng");
-    assert_eq!(not_computed(&p).unwrap(), Some(json!({ "not_computed": ["capital_gains_tax"] })));
+    assert_eq!(not_computed(&p).unwrap(), None);
     p.accounts.push(account("gia", "a", "uk.gia", Role::Taxable, json!({}), json!({})));
-    assert_eq!(
-        not_computed(&p).unwrap(),
-        Some(json!({ "not_computed": ["capital_gains_tax", "general_investment_account_income"] }))
-    );
+    assert_eq!(not_computed(&p).unwrap(), Some(json!({ "not_computed": ["general_investment_account_income"] })));
 }
 
 #[test]
