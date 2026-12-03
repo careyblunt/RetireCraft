@@ -24,8 +24,8 @@ use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::model::stream::StreamBoundary;
 use retirecraft_core::{Character, YearMonth};
 use retirecraft_core::{
-    EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
-    PackData, RegionSpec, Rules, Warning,
+    ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction,
+    KindSpec, Milestone, PackData, RegionSpec, Rules, Warning,
 };
 use serde_json::{Value, json};
 
@@ -377,6 +377,11 @@ impl Jurisdiction for UkPack {
     /// Empty at 1.0 (docs/07 §5.8).
     fn dependant_fields(&self) -> &FieldSet {
         &self.dependant_fields
+    }
+
+    /// The pairs `Rules::conversions` gives, from the same function (#106).
+    fn conversion_pairs(&self, _tax_year: i32) -> Vec<ConversionSpec> {
+        rules::conversion_pairs()
     }
 
     fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone> {

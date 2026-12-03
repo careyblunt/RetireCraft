@@ -31,8 +31,8 @@ use retirecraft_core::model::stream::{
     CashFlowStream, GrowthRule, SpendingClass, StreamBoundary, StreamDirection, StreamKind, Who,
 };
 use retirecraft_core::{
-    Character, EntitlementSpec, FieldSet, FieldSpec, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction,
-    KindSpec, Milestone, RegionSpec, Rules,
+    Character, ConversionSpec, EntitlementSpec, FieldSet, FieldSpec, FiguresSource, FiguresTimeline, FiscalYear, Issue,
+    Jurisdiction, KindSpec, Milestone, RegionSpec, Rules, TargetSpec,
 };
 
 use crate::data::{
@@ -230,6 +230,15 @@ impl Jurisdiction for FlatPack {
 
     fn property_schema(&self) -> Vec<FieldSpec> {
         kinds::property_schema()
+    }
+
+    /// The same every year: the pack's figures change only the band, not the target.
+    fn targets(&self, _tax_year: i32) -> Vec<TargetSpec> {
+        rules::target_specs()
+    }
+
+    fn conversion_pairs(&self, _tax_year: i32) -> Vec<ConversionSpec> {
+        kinds::conversion_specs()
     }
 
     fn milestones(&self, _plan: &Plan, _figs: &FiguresTimeline) -> Vec<Milestone> {

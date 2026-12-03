@@ -67,3 +67,16 @@ fn every_schema_field_has_english_help() {
         assert!(set.fields.iter().all(|f| f.help_key.is_some_and(|h| !h.is_empty())), "{set:?}");
     }
 }
+
+/// The targets and conversion pairs the pack gives without a plan are the ones a prepared run's rules give (#106).
+#[test]
+fn the_targets_and_conversion_pairs_without_a_plan_are_the_prepared_rules_own() {
+    use retirecraft_core::Rules;
+    let household = household(&[person("ann", (1965, 2, 14))], Some("other"), Vec::new(), single());
+    let p = plan(&household);
+    let rules = crate::support::rules(&p);
+    let pack = UsPack::new();
+    let year = pack.fiscal_year().tax_year_of(p.start);
+    assert_eq!(pack.targets(year), rules.targets());
+    assert_eq!(pack.conversion_pairs(year), rules.conversions());
+}

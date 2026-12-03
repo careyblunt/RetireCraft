@@ -484,3 +484,22 @@ fn a_property_fact_the_pack_does_not_declare_is_refused_with_its_path() {
     );
     assert_eq!(household(&session), before);
 }
+
+#[test]
+fn targets_and_conversion_pairs_are_listed_for_a_pack_with_no_household() {
+    let empty = Session::without_store();
+    for (op, key) in [("list_targets", "targets"), ("list_conversion_pairs", "conversion_pairs")] {
+        let listed = call(&empty, op, json!({"pack": "flat"})).unwrap();
+        assert!(!listed[key].as_array().unwrap().is_empty(), "{op}: {listed}");
+        let year = listed["tax_year"].as_i64().unwrap();
+        // A year given is the year listed, and the flat pack's lists do not change with it.
+        let later = call(&empty, op, json!({"pack": "flat", "tax_year": year + 5})).unwrap();
+        assert_eq!(later["tax_year"], year + 5);
+        assert_eq!(later[key], listed[key], "{op}");
+        // Every pack this build has answers, and an unknown one is said to be unknown.
+        for pack in ["uk", "us"] {
+            assert!(call(&empty, op, json!({"pack": pack})).unwrap()[key].is_array(), "{op} {pack}");
+        }
+        assert_eq!(call(&empty, op, json!({"pack": "nowhere"})).unwrap_err().code(), "unknown_pack");
+    }
+}

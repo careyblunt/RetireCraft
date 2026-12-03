@@ -269,3 +269,14 @@ fn pack_state_is_shareable_and_effects_change_nothing() {
     assert_eq!(before, format!("{state:?}"));
     assert!(rules.state_view(&state).is_empty());
 }
+
+/// The targets and conversion pairs the pack gives without a plan are the ones a prepared run's rules give (#106).
+#[test]
+fn the_targets_and_conversion_pairs_without_a_plan_are_the_prepared_rules_own() {
+    let pack = FlatPack::new();
+    let rules = rules_at(&pack, 0.3);
+    let year = *figures(&pack).known.keys().next().unwrap_or_else(|| panic!("a known year"));
+    assert_eq!(pack.targets(year), rules.targets());
+    assert_eq!(pack.conversion_pairs(year), rules.conversions());
+    assert!(!rules.targets().is_empty() && !rules.conversions().is_empty(), "the comparison is of something");
+}

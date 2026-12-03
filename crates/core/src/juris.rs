@@ -334,6 +334,21 @@ pub trait Jurisdiction: Send + Sync {
     fn property_schema(&self) -> Vec<FieldSpec> {
         Vec::new()
     }
+    /// The bands and allowances a drawdown phase or conversion may fill in the tax year starting
+    /// in `tax_year` (§7.4, #106), without a plan, so a form can offer them before a run. The
+    /// pack's `Rules::targets` gives the same list, built by the same function. Empty, the
+    /// default, for none.
+    fn targets(&self, tax_year: i32) -> Vec<TargetSpec> {
+        let _ = tax_year;
+        Vec::new()
+    }
+    /// The conversions the pack allows in the tax year starting in `tax_year` (§7.8, #106),
+    /// without a plan: the same list as `Rules::conversions`, built by the same function. Empty,
+    /// the default, for none.
+    fn conversion_pairs(&self, tax_year: i32) -> Vec<ConversionSpec> {
+        let _ = tax_year;
+        Vec::new()
+    }
     /// Dated ages the law sets for each person, for the timeline (§5.9). Pure; reads births and
     /// figures only.
     fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone>;
