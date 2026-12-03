@@ -419,7 +419,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: import::IMPORT_HISTORY,
-        description: "Read a returns history from a CSV file (year, stocks, bonds, inflation; rates as fractions) and give it back checked, in the shape `backtest` takes. Nothing is saved.",
+        description: "Read a returns history from a CSV file (year, stocks, bonds, inflation; rates as fractions) and give it back checked: `{history: {source, years}, first_year, last_year, count}`, where `history` is passed to `backtest` as its `history` unchanged. Nothing is saved.",
         schema: import::import_history_schema,
         run: import::import_history,
     },

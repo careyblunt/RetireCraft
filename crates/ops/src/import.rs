@@ -1,8 +1,9 @@
 //! `import_history` (docs/07 §9.2, §7.5): the one import at 1.0, a returns history from a CSV file for back-testing.
 //!
 //! The file is read by the store's decoder, with its size cap and its errors that name a line and a column and never
-//! the value found, and the series is checked as the core checks one (`History::new`). The result is the series, in
-//! the shape `backtest` takes as its `history`; nothing is saved, and the household is not touched. The path is the
+//! the value found, and the series is checked as the core checks one (`History::new`). The result is
+//! `{history: {source, years}, first_year, last_year, count}`: `history` is what `backtest` takes as its `history`,
+//! passed on as it is; nothing is saved, and the household is not touched. The path is the
 //! caller's to resolve and to check against its roots (§9.4): this operation reads the one it is given.
 
 use std::path::{Path, PathBuf};
@@ -58,9 +59,9 @@ pub fn import_history(_: &Session, args: Value, _: Option<&RunControl>) -> Resul
     let history = History::new(source.unwrap_or(named), years).map_err(|issue| OpError::Invalid(vec![issue]))?;
     let first = history.years().first().map(|y| y.year);
     let last = history.years().last().map(|y| y.year);
+    // `history` is what `backtest` takes as its `history`, as it is: the summary sits beside it, not in it.
     Ok(json!({
-        "source": history.source(),
-        "years": history.years(),
+        "history": {"source": history.source(), "years": history.years()},
         "first_year": first,
         "last_year": last,
         "count": history.years().len(),
