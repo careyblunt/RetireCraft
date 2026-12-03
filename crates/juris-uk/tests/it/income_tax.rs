@@ -420,3 +420,36 @@ fn hostile_amounts_give_a_tax_never_a_panic() {
         }
     }
 }
+
+#[test]
+fn marriage_allowance_is_not_applied_in_a_year_it_would_cost_the_couple_more() {
+    // Orchestrator ruling on #107: the election applies only when it doesn't raise the couple's
+    // tax. "a" has £12,000: with the transfer their allowance is £11,310, so they would pay £690 ×
+    // 20% = £138. "b" earns £13,000 and owes £430 × 20% = £86, so the reduction is capped at £86
+    // (§9 Q29c). The transfer would cost £138 − £86 = £52 more, so it is not applied: "a" pays
+    // nothing on £12,000 and "b" pays £86.
+    let r = rules("eng", &["a", "b"], json!({ "marriage_allowance_from": "a" })).unwrap();
+    let state = r.initial_state();
+    let alive = ids(&["a", "b"]);
+    let c = ctx("eng", &alive, &state, 1.0);
+    let parts = income(&[("a", Character::PensionTaxable, 12_000.0), ("b", Character::Earnings, 13_000.0)]);
+    close(r.tax(&c, &parts).total, 86.0);
+    let end = r.end_period(&c, &[], &parts);
+    let warning = end.warnings.iter().find(|w| w.code == "uk.marriage_allowance_not_applied").unwrap();
+    assert_eq!(warning.person.as_deref(), Some("a"));
+    assert_eq!(warning.data["reason"], json!("would_cost_more"));
+    close(warning.data["over_by"].as_f64().unwrap(), 52.0);
+
+    // So the couple's tax never falls as the giver's income rises, whatever the receiver owes.
+    for receiver in [12_800.0, 13_000.0, 13_500.0, 30_000.0] {
+        let mut last = 0.0;
+        let mut x = 10_000.0;
+        while x <= 14_000.0 {
+            let parts = income(&[("a", Character::PensionTaxable, x), ("b", Character::Earnings, receiver)]);
+            let tax = r.tax(&c, &parts).total;
+            assert!(tax + 1e-9 >= last, "receiver {receiver}: tax falls at {x}: {last} to {tax}");
+            last = tax;
+            x += 7.0;
+        }
+    }
+}

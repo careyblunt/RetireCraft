@@ -357,7 +357,7 @@ fn person(
 
     // Step 5: the allowance against NSND first, then property, savings and dividends (§2.8,
     // §9 Q12). From 2027/28 s.25(3A) puts NSND other than property first and leaves the rest to
-    // the least-tax rule (§2.11 step 5); the pack keeps Q12's fixed order for the rest too.
+    // the least-tax rule (§2.11 step 5); the pack keeps Q12's fixed order for the rest too (listed in uk.md §10).
     let mut left = allowance;
     let mut take = |t: &mut Trace, part: Lin| {
         let used = t.min(part, left);
@@ -477,6 +477,11 @@ pub enum MarriageOutcome {
         /// By how much.
         over: f64,
     },
+    /// Not applied: the giver's tax would rise by more than the receiver's falls, by this much.
+    WouldCostMore {
+        /// By how much the couple's tax would rise.
+        extra: f64,
+    },
 }
 
 /// The household's tax for the year.
@@ -534,26 +539,33 @@ fn household_with(
         } else if !receiver_ok {
             MarriageOutcome::ReceiverAboveBasicRate { over: receiver_over }
         } else {
-            if !m.receiver_dies
-                && let Some(slot) = people.get_mut(m.giver)
-            {
-                *slot = compute(t, m.giver, giver_income, f.ma_amount);
-            }
-            let mut reduction = 0.0;
-            if let Some(r) = people.get_mut(m.receiver) {
-                // A Step 6 reduction, limited to the tax due (§2.3, §9 Q29c).
-                let relief = t.min(Lin::fixed(f.ma_amount * f.ma_rate), r.tax);
-                r.tax = r.tax - relief;
-                reduction = relief.v;
-                if mode.lines {
-                    r.lines.push(Line {
-                        label: "Marriage Allowance tax reduction",
-                        base: f.ma_amount,
-                        amount: -relief.v,
-                    });
+            // The giver with their allowance cut (s.55B(6)), unless the receiver dies in the year
+            // (s.55B(7)), and the receiver's Step 6 reduction, limited to the tax due (§2.3,
+            // §9 Q29c).
+            let giver_after =
+                if m.receiver_dies { giver.clone() } else { compute(t, m.giver, giver_income, f.ma_amount) };
+            let relief = t.min(Lin::fixed(f.ma_amount * f.ma_rate), receiver.tax);
+            // Orchestrator ruling on #107: a couple keeps the election only in a year it doesn't
+            // raise their tax; otherwise it is not applied.
+            let extra = (giver_after.tax - giver.tax) - relief;
+            if t.above(extra, ZERO) {
+                MarriageOutcome::WouldCostMore { extra: extra.v }
+            } else {
+                if let Some(slot) = people.get_mut(m.giver) {
+                    *slot = giver_after;
                 }
+                if let Some(r) = people.get_mut(m.receiver) {
+                    r.tax = r.tax - relief;
+                    if mode.lines {
+                        r.lines.push(Line {
+                            label: "Marriage Allowance tax reduction",
+                            base: f.ma_amount,
+                            amount: -relief.v,
+                        });
+                    }
+                }
+                MarriageOutcome::Applied { reduction: relief.v }
             }
-            MarriageOutcome::Applied { reduction }
         });
     }
     let total = people.iter().fold(ZERO, |acc, p| acc + p.tax);

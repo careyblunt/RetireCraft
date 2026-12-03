@@ -937,6 +937,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - Accumulation units and notional distributions in a general investment account (§14.2).
 - The Pension Tax Allowance, unless enacted (§2.10, §9 Q13).
 - The allocation of the personal allowance and other allowances that gives the least tax in 2026/27 (ITA 2007 s.25(2)): the pack uses a fixed order, non-savings and non-dividend income, then savings, then dividends (§2.8, §9 Q12).
+- From 2027/28, the least-tax allocation among property, savings and dividends once non-property NSND has taken what it can (s.25(3A); §2.11 step 5): the pack keeps the fixed order, property, then savings, then dividends (§9 Q12; Orchestrator ruling on #107).
 - Scottish bands for 2027/28 and later, which are not published: the pack holds the higher, advanced and top limits flat and indexes the rest (§2.7, §9 Q4).
 
 **National Insurance**

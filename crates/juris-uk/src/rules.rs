@@ -457,6 +457,8 @@ impl Rules for UkRules {
                 MarriageOutcome::ReceiverAboveBasicRate { over } => {
                     Some((m.receiver, "receiver_above_basic_rate", over))
                 }
+                // The couple's tax would rise by this much (Orchestrator ruling on #107).
+                MarriageOutcome::WouldCostMore { extra } => Some((m.giver, "would_cost_more", extra)),
             };
             if let Some((who, reason, over)) = reason {
                 warnings.push(at(
