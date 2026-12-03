@@ -117,10 +117,24 @@ fn frozen_thresholds_hold_to_2030_31_and_then_index_rounded_up_to_their_step() {
 }
 
 #[test]
-fn a_scenario_that_holds_the_freeze_never_indexes() {
+fn a_scenario_that_holds_the_freeze_holds_only_what_the_law_indexes() {
     let b = book(true);
     assert_eq!(b.get(2040, "personal_allowance"), b.get(2026, "personal_allowance"));
-    assert_eq!(b.get(2040, "scottish_basic_threshold"), b.get(2026, "scottish_basic_threshold"));
+    // uk.md §2.7: the Scottish limits are indexed by the pack, not frozen by statute.
+    assert!(b.get(2040, "scottish_basic_threshold") > b.get(2026, "scottish_basic_threshold"));
+}
+
+#[test]
+fn the_higher_rate_limit_follows_an_edited_personal_allowance_and_is_not_edited_itself() {
+    let pack = UkPack::new();
+    let text = r#"{ "years": { "2026": { "revision": 1, "personal_allowance": 13000 } } }"#;
+    let (timeline, _) = figures_timeline(pack.figures(), &overrides(&pack, text)).unwrap();
+    let edited = Book::new(&timeline, |_| 1.0, false, 2026).unwrap();
+    let built = book(false);
+    assert!(edited.get(2026, "higher_rate_limit") > built.get(2026, "higher_rate_limit"));
+    let text = r#"{ "years": { "2026": { "revision": 1, "higher_rate_limit": 130000 } } }"#;
+    let issues = pack.figures().parse_overrides(text).unwrap_err();
+    assert!(issues.iter().any(|i| i.code == "uk.derived_figure"), "{issues:?}");
 }
 
 #[test]

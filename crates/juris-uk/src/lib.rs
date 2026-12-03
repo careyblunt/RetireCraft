@@ -18,7 +18,7 @@ pub mod rules;
 use std::collections::BTreeMap;
 
 use retirecraft_core::model::account::Role;
-use retirecraft_core::model::plan::Plan;
+use retirecraft_core::model::plan::{Plan, PlanAccount};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::{
     EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec, Milestone,
@@ -154,17 +154,35 @@ impl UkPack {
     /// What the skeleton does not compute, said once for the run (AGENTS.md rule 15).
     fn run_warnings(plan: &Plan, milestones: &[Milestone]) -> Vec<Warning> {
         let warning = |code, person, data| Warning { code, period: None, person, account: None, data };
+        // The data holds codes, not English, so a catalogue can name each part (R14).
         let mut out =
-            vec![warning("uk.tax_not_computed", None, json!({ "not_computed": ["income tax", "capital gains tax"] }))];
+            vec![warning("uk.tax_not_computed", None, json!({ "not_computed": ["income_tax", "capital_gains_tax"] }))];
         if plan.accounts.iter().any(|a| a.account.role == Role::PreTaxPension) {
             out.push(warning(
                 "uk.pension_rules_not_applied",
                 None,
                 json!({ "not_applied": [
-                    "tax-free cash", "lump sum allowances", "money purchase annual allowance",
-                    "contribution relief and limits", "annual allowance"
+                    "tax_free_cash", "lump_sum_allowances", "money_purchase_annual_allowance",
+                    "contribution_relief_and_limits", "annual_allowance"
                 ] }),
             ));
+        }
+        // Contributions are credited as asked: no ISA subscription limit (uk.md §13.1) and no
+        // Lifetime ISA bonus or limit (§13.3) yet.
+        let asks = |a: &PlanAccount| {
+            !a.policy.contributions.is_empty() || !a.policy.one_time.is_empty() || a.policy.employer.is_some()
+        };
+        if plan.accounts.iter().any(asks) {
+            out.push(warning(
+                "uk.contribution_rules_not_applied",
+                None,
+                json!({ "not_applied": ["isa_annual_limit", "lifetime_isa_bonus", "lifetime_isa_limits"] }),
+            ));
+        }
+        // R18: the scenario assumes frozen thresholds stay frozen after the freeze in law ends
+        // (uk.md §2.12).
+        if held_after_freeze(plan) {
+            out.push(warning("uk.thresholds_held_after_freeze", None, json!({})));
         }
         for e in &plan.entitlements {
             out.push(warning(

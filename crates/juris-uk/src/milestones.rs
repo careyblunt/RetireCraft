@@ -34,19 +34,46 @@ fn iso(d: Date) -> String {
     format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
 }
 
-/// Whether someone born on `birth` has reached normal minimum pension age in `month`, by the age in
-/// force in that month's tax year (uk.md §3.1; law starting on 6 April applies from 1 April, §1
-/// point 2). An age is reached in the birthday month (§9 Q11).
-pub fn pension_open(birth: Date, month: YearMonth, book: &Book) -> bool {
-    let age = book.get(FISCAL.tax_year_of(month), "normal_minimum_pension_age").unwrap_or(f64::INFINITY);
-    let whole = if age.is_finite() && age >= 0.0 { age.ceil().min(f64::from(u8::MAX)) as u8 } else { u8::MAX };
-    birth.month_reaching_age(whole).is_some_and(|reached| month >= reached)
+/// The normal minimum pension age in force in tax year `year` (uk.md §3.1), in whole years.
+fn nmpa(book: &Book, year: i32) -> u8 {
+    let age = book.get(year, "normal_minimum_pension_age").unwrap_or(f64::INFINITY);
+    if age.is_finite() && age >= 0.0 { age.ceil().min(f64::from(u8::MAX)) as u8 } else { u8::MAX }
 }
 
-/// Whether a Lifetime ISA holder born on `birth` can withdraw without the charge in `month`: from
-/// the 60th birthday (uk.md §13.3, [S94 para 4(1)]).
-pub fn lisa_open(birth: Date, month: YearMonth) -> bool {
-    birth.month_reaching_age(60).is_some_and(|reached| month >= reached)
+/// Whether someone born on `birth` has reached normal minimum pension age in `month`, by the age in
+/// force in that month's tax year: the day-level fact a milestone records (uk.md §3.1). An age is
+/// reached in the birthday month (§9 Q11), and law starting on 6 April applies from that April
+/// (§1 point 2). So someone born 1–5 April 1973, whose 55th birthday falls on 1–5 April 2028,
+/// meets the age of 57 in force from the 2028/29 tax year and never has access at 55.
+pub fn pension_open(birth: Date, month: YearMonth, book: &Book) -> bool {
+    birth.month_reaching_age(nmpa(book, FISCAL.tax_year_of(month))).is_some_and(|reached| month >= reached)
+}
+
+/// The date a period starting in `start` begins: 6 April for a tax year (uk.md §1), the 1st of the
+/// month for a stub that starts in another month.
+pub fn period_start_date(start: YearMonth) -> Date {
+    Date { year: start.year, month: start.month, day: if start.month == FISCAL.start_month { 6 } else { 1 } }
+}
+
+/// Whether someone born on `birth` has reached `age` by `start`, the first day of a period.
+fn reached_by(birth: Date, age: u8, start: Date) -> bool {
+    birth.year.checked_add(i32::from(age)).and_then(|y| birth.anniversary(y)).is_some_and(|day| day <= start)
+}
+
+/// Whether a workplace pension or SIPP is open for the whole period that starts in `start`
+/// (Orchestrator ruling on #101, recorded in uk.md §1): the owner has reached the age in force for
+/// the period's tax year by the day it starts. An opening takes effect from the first period that
+/// starts on or after the birthday, and the April 2028 closure from the 2028/29 tax year, so access
+/// is never earlier than the law allows and can be up to a year later (uk.md §10).
+pub fn pension_open_for_period(birth: Date, start: YearMonth, book: &Book) -> bool {
+    reached_by(birth, nmpa(book, FISCAL.tax_year_of(start)), period_start_date(start))
+}
+
+/// Whether a Lifetime ISA holder can withdraw without the charge for the whole period that starts
+/// in `start`: the 60th birthday is on or before its first day (uk.md §13.3, [S94 para 4(1)]; the
+/// same convention as [`pension_open_for_period`]).
+pub fn lisa_open_for_period(birth: Date, start: YearMonth) -> bool {
+    reached_by(birth, 60, period_start_date(start))
 }
 
 /// A date `months` after `date`, on the same day, or the last day of that month where it has no
@@ -134,22 +161,36 @@ fn min_pension_age(who: &str, birth: Date, book: &Book) -> Vec<Milestone> {
             open = now;
         }
     }
-    let age_in = |month: YearMonth| book.get(FISCAL.tax_year_of(month), "normal_minimum_pension_age").unwrap_or(0.0);
+    let age_in = |month: YearMonth| nmpa(book, FISCAL.tax_year_of(month));
     let birthday = |month: YearMonth| birth.anniversary(month.year).unwrap_or(birth);
-    let base_age = book.get(i32::MIN, "normal_minimum_pension_age").unwrap_or(0.0);
     let Some(((first, _), later)) = transitions.split_first() else { return Vec::new() };
-    let rises = age_in(*first) != base_age || !later.is_empty();
-    let note = if rises { " (the minimum pension age rises on 6 April 2028, a change already in law)" } else { "" };
+    // Before 6 April 2010 the age was 50 (s.279(1)(a)(i)), which uk.md does not cover: someone who
+    // reached 55 before then has no milestone to show.
+    if *first < (YearMonth { year: 2010, month: FISCAL.start_month }) {
+        return Vec::new();
+    }
+    // The tax year a scheduled change raises the age, from the figures, not written in.
+    let last = later.last().map_or(*first, |(month, _)| *month);
+    let rise = (2011..=FISCAL.tax_year_of(last)).rev().find(|y| nmpa(book, *y) > nmpa(book, y.saturating_sub(1)));
+    let note = match rise {
+        Some(y) if !later.is_empty() || age_in(*first) != nmpa(book, y.saturating_sub(1)) => format!(
+            " (the minimum pension age rises to {} on {}, a change already in law)",
+            nmpa(book, y),
+            iso(period_start_date(FISCAL.start_of(y)))
+        ),
+        _ => String::new(),
+    };
+    let access = "; pension access opens from the first tax year that starts on or after this date";
     let changes: Vec<MilestoneChange> = later
         .iter()
         .map(|(month, opens)| MilestoneChange {
             when: *month,
             label: if *opens {
-                format!("Pension access opens again at {}, on {}", age_in(*month), iso(birthday(*month)))
+                format!("Minimum pension age {} reached on {}{access}", age_in(*month), iso(birthday(*month)))
             } else {
                 format!(
-                    "Pension access closes on {:04}-04-06: the minimum pension age rises to {}",
-                    month.year,
+                    "Pension access closes from the tax year starting {}: the minimum pension age rises to {}",
+                    iso(period_start_date(*month)),
                     age_in(*month)
                 )
             },
@@ -159,7 +200,7 @@ fn min_pension_age(who: &str, birth: Date, book: &Book) -> Vec<Milestone> {
         who: who.to_owned(),
         code: MIN_PENSION_AGE.to_owned(),
         when: *first,
-        label: format!("Minimum pension age {}, reached on {}{note}", age_in(*first), iso(birthday(*first))),
+        label: format!("Minimum pension age {}, reached on {}{access}{note}", age_in(*first), iso(birthday(*first))),
         citation: citation.clone(),
         changes,
     }];
@@ -169,7 +210,11 @@ fn min_pension_age(who: &str, birth: Date, book: &Book) -> Vec<Milestone> {
             who: who.to_owned(),
             code: MIN_PENSION_AGE.to_owned(),
             when: *month,
-            label: format!("Minimum pension age {}, reached on {}{note}", age_in(*month), iso(birthday(*month))),
+            label: format!(
+                "Minimum pension age {}, reached on {}{access}{note}",
+                age_in(*month),
+                iso(birthday(*month))
+            ),
             citation,
             changes: Vec::new(),
         });

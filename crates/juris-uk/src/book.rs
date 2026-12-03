@@ -36,7 +36,7 @@ impl Book {
     /// The book from `timeline`'s first known year through `through`. `growth(y)` is how much
     /// prices rise from the start of tax year `y − 1` to the start of `y`. With `held`, the
     /// scenario assumes frozen thresholds stay frozen when the freeze in law ends (uk.md §2.12), so
-    /// nothing is indexed.
+    /// no statutory figure is indexed; figures the pack indexes still are.
     ///
     /// # Errors
     /// No known year, or a known year whose figures the pack can't read.
@@ -72,13 +72,16 @@ impl Book {
         let mut years: BTreeMap<i32, BTreeMap<String, f64>> = BTreeMap::new();
         let mut previous: Option<BTreeMap<String, f64>> = None;
         for year in first..=through {
-            let values = match (known.get(&year), previous.take()) {
+            let mut values = match (known.get(&year), previous.take()) {
                 (Some(values), _) => values.clone(),
                 (None, Some(mut values)) => {
-                    let factor = if held { 1.0 } else { growth(year) };
+                    // `held` freezes only the thresholds the law indexes (uk.md §2.12); a figure the
+                    // pack itself indexes, such as a Scottish band, keeps rising with prices.
+                    let factor = growth(year);
                     for f in FIGURES {
                         let Some(v) = values.get_mut(f.id) else { continue };
                         match f.indexing {
+                            Indexing::Statutory(_) if held => {}
                             Indexing::Statutory(step) => *v = round_up(*v, factor, step),
                             Indexing::Pack => *v *= factor,
                             Indexing::Never | Indexing::HigherRateLimit => {}
@@ -90,17 +93,17 @@ impl Book {
                             values.insert(change.figure.clone(), n);
                         }
                     }
-                    // ITA 2007 s.10(5A): twice the personal allowance plus the taper threshold
-                    // (uk.md §2.6, §2.12).
-                    if let (Some(pa), Some(taper)) =
-                        (values.get("personal_allowance").copied(), values.get("taper_threshold").copied())
-                    {
-                        values.insert("higher_rate_limit".to_owned(), 2.0 * pa + taper);
-                    }
                     values
                 }
                 (None, None) => BTreeMap::new(),
             };
+            // ITA 2007 s.10(5A): twice the personal allowance plus the taper threshold (uk.md
+            // §2.6, §2.12), in every year, so an edited personal allowance moves it.
+            if let (Some(pa), Some(taper)) =
+                (values.get("personal_allowance").copied(), values.get("taper_threshold").copied())
+            {
+                values.insert("higher_rate_limit".to_owned(), 2.0 * pa + taper);
+            }
             previous = Some(values.clone());
             years.insert(year, values);
         }

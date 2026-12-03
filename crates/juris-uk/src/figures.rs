@@ -433,6 +433,13 @@ fn read_changes(data: &PackData, path: &str) -> Result<(u32, BTreeMap<String, f6
     };
     let mut changes = BTreeMap::new();
     for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "revision") {
+        // ITA 2007 s.10(5A) sets the higher rate limit from the personal allowance and the taper
+        // threshold (uk.md §2.6): an edit to it would be overwritten, so it is refused.
+        if figure(key).is_some_and(|f| f.indexing == HigherRateLimit) {
+            let message = format!("`{key}` is derived from the personal allowance and taper threshold");
+            issues.push(issue("derived_figure", &child(path, key), message));
+            continue;
+        }
         match check_value(key, value, &child(path, key)) {
             Ok(n) => {
                 changes.insert(key.clone(), n);

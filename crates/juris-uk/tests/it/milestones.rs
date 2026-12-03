@@ -166,20 +166,36 @@ fn access_by_year(
         .collect()
 }
 
-fn tax_year_of(month: YearMonth) -> i32 {
-    if month.month >= 4 { month.year } else { month.year - 1 }
+/// The tax year of the first period that starts on or after `day`: the period from which a
+/// day-level milestone changes access (uk.md §1, whole-period access).
+fn first_period_from(day: Date) -> i32 {
+    if day <= date(day.year, 4, 6) { day.year } else { day.year + 1 }
 }
 
 #[test]
-fn pension_access_changes_in_the_periods_its_milestones_name() {
-    for birth in [date(1960, 6, 15), date(1972, 6, 10), date(1972, 2, 10), date(1975, 1, 20)] {
+fn pension_access_changes_at_the_first_period_starting_on_or_after_each_milestone() {
+    let births = [
+        date(1960, 6, 15),
+        date(1972, 6, 10),
+        date(1972, 2, 10),
+        date(1971, 8, 1),
+        date(1975, 1, 20),
+        date(1973, 4, 3),
+    ];
+    for birth in births {
         let all = milestones_of(&[("a", birth)], &[]);
         let first = find(&all, "a", "uk.min_pension_age")[0];
-        let mut expected: Vec<i32> = vec![tax_year_of(first.when)];
-        expected.extend(first.changes.iter().map(|c| tax_year_of(c.when)));
+        let opening = |when: YearMonth| birth.anniversary(when.year).unwrap();
+        // The first milestone opens access; its changes close it on 6 April of the rise, then
+        // reopen it on a birthday.
+        let mut expected: Vec<i32> = vec![first_period_from(opening(first.when))];
+        for (i, c) in first.changes.iter().enumerate() {
+            let day = if i % 2 == 0 { date(c.when.year, 4, 6) } else { opening(c.when) };
+            expected.push(first_period_from(day));
+        }
         let years = access_by_year(&[("a", birth)], "a", "uk.dc_workplace", 2010..=2040);
         let changed: Vec<i32> = years.windows(2).filter(|w| w[0].1 != w[1].1).map(|w| w[1].0).collect();
-        // Two changes in one tax year cancel at period level; the milestone notes both.
+        // An opening and a closure that fall in the same period cancel; the milestone notes both.
         let mut noted = expected.clone();
         noted.dedup();
         let cancelled: Vec<i32> =
@@ -191,10 +207,20 @@ fn pension_access_changes_in_the_periods_its_milestones_name() {
 }
 
 #[test]
-fn a_lifetime_isa_is_charged_before_60_and_open_from_then() {
+fn someone_55_on_1_to_5_april_2028_waits_for_57() {
+    // uk.md §1 point 2: the age of 57 applies from the 2028/29 tax year, which starts on 6 April.
+    let birth = date(1973, 4, 3);
+    let m =
+        find(&milestones_of(&[("a", birth)], &[]), "a", "uk.min_pension_age").into_iter().cloned().collect::<Vec<_>>();
+    assert_eq!(m.len(), 1);
+    assert_eq!(Some(m[0].when), birth.month_reaching_age(57));
+}
+
+#[test]
+fn a_lifetime_isa_is_charged_until_the_first_period_after_60() {
     let birth = date(1970, 9, 1);
     let years = access_by_year(&[("a", birth)], "a", "uk.lifetime_isa", 2025..=2032);
-    let turn = tax_year_of(birth.month_reaching_age(60).unwrap());
+    let turn = first_period_from(birth.anniversary(2030).unwrap());
     for (year, access) in years {
         if year < turn {
             assert!(matches!(access, Access::Penalised { rate } if rate > 0.0), "{year}: {access:?}");
@@ -213,4 +239,6 @@ fn someone_born_before_the_table_has_reached_state_pension_age_at_the_plan_s_sta
         assert_eq!(spa.len(), 1, "{who}");
         assert_eq!(spa[0].when, crate::fixture::START, "{who}");
     }
+    // 55 before 6 April 2010, when the age was 50: no minimum pension age milestone.
+    assert!(find(&all, "a", "uk.min_pension_age").is_empty());
 }

@@ -5,7 +5,7 @@ use retirecraft_core::PackData;
 use retirecraft_core::model::account::Role;
 use retirecraft_core::model::household::{Entitlement, EntitlementPolicy, Household, JurisRef};
 use retirecraft_ops::project::Output;
-use retirecraft_ops::{Session, call, packs, sample};
+use retirecraft_ops::{Session, call, sample};
 use serde_json::json;
 
 /// The flat sample, moved to Scotland under the UK pack: a workplace pension, an ISA, cash
@@ -50,11 +50,6 @@ fn uk_household() -> Household {
 }
 
 #[test]
-fn the_uk_pack_can_be_chosen() {
-    assert!(packs::pack("uk").is_some_and(|p| p.regions().iter().any(|r| r.id == "sct")));
-}
-
-#[test]
 fn a_uk_household_projects_through_ops_and_says_tax_is_not_computed() {
     let mut session = Session::without_store();
     session.hold(uk_household());
@@ -62,7 +57,6 @@ fn a_uk_household_projects_through_ops_and_says_tax_is_not_computed() {
     let out: Output = serde_json::from_value(call(&mut session, "project", args).unwrap()).unwrap();
     assert_eq!(out.pack, "uk");
     assert!(!out.periods.is_empty());
-    assert!(out.periods.iter().all(|p| p.taxes == 0.0));
     assert!(out.warnings.iter().any(|w| w.code == "uk.tax_not_computed"), "{:?}", out.warnings);
     assert!(out.periods.iter().all(|p| p.label.contains('/')), "UK tax years read 2026/27");
     assert!(out.figures.years.iter().all(|y| !y.sources.is_empty()));

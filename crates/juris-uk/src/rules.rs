@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::book::Book;
 use crate::kinds::{BENEFICIARY_DRAWDOWN, DC_WORKPLACE, LIFETIME_ISA, SIPP};
-use crate::milestones::{lisa_open, pension_open};
+use crate::milestones::{lisa_open_for_period, pension_open_for_period};
 
 /// The pack keeps no state yet; this is the value its `PackState` wraps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,12 +55,6 @@ impl UkRules {
     /// Rules from the run's figures, each person's date of birth, and the run-level warnings.
     pub fn new(book: Book, births: BTreeMap<PersonId, Date>, warnings: Vec<Warning>) -> Self {
         Self { book, births, warnings }
-    }
-
-    /// The last month of the period: access is decided by where the period ends, so a period in
-    /// which an age is reached is open (uk.md §1 point 3, §9 Q11).
-    fn last_month(ctx: &PeriodCtx) -> retirecraft_core::YearMonth {
-        ctx.end.add_months(-1)
     }
 }
 
@@ -111,22 +105,23 @@ impl Rules for UkRules {
         Vec::new()
     }
 
-    /// A workplace pension or SIPP is closed until normal minimum pension age in force for the
-    /// period, and can close again when that age rises (uk.md §3.1, Appendix E case 8). A Lifetime
-    /// ISA withdrawal before the 60th birthday bears the withdrawal charge (uk.md §13.3). The
-    /// rule that funds designated before 6 April 2028 keep paying (§9 Q7) comes with #76.
+    /// Access is open for a period only if it is open for the whole period (uk.md §1): decided
+    /// on the day the period starts. A workplace pension or SIPP is closed until the owner has
+    /// reached the normal minimum pension age in force for the period, and closes again when that
+    /// age rises (uk.md §3.1, Appendix E case 8). A Lifetime ISA withdrawal bears the withdrawal
+    /// charge until a period that starts on or after the 60th birthday (uk.md §13.3). The rule
+    /// that funds designated before 6 April 2028 keep paying (§9 Q7) comes with #76.
     fn access(&self, ctx: &PeriodCtx, acct: &AccountView) -> Access {
         let Some(birth) = self.births.get(acct.owner).copied() else { return Access::Open };
-        let month = Self::last_month(ctx);
         match acct.kind.as_str() {
             DC_WORKPLACE | SIPP => {
-                if pension_open(birth, month, &self.book) {
+                if pension_open_for_period(birth, ctx.start, &self.book) {
                     Access::Open
                 } else {
                     Access::Closed
                 }
             }
-            LIFETIME_ISA if !lisa_open(birth, month) => {
+            LIFETIME_ISA if !lisa_open_for_period(birth, ctx.start) => {
                 Access::Penalised { rate: self.book.get(ctx.tax_year, "lifetime_isa_withdrawal_charge").unwrap_or(0.0) }
             }
             _ => Access::Open,
@@ -136,8 +131,9 @@ impl Rules for UkRules {
     /// Minimal (#76, #77): a pension withdrawal is all taxable pension income, with no tax-free
     /// cash yet; a beneficiary's drawdown from a member who died under 75 is tax-free (uk.md §6.2).
     /// An ISA or cash withdrawal is not income (§13.1, §16.1). A general investment account's
-    /// withdrawal realises a gain at average cost (§14.2): X × (1 − B/V).
-    fn characterise(&self, _ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts {
+    /// withdrawal realises a gain at average cost (§14.2): X × (1 − B/V); with no basis no gain is
+    /// worked out and the pack warns (`uk.gia_basis_missing`), as for a property sale.
+    fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts {
         let owner = acct.owner;
         match acct.role {
             Role::PreTaxPension => {
@@ -149,11 +145,24 @@ impl Rules for UkRules {
             Role::Taxable => {
                 let gain_share = match acct.cost_basis {
                     Some(basis) if acct.balance > 0.0 => 1.0 - basis / acct.balance,
-                    Some(_) => 0.0,
-                    None => 1.0,
+                    Some(_) | None => 0.0,
                 };
                 let gain = gross * gain_share.min(1.0);
-                parts_for(owner, &[(Character::RealisedGain, gain), (Character::TaxFree, (gross - gain).max(0.0))])
+                // On a loss the gain is negative; the part paid back tax-free is never more than
+                // what was withdrawn.
+                let mut parts = parts_for(
+                    owner,
+                    &[(Character::RealisedGain, gain), (Character::TaxFree, (gross - gain).clamp(0.0, gross.max(0.0)))],
+                );
+                // No basis, no gain worked out, as for a property sale.
+                if acct.cost_basis.is_none() && gross > 0.0 {
+                    parts.warnings.push(Warning {
+                        period: Some(ctx.period),
+                        account: Some(acct.id.clone()),
+                        ..warning("uk.gia_basis_missing", Some(owner.clone()), json!({}))
+                    });
+                }
+                parts
             }
             _ => parts_for(owner, &[(Character::TaxFree, gross)]),
         }
