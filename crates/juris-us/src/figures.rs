@@ -45,6 +45,14 @@ pub enum Indexing {
     Unrounded,
     /// Fixed in the statute: never indexed.
     Fixed,
+    /// Set by the statute as a multiple of another figure, so a later year takes that figure,
+    /// once indexed, times `by`.
+    Scaled {
+        /// The figure it follows.
+        of: &'static str,
+        /// The multiple.
+        by: f64,
+    },
 }
 
 /// What kind of value a figure is.
@@ -120,13 +128,15 @@ pub const FIGURES: &[FigureSpec] = &[
     FigureSpec { name: BRACKETS_JOINT, kind: Kind::Brackets, indexing: Indexing::Step(50.0) },
     FigureSpec { name: BRACKETS_SINGLE, kind: Kind::Brackets, indexing: Indexing::Step(25.0) },
     // §3.4: the standard deduction and the age addition step by $50 [S7 §63(c)(7); S5 §1(f)(7)(A)].
-    amount(STANDARD_DEDUCTION_JOINT, Indexing::Step(50.0)),
+    // The joint amount is 200% of the single one [S7 §63(c)(2)(A)].
+    amount(STANDARD_DEDUCTION_JOINT, Indexing::Scaled { of: STANDARD_DEDUCTION_SINGLE, by: 2.0 }),
     amount(STANDARD_DEDUCTION_SINGLE, Indexing::Step(50.0)),
     amount(AGE_ADDITION_MARRIED, Indexing::Step(50.0)),
     amount(AGE_ADDITION_UNMARRIED, Indexing::Step(50.0)),
     // §3.5: the gains limits step by $50 [S5 §1(j)(5)(C)].
     amount(GAINS_ZERO_TOP_JOINT, Indexing::Step(50.0)),
-    amount(GAINS_ZERO_TOP_SINGLE, Indexing::Step(50.0)),
+    // The single zero-rate limit is half the joint one [S5 §1(j)(5)(B)(i)(III)].
+    amount(GAINS_ZERO_TOP_SINGLE, Indexing::Scaled { of: GAINS_ZERO_TOP_JOINT, by: 0.5 }),
     amount(GAINS_FIFTEEN_TOP_JOINT, Indexing::Step(50.0)),
     amount(GAINS_FIFTEEN_TOP_SINGLE, Indexing::Step(50.0)),
     // §3.6: fixed in the statute, not indexed [S8]; ends from 2029 by a scheduled change.
@@ -359,14 +369,15 @@ impl YearFigures {
     }
 
     /// These figures carried `factor` of price rises on (§6.4): each indexed figure raised and
-    /// rounded down to its step, each fixed figure and every rate held.
+    /// rounded down to its step, each fixed figure and every rate held, and each scaled figure
+    /// set from the figure it follows once that is indexed.
     pub fn indexed(&self, factor: f64) -> Self {
         let index = |v: f64, indexing: Indexing| match indexing {
             Indexing::Step(step) => index_to(v, step, factor),
             Indexing::Unrounded => index_to(v, 0.0, factor),
-            Indexing::Fixed => v,
+            Indexing::Fixed | Indexing::Scaled { .. } => v,
         };
-        let values = FIGURES
+        let mut values: BTreeMap<&'static str, FigureVal> = FIGURES
             .iter()
             .filter_map(|spec| {
                 let value = match self.values.get(spec.name)? {
@@ -379,6 +390,13 @@ impl YearFigures {
                 Some((spec.name, value))
             })
             .collect();
+        for spec in FIGURES {
+            if let Indexing::Scaled { of, by } = spec.indexing
+                && let Some(FigureVal::Scalar(source)) = values.get(of).cloned()
+            {
+                values.insert(spec.name, FigureVal::Scalar(source * by));
+            }
+        }
         Self { values }
     }
 

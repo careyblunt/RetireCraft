@@ -6,9 +6,13 @@ use retirecraft_core::{Citation, Date};
 /// When part 1's sources (S1–S33) were read (us.md §0).
 const PART_1_READ: Date = Date { year: 2026, month: 12, day: 2 };
 
-/// When part 2's sources (S34–S88) were read: 2 or 3 December 2026 (us.md §0); the later date is
-/// given, since the source list doesn't say which.
+/// When part 2's sources (S34–S88) were read. us.md §0 says "on 2026-12-02 or 2026-12-03" and
+/// gives no date for each source, so the later date is used: no citation claims a reading before
+/// it happened.
 const PART_2_READ: Date = Date { year: 2026, month: 12, day: 3 };
+
+/// When the state research (#73) read S89–S140: 2026-12-03 (us.md §0).
+const STATE_RESEARCH_READ: Date = Date { year: 2026, month: 12, day: 3 };
 
 fn cite(document: &str, section: &str, url: &str, read: Date) -> Citation {
     Citation { document: document.to_owned(), section: section.to_owned(), url: Some(url.to_owned()), read }
@@ -74,6 +78,11 @@ pub fn s40(section: &str) -> Citation {
     cite("26 U.S.C. §414 (S40)", section, "https://www.law.cornell.edu/uscode/text/26/414", PART_2_READ)
 }
 
+/// S42: 26 U.S.C. §219, the IRA deduction.
+pub fn s42(section: &str) -> Citation {
+    cite("26 U.S.C. §219 (S42)", section, "https://www.law.cornell.edu/uscode/text/26/219", PART_2_READ)
+}
+
 /// S44: 26 U.S.C. §223(b), HSA limits.
 pub fn s44(section: &str) -> Citation {
     cite("26 U.S.C. §223 (S44)", section, "https://www.law.cornell.edu/uscode/text/26/223", PART_2_READ)
@@ -89,6 +98,11 @@ pub fn s54(section: &str) -> Citation {
     cite("42 U.S.C. §402 (S54)", section, "https://www.law.cornell.edu/uscode/text/42/402", PART_2_READ)
 }
 
+/// S57: 20 CFR 404.2(c)(4), attainment of age.
+pub fn s57(section: &str) -> Citation {
+    cite("20 CFR 404.2 (S57)", section, "https://www.ecfr.gov/current/title-20/section-404.2", PART_2_READ)
+}
+
 /// S59: 42 U.S.C. §426(a), Medicare entitlement.
 pub fn s59(section: &str) -> Citation {
     cite("42 U.S.C. §426 (S59)", section, "https://www.law.cornell.edu/uscode/text/42/426", PART_2_READ)
@@ -100,6 +114,18 @@ pub fn s121(section: &str) -> Citation {
         "New Jersey Division of Taxation, 2025 NJ-1040 instructions (S121)",
         section,
         "https://www.nj.gov/treasury/taxation/pdf/current/1040i.pdf",
-        PART_2_READ,
+        STATE_RESEARCH_READ,
     )
+}
+
+/// One citation for a rule two sources state together, as us.md cites it `[A; B]`: both documents
+/// and both sections, in order, with the first's link and the later reading date.
+pub fn both(first: Citation, second: Citation) -> Citation {
+    let read = if second.read > first.read { second.read } else { first.read };
+    Citation {
+        document: format!("{}; {}", first.document, second.document),
+        section: format!("{}; {}", first.section, second.section),
+        url: first.url,
+        read,
+    }
 }

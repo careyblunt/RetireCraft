@@ -126,3 +126,10 @@ pub fn joint() -> Value {
 pub fn single() -> Value {
     json!({ "filing_status": "single" })
 }
+
+/// The month of `code`'s milestone for a household of `who` alone.
+pub fn milestone_month(who: &Who, code: &str) -> YearMonth {
+    let who = Who { ..*who };
+    let plan = plan(&household(&[who], Some("ca"), Vec::new(), single()));
+    UsPack::new().milestones(&plan, &figures()).into_iter().find(|m| m.code == code).map(|m| m.when).unwrap()
+}

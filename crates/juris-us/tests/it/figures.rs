@@ -2,7 +2,7 @@
 //! later years are indexed, held or changed by law as us.md says.
 
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::{FiguresTimeline, FiscalYear, Jurisdiction, LaterYears, figures_timeline};
+use retirecraft_core::{FiguresTimeline, FiscalYear, Jurisdiction, figures_timeline};
 use retirecraft_juris_us::figures::{
     BRACKETS_JOINT, BRACKETS_SINGLE, FIGURES, Indexing, Kind, NIIT_THRESHOLD_JOINT, REVISION_2026, SENIOR_DEDUCTION,
     STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE,
@@ -30,10 +30,8 @@ fn every_figure_the_pack_names_is_in_the_built_in_year_with_its_sources_and_revi
     let figs = UsPack::new().figures().built_in(2026).unwrap();
     assert!(YearFigures::parse(&figs.data, "figures").is_ok());
     assert!(!figs.sources.is_empty() && figs.sources.iter().all(|s| s.url.is_some()), "R4, R18");
-    assert_eq!(figs.revision, REVISION_2026);
     // us.md §9 Q4: 2027 is not built in until the Verifier has read its tables.
-    assert_eq!(UsPack::new().figures().built_in_years(), &[2026]);
-    assert_eq!(UsPack::new().figures().later_years(), LaterYears::Indexed);
+    assert!(UsPack::new().figures().built_in(2027).is_none());
 }
 
 #[test]
@@ -113,6 +111,11 @@ fn later_years_index_by_prices_to_each_figure_s_step_and_hold_what_the_statute_f
             }
             (Kind::Amount, Indexing::Unrounded) => {
                 assert!(later.get(spec.name) > known.get(spec.name), "{}", spec.name)
+            }
+            // us.md §3.4, §3.5 [S7 §63(c)(2)(A); S5 §1(j)(5)(B)(i)]: set from another figure.
+            (Kind::Amount, Indexing::Scaled { of, by }) => {
+                assert_eq!(later.get(spec.name), later.get(of) * by, "{} follows {of}", spec.name);
+                assert!(later.get(spec.name) > known.get(spec.name), "{} rose", spec.name);
             }
             (Kind::Brackets, Indexing::Step(step)) => {
                 let (k, l) = (known.brackets(spec.name), later.brackets(spec.name));

@@ -107,14 +107,14 @@ pub fn milestones(plan: &Plan) -> Vec<Milestone> {
                 "us.age_50",
                 birth.month_reaching_age(50),
                 "Age 50: catch-up contributions are allowed for the whole year",
-                sources::s40("§414(v)(5)"),
+                sources::both(sources::s40("§414(v)(5)"), sources::s42("§219(b)(5)(B)")),
             ),
             milestone(
                 who,
                 "us.age_55",
                 birth.month_reaching_age(55),
                 "Age 55: the Rule of 55 for workplace plans, and the HSA catch-up for the whole year",
-                sources::s12("§72(t)(2)(A)(v)"),
+                sources::both(sources::s12("§72(t)(2)(A)(v)"), sources::s44("§223(b)(3)")),
             ),
             milestone(
                 who,
@@ -146,15 +146,21 @@ pub fn milestones(plan: &Plan) -> Vec<Milestone> {
                 "us.ss_earliest",
                 social_security_earliest(birth),
                 "The earliest month to claim Social Security",
-                sources::s56("§416(l)(2)"),
+                sources::both(sources::s56("§416(l)(2)"), sources::s57("§404.2(c)(4)")),
             ),
-            milestone(who, "us.medicare_65", birth.month_reaching_age(65), "Age 65: Medicare", sources::s59("§426(a)")),
+            milestone(
+                who,
+                "us.medicare_65",
+                birth.month_reaching_age(65),
+                "Age 65: Medicare",
+                sources::both(sources::s59("§426(a)"), sources::s44("§223(b)(7)")),
+            ),
             milestone(
                 who,
                 "us.full_retirement_age",
                 full_retirement_age_month(birth),
                 "Full retirement age for Social Security",
-                sources::s56("§416(l)"),
+                sources::both(sources::s56("§416(l)"), sources::s57("§404.2(c)(4)")),
             ),
             milestone(
                 who,
@@ -168,7 +174,7 @@ pub fn milestones(plan: &Plan) -> Vec<Milestone> {
                 "us.rmd_start",
                 rmd_first_year(birth).map(|year| YearMonth { year, month: 1 }),
                 rmd_label,
-                sources::s14("§401(a)(9)(C)(v)"),
+                sources::both(sources::s14("§401(a)(9)(C)(v)"), sources::s22("(b)")),
             ),
             in_new_jersey
                 .then(|| {

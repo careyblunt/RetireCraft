@@ -51,6 +51,9 @@ pub const ROTH_BASIS_UNKNOWN: &str = "us.roth_basis_unknown";
 /// only with a survivor).
 pub const NO_SURVIVOR: &str = "us.no_survivor";
 
+/// A property sold with no basis entered: its basis is taken as zero (us.md §13.2, §9 Q25).
+pub const PROPERTY_BASIS_UNKNOWN: &str = "us.property_basis_unknown";
+
 /// The filing status (us.md §2.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilingStatus {
@@ -89,6 +92,8 @@ pub struct UsEffects {
     pub single_from: Option<i32>,
     /// Roth basis used, by account.
     pub basis_used: Vec<(AccountId, f64)>,
+    /// Roth basis added by a contribution, by account.
+    pub basis_added: Vec<(AccountId, f64)>,
 }
 
 /// The rules for one plan.
@@ -161,20 +166,22 @@ impl UsRules {
         self.figures.get(&tax_year)
     }
 
-    /// Whether the owner has reached 59½ by the end of the period (us.md §1.2, §4.3): one answer
-    /// for the whole period, as `access` gives.
+    /// Whether the owner is 59½ for the whole period (us.md §1.2, §4.3): one answer for the
+    /// period, decided from its first month, so access opens from the first period that starts on
+    /// or after the milestone and never before it (us.md §1.3).
     fn reached_59_half(&self, owner: &PersonId, ctx: &PeriodCtx) -> bool {
-        self.people.get(owner).and_then(|p| p.age_59_half).is_some_and(|m| m < ctx.end)
+        self.people.get(owner).and_then(|p| p.age_59_half).is_some_and(|m| m <= ctx.start)
     }
 
     /// The Rule of 55 (us.md §4.3, [S12 §72(t)(2)(A)(v)]): the owner retired in or after the
-    /// calendar year they turned 55, and the period holds a month after retirement. A plan account
+    /// calendar year they turned 55, and the whole period is after retirement: it starts on or after the
+    /// month after the retirement month (us.md §1.3, §4.3). A plan account
     /// only: it doesn't apply to an IRA [S12 §72(t)(3)(A)]. The model has one retirement month per
     /// person (§8 U5).
     fn rule_of_55(&self, owner: &PersonId, kind: &str, ctx: &PeriodCtx) -> bool {
         PLAN_KINDS.contains(&kind)
             && self.people.get(owner).is_some_and(|p| {
-                p.retirement.year >= p.birth.year.saturating_add(55) && p.retirement.add_months(1) < ctx.end
+                p.retirement.year >= p.birth.year.saturating_add(55) && p.retirement.add_months(1) <= ctx.start
             })
     }
 
@@ -233,6 +240,9 @@ impl Rules for UsRules {
                 *left = (*left - used).max(0.0);
             }
         }
+        for (account, added) in &effects.basis_added {
+            *state.roth_basis.entry(account.clone()).or_insert(0.0) += added.max(0.0);
+        }
     }
 
     fn state_view(&self, state: &PackState) -> Vec<StateLine> {
@@ -268,22 +278,36 @@ impl Rules for UsRules {
         IncomeParts::default()
     }
 
-    /// No limits yet (#81): everything asked for lands, under [`ACCOUNT_RULES_NOT_APPLIED`].
+    /// No limits yet (#81): everything asked for lands, under [`ACCOUNT_RULES_NOT_APPLIED`]. The
+    /// member's own contribution to a Roth account adds to its basis, which comes out first and
+    /// untaxed (us.md §4.4 [S17 §408A(d)(4)(B)]).
     fn contribute(
         &self,
         _ctx: &PeriodCtx,
         _income: &IncomeBreakdown,
-        _accts: &[AccountView],
+        accts: &[AccountView],
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult> {
         req.iter()
-            .map(|r| ContributionResult {
-                account: r.account.clone(),
-                to_pot: r.employee.max(0.0) + r.employer.max(0.0),
-                cost_to_member: r.employee.max(0.0),
-                refused: 0.0,
-                effects: PackEffects::none(),
-                warnings: Vec::new(),
+            .map(|r| {
+                let employee = r.employee.max(0.0);
+                let roth = accts.iter().any(|a| *a.id == r.account && ROTH_KINDS.contains(&a.kind.as_str()));
+                let effects = if roth && employee > 0.0 {
+                    PackEffects::new(UsEffects {
+                        basis_added: vec![(r.account.clone(), employee)],
+                        ..UsEffects::default()
+                    })
+                } else {
+                    PackEffects::none()
+                };
+                ContributionResult {
+                    account: r.account.clone(),
+                    to_pot: employee + r.employer.max(0.0),
+                    cost_to_member: employee,
+                    refused: 0.0,
+                    effects,
+                    warnings: Vec::new(),
+                }
             })
             .collect()
     }
@@ -337,22 +361,22 @@ impl Rules for UsRules {
     }
 
     /// No tax yet (#80, #83): a zero line that says so, and the run carries [`TAX_NOT_COMPUTED`].
-    /// Under joint filing the line is the household's; otherwise one for each person.
+    /// Under joint filing the line is the household's; otherwise one for each person. The base is
+    /// 0 too: with no tax computed there is no taxable income to show.
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult {
         let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
-        let base = |p: &PersonId| income.by_person.get(p).map_or(0.0, |parts| parts.values().sum::<f64>());
         let mut result = TaxResult::default();
         match self.filing_status(ctx) {
             FilingStatus::MarriedFilingJointly => result.lines.push(TaxLine {
                 label_key: "US tax is not computed yet",
                 person: None,
-                base: people.iter().map(|p| base(p)).sum(),
+                base: 0.0,
                 amount: 0.0,
             }),
             FilingStatus::Single => result.lines.extend(people.iter().map(|p| TaxLine {
                 label_key: "US tax is not computed yet",
                 person: Some((*p).clone()),
-                base: base(p),
+                base: 0.0,
                 amount: 0.0,
             })),
         }
@@ -426,16 +450,30 @@ impl Rules for UsRules {
         Err(issue("annuities_not_yet", "", "Annuity purchases are not available in the US pack yet".to_owned()))
     }
 
-    /// Another property's gain for each owner by share, as a gain (us.md §13.3). A main home's
-    /// §121 exclusion comes with #80; until then its sale gives no income, and no tax is computed
-    /// for any income ([`TAX_NOT_COMPUTED`]).
-    fn property_sale(&self, _ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {
+    /// Another property's gain for each owner by share, as a gain (us.md §13.3). With no basis
+    /// entered the basis is zero, with a warning (§13.2, §9 Q25). A loss is floored at zero: the
+    /// pack can't yet mark a property as held for investment or rental, so every other property is
+    /// treated as held for personal use (§13.3, §9 Q25). A main home's §121 exclusion comes with
+    /// #80; until then its sale gives no income, and no tax is computed for any income
+    /// ([`TAX_NOT_COMPUTED`]).
+    fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {
         if sale.usage == PropertyUse::MainHome {
             return IncomeParts::default();
         }
-        let gain = sale.proceeds - sale.costs - sale.cost_basis.unwrap_or(0.0) * sale.share;
+        let mut warnings = Vec::new();
+        if sale.cost_basis.is_none() {
+            warnings.push(Warning {
+                code: PROPERTY_BASIS_UNKNOWN,
+                period: Some(ctx.period),
+                person: None,
+                account: None,
+                data: json!({ "property": sale.property }),
+            });
+        }
+        let gain = (sale.proceeds - sale.costs - sale.cost_basis.unwrap_or(0.0) * sale.share).max(0.0);
         IncomeParts {
             parts: sale.owners.iter().map(|(p, share)| (p.clone(), Character::PropertyGain, gain * share)).collect(),
+            warnings,
             ..IncomeParts::default()
         }
     }
