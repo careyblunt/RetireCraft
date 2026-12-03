@@ -1,0 +1,1 @@
+- **M2: Citation Checker pass over docs/rules/uk.md (#65).** All 126 sources opened; 9 mismatches fixed in uk.md, 4 unclear items added as Q32 to Q35, and the record and † verdicts are in `docs/rules/uk-citation-check.md`.
