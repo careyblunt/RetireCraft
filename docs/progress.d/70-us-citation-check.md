@@ -1,0 +1,1 @@
+- Citation check of docs/rules/us.md (#70): 87 of 88 sources opened (S86 not fetched), 10 mismatches fixed, 8 new open questions (Q35 to Q42), record in docs/rules/us-citation-check.md.
