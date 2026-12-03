@@ -1,5 +1,5 @@
-//! A UK household through the core's run (docs/07 §7.1): the skeleton projects, and says in every
-//! run that UK tax is not computed yet, so no result passes for a real one (AGENTS.md rule 15).
+//! A UK household through the core's run (docs/07 §7.1): it projects, and says in every run what
+//! UK tax is not computed yet, so no result passes for a real one (AGENTS.md rule 15).
 
 use retirecraft_core::PackData;
 use retirecraft_core::model::account::{OneTimeContribution, Role};
@@ -26,6 +26,10 @@ fn a_uk_household_projects_and_says_what_is_not_computed() {
     assert!(!projection.periods.is_empty());
     let codes: Vec<&str> = projection.warnings.iter().map(|w| w.code).collect();
     assert!(codes.contains(&"uk.tax_not_computed"), "{codes:?}");
+    // Income tax is computed (#75); capital gains tax is not yet.
+    let not_computed = projection.warnings.iter().find(|w| w.code == "uk.tax_not_computed").map(|w| &w.data);
+    assert_eq!(not_computed, Some(&json!({ "not_computed": ["capital_gains_tax"] })));
+    assert!(codes.contains(&"uk.scottish_bands_not_published"), "{codes:?}");
     assert!(codes.contains(&"uk.entitlement_not_modelled"), "{codes:?}");
     assert!(codes.contains(&"uk.pension_rules_not_applied"), "{codes:?}");
     assert!(!codes.contains(&"uk.thresholds_held_after_freeze"), "{codes:?}");

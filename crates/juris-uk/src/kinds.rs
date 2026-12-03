@@ -338,21 +338,35 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
     ]
 }
 
-/// The scenario's decisions (docs/07 §5.6; uk.md §2.12): what happens to frozen thresholds once the
-/// freeze in law ends.
+/// The scenario field that elects Marriage Allowance (uk.md §16.3, §9 Q29a).
+pub const MARRIAGE_ALLOWANCE_FROM: &str = "marriage_allowance_from";
+
+/// The scenario's decisions (docs/07 §5.6): what happens to frozen thresholds once the freeze in
+/// law ends (uk.md §2.12), and who, if anyone, transfers Marriage Allowance (§16.3). The household
+/// doesn't record marriage, so electing it is the scenario's decision (§16.3 "Decided").
 pub fn scenario_fields() -> FieldSet {
     FieldSet {
-        fields: vec![FieldSpec {
-            help_key: Some(
-                "The personal allowance and the basic rate limit are frozen in law until 2030/31. After that the law \
-                 indexes them with prices; you can assume instead that they stay frozen.",
-            ),
-            ..field(
-                "after_freeze",
-                "When the threshold freeze ends",
-                choice(&[("indexed", "Indexed with prices, as the law says"), ("held", "Still frozen")]),
-                false,
-            )
-        }],
+        fields: vec![
+            FieldSpec {
+                help_key: Some(
+                    "The personal allowance and the basic rate limit are frozen in law until 2030/31. After that the \
+                     law indexes them with prices; you can assume instead that they stay frozen.",
+                ),
+                ..field(
+                    "after_freeze",
+                    "When the threshold freeze ends",
+                    choice(&[("indexed", "Indexed with prices, as the law says"), ("held", "Still frozen")]),
+                    false,
+                )
+            },
+            FieldSpec {
+                help_key: Some(
+                    "For a married couple or civil partners: the person who transfers part of their personal \
+                     allowance to the other. It applies in each year their income is below the personal allowance \
+                     and the other pays no more than a basic rate. Leave empty if you don't claim it.",
+                ),
+                ..field(MARRIAGE_ALLOWANCE_FROM, "Marriage Allowance: who transfers it", FieldType::Text, false)
+            },
+        ],
     }
 }

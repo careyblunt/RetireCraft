@@ -1,22 +1,22 @@
 //! The UK country pack (docs/07 §6, Appendix C), from the cited rule specification
 //! `docs/rules/uk.md`, which is its source of truth (P4, R21).
 //!
-//! This is the skeleton (#74): the regions, account and entitlement kinds with their schemas, the
+//! The skeleton (#74) gives the regions, account and entitlement kinds with their schemas, the
 //! built-in figures for 2026/27 and the scheduled changes already in law, the milestones, and the
-//! access ages that go with them. Income tax and capital gains tax (#75), pensions (#76), and the
-//! State Pension, defined benefit schemes, ISAs and death (#77) follow. Until they do, the pack
-//! says so in every run (AGENTS.md rule 15): see [`rules`].
+//! access ages that go with them. Income tax (#75) is in [`income_tax`]. Pensions (#76), and
+//! capital gains tax, the State Pension, defined benefit schemes, ISAs and death (#77) follow.
+//! Until they do, the pack says so in every run (AGENTS.md rule 15): see [`rules`].
 #![warn(missing_docs)]
 
 pub mod book;
 pub mod data;
 pub mod figures;
+pub mod income_tax;
 pub mod kinds;
 pub mod milestones;
 pub mod rules;
 
-use std::collections::BTreeMap;
-
+use retirecraft_core::Character;
 use retirecraft_core::model::account::Role;
 use retirecraft_core::model::plan::{Plan, PlanAccount};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
@@ -28,9 +28,11 @@ use serde_json::{Value, json};
 
 use crate::book::Book;
 use crate::data::{check, issue};
+use crate::figures::BUILT_IN_YEAR;
 pub use crate::figures::{PACK_ID, UkFigures};
+use crate::kinds::{GIA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND};
 use crate::milestones::{FISCAL, MIN_PENSION_AGE};
-use crate::rules::UkRules;
+use crate::rules::{People, UkRules};
 
 /// The UK pack.
 #[derive(Clone, Debug)]
@@ -58,6 +60,30 @@ fn horizon(plan: &Plan) -> i32 {
 /// Whether the scenario holds frozen thresholds after the freeze in law ends (uk.md §2.12).
 fn held_after_freeze(plan: &Plan) -> bool {
     plan.pack.0.get("after_freeze").and_then(Value::as_str) == Some("held")
+}
+
+/// The scenario's Marriage Allowance election, if any: the giver's id as entered (uk.md §16.3).
+fn marriage_giver(plan: &Plan) -> Option<&str> {
+    plan.pack.0.get(MARRIAGE_ALLOWANCE_FROM).and_then(Value::as_str)
+}
+
+/// The election as (giver, receiver): the receiver is the other person of a couple.
+fn marriage(plan: &Plan) -> Option<(String, String)> {
+    let giver = marriage_giver(plan)?;
+    let [a, b] = plan.people.as_slice() else { return None };
+    let (a, b) = (&a.person.id, &b.person.id);
+    if a == giver {
+        Some((a.clone(), b.clone()))
+    } else if b == giver {
+        Some((b.clone(), a.clone()))
+    } else {
+        None
+    }
+}
+
+/// Whether the plan is ever in Scotland (uk.md §2.7).
+fn ever_scottish(plan: &Plan) -> bool {
+    plan.jurisdiction.region.as_deref() == Some(SCOTLAND) || plan.moves.iter().any(|m| m.region == SCOTLAND)
 }
 
 impl UkPack {
@@ -100,6 +126,17 @@ impl UkPack {
             issues.extend(self.region_issue(Some(&m.region), &format!("moves[{i}].region")));
         }
         issues.extend(check(&plan.pack, &self.scenario_fields, "pack"));
+        // uk.md §16.3: Marriage Allowance passes between the two people of a couple.
+        if let Some(giver) = marriage_giver(plan) {
+            let path = format!("pack.{MARRIAGE_ALLOWANCE_FROM}");
+            if plan.people.len() != 2 {
+                let message = "Marriage Allowance needs a couple: the household must have two people".to_owned();
+                issues.push(issue("marriage_allowance_needs_a_couple", &path, message));
+            } else if !plan.people.iter().any(|p| p.person.id == giver) {
+                let message = format!("`{giver}` is not a person in the household");
+                issues.push(issue("marriage_allowance_unknown_person", &path, message));
+            }
+        }
         for (i, p) in plan.people.iter().enumerate() {
             issues.extend(check(&p.person.pack, &self.person_fields, &format!("people[{i}].person.pack")));
         }
@@ -155,8 +192,31 @@ impl UkPack {
     fn run_warnings(plan: &Plan, milestones: &[Milestone]) -> Vec<Warning> {
         let warning = |code, person, data| Warning { code, period: None, person, account: None, data };
         // The data holds codes, not English, so a catalogue can name each part (R14).
-        let mut out =
-            vec![warning("uk.tax_not_computed", None, json!({ "not_computed": ["income_tax", "capital_gains_tax"] }))];
+        let mut not_computed = vec!["capital_gains_tax"];
+        // A general investment account's interest and dividends while invested (uk.md §14.2).
+        if plan.accounts.iter().any(|a| a.account.kind == GIA) {
+            not_computed.push("general_investment_account_income");
+        }
+        let mut out = vec![warning("uk.tax_not_computed", None, json!({ "not_computed": not_computed }))];
+        // docs/07 §7.7: a first period shorter than a tax year gets the bands, allowances and
+        // limits scaled by its share of the year; year-to-date facts are not read yet.
+        if plan.start.month != FISCAL.start_month {
+            out.push(warning("uk.stub_year_prorated", None, json!({ "start": plan.start })));
+        }
+        if ever_scottish(plan) && horizon(plan) > BUILT_IN_YEAR {
+            // uk.md §2.7, §9 Q4: later Scottish bands are not published; the pack holds some and
+            // indexes the rest.
+            out.push(warning(
+                "uk.scottish_bands_not_published",
+                None,
+                json!({ "from_tax_year": BUILT_IN_YEAR.saturating_add(1) }),
+            ));
+            // §9 Q3: a Scottish taxpayer's rental income stays at Scottish rates from 2027/28,
+            // which commencement regulations may change.
+            if plan.streams.iter().any(|s| s.character == Character::Rental) {
+                out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": 2027 })));
+            }
+        }
         if plan.accounts.iter().any(|a| a.account.role == Role::PreTaxPension) {
             out.push(warning(
                 "uk.pension_rules_not_applied",
@@ -267,8 +327,18 @@ impl Jurisdiction for UkPack {
             held_after_freeze(plan),
             horizon(plan),
         )?;
-        let births: BTreeMap<_, _> = plan.people.iter().map(|p| (p.person.id.clone(), p.person.birth)).collect();
+        let people = People {
+            births: plan.people.iter().map(|p| (p.person.id.clone(), p.person.birth)).collect(),
+            deaths: plan
+                .people
+                .iter()
+                .filter_map(|p| {
+                    Some((p.person.id.clone(), p.person.birth.month_reaching_age(p.policy.life_expectancy_age)?))
+                })
+                .collect(),
+            marriage: marriage(plan),
+        };
         let warnings = Self::run_warnings(plan, &milestones::milestones(plan, &book));
-        Ok(Box::new(UkRules::new(book, births, warnings)))
+        Ok(Box::new(UkRules::new(book, people, warnings)))
     }
 }

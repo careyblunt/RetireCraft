@@ -3,6 +3,7 @@
 mod figures;
 mod fixture;
 mod hostile;
+mod income_tax;
 mod milestones;
 mod projection;
 mod validation;
