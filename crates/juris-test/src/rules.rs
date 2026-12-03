@@ -13,6 +13,7 @@ use retirecraft_core::{
     SurvivorChanges, TargetId, TargetScope, TargetSpec, TaxLine, TaxResult, Warning, YearMonth,
 };
 
+use crate::data::PropertyData;
 use crate::kinds::{PRETAX, TAX_FREE};
 
 /// The pack has no state to keep; this is the value its `PackState` wraps.
@@ -260,8 +261,8 @@ impl Rules for FlatRules {
     }
 
     /// A main home is untaxed. Another property's gain is the proceeds less costs and the cost
-    /// basis of the share sold, split among owners by share; with no basis entered, no gain is
-    /// worked out and the pack warns.
+    /// basis of the share sold, less the property's `gain_exempt_share` of it (#104), split among
+    /// owners by share; with no basis entered, no gain is worked out and the pack warns.
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {
         if sale.usage == PropertyUse::MainHome {
             return IncomeParts::default();
@@ -272,7 +273,10 @@ impl Rules for FlatRules {
                 ..IncomeParts::default()
             };
         };
+        // `prepare` checked the facts, so a reading that fails here can't happen; it exempts nothing.
+        let exempt = PropertyData::parse(&sale.pack, "pack").map_or(0.0, |p| p.gain_exempt_share);
         let gain = sale.proceeds - sale.costs - basis * sale.share;
+        let gain = if gain > 0.0 { gain * (1.0 - exempt) } else { gain };
         IncomeParts {
             parts: sale.owners.iter().map(|(p, share)| (p.clone(), Character::PropertyGain, gain * share)).collect(),
             ..IncomeParts::default()

@@ -184,9 +184,9 @@ impl UsPack {
         for (i, d) in plan.dependants.iter().enumerate() {
             collect(read(&self.dependant_fields, &d.pack, &format!("dependants[{i}].pack")));
         }
-        // The seam has no schema for property facts, so the pack takes none at 1.0.
+        let property_fields = FieldSet { fields: self.property_schema() };
         for (i, p) in plan.properties.iter().enumerate() {
-            collect(read(&FieldSet::default(), &p.pack, &format!("properties[{i}].pack")));
+            collect(read(&property_fields, &p.pack, &format!("properties[{i}].pack")));
         }
 
         let mut initial = UsState::default();

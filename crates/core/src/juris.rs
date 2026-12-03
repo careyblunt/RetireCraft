@@ -18,7 +18,7 @@ use crate::model::price_level::PriceLevel;
 use crate::model::stream::CashFlowStream;
 use crate::pack_data::{PackData, PackEffects, PackState};
 use crate::property::PropertyUse;
-use crate::schema::{EntitlementSpec, FieldSet, KindSpec};
+use crate::schema::{EntitlementSpec, FieldSet, FieldSpec, KindSpec};
 use crate::time::{FiscalYear, YearMonth};
 
 /// A region a pack lists, such as a state or a nation (§6.1). Defined in the seam PR (#23).
@@ -272,7 +272,7 @@ pub struct PropertySale {
     pub costs: f64,
     /// The cost basis of the whole property, where entered.
     pub cost_basis: Option<f64>,
-    /// The property's pack facts.
+    /// The property's pack facts, as `Jurisdiction::property_schema` declares them (#104).
     pub pack: PackData,
 }
 
@@ -328,6 +328,12 @@ pub trait Jurisdiction: Send + Sync {
     fn person_fields(&self) -> &FieldSet;
     /// Per-dependant pack facts; empty at 1.0 (§5.8).
     fn dependant_fields(&self) -> &FieldSet;
+    /// Per-property pack facts (§5.6, §5.7, #104), declared and checked as an account kind's are:
+    /// `validate` and `prepare` read each property's `pack` against them, and the sale hook sees
+    /// them on [`PropertySale::pack`]. Empty, the default, for a pack that takes none.
+    fn property_schema(&self) -> Vec<FieldSpec> {
+        Vec::new()
+    }
     /// Dated ages the law sets for each person, for the timeline (§5.9). Pure; reads births and
     /// figures only.
     fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone>;

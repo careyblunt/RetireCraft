@@ -8,6 +8,9 @@ use serde_json::{Map, Value};
 /// The tax rate when a scenario names none.
 pub const DEFAULT_RATE: f64 = 0.2;
 
+/// The property fact: the share of a gain the pack does not tax (#104).
+pub const GAIN_EXEMPT_SHARE: &str = "gain_exempt_share";
+
 /// The kind of entitlement the pack offers.
 pub const FIXED_AMOUNT_KIND: &str = "flat.fixed_amount";
 
@@ -40,6 +43,13 @@ pub struct OverrideData {
 pub struct FixedAmountData {
     /// What it pays each year, in plan-start money.
     pub annual_amount: f64,
+}
+
+/// The facts on a property (#104).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PropertyData {
+    /// The share of a gain on selling it that the pack does not tax, as a fraction.
+    pub gain_exempt_share: f64,
 }
 
 /// The scenario's decisions about a fixed-amount entitlement.
@@ -162,6 +172,16 @@ impl FixedAmountData {
         let amount = object(&data.0, path, &["annual_amount"], &mut issues)
             .and_then(|map| number(map, "annual_amount", path, (0.0, f64::MAX), true, &mut issues));
         finish(amount.map(|annual_amount| Self { annual_amount }), issues)
+    }
+}
+
+impl PropertyData {
+    /// Reads a property's facts, found at `path`.
+    pub fn parse(data: &PackData, path: &str) -> Result<Self, Vec<Issue>> {
+        let mut issues = Vec::new();
+        let share = object(&data.0, path, &[GAIN_EXEMPT_SHARE], &mut issues)
+            .map(|map| number(map, GAIN_EXEMPT_SHARE, path, (0.0, 1.0), false, &mut issues).unwrap_or(0.0));
+        finish(share.map(|gain_exempt_share| Self { gain_exempt_share }), issues)
     }
 }
 

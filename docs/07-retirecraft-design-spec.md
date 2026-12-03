@@ -399,13 +399,13 @@ An **entitlement** is a right to future income whose amount the pack works out. 
 The household holds what the person is entitled to. The scenario holds when and how they take it (claiming age, deferral, commutation). At simulate time the pack turns each entitlement into ordinary streams. This generalises eelozano's "Social Security is the first-class exception" (decision 10).
 
 ### 5.6 `PackData`
-Holds pack-specific facts and decisions with no change to the core schema. It appears in four places: on the person, the account and the entitlement (facts), and on the scenario (decisions).
+Holds pack-specific facts and decisions with no change to the core schema. It appears in five places: on the person, the account, the entitlement and the property (facts), and on the scenario (decisions).
 - It is stored as a serde value. The pack parses it into its own typed struct.
 - **A fact goes where the law attaches it.** Allowances that belong to an individual across all their accounts go on the person, not the account. For example:
   - `UkPersonFacts { lump_sum_allowance_used: f64, mpaa_triggered: Option<YearMonth>, year_to_date: Option<UkYearToDate>, ... }`;
   - `UkAccountFacts { crystallised: f64, relief: ReliefMethod, ... }`. `crystallised` is the amount in drawdown on the date of the account's observation, which is what a user knows. `initial_state` turns it into a share of the balance, and pack state keeps the share, so growth and fees fall on both parts in proportion (UK rule spec §3.2).
 - A pack MUST reject unknown fields and report each problem with a path. It never ignores one.
-- The pack declares a schema for each place its data appears: a `KindSpec` for each account kind, an `EntitlementSpec` for each entitlement kind, and one `FieldSet` each for person facts and scenario decisions (filing status, the triple-lock assumption, what happens when a freeze ends). A schema lists fields, types, ranges and translatable labels, with optional translatable help and a unit where the type doesn't imply one (#56). The interface builds its forms from them, so a new country needs no UI code (§11.3).
+- The pack declares a schema for each place its data appears: a `KindSpec` for each account kind, an `EntitlementSpec` for each entitlement kind, one `FieldSet` each for person facts and scenario decisions, and `property_schema()` for property facts (#104), such as what a main-residence relief needs to know about a home (filing status, the triple-lock assumption, what happens when a freeze ends). A schema lists fields, types, ranges and translatable labels, with optional translatable help and a unit where the type doesn't imply one (#56). The interface builds its forms from them, so a new country needs no UI code (§11.3).
 - A field may carry a `shown_when` condition on another field of the same schema (for example, "crystallised amount" only once drawdown has started). Conditions are limited to equality and comparison on one field. Anything richer is a pack validation `Issue`, not form logic.
 
 ### 5.7 Debts and property
@@ -431,7 +431,7 @@ pub struct Property {
     pub observations: Vec<ValueObservation>, // { as_of, value }
     pub cost_basis: Option<f64>,             // needed only to tax the sale of a property that isn't the main home
     pub growth: GrowthRule,                  // Inflation with no floor or cap (the default), Fixed or None
-    pub pack: PackData,                      // empty at 1.0
+    pub pack: PackData,                      // the pack's property facts (`property_schema`, #104); optional on disk, empty when left out
 }
 ```
 
@@ -572,6 +572,8 @@ pub trait Jurisdiction: Send + Sync {
     fn entitlement_kinds(&self) -> &[EntitlementSpec];
     fn person_fields(&self) -> &FieldSet;               // per-person pack facts (§5.6)
     fn dependant_fields(&self) -> &FieldSet;            // empty in both packs at 1.0 (§5.8)
+    /// Per-property pack facts (§5.6, #104), checked like an account kind's; the sale hook sees them on PropertySale::pack.
+    fn property_schema(&self) -> Vec<FieldSpec> { Vec::new() }
     /// Dated ages the law sets for each person, for the timeline (§5.9). Pure; reads births and figures only.
     fn milestones(&self, plan: &Plan, figs: &FiguresTimeline) -> Vec<Milestone>; // { who, code, when, label, citation }
     fn scenario_fields(&self) -> &FieldSet;             // pack decisions and assumptions on a scenario
@@ -767,7 +769,8 @@ pub fn figures_timeline(source: &dyn FiguresSource, overrides: &FigureOverrides)
 - a flat tax rate;
 - no limits;
 - no access ages;
-- one generic kind for each role.
+- one generic kind for each role;
+- one optional property fact, `gain_exempt_share`, the share of a gain on a sale that it does not tax, so the property schema (#104) has a field to test.
 
 It exists so that the core's tests and the hand-computed micro cases (§14.2) have no country in them, and so that agents can build the core before either real pack exists. It is never shown to users.
 
@@ -782,6 +785,7 @@ The seam PR (#23) wrote the types and traits of §5–§7 as code in `crates/cor
 - **`Issue`** is `{ code, path, message, citation }`, with the English message as its translation key (rule 16). **`Warning`** is §7.6's shape, each field optional.
 - **The schema types** for pack data (§5.6): `FieldSet`, `FieldSpec`, `FieldType`, `Condition`, `KindSpec` and `EntitlementSpec`. A kind and an entitlement kind each have fact fields and policy fields.
 - **M2 seam changes (#55, #56, #57, #69, approved 2026-12-03):** `FiguresSource::apply_overrides` and the core's `figures_timeline` (§6.4); `FiguresSource::later_years` and `FiguresTimeline::later_years` (§6.4); `FieldSpec::help_key` and `unit_key` (§5.6, §11.3), with `ops`' `FieldOut` as the wire shape by design, since the core's schema types are pack statics that only leave the core; `ContributionRule::PackMaximum` with the pure query `Rules::contribution_maximum` (§6.1): the core asks the pack for the member's own maximum for the whole period, for the account and person, not counting employer money ("the member's own maximum for the whole period; the core prorates it by the share"), and adds the rule's share of it (1 for a whole period; shares of two rules add, and a factor above 1 scales it, so the sum can exceed 1) to the member's amount before the employer match, so events, pauses and the match work as for other rules. `contribute` still applies every limit, including those that cover employer money, and refuses any excess. A pack that returns `None` gives the `contribution.pack_maximum_unsupported` warning and the rule pays nothing. Routing a contribution to another account is not a seam at 1.0: the pack refuses what can't go where it was asked, with a warning.
+- **Later seam changes (approved 2026-12-03, `docs/seam-walkthrough.md` §7):** `Jurisdiction::property_schema`, with a default of none, for property facts on `Property::pack`, which is optional on disk so the household schema version is unchanged (#104, §5.6).
 - **Smaller types:** `RegionSpec`, `Milestone` (with the later changes a scheduled change of law makes), `Growth`, `PropertySale`, `TargetSpec`, `FigureValue`, `FigureOverrides`, `Citation`, `PlannedProperty`, `PlannedLoan`, `Timeline` and `Period`.
 - **`Plan`** keeps each fact beside the scenario's decision about it (`PlanPerson`, `PlanAccount`, `PlanEntitlement`), and holds only the stress tests that are switched on.
 - **Hooks see what they decide on.** `contribute` takes the period's `IncomeBreakdown` and the account views, because limits depend on earnings and on what is already in each account. `on_death` takes the account views, because what happens to an account depends on its balance and kind. `PackState` and `PackEffects` are `Send + Sync`, so a `PreparedRun` holding them can be shared across Monte Carlo threads.
@@ -1068,7 +1072,7 @@ This is the mechanism behind P5.
 **Argument shapes (people, dependants, accounts, entitlements; #85).** Every operation takes `household` (the id).
 - `add_person`, `update_person`: `person` (the whole item as stored); `add_person` also takes `policy` (`retirement`, `life_expectancy_age`), required when the household has scenarios, and gives it to each. `add_dependant`, `update_dependant`: `dependant`. `add_account`, `update_account`: `account`; its `role` is set from its kind. `add_entitlement`, `update_entitlement`: `entitlement`. Each returns `{id}`; `update_*` replaces the item with that id.
 - `remove_person`, `remove_dependant`, `remove_account`, `remove_entitlement`: `id`, and `confirm: true` to remove. Without `confirm` they preview: nothing changes, and the result lists every reference the removal would strip (#86, below). Removing takes the item's scenario policies with it.
-- `record_balance`: `account`, `as_of` (a month), `balance`, optional `cost_basis`; replaces the observation of that month. `list_balances`: optional `account`; gives `{currency, balances: [{account, as_of, balance, cost_basis}]}`. `list_kinds`: gives `{pack, account_kinds, entitlement_kinds}`.
+- `record_balance`: `account`, `as_of` (a month), `balance`, optional `cost_basis`; replaces the observation of that month. `list_balances`: optional `account`; gives `{currency, balances: [{account, as_of, balance, cost_basis}]}`. `list_kinds`: gives `{pack, account_kinds, entitlement_kinds, property_fields}`; `property_fields` is the pack's property schema (#104).
 
 **Argument shapes (scenarios, streams, events, debts, property, the removal cascade; #86).** Every operation takes `household`.
 - **Removal and its preview (§5.2).** Every `remove_*` and `delete_scenario` takes `id` and an optional boolean `confirm`. Without it (or with `false`) the operation changes nothing and returns `{preview: true, remove: {kind, id}, changes: [{scenario, item, change}], next}`; with it, it removes the item and makes those changes as one journalled edit, so one `undo` restores them all, and returns `{id, changes}`. The preview is the removal run on a copy, so the two cannot differ. A removal that would leave the household invalid, such as a person who still owns an account, is refused with `invalid_plan` in both. `remove_stream` also takes `scenario`; `remove_event` takes `scope` (`household` or `scenario`) and, for `scenario`, `scenario`.
@@ -1078,7 +1082,7 @@ This is the mechanism behind P5.
 - `list_scenarios`: gives `{scenarios: [{id, name, streams, events}]}`. `create_scenario`: `scenario` (whole, with a policy for every person, account and entitlement). `clone_scenario`: `from`, `id`, `name`. `rename_scenario`: `id`, `name`. `delete_scenario`: `id`, `confirm`.
 - `set_policy`: `scenario`, `kind` (`person`, `account` or `entitlement`), `id`, `policy` (the whole policy as stored; replaces). `add_stream`, `update_stream`: `scenario`, `stream`. `set_assumptions`: `scenario`, `assumptions`; likewise `set_drawdown` (`drawdown`), `set_conversions` (`conversions`, the whole list), `set_spending_rule` (`spending_rule`), `set_stress` (`stress`, the whole list), `set_annuity_purchases` (`annuities`, the whole list), `set_moves` (`moves`, the whole list), `set_scenario_pack` (`pack`; replaces, and the pack's scenario schema checks it).
 - `add_event`, `update_event`: `scope`, optional `scenario`, `event`. `list_events`: optional `scenario`; gives `{events: [{scope, enabled, overridden, override, event}]}`, the event as the scenario's override makes it. `set_event_override`: `scenario`, `event`, `override` (`enabled`, `start`, `end`, `scale`; replaces). `clear_event_override`, `detach_event`: `scenario`, `event`; a detached event is copied with the override applied, and the shared one is switched off in that scenario.
-- `add_liability`, `update_liability`: `liability`. `record_debt_balance`: `liability`, `as_of`, `balance`. `add_property`, `update_property`: `property`. `record_property_value`: `property`, `as_of`, `value`. A month's observation is replaced.
+- `add_liability`, `update_liability`: `liability`. `record_debt_balance`: `liability`, `as_of`, `balance`. `add_property`, `update_property`: `property`, whose `pack` holds the pack's property facts, checked against `property_fields` as an account's are against its kind (#104); a property written without `pack` has none. `record_property_value`: `property`, `as_of`, `value`. A month's observation is replaced.
 - `list_milestones`, `list_timeline`: `scenario`; the pack's milestones, and the entries and event spans of the run the projection uses. `debt_schedule`: `scenario`, `liability`; the debt's own schedule, without overpayments that events make (`overpayments_included: false`, and the warning `debt_schedule_without_overpayments` when an event overpays it).
 - Not yet: `list_targets` and `list_conversion_pairs` (the pack's targets and conversion pairs are reached only through a prepared run's rules; a contract-change issue).
 **Argument shapes (projection group; #87).** Each takes `household`, and `scenario` (`compare` takes `scenarios`); each can be cancelled through `RunControl`, which gives `cancelled` and no part of a result. A run takes a snapshot of the household and holds no session lock while it goes on. `warnings` follow the shape above, and a figures file's edits are in them. Each result carries `figures` (the tax years used and their sources, as `project` gives them) and the `disclaimer` (R18). A share or rate out of range is `bad_arguments`.

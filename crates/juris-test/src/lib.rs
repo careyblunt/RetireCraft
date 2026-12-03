@@ -3,7 +3,8 @@
 //! country in them. It is never shown to users.
 //!
 //! The law it stands for is a flat tax rate on each person's taxable income above a zero-rate band,
-//! with no limits, no access ages and no milestones. It has one account kind for each role, one
+//! with no limits, no access ages and no milestones. A property may carry one fact, the share of a
+//! gain on its sale that is not taxed (#104), so the property schema has a field to test. It has one account kind for each role, one
 //! conversion pair (pre-tax pension to tax-free wrapper, taxed as ordinary income), one target (the
 //! top of the zero-rate band) and one entitlement kind that pays a fixed amount. When someone dies,
 //! every account they owned is retitled to the survivor.
@@ -30,11 +31,13 @@ use retirecraft_core::model::stream::{
     CashFlowStream, GrowthRule, SpendingClass, StreamBoundary, StreamDirection, StreamKind, Who,
 };
 use retirecraft_core::{
-    Character, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec,
-    Milestone, RegionSpec, Rules,
+    Character, EntitlementSpec, FieldSet, FieldSpec, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction,
+    KindSpec, Milestone, RegionSpec, Rules,
 };
 
-use crate::data::{ClaimData, FIXED_AMOUNT_KIND, FigureData, FixedAmountData, ScenarioData, expect_empty};
+use crate::data::{
+    ClaimData, FIXED_AMOUNT_KIND, FigureData, FixedAmountData, PropertyData, ScenarioData, expect_empty,
+};
 pub use crate::figures::{FlatFigures, PACK_ID};
 use crate::rules::FlatRules;
 
@@ -115,7 +118,7 @@ impl FlatPack {
             issues.extend(expect_empty(&d.pack, &format!("dependants[{i}].pack")));
         }
         for (i, p) in plan.properties.iter().enumerate() {
-            issues.extend(expect_empty(&p.pack, &format!("properties[{i}].pack")));
+            issues.extend(PropertyData::parse(&p.pack, &format!("properties[{i}].pack")).err().into_iter().flatten());
         }
         for (i, a) in plan.accounts.iter().enumerate() {
             match self.kinds.iter().find(|k| k.id == a.account.kind) {
@@ -223,6 +226,10 @@ impl Jurisdiction for FlatPack {
 
     fn dependant_fields(&self) -> &FieldSet {
         &self.dependant_fields
+    }
+
+    fn property_schema(&self) -> Vec<FieldSpec> {
+        kinds::property_schema()
     }
 
     fn milestones(&self, _plan: &Plan, _figs: &FiguresTimeline) -> Vec<Milestone> {

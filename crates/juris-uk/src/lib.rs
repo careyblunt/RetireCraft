@@ -224,8 +224,9 @@ impl UkPack {
         for (i, d) in plan.dependants.iter().enumerate() {
             issues.extend(check(&d.pack, &self.dependant_fields, &format!("dependants[{i}].pack")));
         }
+        let property_fields = FieldSet { fields: self.property_schema() };
         for (i, p) in plan.properties.iter().enumerate() {
-            issues.extend(check(&p.pack, &FieldSet::default(), &format!("properties[{i}].pack")));
+            issues.extend(check(&p.pack, &property_fields, &format!("properties[{i}].pack")));
         }
         for (i, a) in plan.accounts.iter().enumerate() {
             let at = format!("accounts[{i}]");

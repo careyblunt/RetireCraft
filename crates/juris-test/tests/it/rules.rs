@@ -220,6 +220,14 @@ fn a_main_home_is_untaxed_and_another_property_is_taxed_on_its_gain_by_share() {
     let unknown = rules.property_sale(&c, &sale(PropertyUse::Other, None));
     assert!(unknown.parts.is_empty());
     assert!(!unknown.warnings.is_empty(), "an untaxed sale is never silent");
+
+    // The sale hook sees the property's pack facts (#104): an exempt share lowers the gain.
+    let exempt = PropertySale {
+        pack: PackData(json!({ "gain_exempt_share": 0.5 })),
+        ..sale(PropertyUse::Other, Some(100_000.0))
+    };
+    let lower: f64 = rules.property_sale(&c, &exempt).parts.iter().map(|(_, _, a)| a).sum();
+    assert!(lower > 0.0 && lower < gain_of("a") + gain_of("b"), "{lower}");
 }
 
 #[test]
