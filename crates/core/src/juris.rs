@@ -8,6 +8,8 @@
 //! settle, each solver trial works on a scratch copy of the state, and only the final trial's copy
 //! is kept (§6.1 "State within a period").
 
+use std::collections::BTreeMap;
+
 use crate::figures::{Citation, FiguresSource, FiguresTimeline};
 use crate::income::{Character, IncomeBreakdown, TaxResult};
 use crate::issue::{Issue, Warning};
@@ -19,7 +21,7 @@ use crate::model::stream::CashFlowStream;
 use crate::pack_data::{PackData, PackEffects, PackState};
 use crate::property::PropertyUse;
 use crate::schema::{EntitlementSpec, FieldSet, FieldSpec, KindSpec};
-use crate::time::{FiscalYear, YearMonth};
+use crate::time::{Date, FiscalYear, YearMonth};
 
 /// A region a pack lists, such as a state or a nation (§6.1). Defined in the seam PR (#23).
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
@@ -30,13 +32,100 @@ pub struct RegionSpec {
     pub label_key: &'static str,
 }
 
+/// One argument of a [`Label`] (§6.1 "Milestones", #102). The pack gives the value; whoever shows
+/// the label formats it for the locale: a date and an amount of money above all.
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub enum LabelArg {
+    /// A calendar date.
+    Date(Date),
+    /// An amount of money, in the plan's currency.
+    Money(f64),
+    /// A plain number, such as an age.
+    Number(f64),
+    /// Text, shown as it is.
+    Text(String),
+}
+
+/// A translatable label with named arguments (#102). `key` is the English catalogue string, the
+/// key a translation is found by (R14), with a placeholder such as `{date}` for each argument; a
+/// label with no arguments is just its key. Packs never format an argument themselves.
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Label {
+    /// The English text, with named placeholders.
+    pub key: String,
+    /// The arguments, by placeholder name.
+    pub args: BTreeMap<String, LabelArg>,
+}
+
+impl Label {
+    /// A label with no arguments.
+    pub fn plain(key: impl Into<String>) -> Self {
+        Self { key: key.into(), args: BTreeMap::new() }
+    }
+
+    /// This label with the argument `name` set to `arg`.
+    #[must_use]
+    pub fn with(mut self, name: &str, arg: LabelArg) -> Self {
+        self.args.insert(name.to_owned(), arg);
+        self
+    }
+
+    /// `template`, a translation of the key or the key itself, with each placeholder replaced by
+    /// `format` of its argument. A placeholder with no argument, and a brace that opens none, are
+    /// left as they are.
+    pub fn render_with(&self, template: &str, format: impl Fn(&LabelArg) -> String) -> String {
+        let mut out = String::with_capacity(template.len());
+        let mut rest = template;
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            let after = &rest[open + 1..];
+            match after.find('}').and_then(|close| self.args.get(&after[..close]).map(|arg| (close, arg))) {
+                Some((close, arg)) => {
+                    out.push_str(&format(arg));
+                    rest = &after[close + 1..];
+                }
+                None => {
+                    out.push('{');
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// The key with each placeholder replaced by `format` of its argument.
+    pub fn render(&self, format: impl Fn(&LabelArg) -> String) -> String {
+        self.render_with(&self.key, format)
+    }
+
+    /// The English rendering, with no locale: [`LabelArg::plain`] of each argument.
+    pub fn english(&self) -> String {
+        self.render(LabelArg::plain)
+    }
+}
+
+impl LabelArg {
+    /// The argument with no locale: a date as ISO `yyyy-mm-dd`, a whole number without a
+    /// fraction, money to two places, text as it is.
+    pub fn plain(&self) -> String {
+        match self {
+            Self::Date(d) => format!("{:04}-{:02}-{:02}", d.year, d.month, d.day),
+            Self::Number(n) if n.fract() == 0.0 && n.abs() < 1e15 => format!("{n:.0}"),
+            Self::Number(n) => n.to_string(),
+            Self::Money(m) => format!("{m:.2}"),
+            Self::Text(t) => t.clone(),
+        }
+    }
+}
+
 /// A later change to a milestone made by a scheduled change of law (§6.1 "Milestones").
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub struct MilestoneChange {
     /// The month it changes.
     pub when: YearMonth,
-    /// What changes, translatable.
-    pub label: String,
+    /// What changes, translatable, with its date as an argument (#102).
+    pub label: Label,
 }
 
 /// A dated age the law sets for a person, for the timeline (§5.9, §6.1). Information only: the
@@ -49,8 +138,9 @@ pub struct Milestone {
     pub code: MilestoneCode,
     /// The month.
     pub when: YearMonth,
-    /// What it is, translatable; it says when a scheduled change of law moved it.
-    pub label: String,
+    /// What it is, translatable, with any date as an argument (#102); it says when a scheduled
+    /// change of law moved it.
+    pub label: Label,
     /// The law that sets it.
     pub citation: Citation,
     /// Later changes a scheduled change of law makes, which the milestone pack test checks too.

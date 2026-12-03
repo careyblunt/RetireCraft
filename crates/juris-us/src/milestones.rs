@@ -6,7 +6,7 @@
 //! later change.
 
 use retirecraft_core::model::plan::Plan;
-use retirecraft_core::{Citation, Date, Milestone, YearMonth};
+use retirecraft_core::{Citation, Date, Label, Milestone, YearMonth};
 
 use crate::kinds::NEW_JERSEY;
 use crate::sources;
@@ -80,7 +80,7 @@ fn milestone(who: &str, code: &str, when: Option<YearMonth>, label: &str, citati
         who: who.to_owned(),
         code: code.to_owned(),
         when: when?,
-        label: label.to_owned(),
+        label: Label::plain(label),
         citation,
         changes: Vec::new(),
     })
