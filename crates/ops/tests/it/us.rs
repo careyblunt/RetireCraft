@@ -112,6 +112,9 @@ fn listed_targets_are_the_default_without_a_plan_and_the_household_s_under_joint
     let joint = scopes(json!({ "household": "us-couple", "scenario": "base" }));
     assert!(joint.iter().all(|s| s == "Household") && joint.len() == default.len(), "{joint:?}");
 
+    // A scenario's list comes from its whole plan, so it names no tax year.
+    let planned = call(&session, "list_targets", json!({ "household": "us-couple", "scenario": "base" })).unwrap();
+    assert!(planned.get("tax_year").is_none(), "{planned}");
     // A plan that can't be prepared gives the code the other operations give.
     let missing = call(&session, "list_targets", json!({ "household": "us-couple", "scenario": "nope" })).unwrap_err();
     assert_eq!(missing.code(), "scenario_not_found");

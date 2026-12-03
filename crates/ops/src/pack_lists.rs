@@ -35,19 +35,28 @@ struct Args {
 }
 
 /// What the lists are read from.
-struct Listed {
-    pack: &'static dyn Jurisdiction,
-    tax_year: i32,
-    /// The scenario's prepared lists, when a household and a scenario were given.
-    planned: Option<(Vec<TargetSpec>, Vec<ConversionSpec>)>,
+enum Listed {
+    /// The pack alone, for a tax year: its defaults.
+    Pack(&'static dyn Jurisdiction, i32),
+    /// A scenario's prepared rules: its own lists, from the whole plan, so with no tax year.
+    Plan(&'static dyn Jurisdiction, Vec<TargetSpec>, Vec<ConversionSpec>),
 }
 
 fn listed(session: &Session, args: Value) -> Result<Listed, OpError> {
     let a: Args = parse(args)?;
-    let (found, planned) = match (&a.household, &a.scenario) {
+    match (&a.household, &a.scenario) {
         (None, None) => {
             let id = a.pack.ok_or_else(|| OpError::BadArgs("pass `pack`, or `household` and `scenario`".to_owned()))?;
-            (pack(&id).ok_or(OpError::UnknownPack(id))?, None)
+            let found = pack(&id).ok_or(OpError::UnknownPack(id))?;
+            let year = match a.tax_year {
+                Some(year) => year,
+                None => found.figures().built_in_years().iter().max().copied().ok_or_else(|| {
+                    OpError::BadArgs(
+                        "the pack has no built-in figures to take a tax year from: pass `tax_year`".to_owned(),
+                    )
+                })?,
+            };
+            Ok(Listed::Pack(found, year))
         }
         (Some(household), Some(scenario)) => {
             let h = session.household(household)?;
@@ -62,37 +71,28 @@ fn listed(session: &Session, args: Value) -> Result<Listed, OpError> {
             let plan = prepared.run.plan();
             let prices = PriceLevel::Constant(plan.assumptions.inflation);
             let rules = figs.jurisdiction.prepare(plan, &figs.figures, &prices).map_err(OpError::Invalid)?;
-            (figs.jurisdiction, Some((rules.targets().to_vec(), rules.conversions().to_vec())))
+            Ok(Listed::Plan(figs.jurisdiction, rules.targets().to_vec(), rules.conversions().to_vec()))
         }
-        _ => return Err(OpError::BadArgs("`household` and `scenario` are given together".to_owned())),
-    };
-    let tax_year = match a.tax_year {
-        Some(year) => year,
-        None => found.figures().built_in_years().iter().max().copied().ok_or_else(|| {
-            OpError::BadArgs("the pack has no built-in figures to take a tax year from: pass `tax_year`".to_owned())
-        })?,
-    };
-    Ok(Listed { pack: found, tax_year, planned })
+        _ => Err(OpError::BadArgs("`household` and `scenario` are given together".to_owned())),
+    }
 }
 
 /// `list_targets`: the bands and allowances a drawdown phase or conversion may fill (§7.4).
 pub fn list_targets(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let l = listed(session, args)?;
-    let targets = match l.planned {
-        Some((targets, _)) => targets,
-        None => l.pack.targets(l.tax_year),
-    };
-    Ok(json!({ "pack": l.pack.id(), "tax_year": l.tax_year, "targets": targets }))
+    Ok(match listed(session, args)? {
+        Listed::Pack(pack, year) => json!({ "pack": pack.id(), "tax_year": year, "targets": pack.targets(year) }),
+        Listed::Plan(pack, targets, _) => json!({ "pack": pack.id(), "targets": targets }),
+    })
 }
 
 /// `list_conversion_pairs`: the kinds money may be converted from and to (§7.8).
 pub fn list_conversion_pairs(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let l = listed(session, args)?;
-    let pairs = match l.planned {
-        Some((_, pairs)) => pairs,
-        None => l.pack.conversion_pairs(l.tax_year),
-    };
-    Ok(json!({ "pack": l.pack.id(), "tax_year": l.tax_year, "conversion_pairs": pairs }))
+    Ok(match listed(session, args)? {
+        Listed::Pack(pack, year) => {
+            json!({ "pack": pack.id(), "tax_year": year, "conversion_pairs": pack.conversion_pairs(year) })
+        }
+        Listed::Plan(pack, _, pairs) => json!({ "pack": pack.id(), "conversion_pairs": pairs }),
+    })
 }
 
 /// The schema of `list_targets` and `list_conversion_pairs`.
@@ -101,7 +101,7 @@ pub fn of_pack_schema() -> Value {
         "type": "object", "additionalProperties": false,
         "properties": {
             "pack": {"type": "string", "description": "The pack's id. Without a household, the list is the pack's default, which a plan may change. Needed unless `household` and `scenario` are given."},
-            "tax_year": {"type": "integer", "description": "The year the tax year starts in; the pack's latest year of built-in figures when left out."},
+            "tax_year": {"type": "integer", "description": "The year the tax year starts in; the pack's latest year of built-in figures when left out. Not used with `household` and `scenario`, whose lists come from the whole plan."},
             "household": {"type": "string", "description": "A household's id, with `scenario`: the list that scenario's plan gives."},
             "scenario": {"type": "string", "description": "The scenario's id, with `household`."}
         }

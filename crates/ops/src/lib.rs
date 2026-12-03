@@ -336,7 +336,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: pack_lists::LIST_TARGETS,
-        description: "List the bands and allowances a pack lets a drawdown phase or a conversion fill, for a tax year. Needs no household.",
+        description: "List the bands and allowances a pack lets a drawdown phase or a conversion fill. With `pack` (and an optional `tax_year`) it needs no household and gives the pack's defaults, which a plan may change, such as a target's scope; with the optional `household` and `scenario` it gives that scenario's own list.",
         schema: pack_lists::of_pack_schema,
         run: pack_lists::list_targets,
     },
@@ -348,7 +348,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: pack_lists::LIST_CONVERSION_PAIRS,
-        description: "List the conversions a pack allows, from one account kind to another, for a tax year. Needs no household.",
+        description: "List the conversions a pack allows, from one account kind to another. With `pack` (and an optional `tax_year`) it needs no household and gives the pack's defaults; with the optional `household` and `scenario` it gives that scenario's own list.",
         schema: pack_lists::of_pack_schema,
         run: pack_lists::list_conversion_pairs,
     },
