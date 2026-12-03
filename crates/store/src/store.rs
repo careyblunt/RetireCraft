@@ -352,6 +352,16 @@ impl Store {
         let dir = self.root.join("figures");
         let path = dir.join(format!("{pack}-{tax_year}.yaml"));
         let Some(changes) = changes else {
+            // The folder is checked as a write checks it (§8.2): a link or junction in its place is refused, so a
+            // removal never reaches through it. No folder means no file to remove.
+            match fs::symlink_metadata(&dir) {
+                Ok(meta) if guard::is_link(&meta) || !meta.is_dir() => {
+                    return Err(StoreError::NotRegular { path: dir });
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(StoreError::io(dir, e)),
+            }
             plain_file_or_absent(&path)?;
             return match fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(StoreError::io(path, e)),
