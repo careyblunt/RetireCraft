@@ -192,11 +192,11 @@ fn a_backtest_refuses_a_history_with_a_gap_and_a_share_that_is_not_a_fraction() 
     let mut gap = history(1950, 5, 0.05);
     gap["years"][3]["year"] = json!(1960);
     let error = call(&session, "backtest", args(json!({"history": gap, "stock_share": shares(0.6)}))).unwrap_err();
-    assert_eq!(error.code(), "invalid_plan");
+    assert_eq!(error.code(), "bad_arguments");
     let error =
         call(&session, "backtest", args(json!({"history": history(1950, 5, 0.05), "stock_share": shares(1.5)})))
             .unwrap_err();
-    assert_eq!(error.code(), "invalid_plan");
+    assert_eq!(error.code(), "bad_arguments");
 }
 
 #[test]
@@ -289,7 +289,187 @@ fn a_higher_share_never_gives_higher_spending_and_the_wording_states_a_share_of_
 }
 
 #[test]
-fn a_target_that_is_not_a_share_is_refused() {
+fn a_target_that_is_not_a_share_is_refused_as_a_bad_argument() {
     let error = call(&session(), "sustainable_spending", args(json!({"rate": 1.5, "paths": 10}))).unwrap_err();
-    assert_eq!(error.code(), "invalid_plan");
+    assert_eq!(error.code(), "bad_arguments");
+    for bad in [json!({"rate": 0.0}), json!({"band": [0.7, 2.0]}), json!({"band": [-0.1]})] {
+        let error = call(&session(), "sustainable_spending", args(bad)).unwrap_err();
+        assert_eq!(error.code(), "bad_arguments");
+    }
+}
+
+/// The sample with a shared event that "other" switches off and "base" scales, an event of "other"'s own, and a
+/// third scenario that shows its amounts in today's money.
+fn with_overrides() -> Session {
+    use retirecraft_core::Character;
+    use retirecraft_core::model::event::{Effect, Event, EventCategory, EventEnd, EventOverride};
+    use retirecraft_core::model::stream::{GrowthRule, SpendingClass, StreamBoundary, StreamDirection};
+    let event = |id: &str| Event {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        category: EventCategory::Other,
+        about: None,
+        start: StreamBoundary::PlanStart,
+        end: Some(EventEnd::For { months: 24 }),
+        effects: vec![Effect::Flow {
+            direction: StreamDirection::Expense,
+            annual_amount: 1000.0,
+            growth: GrowthRule::None,
+            class: SpendingClass::Discretionary,
+            character: Character::Earnings,
+            counterparty: None,
+        }],
+        note: String::new(),
+    };
+    let mut h = sample::household().unwrap();
+    h.events.push(event("shared"));
+    let mut other = h.scenarios[0].clone();
+    other.id = "other".to_owned();
+    other.name = "Other".to_owned();
+    other.events.push(event("mine"));
+    other.event_overrides.insert("shared".to_owned(), EventOverride { enabled: Some(false), ..Default::default() });
+    h.scenarios[0]
+        .event_overrides
+        .insert("shared".to_owned(), EventOverride { scale: Some(2.0), ..Default::default() });
+    h.scenarios.push(other);
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    session
+}
+
+#[test]
+fn compare_lists_each_scenario_s_overrides_switched_off_events_and_own_events() {
+    let out = call(
+        &with_overrides(),
+        "compare",
+        json!({"household": sample::ID, "scenarios": ["base", "other"], "method": "deterministic"}),
+    )
+    .unwrap();
+    let rows = out["scenarios"].as_array().unwrap();
+    let (base, other) = (&rows[0]["overrides"], &rows[1]["overrides"]);
+    assert_eq!(base["event_overrides"][0]["event"], json!("shared"));
+    assert_eq!(base["event_overrides"][0]["fields"], json!(["scale"]));
+    assert_eq!(base["switched_off"], json!([]));
+    assert_eq!(base["own_events"], json!([]));
+    assert_eq!(other["event_overrides"][0]["fields"], json!(["enabled"]));
+    assert_eq!(other["switched_off"], json!(["shared"]));
+    assert_eq!(other["own_events"][0]["id"], json!("mine"));
+}
+
+#[test]
+fn compare_uses_one_money_for_every_scenario_the_first_one_s_unless_told() {
+    let mut h = sample::household().unwrap();
+    h.scenarios[0].display.real = false;
+    let mut same = h.scenarios[0].clone();
+    same.id = "same".to_owned();
+    same.display.real = true;
+    h.scenarios.push(same);
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    let compare = |order: [&str; 2], real: Value| {
+        let mut a = json!({"household": sample::ID, "scenarios": order, "method": "deterministic"});
+        if !real.is_null() {
+            a["real"] = real;
+        }
+        call(&session, "compare", a).unwrap()
+    };
+    // The two scenarios differ only in how they display, so with one money they show no difference at all.
+    let out = compare(["base", "same"], Value::Null);
+    assert_eq!(out["real"], json!(false));
+    assert!(out["scenarios"][1]["difference_from_first"].as_object().unwrap().values().all(|d| num(d) == 0.0));
+    let reversed = compare(["same", "base"], Value::Null);
+    assert_eq!(reversed["real"], json!(true));
+    assert!(reversed["scenarios"][1]["difference_from_first"].as_object().unwrap().values().all(|d| num(d) == 0.0));
+    assert!(
+        num(&reversed["scenarios"][0]["results"]["lifetime_spending"])
+            < num(&out["scenarios"][0]["results"]["lifetime_spending"])
+    );
+    assert_eq!(compare(["same", "base"], json!(false))["real"], json!(false));
+}
+
+#[test]
+fn compare_carries_each_scenario_s_projection_warnings_tagged_with_it() {
+    // A scenario that spends far more than its savings runs short, which the projection says.
+    let mut h = sample::household().unwrap();
+    let mut broke = h.scenarios[0].clone();
+    broke.id = "broke".to_owned();
+    for stream in &mut broke.streams {
+        stream.annual_amount *= 50.0;
+    }
+    h.scenarios.push(broke);
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    let out = call(
+        &session,
+        "compare",
+        json!({"household": sample::ID, "scenarios": ["base", "broke"], "method": "deterministic"}),
+    )
+    .unwrap();
+    let warnings = out["warnings"].as_array().unwrap();
+    let of = |scenario: &str| -> Vec<String> {
+        warnings
+            .iter()
+            .filter(|w| w["data"]["scenario"] == json!(scenario))
+            .map(|w| w["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    // Each scenario's warnings are what `project` gives for it, and `compare` says which scenario each is from.
+    for id in ["base", "broke"] {
+        let args = json!({"household": sample::ID, "scenario": id, "method": "deterministic"});
+        let projected = call(&session, "project", args).unwrap();
+        let mut expected: Vec<String> =
+            projected["warnings"].as_array().unwrap().iter().map(|w| w["code"].as_str().unwrap().to_owned()).collect();
+        let mut got = of(id);
+        expected.sort();
+        got.sort();
+        assert!(!expected.is_empty(), "the test needs a warning to carry");
+        assert_eq!(got, expected, "{id}");
+    }
+}
+
+#[test]
+fn every_result_of_the_group_carries_the_figures_and_the_disclaimer() {
+    let session = two_scenarios();
+    let history = history(1980, 30, 0.07);
+    let runs = [
+        ("explain_year", args(json!({"tax_year": 2030}))),
+        ("monte_carlo", args(json!({"paths": 10}))),
+        ("backtest", args(json!({"history": history, "stock_share": shares(0.6)}))),
+        ("sustainable_spending", args(json!({"paths": 10, "band": []}))),
+        ("compare", json!({"household": sample::ID, "scenarios": ["base", "other"], "method": "deterministic"})),
+    ];
+    let projected: Output =
+        serde_json::from_value(call(&session, "project", args(json!({"method": "deterministic"}))).unwrap()).unwrap();
+    for (op, a) in runs {
+        let out = call(&session, op, a).unwrap();
+        let years = out["figures"]["years"].as_array().unwrap();
+        assert_eq!(years.len(), projected.figures.years.len(), "{op}");
+        assert!(years.iter().all(|y| !y["sources"].as_array().unwrap().is_empty()), "{op}: R18");
+        assert_eq!(
+            out["figures"]["later_years"]["rule"],
+            serde_json::to_value(projected.figures.later_years.as_ref().unwrap().rule).unwrap()
+        );
+        assert_eq!(out["disclaimer"]["code"], json!(projected.disclaimer.code), "{op}");
+        assert_eq!(out["disclaimer"]["text"], json!(projected.disclaimer.text), "{op}");
+    }
+}
+
+#[test]
+fn a_sustainable_level_the_search_could_not_name_has_no_factor_and_no_amount() {
+    // Spending that no plan can pay, at a rate the search cannot reach even with the spending at zero.
+    let mut h = sample::household().unwrap();
+    for account in &mut h.accounts {
+        for o in &mut account.observations {
+            o.balance = 0.0;
+        }
+    }
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    let out = sustainable(&session, json!({"rate": 1.0}));
+    let chosen = &out["chosen"];
+    if chosen["outcome"] != json!("found") {
+        assert!(chosen["factor"].is_null() && chosen["annual_spending"].is_null(), "{chosen}");
+    } else {
+        assert!(chosen["factor"].is_number());
+    }
 }

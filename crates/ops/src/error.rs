@@ -50,6 +50,9 @@ pub enum OpError {
     /// The engine gave an amount that is not a number. This is a bug, reported rather than shown as a result.
     #[error("the projection gave an amount that is not a number in tax year {0}; this is a bug in RetireCraft")]
     NotFinite(i32),
+    /// The engine gave a value that is not a number, somewhere other than in a tax year's amounts. This is a bug too.
+    #[error("the run gave a value that is not a number in {0}; this is a bug in RetireCraft")]
+    NotFiniteAt(String),
     /// Something in RetireCraft itself failed, such as writing a result as JSON. This is a bug, not the caller's.
     #[error("{0}; this is a bug in RetireCraft")]
     Internal(String),
@@ -86,6 +89,7 @@ impl OpError {
             OpError::NothingToRedo => "nothing_to_redo",
             OpError::Cancelled => "cancelled",
             OpError::NotFinite(_) => "not_finite",
+            OpError::NotFiniteAt(_) => "not_finite",
             OpError::Internal(_) => "internal",
         }
     }

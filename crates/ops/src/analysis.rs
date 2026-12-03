@@ -24,7 +24,9 @@ use serde_json::{Value, json};
 
 use crate::edit::parse;
 use crate::error::OpError;
-use crate::project::{DEFAULT_PATHS, DEFAULT_SEED, MAX_PATHS, MAX_SEED, Method, RunControl, round};
+use crate::project::{
+    DEFAULT_PATHS, DEFAULT_SEED, FiguresOut, MAX_PATHS, MAX_SEED, Method, RunControl, disclaimer, figures_out, round,
+};
 use crate::queries::{Figs, Prepared, prepare_in};
 use crate::session::Session;
 use crate::warning::{OpWarning, with_warnings};
@@ -114,6 +116,15 @@ impl Ctx<'_> {
             .map_err(|issue| OpError::Invalid(vec![issue]))
     }
 
+    /// The figures behind the result, as `project` gives them (R18).
+    fn figures_out(&self) -> FiguresOut {
+        Ctx::figures_of(self.figs)
+    }
+
+    fn figures_of(figs: &Figs) -> FiguresOut {
+        figures_out(figs.jurisdiction, &figs.figures, figs.figures.edited)
+    }
+
     /// What the user's figures changed, and what preparing the run noted (R15).
     fn warnings(&self) -> Vec<OpWarning> {
         let figures = self.figs.warnings.iter().map(OpWarning::from);
@@ -142,8 +153,34 @@ fn check_paths_and_seed(paths: Option<u32>, seed: Option<u64>) -> Result<(), OpE
     Ok(())
 }
 
-fn finite(value: f64, tax_year: i32) -> Result<f64, OpError> {
-    if value.is_finite() { Ok(value) } else { Err(OpError::NotFinite(tax_year)) }
+/// Where a value that turned out not to be a number was met.
+#[derive(Clone, Copy)]
+enum At {
+    TaxYear(i32),
+    StartYear(i32),
+    Spending,
+}
+
+/// A share the schema bounds, refused here before the core sees it: `0 < x <= 1` for a success rate, `0 <= x <= 1`
+/// for a share in stocks.
+fn check_share(name: &str, value: f64, zero_ok: bool) -> Result<(), OpError> {
+    let in_range = value.is_finite() && value <= 1.0 && (if zero_ok { value >= 0.0 } else { value > 0.0 });
+    if in_range {
+        return Ok(());
+    }
+    let low = if zero_ok { "0" } else { "more than 0" };
+    Err(OpError::BadArgs(format!("`{name}` must be {low} and at most 1, not {value}")))
+}
+
+fn finite(value: f64, at: At) -> Result<f64, OpError> {
+    if value.is_finite() {
+        return Ok(value);
+    }
+    Err(match at {
+        At::TaxYear(year) => OpError::NotFinite(year),
+        At::StartYear(year) => OpError::NotFiniteAt(format!("the back-test from {year}")),
+        At::Spending => OpError::NotFiniteAt("the sustainable spending search".to_owned()),
+    })
 }
 
 fn json_value<T: serde::Serialize>(value: &T) -> Result<Value, OpError> {
@@ -159,12 +196,12 @@ struct Money {
 impl Money {
     fn flow(&self, p: &PeriodSnapshot, v: f64) -> Result<f64, OpError> {
         let v = if self.real { v / p.deflator } else { v };
-        Ok(round(finite(v, p.tax_year)?, self.digits))
+        Ok(round(finite(v, At::TaxYear(p.tax_year))?, self.digits))
     }
 
     fn balance(&self, p: &PeriodSnapshot, v: f64) -> Result<f64, OpError> {
         let v = if self.real { v / p.deflator_end } else { v };
-        Ok(round(finite(v, p.tax_year)?, self.digits))
+        Ok(round(finite(v, At::TaxYear(p.tax_year))?, self.digits))
     }
 }
 
@@ -226,13 +263,18 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
             Ok(json!({"person": person, "marginal_rate": margin.marginal_rate, "next_threshold": next}))
         })
         .collect::<Result<Vec<_>, OpError>>()?;
+    // The pack's own figures, such as an allowance remaining, are given as the pack holds them: nominal, whatever `real` is.
     let pack_state = p
         .pack_state
         .iter()
-        .map(|s| json!({"label": s.label_key, "person": s.person, "account": s.account, "value": round(s.value, ctx.digits)}))
-        .collect::<Vec<_>>();
+        .map(|s| {
+            let value = round(finite(s.value, At::TaxYear(p.tax_year))?, ctx.digits);
+            Ok(json!({"label": s.label_key, "person": s.person, "account": s.account, "value": value}))
+        })
+        .collect::<Result<Vec<_>, OpError>>()?;
     let mut warnings: Vec<OpWarning> = ctx.figs.warnings.iter().map(OpWarning::from).collect();
-    warnings.extend(projection.warnings.iter().filter(|w| w.period == Some(p.period)).map(OpWarning::from));
+    // A warning with no period is about the whole run, so it belongs to every year.
+    warnings.extend(projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period)).map(OpWarning::from));
 
     let result = json!({
         "household": ctx.household_id,
@@ -264,6 +306,9 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
         "net_worth": m.balance(p, p.net_worth)?,
         "events_active": p.events_active,
         "pack_state": pack_state,
+        "pack_state_real": false,
+        "figures": ctx.figures_out(),
+        "disclaimer": disclaimer(),
     });
     Ok(with_warnings(result, warnings))
 }
@@ -299,7 +344,7 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
         .map(|p| {
             let tax_year = ctx.run().periods().get(p.period).map_or(0, |period| period.tax_year);
             let scale = if real && p.deflator_end > 0.0 { p.deflator_end } else { 1.0 };
-            let at = |v: f64| finite(v / scale, tax_year).map(|v| round(v, digits));
+            let at = |v: f64| finite(v / scale, At::TaxYear(tax_year)).map(|v| round(v, digits));
             Ok(json!({
                 "tax_year": tax_year, "label": ctx.label(tax_year),
                 "p10": at(p.p10)?, "p25": at(p.p25)?, "p50": at(p.p50)?, "p75": at(p.p75)?, "p90": at(p.p90)?,
@@ -374,7 +419,8 @@ pub fn monte_carlo(session: &Session, args: Value, control: Option<&RunControl>)
         "currency": ctx.prepared.currency.code(),
         "engine_version": retirecraft_core::ENGINE_VERSION,
         "result": monte_carlo_json(&result, &ctx, seed, real)?,
-        "disclaimer": {"code": crate::project::DISCLAIMER_CODE, "text": crate::project::DISCLAIMER},
+        "figures": ctx.figures_out(),
+        "disclaimer": disclaimer(),
     });
     Ok(with_warnings(out, ctx.warnings()))
 }
@@ -418,7 +464,7 @@ fn backtest_json(result: &BacktestResult, ctx: &Ctx) -> Result<Value, OpError> {
             let series = c
                 .net_worth_real
                 .iter()
-                .map(|v| finite(*v, c.start_year).map(|v| round(v, digits)))
+                .map(|v| finite(*v, At::StartYear(c.start_year)).map(|v| round(v, digits)))
                 .collect::<Result<Vec<_>, _>>()?;
             let depleted = c.depleted_period.and_then(|i| periods.get(i as usize)).map(|p| p.tax_year);
             Ok(json!({
@@ -427,8 +473,8 @@ fn backtest_json(result: &BacktestResult, ctx: &Ctx) -> Result<Value, OpError> {
                 "periods_covered": c.periods_covered,
                 "depleted_tax_year": depleted,
                 "periods_cut": c.periods_cut,
-                "end_net_worth": round(finite(c.end_net_worth_real, c.start_year)?, digits),
-                "min_net_worth": round(finite(c.min_net_worth_real, c.start_year)?, digits),
+                "end_net_worth": round(finite(c.end_net_worth_real, At::StartYear(c.start_year))?, digits),
+                "min_net_worth": round(finite(c.min_net_worth_real, At::StartYear(c.start_year))?, digits),
                 "net_worth": series,
             }))
         })
@@ -452,7 +498,18 @@ fn backtest_json(result: &BacktestResult, ctx: &Ctx) -> Result<Value, OpError> {
 /// history ends has no outcome yet and is left out of the success rate, and the result counts it as `in_progress`.
 pub fn backtest(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let BacktestArgs { household, scenario, history, stock_share } = parse(args)?;
-    let history = History::new(history.source, history.years).map_err(|issue| OpError::Invalid(vec![issue]))?;
+    let tiers = [
+        ("very_aggressive", stock_share.very_aggressive),
+        ("aggressive", stock_share.aggressive),
+        ("moderate", stock_share.moderate),
+        ("conservative", stock_share.conservative),
+        ("very_conservative", stock_share.very_conservative),
+    ];
+    for (tier, share) in tiers {
+        check_share(&format!("stock_share.{tier}"), share, true)?;
+    }
+    let history = History::new(history.source, history.years)
+        .map_err(|issue| OpError::BadArgs(format!("`history.{}`: {}", issue.path, issue.message)))?;
     let snapshot = Snapshot::take(session, &household)?;
     let ctx = snapshot.ctx(&scenario)?;
     let result = historical::backtest(ctx.run().plan(), ctx.pack(), &ctx.figs.figures, &history, stock_share, control)
@@ -463,7 +520,8 @@ pub fn backtest(session: &Session, args: Value, control: Option<&RunControl>) ->
         "currency": ctx.prepared.currency.code(),
         "real": true,
         "result": backtest_json(&result, &ctx)?,
-        "disclaimer": {"code": crate::project::DISCLAIMER_CODE, "text": crate::project::DISCLAIMER},
+        "figures": ctx.figures_out(),
+        "disclaimer": disclaimer(),
     });
     Ok(with_warnings(out, ctx.warnings()))
 }
@@ -493,7 +551,7 @@ fn key_results(projection: &Projection, m: &Money) -> Result<Vec<(&'static str, 
         let mut total = 0.0;
         for p in &projection.periods {
             let v = f(p);
-            total += finite(if m.real { v / p.deflator } else { v }, p.tax_year)?;
+            total += finite(if m.real { v / p.deflator } else { v }, At::TaxYear(p.tax_year))?;
         }
         Ok(round(total, m.digits))
     };
@@ -523,52 +581,40 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
     let figs = &snapshot.figs;
     let seed = seed.unwrap_or(DEFAULT_SEED);
     let method = method.unwrap_or(Method::MonteCarlo);
+    // One money for every scenario, or a difference would subtract today's money from nominal: the first scenario's
+    // own display setting unless the caller says.
+    let first = scenarios.first().map_or("", String::as_str);
+    let real_used = real.unwrap_or_else(|| h.scenarios.iter().find(|s| s.id == first).is_some_and(|s| s.display.real));
     let mut rows: Vec<Value> = Vec::new();
-    let mut baseline: Option<Vec<(&'static str, f64, Option<f64>)>> = None;
+    let mut baseline: Option<Vec<(&'static str, f64)>> = None;
     let mut warnings: Vec<OpWarning> = figs.warnings.iter().map(OpWarning::from).collect();
     let mut currency = String::new();
-    let mut real_used = false;
     for (index, id) in scenarios.iter().enumerate() {
         cancelled_before(control)?;
         let ctx = snapshot.ctx(id)?;
         currency = ctx.prepared.currency.code().to_owned();
-        real_used = ctx.real_default(real);
         let m = Money { real: real_used, digits: ctx.digits };
-        let mut results: Vec<(&'static str, f64, Option<f64>)> =
-            key_results(&ctx.deterministic(), &m)?.into_iter().map(|(k, v)| (k, v, None)).collect();
+        let projection = ctx.deterministic();
+        let mut results = key_results(&projection, &m)?;
         let mut monte = Value::Null;
         if method == Method::MonteCarlo {
             let returns = ctx.stochastic(seed)?;
             let r = run_monte_carlo(ctx.run(), &returns, paths.unwrap_or(DEFAULT_PATHS), control)
                 .map_err(|_| OpError::Cancelled)?;
             monte = json!({"paths": r.n_paths, "success_rate": r.success_rate, "cut_share": r.cut_share});
-            results.push(("success_rate", r.success_rate, None));
+            results.push(("success_rate", r.success_rate));
             if let Some(cut) = r.cut_share {
-                results.push(("cut_share", cut, None));
+                results.push(("cut_share", cut));
             }
         }
-        warnings.extend(ctx.run().warnings().iter().map(|w: &Warning| {
-            let mut w = OpWarning::from(w);
-            w.data = Some(json!({"scenario": id, "detail": w.data}));
-            w
-        }));
-        // Each result's difference from the first scenario listed; the first has none.
-        let diffs: Vec<(&'static str, f64, Option<f64>)> = match &baseline {
-            None => results.iter().map(|(k, v, _)| (*k, *v, None)).collect(),
-            Some(base) => results
-                .iter()
-                .map(|(k, v, _)| {
-                    let reference = base.iter().find(|(bk, _, _)| bk == k).map(|(_, bv, _)| *bv);
-                    (*k, *v, reference.map(|r| round(v - r, 6)))
-                })
-                .collect(),
-        };
+        // The projection carries what preparing the run noted too (R15): each warning says which scenario it is from.
+        warnings.extend(projection.warnings.iter().map(|w: &Warning| tagged(OpWarning::from(w), id)));
         let mut values = serde_json::Map::new();
         let mut differences = serde_json::Map::new();
-        for (k, v, d) in &diffs {
+        for (k, v) in &results {
             values.insert((*k).to_owned(), json!(v));
-            if index > 0 {
-                differences.insert((*k).to_owned(), json!(d));
+            if let Some(reference) = baseline.as_ref().and_then(|b| b.iter().find(|(bk, _)| bk == k)) {
+                differences.insert((*k).to_owned(), json!(round(v - reference.1, 6)));
             }
         }
         rows.push(json!({
@@ -576,11 +622,13 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
             "results": values,
             "difference_from_first": if index > 0 { Value::Object(differences) } else { Value::Null },
             "monte_carlo": monte,
+            "overrides": overrides_of(h, id),
         }));
         if baseline.is_none() {
-            baseline = Some(diffs);
+            baseline = Some(results);
         }
     }
+    let figures = Ctx::figures_of(figs);
     let out = json!({
         "household": h.id,
         "currency": currency,
@@ -590,9 +638,51 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
         "compared_with": scenarios.first(),
         "scenarios": rows,
         "note": "Differences are from the first scenario listed. They describe what each scenario's assumptions give; they do not say which to choose. Success rates are shares of simulated paths, not forecasts.",
-        "disclaimer": {"code": crate::project::DISCLAIMER_CODE, "text": crate::project::DISCLAIMER},
+        "figures": figures,
+        "disclaimer": disclaimer(),
     });
     Ok(with_warnings(out, warnings))
+}
+
+/// A warning marked with the scenario it came from: into its `data` when that is an object, else beside it.
+fn tagged(mut w: OpWarning, scenario: &str) -> OpWarning {
+    w.data = Some(match w.data.take() {
+        Some(Value::Object(mut map)) => {
+            map.insert("scenario".to_owned(), json!(scenario));
+            Value::Object(map)
+        }
+        Some(other) => json!({"scenario": scenario, "value": other}),
+        None => json!({"scenario": scenario}),
+    });
+    w
+}
+
+/// What one scenario does to the household's shared events and what it adds (§5.9): the overrides it sets, with the
+/// fields each changes, the shared events it switches off, and its own events. These are among the differences
+/// between scenarios, so `compare` lists them (§5.9). The shapes are `list_events`': an override as stored, an event as
+/// stored.
+fn overrides_of(h: &Household, scenario: &str) -> Value {
+    let Some(s) = h.scenarios.iter().find(|s| s.id == scenario) else { return Value::Null };
+    let overrides: Vec<Value> = s
+        .event_overrides
+        .iter()
+        .map(|(event, over)| {
+            let fields: Vec<&str> = [
+                ("enabled", over.enabled.is_some()),
+                ("start", over.start.is_some()),
+                ("end", over.end.is_some()),
+                ("scale", over.scale.is_some()),
+            ]
+            .iter()
+            .filter(|(_, set)| *set)
+            .map(|(name, _)| *name)
+            .collect();
+            json!({"event": event, "fields": fields, "override": over})
+        })
+        .collect();
+    let switched_off: Vec<&str> =
+        s.event_overrides.iter().filter(|(_, over)| over.enabled == Some(false)).map(|(id, _)| id.as_str()).collect();
+    json!({"event_overrides": overrides, "switched_off": switched_off, "own_events": s.events})
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -651,8 +741,8 @@ fn level_json(level: &SpendingLevel, digits: i32) -> Result<Value, OpError> {
     Ok(json!({
         "target": level.target,
         "outcome": outcome_code(level.outcome),
-        "factor": level.factor,
-        "annual_spending": if found { json!(round(finite(level.annual_spending, 0)?, digits)) } else { Value::Null },
+        "factor": if found { json!(level.factor) } else { Value::Null },
+        "annual_spending": if found { json!(round(finite(level.annual_spending, At::Spending)?, digits)) } else { Value::Null },
         "success_rate": level.success_rate,
         "statement": statement,
     }))
@@ -668,6 +758,12 @@ pub fn sustainable_spending(session: &Session, args: Value, control: Option<&Run
     let ctx = snapshot.ctx(&scenario)?;
     let seed = seed.unwrap_or(DEFAULT_SEED);
     let defaults = SustainableConfig::default();
+    if let Some(rate) = rate {
+        check_share("rate", rate, false)?;
+    }
+    for share in band.iter().flatten() {
+        check_share("band", *share, false)?;
+    }
     let config = SustainableConfig {
         target: rate.unwrap_or(defaults.target),
         band: band.unwrap_or(defaults.band),
@@ -695,13 +791,14 @@ pub fn sustainable_spending(session: &Session, args: Value, control: Option<&Run
         "chosen": level_json(&found.chosen, digits)?,
         "band": found.band.iter().map(|l| level_json(l, digits)).collect::<Result<Vec<_>, _>>()?,
         "current": {
-            "annual_spending": round(finite(found.current_spending, 0)?, digits),
+            "annual_spending": round(finite(found.current_spending, At::Spending)?, digits),
             "success_rate": found.current_success_rate,
             "first_month": found.first_month.map(|m| m.to_string()),
         },
         "settings_not_recommendations": "The share and the band are settings you can change, not recommendations.",
         "note": NOT_ADVICE,
-        "disclaimer": {"code": crate::project::DISCLAIMER_CODE, "text": crate::project::DISCLAIMER},
+        "figures": ctx.figures_out(),
+        "disclaimer": disclaimer(),
     });
     Ok(with_warnings(out, ctx.warnings()))
 }

@@ -584,6 +584,47 @@ fn period_out(
     })
 }
 
+/// The figures behind a result: each tax year with published figures and its sources, and how later years get theirs
+/// (R18, §6.4). Every result of the projection group carries it.
+pub(crate) fn figures_out(pack: &dyn Jurisdiction, figures: &FiguresTimeline, edited: bool) -> FiguresOut {
+    FiguresOut {
+        years: figures
+            .known
+            .values()
+            .map(|f| FigureYearOut {
+                tax_year: f.tax_year,
+                label: pack.tax_year_label(f.tax_year),
+                revision: f.revision,
+                sources: f
+                    .sources
+                    .iter()
+                    .map(|c| SourceOut {
+                        document: c.document.clone(),
+                        section: c.section.clone(),
+                        url: c.url.clone(),
+                        read: date(c.read),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        later_years: figures.known.keys().next_back().map(|last| {
+            let rule = figures.later_years;
+            let label = pack.tax_year_label(*last);
+            let text = match rule {
+                LaterYears::Indexed => format!("Later tax years use {label}'s figures, indexed for inflation."),
+                LaterYears::Held => format!("Later tax years use {label}'s figures, unchanged."),
+            };
+            LaterYearsOut { rule, last: tax_year(pack, *last), text }
+        }),
+        edited,
+    }
+}
+
+/// The disclaimer every result carries (R18, §15.2).
+pub(crate) fn disclaimer() -> TextOut {
+    TextOut { code: DISCLAIMER_CODE.to_owned(), text: DISCLAIMER.to_owned() }
+}
+
 fn output(
     household: &Household,
     scenario: &Scenario,
@@ -618,37 +659,7 @@ fn output(
         first_shortfall: periods.iter().find(|p| p.shortfall > 0.0).map(|p| tax_year(pack, p.tax_year)),
         total_tax: round(periods.iter().map(|p| p.taxes).sum(), digits),
     };
-    let figures_out = FiguresOut {
-        years: figures
-            .known
-            .values()
-            .map(|f| FigureYearOut {
-                tax_year: f.tax_year,
-                label: pack.tax_year_label(f.tax_year),
-                revision: f.revision,
-                sources: f
-                    .sources
-                    .iter()
-                    .map(|c| SourceOut {
-                        document: c.document.clone(),
-                        section: c.section.clone(),
-                        url: c.url.clone(),
-                        read: date(c.read),
-                    })
-                    .collect(),
-            })
-            .collect(),
-        later_years: figures.known.keys().next_back().map(|last| {
-            let rule = figures.later_years;
-            let label = pack.tax_year_label(*last);
-            let text = match rule {
-                LaterYears::Indexed => format!("Later tax years use {label}'s figures, indexed for inflation."),
-                LaterYears::Held => format!("Later tax years use {label}'s figures, unchanged."),
-            };
-            LaterYearsOut { rule, last: tax_year(pack, *last), text }
-        }),
-        edited: projection.figures_edited,
-    };
+    let figures_out = figures_out(pack, figures, projection.figures_edited);
     let warnings = projection.warnings.iter().map(|w| warning_out(w, year_of)).collect();
     Ok(Output {
         household: HouseholdOut { id: household.id.clone(), name: household.name.clone(), sample: household.sample },
@@ -666,7 +677,7 @@ fn output(
         warnings,
         scenario_fields: pack.scenario_fields().fields.iter().map(FieldOut::from).collect(),
         scenario_pack: scenario.pack.0.clone(),
-        disclaimer: TextOut { code: DISCLAIMER_CODE.to_owned(), text: DISCLAIMER.to_owned() },
+        disclaimer: disclaimer(),
     })
 }
 
