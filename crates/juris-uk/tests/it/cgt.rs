@@ -245,9 +245,9 @@ fn a_general_investment_account_withdrawal_realises_a_gain_at_average_cost() {
     // A cost above the value is a loss: £2,500 × (1 − 12,000 / 10,000) = −£500 (§8 S13).
     let loss = withdraw(r.as_ref(), 10_000.0, Some(12_000.0), 2_500.0);
     close(parts_of(&loss, &Character::RealisedGain), -500.0);
-    // No cost basis: no gain is worked out, and the pack says so.
+    // No cost basis is taken as nil: the whole £2,500 is gain, and the pack says so (§14.2).
     let unknown = withdraw(r.as_ref(), 10_000.0, None, 2_500.0);
-    close(parts_of(&unknown, &Character::RealisedGain), 0.0);
+    close(parts_of(&unknown, &Character::RealisedGain), 2_500.0);
     assert!(unknown.warnings.iter().any(|w| w.code == "uk.gia_basis_missing"));
 }
 
@@ -285,12 +285,15 @@ fn a_property_sale_gives_each_owner_their_share_of_the_gain() {
 }
 
 #[test]
-fn the_main_home_has_full_relief_and_a_missing_basis_is_said_not_guessed() {
+fn the_main_home_has_full_relief_and_a_missing_basis_is_taken_as_nil_and_said() {
     let pair = rules("eng", &["a", "b"], json!({})).unwrap();
     let home = sell(pair.as_ref(), &sale(PropertyUse::MainHome, Some(250_000.0)));
     assert!(home.parts.is_empty());
+    // With no basis, the gain is the proceeds less costs: £200,000 − £4,000 = £196,000, of which
+    // "a" owns 60%: £117,600.
     let unknown = sell(pair.as_ref(), &sale(PropertyUse::Other, None));
-    assert!(unknown.parts.is_empty());
+    let a: f64 = unknown.parts.iter().filter(|(p, _, _)| p == "a").map(|(_, _, g)| g).sum();
+    close(a, 117_600.0);
     assert!(unknown.warnings.iter().any(|w| w.code == "uk.property_basis_missing"));
 }
 

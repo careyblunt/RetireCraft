@@ -1058,8 +1058,8 @@ impl Rules for UkRules {
     /// drawdown from a member who died under 75 is tax-free, otherwise taxable, and never triggers
     /// the MPAA (§6.2, §3.7). An ISA or cash withdrawal is not income (§13.1, §16.1). A general
     /// investment account's withdrawal realises a gain at average cost (§14.2): X × (1 − B/V);
-    /// with no basis no gain is worked out and the pack warns (`uk.gia_basis_missing`), as for a
-    /// property sale.
+    /// with no basis it is taken as nil, so the whole withdrawal is gain, and the pack warns
+    /// (`uk.gia_basis_missing`), as for a property sale (uk.md §14.2, Orchestrator ruling on #130).
     fn characterise(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> IncomeParts {
         let owner = acct.owner;
         match acct.role {
@@ -1080,7 +1080,10 @@ impl Rules for UkRules {
             Role::Taxable => {
                 let gain_share = match acct.cost_basis {
                     Some(basis) if acct.balance > 0.0 => 1.0 - basis / acct.balance,
-                    Some(_) | None => 0.0,
+                    Some(_) => 0.0,
+                    // uk.md §14.2: a missing basis is nil, which can overstate the gain but never
+                    // understates the tax.
+                    None => 1.0,
                 };
                 let gain = gross * gain_share.min(1.0);
                 // On a loss the gain is negative; the part paid back tax-free is never more than
@@ -1089,12 +1092,12 @@ impl Rules for UkRules {
                     owner,
                     &[(Character::RealisedGain, gain), (Character::TaxFree, (gross - gain).clamp(0.0, gross.max(0.0)))],
                 );
-                // No basis, no gain worked out, as for a property sale.
+                // No basis: taken as nil, and said, as for a property sale.
                 if acct.cost_basis.is_none() && gross > 0.0 {
                     parts.warnings.push(Warning {
                         period: Some(ctx.period),
                         account: Some(acct.id.clone()),
-                        ..warning("uk.gia_basis_missing", Some(owner.clone()), json!({}))
+                        ..warning("uk.gia_basis_missing", Some(owner.clone()), json!({ "basis_taken_as": 0.0 }))
                     });
                 }
                 parts
@@ -1336,24 +1339,30 @@ impl Rules for UkRules {
     }
 
     /// A main home has full private residence relief (uk.md §14.3). Another property's gain for
-    /// each owner with share s is s × (proceeds − costs − share sold × basis); with no basis no
-    /// gain is worked out and the pack warns.
+    /// each owner with share s is s × (proceeds − costs − share sold × basis); with no basis it is
+    /// taken as nil, so the whole of the proceeds less costs is gain, and the pack warns (uk.md
+    /// §14.3, Orchestrator ruling on #130).
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {
         if sale.usage == PropertyUse::MainHome {
             return IncomeParts::default();
         }
-        let Some(basis) = sale.cost_basis else {
-            return IncomeParts {
-                warnings: vec![Warning {
-                    period: Some(ctx.period),
-                    ..warning("uk.property_basis_missing", None, json!({ "property": sale.property }))
-                }],
-                ..IncomeParts::default()
-            };
+        let warnings = if sale.cost_basis.is_none() {
+            vec![Warning {
+                period: Some(ctx.period),
+                ..warning(
+                    "uk.property_basis_missing",
+                    None,
+                    json!({ "property": sale.property, "basis_taken_as": 0.0 }),
+                )
+            }]
+        } else {
+            Vec::new()
         };
+        let basis = sale.cost_basis.unwrap_or(0.0);
         let gain = sale.proceeds - sale.costs - basis * sale.share;
         IncomeParts {
             parts: sale.owners.iter().map(|(p, share)| (p.clone(), Character::PropertyGain, gain * share)).collect(),
+            warnings,
             ..IncomeParts::default()
         }
     }
