@@ -61,3 +61,37 @@ fn a_uk_household_projects_through_ops_and_says_tax_is_not_computed() {
     assert!(out.periods.iter().all(|p| p.label.contains('/')), "UK tax years read 2026/27");
     assert!(out.figures.years.iter().all(|y| !y.sources.is_empty()));
 }
+
+#[test]
+fn explain_year_for_the_uk_starts_a_tax_year_in_april_and_its_lines_add_up_to_its_tax() {
+    let session = Session::without_store();
+    session.hold(uk_household()).unwrap();
+    let table: Output = serde_json::from_value(
+        call(
+            &session,
+            "project",
+            json!({ "household": "uk-test", "scenario": sample::SCENARIO, "method": "deterministic", "real": false }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // The first period may be a stub from the plan's start; a later one is a whole tax year.
+    // The sample earns pay above the personal allowance, so some whole tax years owe tax and have lines to add up.
+    let taxed: Vec<_> = table.periods.iter().skip(1).filter(|p| p.taxes > 0.0).collect();
+    assert!(!taxed.is_empty(), "a tax year with tax to explain");
+    for period in taxed.into_iter().take(4) {
+        let args =
+            json!({ "household": "uk-test", "scenario": sample::SCENARIO, "tax_year": period.tax_year, "real": false });
+        let out = call(&session, "explain_year", args).unwrap();
+        assert_eq!(out["tax_year"]["tax_year"], json!(period.tax_year));
+        assert_eq!(out["tax_year"]["label"], json!(period.label));
+        assert!(period.label.contains('/'), "{}", period.label);
+        let start = out["start"].as_str().unwrap();
+        assert_eq!(start, format!("{}-04", period.tax_year), "a UK tax year starts in April");
+        let lines = out["tax"]["lines"].as_array().unwrap();
+        assert!(!lines.is_empty(), "tax of {} is explained by lines", period.tax_year);
+        let sum: f64 = lines.iter().map(|l| l["amount"].as_f64().unwrap()).sum();
+        let total = out["tax"]["total"].as_f64().unwrap();
+        assert!((sum - total).abs() <= 0.005 * (lines.len() as f64 + 1.0), "{sum} vs {total}");
+    }
+}

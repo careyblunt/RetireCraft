@@ -59,3 +59,22 @@ fn a_us_household_projects_with_federal_tax_and_says_state_tax_is_not_computed_y
     assert!(out.periods.iter().any(|p| p.taxes > 0.0));
     assert!(out.warnings.iter().any(|w| w.code == "us.state_tax_not_computed"), "{:?}", out.warnings);
 }
+
+#[test]
+fn explain_year_carries_the_warnings_that_are_about_the_whole_run() {
+    // `us.state_tax_not_computed` belongs to no one period, so it must reach every year's explanation (rule 15).
+    let session = Session::without_store();
+    session.hold(household()).unwrap();
+    let table: Output = serde_json::from_value(
+        call(&session, "project", json!({"household": "us-test", "scenario": "base", "method": "deterministic"}))
+            .unwrap(),
+    )
+    .unwrap();
+    for period in table.periods.iter().step_by(9) {
+        let args = json!({"household": "us-test", "scenario": "base", "tax_year": period.tax_year});
+        let out = call(&session, "explain_year", args).unwrap();
+        let codes: Vec<&str> = out["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
+        assert!(codes.contains(&"us.state_tax_not_computed"), "{}: {codes:?}", period.tax_year);
+        assert_eq!(out["pack_state_real"], json!(false));
+    }
+}

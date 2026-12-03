@@ -1,0 +1,1 @@
+- **M2: the projection group (#87).** `explain_year`, `monte_carlo`, `backtest`, `compare` and `sustainable_spending` join `project` in `retirecraft-ops`, each working on a snapshot of the household, each stopping with `cancelled` when its `RunControl` is cancelled, and `compare` giving each scenario's difference from the first and never naming a best.
