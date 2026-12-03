@@ -1,0 +1,19 @@
+[package]
+name = "retirecraft-juris-uk"
+description = "The UK country pack: account and entitlement kinds, regions, figures, scheduled changes and milestones from docs/rules/uk.md (docs/07 §6, Appendix C)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+retirecraft-core = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+craft-testkit = { workspace = true }
+
+[lints]
+workspace = true

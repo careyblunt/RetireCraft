@@ -6,8 +6,11 @@ use std::sync::LazyLock;
 use retirecraft_core::{FigureOverrides, FiguresTimeline, Issue, Jurisdiction, Warning, figures_timeline};
 use retirecraft_store::FiguresFile;
 
-/// Every pack this build has. Until M2 the flat test pack is the only one, behind the `flat` feature (§12.7).
-static PACKS: LazyLock<Vec<Box<dyn Jurisdiction>>> = LazyLock::new(|| flat().into_iter().collect());
+/// Every pack this build has: the UK pack, and the flat test pack behind the `flat` feature (§12.7).
+static PACKS: LazyLock<Vec<Box<dyn Jurisdiction>>> = LazyLock::new(|| {
+    let uk: Box<dyn Jurisdiction> = Box::new(retirecraft_juris_uk::UkPack::new());
+    std::iter::once(uk).chain(flat()).collect()
+});
 
 #[cfg(feature = "flat")]
 fn flat() -> Option<Box<dyn Jurisdiction>> {
