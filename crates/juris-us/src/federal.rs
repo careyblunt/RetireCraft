@@ -5,16 +5,19 @@
 //! investment income tax (§3.7), and the §72(t) additional tax on the early part of a withdrawal
 //! (§4.3, §4.4, §8 U1; #66).
 //!
-//! **What is not here yet.** Taxable Social Security (§12.7, #82) is zero, so provisional income
-//! adds nothing to AGI; the pack warns while a plan has Social Security. A capital loss beyond the
-//! year's $3,000 is not carried forward (§13.1); the pack warns when one arises. State tax is #83.
+//! **Social Security (§12.7, #82).** The taxable part of the year's benefits joins AGI by the
+//! provisional-income rule ([`crate::social_security::taxable_benefits`]), worked from AGI without
+//! it (§3.8 step 3).
+//!
+//! **What is not here yet.** A capital loss beyond the year's $3,000 is not carried forward
+//! (§13.1); the pack warns when one arises. State tax is #83.
 //!
 //! **Margins (§3.8, docs/07 §6.2, §6.3).** The marginal rate is the rate on the next dollar of
 //! `PensionTaxable` income through the whole computation, so it includes the gains pushed from 0%
 //! to 15% (§3.5), the seniors-deduction phase-out (§3.6) and the NIIT (§3.7). The next threshold is
 //! found from the points where any part of the computation may turn (each bracket edge, the gains
-//! limits, the phase-out's start and end, the NIIT threshold, and where the worksheet and the
-//! schedule cross), checked against the tax at each candidate.
+//! limits, the phase-out's start and end, the NIIT threshold, the provisional-income tiers, and
+//! where the worksheet and the schedule cross), checked against the tax at each candidate.
 
 use crate::figures::{
     AGE_ADDITION_MARRIED, AGE_ADDITION_UNMARRIED, BRACKETS_JOINT, BRACKETS_SINGLE, GAINS_FIFTEEN_TOP_JOINT,
@@ -23,6 +26,7 @@ use crate::figures::{
     STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE, YearFigures,
 };
 use crate::rules::FilingStatus;
+use crate::social_security::{self, FIRST_TIER_RATE, SECOND_TIER_RATE};
 
 /// The rate on the part of the preferential income above the zero-rate amount, up to the 15% one
 /// (us.md §3.5 [S5 §1(h)(1)(C)]).
@@ -60,6 +64,11 @@ pub struct ReturnFigures {
     pub niit_rate: f64,
     /// The NIIT threshold (§3.7).
     pub niit_threshold: f64,
+    /// The base amount for Social Security (§12.7). Fixed in the statute, and not scaled for a
+    /// stub year: §3.8 "Stub period" doesn't list it.
+    pub benefits_base: f64,
+    /// The adjusted base amount (§12.7), likewise.
+    pub benefits_adjusted_base: f64,
 }
 
 impl ReturnFigures {
@@ -89,6 +98,7 @@ impl ReturnFigures {
                 NIIT_THRESHOLD_SINGLE,
             ),
         };
+        let (benefits_base, benefits_adjusted_base) = social_security::base_amounts(status);
         Self {
             brackets: year.brackets(brackets).iter().map(|(over, rate)| (over * share, *rate)).collect(),
             standard: year.get(standard) * share,
@@ -100,6 +110,8 @@ impl ReturnFigures {
             fifteen_top: year.get(fifteen) * share,
             niit_rate: year.get(NIIT_RATE),
             niit_threshold: year.get(niit) * share,
+            benefits_base,
+            benefits_adjusted_base,
         }
     }
 
@@ -140,6 +152,8 @@ pub struct ReturnIncome {
     pub interest_and_rent: f64,
     /// The part of withdrawals taken early, which bears the §72(t) additional tax (§4.3, §4.4).
     pub early: f64,
+    /// Social Security benefits received, *B* (`StatePension`, §12.7).
+    pub benefits: f64,
     /// The people on the return who count as 65 for the year (§1.2, §2.2, §3.4, §3.6).
     pub aged: u32,
 }
@@ -149,6 +163,8 @@ pub struct ReturnIncome {
 pub struct Computed {
     /// Adjusted gross income, which is also modified AGI (§3.8 step 4, §3.6, §3.7).
     pub agi: f64,
+    /// The taxable part of the benefits, *S* (§3.8 step 3, §12.7); included in `agi`.
+    pub taxable_benefits: f64,
     /// The standard deduction with its additions for age (step 5).
     pub standard: f64,
     /// The deduction for seniors after its phase-out (step 6).
@@ -184,10 +200,26 @@ pub struct Computed {
     pub total: f64,
 }
 
-/// The adjusted gross income (us.md §3.8 step 4) with `extra` more ordinary income: a net capital
-/// loss counts only to $3,000 (§13.1 [S49 §1211(b)]). Taxable Social Security is #82.
-fn agi(income: &ReturnIncome, extra: f64) -> f64 {
+/// AGI without Social Security, *M* (us.md §3.8 step 3, §12.7 [S47 §86(b)(2)]), with `extra` more
+/// ordinary income: a net capital loss counts only to $3,000 (§13.1 [S49 §1211(b)]). The model has
+/// no tax-exempt interest to add (§12.7, §10).
+fn modified_agi(income: &ReturnIncome, extra: f64) -> f64 {
     income.ordinary + extra + income.dividends + income.gains.max(-CAPITAL_LOSS_LIMIT)
+}
+
+/// The taxable part of the benefits (us.md §3.8 step 3, §12.7).
+fn taxable_benefits(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
+    social_security::taxable_benefits(
+        income.benefits,
+        modified_agi(income, extra),
+        fig.benefits_base,
+        fig.benefits_adjusted_base,
+    )
+}
+
+/// The adjusted gross income (us.md §3.8 step 4) with `extra` more ordinary income.
+fn agi(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
+    modified_agi(income, extra) + taxable_benefits(fig, income, extra)
 }
 
 /// The deduction for seniors at `magi` (us.md §3.6 [S8 §151(d)(5)(C)(iii)(I); S29 lines 37–43]):
@@ -199,15 +231,16 @@ fn senior_deduction(fig: &ReturnFigures, aged: u32, magi: f64) -> f64 {
 
 /// AGI less both deductions, before the floor at zero: taxable income wherever it is positive.
 fn raw_taxable(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
-    let agi = agi(income, extra);
+    let agi = agi(fig, income, extra);
     agi - fig.standard - f64::from(income.aged) * fig.age_addition - senior_deduction(fig, income.aged, agi)
 }
 
 /// The tax on `income` with `extra` more ordinary income (us.md §3.8).
 pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Computed {
-    // Steps 1–4. MAGI is AGI: the model has none of the exclusions either MAGI adds back (§3.6,
-    // §3.7, §9 Q35).
-    let agi = agi(income, extra);
+    // Steps 1–4, with step 3's taxable Social Security. MAGI is AGI: the model has none of the
+    // exclusions either MAGI adds back (§3.6, §3.7, §9 Q35).
+    let taxable_benefits = taxable_benefits(fig, income, extra);
+    let agi = modified_agi(income, extra) + taxable_benefits;
     // Step 5 (§3.4 [S7 §63(c)(1), (f)]).
     let standard = fig.standard + f64::from(income.aged) * fig.age_addition;
     // Step 6 (§3.6).
@@ -243,6 +276,7 @@ pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Comput
         if stacked { (ordinary, zero, fifteen, twenty) } else { (taxable, 0.0, 0.0, 0.0) };
     Computed {
         agi,
+        taxable_benefits,
         standard,
         senior,
         taxable,
@@ -268,18 +302,18 @@ const NEAR: f64 = 1e-6;
 /// Past the last turning point the tax is a straight line; this far on stands for its end.
 const FAR: f64 = 1e9;
 
-/// The extra ordinary income `d` at which taxable income before its floor reaches `target`
-/// (us.md §3.8 step 7). It rises by at least $1 for each $1 of `d`, so bisection over
-/// [0, target − now] finds it; `None` if it is already there.
-fn extra_for_taxable(fig: &ReturnFigures, income: &ReturnIncome, target: f64) -> Option<f64> {
-    let now = raw_taxable(fig, income, 0.0);
+/// The extra ordinary income `d` at which `measure` reaches `target`. The measures used, taxable
+/// income before its floor (us.md §3.8 step 7) and AGI (step 4), rise by at least $1 for each $1
+/// of `d`, so bisection over [0, target − now] finds it; `None` if it is already there.
+fn extra_for(measure: impl Fn(f64) -> f64, target: f64) -> Option<f64> {
+    let now = measure(0.0);
     if !target.is_finite() || target <= now {
         return None;
     }
     let (mut lo, mut hi) = (0.0_f64, target - now);
     for _ in 0..100 {
         let mid = 0.5 * (lo + hi);
-        if raw_taxable(fig, income, mid) < target {
+        if measure(mid) < target {
             lo = mid;
         } else {
             hi = mid;
@@ -294,7 +328,8 @@ fn extra_for_taxable(fig: &ReturnFigures, income: &ReturnIncome, target: f64) ->
 /// Where the computation may turn, as extra ordinary income from where the return stands (us.md
 /// §3.8 "Margins"): the edges of the schedule and the gains limits, met by taxable income or by its
 /// ordinary part; the seniors deduction's start and end; the NIIT threshold, and the point past it
-/// where MAGI's excess overtakes net investment income.
+/// where MAGI's excess overtakes net investment income; and the provisional-income tiers of §12.7,
+/// where the taxable part of the benefits starts to rise, changes rate and reaches its cap.
 fn turning_points(fig: &ReturnFigures, income: &ReturnIncome) -> Vec<f64> {
     let preferential = income.dividends.max(0.0) + income.gains.max(0.0);
     let mut taxable_at = vec![0.0, preferential, fig.zero_top, fig.fifteen_top];
@@ -302,15 +337,26 @@ fn turning_points(fig: &ReturnFigures, income: &ReturnIncome) -> Vec<f64> {
     for (over, _) in &fig.brackets {
         taxable_at.extend([*over, preferential + over]);
     }
-    let mut points: Vec<f64> = taxable_at.into_iter().filter_map(|t| extra_for_taxable(fig, income, t)).collect();
+    let mut points: Vec<f64> =
+        taxable_at.into_iter().filter_map(|t| extra_for(|d| raw_taxable(fig, income, d), t)).collect();
 
     let investment = (income.interest_and_rent + income.dividends + income.gains.max(0.0)).max(0.0);
     let mut agi_at = vec![fig.niit_threshold, fig.niit_threshold + investment];
     if income.aged > 0 && fig.senior > 0.0 && fig.senior_rate > 0.0 {
         agi_at.extend([fig.senior_start, fig.senior_start + fig.senior / fig.senior_rate]);
     }
-    let now = agi(income, 0.0);
-    points.extend(agi_at.into_iter().map(|a| a - now));
+    points.extend(agi_at.into_iter().filter_map(|a| extra_for(|d| agi(fig, income, d), a)));
+
+    // §12.7: provisional income *P* rises $1 for each $1 of `d`. The first tier starts at the base
+    // and stops rising at base + *B*; the second starts at the adjusted base and stops at the cap,
+    // 85% of *B*.
+    if income.benefits > 0.0 {
+        let provisional = modified_agi(income, 0.0) + FIRST_TIER_RATE * income.benefits;
+        let (base, adjusted) = (fig.benefits_base, fig.benefits_adjusted_base);
+        let first_capped = (FIRST_TIER_RATE * income.benefits).min(FIRST_TIER_RATE * (adjusted - base));
+        let cap = adjusted + (SECOND_TIER_RATE * income.benefits - first_capped) / SECOND_TIER_RATE;
+        points.extend([base, base + income.benefits, adjusted, cap].map(|p| p - provisional));
+    }
 
     points.retain(|d| d.is_finite() && *d > NEAR);
     points.sort_by(f64::total_cmp);
