@@ -1,0 +1,295 @@
+//! The projection group beyond `project`, through the registry (docs/07 §9.2). Every check is a relation between runs or
+//! between parts of one result: no figure here is one we chose (rule 28, R20). Monte Carlo and the back-test run few
+//! paths and few years, from a seed.
+
+use std::sync::atomic::Ordering;
+
+use retirecraft_ops::project::{Output, RunControl};
+use retirecraft_ops::{OpError, Session, call, call_with, sample};
+use serde_json::{Value, json};
+
+fn session() -> Session {
+    let session = Session::without_store();
+    session.hold(sample::household().unwrap()).unwrap();
+    session
+}
+
+/// The sample, and a second scenario that differs from it only in its inflation.
+fn two_scenarios() -> Session {
+    let mut h = sample::household().unwrap();
+    let mut other = h.scenarios[0].clone();
+    other.id = "other".to_owned();
+    other.name = "Other".to_owned();
+    other.assumptions.inflation += 0.02;
+    h.scenarios.push(other);
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    session
+}
+
+fn args(extra: Value) -> Value {
+    let mut base = json!({"household": sample::ID, "scenario": sample::SCENARIO});
+    if let (Some(base), Some(extra)) = (base.as_object_mut(), extra.as_object()) {
+        base.extend(extra.clone());
+    }
+    base
+}
+
+fn cancelled() -> RunControl {
+    let control = RunControl::default();
+    control.cancel.store(true, Ordering::Relaxed);
+    control
+}
+
+fn num(value: &Value) -> f64 {
+    value.as_f64().unwrap()
+}
+
+fn project(session: &Session) -> Output {
+    let out = call(session, "project", args(json!({"method": "deterministic", "real": false}))).unwrap();
+    serde_json::from_value(out).unwrap()
+}
+
+#[test]
+fn every_run_stops_when_cancelled_and_says_so() {
+    let session = two_scenarios();
+    let history = history(1980, 30, 0.07);
+    let runs = [
+        ("explain_year", args(json!({"tax_year": 2030}))),
+        ("monte_carlo", args(json!({"paths": 20}))),
+        ("backtest", args(json!({"history": history, "stock_share": shares(0.6)}))),
+        ("sustainable_spending", args(json!({"paths": 20}))),
+        ("compare", json!({"household": sample::ID, "scenarios": ["base", "other"], "paths": 20})),
+    ];
+    for (op, args) in runs {
+        let error = call_with(&session, op, args, Some(&cancelled())).unwrap_err();
+        assert_eq!(error.code(), "cancelled", "{op}: {error}");
+    }
+}
+
+#[test]
+fn a_scenario_that_cannot_be_prepared_gives_the_codes_project_gives() {
+    let session = session();
+    for op in ["explain_year", "monte_carlo", "sustainable_spending"] {
+        let mut bad = json!({"household": sample::ID, "scenario": "nope"});
+        if op == "explain_year" {
+            bad["tax_year"] = json!(2030);
+        }
+        let error = call(&session, op, bad).unwrap_err();
+        assert!(matches!(error, OpError::NoScenario { .. }), "{op}: {error}");
+        assert_eq!(error.code(), "scenario_not_found");
+    }
+    let error = call(&session, "monte_carlo", args(json!({"paths": 0}))).unwrap_err();
+    assert_eq!(error.code(), "bad_arguments");
+}
+
+#[test]
+fn explain_year_agrees_with_the_projection_s_own_year_and_its_lines_add_up() {
+    let session = session();
+    let table = project(&session);
+    for period in table.periods.iter().step_by(7) {
+        let e = call(&session, "explain_year", args(json!({"tax_year": period.tax_year, "real": false}))).unwrap();
+        assert_eq!(num(&e["income"]["total"]), period.income);
+        assert_eq!(num(&e["spending"]["total"]), period.expenses);
+        assert_eq!(num(&e["tax"]["total"]), period.taxes);
+        assert_eq!(num(&e["spending"]["shortfall"]), period.shortfall);
+        // Each part is rounded once on its own, so a sum of parts is within one minor unit for each part.
+        let parts = |key: &str, list: &str| -> (f64, usize) {
+            let items = e[key][list].as_array().unwrap();
+            (items.iter().map(|i| num(&i["amount"])).sum(), items.len())
+        };
+        let (income, n) = parts("income", "by_stream");
+        assert!((income - period.income).abs() <= 0.005 * (n as f64 + 1.0), "{income} vs {}", period.income);
+        let (spending, n) = parts("spending", "by_stream");
+        assert!((spending - period.expenses).abs() <= 0.005 * (n as f64 + 1.0), "{spending} vs {}", period.expenses);
+        let (withdrawn, n) = parts("withdrawals", "by_account");
+        assert!((withdrawn - num(&e["withdrawals"]["total"])).abs() <= 0.005 * (n as f64 + 1.0));
+    }
+}
+
+#[test]
+fn explain_year_refuses_a_year_the_projection_does_not_cover() {
+    let error = call(&session(), "explain_year", args(json!({"tax_year": 1900}))).unwrap_err();
+    assert_eq!(error.code(), "bad_arguments");
+}
+
+#[test]
+fn real_amounts_are_not_more_than_nominal_ones_in_a_year_after_the_start() {
+    let session = session();
+    let table = project(&session);
+    let year = table.periods.last().unwrap().tax_year;
+    let nominal = call(&session, "explain_year", args(json!({"tax_year": year, "real": false}))).unwrap();
+    let real = call(&session, "explain_year", args(json!({"tax_year": year, "real": true}))).unwrap();
+    assert!(num(&real["spending"]["total"]) < num(&nominal["spending"]["total"]));
+    assert_eq!(real["real"], json!(true));
+}
+
+#[test]
+fn monte_carlo_is_reproducible_from_its_seed_and_its_bands_are_ordered() {
+    let session = session();
+    let run = |seed: u64| call(&session, "monte_carlo", args(json!({"paths": 40, "seed": seed}))).unwrap();
+    let (a, b, c) = (run(3), run(3), run(4));
+    assert_eq!(a, b, "the same seed gives the same result");
+    assert_ne!(a["result"]["bands"], c["result"]["bands"], "another seed draws other paths");
+    let rate = num(&a["result"]["success_rate"]);
+    assert!((0.0..=1.0).contains(&rate));
+    let bands = a["result"]["bands"].as_array().unwrap();
+    let table = project(&session);
+    assert_eq!(bands.len(), table.periods.len(), "one band for each tax year the projection has");
+    for band in bands {
+        let p: Vec<f64> = ["p10", "p25", "p50", "p75", "p90"].iter().map(|k| num(&band[*k])).collect();
+        assert!(p.windows(2).all(|w| w[0] <= w[1]), "{band}");
+    }
+    let failed: u64 = a["result"]["diagnostics"]["depletion_by_tax_year"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|y| y["paths"].as_u64().unwrap())
+        .sum();
+    let paths = a["result"]["paths"].as_u64().unwrap();
+    let succeeded = a["result"]["succeeded"].as_u64().unwrap();
+    assert_eq!(failed + succeeded, paths, "every path either lasted or ran short in one tax year");
+}
+
+fn shares(share: f64) -> Value {
+    json!({
+        "very_aggressive": share, "aggressive": share, "moderate": share, "conservative": share, "very_conservative": share
+    })
+}
+
+/// `years` consecutive years from `first`, each earning `stocks` on stocks, a little on bonds and 2% inflation.
+fn history(first: i32, years: i32, stocks: f64) -> Value {
+    let years: Vec<Value> =
+        (0..years).map(|i| json!({"year": first + i, "stocks": stocks, "bonds": 0.02, "inflation": 0.02})).collect();
+    json!({"source": "a test series", "years": years})
+}
+
+#[test]
+fn a_backtest_covers_each_start_year_and_a_worse_history_depletes_no_fewer() {
+    let session = session();
+    let run = |stocks: f64| {
+        let out =
+            call(&session, "backtest", args(json!({"history": history(1950, 40, stocks), "stock_share": shares(0.6)})))
+                .unwrap();
+        out["result"].clone()
+    };
+    let (kind, harsh) = (run(0.08), run(-0.12));
+    let cohorts = kind["cohorts"].as_array().unwrap();
+    assert_eq!(cohorts.len(), 40);
+    let years: Vec<i64> = cohorts.iter().map(|c| c["start_year"].as_i64().unwrap()).collect();
+    assert!(years.windows(2).all(|w| w[1] == w[0] + 1), "oldest first, one for each year of history");
+    let total: u64 = ["succeeded", "depleted", "in_progress"].iter().map(|k| kind[*k].as_u64().unwrap()).sum();
+    assert_eq!(total, 40);
+    assert_eq!(kind["source"], json!("a test series"));
+    assert!(harsh["depleted"].as_u64() >= kind["depleted"].as_u64());
+    // A start year too recent for the whole plan is counted and shown, and left out of the rate.
+    assert!(kind["in_progress"].as_u64().unwrap() > 0 || kind["periods"].as_u64().unwrap() <= 1);
+}
+
+#[test]
+fn a_backtest_refuses_a_history_with_a_gap_and_a_share_that_is_not_a_fraction() {
+    let session = session();
+    let mut gap = history(1950, 5, 0.05);
+    gap["years"][3]["year"] = json!(1960);
+    let error = call(&session, "backtest", args(json!({"history": gap, "stock_share": shares(0.6)}))).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan");
+    let error =
+        call(&session, "backtest", args(json!({"history": history(1950, 5, 0.05), "stock_share": shares(1.5)})))
+            .unwrap_err();
+    assert_eq!(error.code(), "invalid_plan");
+}
+
+#[test]
+fn comparing_a_scenario_with_itself_shows_no_difference_and_naming_no_best() {
+    let session = session();
+    let out = call(&session, "compare", json!({"household": sample::ID, "scenarios": ["base", "base"], "paths": 20}))
+        .unwrap();
+    let rows = out["scenarios"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["results"], rows[1]["results"]);
+    let differences = rows[1]["difference_from_first"].as_object().unwrap();
+    assert!(!differences.is_empty());
+    assert!(differences.values().all(|d| num(d) == 0.0), "{differences:?}");
+    let text = out.to_string().to_lowercase();
+    assert!(!text.contains("best") && !text.contains("better") && !text.contains("recommend"), "R17");
+}
+
+#[test]
+fn comparing_two_scenarios_gives_each_one_s_difference_from_the_first() {
+    let session = two_scenarios();
+    let out = call(
+        &session,
+        "compare",
+        json!({"household": sample::ID, "scenarios": ["base", "other"], "method": "deterministic", "real": false}),
+    )
+    .unwrap();
+    let rows = out["scenarios"].as_array().unwrap();
+    let (a, b) = (&rows[0]["results"], &rows[1]["results"]);
+    assert!(rows[0]["difference_from_first"].is_null());
+    let diff = &rows[1]["difference_from_first"];
+    for key in ["end_net_worth", "lifetime_tax", "lifetime_spending", "converted_total"] {
+        assert!((num(&b[key]) - num(&a[key]) - num(&diff[key])).abs() < 1e-3, "{key}");
+    }
+    assert!(diff.as_object().unwrap().values().any(|d| num(d) != 0.0), "other inflation changes something");
+    // The first scenario's result is what `project` gives for it.
+    let table = project(&session);
+    assert_eq!(num(&a["end_net_worth"]), table.summary.end_net_worth);
+    // `project` sums its rounded periods; `compare` rounds the sum once (P8), so they agree to a unit a period.
+    assert!((num(&a["lifetime_tax"]) - table.summary.total_tax).abs() <= 0.005 * table.periods.len() as f64);
+    assert!(out["scenarios"][0]["monte_carlo"].is_null());
+}
+
+#[test]
+fn compare_needs_two_scenarios() {
+    let error = call(&session(), "compare", json!({"household": sample::ID, "scenarios": ["base"]})).unwrap_err();
+    assert_eq!(error.code(), "bad_arguments");
+}
+
+fn sustainable(session: &Session, extra: Value) -> Value {
+    let mut all = args(json!({"paths": 30, "band": [], "seed": 1}));
+    if let (Some(all), Some(extra)) = (all.as_object_mut(), extra.as_object()) {
+        all.extend(extra.clone());
+    }
+    call(session, "sustainable_spending", all).unwrap()
+}
+
+#[test]
+fn more_savings_do_not_lower_sustainable_spending() {
+    let run = |factor: f64| {
+        let mut h = sample::household().unwrap();
+        for account in &mut h.accounts {
+            for o in &mut account.observations {
+                o.balance *= factor;
+            }
+        }
+        let session = Session::without_store();
+        session.hold(h).unwrap();
+        sustainable(&session, json!({}))
+    };
+    let (small, large) = (run(1.0), run(2.0));
+    for out in [&small, &large] {
+        assert_eq!(out["chosen"]["outcome"], json!("found"), "{out}");
+    }
+    assert!(num(&large["chosen"]["annual_spending"]) >= num(&small["chosen"]["annual_spending"]));
+    // The plan's own spending does not depend on the savings.
+    assert_eq!(small["current"]["annual_spending"], large["current"]["annual_spending"]);
+}
+
+#[test]
+fn a_higher_share_never_gives_higher_spending_and_the_wording_states_a_share_of_paths() {
+    let session = session();
+    let out = sustainable(&session, json!({"band": [0.6, 0.95]}));
+    let spending = |level: &Value| num(&level["annual_spending"]);
+    let band = out["band"].as_array().unwrap();
+    assert_eq!(band.len(), 2);
+    assert!(spending(&band[0]) >= spending(&out["chosen"]) && spending(&out["chosen"]) >= spending(&band[1]));
+    let statement = out["chosen"]["statement"].as_str().unwrap();
+    assert!(statement.contains("simulated paths last to the end of the plan"), "{statement}");
+    assert!(!out.to_string().to_lowercase().contains("safe"), "never \"you can safely spend\" (§7.10)");
+}
+
+#[test]
+fn a_target_that_is_not_a_share_is_refused() {
+    let error = call(&session(), "sustainable_spending", args(json!({"rate": 1.5, "paths": 10}))).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan");
+}
