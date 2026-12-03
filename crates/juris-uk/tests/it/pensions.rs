@@ -761,3 +761,52 @@ fn the_tax_free_cash_of_a_purchase_never_exceeds_the_allowances_left_or_the_amou
         }
     }
 }
+
+#[test]
+fn a_purchase_before_the_minimum_pension_age_is_refused_and_nothing_is_bought() {
+    // §3.1: born 1975, aged 52 in 2027, under the NMPA of 55 (57 from April 2028). The pack refuses
+    // with `uk.annuity_before_minimum_pension_age`; the core turns that into `annuity_refused` and
+    // buys nothing, so no cash is paid either.
+    let uk = UkPack::new();
+    let mut p: Plan = plan(Some("eng"), vec![person("a", date(1975, 5, 15))]);
+    p.accounts = vec![pension("dc", "uk.sipp", json!({}), "drawdown")];
+    p.annuities = vec![AnnuityEvent {
+        from: "dc".to_owned(),
+        when: retirecraft_core::model::stream::StreamBoundary::Date(ym(2027, 4)),
+        amount: AnnuityAmount::Share(1.0),
+        tax_free_first: true,
+        rate: 0.06,
+        escalation: Escalation::Level,
+        survivor: None,
+        guarantee_years: None,
+    }];
+    let r = uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02)).unwrap();
+    let state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let alive = vec!["a".to_owned()];
+    let refused = r.annuity_purchase(&ctx(2027, &alive, &state), &pot.view(), 100_000.0, true);
+    assert_eq!(refused.err().map(|i| i.code), Some("uk.annuity_before_minimum_pension_age".to_owned()));
+    close(lsa_left(r.as_ref(), &state).unwrap(), 268_275.0);
+    assert!(!uk_state_triggered(&state));
+}
+
+fn uk_state_triggered(state: &PackState) -> bool {
+    uk(state).is_some_and(|s| s.mpaa_triggered.contains_key("a"))
+}
+
+#[test]
+fn buying_with_the_whole_pot_leaves_nothing_in_drawdown_for_later_use() {
+    // §3.6: 40% of £100,000 in drawdown, all of it bought. Nothing is left, so the share is 0. A
+    // later £10,000 withdrawal from a £50,000 pot (new money) has no drawdown fund to draw on: it
+    // is designated and takes tax-free cash of min(10,000, 50,000 / 4) = £10,000 only if the share
+    // is 0; with a stale 40% share it would find £20,000 in the fund and pay £0 tax-free.
+    let facts = json!({ "crystallised": 40_000.0 });
+    let r = rules_buying(json!({}), Escalation::Level, facts.clone()).unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
+    buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    close(uk(&state).unwrap().drawdown_share.get("dc").copied().unwrap(), 0.0);
+    let later = View::new("dc", "uk.sipp", 50_000.0, json!({}));
+    let parts = withdraw(r.as_ref(), &mut state, 2027, &later, 10_000.0);
+    close(amount(&parts, &Character::PensionTaxFree), 10_000.0);
+}

@@ -1286,6 +1286,14 @@ impl Rules for UkRules {
         tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {
         let owner = from.owner;
+        // uk.md §3.1: no benefit before the normal minimum pension age, by the same test as
+        // `access` (which keeps funds already in drawdown open, §9 Q7).
+        if self.access(ctx, from) != Access::Open {
+            return Err(issue(
+                "annuity_before_minimum_pension_age",
+                "A pension cannot buy an annuity before the normal minimum pension age",
+            ));
+        }
         let left = self.left(ctx, owner);
         let share = self.share(ctx, from.id);
         let p = buy_annuity(amount, from.balance, share, left, tax_free_first, self.new_access(ctx, owner));
@@ -1294,6 +1302,10 @@ impl Rules for UkRules {
             // §3.3: the tax-free part uses both allowances.
             fx.lsa_used.push((owner.clone(), p.tax_free));
             fx.lsdba_used.push((owner.clone(), p.tax_free));
+        }
+        // uk.md §3.6: the whole pot bought leaves nothing in drawdown, as for a withdrawal.
+        if amount >= from.balance - 1e-9 {
+            fx.drawdown_share.push((from.id.clone(), 0.0));
         }
         let can_decrease = self.accounts.get(from.id).is_some_and(|a| a.annuity_can_decrease);
         let triggered = ctx.state.get::<UkState>().is_some_and(|s| s.mpaa_triggered.contains_key(owner));

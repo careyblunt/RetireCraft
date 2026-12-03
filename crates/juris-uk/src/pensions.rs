@@ -153,8 +153,6 @@ pub struct Purchase {
     pub tax_free: f64,
     /// What buys the annuity: the amount less the tax-free cash.
     pub premium: f64,
-    /// The tax-free cash the allowances withheld: the natural amount less what was paid.
-    pub capped: f64,
 }
 
 /// How an amount `a` taken from a pot of `balance`, of which the share `share` is in drawdown, buys
@@ -174,7 +172,7 @@ pub fn buy_annuity(
     let uncrystallised = a * (1.0 - share.clamp(0.0, 1.0));
     let natural = if tax_free_first && new_access { uncrystallised / 4.0 } else { 0.0 };
     let tax_free = natural.min(left.cap());
-    Purchase { tax_free, premium: a - tax_free, capped: natural - tax_free }
+    Purchase { tax_free, premium: a - tax_free }
 }
 
 /// Whether the annuity's income can fall in payment, which makes buying it a first flexible access
