@@ -226,6 +226,7 @@ fn a_preview_says_how_to_apply_it_from_the_command_line() {
     assert!(next.contains("--token") && next.contains(preview["preview_token"].as_str().unwrap()), "{next}");
     assert!(!next.contains("undo") || next.contains("cannot be undone"), "{next}");
     assert!(!next.contains("confirm: true"), "{next}");
+    assert!(!next.contains("  "), "{next}");
 }
 
 #[test]
@@ -295,4 +296,16 @@ fn a_read_only_operation_leaves_the_data_folder_as_it_was() {
         assert_eq!(outcome.code, 0, "{words:?}: {}", outcome.err);
     }
     assert_eq!(tree(root.path()), before);
+}
+
+#[test]
+fn a_previews_text_has_no_runs_of_spaces_on_either_surface() {
+    use retirecraft_cli::token::{Surface, announce};
+    for surface in [Surface::Cli, Surface::Mcp] {
+        let mut preview = serde_json::json!({"preview": true, "next": "registry text"});
+        announce(&mut preview, "abc", surface);
+        let next = preview["next"].as_str().unwrap();
+        assert!(next.contains("abc") && !next.contains("  "), "{next}");
+        assert_eq!(preview["preview_token"], "abc");
+    }
 }

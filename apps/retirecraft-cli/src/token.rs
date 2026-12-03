@@ -100,10 +100,10 @@ pub fn announce(preview: &mut Value, token: &str, surface: Surface) {
     map.insert(TOKEN_KEY.to_owned(), Value::String(token.to_owned()));
     let next = match surface {
         Surface::Cli => format!(
-            "Nothing was changed. Ask the user, then run again with `--token {token}` to apply exactly this change, or              with `--confirm`. The change is saved when the command ends and cannot be undone afterwards."
+            "Nothing was changed. Ask the user, then run again with `--token {token}` to apply exactly this change, or with `--confirm`. The change is saved when the command ends and cannot be undone afterwards."
         ),
         Surface::Mcp => format!(
-            "Nothing was changed. Ask the user, then call again with `preview_token: {token}` to apply exactly this              change, or with `confirm: true`."
+            "Nothing was changed. Ask the user, then call again with `preview_token: {token}` to apply exactly this change, or with `confirm: true`."
         ),
     };
     map.insert("next".to_owned(), Value::String(next));
