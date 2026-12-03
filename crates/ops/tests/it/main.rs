@@ -1,6 +1,8 @@
 //! One integration binary for the crate (AGENTS.md rule 30).
 
 #[cfg(test)]
+mod analysis;
+#[cfg(test)]
 mod figures;
 #[cfg(test)]
 mod model;

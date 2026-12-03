@@ -5,6 +5,7 @@ mod fixture;
 mod hostile;
 mod income_tax;
 mod milestones;
+mod pensions;
 mod projection;
 mod run_warnings;
 mod validation;

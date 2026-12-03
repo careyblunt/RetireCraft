@@ -9,6 +9,7 @@
 //! entitlements of a household, with `undo`, `redo` and `save`; scenarios, streams, policies, events, debts and
 //! property (#86) follow, and the rest of the catalogue (§9.2) comes in M2.
 
+pub mod analysis;
 pub mod app;
 pub mod cascade;
 pub mod edit;
@@ -56,6 +57,36 @@ impl std::fmt::Debug for Op {
 /// Every operation, in catalogue order (§9.2), then the session's own: `undo`, `redo` and `save`.
 pub const OPERATIONS: &[Op] = &[
     Op { name: project::NAME, description: project::DESCRIPTION, schema: project::schema, run: project::run_json },
+    Op {
+        name: analysis::EXPLAIN_YEAR,
+        description: "Explain one tax year of a scenario's projection: income and spending by stream, the tax lines, withdrawals by account, any conversion, and the warnings, on the deterministic path. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        schema: analysis::explain_year_schema,
+        run: analysis::explain_year,
+    },
+    Op {
+        name: analysis::MONTE_CARLO,
+        description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year, and what the failed paths had in common. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        schema: analysis::monte_carlo_schema,
+        run: analysis::monte_carlo,
+    },
+    Op {
+        name: analysis::BACKTEST,
+        description: "Run a scenario from each start year of the user's own returns history and say how each turned out. Needs the history, read from the user's file. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        schema: analysis::backtest_schema,
+        run: analysis::backtest,
+    },
+    Op {
+        name: analysis::COMPARE,
+        description: "Put several scenarios of one household side by side: key results, including lifetime tax and conversion totals, and each one's difference from the first. It reports differences and does not say which scenario is better. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        schema: analysis::compare_schema,
+        run: analysis::compare,
+    },
+    Op {
+        name: analysis::SUSTAINABLE_SPENDING,
+        description: "Find the yearly spending at which a chosen share of simulated paths last to the end of the plan, with the levels at other shares beside it and the plan's own spending. The share and band are settings, not recommendations. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        schema: analysis::sustainable_spending_schema,
+        run: analysis::sustainable_spending,
+    },
     Op {
         name: edit::ADD_PERSON,
         description: "Add a person (one or two planners) to a household. Pass `policy` (retirement month and life expectancy age) when the household has scenarios. Can be undone.",

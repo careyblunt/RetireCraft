@@ -7,7 +7,7 @@ use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::household::{Household, compose};
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::sim::{PreparedRun, prepare_run};
-use retirecraft_core::{FiguresTimeline, Jurisdiction};
+use retirecraft_core::{FiguresTimeline, Jurisdiction, Warning};
 use retirecraft_money::Currency;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,13 +43,15 @@ struct OfDebt {
 
 pub(crate) struct Prepared {
     pub(crate) run: PreparedRun,
-    currency: Currency,
+    pub(crate) currency: Currency,
 }
 
 /// A household's pack and the figures its runs use.
 pub(crate) struct Figs {
     pub(crate) jurisdiction: &'static dyn Jurisdiction,
     pub(crate) figures: FiguresTimeline,
+    /// What the user's figures files changed, which a result says (R15).
+    pub(crate) warnings: Vec<Warning>,
 }
 
 impl Figs {
@@ -57,8 +59,8 @@ impl Figs {
     pub(crate) fn load(session: &Session, pack_id: &str) -> Result<Figs, OpError> {
         let jurisdiction = pack(pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.to_owned()))?;
         let files = session.figures_files(pack_id)?;
-        let (figures, _) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
-        Ok(Figs { jurisdiction, figures })
+        let (figures, warnings) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
+        Ok(Figs { jurisdiction, figures, warnings })
     }
 }
 

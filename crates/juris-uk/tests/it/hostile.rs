@@ -9,7 +9,7 @@ use retirecraft_juris_uk::data::check;
 const SEEDS: &[&str] = &[
     r#"{ "relief": "relief_at_source", "crystallised": 1000.5 }"#,
     r#"{ "basis": "qualifying_years", "qualifying_years": 20, "further_years": 5 }"#,
-    r#"{ "mpaa_triggered": { "year": 2025, "month": 7 }, "lump_sum_allowance_used": 1e308 }"#,
+    r#"{ "mpaa_triggered": { "year": 2025, "month": 7 }, "lump_sum_allowance_used": 1e308, "lifetime_allowance_used_before_2024": 0.4 }"#,
     r#"{ "claim": { "year": 2031, "month": 13 }, "uprating": "fixed", "uprating_rate": -1 }"#,
     r#"{ "extra": [1, {"a": null}], "tax_free": "yes" }"#,
 ];
