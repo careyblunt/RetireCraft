@@ -8,9 +8,11 @@ use std::collections::BTreeMap;
 
 use retirecraft_core::model::account::Role;
 use retirecraft_core::model::price_level::PriceLevel;
-use retirecraft_core::{AccountView, Character, IncomeBreakdown, PackData, PackState, Rules, TaxResult};
+use retirecraft_core::{
+    AccountView, Character, Date, IncomeBreakdown, PackData, PackState, PeriodCtx, Rules, TaxResult, YearMonth,
+};
 use retirecraft_juris_us::kinds::ROTH_IRA;
-use retirecraft_juris_us::rules::{EARLY_DISTRIBUTION, STATE_TAX_NOT_COMPUTED};
+use retirecraft_juris_us::rules::{EARLY_DISTRIBUTION, PersonFacts, STUB_YEAR_PRORATED};
 use retirecraft_juris_us::{UsPack, UsRules};
 use serde_json::json;
 
@@ -211,11 +213,63 @@ fn the_survivor_files_single_from_the_year_after_the_death() {
 }
 
 #[test]
-fn the_run_warns_that_state_tax_is_not_computed_and_no_longer_that_federal_tax_is_not() {
+fn a_joint_couple_with_one_spouse_over_65_gets_one_addition_and_one_seniors_deduction() {
+    let rules = rules_for(&[person("ann", (1955, 4, 20)), person("ben", (1970, 11, 3))], joint());
+    let result = tax_2026(&rules, &["ann", "ben"], &income(&[("ann", Character::PensionTaxable, 200_000.0)]));
+    // §3.4: 32,200 + 1 × 1,650 = 33,850. §3.6: 1 × (6,000 − 6% × (200,000 − 150,000)) = 3,000.
+    // TI = 200,000 − 33,850 − 3,000 = 163,150. §3.2: 11,600 + 22% × (163,150 − 100,800) = 11,600 + 13,717.
+    assert!(close(result.total, 25_317.0), "{}", result.total);
+    // §3.6: one qualified person, so the bracket rate × 1.06 = 23.32%.
+    let margin = result.margins.get("ben").copied().unwrap();
+    assert!((margin.marginal_rate - 0.22 * 1.06).abs() < 1e-6, "{margin:?}");
+}
+
+#[test]
+fn a_spouse_who_dies_before_65_gets_no_addition_on_the_joint_return_for_the_year_of_death() {
+    // Ann, born 1 January 1962, would count as 65 in 2026 (§1.2), but dies at 64 in January 2026,
+    // so she doesn't (§2.2). Ben, 71, does.
+    let people = [Who { life_expectancy: 64, ..person("ann", (1962, 1, 1)) }, person("ben", (1955, 4, 20))];
+    let rules = rules_for(&people, joint());
+    let result = tax_2026(&rules, &["ann", "ben"], &income(&[("ben", Character::PensionTaxable, 60_000.0)]));
+    // §3.4: 32,200 + 1 × 1,650 = 33,850. §3.6: 1 × 6,000 (MAGI under $150,000).
+    // TI = 60,000 − 33,850 − 6,000 = 20,150. §3.2 joint: 10% × 20,150 = 2,015.
+    assert!(close(result.total, 2_015.0), "{}", result.total);
+}
+
+#[test]
+fn someone_born_on_1_january_counts_as_65_a_year_early() {
+    // §1.2: for 2026 the IRS states the test as "born before January 2, 1962" [S29 lines 42a–42b].
+    let facts = |day: u8| PersonFacts {
+        birth: Date { year: 1962, month: 1, day },
+        retirement: YearMonth { year: 2027, month: 1 },
+        age_59_half: None,
+        death: None,
+    };
+    assert!(facts(1).counts_as_65(2026));
+    assert!(!facts(2).counts_as_65(2026));
+    assert!(facts(2).counts_as_65(2027));
+}
+
+#[test]
+fn a_half_year_stub_halves_the_brackets_and_the_deduction() {
     let rules = rules_for(&[person("ann", (1980, 6, 15))], single());
-    let codes: Vec<&str> = rules.entitlement_streams().warnings.iter().map(|w| w.code).collect();
-    assert!(codes.contains(&STATE_TAX_NOT_COMPUTED), "{codes:?}");
-    assert!(!codes.contains(&"us.tax_not_computed"), "{codes:?}");
+    let alive = ["ann".to_owned()];
+    let state = rules.initial_state();
+    let stub = PeriodCtx { fraction: 0.5, ..ctx(2026, &alive, &state) };
+    let result = rules.tax(&stub, &income(&[("ann", Character::PensionTaxable, 40_000.0)]));
+    // §3.8 "Stub period": the 2026 single figures halved. Standard deduction 8,050; brackets 10% to
+    // 6,200, 12% to 25,200, then 22%. TI = 40,000 − 8,050 = 31,950.
+    // Tax = 10% × 6,200 + 12% × 19,000 + 22% × 6,750 = 620 + 2,280 + 1,485 = 4,385.
+    assert!(close(result.total, 4_385.0), "{}", result.total);
+}
+
+#[test]
+fn a_plan_that_starts_in_july_says_its_first_year_is_prorated() {
+    let mut h = household(&[person("ann", (1980, 6, 15))], Some("ca"), Vec::new(), single());
+    h.as_of = YearMonth { year: 2026, month: 7 };
+    let warnings = rules(&plan(&h)).entitlement_streams().warnings;
+    let stub = warnings.iter().find(|w| w.code == STUB_YEAR_PRORATED);
+    assert!(stub.is_some_and(|w| w.data["fraction"] == 0.5), "{warnings:?}");
 }
 
 /// Returns to test the relations on: a young single filer with gains and interest, an older one
@@ -270,8 +324,9 @@ fn tax_never_falls_as_ordinary_income_rises() {
 fn moving_a_dollar_from_ordinary_income_to_a_qualified_dividend_never_raises_tax_outside_one_window() {
     // §3.5: the zero-rate limit Z sits below the top of the 12% bracket (2026 single 49,450 against
     // 50,400). Where the ordinary part O lies between them, the moved dollar is taxed at 15% in
-    // place of 12%, and the law itself charges 3 cents more; with the NIIT binding on investment
-    // income (§3.7), 3.8 cents more again. Everywhere else the move never raises tax.
+    // place of 12%, and the law itself charges 3 cents more. The NIIT can't add to it there: to
+    // bind on investment income it needs more than $200,000 of other income (§3.7), and O is under
+    // $50,400. Everywhere else the move never raises tax.
     let rules = rules_for(&[person("ann", (1980, 6, 15))], single());
     for gains in [0.0, 30_000.0, 150_000.0] {
         for step in 1..=700 {
@@ -289,7 +344,7 @@ fn moving_a_dollar_from_ordinary_income_to_a_qualified_dividend_never_raises_tax
             let taxable = ordinary + 1_000.0 + gains - 16_100.0;
             let o = taxable - 1_000.0 - gains;
             let in_window = o > 49_450.0 - 1.0 && o <= 50_400.0;
-            let allowed = if in_window { 0.03 + 0.038 + 1e-9 } else { 1e-9 };
+            let allowed = if in_window { 0.03 + 1e-9 } else { 1e-9 };
             assert!(after - before <= allowed, "ordinary {ordinary}, gains {gains}: {before} → {after}");
         }
     }

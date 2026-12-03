@@ -270,5 +270,10 @@ pub fn region_specs() -> Vec<RegionSpec> {
     ]
 }
 
+/// The states with no tax on wages or retirement income, whose state line is zero (us.md §17.3):
+/// AK, FL, NV, SD, TN, TX and WY. Washington taxes capital gains (§17.3.1); New Hampshire is
+/// `other` (§9 Q54).
+pub const NO_INCOME_TAX_STATES: &[&str] = &["ak", "fl", "nv", "sd", "tn", "tx", "wy"];
+
 /// New Jersey's code, for the age-62 milestone (us.md §17.13, §9 Q51(c)).
 pub const NEW_JERSEY: &str = "nj";

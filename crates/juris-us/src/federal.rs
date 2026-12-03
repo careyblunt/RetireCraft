@@ -12,9 +12,9 @@
 //! **Margins (§3.8, docs/07 §6.2, §6.3).** The marginal rate is the rate on the next dollar of
 //! `PensionTaxable` income through the whole computation, so it includes the gains pushed from 0%
 //! to 15% (§3.5), the seniors-deduction phase-out (§3.6) and the NIIT (§3.7). The next threshold is
-//! found from the points where any part of the computation turns (each bracket edge, the gains
-//! limits, the phase-out's start and end, the NIIT threshold), then checked against the tax itself,
-//! so a turn the list misses is still found.
+//! found from the points where any part of the computation may turn (each bracket edge, the gains
+//! limits, the phase-out's start and end, the NIIT threshold, and where the worksheet and the
+//! schedule cross), checked against the tax at each candidate.
 
 use crate::figures::{
     AGE_ADDITION_MARRIED, AGE_ADDITION_UNMARRIED, BRACKETS_JOINT, BRACKETS_SINGLE, GAINS_FIFTEEN_TOP_JOINT,

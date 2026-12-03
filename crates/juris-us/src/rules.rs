@@ -40,7 +40,8 @@ use crate::schema::issue;
 /// additional tax (us.md §4.3, §4.4, §8 U1; #66).
 pub const EARLY_DISTRIBUTION: &str = "us.early_distribution";
 
-/// Raised once a run while state income tax is not computed (#83). Federal tax is (us.md §3).
+/// Raised once a run while state income tax is not computed (#83), unless every state in the plan
+/// has no tax on wages or retirement income (us.md §17.3). Federal tax is computed (us.md §3).
 pub const STATE_TAX_NOT_COMPUTED: &str = "us.state_tax_not_computed";
 /// Raised once a run when a plan has income marked as Social Security, which is not yet taxed by
 /// the provisional-income rule (us.md §12.7, #82): it is left out of taxable income.
@@ -55,6 +56,9 @@ pub const CAPITAL_LOSS_NOT_CARRIED: &str = "us.capital_loss_not_carried_forward"
 /// Raised when a main home is sold: its gain is left out of income, since the §121 exclusion is
 /// not applied yet (us.md §13.2).
 pub const MAIN_HOME_SALE_NOT_TAXED: &str = "us.main_home_sale_not_taxed";
+/// Raised once a run when the plan has a taxable (brokerage) account: its dividends are not yet
+/// income, since the yield assumption comes with #81 (us.md §4.1).
+pub const DIVIDENDS_NOT_MODELLED: &str = "us.dividends_not_modelled";
 /// Raised once a run while the account rules are not applied (#81).
 pub const ACCOUNT_RULES_NOT_APPLIED: &str = "us.account_rules_not_applied";
 /// Raised when a plan has Social Security, which pays nothing yet (#82).
@@ -88,7 +92,9 @@ pub struct PersonFacts {
     pub retirement: YearMonth,
     /// The month access opens at 59½ (us.md §1.2, §9 Q5).
     pub age_59_half: Option<YearMonth>,
-    /// The month they die: the month they reach their life-expectancy age, as the core counts it.
+    /// The month they die. This mirrors the core's death rule (`sim::death_months`: the month they
+    /// reach their life-expectancy age, alive in it), which the core doesn't expose; if that rule
+    /// changes, this must change with it.
     pub death: Option<YearMonth>,
 }
 
@@ -110,14 +116,19 @@ impl PersonFacts {
 }
 
 /// What a plan has that the run's warnings speak of.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RunNotes {
     /// A Social Security entitlement, which pays nothing yet (#82).
     pub social_security: bool,
     /// Income marked as Social Security (`StatePension`), which is not taxed yet (#82).
     pub social_security_income: bool,
-    /// A first tax year shorter than a year (us.md §3.8 "Stub period").
-    pub stub: bool,
+    /// The share of a year the first tax year covers, when it is a stub (us.md §3.8 "Stub period").
+    pub stub_fraction: Option<f64>,
+    /// A state with an income tax in the plan, at the start or after a move: not computed yet (#83).
+    /// False only when every state is one of us.md §17.3's with no tax on wages or retirement income.
+    pub state_tax: bool,
+    /// A taxable (brokerage) account, whose dividends are not modelled yet (#81).
+    pub taxable_account: bool,
 }
 
 /// The pack's state through a run (docs/07 §6.1 "Pack state").
@@ -173,42 +184,48 @@ impl UsRules {
         initial: UsState,
         notes: RunNotes,
     ) -> Self {
-        let mut run_warnings = vec![
-            warning(
-                STATE_TAX_NOT_COMPUTED,
+        let mut run_warnings = Vec::new();
+        if notes.state_tax {
+            run_warnings.push(warning(STATE_TAX_NOT_COMPUTED, None, json!({ "not_computed": ["state_income_tax"] })));
+        }
+        run_warnings.push(warning(
+            ACCOUNT_RULES_NOT_APPLIED,
+            None,
+            json!({ "not_applied": [
+                "contribution_limits",
+                "pre_tax_contribution_relief",
+                "early_withdrawal_additional_tax_pre_tax",
+                "required_minimum_distributions",
+                "conversions",
+                "inherited_accounts",
+            ] }),
+        ));
+        if notes.taxable_account {
+            run_warnings.push(warning(
+                DIVIDENDS_NOT_MODELLED,
                 None,
-                json!({ "detail": "State income tax is not computed yet; the tax shown is federal only." }),
-            ),
-            warning(
-                ACCOUNT_RULES_NOT_APPLIED,
-                None,
-                json!({ "detail": "Contribution limits, the tax relief on pre-tax contributions, the \
-                                   early-withdrawal additional tax on pre-tax accounts, required minimum \
-                                   distributions, conversions and inherited accounts are not applied yet." }),
-            ),
-        ];
+                json!({ "not_modelled": ["brokerage_dividends"] }),
+            ));
+        }
         if notes.social_security_income {
             run_warnings.push(warning(
                 SOCIAL_SECURITY_NOT_TAXED,
                 None,
-                json!({ "detail": "Social Security income is left out of taxable income until the \
-                                   provisional-income rule is applied." }),
+                json!({ "not_computed": ["social_security_taxable_part"] }),
             ));
         }
-        if notes.stub {
+        if let Some(fraction) = notes.stub_fraction {
             run_warnings.push(warning(
                 STUB_YEAR_PRORATED,
                 None,
-                json!({ "detail": "The first tax year is part of a year: its brackets, deductions and \
-                                   thresholds are scaled by its share of the year." }),
+                json!({
+                    "prorated": ["brackets", "standard_deduction", "senior_deduction", "gains_limits", "niit_threshold"],
+                    "fraction": fraction,
+                }),
             ));
         }
         if notes.social_security {
-            run_warnings.push(warning(
-                SOCIAL_SECURITY_NOT_PAID,
-                None,
-                json!({ "detail": "Social Security benefits are not paid in the projection yet." }),
-            ));
+            run_warnings.push(warning(SOCIAL_SECURITY_NOT_PAID, None, json!({ "not_paid": ["social_security"] })));
         }
         for (id, p) in &people {
             if milestones::rmd_age_unsettled(p.birth) {
@@ -534,7 +551,7 @@ impl Rules for UsRules {
     }
 
     /// Savings interest is income as it accrues (us.md §4.1). A brokerage account's dividends need
-    /// a yield assumption that #80 brings; growth inside every other kind is not income until
+    /// a yield assumption that #81 brings, and until then the run warns with [`DIVIDENDS_NOT_MODELLED`]; growth inside every other kind is not income until
     /// withdrawn (§4.1).
     fn characterise_growth(&self, _ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts {
         match acct.role {
@@ -671,7 +688,7 @@ impl Rules for UsRules {
         }
     }
 
-    /// None yet (#80).
+    /// None yet (#81).
     fn targets(&self) -> &[TargetSpec] {
         &[]
     }

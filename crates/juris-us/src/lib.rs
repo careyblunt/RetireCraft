@@ -32,7 +32,10 @@ use retirecraft_core::{
 };
 
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
-use crate::kinds::{CONTRIBUTION_BASIS, FILING_STATUS, MARRIED_FILING_JOINTLY, ROTH_KINDS, SOCIAL_SECURITY};
+use crate::kinds::{
+    CONTRIBUTION_BASIS, FILING_STATUS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, ROTH_KINDS, SOCIAL_SECURITY,
+    TAXABLE,
+};
 pub use crate::rules::{FilingStatus, UsRules};
 use crate::rules::{PersonFacts, RunNotes, UsState};
 use crate::schema::{issue, read};
@@ -267,7 +270,16 @@ impl UsPack {
                 .streams
                 .iter()
                 .any(|s| s.direction == StreamDirection::Income && s.character == Character::StatePension),
-            stub: plan.start.month != FISCAL_YEAR.start_month,
+            // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
+            stub_fraction: (plan.start.month != FISCAL_YEAR.start_month)
+                .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0),
+            state_tax: plan
+                .jurisdiction
+                .region
+                .iter()
+                .chain(plan.moves.iter().map(|m| &m.region))
+                .any(|r| !NO_INCOME_TAX_STATES.contains(&r.as_str())),
+            taxable_account: plan.accounts.iter().any(|a| a.account.kind == TAXABLE),
         };
 
         issues.extend(problems);
