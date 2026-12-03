@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod analysis;
 #[cfg(test)]
+mod figures;
+#[cfg(test)]
 mod model;
 #[cfg(test)]
 mod project;

@@ -89,4 +89,7 @@ fn a_figures_file_or_folder_that_is_a_link_is_refused() {
         return;
     }
     assert!(matches!(store.figures_files("flat"), Err(StoreError::NotRegular { .. })));
+    // Removing a year's file does not reach through the linked folder either.
+    assert!(matches!(store.save_figures("flat", 2026, None), Err(StoreError::NotRegular { .. })));
+    assert!(elsewhere.join("flat-2026.yaml").exists(), "the file the link points at is left alone");
 }

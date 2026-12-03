@@ -1,0 +1,1 @@
+- **ops: figures, import, export and app (#88).** `get_figures` and `set_figures` (the user's figures changes, journalled, undoable and written by `save`), `import_history` from the store's hardened CSV reader, `about`, and `export_*` and `updates` that answer `not_yet` until built.
