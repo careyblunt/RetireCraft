@@ -26,7 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use retirecraft_core::model::account::{EmployerRule, Role};
+use retirecraft_core::model::account::{EmployerRule, Role, StepUp};
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackData,
@@ -110,6 +110,10 @@ pub const INHERITED_AS_OWN_UNDER_59_HALF: &str = "us.inherited_as_own_under_59_h
 /// Raised at the end of a year when the settled income would have allowed less IRA contribution
 /// than was made at the start of it; the contribution is not unwound (us.md §11.4, §9 Q21).
 pub const IRA_LIMIT_AFTER_WITHDRAWALS: &str = "us.ira_limit_after_withdrawals";
+/// A `PackMaximum` account's maximum is estimated without some of the period's other planned
+/// contributions that share its limit: their dates couldn't be resolved, or an event scales them
+/// (us.md §11.8).
+pub const PACK_MAXIMUM_ESTIMATED: &str = "us.pack_maximum_estimated";
 
 /// The filing status (us.md §2.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,6 +197,44 @@ pub struct PlanFacts {
     pub prior_wages_over: BTreeSet<PersonId>,
     /// The plan's first tax year.
     pub first_tax_year: i32,
+    /// The people who said whether they are active participants for the IRA deduction (us.md
+    /// §11.4); anyone else is one in a year with money into a 401(k), 403(b), SEP or SIMPLE IRA.
+    pub active_participant: BTreeMap<PersonId, bool>,
+    /// The scenario's recurring contributions, in plan order, so `contribution_maximum` can see
+    /// what the period's other requests will take (us.md §11.8).
+    pub planned: Vec<Planned>,
+}
+
+/// A recurring contribution the scenario plans, as the pack reads it to estimate a period's
+/// requests before the core makes them (us.md §11.8).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Planned {
+    /// The account.
+    pub account: AccountId,
+    /// The first month, and the month after the last; `None` if a date couldn't be resolved.
+    pub window: Option<(YearMonth, YearMonth)>,
+    /// How the member's amount is set.
+    pub amount: PlannedAmount,
+    /// Whether an event scales the account's contributions, which the pack can't follow.
+    pub scaled: bool,
+}
+
+/// How a planned contribution's member amount is set (docs/07 §5.3).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlannedAmount {
+    /// A yearly amount: for each tax year, in that year's money.
+    Flat(BTreeMap<i32, f64>),
+    /// A share of the owner's earnings, with its yearly rise from `from`.
+    Percent {
+        /// The share, as a fraction.
+        percent: f64,
+        /// Its yearly rise.
+        step_up: Option<StepUp>,
+        /// The month the rise counts from: the contribution's first month.
+        from: YearMonth,
+    },
+    /// The pack's own maximum.
+    Maximum,
 }
 
 /// What a plan has that the run's warnings speak of.
@@ -221,6 +263,9 @@ pub struct RunNotes {
     pub hsa: bool,
     /// A SIMPLE IRA (us.md §4.3).
     pub simple: bool,
+    /// A stub first year has an RMD due, taken in full: distributions earlier in that year, before
+    /// the plan starts, don't reduce it (us.md §5.3, §9 Q12).
+    pub stub_rmd_due: bool,
 }
 
 /// One person's contributions in one tax year (us.md §11), what each limit counts.
@@ -434,6 +479,7 @@ impl UsRules {
                         "contribution_limits", "ira_phaseouts",
                     ],
                     "fraction": fraction,
+                    "rmd_not_reduced_by_distributions_to_date": notes.stub_rmd_due,
                 }),
             ));
         }
@@ -470,6 +516,34 @@ impl UsRules {
                 account,
                 json!({ "match": 0.03, "non_elective": 0.02 }),
             ));
+        }
+        // us.md §11.8: a `PackMaximum` account's maximum takes off what the period's other planned
+        // contributions of the owner, or of the household on a joint return, will take first; one
+        // the pack can't follow is named.
+        let owner_of = |id: &AccountId| facts.accounts.get(id).map(|a| &a.owner);
+        for target in facts.planned.iter().filter(|p| p.amount == PlannedAmount::Maximum) {
+            let mut unknown: Vec<(&AccountId, &str)> = facts
+                .planned
+                .iter()
+                .filter(|p| {
+                    filing == FilingStatus::MarriedFilingJointly || owner_of(&p.account) == owner_of(&target.account)
+                })
+                .filter_map(|p| match (p.window, p.scaled) {
+                    (None, _) => Some((&p.account, "dates_unresolved")),
+                    (_, true) => Some((&p.account, "scaled_by_event")),
+                    _ => None,
+                })
+                .collect();
+            unknown.dedup();
+            if !unknown.is_empty() {
+                let others: Vec<serde_json::Value> =
+                    unknown.iter().map(|(a, why)| json!({ "account": a, "reason": why })).collect();
+                run_warnings.push(account_warning(
+                    PACK_MAXIMUM_ESTIMATED,
+                    &target.account,
+                    json!({ "others": others }),
+                ));
+            }
         }
         let scope = match filing {
             FilingStatus::MarriedFilingJointly => TargetScope::Household,

@@ -25,9 +25,13 @@ pub mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use retirecraft_core::YearMonth;
+use retirecraft_core::model::account::ContributionRule;
+use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::plan::Plan;
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::model::stream::StreamDirection;
+use retirecraft_core::model::stream::{StreamDirection, growth_factor};
+use retirecraft_core::timeline::resolve_timeline;
 use retirecraft_core::{
     Character, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec,
     Milestone, RegionSpec, Rules,
@@ -35,11 +39,11 @@ use retirecraft_core::{
 
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
-    CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE, HIGHER_LIMIT, HSA,
-    MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, PRIOR_WAGES_OVER_THRESHOLD, PRIOR_YEAR_END_BALANCE, RMD_KINDS,
-    ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE,
+    ACTIVE_PARTICIPANT, CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE,
+    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, PRIOR_WAGES_OVER_THRESHOLD,
+    PRIOR_YEAR_END_BALANCE, RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE,
 };
-use crate::rules::{AccountFacts, Coverage, PersonFacts, PlanFacts, RunNotes, UsState};
+use crate::rules::{AccountFacts, Coverage, PersonFacts, PlanFacts, Planned, PlannedAmount, RunNotes, UsState};
 pub use crate::rules::{FilingStatus, UsRules};
 use crate::schema::{issue, read};
 
@@ -116,7 +120,9 @@ impl UsPack {
         for year in first..=last {
             by_year.insert(year, YearFigures::for_year(figs, year, &curve)?);
         }
-        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes, checked.facts))
+        let mut facts = checked.facts;
+        facts.planned = planned(plan, &curve, first, last);
+        Ok(UsRules::new(checked.filing, checked.people, by_year, checked.initial, checked.notes, facts))
     }
 
     /// Everything the plan and figures say that the rules need, or every problem with them.
@@ -177,8 +183,12 @@ impl UsPack {
         for (i, p) in plan.people.iter().enumerate() {
             let person = collect(read(&self.person_fields, &p.person.pack, &format!("people[{i}].person.pack")));
             // us.md §11.1: the Roth catch-up test for the plan's first year.
-            if person.and_then(|f| f.flag(PRIOR_WAGES_OVER_THRESHOLD)) == Some(true) {
+            if person.as_ref().and_then(|f| f.flag(PRIOR_WAGES_OVER_THRESHOLD)) == Some(true) {
                 facts.prior_wages_over.insert(p.person.id.clone());
+            }
+            // us.md §11.4: an active participant for the IRA deduction, where the person says.
+            if let Some(active) = person.as_ref().and_then(|f| f.flag(ACTIVE_PARTICIPANT)) {
+                facts.active_participant.insert(p.person.id.clone(), active);
             }
             let birth = p.person.birth;
             people.insert(
@@ -201,6 +211,7 @@ impl UsPack {
 
         let mut initial = UsState::default();
         let mut notes = RunNotes::default();
+        let mut rmd_due_first_year = false;
         for (i, a) in plan.accounts.iter().enumerate() {
             let account = &a.account;
             match self.kinds.iter().find(|k| k.id == account.kind) {
@@ -249,9 +260,14 @@ impl UsPack {
                         let entered = found.as_ref().and_then(|f| f.number(PRIOR_YEAR_END_BALANCE));
                         initial.prior_year_end.insert(account.id.clone(), entered.unwrap_or(observed));
                         let owner = plan.people.iter().find(|p| p.person.id == account.owner);
+                        // A plan account's RMD waits for retirement (us.md §5.1, §9 Q13).
+                        let plan_kind = !IRA_RMD_KINDS.contains(&account.kind.as_str());
                         let due = owner.is_some_and(|p| {
-                            milestones::rmd_first_year(p.person.birth).is_some_and(|y| y <= first_tax_year)
+                            milestones::rmd_first_year(p.person.birth).is_some_and(|y| {
+                                y <= first_tax_year && (!plan_kind || p.policy.retirement.year <= first_tax_year)
+                            })
                         });
+                        rmd_due_first_year |= due;
                         if entered.is_none() && due {
                             notes.rmd_estimated.push(account.id.clone());
                         }
@@ -375,6 +391,8 @@ impl UsPack {
         // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
         notes.stub_fraction = (plan.start.month != FISCAL_YEAR.start_month)
             .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0);
+        // us.md §5.3, §9 Q12: a stub year's RMD is the whole year's.
+        notes.stub_rmd_due = notes.stub_fraction.is_some() && rmd_due_first_year;
         notes.state_tax = plan
             .jurisdiction
             .region
@@ -441,4 +459,42 @@ impl Jurisdiction for UsPack {
     fn prepare(&self, plan: &Plan, figs: &FiguresTimeline, prices: &PriceLevel) -> Result<Box<dyn Rules>, Vec<Issue>> {
         self.rules(plan, figs, prices).map(|rules| Box::new(rules) as Box<dyn Rules>)
     }
+}
+
+/// The scenario's recurring contributions as the pack reads them (us.md §11.8; [`Planned`]): each
+/// one's months resolved on the plan's timeline as the core resolves them, and a flat amount grown
+/// to each tax year from `first` to `last` as the core grows it (docs/07 §5.3).
+fn planned(plan: &Plan, curve: &PriceCurve, first: i32, last: i32) -> Vec<Planned> {
+    let timeline = resolve_timeline(plan, &milestones::milestones(plan), &BTreeMap::new()).ok();
+    let mut out = Vec::new();
+    for a in &plan.accounts {
+        let id = &a.account.id;
+        let scaled = plan
+            .events
+            .iter()
+            .any(|e| e.effects.iter().any(|f| matches!(f, Effect::ScaleContribution { account, .. } if account == id)));
+        for c in &a.policy.contributions {
+            let window =
+                timeline.as_ref().and_then(|t| Some((t.resolve(plan, &c.start).ok()?, t.resolve(plan, &c.end).ok()?)));
+            let amount = match &c.rule {
+                ContributionRule::FlatAmount { amount, growth } => PlannedAmount::Flat(
+                    (first..=last)
+                        .map(|year| {
+                            let start = YearMonth { year, month: FISCAL_YEAR.start_month }.max(plan.start);
+                            let elapsed = plan.start.months_until(start) as f64 / 12.0;
+                            (year, amount.max(0.0) * growth_factor(*growth, curve, 0.0, elapsed))
+                        })
+                        .collect(),
+                ),
+                ContributionRule::PercentOfEarnings { percent, step_up } => PlannedAmount::Percent {
+                    percent: *percent,
+                    step_up: *step_up,
+                    from: window.map_or(plan.start, |w| w.0),
+                },
+                ContributionRule::PackMaximum => PlannedAmount::Maximum,
+            };
+            out.push(Planned { account: id.clone(), window, amount, scaled });
+        }
+    }
+    out
 }

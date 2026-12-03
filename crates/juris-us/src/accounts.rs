@@ -40,9 +40,10 @@ pub fn required_minimum(prior_year_end: f64, age: i32) -> f64 {
     (prior / uniform_lifetime_divisor(age)).min(prior)
 }
 
-/// A limit after an income phase-out (us.md §11.4 [S42 §219(g)(2); S43 §408A(c)(3)]): reduced in
-/// proportion to how far `magi` is into the range `from..to`, the result rounded down to a multiple
-/// of $10, and not below $200 unless it reaches zero.
+/// A limit after an income phase-out (us.md §11.4 [S42 §219(g)(2); S43 §408A(c)(3)(A)]): the
+/// reduction is in proportion to how far `magi` is into the range `from..to` and is rounded down to
+/// the next lowest $10 [S42 §219(g)(2)(C); S141], so the limit left rounds up; it is not below $200
+/// unless it reaches zero [S42 §219(g)(2)(B)].
 pub fn phased(limit: f64, magi: f64, from: f64, to: f64) -> f64 {
     let limit = limit.max(0.0);
     if magi <= from || to <= from {
@@ -51,9 +52,9 @@ pub fn phased(limit: f64, magi: f64, from: f64, to: f64) -> f64 {
     if magi >= to {
         return 0.0;
     }
-    let reduced = limit - limit * (magi - from) / (to - from);
-    let rounded = (reduced / 10.0).floor() * 10.0;
-    if reduced <= 0.0 { 0.0 } else { rounded.max(PHASE_OUT_FLOOR).min(limit) }
+    let reduction = limit * (magi - from) / (to - from);
+    let reduced = limit - (reduction / 10.0).floor() * 10.0;
+    if reduced <= 0.0 { 0.0 } else { reduced.max(PHASE_OUT_FLOOR).min(limit) }
 }
 
 /// The least a phase-out leaves unless it reaches zero (us.md §11.4 [S42 §219(g)(2)(B)]).

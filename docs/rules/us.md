@@ -165,6 +165,7 @@ S1–S33 read 2026-12-02; S34–S88 read 2026-12-02 or 2026-12-03; S89–S140 re
 | S138 | Virginia Tax, 2026 Legislative Summary, pp. 8–9 | https://www.tax.virginia.gov/sites/default/files/inline-files/2026-legislative-summary.pdf | July 6, 2026; read verbatim 2026-12-03 |
 | S139 | Virginia Tax news, "New Virginia Tax Laws": Standard Deduction | https://tax.virginia.gov/news/new-virginia-tax-laws | July 7, 2026; read verbatim 2026-12-03 |
 | S140 | Virginia Tax, "Deductions" | https://tax.virginia.gov/deductions | no page date; read verbatim 2026-12-03 |
+| S141 | IRS Publication 590-A (2025), "Contributions to IRAs": Worksheet 1-2 line 4, Worksheet 2-2 line 8 (rounding of the phase-out) | https://www.irs.gov/pub/irs-pdf/p590a.pdf | 2025; cited in the review of #119, 2026-12-03 |
 
 **Not used, and why.** uscode.house.gov section pages returned "Page Not Found" (see Conventions). 26 U.S.C. §402(c)(9) (spousal rollover from an employer plan), §72(e)(8) (pro-rata recovery of basis), 26 CFR 1.403(b)-6(e)(7) (aggregating 403(b) RMDs) and §1811 of the Social Security Act (the Medicare age that ends the HSA additional tax) were not read; where a rule depends on them the spec says so and relies only on what the IRS publication states. Pub. 590-A was downloaded but nothing in part 1 depends on it. **Part 2:** ssa.gov refused every automated request (HTTP 403) on 2026-12-02 and 2026-12-03, so no SSA page (the planner pages, the COLA page, the Trustees Report) is cited; the Social Security rules come from the Social Security Act on LII. IRS Publications 523, 550, 590-A and 915 were downloaded but the rules were taken from the statute. California's leginfo site and New Hampshire's revenue and legislature sites returned 403; codes.ohio.gov and ilga.gov refused connections; tn.gov HTML pages reset the connection. HHS poverty guidelines and the Federal Register are not on the source list and were not read. The lead decided that they are added as the source for `us.aca_ceiling_near` (§9 Q26).
 
@@ -568,7 +569,7 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
 
 ### 11.3 The employer's share and the match
 - **What the core sends.** The core works out the employer amount from the scenario's `EmployerRule` (a fixed share of earnings plus matching tiers). It passes that amount to the pack in `ContributionRequest::employer`.
-- **The pay cap.** A plan counts no more pay than §401(a)(17) allows: $360,000 for 2026 and $375,000 for 2027 [S34; S35]. Every rule in `EmployerRule` is a share of earnings, so the pack scales the employer amount by min(1, limit ÷ the person's yearly `Earnings`). That is exact for share-of-pay rules.
+- **The pay cap.** A plan counts no more pay than §401(a)(17) allows: $360,000 for 2026 and $375,000 for 2027 [S34; S35]. Every rule in `EmployerRule` is a share of earnings, so the pack scales the employer amount by min(1, limit ÷ the person's yearly `Earnings`). That is exact for share-of-pay rules. In a SIMPLE IRA the cap applies only to the 2% non-elective contribution, not to the match [S46 §408(p)(2)(B)(ii)], so only the fixed share is scaled there.
 - **Tax.** Employer contributions go to the pre-tax side and are not income when paid in. They are income when withdrawn, as part 1 §4.1 sets out. For a SEP, the employer's contributions are not treated as distributed or as the employee's own contributions within the §402(h)(2) limit [S39 §402(h)(1)–(2)].
 - **Roth employer contributions.** These were not read and are not modelled. Every employer contribution lands pre-tax. A request that sends an employer amount to a Roth account is ⚠ Seam U8.
 - **SEP limit.** A SEP's employer contribution may not exceed the lesser of **25% of compensation** from that employer and the 415(c) dollar amount [S39 §402(h)(2)]. The pack uses the person's `Earnings` as compensation.
@@ -591,15 +592,15 @@ All limits are per **person** and per **calendar year** (the tax year, §1.1). F
 - **Pay limit.** The limit is also capped at the person's compensation [S42 §219(b)(1)]. A spouse with little or no pay can use the couple's combined compensation on a joint return [S42 §219(c)]. Only the opening of §219(c) was read, so the pack takes the rule as "the couple's combined `Earnings`, less the other spouse's IRA contributions". The Citation Checker should confirm this against the full subsection.
 - **Traditional IRA deduction †.** If the person or their spouse is an active participant in an employer plan, the deductible limit falls by limit × (AGI − lower bound) ÷ $10,000 ($20,000 on a joint return) [S42 §219(g)(2)(A)].
   - It is not cut below $200 unless it reaches zero [S42 §219(g)(2)(B)].
-  - The result rounds down to a multiple of $10 [S42 §219(g)(2)(C)].
+  - The **reduction** rounds down to the next lowest multiple of $10, so the reduced limit rounds up [S42 §219(g)(2)(C); S141 Worksheet 1-2 line 4]. For example, single at MAGI $86,123: 7,500 × 5,123 ÷ 10,000 = 3,842.25, which rounds to 3,840, leaving $3,660.
   - The AGI here counts taxable Social Security and ignores the IRA deduction itself [S42 §219(g)(3)(A)], so it isn't circular.
   - **Check.** The published ranges are $10,000 wide for single and $20,000 for joint, except the spouse-of-a-participant range, which is $10,000 [S34]. That fits the statute.
-- **Roth IRA †.** The limit falls by limit × (AGI − lower bound) ÷ $15,000 ($10,000 on a joint return) [S43 §408A(c)(3)(A)], with the same $200 floor and $10 rounding. The AGI here leaves out income from a Roth conversion [S43 §408A(c)(3)(B)(i)].
+- **Roth IRA †.** The limit falls by limit × (AGI − lower bound) ÷ $15,000 ($10,000 on a joint return) [S43 §408A(c)(3)(A)], with the same $200 floor and the same rounding of the reduction down to $10, which §408A(c)(3)(A) takes from §219(g)(2) [S43 §408A(c)(3)(A); S141 Worksheet 2-2 line 8]. The AGI here leaves out income from a Roth conversion [S43 §408A(c)(3)(B)(i)].
 - **Model at 1.0.**
   - **The cap.** `contribute` caps each IRA request at the remaining combined room. Then it applies the phase-out the account's kind is subject to.
   - **No nondeductible basis.** The model holds no nondeductible basis (part 1 §10). So the non-deductible part of a traditional IRA request is refused with `us.ira_not_deductible`, not added as basis.
   - **The Roth excess.** The excess over the Roth limit is refused with `us.roth_ira_income_limit`.
-  - **Active participant.** This is a person fact. It defaults to "yes" in any year with an employee or employer contribution to that person's 401(k), 403(b), SEP or SIMPLE account. The statute's full definition [S42 §219(g)(5)] was not read.
+  - **Active participant.** This is a person fact, `active_participant`. Left empty, it is "yes" in any year with an employee or employer contribution to that person's 401(k), 403(b), SEP or SIMPLE account; set, it holds for every year. The statute's full definition [S42 §219(g)(5)] was not read.
   - **Which year's AGI.** The phase-outs turn on the **year's** AGI, but `contribute` runs at step 2, before withdrawals are settled. Decided (§9 Q21): the pack tests against the AGI the period's streams give, then `end_period` raises `us.ira_limit_after_withdrawals` if the settled AGI would have allowed less. The contribution is not unwound (§9 Q21).
 
 ### 11.5 SIMPLE IRA
@@ -653,7 +654,8 @@ docs/07 Appendix A moves eelozano's `ContributionRule::FederalMaximum` to the US
   - §11.6, over the months covered.
 - **The pay cap.** It is capped at the period's `Earnings`, except for an HSA or an IRA under §219(c).
 - **A stub period.** The room is the year's room less year-to-date contributions, which are a fact of the first period. With no year-to-date facts, the room is scaled by `PeriodCtx::fraction`, the same as eelozano.
-- **A shared limit.** A flagged 401(k) and a flagged 403(b) share one §402(g) limit. They are filled in the order the user lists the accounts.
+- **A shared limit.** A flagged 401(k) and a flagged 403(b) share one §402(g) limit. They are filled in the order the user lists the accounts. The same holds for a SIMPLE IRA's deferrals within §402(g), the IRA limit, and the household's one HSA family limit.
+- **The period's other contributions (#81 review).** The core asks for the maximum before it sends the period's requests, so the pack estimates them from the scenario's planned contributions: what `contribute` will work out first (the account's own other rules; for an IRA, every other kind's, so its MAGI is net of the period's deferrals; otherwise, earlier accounts in plan order), and an earlier flagged account at its own maximum. The estimate follows the core's rules but not its every detail (earnings stand for salary, and a part-period rule's share is its share of the months). A contribution whose dates can't be resolved, or that an event scales, is named with `us.pack_maximum_estimated`.
 
 ⚠ **Seam U10.** In the core, `ContributionRule` has only `PercentOfEarnings` and `FlatAmount`. The flag would have to be pack data on `AccountPolicy`, and `contribute` would replace the requested amount. `contribute` returns `to_pot` and `refused` but can only reduce a request, not raise it. Whether a zero-amount contribution even creates a request was not checked. §8 gives options.
 
@@ -1737,6 +1739,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - After-tax (nondeductible) basis in a traditional IRA or plan, and the pro-rata rule (§4.1, §5.4).
 - The Roth five-year periods: qualified-distribution periods are assumed met, and the five-year clock on conversions is not modelled (§4.1, §5.4).
 - The Roth 401(k)'s pro-rata recovery of basis (§72(e)(8)) on a non-qualified distribution: it was not read, so every Roth kind uses the Roth IRA's ordering rule, basis first, and an early Roth 401(k) withdrawal says so (§4.4).
+- The Roth catch-up test after a stub first year: the wages recorded for that year are only the months the plan covers, so they can understate the next year's test (§11.1).
 - The SIMPLE IRA's 25% rate in the first two years, and its two-year bar on conversion (§4.3, §5.4).
 - Exceptions to the 10% additional tax other than 59½, death and the Rule of 55: disability, substantially equal periodic payments, medical expenses, first home, education, the public-safety age 50, and the rest (§4.3).
 - Separation from a particular employer: the Rule of 55 and the plan RBD use the person's one retirement date (§4.3, §8 U5).

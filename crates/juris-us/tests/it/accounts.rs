@@ -1,17 +1,20 @@
 //! #81: the US account rules (us.md §4–§6, §11). Each expected value is the 2026 figure us.md
 //! cites (§11.1–§11.6, figures.rs), worked through step by step in the test, or a relation.
 
-use retirecraft_core::model::account::{EmployerRule, MatchTier, Role};
+use retirecraft_core::model::account::{Contribution, ContributionRule, EmployerRule, MatchTier, Role};
 use retirecraft_core::model::assumptions::StrategyRates;
 use retirecraft_core::model::plan::Plan;
 use retirecraft_core::model::price_level::PriceLevel;
+use retirecraft_core::model::stream::{GrowthRule, StreamBoundary};
 use retirecraft_core::returns::FixedReturns;
 use retirecraft_core::sim::{prepare_run, simulate};
 use retirecraft_core::{
     Access, AccountView, Character, ContributionRequest, ContributionResult, Growth, IncomeBreakdown, IncomeParts,
     Jurisdiction, PackData, PackState, Rules, Succession, YearMonth,
 };
-use retirecraft_juris_us::kinds::{GOV_457B, HSA, ROTH_401K, ROTH_IRA, SAVINGS, SEP_IRA, TAXABLE, TRAD_401K, TRAD_IRA};
+use retirecraft_juris_us::kinds::{
+    GOV_457B, HSA, ROTH_401K, ROTH_IRA, SAVINGS, SEP_IRA, SIMPLE_IRA, TAXABLE, TRAD_401K, TRAD_IRA,
+};
 use retirecraft_juris_us::rules::{INHERITED_AS_OWN_UNDER_59_HALF, UsState};
 use retirecraft_juris_us::{UsPack, UsRules};
 use serde_json::{Value, json};
@@ -455,7 +458,8 @@ fn an_early_withdrawal_in_a_projection_bears_10_percent_of_its_gross() {
     let drawn = first.withdrawals.get("ira").copied().unwrap_or(0.0);
     assert!(drawn > 0.0);
     assert!(close(first.access_penalties, 0.10 * drawn), "{} on {drawn}", first.access_penalties);
-    // From the first year that starts after 59½ (July 2040), nothing is charged.
+    // Born 1 May 1981, Ann reaches 59½ in November 2040; from 2041, the first year that starts
+    // after it, nothing is charged.
     let later = projection.periods.iter().find(|s| s.tax_year == 2041).unwrap();
     assert!(close(later.access_penalties, 0.0));
 }
@@ -730,4 +734,248 @@ fn an_inherited_roth_keeps_its_basis_under_its_new_kind() {
         _ => None,
     });
     assert_eq!(pack, Some(json!({ "contribution_basis": 20_000.0 })));
+}
+
+// ---- Review of #119 ---------------------------------------------------------------------------
+
+/// Adds a recurring contribution with `rule` to account `id`, for the whole plan.
+fn plan_rule(plan: &mut Plan, id: &str, rule: ContributionRule) {
+    if let Some(a) = plan.accounts.iter_mut().find(|a| a.account.id == id) {
+        let n = a.policy.contributions.len();
+        a.policy.contributions.push(Contribution {
+            id: format!("{id}-{n}"),
+            name: format!("{id}-{n}"),
+            rule,
+            start: StreamBoundary::PlanStart,
+            end: StreamBoundary::PlanEnd,
+        });
+    }
+}
+
+fn flat(amount: f64) -> ContributionRule {
+    ContributionRule::FlatAmount { amount, growth: GrowthRule::None }
+}
+
+/// The maximum of each account in `accts`, as the core asks for them in 2026.
+fn maxima(r: &UsRules, people: &[String], state: &PackState, income: &IncomeBreakdown, accts: &[Acct]) -> Vec<f64> {
+    accts
+        .iter()
+        .map(|a| r.contribution_maximum(&ctx(2026, people, state), income, &a.view(), year(2026)).unwrap_or(-1.0))
+        .collect()
+}
+
+#[test]
+fn the_phase_out_rounds_its_reduction_down_so_the_limit_left_rounds_up() {
+    // us.md §11.4 [S42 §219(g)(2)(C); S141 Worksheet 1-2 line 4]: single, an active participant by
+    // the person fact, MAGI $86,123. Reduction: 7,500 × (86,123 − 81,000) / 10,000 = 3,842.25,
+    // rounded down to 3,840, leaving 7,500 − 3,840 = 3,660.
+    let accts = [acct("i", "ann", TRAD_IRA, 0.0, json!({}))];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+    p.people[0].person.pack = PackData(json!({ "active_participant": true }));
+    let r = rules(&p);
+    let state = r.initial_state();
+    let income = earned(&[("ann", 86_123.0)]);
+    let out = contribute(&r, &alive(&["ann"]), &state, &income, &accts, &[request("i", 7_500.0, 0.0)]);
+    assert!(close(out[0].cost_to_member, 3_660.0), "{}", out[0].cost_to_member);
+    // Not an active participant, by the same fact: no phase-out.
+    p.people[0].person.pack = PackData(json!({ "active_participant": false }));
+    let r = rules(&p);
+    let out = contribute(&r, &alive(&["ann"]), &state, &income, &accts, &[request("i", 7_500.0, 0.0)]);
+    assert!(close(out[0].cost_to_member, 7_500.0), "{}", out[0].cost_to_member);
+}
+
+#[test]
+fn an_ira_s_pack_maximum_nets_off_the_period_s_planned_deferrals() {
+    // us.md §11.4, §11.8: single, $96,000 of pay, a planned $10,000 401(k) deferral, the IRA on
+    // PackMaximum. MAGI 96,000 − 10,000 = 86,000, so the maximum is 3,750 (as in
+    // `the_ira_deduction_phases_out_on_agi_net_of_the_year_s_deferrals`), which `contribute` accepts.
+    let accts = [acct("k", "ann", TRAD_401K, 0.0, json!({})), acct("i", "ann", TRAD_IRA, 0.0, json!({}))];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+    plan_rule(&mut p, "k", flat(10_000.0));
+    plan_rule(&mut p, "i", ContributionRule::PackMaximum);
+    let r = rules(&p);
+    let state = r.initial_state();
+    let people = alive(&["ann"]);
+    let income = earned(&[("ann", 96_000.0)]);
+    let max = maxima(&r, &people, &state, &income, &accts[1..])[0];
+    assert!(close(max, 3_750.0), "{max}");
+    let out = contribute(&r, &people, &state, &income, &accts, &[request("k", 10_000.0, 0.0), request("i", max, 0.0)]);
+    assert!(close(out[1].cost_to_member, max) && close(out[1].refused, 0.0), "{:?}", out[1].refused);
+}
+
+#[test]
+fn pack_maximum_accounts_that_share_402g_take_its_room_in_plan_order() {
+    // us.md §11.1, §11.5 [S39 §402(g)(3)(D)]: 45, $200,000 of pay. A 401(k) first takes all
+    // 24,500, leaving nothing for the SIMPLE IRA. A SIMPLE IRA first takes its 17,000, leaving
+    // 24,500 − 17,000 = 7,500 for the 401(k).
+    for (first, second, expected) in
+        [(TRAD_401K, SIMPLE_IRA, [24_500.0, 0.0]), (SIMPLE_IRA, TRAD_401K, [17_000.0, 7_500.0])]
+    {
+        let accts = [acct("a", "ann", first, 0.0, json!({})), acct("b", "ann", second, 0.0, json!({}))];
+        let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+        plan_rule(&mut p, "a", ContributionRule::PackMaximum);
+        plan_rule(&mut p, "b", ContributionRule::PackMaximum);
+        let r = rules(&p);
+        let state = r.initial_state();
+        let people = alive(&["ann"]);
+        let income = earned(&[("ann", 200_000.0)]);
+        let max = maxima(&r, &people, &state, &income, &accts);
+        assert!(close(max[0], expected[0]) && close(max[1], expected[1]), "{first} then {second}: {max:?}");
+        let reqs = [request("a", max[0], 0.0), request("b", max[1], 0.0)];
+        let out = contribute(&r, &people, &state, &income, &accts, &reqs);
+        for res in &out {
+            assert!(close(res.refused, 0.0), "{first} then {second}: {}", res.refused);
+            assert!(res.warnings.is_empty(), "{first} then {second}: {:?}", res.warnings);
+        }
+    }
+}
+
+#[test]
+fn spouses_hsas_on_pack_maximum_share_one_family_limit() {
+    // us.md §11.6, §9 Q22: one $8,750 family limit for the household, 2026; both 45. Ann's HSA
+    // comes first and takes it all; Bob's has nothing left, and nothing is credited over it.
+    let facts = json!({ "coverage": "family", "hdhp_coverage": true });
+    let accts = [acct("ha", "ann", HSA, 0.0, facts.clone()), acct("hb", "bob", HSA, 0.0, facts)];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1)), person("bob", (1981, 5, 1))], &accts, joint());
+    plan_rule(&mut p, "ha", ContributionRule::PackMaximum);
+    plan_rule(&mut p, "hb", ContributionRule::PackMaximum);
+    let r = rules(&p);
+    let state = r.initial_state();
+    let people = alive(&["ann", "bob"]);
+    let income = earned(&[("ann", 80_000.0), ("bob", 80_000.0)]);
+    let max = maxima(&r, &people, &state, &income, &accts);
+    assert!(close(max[0], 8_750.0) && close(max[1], 0.0), "{max:?}");
+    let reqs = [request("ha", max[0], 0.0), request("hb", max[1], 0.0)];
+    let out = contribute(&r, &people, &state, &income, &accts, &reqs);
+    let paid: f64 = out.iter().map(|o| o.to_pot).sum();
+    assert!(close(paid, 8_750.0), "{paid}");
+    assert!(out.iter().all(|o| !warned(o, "us.hsa_limit")), "{out:?}");
+}
+
+#[test]
+fn a_simple_ira_s_deferral_over_its_limit_is_credited_with_a_warning() {
+    // us.md §11.5: $17,000 for 2026, $4,000 more at 52. us.md doesn't say to refuse the excess,
+    // so it is credited and named: 45 asking 20,000 → 3,000 over; 52 → 20,000 − 21,000 < 0, none.
+    for (birth, over) in [((1981, 5, 1), 3_000.0), ((1974, 5, 1), 0.0)] {
+        let accts = [acct("s", "ann", SIMPLE_IRA, 0.0, json!({}))];
+        let r = rules(&plan_of(vec![person("ann", birth)], &accts, single()));
+        let state = r.initial_state();
+        let out = contribute(
+            &r,
+            &alive(&["ann"]),
+            &state,
+            &earned(&[("ann", 100_000.0)]),
+            &accts,
+            &[request("s", 20_000.0, 0.0)],
+        );
+        assert!(close(out[0].to_pot, 20_000.0) && close(out[0].refused, 0.0), "born {birth:?}");
+        let credited = out[0]
+            .warnings
+            .iter()
+            .find(|w| w.code == "us.simple_deferral_limit")
+            .and_then(|w| w.data["credited"].as_f64())
+            .unwrap_or(0.0);
+        assert!(close(credited, over), "born {birth:?}: {credited}");
+    }
+}
+
+#[test]
+fn a_sep_contribution_over_25_percent_of_pay_is_credited_with_a_warning() {
+    // us.md §11.3 [S39 §402(h)(2)]: 25% of $100,000 is 25,000; the employer asks 30,000, within
+    // §415(c)'s 72,000. us.md doesn't say to refuse, so 5,000 is credited and named.
+    let accts = [acct("s", "ann", SEP_IRA, 0.0, json!({}))];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+    employer(&mut p, "s", EmployerRule { fixed_percent: 0.3, tiers: Vec::new() });
+    let r = rules(&p);
+    let state = r.initial_state();
+    let out = contribute(
+        &r,
+        &alive(&["ann"]),
+        &state,
+        &earned(&[("ann", 100_000.0)]),
+        &accts,
+        &[request("s", 0.0, 30_000.0)],
+    );
+    assert!(close(out[0].to_pot, 30_000.0) && close(out[0].refused, 0.0));
+    let sep = out[0].warnings.iter().find(|w| w.code == "us.sep_limit").map(|w| w.data.clone());
+    assert_eq!(sep, Some(json!({ "limit": 25_000.0, "credited": 5_000.0 })));
+}
+
+#[test]
+fn a_457b_has_its_own_catch_up_beside_a_401k_s() {
+    // us.md §11.1 [S40 §414(v)]: at 52, 24,500 + 8,000 = 32,500 in each plan, the catch-up
+    // applying to each plan on its own.
+    let accts = [acct("k", "ann", TRAD_401K, 0.0, json!({})), acct("g", "ann", GOV_457B, 0.0, json!({}))];
+    let r = rules(&plan_of(vec![person("ann", (1974, 5, 1))], &accts, single()));
+    let state = r.initial_state();
+    let reqs = [request("k", 40_000.0, 0.0), request("g", 40_000.0, 0.0)];
+    let out = contribute(&r, &alive(&["ann"]), &state, &earned(&[("ann", 200_000.0)]), &accts, &reqs);
+    assert!(close(out[0].cost_to_member, 32_500.0), "{}", out[0].cost_to_member);
+    assert!(close(out[1].cost_to_member, 32_500.0), "{}", out[1].cost_to_member);
+}
+
+#[test]
+fn the_pay_limit_reaches_a_simple_ira_s_non_elective_share_but_not_its_match() {
+    // us.md §11.3 [S46 §408(p)(2)(B)(ii)]: $400,000 of pay, over the $360,000 limit. A 3% match on
+    // a 10,000 deferral (2.5% of pay) is 2.5% × 400,000 = 10,000, not limited. A 2% non-elective
+    // contribution counts 360,000: 2% × 360,000 = 7,200, not 8,000.
+    let cases = [
+        (
+            EmployerRule { fixed_percent: 0.0, tiers: vec![MatchTier { employee_percent: 0.03, match_percent: 1.0 }] },
+            10_000.0,
+            10_000.0,
+        ),
+        (EmployerRule { fixed_percent: 0.02, tiers: Vec::new() }, 8_000.0, 7_200.0),
+    ];
+    for (rule, asked, accepted) in cases {
+        let accts = [acct("s", "ann", SIMPLE_IRA, 0.0, json!({}))];
+        let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+        employer(&mut p, "s", rule);
+        let r = rules(&p);
+        let state = r.initial_state();
+        let out = contribute(
+            &r,
+            &alive(&["ann"]),
+            &state,
+            &earned(&[("ann", 400_000.0)]),
+            &accts,
+            &[request("s", 10_000.0, asked)],
+        );
+        let paid = out[0].to_pot - out[0].cost_to_member;
+        assert!(close(paid, accepted), "asked {asked}: {paid}");
+    }
+}
+
+fn run_warnings(p: &Plan) -> Vec<retirecraft_core::Warning> {
+    rules(p).entitlement_streams().warnings
+}
+
+#[test]
+fn a_stub_year_with_an_rmd_due_says_it_is_not_reduced_by_earlier_distributions() {
+    // us.md §5.3, §9 Q12: the plan starts in July 2026; Ann (born 1953) has an RMD that year.
+    let flag = |birth| {
+        let accts = [acct("ira", "ann", TRAD_IRA, 100_000.0, json!({ "prior_year_end_balance": 100_000.0 }))];
+        let mut p = plan_of(vec![person("ann", birth)], &accts, single());
+        p.start = YearMonth { year: 2026, month: 7 };
+        run_warnings(&p)
+            .iter()
+            .find(|w| w.code == "us.stub_year_prorated")
+            .and_then(|w| w.data["rmd_not_reduced_by_distributions_to_date"].as_bool())
+    };
+    assert_eq!(flag((1953, 6, 15)), Some(true));
+    assert_eq!(flag((1970, 6, 15)), Some(false));
+}
+
+#[test]
+fn a_prior_balance_is_said_to_be_estimated_only_where_an_rmd_is_due() {
+    // us.md §5.1, §9 Q13: still working at 73, the 401(k)'s RMD waits, so its missing 31 December
+    // balance doesn't matter in the first year; the IRA's does.
+    let accts = [acct("k", "ann", TRAD_401K, 100_000.0, json!({})), acct("ira", "ann", TRAD_IRA, 100_000.0, json!({}))];
+    let who = Who { retires: (2028, 6), ..person("ann", (1953, 6, 15)) };
+    let named: Vec<String> = run_warnings(&plan_of(vec![who], &accts, single()))
+        .into_iter()
+        .filter(|w| w.code == "us.rmd_prior_balance_estimated")
+        .filter_map(|w| w.account)
+        .collect();
+    assert_eq!(named, ["ira"]);
 }

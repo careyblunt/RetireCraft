@@ -16,8 +16,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use retirecraft_core::model::account::Role;
+use retirecraft_core::model::stream::overlap_fraction;
 use retirecraft_core::{
-    AccountId, AccountView, Character, ContributionRequest, ContributionResult, IncomeBreakdown, PackEffects,
+    AccountId, AccountView, Character, ContributionRequest, ContributionResult, IncomeBreakdown, PackData, PackEffects,
     PeriodCtx, PersonId, Warning, YearMonth,
 };
 use serde_json::json;
@@ -26,7 +28,7 @@ use crate::accounts::{self, CatchUp};
 use crate::kinds::{
     ACTIVE_PARTICIPANT_KINDS, GOV_457B, HSA, ROTH_401K, ROTH_IRA, SEP_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA,
 };
-use crate::rules::{Coverage, FilingStatus, Ledger, UsEffects, UsRules, UsState, about};
+use crate::rules::{Coverage, FilingStatus, Ledger, Planned, PlannedAmount, UsEffects, UsRules, UsState, about};
 
 /// Amounts closer than this are the same.
 const EPS: f64 = 0.005;
@@ -488,12 +490,20 @@ impl UsRules {
         }
         let plan = matches!(kind, TRAD_401K | ROTH_401K | GOV_457B | SEP_IRA | SIMPLE_IRA);
         // §11.3: a plan counts no more pay than §401(a)(17) allows, and every employer rule is a
-        // share of pay.
+        // share of pay, so the share it reaches is scaled down. In a SIMPLE IRA the limit reaches
+        // only the 2% non-elective contribution, not the match [S46 §408(p)(2)(B)(ii)].
         let counted = self.limit(ctx, "compensation_limit");
         if plan && pay > counted && pay > 0.0 {
-            let scaled = employer * counted / pay;
-            warn(d, "us.compensation_limit", json!({ "limit": counted, "refused": employer - scaled }));
-            employer = scaled;
+            let reached = if kind == SIMPLE_IRA {
+                let fixed =
+                    self.facts.accounts.get(acct.id).and_then(|a| a.employer.as_ref()).map_or(0.0, |e| e.fixed_percent);
+                (fixed.max(0.0) * pay).min(employer)
+            } else {
+                employer
+            };
+            let cut = reached * (1.0 - counted / pay);
+            warn(d, "us.compensation_limit", json!({ "limit": counted, "refused": cut }));
+            employer -= cut;
         }
         let used = self.ledger(ctx, owner).plus(&call.get(owner).copied().unwrap_or_default());
         match kind {
@@ -552,8 +562,7 @@ impl UsRules {
     }
 
     /// The contribution limits, relief and the employer's share for a period (us.md §11; the
-    /// module's doc). The people who are active participants for the IRA deduction are those with
-    /// money asked into a 401(k), 403(b), SEP or SIMPLE in the period (§11.4).
+    /// module's doc).
     pub(crate) fn contribute_all(
         &self,
         ctx: &PeriodCtx,
@@ -562,19 +571,62 @@ impl UsRules {
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult> {
         let view = |r: &ContributionRequest| accts.iter().find(|a| *a.id == r.account);
-        let mut active: BTreeSet<PersonId> =
-            ctx.alive.iter().filter(|p| self.ledger(ctx, p).plan_active).cloned().collect();
-        for r in req {
-            if let Some(a) = view(r)
-                && ACTIVE_PARTICIPANT_KINDS.contains(&a.kind.as_str())
-                && r.employee + r.employer > 0.0
-            {
-                active.insert(a.owner.clone());
+        let (mut call, mut drafts) = self.member_pass(ctx, income, accts, req);
+        for (d, r) in drafts.iter_mut().zip(req) {
+            match view(r) {
+                Some(a) => {
+                    let before = d.ledger;
+                    self.employer_part(ctx, income, a, r, &call, d);
+                    let added = Ledger { plan_active: d.ledger.plan_active, ..d.ledger.minus(&before) };
+                    let entry = call.entry(a.owner.clone()).or_default();
+                    *entry = entry.plus(&added);
+                }
+                None => d.employer = d.employer_asked,
             }
         }
+        drafts.into_iter().map(|d| d.result(ctx.tax_year)).collect()
+    }
+
+    /// Who is an active participant for the IRA deduction in the period (us.md §11.4): as the
+    /// person fact says where it is given; otherwise anyone with money already paid this tax year,
+    /// or asked in `req`, into a 401(k), 403(b), SEP or SIMPLE IRA.
+    fn active_participants(
+        &self,
+        ctx: &PeriodCtx,
+        accts: &[AccountView],
+        req: &[ContributionRequest],
+    ) -> BTreeSet<PersonId> {
+        let asked = |p: &PersonId| {
+            req.iter().any(|r| {
+                accts.iter().find(|a| *a.id == r.account).is_some_and(|a| {
+                    a.owner == p && ACTIVE_PARTICIPANT_KINDS.contains(&a.kind.as_str()) && r.employee + r.employer > 0.0
+                })
+            })
+        };
+        ctx.alive
+            .iter()
+            .filter(|p| {
+                let inferred = self.ledger(ctx, p).plan_active || asked(p);
+                self.facts.active_participant.get(*p).copied().unwrap_or(inferred)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The members' parts of every request (us.md §11.1, §11.4–§11.6) in the order `contribute`
+    /// works them: in turn, IRA requests last, so the AGI their phase-outs test is net of the
+    /// period's deferrals (§11.4 [S42 §219(g)(3)(A)]). Returns each person's ledger for the call,
+    /// and the drafts in the requests' order.
+    fn member_pass(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        accts: &[AccountView],
+        req: &[ContributionRequest],
+    ) -> (BTreeMap<PersonId, Ledger>, Vec<Draft>) {
+        let view = |r: &ContributionRequest| accts.iter().find(|a| *a.id == r.account);
+        let active = self.active_participants(ctx, accts, req);
         let mut call: BTreeMap<PersonId, Ledger> = BTreeMap::new();
-        // IRA requests come last, so the AGI their phase-outs test is net of the period's
-        // deferrals (us.md §11.4 [S42 §219(g)(3)(A)]); results keep the requests' order.
         let is_ira = |r: &ContributionRequest| view(r).is_some_and(|a| matches!(a.kind.as_str(), TRAD_IRA | ROTH_IRA));
         let mut order: Vec<usize> = (0..req.len()).collect();
         order.sort_by_key(|i| req.get(*i).is_some_and(is_ira));
@@ -609,30 +661,17 @@ impl UsRules {
                 *slot = Some(d);
             }
         }
-        let mut drafts: Vec<Draft> = drafts.into_iter().flatten().collect();
-        for (d, r) in drafts.iter_mut().zip(req) {
-            match view(r) {
-                Some(a) => {
-                    let before = d.ledger;
-                    self.employer_part(ctx, income, a, r, &call, d);
-                    let added = Ledger { plan_active: d.ledger.plan_active, ..d.ledger.minus(&before) };
-                    let entry = call.entry(a.owner.clone()).or_default();
-                    *entry = entry.plus(&added);
-                }
-                None => d.employer = d.employer_asked,
-            }
-        }
-        drafts.into_iter().map(|d| d.result(ctx.tax_year)).collect()
+        (call, drafts.into_iter().flatten().collect())
     }
 
     /// The most the member may pay into `acct` this period under federal law, not counting
     /// employer money (us.md §11.8): their room for the account's kind left this tax year, with
-    /// catch-ups, within pay (except for an HSA, and an IRA under §219(c)). A stub period's limits
-    /// are scaled by its share of the year (§11.8). A pre-tax account leaves out a catch-up that must
-    /// be Roth (§11.1). The IRA deduction counts the owner as an active participant when they pay
-    /// into a 401(k), 403(b), SEP or SIMPLE under the scenario. An HSA's room is less the
-    /// employer's fixed share. A SEP (employer money only), a brokerage account and savings have no
-    /// maximum in law: `None`, and the core says so.
+    /// catch-ups, within pay (except for an HSA, and an IRA under §219(c)), after what the
+    /// period's other requests will take first ([`UsRules::requests_ahead`]). A stub period's
+    /// limits are scaled by its share of the year (§11.8). A pre-tax account leaves out a catch-up
+    /// that must be Roth (§11.1). An HSA's room is less the employer's fixed share. A SEP (employer
+    /// money only), a brokerage account and savings have no maximum in law: `None`, and the core
+    /// says so.
     pub(crate) fn maximum(
         &self,
         ctx: &PeriodCtx,
@@ -640,45 +679,171 @@ impl UsRules {
         acct: &AccountView,
         months: (YearMonth, YearMonth),
     ) -> Option<f64> {
-        let owner = acct.owner;
-        let kind = acct.kind.as_str();
-        let used = self.ledger(ctx, owner);
+        self.maximum_of(ctx, income, acct.id, months)
+    }
+
+    /// [`UsRules::maximum`] for an account the plan holds.
+    fn maximum_of(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        account: &AccountId,
+        months: (YearMonth, YearMonth),
+    ) -> Option<f64> {
+        let facts = self.facts.accounts.get(account)?;
+        let owner = &facts.owner;
+        let kind = facts.kind.as_str();
+        if !matches!(kind, TRAD_401K | ROTH_401K | GOV_457B | SIMPLE_IRA | TRAD_IRA | ROTH_IRA | HSA) {
+            return None;
+        }
+        let ahead = self.requests_ahead(ctx, income, account, months);
+        let roles: Vec<(AccountId, PersonId, String, PackData)> = ahead
+            .iter()
+            .filter_map(|r| {
+                let f = self.facts.accounts.get(&r.account)?;
+                Some((r.account.clone(), f.owner.clone(), f.kind.clone(), PackData::default()))
+            })
+            .collect();
+        let views: Vec<AccountView> = roles
+            .iter()
+            .map(|(id, owner, kind, pack)| AccountView {
+                id,
+                owner,
+                kind,
+                role: Role::Other,
+                balance: 0.0,
+                cost_basis: None,
+                pack,
+            })
+            .collect();
+        let (call, _) = self.member_pass(ctx, income, &views, &ahead);
+        let used = self.ledger(ctx, owner).plus(&call.get(owner).copied().unwrap_or_default());
         let pay = earnings(income, owner);
-        let none = BTreeMap::new();
         let most = match kind {
             TRAD_401K | ROTH_401K | GOV_457B => {
                 let x = self.deferral(ctx, owner, f64::INFINITY, pay, &used, kind);
                 x.ordinary + x.catch_up
             }
             SIMPLE_IRA => {
-                let higher = self.facts.accounts.get(acct.id).is_some_and(|a| a.higher_limit);
-                let (ordinary, catch_up, _, _) = self.simple(ctx, owner, f64::INFINITY, pay, &used, higher);
+                let (ordinary, catch_up, _, _) = self.simple(ctx, owner, f64::INFINITY, pay, &used, facts.higher_limit);
                 ordinary + catch_up
             }
             TRAD_IRA | ROTH_IRA => {
-                let contributes = |p: &PersonId| {
-                    let paid = self.ledger(ctx, p).plan_active;
-                    let planned = self.facts.accounts.values().any(|a| {
-                        a.contributions && a.owner == *p && ACTIVE_PARTICIPANT_KINDS.contains(&a.kind.as_str())
-                    });
-                    paid || (planned && earnings(income, p) > 0.0)
-                };
-                let active: BTreeSet<PersonId> = ctx.alive.iter().filter(|p| contributes(p)).cloned().collect();
-                self.ira_room(ctx, income, owner, kind, &active, &none).1
+                // Every request the core sends with this one counts toward who is an active
+                // participant; for an IRA, each other kind's request is among `ahead`.
+                let active = self.active_participants(ctx, &views, &ahead);
+                self.ira_room(ctx, income, owner, kind, &active, &call).1
             }
-            HSA => {
-                let room = self.hsa_room(ctx, acct.id, owner, months, &none);
-                let fixed = self
-                    .facts
-                    .accounts
-                    .get(acct.id)
-                    .and_then(|a| a.employer.as_ref())
-                    .map_or(0.0, |e| e.fixed_percent.max(0.0));
-                (room.0 + room.1 - fixed * pay).max(0.0)
+            _ => {
+                let room = self.hsa_room(ctx, account, owner, months, &call);
+                let fixed = facts.employer.as_ref().map_or(0.0, |e| e.fixed_percent.max(0.0));
+                room.0 + room.1 - fixed * pay
             }
-            _ => return None,
         };
         Some(most.max(0.0))
+    }
+
+    /// The member requests the core will send this period that `contribute` works out before
+    /// `account`'s, estimated from the scenario's planned contributions (us.md §11.8): the
+    /// account's own other rules; then, for an IRA, every other kind's request and each IRA
+    /// earlier in plan order; for any other kind, each non-IRA account earlier in plan order. A
+    /// `PackMaximum` rule ahead asks for its own maximum, worked out the same way. Each request
+    /// carries the employer's share as the core builds it, which only decides who is an active
+    /// participant.
+    ///
+    /// This follows the core's step 2 (docs/07 §5.3) closely but not exactly: earnings stand in for
+    /// the salary the core reads, the working share of the period is taken from the retirement
+    /// month, and a `PackMaximum` rule's share of a period it covers only in part is its share of
+    /// the months. Contributions whose dates couldn't be resolved, or that an event scales, are
+    /// counted at their planned amount or not at all, and the run says so
+    /// ([`crate::rules::PACK_MAXIMUM_ESTIMATED`]).
+    fn requests_ahead(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        account: &AccountId,
+        months: (YearMonth, YearMonth),
+    ) -> Vec<ContributionRequest> {
+        let planned = &self.facts.planned;
+        let position = |id: &AccountId| planned.iter().position(|p| p.account == *id).unwrap_or(usize::MAX);
+        let is_ira = |id: &AccountId| {
+            self.facts.accounts.get(id).is_some_and(|a| matches!(a.kind.as_str(), TRAD_IRA | ROTH_IRA))
+        };
+        let target = position(account);
+        let target_ira = is_ira(account);
+        let mut by_account: Vec<(AccountId, f64)> = Vec::new();
+        for p in planned {
+            let ahead = if p.account == *account {
+                p.amount != PlannedAmount::Maximum
+            } else if is_ira(&p.account) == target_ira {
+                position(&p.account) < target
+            } else {
+                target_ira
+            };
+            if !ahead {
+                continue;
+            }
+            let amount = self.planned_amount(ctx, income, p, months);
+            match by_account.iter_mut().find(|(id, _)| *id == p.account) {
+                Some((_, sum)) => *sum += amount,
+                None => by_account.push((p.account.clone(), amount)),
+            }
+        }
+        by_account
+            .into_iter()
+            .filter_map(|(id, employee)| {
+                let facts = self.facts.accounts.get(&id)?;
+                let salary = earnings(income, &facts.owner);
+                let employer = match &facts.employer {
+                    Some(rule) if salary > 0.0 && self.working_share(ctx, &facts.owner) > 0.0 => {
+                        (rule.fixed_percent.max(0.0) + accounts::matched(&rule.tiers, employee / salary)) * salary
+                    }
+                    _ => 0.0,
+                };
+                Some(ContributionRequest { account: id, employee, employer, months })
+            })
+            .collect()
+    }
+
+    /// The share of the period the person works: up to their retirement month, as the core counts
+    /// it for a percentage of earnings (docs/07 §5.3).
+    fn working_share(&self, ctx: &PeriodCtx, person: &PersonId) -> f64 {
+        self.people.get(person).map_or(0.0, |p| overlap_fraction(ctx.start, ctx.end, ctx.start, p.retirement))
+    }
+
+    /// The member's amount one planned contribution asks for in the period ([`requests_ahead`]).
+    ///
+    /// [`requests_ahead`]: UsRules::requests_ahead
+    fn planned_amount(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        p: &Planned,
+        months: (YearMonth, YearMonth),
+    ) -> f64 {
+        let Some((start, end)) = p.window else { return 0.0 };
+        let active = overlap_fraction(ctx.start, ctx.end, start, end);
+        if active <= 0.0 {
+            return 0.0;
+        }
+        let Some(owner) = self.facts.accounts.get(&p.account).map(|a| &a.owner) else { return 0.0 };
+        let amount = match &p.amount {
+            PlannedAmount::Flat(by_year) => {
+                by_year.get(&ctx.tax_year).copied().unwrap_or(0.0) * active * Self::share(ctx)
+            }
+            PlannedAmount::Percent { percent, step_up, from } => {
+                let working = self.working_share(ctx, owner);
+                if working <= 0.0 {
+                    0.0
+                } else {
+                    let years = (from.months_until(ctx.start).max(0) / 12) as f64;
+                    let rate = step_up.map_or(*percent, |s| (percent + s.points_per_year * years).min(s.cap));
+                    rate.max(0.0) * earnings(income, owner) * (active / working).min(1.0)
+                }
+            }
+            PlannedAmount::Maximum => self.maximum_of(ctx, income, &p.account, months).unwrap_or(0.0) * active,
+        };
+        amount.max(0.0)
     }
 }
 
