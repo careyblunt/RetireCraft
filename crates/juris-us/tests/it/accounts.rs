@@ -979,3 +979,239 @@ fn a_prior_balance_is_said_to_be_estimated_only_where_an_rmd_is_due() {
         .collect();
     assert_eq!(named, ["ira"]);
 }
+
+// ---- Second review of #119 --------------------------------------------------------------------
+
+#[test]
+fn on_pack_maximum_an_amount_over_the_hsa_or_simple_limit_is_refused_not_credited() {
+    // us.md §11.8: `PackMaximum` is as much as the law allows, so nothing is credited over a limit.
+    // The HSA of `an_hsa_counts_only_the_months_before_medicare...`: room 2,700, 5,000 asked.
+    let facts = json!({ "coverage": "self_only", "hdhp_coverage": true });
+    let accts = [acct("h", "ann", HSA, 0.0, facts)];
+    let mut p = plan_of(vec![person("ann", (1961, 7, 10))], &accts, single());
+    plan_rule(&mut p, "h", ContributionRule::PackMaximum);
+    let r = rules(&p);
+    let state = r.initial_state();
+    let out =
+        contribute(&r, &alive(&["ann"]), &state, &earned(&[("ann", 50_000.0)]), &accts, &[request("h", 5_000.0, 0.0)]);
+    assert!(close(out[0].to_pot, 2_700.0) && close(out[0].refused, 2_300.0), "{:?}", out[0].to_pot);
+    let data = out[0].warnings.iter().find(|w| w.code == "us.hsa_limit").map(|w| w.data.clone());
+    assert_eq!(data, Some(json!({ "room": 2_700.0, "refused": 2_300.0 })));
+    // A SIMPLE IRA at 45: 17,000, so 3,000 of 20,000 is refused.
+    let accts = [acct("s", "ann", SIMPLE_IRA, 0.0, json!({}))];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+    plan_rule(&mut p, "s", ContributionRule::PackMaximum);
+    let r = rules(&p);
+    let out = contribute(
+        &r,
+        &alive(&["ann"]),
+        &state,
+        &earned(&[("ann", 100_000.0)]),
+        &accts,
+        &[request("s", 20_000.0, 0.0)],
+    );
+    assert!(close(out[0].to_pot, 17_000.0) && close(out[0].refused, 3_000.0));
+    assert!(
+        out[0].warnings.iter().any(|w| w.code == "us.simple_deferral_limit" && w.data["refused"] == json!(3_000.0))
+    );
+}
+
+/// Appendix E case 14: a mortgage, a 401(k) and a SIMPLE IRA on `PackMaximum`, and $5,000 a year
+/// more into the 401(k) from the month the mortgage is cleared. With `overpay`, an event clears
+/// it early in January 2030, which only the core's run settles.
+fn case_14(overpay: bool) -> Plan {
+    use retirecraft_core::debt::{DebtObservation, Liability, LiabilityKind, RateStep, Repayment};
+    use retirecraft_core::model::event::{Effect, Event, EventCategory, Overpayment};
+    let accts = [
+        acct("k", "ann", TRAD_401K, 0.0, json!({})),
+        acct("s", "ann", SIMPLE_IRA, 0.0, json!({})),
+        acct("h", "ann", HSA, 0.0, json!({ "coverage": "self_only", "hdhp_coverage": true })),
+        acct("cash", "ann", SAVINGS, 500_000.0, json!({})),
+    ];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+    p.liabilities.push(Liability {
+        id: "mortgage".to_owned(),
+        name: "Mortgage".to_owned(),
+        kind: LiabilityKind::Mortgage,
+        owners: vec![("ann".to_owned(), 1.0)],
+        observations: vec![DebtObservation { as_of: YearMonth { year: 2026, month: 1 }, balance: 100_000.0 }],
+        rate: vec![RateStep { from: YearMonth { year: 2026, month: 1 }, annual_rate: 0.05 }],
+        repayment: Repayment::Term { ends: YearMonth { year: 2035, month: 1 } },
+        secured_on: None,
+    });
+    plan_rule(&mut p, "k", ContributionRule::PackMaximum);
+    plan_rule(&mut p, "s", ContributionRule::PackMaximum);
+    plan_rule(&mut p, "h", flat(1_000.0));
+    if let Some(a) = p.accounts.iter_mut().find(|a| a.account.id == "k") {
+        a.policy.contributions.push(Contribution {
+            id: "more".to_owned(),
+            name: "More once the mortgage is paid".to_owned(),
+            rule: flat(5_000.0),
+            start: StreamBoundary::DebtCleared("mortgage".to_owned()),
+            end: StreamBoundary::PlanEnd,
+        });
+    }
+    // An event the pack can't follow on an account that shares no limit with the 401(k) or SIMPLE.
+    let event = |id: &str, effects| Event {
+        id: id.to_owned(),
+        name: id.to_owned(),
+        category: EventCategory::Debt,
+        about: None,
+        start: StreamBoundary::Date(YearMonth { year: 2030, month: 1 }),
+        end: None,
+        effects,
+        note: String::new(),
+    };
+    p.events.push(event("pause", vec![Effect::ScaleContribution { account: "h".to_owned(), factor: 0.0 }]));
+    if overpay {
+        p.events.push(event(
+            "clear",
+            vec![Effect::Overpay {
+                liability: "mortgage".to_owned(),
+                amount: Overpayment::ClearInFull,
+                from: Some("cash".to_owned()),
+            }],
+        ));
+    }
+    p
+}
+
+#[test]
+fn a_debt_cleared_anchor_leaves_only_what_depends_on_it_unresolved() {
+    let people = alive(&["ann"]);
+    let accts = [acct("k", "ann", TRAD_401K, 0.0, json!({})), acct("s", "ann", SIMPLE_IRA, 0.0, json!({}))];
+    let income = earned(&[("ann", 200_000.0)]);
+    let max_in = |p: &Plan, tax_year: i32| {
+        let r = rules(p);
+        let state = r.initial_state();
+        accts
+            .iter()
+            .map(|a| r.contribution_maximum(&ctx(tax_year, &people, &state), &income, &a.view(), year(tax_year)))
+            .collect::<Vec<_>>()
+    };
+    // Cleared early by an event: only the anchored $5,000 is unknown; the run says so with that
+    // reason, and names nothing on the HSA, which shares no limit with either account.
+    let early = case_14(true);
+    let named: Vec<Value> = run_warnings(&early)
+        .into_iter()
+        .filter(|w| w.code == "us.pack_maximum_estimated")
+        .flat_map(|w| w.data["others"].as_array().cloned().unwrap_or_default())
+        .collect();
+    assert!(!named.is_empty());
+    assert!(named.iter().all(|o| *o == json!({ "account": "k", "reason": "debt_cleared_date_unknown" })), "{named:?}");
+    // The estimate stays on: §402(g)'s 24,500 goes to the 401(k) first and leaves the SIMPLE none.
+    let m = max_in(&early, 2026);
+    assert_eq!(m, [Some(24_500.0), Some(0.0)], "{m:?}");
+
+    // Cleared on schedule in 2035: the month is known, so nothing is named, and from 2036 the
+    // 401(k)'s maximum is $5,000 less than the same plan's without the extra contribution.
+    let on_time = case_14(false);
+    assert!(run_warnings(&on_time).iter().all(|w| w.code != "us.pack_maximum_estimated"));
+    let mut without = on_time.clone();
+    if let Some(a) = without.accounts.iter_mut().find(|a| a.account.id == "k") {
+        a.policy.contributions.retain(|c| c.id != "more");
+    }
+    let (with, base) = (max_in(&on_time, 2036), max_in(&without, 2036));
+    assert!(close(with[0].unwrap_or(0.0), base[0].unwrap_or(0.0) - 5_000.0), "{with:?} {base:?}");
+    assert_eq!(max_in(&on_time, 2030), max_in(&without, 2030));
+}
+
+#[test]
+fn an_hsa_s_maximum_leaves_room_for_its_match() {
+    // Scenario A, us.md §11.6: self-only, $4,400; the employer matches 100% of the first 2% of
+    // $100,000 of pay, up to 2,000. The member's m and its match fill the limit:
+    // m + min(m, 2,000) = 4,400, so m = 2,400 and the match is 2,000.
+    let accts = [acct("h", "ann", HSA, 0.0, json!({ "coverage": "self_only", "hdhp_coverage": true }))];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+    plan_rule(&mut p, "h", ContributionRule::PackMaximum);
+    employer(
+        &mut p,
+        "h",
+        EmployerRule { fixed_percent: 0.0, tiers: vec![MatchTier { employee_percent: 0.02, match_percent: 1.0 }] },
+    );
+    let r = rules(&p);
+    let state = r.initial_state();
+    let people = alive(&["ann"]);
+    let income = earned(&[("ann", 100_000.0)]);
+    let max = maxima(&r, &people, &state, &income, &accts)[0];
+    assert!(close(max, 2_400.0), "{max}");
+    let out = contribute(&r, &people, &state, &income, &accts, &[request("h", max, 2_000.0)]);
+    assert!(close(out[0].to_pot, 4_400.0) && close(out[0].refused, 0.0), "{}", out[0].to_pot);
+    assert!(!warned(&out[0], "us.hsa_limit"));
+}
+
+#[test]
+fn an_hsa_s_maximum_leaves_room_for_a_spouse_s_employer_money_under_the_family_limit() {
+    // Scenario B, us.md §11.6, §9 Q22: one $8,750 family limit. Bob's employer pays 2% of his
+    // $80,000 = 1,600 into his HSA, so Ann's maximum is 8,750 − 1,600 = 7,150.
+    let facts = json!({ "coverage": "family", "hdhp_coverage": true });
+    let accts = [acct("ha", "ann", HSA, 0.0, facts.clone()), acct("hb", "bob", HSA, 0.0, facts)];
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1)), person("bob", (1981, 5, 1))], &accts, joint());
+    plan_rule(&mut p, "ha", ContributionRule::PackMaximum);
+    employer(&mut p, "hb", EmployerRule { fixed_percent: 0.02, tiers: Vec::new() });
+    let r = rules(&p);
+    let state = r.initial_state();
+    let people = alive(&["ann", "bob"]);
+    let income = earned(&[("ann", 80_000.0), ("bob", 80_000.0)]);
+    let max = maxima(&r, &people, &state, &income, &accts[..1])[0];
+    assert!(close(max, 7_150.0), "{max}");
+    let out = contribute(&r, &people, &state, &income, &accts, &[request("ha", max, 0.0), request("hb", 0.0, 1_600.0)]);
+    let paid: f64 = out.iter().map(|o| o.to_pot).sum();
+    assert!(close(paid, 8_750.0), "{paid}");
+    assert!(out.iter().all(|o| !warned(o, "us.hsa_limit")), "{out:?}");
+}
+
+#[test]
+fn a_retired_spouse_is_not_an_active_participant_so_the_spouse_range_applies() {
+    // us.md §11.4 [S42 §219(g)(1), (g)(5)]: joint. Ann works and defers $10,000 into a 401(k) of
+    // $150,000 of pay; Bob retired in 2020 and said yes, which holds only while he works. MAGI
+    // 150,000 − 10,000 = 140,000 is below the spouse-of-a-participant range (242,000–252,000), so
+    // his $7,500 is deductible in full. In the joint participant range (129,000–149,000) it would
+    // have been 7,500 − 4,120 = 3,380.
+    let accts = [acct("k", "ann", TRAD_401K, 0.0, json!({})), acct("i", "bob", TRAD_IRA, 0.0, json!({}))];
+    let bob = Who { retires: (2020, 1), ..person("bob", (1981, 5, 1)) };
+    let mut p = plan_of(vec![person("ann", (1981, 5, 1)), bob], &accts, joint());
+    p.people[1].person.pack = PackData(json!({ "active_participant": true }));
+    let r = rules(&p);
+    let state = r.initial_state();
+    let reqs = [request("k", 10_000.0, 0.0), request("i", 7_500.0, 0.0)];
+    let out = contribute(&r, &alive(&["ann", "bob"]), &state, &earned(&[("ann", 150_000.0)]), &accts, &reqs);
+    assert!(close(out[1].cost_to_member, 7_500.0), "{}", out[1].cost_to_member);
+}
+
+#[test]
+fn end_period_tests_the_ira_with_the_same_active_participants_as_contribute() {
+    use retirecraft_juris_us::rules::{ACTIVE_PARTICIPANT_OVERRIDDEN, IRA_LIMIT_AFTER_WITHDRAWALS};
+    // us.md §11.4, §9 Q21. (a) Ann says no, but defers $10,000 into a 401(k) of $96,000 of pay:
+    // the plan money wins, so the IRA gets 3,750, with a warning naming the override.
+    // (b) Ann says yes, has no plan money and $86,123 of pay: 3,660. (c) Unset, and her only
+    // plan money is a 457(b) deferral of $10,000 from $96,123: not active, so 7,500.
+    let cases: [(Value, &str, f64, f64, bool); 3] = [
+        (json!({ "active_participant": false }), TRAD_401K, 96_000.0, 3_750.0, true),
+        (json!({ "active_participant": true }), "", 86_123.0, 3_660.0, false),
+        (json!({}), GOV_457B, 96_123.0, 7_500.0, false),
+    ];
+    for (fact, plan_kind, pay, accepted, overridden) in cases {
+        let mut accts = vec![acct("i", "ann", TRAD_IRA, 0.0, json!({}))];
+        let mut reqs = vec![request("i", 7_500.0, 0.0)];
+        if !plan_kind.is_empty() {
+            accts.push(acct("k", "ann", plan_kind, 0.0, json!({})));
+            reqs.push(request("k", 10_000.0, 0.0));
+        }
+        let mut p = plan_of(vec![person("ann", (1981, 5, 1))], &accts, single());
+        p.people[0].person.pack = PackData(fact.clone());
+        let r = rules(&p);
+        let mut state = r.initial_state();
+        let people = alive(&["ann"]);
+        let income = earned(&[("ann", pay)]);
+        let out = contribute(&r, &people, &state, &income, &accts, &reqs);
+        assert!(close(out[0].cost_to_member, accepted), "{fact}: {}", out[0].cost_to_member);
+        assert_eq!(out.iter().any(|o| warned(o, ACTIVE_PARTICIPANT_OVERRIDDEN)), overridden, "{fact}");
+        for o in &out {
+            r.apply(&mut state, &o.effects);
+        }
+        let views: Vec<AccountView> = accts.iter().map(Acct::view).collect();
+        let end = r.end_period(&ctx(2026, &people, &state), &views, &income);
+        assert!(end.warnings.iter().all(|w| w.code != IRA_LIMIT_AFTER_WITHDRAWALS), "{fact}: {:?}", end.warnings);
+    }
+}

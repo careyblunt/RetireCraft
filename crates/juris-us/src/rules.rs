@@ -39,7 +39,7 @@ use crate::accounts;
 use crate::federal::{self, ReturnFigures, ReturnIncome};
 use crate::figures::{BRACKETS_JOINT, BRACKETS_SINGLE, YearFigures};
 use crate::kinds::{
-    self, ANNUITY_SOURCES, GOV_457B, IRA_RMD_KINDS, PENALISED_KINDS, PLAN_KINDS, RMD_KINDS, ROTH_401K, ROTH_IRA,
+    self, ANNUITY_SOURCES, GOV_457B, HSA, IRA_RMD_KINDS, PENALISED_KINDS, PLAN_KINDS, RMD_KINDS, ROTH_401K, ROTH_IRA,
     ROTH_KINDS, SEP_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA,
 };
 use crate::milestones;
@@ -114,6 +114,9 @@ pub const IRA_LIMIT_AFTER_WITHDRAWALS: &str = "us.ira_limit_after_withdrawals";
 /// contributions that share its limit: their dates couldn't be resolved, or an event scales them
 /// (us.md §11.8).
 pub const PACK_MAXIMUM_ESTIMATED: &str = "us.pack_maximum_estimated";
+/// A person said they are not an active participant, but the year has money into their 401(k),
+/// 403(b), SEP or SIMPLE IRA, so they are one (us.md §11.4 [S42 §219(g)(5)]).
+pub const ACTIVE_PARTICIPANT_OVERRIDDEN: &str = "us.active_participant_overridden";
 
 /// The filing status (us.md §2.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,8 +214,8 @@ pub struct PlanFacts {
 pub struct Planned {
     /// The account.
     pub account: AccountId,
-    /// The first month, and the month after the last; `None` if a date couldn't be resolved.
-    pub window: Option<(YearMonth, YearMonth)>,
+    /// The first month, and the month after the last; or why the pack couldn't resolve them.
+    pub window: Result<(YearMonth, YearMonth), &'static str>,
     /// How the member's amount is set.
     pub amount: PlannedAmount,
     /// Whether an event scales the account's contributions, which the pack can't follow.
@@ -520,16 +523,14 @@ impl UsRules {
         // us.md §11.8: a `PackMaximum` account's maximum takes off what the period's other planned
         // contributions of the owner, or of the household on a joint return, will take first; one
         // the pack can't follow is named.
-        let owner_of = |id: &AccountId| facts.accounts.get(id).map(|a| &a.owner);
+        let joint = filing == FilingStatus::MarriedFilingJointly;
         for target in facts.planned.iter().filter(|p| p.amount == PlannedAmount::Maximum) {
             let mut unknown: Vec<(&AccountId, &str)> = facts
                 .planned
                 .iter()
-                .filter(|p| {
-                    filing == FilingStatus::MarriedFilingJointly || owner_of(&p.account) == owner_of(&target.account)
-                })
+                .filter(|p| shares_limit(&facts, joint, &target.account, &p.account))
                 .filter_map(|p| match (p.window, p.scaled) {
-                    (None, _) => Some((&p.account, "dates_unresolved")),
+                    (Err(why), _) => Some((&p.account, why)),
                     (_, true) => Some((&p.account, "scaled_by_event")),
                     _ => None,
                 })
@@ -711,6 +712,17 @@ impl UsRules {
         out
     }
 
+    /// Whether `person` is an active participant for the IRA deduction in the period (us.md §11.4
+    /// [S42 §219(g)(1), (g)(5)]), status being the year's: always in a year with `plan_money`, money
+    /// into their 401(k), 403(b), SEP or SIMPLE IRA (a 457(b) doesn't count); otherwise only if
+    /// they said yes and work in the period, before their retirement month. A "no" never overrides
+    /// a year with plan money (`contribute` warns, [`ACTIVE_PARTICIPANT_OVERRIDDEN`]).
+    pub(crate) fn is_active_participant(&self, ctx: &PeriodCtx, person: &PersonId, plan_money: bool) -> bool {
+        plan_money
+            || (self.facts.active_participant.get(person) == Some(&true)
+                && self.people.get(person).is_some_and(|p| ctx.start < p.retirement))
+    }
+
     /// The members' ledger for the period's tax year, as the state holds it.
     pub(crate) fn ledger(&self, ctx: &PeriodCtx, person: &PersonId) -> Ledger {
         ctx.state
@@ -877,10 +889,14 @@ impl UsRules {
                 continue;
             }
             let members = self.members(ctx, person);
-            let spouse_active = self.spouse(ctx, person).is_some_and(|s| self.ledger(ctx, s).plan_active);
+            // The same test of who is an active participant as `contribute` used (§11.4).
+            let spouse_active = self
+                .spouse(ctx, person)
+                .is_some_and(|s| self.is_active_participant(ctx, s, self.ledger(ctx, s).plan_active));
+            let active = self.is_active_participant(ctx, person, l.plan_active);
             let Some(limit) = self.ira_limit(ctx, person) else { continue };
             if l.ira_deducted > 0.0
-                && let Some(range) = self.deduction_range(ctx, l.plan_active, spouse_active)
+                && let Some(range) = self.deduction_range(ctx, active, spouse_active)
             {
                 let magi = self.ira_magi(ctx, income, &members, &none, false);
                 let allowed = accounts::phased(limit, magi, range.0, range.1);
@@ -1459,5 +1475,30 @@ impl Rules for UsRules {
             })
             .collect();
         PeriodEnd { effects: PackEffects::new(UsEffects { prior_year_end, wages, ..UsEffects::default() }), warnings }
+    }
+}
+
+/// Whether planned contributions to `other` bear on the limit of `target` (us.md §11): the same
+/// account; the owner's §402(g) deferrals (401(k), 403(b), SIMPLE IRA) or 457(b) deferrals; for
+/// an IRA, the IRAs and pre-tax contributions on the owner's return, which share its limit,
+/// §219(c) pay or MAGI; for an HSA, the owner's HSAs and, under a family limit, the household's
+/// family-coverage HSAs.
+pub(crate) fn shares_limit(facts: &PlanFacts, joint: bool, target: &AccountId, other: &AccountId) -> bool {
+    if target == other {
+        return true;
+    }
+    let (Some(t), Some(o)) = (facts.accounts.get(target), facts.accounts.get(other)) else { return false };
+    let same = t.owner == o.owner;
+    let deferral = |k: &str| matches!(k, TRAD_401K | ROTH_401K | SIMPLE_IRA);
+    match t.kind.as_str() {
+        TRAD_401K | ROTH_401K | SIMPLE_IRA => same && deferral(&o.kind),
+        GOV_457B => same && o.kind == GOV_457B,
+        TRAD_IRA | ROTH_IRA => {
+            (same || joint) && matches!(o.kind.as_str(), TRAD_IRA | ROTH_IRA | TRAD_401K | GOV_457B | SIMPLE_IRA | HSA)
+        }
+        HSA => {
+            o.kind == HSA && (same || (t.coverage == Some(Coverage::Family) && o.coverage == Some(Coverage::Family)))
+        }
+        _ => false,
     }
 }

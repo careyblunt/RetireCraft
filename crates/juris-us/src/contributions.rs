@@ -28,7 +28,10 @@ use crate::accounts::{self, CatchUp};
 use crate::kinds::{
     ACTIVE_PARTICIPANT_KINDS, GOV_457B, HSA, ROTH_401K, ROTH_IRA, SEP_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA,
 };
-use crate::rules::{Coverage, FilingStatus, Ledger, Planned, PlannedAmount, UsEffects, UsRules, UsState, about};
+use crate::rules::{
+    ACTIVE_PARTICIPANT_OVERRIDDEN, AccountFacts, Coverage, FilingStatus, Ledger, Planned, PlannedAmount, UsEffects,
+    UsRules, UsState, about,
+};
 
 /// Amounts closer than this are the same.
 const EPS: f64 = 0.005;
@@ -404,13 +407,18 @@ impl UsRules {
                 let higher = self.facts.accounts.get(acct.id).is_some_and(|a| a.higher_limit);
                 let (ordinary, catch_up, limit, catch_up_limit) = self.simple(ctx, owner, asked, pay, &used, higher);
                 d.member = ordinary + catch_up;
-                d.member_credited = asked - d.member;
-                if d.member_credited > EPS {
+                let over = asked - d.member;
+                // §11.8: on `PackMaximum` the excess is refused; otherwise credited (§11.5).
+                let outcome = if self.on_maximum(acct.id) { "refused" } else { "credited" };
+                if outcome == "credited" {
+                    d.member_credited = over;
+                }
+                if over > EPS {
                     warn(
                         d,
                         "us.simple_deferral_limit",
                         json!({
-                            "limit": limit, "catch_up": catch_up_limit, "compensation": pay, "credited": d.member_credited,
+                            "limit": limit, "catch_up": catch_up_limit, "compensation": pay, outcome: over,
                         }),
                     );
                 }
@@ -444,10 +452,15 @@ impl UsRules {
                 let room = self.hsa_room(ctx, acct.id, owner, r.months, call);
                 let fit = self.hsa_fill(acct.id, asked, room, &mut d.ledger);
                 d.member = fit;
-                d.member_credited = asked - fit;
+                let over = asked - fit;
+                // §11.8: on `PackMaximum` the excess is refused; otherwise credited (§11.6).
+                let outcome = if self.on_maximum(acct.id) { "refused" } else { "credited" };
+                if outcome == "credited" {
+                    d.member_credited = over;
+                }
                 d.ledger.pre_tax += fit;
-                if d.member_credited > EPS {
-                    warn(d, "us.hsa_limit", json!({ "room": room.0 + room.1, "credited": d.member_credited }));
+                if over > EPS {
+                    warn(d, "us.hsa_limit", json!({ "room": room.0 + room.1, outcome: over }));
                 }
             }
             SEP_IRA => {
@@ -584,12 +597,29 @@ impl UsRules {
                 None => d.employer = d.employer_asked,
             }
         }
+        // §11.4: a person who said they are not an active participant, in a year with plan money,
+        // is one all the same, and is told so once, on their first request.
+        for person in ctx.alive {
+            let plan_money = self.ledger(ctx, person).plan_active || call.get(person).is_some_and(|l| l.plan_active);
+            if plan_money
+                && self.facts.active_participant.get(person) == Some(&false)
+                && let Some(d) = drafts.iter_mut().find(|d| d.owner.as_ref() == Some(person))
+            {
+                d.warnings.push(Warning {
+                    code: ACTIVE_PARTICIPANT_OVERRIDDEN,
+                    period: Some(ctx.period),
+                    person: Some(person.clone()),
+                    account: None,
+                    data: json!({ "fact": false, "used": true }),
+                });
+            }
+        }
         drafts.into_iter().map(|d| d.result(ctx.tax_year)).collect()
     }
 
-    /// Who is an active participant for the IRA deduction in the period (us.md §11.4): as the
-    /// person fact says where it is given; otherwise anyone with money already paid this tax year,
-    /// or asked in `req`, into a 401(k), 403(b), SEP or SIMPLE IRA.
+    /// Who is an active participant for the IRA deduction in the period (us.md §11.4;
+    /// [`UsRules::is_active_participant`]): plan money is money already paid this tax year, or asked
+    /// in `req`, into a 401(k), 403(b), SEP or SIMPLE IRA.
     fn active_participants(
         &self,
         ctx: &PeriodCtx,
@@ -605,10 +635,7 @@ impl UsRules {
         };
         ctx.alive
             .iter()
-            .filter(|p| {
-                let inferred = self.ledger(ctx, p).plan_active || asked(p);
-                self.facts.active_participant.get(*p).copied().unwrap_or(inferred)
-            })
+            .filter(|p| self.is_active_participant(ctx, p, self.ledger(ctx, p).plan_active || asked(p)))
             .cloned()
             .collect()
     }
@@ -616,7 +643,8 @@ impl UsRules {
     /// The members' parts of every request (us.md §11.1, §11.4–§11.6) in the order `contribute`
     /// works them: in turn, IRA requests last, so the AGI their phase-outs test is net of the
     /// period's deferrals (§11.4 [S42 §219(g)(3)(A)]). Returns each person's ledger for the call,
-    /// and the drafts in the requests' order.
+    /// and the drafts in the requests' order. A request with money into a 401(k), 403(b), SEP or
+    /// SIMPLE IRA marks its owner's year as one with plan money (§11.4), as `end_period` reads it.
     fn member_pass(
         &self,
         ctx: &PeriodCtx,
@@ -649,7 +677,7 @@ impl UsRules {
             match view(r) {
                 Some(a) => {
                     self.member_part(ctx, income, a, r, Seen { active: &active, call: &call }, &mut d);
-                    if ACTIVE_PARTICIPANT_KINDS.contains(&a.kind.as_str()) && d.member + d.member_credited > 0.0 {
+                    if ACTIVE_PARTICIPANT_KINDS.contains(&a.kind.as_str()) && r.employee + r.employer > 0.0 {
                         d.ledger.plan_active = true;
                     }
                     let entry = call.entry(a.owner.clone()).or_default();
@@ -664,14 +692,19 @@ impl UsRules {
         (call, drafts.into_iter().flatten().collect())
     }
 
+    /// Whether the scenario puts `account` on `PackMaximum` (us.md §11.8).
+    pub(crate) fn on_maximum(&self, account: &AccountId) -> bool {
+        self.facts.planned.iter().any(|p| p.account == *account && p.amount == PlannedAmount::Maximum)
+    }
+
     /// The most the member may pay into `acct` this period under federal law, not counting
     /// employer money (us.md §11.8): their room for the account's kind left this tax year, with
     /// catch-ups, within pay (except for an HSA, and an IRA under §219(c)), after what the
     /// period's other requests will take first ([`UsRules::requests_ahead`]). A stub period's
     /// limits are scaled by its share of the year (§11.8). A pre-tax account leaves out a catch-up
-    /// that must be Roth (§11.1). An HSA's room is less the employer's fixed share. A SEP (employer
-    /// money only), a brokerage account and savings have no maximum in law: `None`, and the core
-    /// says so.
+    /// that must be Roth (§11.1). An HSA's room is less the employer money that lands under the
+    /// same limit. A SEP (employer money only), a brokerage account and savings have no maximum in
+    /// law: `None`, and the core says so.
     pub(crate) fn maximum(
         &self,
         ctx: &PeriodCtx,
@@ -679,16 +712,68 @@ impl UsRules {
         acct: &AccountView,
         months: (YearMonth, YearMonth),
     ) -> Option<f64> {
-        self.maximum_of(ctx, income, acct.id, months)
+        let known = self.maxima_before(ctx, income, acct.id, months);
+        self.room(ctx, income, acct.id, months, &known)
     }
 
-    /// [`UsRules::maximum`] for an account the plan holds.
-    fn maximum_of(
+    /// Where `contribute` works an account's member request: non-IRA accounts in plan order,
+    /// then IRAs in plan order (us.md §11.4). An account with no planned contribution comes after
+    /// the planned ones of its group.
+    fn rank(&self, account: &AccountId) -> (bool, usize) {
+        let ira = self.facts.accounts.get(account).is_some_and(|a| matches!(a.kind.as_str(), TRAD_IRA | ROTH_IRA));
+        let position = self.facts.planned.iter().position(|p| p.account == *account).unwrap_or(usize::MAX);
+        (ira, position)
+    }
+
+    /// The maximum of each `PackMaximum` account that `contribute` works before `target`, in one
+    /// pass in that order, each seeing the ones before it (us.md §11.8).
+    fn maxima_before(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        target: &AccountId,
+        months: (YearMonth, YearMonth),
+    ) -> BTreeMap<AccountId, f64> {
+        let mut order: Vec<&AccountId> = Vec::new();
+        for p in &self.facts.planned {
+            if p.amount == PlannedAmount::Maximum && !order.contains(&&p.account) {
+                order.push(&p.account);
+            }
+        }
+        order.sort_by_key(|id| self.rank(id));
+        let limit = self.rank(target);
+        let mut known = BTreeMap::new();
+        for id in order {
+            if id == target || self.rank(id) >= limit {
+                break;
+            }
+            let most = self.room(ctx, income, id, months, &known).unwrap_or(0.0);
+            known.insert(id.clone(), most);
+        }
+        known
+    }
+
+    /// The employer's share the core builds for a member amount of `member` (docs/07 §5.3): a
+    /// fixed share of pay and a match, while the owner works.
+    fn employer_estimate(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, facts: &AccountFacts, member: f64) -> f64 {
+        let salary = earnings(income, &facts.owner);
+        match &facts.employer {
+            Some(rule) if salary > 0.0 && self.working_share(ctx, &facts.owner) > 0.0 => {
+                (rule.fixed_percent.max(0.0) + accounts::matched(&rule.tiers, member / salary)) * salary
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// The member's room in `account` after the requests ahead of it, `known` holding the
+    /// maximum of each `PackMaximum` account ahead ([`UsRules::maximum`]).
+    fn room(
         &self,
         ctx: &PeriodCtx,
         income: &IncomeBreakdown,
         account: &AccountId,
         months: (YearMonth, YearMonth),
+        known: &BTreeMap<AccountId, f64>,
     ) -> Option<f64> {
         let facts = self.facts.accounts.get(account)?;
         let owner = &facts.owner;
@@ -696,7 +781,7 @@ impl UsRules {
         if !matches!(kind, TRAD_401K | ROTH_401K | GOV_457B | SIMPLE_IRA | TRAD_IRA | ROTH_IRA | HSA) {
             return None;
         }
-        let ahead = self.requests_ahead(ctx, income, account, months);
+        let ahead = self.requests_ahead(ctx, income, account, months, known);
         let roles: Vec<(AccountId, PersonId, String, PackData)> = ahead
             .iter()
             .filter_map(|r| {
@@ -735,19 +820,56 @@ impl UsRules {
                 self.ira_room(ctx, income, owner, kind, &active, &call).1
             }
             _ => {
+                // §11.6, §9 Q22: the employer money that lands under the same limit comes off: other
+                // HSAs' (the owner's own, and any family-coverage HSA in the household under a family
+                // limit), and this account's fixed share and its match on the member's amount.
                 let room = self.hsa_room(ctx, account, owner, months, &call);
-                let fixed = facts.employer.as_ref().map_or(0.0, |e| e.fixed_percent.max(0.0));
-                room.0 + room.1 - fixed * pay
+                let family = facts.coverage == Some(Coverage::Family);
+                let others: f64 = self
+                    .facts
+                    .accounts
+                    .iter()
+                    .filter(|(id, f)| {
+                        *id != account
+                            && f.kind == HSA
+                            && (f.owner == *owner || (family && f.coverage == Some(Coverage::Family)))
+                    })
+                    .map(|(id, f)| {
+                        let member: f64 = self
+                            .facts
+                            .planned
+                            .iter()
+                            .filter(|p| p.account == *id)
+                            .map(|p| self.planned_amount(ctx, income, p, known))
+                            .sum();
+                        self.employer_estimate(ctx, income, f, member)
+                    })
+                    .sum();
+                let left = room.0 + room.1 - others;
+                let total = |m: f64| m + self.employer_estimate(ctx, income, facts, m);
+                if left <= 0.0 {
+                    0.0
+                } else if total(left) <= left {
+                    left
+                } else {
+                    // The largest member amount whose total with its employer money fits: the
+                    // total rises with the member's amount, so halve the interval.
+                    let (mut lo, mut hi) = (0.0, left);
+                    for _ in 0..60 {
+                        let mid = 0.5 * (lo + hi);
+                        if total(mid) <= left { lo = mid } else { hi = mid }
+                    }
+                    lo
+                }
             }
         };
         Some(most.max(0.0))
     }
 
     /// The member requests the core will send this period that `contribute` works out before
-    /// `account`'s, estimated from the scenario's planned contributions (us.md §11.8): the
-    /// account's own other rules; then, for an IRA, every other kind's request and each IRA
-    /// earlier in plan order; for any other kind, each non-IRA account earlier in plan order. A
-    /// `PackMaximum` rule ahead asks for its own maximum, worked out the same way. Each request
+    /// `account`'s ([`UsRules::rank`]), estimated from the scenario's planned contributions (us.md
+    /// §11.8): the account's own other rules, and every planned contribution to an account
+    /// ranked before it. A `PackMaximum` rule ahead asks for its maximum in `known`. Each request
     /// carries the employer's share as the core builds it, which only decides who is an active
     /// participant.
     ///
@@ -763,27 +885,17 @@ impl UsRules {
         income: &IncomeBreakdown,
         account: &AccountId,
         months: (YearMonth, YearMonth),
+        known: &BTreeMap<AccountId, f64>,
     ) -> Vec<ContributionRequest> {
-        let planned = &self.facts.planned;
-        let position = |id: &AccountId| planned.iter().position(|p| p.account == *id).unwrap_or(usize::MAX);
-        let is_ira = |id: &AccountId| {
-            self.facts.accounts.get(id).is_some_and(|a| matches!(a.kind.as_str(), TRAD_IRA | ROTH_IRA))
-        };
-        let target = position(account);
-        let target_ira = is_ira(account);
+        let target = self.rank(account);
         let mut by_account: Vec<(AccountId, f64)> = Vec::new();
-        for p in planned {
-            let ahead = if p.account == *account {
-                p.amount != PlannedAmount::Maximum
-            } else if is_ira(&p.account) == target_ira {
-                position(&p.account) < target
-            } else {
-                target_ira
-            };
+        for p in &self.facts.planned {
+            let ahead =
+                if p.account == *account { p.amount != PlannedAmount::Maximum } else { self.rank(&p.account) < target };
             if !ahead {
                 continue;
             }
-            let amount = self.planned_amount(ctx, income, p, months);
+            let amount = self.planned_amount(ctx, income, p, known);
             match by_account.iter_mut().find(|(id, _)| *id == p.account) {
                 Some((_, sum)) => *sum += amount,
                 None => by_account.push((p.account.clone(), amount)),
@@ -793,13 +905,7 @@ impl UsRules {
             .into_iter()
             .filter_map(|(id, employee)| {
                 let facts = self.facts.accounts.get(&id)?;
-                let salary = earnings(income, &facts.owner);
-                let employer = match &facts.employer {
-                    Some(rule) if salary > 0.0 && self.working_share(ctx, &facts.owner) > 0.0 => {
-                        (rule.fixed_percent.max(0.0) + accounts::matched(&rule.tiers, employee / salary)) * salary
-                    }
-                    _ => 0.0,
-                };
+                let employer = self.employer_estimate(ctx, income, facts, employee);
                 Some(ContributionRequest { account: id, employee, employer, months })
             })
             .collect()
@@ -811,7 +917,8 @@ impl UsRules {
         self.people.get(person).map_or(0.0, |p| overlap_fraction(ctx.start, ctx.end, ctx.start, p.retirement))
     }
 
-    /// The member's amount one planned contribution asks for in the period ([`requests_ahead`]).
+    /// The member's amount one planned contribution asks for in the period ([`requests_ahead`]);
+    /// a `PackMaximum` rule's is its maximum in `known`, or nothing if it isn't there.
     ///
     /// [`requests_ahead`]: UsRules::requests_ahead
     fn planned_amount(
@@ -819,9 +926,9 @@ impl UsRules {
         ctx: &PeriodCtx,
         income: &IncomeBreakdown,
         p: &Planned,
-        months: (YearMonth, YearMonth),
+        known: &BTreeMap<AccountId, f64>,
     ) -> f64 {
-        let Some((start, end)) = p.window else { return 0.0 };
+        let Ok((start, end)) = p.window else { return 0.0 };
         let active = overlap_fraction(ctx.start, ctx.end, start, end);
         if active <= 0.0 {
             return 0.0;
@@ -841,7 +948,7 @@ impl UsRules {
                     rate.max(0.0) * earnings(income, owner) * (active / working).min(1.0)
                 }
             }
-            PlannedAmount::Maximum => self.maximum_of(ctx, income, &p.account, months).unwrap_or(0.0) * active,
+            PlannedAmount::Maximum => known.get(&p.account).copied().unwrap_or(0.0) * active,
         };
         amount.max(0.0)
     }

@@ -25,17 +25,18 @@ pub mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use retirecraft_core::YearMonth;
+use retirecraft_core::debt::{cleared_dates, debt_schedules};
 use retirecraft_core::model::account::ContributionRule;
-use retirecraft_core::model::event::Effect;
+use retirecraft_core::model::event::{Effect, EventEnd};
 use retirecraft_core::model::plan::Plan;
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::model::stream::{StreamDirection, growth_factor};
+use retirecraft_core::model::stream::{StreamBoundary, StreamDirection, growth_factor};
 use retirecraft_core::timeline::resolve_timeline;
 use retirecraft_core::{
     Character, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction, KindSpec,
     Milestone, RegionSpec, Rules,
 };
+use retirecraft_core::{EventId, LiabilityId, YearMonth};
 
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
@@ -464,8 +465,39 @@ impl Jurisdiction for UsPack {
 /// The scenario's recurring contributions as the pack reads them (us.md §11.8; [`Planned`]): each
 /// one's months resolved on the plan's timeline as the core resolves them, and a flat amount grown
 /// to each tax year from `first` to `last` as the core grows it (docs/07 §5.3).
+///
+/// A `DebtCleared` boundary needs each debt's cleared month. The pack schedules the debts as the
+/// plan enters them, which gives the core's month for a debt no event changes. A debt an event
+/// overpays, a sale clears or a purchase takes out has a month only the core's run settles, so
+/// only the contributions whose dates depend on it are left unresolved, with the reason
+/// `debt_cleared_date_unknown`; every other window is kept.
 fn planned(plan: &Plan, curve: &PriceCurve, first: i32, last: i32) -> Vec<Planned> {
-    let timeline = resolve_timeline(plan, &milestones::milestones(plan), &BTreeMap::new()).ok();
+    let horizon = YearMonth { year: last, month: FISCAL_YEAR.start_month };
+    let (schedules, _) = debt_schedules(&plan.liabilities, &BTreeMap::new(), horizon);
+    let scheduled = cleared_dates(&schedules);
+    let mut unknown: BTreeSet<LiabilityId> = BTreeSet::new();
+    for effect in plan.events.iter().flat_map(|e| &e.effects) {
+        match effect {
+            Effect::Overpay { liability, .. } => {
+                unknown.insert(liability.clone());
+            }
+            Effect::SellProperty { property, .. } => unknown.extend(
+                plan.liabilities.iter().filter(|l| l.secured_on.as_ref() == Some(property)).map(|l| l.id.clone()),
+            ),
+            Effect::BuyProperty { loan: Some(loan), .. } => {
+                unknown.insert(loan.id.clone());
+            }
+            _ => {}
+        }
+    }
+    unknown.extend(plan.liabilities.iter().filter(|l| !scheduled.contains_key(&l.id)).map(|l| l.id.clone()));
+    // Every debt gets a month so the timeline resolves; an unknown one's is provisional, as the
+    // core seeds it, and nothing the pack keeps depends on it.
+    let mut cleared = scheduled;
+    for id in &unknown {
+        cleared.entry(id.clone()).or_insert(horizon);
+    }
+    let timeline = resolve_timeline(plan, &milestones::milestones(plan), &cleared).ok();
     let mut out = Vec::new();
     for a in &plan.accounts {
         let id = &a.account.id;
@@ -474,8 +506,16 @@ fn planned(plan: &Plan, curve: &PriceCurve, first: i32, last: i32) -> Vec<Planne
             .iter()
             .any(|e| e.effects.iter().any(|f| matches!(f, Effect::ScaleContribution { account, .. } if account == id)));
         for c in &a.policy.contributions {
-            let window =
-                timeline.as_ref().and_then(|t| Some((t.resolve(plan, &c.start).ok()?, t.resolve(plan, &c.end).ok()?)));
+            let window = if on_unknown_debt(plan, &c.start, &unknown, &mut Vec::new())
+                || on_unknown_debt(plan, &c.end, &unknown, &mut Vec::new())
+            {
+                Err("debt_cleared_date_unknown")
+            } else {
+                timeline
+                    .as_ref()
+                    .and_then(|t| Some((t.resolve(plan, &c.start).ok()?, t.resolve(plan, &c.end).ok()?)))
+                    .ok_or("dates_unresolved")
+            };
             let amount = match &c.rule {
                 ContributionRule::FlatAmount { amount, growth } => PlannedAmount::Flat(
                     (first..=last)
@@ -497,4 +537,31 @@ fn planned(plan: &Plan, curve: &PriceCurve, first: i32, last: i32) -> Vec<Planne
         }
     }
     out
+}
+
+/// Whether a boundary falls on the cleared month of a debt in `unknown`, directly or through the
+/// events it is anchored on.
+fn on_unknown_debt(
+    plan: &Plan,
+    boundary: &StreamBoundary,
+    unknown: &BTreeSet<LiabilityId>,
+    seen: &mut Vec<EventId>,
+) -> bool {
+    match boundary {
+        StreamBoundary::DebtCleared(id) => unknown.contains(id),
+        StreamBoundary::Event { id, .. } => {
+            if seen.contains(id) {
+                return false;
+            }
+            seen.push(id.clone());
+            plan.events.iter().filter(|e| e.id == *id).any(|e| {
+                on_unknown_debt(plan, &e.start, unknown, seen)
+                    || match &e.end {
+                        Some(EventEnd::Until(end)) => on_unknown_debt(plan, end, unknown, seen),
+                        _ => false,
+                    }
+            })
+        }
+        _ => false,
+    }
 }

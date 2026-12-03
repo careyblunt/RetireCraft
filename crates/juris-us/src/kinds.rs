@@ -82,7 +82,8 @@ pub const MARRIED_FILING_JOINTLY: &str = "married_filing_jointly";
 /// (us.md §11.1).
 pub const PRIOR_WAGES_OVER_THRESHOLD: &str = "prior_year_wages_over_roth_threshold";
 /// Person fact: an active participant in an employer plan, for the IRA deduction (us.md §11.4).
-/// Left empty, yes in any year with money paid into their 401(k), 403(b), SEP or SIMPLE IRA.
+/// A year with money paid into their 401(k), 403(b), SEP or SIMPLE IRA always counts; otherwise
+/// yes holds while they work, and empty or no means not one.
 pub const ACTIVE_PARTICIPANT: &str = "active_participant";
 /// `buys_marketplace_coverage`: for the ACA ceiling warning (us.md §15.3).
 pub const BUYS_MARKETPLACE_COVERAGE: &str = "buys_marketplace_coverage";
@@ -248,8 +249,9 @@ pub fn person_fields() -> FieldSet {
                 "Active participant in a workplace retirement plan",
                 FieldType::Bool,
                 "Whether you take part in a workplace retirement plan, such as a 401(k), 403(b), SEP or SIMPLE \
-                 IRA, in the year. It decides whether a traditional IRA contribution's deduction is limited by \
-                 income. Leave it empty to count yes in any year money goes into such a plan for you.",
+                 IRA, while you work. It decides whether a traditional IRA contribution's deduction is limited \
+                 by income. A year with money paid into such a plan for you always counts, whatever you choose; \
+                 a 457(b) doesn't count.",
             ),
             field(
                 BUYS_MARKETPLACE_COVERAGE,
