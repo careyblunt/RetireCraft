@@ -1050,6 +1050,41 @@ fn a_named_outflow_from_a_penalised_account_pays_the_penalty() {
     assert!(!codes(&projection).contains(&"forced_withdrawal_account_closed"));
 }
 
+/// #115: conversion tax paid from a closed account is not taken from it. The tax is met through
+/// the drawdown order, and the warning names the account.
+#[test]
+fn conversion_tax_named_to_a_closed_account_is_met_elsewhere() {
+    let mut plan = plan(0.2, vec![person("a", date(1960, 6, 15), ym(2026, 1), 70)]);
+    plan.accounts.push(account("source", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.accounts.push(account("dest", "a", TAX_FREE, 0.0, None, AllocationRef::FixedRate(0.0)));
+    plan.accounts.push(account("payer", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.accounts.push(account("cash", "a", CASH, 100_000.0, None, AllocationRef::FixedRate(0.0)));
+    plan.conversions.push(ConversionPolicy {
+        from: "source".into(),
+        to: "dest".into(),
+        rule: ConversionRule::Fixed { amount: 20_000.0, growth: GrowthRule::None },
+        start: StreamBoundary::Date(ym(2026, 7)),
+        end: StreamBoundary::Date(ym(2026, 7)),
+        pay_tax_from: Some("payer".into()),
+    });
+    let pack = with_knobs(Knobs { pretax_opens: Some(ym(2030, 1)), ..Knobs::default() });
+    let projection = run(&pack, &plan).expect("the plan runs");
+    let p0 = &projection.periods[0];
+    assert!(!codes(&projection).contains(&"conversion_not_allowed"), "{:?}", codes(&projection));
+    assert!(p0.converted > 0.0, "a conversion ran");
+    assert_close(withdrawn(p0, "payer"), 0.0, "nothing from the closed account");
+    assert!(p0.taxes > 0.0, "the conversion owes tax");
+    assert!(withdrawn(p0, "cash") + withdrawn(p0, "source") > 0.0, "the tax is met elsewhere");
+    assert!(
+        projection
+            .warnings
+            .iter()
+            .any(|w| w.code == "forced_withdrawal_account_closed" && w.account.as_deref() == Some("payer")),
+        "{:?}",
+        codes(&projection)
+    );
+}
+
 /// #115: with the account open, the outflow comes out of it, with no penalty and no warning.
 #[test]
 fn a_named_outflow_from_an_open_account_is_unchanged() {

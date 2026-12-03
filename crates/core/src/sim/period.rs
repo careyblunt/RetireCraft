@@ -721,9 +721,10 @@ fn run_period(
     snapshot
 }
 
-/// Takes up to `amount` from account `i` as cash in the period, taxed through `characterise`:
-/// a required withdrawal, a named account paying an outflow, conversion tax paid from a chosen
-/// account. Records it as a withdrawal.
+/// Takes up to `amount` from account `i` as cash in the period, taxed through `characterise`, and
+/// records it as a withdrawal. It does not look at the account's access. Its only direct caller is
+/// step 4, the pack's required withdrawals; a named outflow and conversion tax paid from a chosen
+/// account go through `named_withdrawal`, which asks the access first.
 fn forced_withdrawal(run: &PreparedRun, co: &Coord, i: usize, amount: f64, acc: &mut Acc, st: &mut PathState) {
     let rules = run.rules.as_ref();
     let Some(a) = st.accounts.get(i) else { return };
