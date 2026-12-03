@@ -38,6 +38,12 @@ pub enum OpError {
     /// The household and scenario cannot be projected: each problem with its path.
     #[error("the plan can't be projected: {}", describe(.0))]
     Invalid(Vec<Issue>),
+    /// There is no change to undo.
+    #[error("there is nothing to undo")]
+    NothingToUndo,
+    /// There is no undone change to redo.
+    #[error("there is nothing to redo")]
+    NothingToRedo,
     /// The caller cancelled the run.
     #[error("the run was cancelled")]
     Cancelled,
@@ -63,6 +69,8 @@ impl OpError {
             OpError::UnknownPack(_) => "unknown_pack",
             OpError::UnknownCurrency(_) => "unknown_currency",
             OpError::Invalid(_) => "invalid_plan",
+            OpError::NothingToUndo => "nothing_to_undo",
+            OpError::NothingToRedo => "nothing_to_redo",
             OpError::Cancelled => "cancelled",
             OpError::NotFinite(_) => "not_finite",
             OpError::Internal(_) => "internal",

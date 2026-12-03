@@ -52,10 +52,10 @@ pub struct App {
 /// The projection screen of the flat pack's sample, held in memory: nothing is read from or written to the data folder.
 /// Choosing a household of your own comes with the household operations (M2).
 fn sample_projection() -> ProjectionScreen {
-    let mut session = Session::without_store();
+    let session = Session::without_store();
     // A sample that does not read is a bug the screen reports: it runs and says the household was not found.
     if let Ok(household) = sample::household() {
-        session.hold(household);
+        let _ = session.hold(household);
     }
     ProjectionScreen::new(session, sample::ID, sample::SCENARIO)
 }
