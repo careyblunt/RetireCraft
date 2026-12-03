@@ -1,5 +1,5 @@
 //! The UK pack through the registry (docs/07 §12.7, #74): a UK household can be chosen, prepared
-//! and projected, and the result says UK tax is not computed yet (AGENTS.md rule 15).
+//! and projected, and the result names what the pack does not compute (AGENTS.md rule 15).
 
 use retirecraft_core::PackData;
 use retirecraft_core::model::account::Role;
@@ -50,14 +50,16 @@ fn uk_household() -> Household {
 }
 
 #[test]
-fn a_uk_household_projects_through_ops_and_says_tax_is_not_computed() {
+fn a_uk_household_projects_through_ops_and_names_what_is_not_computed() {
     let session = Session::without_store();
     session.hold(uk_household()).unwrap();
     let args = json!({ "household": "uk-test", "scenario": sample::SCENARIO, "method": "deterministic" });
     let out: Output = serde_json::from_value(call(&session, "project", args).unwrap()).unwrap();
     assert_eq!(out.pack, "uk");
     assert!(!out.periods.is_empty());
-    assert!(out.warnings.iter().any(|w| w.code == "uk.tax_not_computed"), "{:?}", out.warnings);
+    // Income tax and capital gains tax are computed; this household has no general investment
+    // account, whose income is the one thing left to name.
+    assert!(!out.warnings.iter().any(|w| w.code == "uk.tax_not_computed"), "{:?}", out.warnings);
     assert!(out.periods.iter().all(|p| p.label.contains('/')), "UK tax years read 2026/27");
     assert!(out.figures.years.iter().all(|y| !y.sources.is_empty()));
 }

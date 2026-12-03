@@ -9,10 +9,11 @@
 
 use retirecraft_core::model::account::{EmployerRule, MatchTier, Role};
 use retirecraft_core::model::plan::{Plan, PlanAccount};
+use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, Escalation};
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::{
-    AccountView, Character, ContributionRequest, ContributionResult, Date, IncomeBreakdown, IncomeParts, Issue,
-    Jurisdiction, PackData, PackState, PeriodCtx, PersonId, Rules, YearMonth,
+    AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, Date, IncomeBreakdown,
+    IncomeParts, Issue, Jurisdiction, PackData, PackState, PeriodCtx, PersonId, Rules, YearMonth,
 };
 use retirecraft_juris_uk::UkPack;
 use retirecraft_juris_uk::rules::UkState;
@@ -604,4 +605,230 @@ fn funds_in_drawdown_before_the_2028_rise_keep_paying_but_nothing_new_is_taken()
     close(amount(&parts, &Character::PensionTaxable), 10_000.0);
     // £40,000 − £10,000 of £90,000 left is in drawdown: a third.
     close(uk(&state).unwrap().drawdown_share.get("some").copied().unwrap(), 1.0 / 3.0);
+}
+
+/// Rules for "a" with one SIPP "dc" and one planned annuity from it with this escalation.
+fn rules_buying(facts: Value, escalation: Escalation, account_facts: Value) -> Result<Box<dyn Rules>, Vec<Issue>> {
+    let uk = UkPack::new();
+    let mut a = person("a", retired());
+    a.person.pack = PackData(facts);
+    let mut p: Plan = plan(Some("eng"), vec![a]);
+    p.accounts = vec![pension("dc", "uk.sipp", account_facts, "drawdown")];
+    p.annuities = vec![AnnuityEvent {
+        from: "dc".to_owned(),
+        when: retirecraft_core::model::stream::StreamBoundary::Date(ym(2026, 6)),
+        amount: AnnuityAmount::Share(1.0),
+        tax_free_first: true,
+        rate: 0.06,
+        escalation,
+        survivor: None,
+        guarantee_years: None,
+    }];
+    uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02))
+}
+
+/// Buys with `amount` from the pot in tax year 2026 and applies the effects, as the core does.
+fn buy(
+    r: &dyn Rules,
+    state: &mut PackState,
+    pot: &View,
+    amount: f64,
+    tax_free_first: bool,
+) -> Result<AnnuityFunding, Issue> {
+    let alive = vec!["a".to_owned()];
+    let funding = r.annuity_purchase(&ctx(2026, &alive, state), &pot.view(), amount, tax_free_first)?;
+    r.apply(state, &funding.effects);
+    Ok(funding)
+}
+
+fn lsa_left(r: &dyn Rules, state: &PackState) -> Option<f64> {
+    r.state_view(state).into_iter().find(|l| l.label_key == "Lump sum allowance remaining").map(|l| l.value)
+}
+
+#[test]
+fn a_purchase_takes_a_quarter_tax_free_and_the_rest_buys_taxable_income() {
+    // §3.6 [S53; S49 para 2B]: £100,000 from uncrystallised funds. T = min(100,000 / 4, £268,275,
+    // £1,073,100) = £25,000 tax-free; the premium is £75,000, of which a third is £25,000, the
+    // tax-free cash. It uses £25,000 of both allowances: £268,275 − £25,000 = £243,275 left.
+    let r = rules_buying(json!({}), Escalation::Level, json!({})).unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    close(funding.tax_free_cash, 25_000.0);
+    close(funding.premium, 75_000.0);
+    close(funding.premium / 3.0, funding.tax_free_cash);
+    // Its income is pension income, taxed through the NSND band (§2.4, §3.6).
+    assert_eq!(funding.income_character, Character::Annuity);
+    close(lsa_left(r.as_ref(), &state).unwrap(), 243_275.0);
+    close(uk(&state).unwrap().lsdba_used.get("a").copied().unwrap(), 25_000.0);
+}
+
+#[test]
+fn a_purchase_without_tax_free_first_takes_no_cash() {
+    let r = rules_buying(json!({}), Escalation::Level, json!({})).unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, false).unwrap();
+    close(funding.tax_free_cash, 0.0);
+    close(funding.premium, 100_000.0);
+    close(lsa_left(r.as_ref(), &state).unwrap(), 268_275.0);
+}
+
+#[test]
+fn a_short_lump_sum_allowance_leaves_less_tax_free() {
+    // §3.6, §3.3: £250,000 of the £268,275 allowance used leaves £18,275. A quarter of £100,000 is
+    // £25,000, so the allowance binds: T = £18,275 and the premium £100,000 − £18,275 = £81,725.
+    let r = rules_buying(
+        json!({ "lump_sum_allowance_used": 250_000.0, "lump_sum_and_death_benefit_allowance_used": 250_000.0 }),
+        Escalation::Level,
+        json!({}),
+    )
+    .unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    close(funding.tax_free_cash, 18_275.0);
+    close(funding.premium, 81_725.0);
+    close(lsa_left(r.as_ref(), &state).unwrap(), 0.0);
+}
+
+#[test]
+fn money_already_in_drawdown_buys_with_no_tax_free_cash() {
+    // §3.6 [S53; S47]: 40% of the £100,000 is in the drawdown fund, so £100,000 splits £60,000
+    // uncrystallised and £40,000 from the fund. T = 60,000 / 4 = £15,000; the premium is £85,000.
+    let facts = json!({ "crystallised": 40_000.0 });
+    let r = rules_buying(json!({}), Escalation::Level, facts.clone()).unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
+    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    close(funding.tax_free_cash, 15_000.0);
+    close(funding.premium, 85_000.0);
+    // The whole pot in drawdown: none.
+    let all = json!({ "crystallised": 100_000.0 });
+    let r = rules_buying(json!({}), Escalation::Level, all.clone()).unwrap();
+    let mut state = r.initial_state();
+    let funding = buy(r.as_ref(), &mut state, &View::new("dc", "uk.sipp", 100_000.0, all), 100_000.0, true).unwrap();
+    close(funding.tax_free_cash, 0.0);
+    close(funding.premium, 100_000.0);
+}
+
+#[test]
+fn only_an_annuity_that_can_fall_triggers_the_mpaa_and_a_later_contribution_over_it_warns() {
+    // §3.6 [S55 item 6; S56 item 5]: an annuity that can decrease triggers the MPAA; one that
+    // cannot does not. A level, rising and (§9 Q10, decided) price-linked annuity cannot. A fixed
+    // rate of −2% a year falls. After the trigger £12,000 against £10,000 is credited in full,
+    // £2,000 over, with a warning (§3.7, §15.5).
+    for (escalation, triggers) in [
+        (Escalation::Level, false),
+        (Escalation::Fixed(0.03), false),
+        (Escalation::Inflation, false),
+        (Escalation::Fixed(-0.02), true),
+    ] {
+        let r = rules_buying(json!({}), escalation, json!({})).unwrap();
+        let mut state = r.initial_state();
+        let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+        buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+        assert_eq!(uk(&state).unwrap().mpaa_triggered.contains_key("a"), triggers, "{escalation:?}");
+        let result = contribute(r.as_ref(), &mut state, 2027, &pot, 50_000.0, 12_000.0, 0.0);
+        close(result.to_pot, 12_000.0);
+        if triggers {
+            assert_eq!(codes(&result.warnings), vec!["uk.mpaa_exceeded"]);
+            close(result.warnings.first().and_then(|w| w.data["over_by"].as_f64()).unwrap(), 2_000.0);
+        } else {
+            assert!(result.warnings.is_empty(), "{escalation:?}");
+        }
+    }
+}
+
+#[test]
+fn the_tax_free_cash_of_a_purchase_never_exceeds_the_allowances_left_or_the_amount() {
+    for used in [0.0, 100_000.0, 260_000.0, 268_275.0, 400_000.0] {
+        for amount in [0.0, 1_000.0, 50_000.0, 100_000.0] {
+            for tax_free_first in [true, false] {
+                let facts =
+                    json!({ "lump_sum_allowance_used": used, "lump_sum_and_death_benefit_allowance_used": used });
+                let r = rules_buying(facts, Escalation::Level, json!({})).unwrap();
+                let mut state = r.initial_state();
+                let before = lsa_left(r.as_ref(), &state).unwrap();
+                let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+                let funding = buy(r.as_ref(), &mut state, &pot, amount, tax_free_first).unwrap();
+                assert!(funding.tax_free_cash <= before + TOLERANCE, "{used} {amount}");
+                assert!(funding.tax_free_cash <= amount / 4.0 + TOLERANCE, "{used} {amount}");
+                assert!(funding.premium >= 0.0);
+                close(funding.premium + funding.tax_free_cash, amount);
+                close(lsa_left(r.as_ref(), &state).unwrap(), before - funding.tax_free_cash);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_purchase_before_the_minimum_pension_age_is_refused_and_nothing_is_bought() {
+    // §3.1: born 1975, aged 52 in 2027, under the NMPA of 55 (57 from April 2028). The pack refuses
+    // with `uk.annuity_before_minimum_pension_age`; the core turns that into `annuity_refused` and
+    // buys nothing, so no cash is paid either.
+    let uk = UkPack::new();
+    let mut p: Plan = plan(Some("eng"), vec![person("a", date(1975, 5, 15))]);
+    p.accounts = vec![pension("dc", "uk.sipp", json!({}), "drawdown")];
+    p.annuities = vec![AnnuityEvent {
+        from: "dc".to_owned(),
+        when: retirecraft_core::model::stream::StreamBoundary::Date(ym(2027, 4)),
+        amount: AnnuityAmount::Share(1.0),
+        tax_free_first: true,
+        rate: 0.06,
+        escalation: Escalation::Level,
+        survivor: None,
+        guarantee_years: None,
+    }];
+    let r = uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02)).unwrap();
+    let state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let alive = vec!["a".to_owned()];
+    let refused = r.annuity_purchase(&ctx(2027, &alive, &state), &pot.view(), 100_000.0, true);
+    assert_eq!(refused.err().map(|i| i.code), Some("uk.annuity_before_minimum_pension_age".to_owned()));
+    close(lsa_left(r.as_ref(), &state).unwrap(), 268_275.0);
+    assert!(!uk_state_triggered(&state));
+}
+
+fn uk_state_triggered(state: &PackState) -> bool {
+    uk(state).is_some_and(|s| s.mpaa_triggered.contains_key("a"))
+}
+
+#[test]
+fn buying_with_the_whole_pot_leaves_nothing_in_drawdown_for_later_use() {
+    // §3.6: 40% of £100,000 in drawdown, all of it bought. Nothing is left, so the share is 0. A
+    // later £10,000 withdrawal from a new £50,000 pot takes tax-free cash of min(£10,000, a quarter
+    // of the uncrystallised funds, §3.4). With share 0 that is min(10,000, 50,000 / 4) = £10,000.
+    // With a stale 40% share the fund is £20,000 and the uncrystallised £30,000, so it would be
+    // min(10,000, 30,000 / 4) = £7,500.
+    let facts = json!({ "crystallised": 40_000.0 });
+    let r = rules_buying(json!({}), Escalation::Level, facts.clone()).unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
+    buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    close(uk(&state).unwrap().drawdown_share.get("dc").copied().unwrap(), 0.0);
+    let later = View::new("dc", "uk.sipp", 50_000.0, json!({}));
+    let parts = withdraw(r.as_ref(), &mut state, 2027, &later, 10_000.0);
+    close(amount(&parts, &Character::PensionTaxFree), 10_000.0);
+}
+
+#[test]
+fn before_the_minimum_pension_age_only_funds_already_in_drawdown_can_buy() {
+    // §3.1, §9 Q7: born January 1972, 56 in 2028-29, under the NMPA of 57. £100,000 with 40% in
+    // drawdown: £40,000 may buy, with no tax-free cash; £100,000 would spend £60,000 never
+    // crystallised, so it is refused rather than shrunk.
+    let facts = json!({ "crystallised": 40_000.0 });
+    let uk = UkPack::new();
+    let mut p: Plan = plan(Some("eng"), vec![person("a", date(1972, 1, 15))]);
+    p.accounts = vec![pension("dc", "uk.sipp", facts.clone(), "drawdown")];
+    let r = uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02)).unwrap();
+    let state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
+    let alive = vec!["a".to_owned()];
+    let c = ctx(2028, &alive, &state);
+    let refused = r.annuity_purchase(&c, &pot.view(), 100_000.0, true);
+    assert_eq!(refused.err().map(|i| i.code), Some("uk.annuity_before_minimum_pension_age".to_owned()));
+    let bought = r.annuity_purchase(&c, &pot.view(), 40_000.0, true).unwrap();
+    close(bought.tax_free_cash, 0.0);
+    close(bought.premium, 40_000.0);
 }

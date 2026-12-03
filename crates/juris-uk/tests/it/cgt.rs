@@ -33,10 +33,9 @@ fn cgt(result: &TaxResult, who: &str) -> f64 {
 }
 
 /// "a" earns enough for `taxable` of Step 3 income and realises `gains`.
-fn gains_at(region: &str, taxable: f64, gains: f64) -> TaxResult {
-    let r = single(region).unwrap();
+fn gains_at(r: &dyn Rules, region: &str, taxable: f64, gains: f64) -> TaxResult {
     tax_of(
-        r.as_ref(),
+        r,
         region,
         &["a"],
         &[("a", Character::Earnings, earnings_for(taxable)), ("a", Character::RealisedGain, gains)],
@@ -47,11 +46,11 @@ fn gains_at(region: &str, taxable: f64, gains: f64) -> TaxResult {
 fn the_verifier_s_examples_of_uk_md_14_1() {
     // Taxable income £20,000, gains £12,600: £9,600 after the exempt amount, all within
     // £37,700 − £20,000 = £17,700: £9,600 × 18% = £1,728.
-    let low = gains_at("eng", 20_000.0, 12_600.0);
+    let low = gains_at(single("eng").unwrap().as_ref(), "eng", 20_000.0, 12_600.0);
     assert_eq!(line(&low, "a", LOWER), Some((9_600.0, 1_728.0)));
     close(cgt(&low, "a"), 1_728.0);
     // Gains £52,600: £49,600 taxable; £17,700 at 18% = £3,186 and £31,900 at 24% = £7,656: £10,842.
-    let high = gains_at("eng", 20_000.0, 52_600.0);
+    let high = gains_at(single("eng").unwrap().as_ref(), "eng", 20_000.0, 52_600.0);
     close(cgt(&high, "a"), 10_842.0);
     // Capital gains tax is on top of income tax: £20,000 × 20% = £4,000.
     close(low.total, 4_000.0 + 1_728.0);
@@ -77,7 +76,7 @@ fn the_same_years_gains_and_losses_are_netted_before_the_exempt_amount() {
 #[test]
 fn the_exempt_amount_never_makes_a_loss() {
     // £2,000 of gains are inside the £3,000 exempt amount: no tax, and no loss carried forward.
-    let result = gains_at("eng", 20_000.0, 2_000.0);
+    let result = gains_at(single("eng").unwrap().as_ref(), "eng", 20_000.0, 2_000.0);
     close(cgt(&result, "a"), 0.0);
     assert_eq!(line(&result, "a", "Capital gains annual exempt amount"), Some((2_000.0, 0.0)));
     let r = single("eng").unwrap();
@@ -96,7 +95,7 @@ fn the_exempt_amount_is_set_against_gains_at_the_higher_rate_first() {
     // The £3,000 exempt amount comes off the 24% part: £5,300 × 24% = £1,272, plus
     // £1,700 × 18% = £306: £1,578. (Against the 18% part first it would be more: £1,700 × 18% is
     // £0 after £1,700 exempt, then £1,300 off the 24% part: £7,000 × 24% = £1,680.)
-    let result = gains_at("eng", 36_000.0, 10_000.0);
+    let result = gains_at(single("eng").unwrap().as_ref(), "eng", 36_000.0, 10_000.0);
     assert_eq!(line(&result, "a", LOWER), Some((1_700.0, 306.0)));
     assert_eq!(line(&result, "a", HIGHER), Some((5_300.0, 1_272.0)));
     close(cgt(&result, "a"), 1_578.0);
@@ -106,7 +105,7 @@ fn the_exempt_amount_is_set_against_gains_at_the_higher_rate_first() {
 fn a_scottish_taxpayer_s_gains_use_the_uk_bands() {
     // s.1J(6): the UK limit of £37,700, not the Scottish bands (uk.md §14.1, §9 Q5). The gains
     // example of the Verifier holds for Scotland at the same Step 3 income: £1,728.
-    let result = gains_at("sct", 20_000.0, 12_600.0);
+    let result = gains_at(single("sct").unwrap().as_ref(), "sct", 20_000.0, 12_600.0);
     close(cgt(&result, "a"), 1_728.0);
 }
 
@@ -160,13 +159,13 @@ fn a_pound_of_pension_income_that_moves_gains_into_the_higher_rate_shows_in_the_
     // Taxable £36,000, gains £10,000 (as above): £5,300 taxed at 24%, £1,700 at 18%. Another pound
     // of pension income takes a pound of band from the 18% gains: £1,699 at 18% and £5,301 at 24%
     // after the exempt amount, 6% more. With income tax at 20%: 26% (uk.md §14.4).
-    let result = gains_at("eng", 36_000.0, 10_000.0);
+    let result = gains_at(single("eng").unwrap().as_ref(), "eng", 36_000.0, 10_000.0);
     let margin = result.margins.get("a").copied().unwrap();
     close(margin.marginal_rate, 0.26);
     // The next change is where the band ends, £1,700 on.
     assert!(margin.next_threshold.is_some_and(|t| (t - 1_700.0).abs() < 1e-6), "{margin:?}");
     // With no gains the margin is the income tax rate alone.
-    let none = gains_at("eng", 36_000.0, 0.0);
+    let none = gains_at(single("eng").unwrap().as_ref(), "eng", 36_000.0, 0.0);
     close(none.margins.get("a").copied().unwrap().marginal_rate, 0.20);
 }
 
@@ -228,8 +227,7 @@ fn parts_of(parts: &IncomeParts, character: &Character) -> f64 {
     parts.parts.iter().filter(|(_, c, _)| c == character).map(|(_, _, a)| a).sum()
 }
 
-fn withdraw(balance: f64, basis: Option<f64>, gross: f64) -> IncomeParts {
-    let r = single("eng").unwrap();
+fn withdraw(r: &dyn Rules, balance: f64, basis: Option<f64>, gross: f64) -> IncomeParts {
     let state = r.initial_state();
     let alive = ids(&["a"]);
     let (id, owner, kind, pack) = ("gia".to_owned(), "a".to_owned(), "uk.gia".to_owned(), PackData::default());
@@ -238,16 +236,17 @@ fn withdraw(balance: f64, basis: Option<f64>, gross: f64) -> IncomeParts {
 
 #[test]
 fn a_general_investment_account_withdrawal_realises_a_gain_at_average_cost() {
+    let r = single("eng").unwrap();
     // §14.2: £2,500 from £10,000 with a pooled cost of £6,000: £2,500 × (1 − 6,000 / 10,000) =
     // £1,000 of gain, and the other £1,500 is the cost paid back.
-    let parts = withdraw(10_000.0, Some(6_000.0), 2_500.0);
+    let parts = withdraw(r.as_ref(), 10_000.0, Some(6_000.0), 2_500.0);
     close(parts_of(&parts, &Character::RealisedGain), 1_000.0);
     close(parts_of(&parts, &Character::TaxFree), 1_500.0);
     // A cost above the value is a loss: £2,500 × (1 − 12,000 / 10,000) = −£500 (§8 S13).
-    let loss = withdraw(10_000.0, Some(12_000.0), 2_500.0);
+    let loss = withdraw(r.as_ref(), 10_000.0, Some(12_000.0), 2_500.0);
     close(parts_of(&loss, &Character::RealisedGain), -500.0);
     // No cost basis: no gain is worked out, and the pack says so.
-    let unknown = withdraw(10_000.0, None, 2_500.0);
+    let unknown = withdraw(r.as_ref(), 10_000.0, None, 2_500.0);
     close(parts_of(&unknown, &Character::RealisedGain), 0.0);
     assert!(unknown.warnings.iter().any(|w| w.code == "uk.gia_basis_missing"));
 }
@@ -266,8 +265,7 @@ fn sale(usage: PropertyUse, basis: Option<f64>) -> PropertySale {
     }
 }
 
-fn sell(sale: &PropertySale) -> IncomeParts {
-    let r = rules("eng", &["a", "b"], json!({})).unwrap();
+fn sell(r: &dyn Rules, sale: &PropertySale) -> IncomeParts {
     let state = r.initial_state();
     let alive = ids(&["a", "b"]);
     r.property_sale(&ctx("eng", &alive, &state, 1.0), sale)
@@ -275,10 +273,11 @@ fn sell(sale: &PropertySale) -> IncomeParts {
 
 #[test]
 fn a_property_sale_gives_each_owner_their_share_of_the_gain() {
+    let pair = rules("eng", &["a", "b"], json!({})).unwrap();
     // §14.3: half of the property is sold for £200,000 with £4,000 of costs, against half of a
     // £250,000 basis: £200,000 − £4,000 − £125,000 = £71,000. "a" owns 60%: £42,600; "b" 40%:
     // £28,400.
-    let parts = sell(&sale(PropertyUse::Other, Some(250_000.0)));
+    let parts = sell(pair.as_ref(), &sale(PropertyUse::Other, Some(250_000.0)));
     let of = |who: &str| parts.parts.iter().filter(|(p, _, _)| p == who).map(|(_, _, a)| a).sum::<f64>();
     close(of("a"), 42_600.0);
     close(of("b"), 28_400.0);
@@ -287,20 +286,22 @@ fn a_property_sale_gives_each_owner_their_share_of_the_gain() {
 
 #[test]
 fn the_main_home_has_full_relief_and_a_missing_basis_is_said_not_guessed() {
-    let home = sell(&sale(PropertyUse::MainHome, Some(250_000.0)));
+    let pair = rules("eng", &["a", "b"], json!({})).unwrap();
+    let home = sell(pair.as_ref(), &sale(PropertyUse::MainHome, Some(250_000.0)));
     assert!(home.parts.is_empty());
-    let unknown = sell(&sale(PropertyUse::Other, None));
+    let unknown = sell(pair.as_ref(), &sale(PropertyUse::Other, None));
     assert!(unknown.parts.is_empty());
     assert!(unknown.warnings.iter().any(|w| w.code == "uk.property_basis_missing"));
 }
 
 #[test]
 fn a_property_sold_at_a_loss_gives_each_owner_a_negative_gain() {
+    let pair = rules("eng", &["a", "b"], json!({})).unwrap();
     // Half sold for £100,000, below its £125,000 share of the basis, with £4,000 of costs:
     // £100,000 − £4,000 − £125,000 = −£29,000 for the sale; "a" owns 60%: −£17,400 (§8 S13).
     let mut low = sale(PropertyUse::Other, Some(250_000.0));
     low.proceeds = 100_000.0;
-    let parts = sell(&low);
+    let parts = sell(pair.as_ref(), &low);
     let a: f64 = parts.parts.iter().filter(|(p, _, _)| p == "a").map(|(_, _, g)| g).sum();
     close(a, -17_400.0);
 }
@@ -374,7 +375,7 @@ fn the_margin_is_the_slope_of_the_tax_with_gains_too() {
     // each Step 3 income from inside the basic rate band to above it (uk.md §14.4).
     let step = 0.5;
     for taxable in [5_000.0, 30_000.0, 35_000.0, 36_000.0, 37_000.0, 45_000.0, 120_000.0] {
-        let result = gains_at("eng", taxable, 10_000.0);
+        let result = gains_at(single("eng").unwrap().as_ref(), "eng", taxable, 10_000.0);
         let margin = result.margins.get("a").copied().unwrap();
         if margin.next_threshold.is_none_or(|t| t > 2.0 * step) {
             let r = single("eng").unwrap();

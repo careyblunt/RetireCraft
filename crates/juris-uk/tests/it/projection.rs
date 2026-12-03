@@ -37,7 +37,7 @@ fn a_uk_household_projects_and_says_what_is_not_computed() {
     };
     assert_eq!(paid(2032).unwrap_or(0.0), 0.0);
     assert!(paid(2033).is_some_and(|a| a > 0.0));
-    // The pension rules are applied (#76); only an annuity purchase would be named.
+    // The pension rules are applied (#76, #112).
     assert!(!codes.contains(&"uk.pension_rules_not_applied"), "{codes:?}");
     assert!(!codes.contains(&"uk.thresholds_held_after_freeze"), "{codes:?}");
 }
@@ -72,4 +72,39 @@ fn a_held_freeze_is_named_in_the_run_and_a_lifetime_isa_contribution_is_not() {
     p.pack = PackData(json!({ "after_freeze": "held" }));
     let after = codes(&p);
     assert!(after.contains(&"uk.thresholds_held_after_freeze"), "{after:?}");
+}
+
+/// A plan that buys an annuity from a pension is projected, not refused or flagged as unapplied
+/// (#112; uk.md §3.6): the income starts the month after and the run says nothing about it.
+#[test]
+fn a_plan_that_buys_an_annuity_projects_with_its_income_and_no_unapplied_warning() {
+    use retirecraft_core::YearMonth;
+    use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, Escalation};
+    let pack = UkPack::new();
+    let mut p = plan(Some("eng"), vec![person("a", date(1960, 5, 15))]);
+    p.accounts.push(account(
+        "dc",
+        "a",
+        "uk.sipp",
+        Role::PreTaxPension,
+        json!({}),
+        json!({ "access_method": "drawdown" }),
+    ));
+    p.annuities.push(AnnuityEvent {
+        from: "dc".to_owned(),
+        when: StreamBoundary::Date(YearMonth { year: 2027, month: 4 }),
+        amount: AnnuityAmount::Share(1.0),
+        tax_free_first: true,
+        rate: 0.06,
+        escalation: Escalation::Inflation,
+        survivor: None,
+        guarantee_years: None,
+    });
+    let run = prepare_run(&p, &pack, &figures(&pack), &PriceLevel::Constant(0.02)).unwrap();
+    let projection = simulate(&run, &FixedReturns::new(StrategyRates::default()), 0);
+    let codes: Vec<&str> = projection.warnings.iter().map(|w| w.code).collect();
+    assert!(!codes.contains(&"uk.pension_rules_not_applied"), "{codes:?}");
+    assert!(!codes.contains(&"annuity_refused"), "{codes:?}");
+    let paid: f64 = projection.periods.iter().filter_map(|q| q.income_by_stream.get("annuity.dc.0")).sum();
+    assert!(paid > 0.0, "{codes:?}");
 }

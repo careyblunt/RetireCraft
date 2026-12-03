@@ -7,8 +7,7 @@
 //! [`pensions`]; the State Pension and defined benefit schemes (#77) in [`entitlements`], ISAs in
 //! [`isas`], the fill targets in [`targets`], and death in [`rules`]. Capital gains tax, the cost
 //! basis of a general investment account and property sales (uk.md §14, the rest of #77) are in
-//! [`income_tax`] and [`rules`]. Annuity purchase (#112) follows; until it does, the pack says
-//! so in every run (AGENTS.md rule 15): see [`rules`].
+//! [`income_tax`] and [`rules`]; annuity purchase (#112) is in [`pensions`].
 #![warn(missing_docs)]
 
 pub mod book;
@@ -174,7 +173,10 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
             let crystallised = number(&a.account.pack, "crystallised").unwrap_or(0.0).max(0.0);
             let drawdown_share =
                 if balance > 0.0 && balance.is_finite() { (crystallised / balance).clamp(0.0, 1.0) } else { 0.0 };
-            (a.account.id.clone(), PensionAccount { method, drawdown_share })
+            // uk.md §3.6, §3.7: an annuity that can fall in payment triggers the MPAA.
+            let annuity_can_decrease =
+                plan.annuities.iter().any(|e| e.from == a.account.id && pensions::can_decrease(e.escalation));
+            (a.account.id.clone(), PensionAccount { method, drawdown_share, annuity_can_decrease })
         })
         .collect()
 }
@@ -496,10 +498,22 @@ impl UkPack {
         {
             out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
         }
-        // The pension rules are applied (#76; uk.md §3, §5, §15); buying an annuity is not yet
-        // (§3.6, #112), and the core refuses each purchase too.
-        if !plan.annuities.is_empty() {
-            out.push(warning("uk.pension_rules_not_applied", None, json!({ "not_applied": ["annuity_purchase"] })));
+        // uk.md §3.6: the purchase hook is not told which annuity it prices, so an account that funds
+        // several, some of which can fall in payment, treats every purchase from it as triggering
+        // the MPAA.
+        for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
+            let from: Vec<bool> = plan
+                .annuities
+                .iter()
+                .filter(|e| e.from == a.account.id)
+                .map(|e| pensions::can_decrease(e.escalation))
+                .collect();
+            if from.contains(&true) && from.contains(&false) {
+                out.push(Warning {
+                    account: Some(a.account.id.clone()),
+                    ..warning("uk.annuity_mpaa_assumed", Some(a.account.owner.clone()), json!({}))
+                });
+            }
         }
         // R18: the scenario assumes frozen thresholds stay frozen after the freeze in law ends
         // (uk.md §2.12).

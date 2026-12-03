@@ -6,6 +6,7 @@
 //! warnings.
 
 use retirecraft_core::YearMonth;
+use retirecraft_core::model::policy::Escalation;
 
 /// How money comes out of a defined contribution pension: a scenario decision (uk.md §3.5).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -143,6 +144,46 @@ pub fn withdraw(method: Method, gross: f64, balance: f64, share: f64, left: Allo
 pub fn tax_free_room(balance: f64, share: f64, left: Allowances) -> f64 {
     let u = balance.max(0.0) * (1.0 - share.clamp(0.0, 1.0));
     (u / 4.0).min(left.cap()).max(0.0)
+}
+
+/// How an amount taken to buy a lifetime annuity splits (uk.md §3.6).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Purchase {
+    /// Tax-free cash paid out, a PCLS within the allowances left.
+    pub tax_free: f64,
+    /// What buys the annuity: the amount less the tax-free cash.
+    pub premium: f64,
+}
+
+/// How an amount `a` taken from a pot of `balance`, of which the share `share` is in drawdown, buys
+/// an annuity (uk.md §3.6). The amount is split by the crystallised share. From the uncrystallised
+/// part *U*, with `tax_free_first` and new access open, *T* = min(*U*/4, the allowances left) is
+/// tax-free cash; from the drawdown fund none. The premium is the amount less *T*. (A premium of
+/// *P* from *U* allows a third of *P*, which is a quarter of *U* when uncapped: *T* = (*U* − *T*)/3.)
+pub fn buy_annuity(
+    a: f64,
+    balance: f64,
+    share: f64,
+    left: Allowances,
+    tax_free_first: bool,
+    new_access: bool,
+) -> Purchase {
+    let a = a.max(0.0).min(balance.max(0.0));
+    let uncrystallised = a * (1.0 - share.clamp(0.0, 1.0));
+    let natural = if tax_free_first && new_access { uncrystallised / 4.0 } else { 0.0 };
+    let tax_free = natural.min(left.cap());
+    Purchase { tax_free, premium: a - tax_free }
+}
+
+/// Whether the annuity's income can fall in payment, which makes buying it a first flexible access
+/// (uk.md §3.6, §3.7). Level and rising payments cannot; so a fixed rate of 0 or more does not
+/// trigger. A negative fixed rate falls. A price-linked annuity does not trigger (§9 Q10, decided;
+/// the Verifier confirms it against SI 2006/568).
+pub fn can_decrease(escalation: Escalation) -> bool {
+    match escalation {
+        Escalation::Level | Escalation::Inflation => false,
+        Escalation::Fixed(rate) => rate < 0.0,
+    }
 }
 
 /// Months from `first` to `last` inclusive; at least one.

@@ -151,3 +151,37 @@ fn relief_at_source_reaches_tax_through_the_core_s_run() {
     assert_eq!(extended, Some(10_000.0));
     assert!((first.taxes - 9_486.0).abs() < 1e-6, "{}", first.taxes);
 }
+
+/// uk.md §3.6: one account funding a falling and a level annuity is named, since the hook can't tell
+/// the purchases apart; one funding only level annuities is not.
+#[test]
+fn an_account_funding_both_falling_and_level_annuities_is_named_as_assumed_to_trigger_the_mpaa() {
+    use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, Escalation};
+    let event = |escalation| AnnuityEvent {
+        from: "dc".to_owned(),
+        when: StreamBoundary::Date(YearMonth { year: 2027, month: 4 }),
+        amount: AnnuityAmount::Share(0.5),
+        tax_free_first: true,
+        rate: 0.06,
+        escalation,
+        survivor: None,
+        guarantee_years: None,
+    };
+    let mut p = plan(Some("eng"), vec![person("a", date(1960, 5, 15))]);
+    p.accounts.push(account(
+        "dc",
+        "a",
+        "uk.sipp",
+        Role::PreTaxPension,
+        json!({}),
+        json!({ "access_method": "drawdown" }),
+    ));
+    p.annuities = vec![event(Escalation::Level)];
+    assert!(!run_warnings(&p).unwrap().iter().any(|w| w.code == "uk.annuity_mpaa_assumed"));
+    p.annuities = vec![event(Escalation::Fixed(-0.02))];
+    assert!(!run_warnings(&p).unwrap().iter().any(|w| w.code == "uk.annuity_mpaa_assumed"));
+    p.annuities = vec![event(Escalation::Level), event(Escalation::Fixed(-0.02))];
+    let warnings = run_warnings(&p).unwrap();
+    let w = warnings.iter().find(|w| w.code == "uk.annuity_mpaa_assumed");
+    assert_eq!(w.and_then(|w| w.account.as_deref()), Some("dc"));
+}
