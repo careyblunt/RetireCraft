@@ -1,6 +1,6 @@
 [package]
 name = "retirecraft-charts"
-description = "Chart widgets on egui, drawn in craft-theme's tokens: the fan of percentile bands over time (docs/07 §11.4). Written to move to craft-libs unchanged."
+description = "Chart widgets on egui, drawn in craft-theme's tokens: the fan of percentile bands, stacked area, stacked bar, line, histogram, band bar and timeline (docs/07 §11.4). Written to move to craft-libs unchanged."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

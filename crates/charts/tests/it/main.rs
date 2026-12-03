@@ -3,4 +3,10 @@
 #[cfg(test)]
 mod fan;
 #[cfg(test)]
+mod series_charts;
+#[cfg(test)]
+mod style;
+#[cfg(test)]
 mod ticks;
+#[cfg(test)]
+mod tiers_and_times;

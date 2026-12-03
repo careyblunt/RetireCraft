@@ -1,0 +1,396 @@
+//! The look the stacked, bar, line, histogram and timeline charts share: colours picked from theme tokens so every mark
+//! holds its contrast, and the patterns, dashes and marker shapes that tell series apart when colour does not.
+
+use craft_theme::{Rgba, Tokens, over};
+use egui::epaint::{Mesh, PathStroke, Vertex, WHITE_UV};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+
+use crate::fan::{PICK_CONTRAST, color, family, least_contrast, painted, pick, readable};
+
+/// The fill pattern of a series, drawn as lines in the series' edge colour, so two series differ by more than colour.
+/// Eight, as many as the theme has data series; a ninth series repeats the first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pattern {
+    /// No lines: the fill alone.
+    Solid,
+    /// Lines rising to the right.
+    Diagonal,
+    /// Lines falling to the right.
+    AntiDiagonal,
+    /// Horizontal lines.
+    Horizontal,
+    /// Vertical lines.
+    Vertical,
+    /// Both diagonals.
+    Cross,
+    /// Horizontal and vertical lines.
+    Grid,
+    /// Rising lines, twice as close.
+    Dense,
+}
+
+impl Pattern {
+    /// Every pattern, in the order series take them.
+    pub const ALL: [Pattern; 8] = [
+        Pattern::Solid,
+        Pattern::Diagonal,
+        Pattern::AntiDiagonal,
+        Pattern::Horizontal,
+        Pattern::Vertical,
+        Pattern::Cross,
+        Pattern::Grid,
+        Pattern::Dense,
+    ];
+
+    /// The line families: the unit normal of the lines and how far apart they lie, in multiples of the pattern gap.
+    fn families(self) -> &'static [([f32; 2], f32)] {
+        const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        match self {
+            Pattern::Solid => &[],
+            Pattern::Diagonal => &[([D, D], 1.0)],
+            Pattern::AntiDiagonal => &[([D, -D], 1.0)],
+            Pattern::Horizontal => &[([0.0, 1.0], 1.0)],
+            Pattern::Vertical => &[([1.0, 0.0], 1.0)],
+            Pattern::Cross => &[([D, D], 1.5), ([D, -D], 1.5)],
+            Pattern::Grid => &[([0.0, 1.0], 1.5), ([1.0, 0.0], 1.5)],
+            Pattern::Dense => &[([D, D], 0.5)],
+        }
+    }
+}
+
+/// How a line is drawn, so line series differ by more than colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dash {
+    /// Unbroken.
+    Solid,
+    /// Dashes.
+    Dashed,
+    /// Short dashes, close together.
+    Dotted,
+    /// Long dashes.
+    Long,
+}
+
+/// The shape at a point of a line, or at a point on a timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Marker {
+    /// A circle.
+    Circle,
+    /// A square.
+    Square,
+    /// A diamond.
+    Diamond,
+    /// A triangle pointing up.
+    Triangle,
+}
+
+/// The colours, widths, patterns and font of the stacked, bar, line, histogram, band bar and timeline charts, from
+/// theme tokens. Series `i` takes entry `i` of each list, and a series past the end wraps round.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ChartStyle {
+    /// The fill of each series. Faint: it is not what shows a mark, its edge and pattern are.
+    pub fills: Vec<Color32>,
+    /// The edge and pattern lines of each series, which hold the non-text contrast over the surface and every fill.
+    pub edges: Vec<Color32>,
+    /// The line of each line series, which holds the non-text contrast over the surface.
+    pub lines: Vec<Color32>,
+    /// The grid lines across the plot.
+    pub grid: Color32,
+    /// The axes' and legend's text.
+    pub text: Color32,
+    /// The marker of the selected period or item.
+    pub marker: Color32,
+    /// The width of a line series and of a bar's outline.
+    pub line_width: f32,
+    /// The width of a grid line, an area's edge and a pattern's lines.
+    pub grid_width: f32,
+    /// The width of the selected marker.
+    pub marker_width: f32,
+    /// The length of a dash and of the gap after it.
+    pub dash: (f32, f32),
+    /// The distance between a pattern's lines.
+    pub pattern_gap: f32,
+    /// The thickness of the band bar's bar.
+    pub bar_height: f32,
+    /// The axes' and legend's font.
+    pub font: FontId,
+    /// Half the room between the axes' text and the plot; also the gap between bars.
+    pub gap: f32,
+}
+
+/// The fill opacities to try, the strongest first. A fainter fill leaves the edges more contrast.
+const FILL_STEPS: [f32; 8] = [0.40, 0.32, 0.25, 0.18, 0.13, 0.09, 0.06, 0.03];
+
+/// The colours a mark is drawn over: `surface`, then each of `fills` over it. (The charts here never lay one fill over
+/// another; the fan's `backdrops` is for bands that do.)
+pub fn fill_backdrops(surface: Rgba, fills: &[Rgba]) -> Vec<Rgba> {
+    std::iter::once(surface).chain(fills.iter().map(|f| over(*f, surface))).collect()
+}
+
+impl ChartStyle {
+    /// [`ChartStyle::on_surface`] on the window's background, where craft-ui's shell body draws.
+    pub fn from_tokens(tokens: &Tokens) -> ChartStyle {
+        ChartStyle::on_surface(tokens, tokens.color.surface.background)
+    }
+
+    /// The style a theme's resolved tokens give on `surface`. Series `i` takes data series `i`; every mark takes the
+    /// first token that holds 3:1 over the surface and every fill it can lie on, else the best it can:
+    /// - the edge (and pattern) of series `i`: its data colour, else normal text, else another data colour; the fills
+    ///   are the strongest of a few opacities that lets every edge hold;
+    /// - the line of series `i`: the same, over the surface alone;
+    /// - the selected marker: muted text, else normal text, else a data colour. Not the focus ring's colour, which
+    ///   would read as keyboard focus.
+    ///
+    /// The grid is the divider and the text is in the caption role, muted text else normal text, whichever first holds
+    /// [`TEXT_CONTRAST`] on the surface.
+    pub fn on_surface(tokens: &Tokens, surface: Rgba) -> ChartStyle {
+        let data = &tokens.color.data.series;
+        let text = &tokens.color.text;
+        let candidates = |i: usize| -> Vec<Rgba> {
+            data.get(i)
+                .copied()
+                .into_iter()
+                .chain([text.normal])
+                .chain(data.iter().copied().filter(|c| Some(c) != data.get(i)))
+                .collect()
+        };
+        let choose = |step: f32| -> (Vec<Rgba>, Vec<Rgba>, f64) {
+            let fills: Vec<Rgba> = data.iter().map(|s| painted(s.faded(step))).collect();
+            let under = fill_backdrops(surface, &fills);
+            let edges: Vec<Rgba> = (0..data.len()).map(|i| pick(&candidates(i), &under)).collect();
+            let score = edges.iter().map(|e| least_contrast(*e, &under)).fold(f64::INFINITY, f64::min);
+            (fills, edges, score)
+        };
+        let mut best: Option<(Vec<Rgba>, Vec<Rgba>, f64)> = None;
+        for step in FILL_STEPS {
+            let option = choose(step);
+            if option.2 >= PICK_CONTRAST {
+                best = Some(option);
+                break;
+            }
+            if best.as_ref().is_none_or(|b| option.2 > b.2) {
+                best = Some(option);
+            }
+        }
+        let (fills, edges, _) = best.unwrap_or_default();
+        let alone = [surface];
+        let lines: Vec<Color32> = (0..data.len()).map(|i| color(pick(&candidates(i), &alone))).collect();
+        let others =
+            |first: Rgba| -> Vec<Rgba> { [first, text.normal].into_iter().chain(data.iter().copied()).collect() };
+        let under = fill_backdrops(surface, &fills);
+        let caption = tokens.typography.caption;
+        ChartStyle {
+            fills: fills.iter().copied().map(color).collect(),
+            edges: edges.iter().copied().map(color).collect(),
+            lines,
+            grid: color(tokens.color.line.divider),
+            text: color(readable(&[text.muted, text.normal], surface)),
+            marker: color(pick(&others(text.muted), &under)),
+            line_width: tokens.stroke.thick,
+            grid_width: tokens.stroke.thin,
+            marker_width: tokens.stroke.thick,
+            dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
+            pattern_gap: tokens.space.gap.item.max(tokens.stroke.dash),
+            bar_height: tokens.size.control.md,
+            font: FontId::new(caption.size, family(caption.font)),
+            gap: tokens.space.gap.tight,
+        }
+    }
+
+    /// Series `i`'s entry of `list`, wrapping round; transparent when the list is empty.
+    fn nth(list: &[Color32], i: usize) -> Color32 {
+        list.get(i.checked_rem(list.len()).unwrap_or(0)).copied().unwrap_or(Color32::TRANSPARENT)
+    }
+
+    /// The fill of series `i`.
+    pub fn fill(&self, i: usize) -> Color32 {
+        Self::nth(&self.fills, i)
+    }
+
+    /// The edge of series `i`.
+    pub fn edge(&self, i: usize) -> Color32 {
+        Self::nth(&self.edges, i)
+    }
+
+    /// The line of series `i`.
+    pub fn line(&self, i: usize) -> Color32 {
+        Self::nth(&self.lines, i)
+    }
+
+    /// The pattern of series `i`.
+    pub fn pattern(&self, i: usize) -> Pattern {
+        let all = Pattern::ALL;
+        all.get(i.checked_rem(all.len()).unwrap_or(0)).copied().unwrap_or(Pattern::Solid)
+    }
+
+    /// How line series `i` is dashed. With [`ChartStyle::marker_of`], the first eight series each get a pair no other
+    /// has.
+    pub fn dash_of(&self, i: usize) -> Dash {
+        const ALL: [Dash; 4] = [Dash::Solid, Dash::Dashed, Dash::Dotted, Dash::Long];
+        ALL.get((i % 4 + i / 4) % 4).copied().unwrap_or(Dash::Solid)
+    }
+
+    /// The marker shape of series `i`.
+    pub fn marker_of(&self, i: usize) -> Marker {
+        const ALL: [Marker; 4] = [Marker::Circle, Marker::Square, Marker::Diamond, Marker::Triangle];
+        ALL.get(i % 4).copied().unwrap_or(Marker::Circle)
+    }
+
+    /// The reach of a marker shape from its centre.
+    pub fn marker_radius(&self) -> f32 {
+        self.line_width * 2.0 + self.marker_width / 2.0
+    }
+
+    /// The room between the plot and the axes' text.
+    pub(crate) fn clearance(&self) -> f32 {
+        (self.marker_radius() + self.gap).max(self.gap * 2.0)
+    }
+}
+
+/// Whether `v` can be drawn: a finite number small enough that arithmetic on a few of them cannot overflow. Anything
+/// else (NaN, infinite, beyond ±1e100) counts as missing in every chart here.
+pub fn drawable(v: f64) -> bool {
+    v.is_finite() && v.abs() <= 1e100
+}
+
+/// Fills the polygon `corners` (convex, in either winding) with `fill`, then its pattern lines in `edge`.
+pub(crate) fn fill_polygon(
+    painter: &Painter,
+    corners: &[Pos2],
+    fill: Color32,
+    pattern: Pattern,
+    edge: Color32,
+    style: &ChartStyle,
+) {
+    if corners.len() < 3 || corners.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
+        return;
+    }
+    let mut mesh = Mesh::default();
+    for p in corners {
+        mesh.vertices.push(Vertex { pos: *p, uv: WHITE_UV, color: fill });
+    }
+    for k in 1..corners.len().saturating_sub(1) {
+        let k = u32::try_from(k).unwrap_or(0);
+        mesh.indices.extend([0, k, k + 1]);
+    }
+    painter.add(mesh);
+    hatch(painter, corners, pattern, edge, style);
+}
+
+/// The pattern's lines over the convex polygon `corners`, anchored to the screen's origin so they carry on from one
+/// polygon to the next.
+pub(crate) fn hatch(painter: &Painter, corners: &[Pos2], pattern: Pattern, edge: Color32, style: &ChartStyle) {
+    let area: f32 = corners.iter().zip(corners.iter().cycle().skip(1)).map(|(a, b)| a.x * b.y - b.x * a.y).sum();
+    if !area.is_finite() || area.abs() < f32::EPSILON {
+        return;
+    }
+    let sign = area.signum();
+    let stroke = Stroke::new(style.grid_width, edge);
+    let reach = corners.iter().fold(0.0f32, |m, p| m.max(p.x.abs()).max(p.y.abs())) * 2.0 + 1.0;
+    for (normal, spacing) in pattern.families() {
+        let step = (style.pattern_gap * spacing).max(1.0);
+        let n = vec2(normal[0], normal[1]);
+        let along = vec2(-n.y, n.x);
+        let offsets = corners.iter().map(|p| p.x * n.x + p.y * n.y);
+        let (low, high) = offsets.fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), o| (l.min(o), h.max(o)));
+        let (first, last) = ((low / step).ceil(), (high / step).floor());
+        if (last - first).is_nan() || last - first >= 4000.0 {
+            continue;
+        }
+        let mut k = first;
+        while k <= last {
+            let origin = pos2(0.0, 0.0) + n * (k * step);
+            if let Some((a, b)) = clip(corners, sign, origin, along, reach) {
+                painter.line_segment([a, b], stroke);
+            }
+            k += 1.0;
+        }
+    }
+}
+
+/// The part of the line `origin + t * dir`, `t` within ±`reach`, inside the convex polygon (Cyrus-Beck).
+fn clip(corners: &[Pos2], sign: f32, origin: Pos2, dir: egui::Vec2, reach: f32) -> Option<(Pos2, Pos2)> {
+    let (mut enter, mut leave) = (-reach, reach);
+    for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)) {
+        let edge = *b - *a;
+        let inside = |p: Pos2| (edge.x * (p.y - a.y) - edge.y * (p.x - a.x)) * sign;
+        let at_origin = inside(origin);
+        let slope = (edge.x * dir.y - edge.y * dir.x) * sign;
+        if slope.abs() < 1e-6 {
+            if at_origin < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let t = -at_origin / slope;
+        if slope > 0.0 {
+            enter = enter.max(t);
+        } else {
+            leave = leave.min(t);
+        }
+    }
+    (enter < leave).then(|| (origin + dir * enter, origin + dir * leave))
+}
+
+/// A line through `points` in `dash`, solid when the dash lengths are not usable.
+pub(crate) fn dashed(painter: &Painter, points: Vec<Pos2>, stroke: Stroke, dash: Dash, style: &ChartStyle) {
+    let (on, off) = style.dash;
+    let lengths = match dash {
+        Dash::Solid => None,
+        Dash::Dashed => Some((on, off)),
+        Dash::Dotted => Some((stroke.width.max(1.0), off)),
+        Dash::Long => Some((on * 2.0, off)),
+    };
+    match lengths.filter(|(a, b)| *a > 0.5 && *b > 0.5 && a.is_finite() && b.is_finite()) {
+        Some((a, b)) if points.len() >= 2 => {
+            painter.extend(Shape::dashed_line(&points, stroke, a, b));
+        }
+        _ => {
+            painter.add(Shape::line(points, PathStroke::from(stroke)));
+        }
+    }
+}
+
+/// A marker of `shape` at `center`, filled, `radius` from the centre to a corner.
+pub(crate) fn paint_marker(painter: &Painter, shape: Marker, center: Pos2, radius: f32, color: Color32) {
+    if !center.x.is_finite() || !center.y.is_finite() {
+        return;
+    }
+    let points = match shape {
+        Marker::Circle => {
+            painter.circle_filled(center, radius, color);
+            return;
+        }
+        Marker::Square => {
+            let r = radius * 0.8;
+            vec![center + vec2(-r, -r), center + vec2(r, -r), center + vec2(r, r), center + vec2(-r, r)]
+        }
+        Marker::Diamond => {
+            vec![
+                center + vec2(0.0, -radius),
+                center + vec2(radius, 0.0),
+                center + vec2(0.0, radius),
+                center + vec2(-radius, 0.0),
+            ]
+        }
+        Marker::Triangle => {
+            vec![center + vec2(0.0, -radius), center + vec2(radius, radius * 0.8), center + vec2(-radius, radius * 0.8)]
+        }
+    };
+    painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// A legend swatch for an area or bar series: its fill, pattern and outline in `rect`.
+pub(crate) fn fill_swatch(painter: &Painter, rect: Rect, style: &ChartStyle, i: usize) {
+    let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
+    fill_polygon(painter, &corners, style.fill(i), style.pattern(i), style.edge(i), style);
+    painter.rect_stroke(rect, 0.0, Stroke::new(style.grid_width, style.edge(i)), egui::StrokeKind::Inside);
+}
+
+/// A legend swatch for a line series: a short stretch of its line with its marker.
+pub(crate) fn line_swatch(painter: &Painter, rect: Rect, style: &ChartStyle, i: usize) {
+    let y = rect.center().y;
+    let stroke = Stroke::new(style.line_width, style.line(i));
+    dashed(painter, vec![pos2(rect.left(), y), pos2(rect.right(), y)], stroke, style.dash_of(i), style);
+    paint_marker(painter, style.marker_of(i), rect.center(), rect.height() / 4.0, style.line(i));
+}
