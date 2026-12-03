@@ -369,6 +369,24 @@ pub const OPERATIONS: &[Op] = &[
         run: figures::set_figures,
     },
     Op {
+        name: figures::LIST_FIGURES,
+        description: "A pack's tax years with the revision of each built-in year, and which years the user has changed. Give `pack` or `household`.",
+        schema: figures::of_pack_schema,
+        run: figures::list_figures,
+    },
+    Op {
+        name: figures::CHECK_FIGURES,
+        description: "For each tax year the user has changed figures for, whether the changes were made against an older revision of the built-in year, with the pack's warnings. Give `pack` or `household`.",
+        schema: figures::of_pack_schema,
+        run: figures::check_figures,
+    },
+    Op {
+        name: figures::RESET_FIGURES,
+        description: "Go back to the built-in values for the named figures of one tax year, or all of its changes. Can be undone.",
+        schema: figures::reset_figures_schema,
+        run: figures::reset_figures,
+    },
+    Op {
         name: import::IMPORT_HISTORY,
         description: "Read a returns history from a CSV file (year, stocks, bonds, inflation; rates as fractions) and give it back checked, in the shape `backtest` takes. Nothing is saved.",
         schema: import::import_history_schema,

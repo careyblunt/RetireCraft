@@ -233,3 +233,83 @@ fn a_malformed_history_is_refused_with_a_code_and_never_panics() {
     std::fs::write(&big, vec![b'a'; 8 * 1024 * 1024 + 1]).unwrap();
     assert_eq!(call(&session, "import_history", json!({"path": big})).unwrap_err().code(), "import_invalid");
 }
+
+/// The first figure of the pack's first year that is a plain number, with its built-in value.
+fn a_number(session: &Session, pack: &str) -> (i64, String, Value) {
+    let shown = call(session, "get_figures", json!({"pack": pack})).unwrap();
+    let year = &shown["years"][0];
+    let (id, value) = year["built_in"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, v)| v.is_number())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .unwrap();
+    (year["tax_year"].as_i64().unwrap(), id, value)
+}
+
+#[test]
+fn every_pack_accepts_the_documented_file_shape_and_a_set_figure_survives_save_and_reload() {
+    for pack in ["uk", "us", "flat"] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let session = Session::new(store.clone());
+        let (year, id, built_in) = a_number(&session, pack);
+        call(&session, "set_figures", json!({"pack": pack, "tax_year": year, "figures": {id.clone(): built_in}}))
+            .unwrap();
+        call(&session, "save", json!({})).unwrap();
+        // The file on disk has the documented shape: years, then the year, its revision and the figure.
+        let files = store.figures_files(pack).unwrap();
+        let text: Value = serde_json::from_str(&files[0].text).unwrap();
+        assert!(text["years"][year.to_string()]["revision"].is_u64(), "{pack}: {text}");
+        assert_eq!(text["years"][year.to_string()][&id], built_in, "{pack}");
+        let reopened = Session::new(store);
+        let got = call(&reopened, "get_figures", json!({"pack": pack, "tax_year": year})).unwrap();
+        assert_eq!(got["years"][0]["changes"][&id], built_in, "{pack}");
+        // Setting a figure to its built-in value changes nothing a run uses.
+        assert_eq!(got["years"][0]["effective"], got["years"][0]["built_in"], "{pack}");
+    }
+}
+
+#[test]
+fn list_reset_and_check_follow_the_changes() {
+    let session = Session::without_store();
+    let list = |s: &Session| call(s, "list_figures", json!({"pack": "flat"})).unwrap();
+    assert!(list(&session)["years"].as_array().unwrap().iter().all(|y| y["edited"] == false));
+    let (year, id, _) = a_number(&session, "flat");
+    call(&session, "set_figures", json!({"pack": "flat", "tax_year": year, "figures": {id.clone(): 1.0}})).unwrap();
+    let listed = list(&session);
+    let row = listed["years"].as_array().unwrap().iter().find(|y| y["tax_year"] == year).unwrap().clone();
+    assert_eq!(row["edited"], true);
+    assert_eq!(row["changes_revision"], row["revision"], "an edit is made against the current revision");
+    let checked = call(&session, "check_figures", json!({"pack": "flat"})).unwrap();
+    assert_eq!(checked["years"][0]["older"], false);
+
+    let reset = call(&session, "reset_figures", json!({"pack": "flat", "tax_year": year, "figures": [id]})).unwrap();
+    assert_eq!(reset["cleared"], 1);
+    assert!(list(&session)["years"].as_array().unwrap().iter().all(|y| y["edited"] == false));
+    // It is journalled: undo brings the change back, and a reset of all of a year goes the same way.
+    assert_eq!(call(&session, "undo", json!({})).unwrap()["operation"], "reset_figures");
+    assert_eq!(list(&session)["years"][0]["edited"], true);
+    call(&session, "reset_figures", json!({"pack": "flat", "tax_year": year})).unwrap();
+    assert_eq!(list(&session)["years"][0]["edited"], false);
+}
+
+#[test]
+fn a_change_made_against_an_older_revision_is_reported_and_editing_the_year_says_it_is_re_based() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let (year, id, _) = a_number(&Session::without_store(), "flat");
+    let built = pack("flat").unwrap().figures().built_in(year as i32).unwrap().revision;
+    // A file made against a revision before the built-in one.
+    let older = json!({"years": {year.to_string(): {"revision": built - 1, id.clone(): 1.0}}});
+    store.save_figures("flat", year as i32, Some(&older)).unwrap();
+    let session = Session::new(store);
+    let checked = call(&session, "check_figures", json!({"pack": "flat"})).unwrap();
+    assert_eq!(checked["years"][0]["older"], true);
+    assert!(checked["warnings"].as_array().is_some_and(|w| !w.is_empty()), "the pack's revised warning: {checked}");
+    let set = call(&session, "set_figures", json!({"pack": "flat", "tax_year": year, "figures": {id: 2.0}})).unwrap();
+    assert!(set["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "figures_rebased"), "{set}");
+    let after = call(&session, "check_figures", json!({"pack": "flat"})).unwrap();
+    assert_eq!(after["years"][0]["older"], false);
+}

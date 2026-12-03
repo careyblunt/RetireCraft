@@ -21,6 +21,12 @@ use crate::warning::{OpWarning, with_warnings};
 pub const GET_FIGURES: &str = "get_figures";
 /// `set_figures`.
 pub const SET_FIGURES: &str = "set_figures";
+/// `reset_figures`.
+pub const RESET_FIGURES: &str = "reset_figures";
+/// `list_figures`.
+pub const LIST_FIGURES: &str = "list_figures";
+/// `check_figures`.
+pub const CHECK_FIGURES: &str = "check_figures";
 
 /// Which pack's figures: the pack itself, or the one a household plans under.
 #[derive(Deserialize)]
@@ -127,7 +133,8 @@ pub fn set_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Re
     let revision = jurisdiction.figures().built_in(tax_year).map_or(0, |b| b.revision);
     let year_key = tax_year.to_string();
     let mut changed = Value::Null;
-    let warnings = session.edit_figures(SET_FIGURES, &pack_id, tax_year, |file| {
+    let mut rebased: Option<u64> = None;
+    let mut warnings = session.edit_figures(SET_FIGURES, &pack_id, tax_year, |file| {
         let mut years =
             file.as_ref().and_then(|f| f.get("years")).and_then(Value::as_object).cloned().unwrap_or_default();
         let mut year = years.get(&year_key).and_then(Value::as_object).cloned().unwrap_or_default();
@@ -138,7 +145,7 @@ pub fn set_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Re
                 year.insert(id.clone(), value.clone());
             }
         }
-        year.remove("revision");
+        let stored = year.remove("revision").and_then(|r| r.as_u64());
         years.remove(&year_key);
         if year.is_empty() {
             // Nothing is changed any more: the year has no file.
@@ -147,11 +154,145 @@ pub fn set_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Re
         let mut with_revision = Map::new();
         with_revision.insert("revision".to_owned(), json!(revision));
         with_revision.extend(year);
+        // Editing a year re-bases it: the figures changed earlier, against an older revision, are now taken as made
+        // against this one. The user is told (§8.2).
+        rebased = stored.filter(|r| *r < u64::from(revision));
         changed = Value::Object(with_revision.clone());
         years.insert(year_key.clone(), Value::Object(with_revision));
         Ok(Some(json!({ "years": years })))
     })?;
+    if let Some(from) = rebased {
+        warnings.push(
+            OpWarning::new(
+                "figures_rebased",
+                format!(
+                    "The changes to this tax year were made against revision {from} of the built-in figures, and this \
+                     is revision {revision}. The year's other changed figures are now treated as made against \
+                     revision {revision}; check them with check_figures."
+                ),
+            )
+            .with_data(json!({ "tax_year": tax_year, "from_revision": from, "revision": revision })),
+        );
+    }
     Ok(with_warnings(json!({ "pack": pack_id, "tax_year": tax_year, "changes": changed }), warnings))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResetArgs {
+    #[serde(default)]
+    pack: Option<String>,
+    #[serde(default)]
+    household: Option<String>,
+    tax_year: i32,
+    #[serde(default)]
+    figures: Option<Vec<String>>,
+}
+
+/// `reset_figures`: clears the user's change to the named figures of one tax year, or to all of them when `figures` is
+/// left out. A year with no change left has no file. Journalled like `set_figures`. The year's revision is not
+/// changed: what stays was made against the revision it names.
+pub fn reset_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let ResetArgs { pack: pack_id, household, tax_year, figures } = parse(args)?;
+    let pack_id = pack_of(session, pack_id, household)?;
+    let year_key = tax_year.to_string();
+    let mut cleared = 0usize;
+    let warnings = session.edit_figures(RESET_FIGURES, &pack_id, tax_year, |file| {
+        let mut years =
+            file.as_ref().and_then(|f| f.get("years")).and_then(Value::as_object).cloned().unwrap_or_default();
+        let Some(mut year) = years.remove(&year_key).and_then(|y| y.as_object().cloned()) else {
+            return Ok(file);
+        };
+        let before = year.len();
+        match &figures {
+            Some(ids) => ids.iter().for_each(|id| {
+                if id != "revision" {
+                    year.remove(id);
+                }
+            }),
+            None => year.retain(|k, _| k == "revision"),
+        }
+        cleared = before - year.len();
+        if year.keys().all(|k| k == "revision") {
+            return Ok(if years.is_empty() { None } else { Some(json!({ "years": years })) });
+        }
+        years.insert(year_key.clone(), Value::Object(year));
+        Ok(Some(json!({ "years": years })))
+    })?;
+    Ok(with_warnings(json!({ "pack": pack_id, "tax_year": tax_year, "cleared": cleared }), warnings))
+}
+
+/// What a pack's years and the user's files for it say: `(tax_year, built-in revision, the user's revision if the year
+/// has changes)`.
+fn year_rows(session: &Session, pack_id: &str) -> Result<Vec<(i32, u32, Option<u64>)>, OpError> {
+    let jurisdiction = pack(pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.to_owned()))?;
+    let files = session.figures_files(pack_id)?;
+    let source = jurisdiction.figures();
+    Ok(source
+        .built_in_years()
+        .iter()
+        .filter_map(|year| {
+            let built = source.built_in(*year)?;
+            let stored = files
+                .iter()
+                .find(|f| f.tax_year == *year)
+                .and_then(|f| serde_json::from_str::<Value>(&f.text).ok())
+                .and_then(|v| v.get("years")?.get(year.to_string())?.get("revision")?.as_u64());
+            let changed = files.iter().any(|f| f.tax_year == *year);
+            Some((*year, built.revision, if changed { Some(stored.unwrap_or(0)) } else { None }))
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfPack {
+    #[serde(default)]
+    pack: Option<String>,
+    #[serde(default)]
+    household: Option<String>,
+}
+
+/// `list_figures`: the pack's tax years with their built-in revisions, and which have changes by the user.
+pub fn list_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let OfPack { pack: pack_id, household } = parse(args)?;
+    let pack_id = pack_of(session, pack_id, household)?;
+    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let years: Vec<Value> = year_rows(session, &pack_id)?
+        .into_iter()
+        .map(|(year, revision, user)| {
+            json!({
+                "tax_year": year,
+                "label": jurisdiction.tax_year_label(year),
+                "revision": revision,
+                "edited": user.is_some(),
+                "changes_revision": user,
+            })
+        })
+        .collect();
+    Ok(json!({ "pack": pack_id, "years": years, "later_years": jurisdiction.figures().later_years() }))
+}
+
+/// `check_figures`: for each tax year the user has changes for, whether they were made against an older revision of
+/// the built-in year (§8.2), with the pack's own warnings (`<pack>.figures_revised`, one per figure that now differs
+/// in both). Problems in the files come back as `invalid_plan`.
+pub fn check_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let OfPack { pack: pack_id, household } = parse(args)?;
+    let pack_id = pack_of(session, pack_id, household)?;
+    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let files = session.figures_files(&pack_id)?;
+    let (_, found) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
+    let years: Vec<Value> = year_rows(session, &pack_id)?
+        .into_iter()
+        .filter_map(|(year, revision, user)| {
+            let user = user?;
+            Some(json!({
+                "tax_year": year, "built_in_revision": revision, "changes_revision": user,
+                "older": user < u64::from(revision),
+            }))
+        })
+        .collect();
+    Ok(with_warnings(json!({ "pack": pack_id, "years": years }), found.iter().map(OpWarning::from).collect()))
 }
 
 /// The schema of `get_figures`.
@@ -178,6 +319,30 @@ pub fn set_figures_schema() -> Value {
                 "type": "object",
                 "description": "Each figure's id and the value to use for it, or null to go back to the built-in one. Only figures the pack has, and not those it derives from others."
             }
+        }
+    })
+}
+
+/// The schema of `list_figures` and `check_figures`.
+pub fn of_pack_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false,
+        "properties": {
+            "pack": {"type": "string", "description": "The pack's id; give this or `household`."},
+            "household": {"type": "string", "description": "A household's id: its pack's figures."}
+        }
+    })
+}
+
+/// The schema of `reset_figures`.
+pub fn reset_figures_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["tax_year"],
+        "properties": {
+            "pack": {"type": "string", "description": "The pack's id; give this or `household`."},
+            "household": {"type": "string", "description": "A household's id: its pack's figures."},
+            "tax_year": {"type": "integer", "description": "The year the tax year starts in."},
+            "figures": {"type": "array", "items": {"type": "string"}, "description": "The figures to go back to the built-in values; all of the year's changes when left out."}
         }
     })
 }
