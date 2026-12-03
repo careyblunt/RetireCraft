@@ -4,9 +4,9 @@
 //!
 //! The skeleton (#79) holds the kinds and schemas, the regions, filing status, the 2026 figures and
 //! the scheduled changes, milestones and how later years are filled. Federal tax (#80, [`federal`])
-//! and the account rules (#81, [`accounts`], [`contributions`]) build on it. Social Security (#82)
-//! and state tax (#83) are still to come; until they land, a projection says what it leaves out
-//! with a warning for each (rule 15; see [`rules`]).
+//! the account rules (#81, [`accounts`], [`contributions`]) and Social Security (#82,
+//! [`social_security`]) build on it. State tax (#83) is still to come; until it lands, a projection
+//! says what it leaves out with a warning (rule 15; see [`rules`]).
 //!
 //! The tax year is the calendar year (us.md §1.1). Every `PackData` reader rejects unknown fields
 //! and reports each problem with a path (R2), through one reader driven by the schemas the pack
@@ -21,6 +21,7 @@ pub mod kinds;
 pub mod milestones;
 pub mod rules;
 pub mod schema;
+pub mod social_security;
 pub mod sources;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,11 +31,11 @@ use retirecraft_core::model::account::ContributionRule;
 use retirecraft_core::model::event::{Effect, EventEnd};
 use retirecraft_core::model::plan::{Plan, bought_property_facts};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::model::stream::{StreamBoundary, StreamDirection, growth_factor};
+use retirecraft_core::model::stream::{StreamBoundary, growth_factor};
 use retirecraft_core::timeline::resolve_timeline;
 use retirecraft_core::{
-    Character, ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue,
-    Jurisdiction, KindSpec, Milestone, RegionSpec, Rules, TargetScope, TargetSpec,
+    ConversionSpec, EntitlementSpec, FieldSet, FiguresSource, FiguresTimeline, FiscalYear, Issue, Jurisdiction,
+    KindSpec, Milestone, RegionSpec, Rules, TargetScope, TargetSpec,
 };
 use retirecraft_core::{EventId, LiabilityId, YearMonth};
 
@@ -384,14 +385,16 @@ impl UsPack {
             }
         }
 
-        // What the run's warnings speak of (rule 15): income entered as Social Security, which is
-        // not taxed yet (us.md §12.7, #82), a first tax year shorter than a year (§3.8), and a
-        // state whose tax is not computed yet (#83).
-        notes.social_security = has_social_security;
-        notes.social_security_income = plan
-            .streams
-            .iter()
-            .any(|s| s.direction == StreamDirection::Income && s.character == Character::StatePension);
+        // Social Security's streams (us.md §12), or the claim months it refuses.
+        if has_social_security {
+            match social_security::read_plan(plan, filing) {
+                Ok(found) => facts.social_security = found,
+                Err(found) => problems.extend(found),
+            }
+        }
+
+        // What the run's warnings speak of (rule 15): a first tax year shorter than a year (§3.8),
+        // and a state whose tax is not computed yet (#83).
         // A calendar year: a plan starting in month m covers (13 − m) / 12 of its first year.
         notes.stub_fraction = (plan.start.month != FISCAL_YEAR.start_month)
             .then(|| f64::from(13_u8.saturating_sub(plan.start.month)) / 12.0);

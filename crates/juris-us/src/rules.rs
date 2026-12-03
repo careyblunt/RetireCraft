@@ -6,14 +6,13 @@
 //! (§4.3, §4.4), withdrawals' characters (§4.1), required minimum distributions (§5.1–§5.3), Roth
 //! conversions (§5.4), what happens to each account at a death (§6), contributions within their
 //! limits with pre-tax relief and the employer's share (§11, [`crate::contributions`]), the
-//! `PackMaximum` amount (§11.8), the targets a drawdown phase or conversion may fill (§15.1), and a
-//! brokerage account's dividends (§4.1).
+//! `PackMaximum` amount (§11.8), the targets a drawdown phase or conversion may fill (§15.1), a
+//! brokerage account's dividends (§4.1), and Social Security and its taxable part (§12,
+//! [`crate::social_security`]).
 //! **What it does not do yet, and says so** (rule 15): state tax (#83) is not computed, with the
-//! warning [`STATE_TAX_NOT_COMPUTED`]; Social Security (#82) pays nothing, with
-//! [`SOCIAL_SECURITY_NOT_PAID`], and benefits entered as income are not taxed, with
-//! [`SOCIAL_SECURITY_NOT_TAXED`]. Each simplification of the account rules that bears on the plan
-//! has its own warning (us.md §10). Each run warning is raised once, through
-//! `entitlement_streams`.
+//! warning [`STATE_TAX_NOT_COMPUTED`]. Each simplification of the account rules and of Social
+//! Security that bears on the plan has its own warning (us.md §10). Each run warning is raised
+//! once, through `entitlement_streams`.
 //!
 //! **The #66 approach.** §72(t) charges its 10% on the part of an early withdrawal that is income,
 //! not on the gross, and for a Roth account that part depends on how much basis is left (us.md
@@ -44,6 +43,7 @@ use crate::kinds::{
 };
 use crate::milestones;
 use crate::schema::issue;
+use crate::social_security::SocialSecurity;
 
 /// The character of the part of an early withdrawal that is income and bears the §72(t)
 /// additional tax (us.md §4.3, §4.4, §8 U1; #66).
@@ -52,9 +52,6 @@ pub const EARLY_DISTRIBUTION: &str = "us.early_distribution";
 /// Raised once a run while state income tax is not computed (#83), unless every state in the plan
 /// has no tax on wages or retirement income (us.md §17.3). Federal tax is computed (us.md §3).
 pub const STATE_TAX_NOT_COMPUTED: &str = "us.state_tax_not_computed";
-/// Raised once a run when a plan has income marked as Social Security, which is not yet taxed by
-/// the provisional-income rule (us.md §12.7, #82): it is left out of taxable income.
-pub const SOCIAL_SECURITY_NOT_TAXED: &str = "us.social_security_not_taxed";
 /// Raised once a run when the plan starts after January, so its first tax year is a stub whose
 /// bands, deductions, thresholds and contribution limits are scaled by its share of the year
 /// (us.md §3.8 "Stub period", §11.8, docs/07 §7.7). The pack takes no year-to-date facts yet. The
@@ -69,8 +66,6 @@ pub const MAIN_HOME_SALE_NOT_TAXED: &str = "us.main_home_sale_not_taxed";
 /// Raised once a run for each brokerage account with no dividend yield entered: its dividends are
 /// taken as nil (us.md §4.1).
 pub const DIVIDENDS_NOT_MODELLED: &str = "us.dividends_not_modelled";
-/// Raised when a plan has Social Security, which pays nothing yet (#82).
-pub const SOCIAL_SECURITY_NOT_PAID: &str = "us.social_security_not_paid";
 /// Raised for each person born in 1959, whose RMD age is unsettled in law (us.md §5.1, §9 Q1).
 pub const RMD_AGE_1959_UNSETTLED: &str = "us.rmd_age_1959_unsettled";
 /// Raised when an early Roth withdrawal is treated as earnings because no basis was entered.
@@ -206,6 +201,8 @@ pub struct PlanFacts {
     /// The scenario's recurring contributions, in plan order, so `contribution_maximum` can see
     /// what the period's other requests will take (us.md §11.8).
     pub planned: Vec<Planned>,
+    /// What the plan's Social Security pays (us.md §12).
+    pub social_security: SocialSecurity,
 }
 
 /// A recurring contribution the scenario plans, as the pack reads it to estimate a period's
@@ -243,10 +240,6 @@ pub enum PlannedAmount {
 /// What a plan has that the run's warnings speak of.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunNotes {
-    /// A Social Security entitlement, which pays nothing yet (#82).
-    pub social_security: bool,
-    /// Income marked as Social Security (`StatePension`), which is not taxed yet (#82).
-    pub social_security_income: bool,
     /// The share of a year the first tax year covers, when it is a stub (us.md §3.8 "Stub period").
     pub stub_fraction: Option<f64>,
     /// A state with an income tax in the plan, at the start or after a move: not computed yet (#83).
@@ -473,13 +466,6 @@ impl UsRules {
         for account in &notes.no_dividend_yield {
             run_warnings.push(account_warning(DIVIDENDS_NOT_MODELLED, account, json!({ "dividend_yield": 0.0 })));
         }
-        if notes.social_security_income {
-            run_warnings.push(warning(
-                SOCIAL_SECURITY_NOT_TAXED,
-                None,
-                json!({ "not_computed": ["social_security_taxable_part"] }),
-            ));
-        }
         if let Some(fraction) = notes.stub_fraction {
             run_warnings.push(warning(
                 STUB_YEAR_PRORATED,
@@ -487,15 +473,12 @@ impl UsRules {
                 json!({
                     "prorated": [
                         "brackets", "standard_deduction", "senior_deduction", "gains_limits", "niit_threshold",
-                        "contribution_limits", "ira_phaseouts",
+                        "contribution_limits", "ira_phaseouts", "social_security_base_amounts",
                     ],
                     "fraction": fraction,
                     "rmd_not_reduced_by_distributions_to_date": notes.stub_rmd_due,
                 }),
             ));
-        }
-        if notes.social_security {
-            run_warnings.push(warning(SOCIAL_SECURITY_NOT_PAID, None, json!({ "not_paid": ["social_security"] })));
         }
         for (id, p) in &people {
             if milestones::rmd_age_unsettled(p.birth) {
@@ -705,8 +688,8 @@ impl UsRules {
                     }
                     // Any other pack character is other ordinary income (§3.1).
                     Character::Other(_) => out.ordinary += amount,
-                    // Social Security's taxable part comes with #82 (§12.7, [`SOCIAL_SECURITY_NOT_TAXED`]).
-                    Character::StatePension => {}
+                    // Social Security: its taxable part by the provisional-income rule (§12.7).
+                    Character::StatePension => out.benefits += amount,
                     // Not income (§3.1).
                     Character::PensionTaxFree | Character::TaxFree | Character::Windfall => {}
                 }
@@ -788,7 +771,8 @@ impl UsRules {
     /// The return's modified AGI for the IRA limits (us.md §11.4 [S42 §219(g)(3)(A)]): AGI less
     /// deferrals and the HSA deduction, but not the IRA deduction itself. `extra` is ledger the
     /// state doesn't hold yet. For the Roth IRA, conversion income is left out
-    /// [S43 §408A(c)(3)(B)(i)].
+    /// [S43 §408A(c)(3)(B)(i)]. The adjustments go into the computation, not after it, so the
+    /// taxable part of Social Security (§12.7), which isn't linear, is worked from the right *M*.
     pub(crate) fn ira_magi(
         &self,
         ctx: &PeriodCtx,
@@ -799,7 +783,6 @@ impl UsRules {
     ) -> f64 {
         let Some(year) = self.year_figures(ctx.tax_year) else { return 0.0 };
         let fig = ReturnFigures::new(year, self.filing_status(ctx), ctx.fraction);
-        let gross = federal::compute(&fig, &self.return_income(ctx, income, members), 0.0).agi;
         let off: f64 = members
             .iter()
             .map(|m| {
@@ -807,7 +790,7 @@ impl UsRules {
                 l.pre_tax - l.ira_deducted + if roth { l.converted } else { 0.0 }
             })
             .sum();
-        gross - off
+        federal::compute(&fig, &self.return_income(ctx, income, members), -off).agi
     }
 
     /// The required minimum distributions for the period (us.md §5.1–§5.3): for each owner alive
@@ -971,6 +954,9 @@ fn push_lines(
     if pre_tax > 0.0 {
         line("Pre-tax contributions taken off income", pre_tax, 0.0);
     }
+    if income.benefits > 0.0 {
+        line("Taxable part of Social Security benefits", computed.taxable_benefits, 0.0);
+    }
     line("Federal adjusted gross income", computed.agi, 0.0);
     line("Federal standard deduction", computed.standard, 0.0);
     if income.aged > 0 && fig.senior > 0.0 {
@@ -1095,10 +1081,13 @@ impl Rules for UsRules {
         lines
     }
 
-    /// No streams yet (#82 adds Social Security); the run's warnings for what the pack doesn't do
-    /// and for the simplifications that bear on the plan.
+    /// Social Security (us.md §12, [`crate::social_security`]); the run's warnings for what the
+    /// pack doesn't do and for the simplifications that bear on the plan.
     fn entitlement_streams(&self) -> EntitlementOutput {
-        EntitlementOutput { warnings: self.run_warnings.clone(), ..EntitlementOutput::default() }
+        let ss = &self.facts.social_security;
+        let mut warnings = self.run_warnings.clone();
+        warnings.extend(ss.warnings.iter().cloned());
+        EntitlementOutput { streams: ss.streams.clone(), warnings, ..EntitlementOutput::default() }
     }
 
     /// The pack pays no one-time lump sums from an entitlement.

@@ -94,6 +94,8 @@ pub const BENEFIT_AT_FRA: &str = "benefit_at_full_retirement_age";
 pub const IN_PAYMENT: &str = "in_payment";
 /// `claim_month`: when the benefit is claimed, 62 to 70 (us.md §12.1, §12.3, §12.4).
 pub const CLAIM_MONTH: &str = "claim_month";
+/// `cola_rate`: a fixed yearly cost-of-living rise in place of the inflation path (us.md §12.5).
+pub const COLA_RATE: &str = "cola_rate";
 
 fn field(name: &'static str, label_key: &'static str, ty: FieldType, help_key: &'static str) -> FieldSpec {
     FieldSpec { name, label_key, ty, required: false, shown_when: None, help_key: Some(help_key), unit_key: None }
@@ -222,13 +224,23 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
             ],
         },
         policy_fields: FieldSet {
-            fields: vec![field(
-                CLAIM_MONTH,
-                "Month you claim",
-                FieldType::YearMonth,
-                "The month your benefit starts, from the month after you turn 62 up to the month you turn 70. \
-                 Claiming before full retirement age lowers the benefit for life; claiming after it raises it.",
-            )],
+            fields: vec![
+                field(
+                    CLAIM_MONTH,
+                    "Month you claim",
+                    FieldType::YearMonth,
+                    "The month your benefit starts, from the month after you turn 62 up to the month you turn 70. \
+                     Claiming before full retirement age lowers the benefit for life; claiming after it raises it. \
+                     Leave it empty to claim at full retirement age.",
+                ),
+                field(
+                    COLA_RATE,
+                    "Yearly cost-of-living rise",
+                    FieldType::Rate { min: Some(0.0), max: Some(0.2) },
+                    "A fixed yearly rise for your benefit. Leave it empty for the benefit to rise with the plan's \
+                     inflation.",
+                ),
+            ],
         },
     }]
 }
