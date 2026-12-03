@@ -755,6 +755,7 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
     let plan = &run.plan;
     let n = plan.accounts.len();
     let mut employee = vec![0.0; n];
+    let mut maximum = vec![0.0; n];
     let mut span: Vec<Option<(YearMonth, YearMonth)>> = vec![None; n];
     let factor = |account: &AccountId, from: YearMonth, to: YearMonth| -> f64 {
         let count = from.months_until(to).max(1) as f64;
@@ -784,7 +785,12 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
         }
         let account = &owner_account.account;
         let active = overlap_fraction(p.start, p.end, c.start, c.end);
-        let amount = factor(&account.id, from, to)
+        let scale = factor(&account.id, from, to);
+        if let (ContributionRule::PackMaximum, Some(m)) = (&c.rule, maximum.get_mut(c.account)) {
+            // The pack knows the amount; the request carries the share of the period asked for.
+            *m += scale * active;
+        }
+        let amount = scale
             * match &c.rule {
                 ContributionRule::FlatAmount { amount, growth } => {
                     amount.max(0.0) * grown(*growth, &run.prices, 0.0, years_elapsed) * active * p.fraction
@@ -798,6 +804,7 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
                         escalated(*percent, *step_up, c.start, p.start).max(0.0) * salary * (active / working).min(1.0)
                     }
                 }
+                ContributionRule::PackMaximum => 0.0,
             };
         if let (Some(e), Some(s)) = (employee.get_mut(c.account), span.get_mut(c.account)) {
             *e += amount;
@@ -808,6 +815,7 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
     let mut requests = Vec::new();
     for (i, a) in plan.accounts.iter().enumerate() {
         let employee_amount = employee.get(i).copied().unwrap_or(0.0);
+        let pack_maximum = maximum.get(i).copied().unwrap_or(0.0).max(0.0);
         let window = span.get(i).copied().flatten();
         let mut employer = 0.0;
         if let Some(rule) = &a.policy.employer {
@@ -818,11 +826,12 @@ fn contribute(run: &PreparedRun, p: &Period, co: &Coord, years_elapsed: f64, acc
                 employer = share * salary;
             }
         }
-        if employee_amount + employer > 0.0 {
+        if employee_amount + employer > 0.0 || pack_maximum > 0.0 {
             requests.push(ContributionRequest {
                 account: a.account.id.clone(),
                 employee: employee_amount,
                 employer,
+                pack_maximum,
                 months: window.unwrap_or((p.start, p.end.add_months(-1))),
             });
         }

@@ -144,6 +144,12 @@ pub struct ContributionRequest {
     pub employee: f64,
     /// The employer's gross amount for the period, after event scaling.
     pub employer: f64,
+    /// The share of the pack's maximum the member asks for on top of `employee`, from a
+    /// `PackMaximum` rule (#69): 1 for the whole period, less when the rule starts or ends inside
+    /// it or an event scales it, and 0 when no such rule applies. The pack works out its maximum
+    /// for the account, its owner and the period, adds this share of it to `employee`, then
+    /// applies its limits and relief as usual.
+    pub pack_maximum: f64,
     /// The first and last months of the period in which it accrued (C2).
     pub months: (YearMonth, YearMonth),
 }

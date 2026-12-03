@@ -18,7 +18,7 @@ use retirecraft_core::monte_carlo::{DEFAULT_PATHS, monte_carlo};
 use retirecraft_core::returns::{FixedReturns, StochasticReturns, deterministic_rates};
 use retirecraft_core::sim::{prepare_run, simulate};
 use retirecraft_core::spending::{SustainableConfig, sustainable_spending};
-use retirecraft_ops::packs::{built_in_figures, pack};
+use retirecraft_ops::packs::{figures, pack};
 use retirecraft_ops::{Session, call_with};
 use serde_json::{Value, json};
 
@@ -33,7 +33,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let household = household()?;
     let scenario = household.scenarios.first().ok_or("the bench household has no scenario")?.clone();
     let jurisdiction = pack(&household.jurisdiction.pack).ok_or("the flat pack is not built in")?;
-    let figures = built_in_figures(jurisdiction);
+    let (figures, _) =
+        figures(jurisdiction, &[]).map_err(|issues| format!("the built-in figures do not build: {issues:?}"))?;
     let plan =
         compose(&household, &scenario).map_err(|issues| format!("the household does not compose: {issues:?}"))?;
     let assumptions = plan.assumptions.clone();

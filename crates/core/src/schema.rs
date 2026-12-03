@@ -113,6 +113,11 @@ pub struct FieldSpec {
     pub required: bool,
     /// When the field is shown, if not always.
     pub shown_when: Option<Condition>,
+    /// Translatable help shown with the field (§11.3), English as the key (R14).
+    pub help_key: Option<&'static str>,
+    /// Translatable unit shown after the value where the type doesn't imply one, such as "years"
+    /// or "months" on an `Integer`. Money and Rate fields take their unit from the type.
+    pub unit_key: Option<&'static str>,
 }
 
 /// The fields of one place pack data appears (§5.6).

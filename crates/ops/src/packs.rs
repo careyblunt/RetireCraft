@@ -2,8 +2,8 @@
 
 use std::sync::LazyLock;
 
-use retirecraft_core::{FiguresTimeline, Jurisdiction};
-use serde::{Deserialize, Serialize};
+use retirecraft_core::{FigureOverrides, FiguresTimeline, Issue, Jurisdiction, Warning, figures_timeline};
+use retirecraft_store::FiguresFile;
 
 /// Every pack this build has. Until M2 the flat test pack is the only one, behind the `flat` feature (§12.7).
 static PACKS: LazyLock<Vec<Box<dyn Jurisdiction>>> = LazyLock::new(|| flat().into_iter().collect());
@@ -18,33 +18,6 @@ fn flat() -> Option<Box<dyn Jurisdiction>> {
     None
 }
 
-/// How a pack fills the tax years after its last one with published figures (§6.4, R18).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum LaterYears {
-    /// The last known year's figures, indexed for inflation: the rule of §6.4.
-    Indexed,
-    /// The last known year's figures, unchanged.
-    Held,
-}
-
-/// The rule `pack` uses for tax years after its last known one. The core's seam does not carry it yet, so it is
-/// kept here, where every pack is known; a pack whose rules hold figures flat is listed.
-pub fn later_years(pack: &dyn Jurisdiction) -> LaterYears {
-    if holds_figures(pack.id()) { LaterYears::Held } else { LaterYears::Indexed }
-}
-
-/// The flat test pack holds its last known zero-rate band for every later year (`FlatRules::band`).
-#[cfg(feature = "flat")]
-fn holds_figures(id: &str) -> bool {
-    id == retirecraft_flat::PACK_ID
-}
-
-#[cfg(not(feature = "flat"))]
-fn holds_figures(_id: &str) -> bool {
-    false
-}
-
 /// Every pack this build has.
 pub fn packs() -> impl Iterator<Item = &'static dyn Jurisdiction> {
     PACKS.iter().map(|pack| pack.as_ref())
@@ -55,10 +28,44 @@ pub fn pack(id: &str) -> Option<&'static dyn Jurisdiction> {
     packs().find(|pack| pack.id() == id)
 }
 
-/// The figures a run uses: every built-in year of the pack, with its scheduled changes. The user's figures files come
-/// with the figures operations (M2), so nothing is edited yet.
-pub fn built_in_figures(pack: &dyn Jurisdiction) -> FiguresTimeline {
+/// The figures a run uses (§6.4): every built-in year of the pack with the user's changes from `files` applied by the
+/// pack (#55), its scheduled changes, and how later years are filled (#57). The warnings are the pack's, such as a
+/// change made against an older revision of a built-in year, which keeps the user's value (§8.2).
+///
+/// # Errors
+/// Every problem in the files: one the pack can't read, a file that changes a year other than the one its name gives,
+/// a figure the pack doesn't have, or a year with no built-in figures.
+pub fn figures(pack: &dyn Jurisdiction, files: &[FiguresFile]) -> Result<(FiguresTimeline, Vec<Warning>), Vec<Issue>> {
     let source = pack.figures();
-    let known = source.built_in_years().iter().filter_map(|year| source.built_in(*year).map(|f| (*year, f))).collect();
-    FiguresTimeline { known, scheduled: source.scheduled().to_vec(), edited: false }
+    let mut overrides = FigureOverrides::default();
+    let mut issues = Vec::new();
+    for file in files {
+        let name = file.path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let at =
+            |path: &str| if path.is_empty() { format!("figures/{name}") } else { format!("figures/{name}:{path}") };
+        match source.parse_overrides(&file.text) {
+            Ok(parsed) => {
+                for (year, changes) in parsed.years {
+                    if year == file.tax_year {
+                        overrides.years.insert(year, changes);
+                    } else {
+                        issues.push(Issue {
+                            code: "figures_file_year".to_owned(),
+                            path: at(&format!("years.{year}")),
+                            message: format!(
+                                "A figures file changes only the tax year its name gives ({}), not {year}",
+                                file.tax_year
+                            ),
+                            citation: None,
+                        });
+                    }
+                }
+            }
+            Err(found) => issues.extend(found.into_iter().map(|issue| Issue { path: at(&issue.path), ..issue })),
+        }
+    }
+    if !issues.is_empty() {
+        return Err(issues);
+    }
+    figures_timeline(source, &overrides)
 }

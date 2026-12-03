@@ -111,21 +111,32 @@ impl Rules for FlatRules {
         parts_for(&lump.person, &[(Character::StatePension, lump.amount)])
     }
 
+    /// No limits and no relief: everything asked for lands. The pack's maximum (`PackMaximum`) is
+    /// the owner's earnings in the period, so a share of it asks for that share of their earnings.
     fn contribute(
         &self,
         _ctx: &PeriodCtx,
-        _income: &IncomeBreakdown,
-        _accts: &[AccountView],
+        income: &IncomeBreakdown,
+        accts: &[AccountView],
         req: &[ContributionRequest],
     ) -> Vec<ContributionResult> {
         req.iter()
-            .map(|r| ContributionResult {
-                account: r.account.clone(),
-                to_pot: r.employee.max(0.0) + r.employer.max(0.0),
-                cost_to_member: r.employee.max(0.0),
-                refused: 0.0,
-                effects: PackEffects::none(),
-                warnings: Vec::new(),
+            .map(|r| {
+                let maximum = accts
+                    .iter()
+                    .find(|a| a.id == &r.account)
+                    .and_then(|a| income.by_person.get(a.owner))
+                    .and_then(|parts| parts.get(&Character::Earnings))
+                    .map_or(0.0, |earnings| earnings.max(0.0));
+                let employee = r.employee.max(0.0) + r.pack_maximum.max(0.0) * maximum;
+                ContributionResult {
+                    account: r.account.clone(),
+                    to_pot: employee + r.employer.max(0.0),
+                    cost_to_member: employee,
+                    refused: 0.0,
+                    effects: PackEffects::none(),
+                    warnings: Vec::new(),
+                }
             })
             .collect()
     }

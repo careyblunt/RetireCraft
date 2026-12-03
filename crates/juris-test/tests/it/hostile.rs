@@ -42,7 +42,7 @@ fn damaged_pack_data_is_read_or_refused_never_a_panic() {
 #[test]
 fn damaged_figures_files_are_read_or_refused_never_a_panic() {
     let seeds = [
-        r#"{ "years": { "2026": { "zero_rate_band": 5000 }, "2027": { "zero_rate_band": 0 } } }"#,
+        r#"{ "years": { "2026": { "revision": 1, "zero_rate_band": 5000 }, "2027": { "revision": 4 } } }"#,
         r#"{ "years": { "2026": { "zero_rate_band": 5000, "bogus": true } } }"#,
     ];
     let pack = std::sync::Arc::new(FlatPack::new());
@@ -50,8 +50,14 @@ fn damaged_figures_files_are_read_or_refused_never_a_panic() {
         let pack = pack.clone();
         hammer(&HammerConfig::new("retirecraft-flat figures file", 300), seed.as_bytes(), move |bytes| {
             let text = String::from_utf8_lossy(bytes);
-            if let Err(issues) = pack.figures().parse_overrides(&text) {
-                assert!(!issues.is_empty(), "a refusal that names no problem");
+            match pack.figures().parse_overrides(&text) {
+                Err(issues) => assert!(!issues.is_empty(), "a refusal that names no problem"),
+                // What reads is applied too, and comes back as figures or issues.
+                Ok(overrides) => {
+                    if let Err(issues) = retirecraft_core::figures_timeline(pack.figures(), &overrides) {
+                        assert!(!issues.is_empty(), "a refusal that names no problem");
+                    }
+                }
             }
         });
     }

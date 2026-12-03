@@ -1,0 +1,1 @@
+- The M2 seams: packs apply the user's figure overrides and say how later years are filled, `ops` builds the figures timeline from the data root's figures files, schema fields carry help and a unit, and a contribution can ask for the pack's maximum (#55, #56, #57, #69).

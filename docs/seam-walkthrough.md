@@ -175,3 +175,15 @@ Signed off by the lead on 2026-12-02 (PR #18), every recommendation accepted:
 6. **UK capital losses** are set against gains and carried forward at 1.0; an **annual allowance excess** raises a warning only.
 
 docs/07 records these as §19 q19.
+
+## 6. M2 seam changes
+
+Found while building the thin slice (#34) and writing the US rule spec (#68). The Orchestrator proposed each in its issue, the lead approved them on 2026-12-03, and the M2 seam PR made them in code (R22). Each is additive except the removal of `ops::packs::later_years`.
+
+| Issue | Problem found | Change |
+|---|---|---|
+| #55 | Nothing built a `FiguresTimeline` from a pack's built-in years and the user's overrides, so `ops` used only built-in years and `figures.edited` was always false. | A required **`FiguresSource::apply_overrides(built, changes) -> Result<(Figures, Vec<Warning>), Vec<Issue>>`**: only the pack knows its figures' shape. The core's **`figures_timeline(source, overrides)`** applies each year's changes, sets `edited` when a value differs from the built-in one, and refuses a change to a year with no built-in figures. A change made against another revision keeps the user's value with a warning (docs/07 §8.2). `ops` reads the user's files from `figures/<pack>-<year>.yaml` in the data root. |
+| #56 | `FieldSpec` had no help or unit, though §11.3 asks for both; `FieldSet` can't be deserialized. | **`FieldSpec::help_key`** and **`unit_key`**, both `Option<&'static str>` English catalogue keys (R14). `FieldSet` stays as it is: `ops`' `FieldOut` is the wire shape by design and carries `help` and `unit`. |
+| #57 | No seam said whether a pack indexes or holds its figures for later years, so `ops` kept a table by pack id. | **`FiguresSource::later_years() -> LaterYears { Indexed, Held }`**, `Indexed` by default; the flat pack holds. **`FiguresTimeline::later_years`** carries it to the engine and `ops`, and `ops::packs::later_years` is gone. |
+| #69 (U10) | A contribution of whatever the law allows (eelozano's `FederalMaximum`, the UK's "pay in the annual allowance") had no rule: `contribute` can only lower a request. | **`ContributionRule::PackMaximum`**. The core asks for it through **`ContributionRequest::pack_maximum`**, the share of the pack's maximum asked for; `contribute` starts the request at its maximum for the account and its owner, then applies limits and relief as usual. An employer match takes no account of it. |
+| #69 (U8) | A contribution can't be routed to another account. | No seam change at 1.0: the pack refuses what can't go where it was asked, with a warning (option c), listed as a limitation. Nothing in the core blocks a routing seam later. |

@@ -61,6 +61,7 @@ fn the_pack_has_no_limits_ages_or_milestones() {
         account: "x".to_owned(),
         employee: 1e9,
         employer: 2e9,
+        pack_maximum: 0.0,
         months: (YearMonth { year: 2026, month: 1 }, YearMonth { year: 2026, month: 12 }),
     }];
     let out = rules.contribute(&c, &income(&[]), &[], &req);
@@ -70,6 +71,50 @@ fn the_pack_has_no_limits_ages_or_milestones() {
     assert_eq!(result.cost_to_member, 1e9);
     assert!(pack.milestones(&plan(json!({}), &["a"]), &figures(&pack)).is_empty());
     assert!(rules.annuity_sources().is_empty());
+}
+
+#[test]
+fn a_pack_maximum_asks_for_a_share_of_the_owner_s_earnings_on_top_of_other_amounts() {
+    let rules = rules_at(&FlatPack::new(), 0.2);
+    let state = rules.initial_state();
+    let alive = people(&["a", "b"]);
+    let c = ctx(&state, &alive, 1.0);
+    let owned = Owned::new("x", "a", "flat.pretax");
+    let views = [owned.view(Role::PreTaxPension, 0.0, None)];
+    let earned = income(&[("a", Character::Earnings, 40_000.0), ("b", Character::Earnings, 90_000.0)]);
+    let paid = |employee: f64, share: f64| {
+        let req = [ContributionRequest {
+            account: "x".to_owned(),
+            employee,
+            employer: 0.0,
+            pack_maximum: share,
+            months: (YearMonth { year: 2026, month: 1 }, YearMonth { year: 2026, month: 12 }),
+        }];
+        let out = rules.contribute(&c, &earned, &views, &req);
+        let [result] = out.as_slice() else { panic!("one result for one request") };
+        assert_eq!(result.refused, 0.0, "the pack has no limits");
+        result.to_pot
+    };
+    // The maximum is the owner's earnings, not anyone else's.
+    let whole = paid(0.0, 1.0);
+    assert_eq!(whole, 40_000.0);
+    assert!((paid(0.0, 0.5) - whole / 2.0).abs() < 1e-9, "half the share asks for half the maximum");
+    assert_eq!(paid(0.0, 0.0), 0.0);
+    assert!((paid(1_000.0, 1.0) - (whole + 1_000.0)).abs() < 1e-9, "other amounts come on top");
+    // With no earnings the maximum is nothing.
+    let none = rules.contribute(
+        &c,
+        &income(&[]),
+        &views,
+        &[ContributionRequest {
+            account: "x".to_owned(),
+            employee: 0.0,
+            employer: 0.0,
+            pack_maximum: 1.0,
+            months: (YearMonth { year: 2026, month: 1 }, YearMonth { year: 2026, month: 12 }),
+        }],
+    );
+    assert!(none.iter().all(|r| r.to_pot == 0.0));
 }
 
 #[test]

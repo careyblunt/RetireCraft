@@ -37,7 +37,8 @@ pub mod validation;
 
 pub use debt::{DebtObservation, Liability, LiabilityKind, RateStep, Repayment};
 pub use figures::{
-    Citation, FigureId, FigureOverrides, FigureValue, Figures, FiguresSource, FiguresTimeline, ScheduledChange,
+    Citation, FigureId, FigureOverrides, FigureValue, Figures, FiguresSource, FiguresTimeline, LaterYears,
+    ScheduledChange, figures_timeline,
 };
 pub use grid::Period;
 pub use income::{Character, IncomeBreakdown, Margin, TaxLine, TaxResult};

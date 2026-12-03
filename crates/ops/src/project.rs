@@ -20,14 +20,17 @@ use retirecraft_core::schema::{CmpOp, FieldSpec, FieldType, FieldValue};
 use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
 use retirecraft_core::sim::{prepare_run, simulate};
 use retirecraft_core::spending::SpendingRule;
-use retirecraft_core::{Date, FiguresTimeline, Jurisdiction, PackData, YearMonth};
+use retirecraft_core::{Date, FiguresTimeline, Jurisdiction, PackData, Warning, YearMonth};
 use retirecraft_money::Currency;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::OpError;
-use crate::packs::{LaterYears, built_in_figures, later_years, pack};
+use crate::packs::{self, pack};
 use crate::session::Session;
+/// How a pack fills the tax years after its last known one (§6.4): `indexed` or `held`. It comes from the figures
+/// timeline the run used (#57).
+pub use retirecraft_core::LaterYears;
 
 /// The operation's name.
 pub const NAME: &str = "project";
@@ -290,6 +293,10 @@ pub struct ChoiceOut {
 }
 
 /// One field of the pack's form for the scenario's decisions (§5.6, §11.3).
+///
+/// This is the wire shape of a core `FieldSpec`, and `ops` owns it by design (R22, #56): the core's schema types are
+/// statics a pack declares and only ever leave the core, so they are not deserializable. `ops` maps each `FieldSpec`
+/// to a `FieldOut`, with its texts as English catalogue keys.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct FieldOut {
     /// The key in the scenario's `pack`.
@@ -310,6 +317,10 @@ pub struct FieldOut {
     pub fields: Vec<FieldOut>,
     /// When the field is shown, if not always.
     pub shown_when: Option<ConditionOut>,
+    /// Help shown with the field, in English, which is the translation key (§11.3).
+    pub help: Option<String>,
+    /// The unit shown after the value, in English, which is the translation key, where the kind doesn't imply one.
+    pub unit: Option<String>,
 }
 
 /// The result.
@@ -439,7 +450,8 @@ pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) ->
         Currency::from_code(&household.currency).map_err(|_| OpError::UnknownCurrency(household.currency.clone()))?;
 
     let plan = retirecraft_core::model::household::compose(&household, &scenario).map_err(OpError::Invalid)?;
-    let figures = built_in_figures(jurisdiction);
+    let files = session.figures_files(&household.jurisdiction.pack)?;
+    let (figures, figure_warnings) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
     let issues = jurisdiction.validate(&plan, &figures);
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
@@ -474,6 +486,7 @@ pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) ->
     let real = args.real.unwrap_or(scenario.display.real);
     let digits = i32::from(currency.minor_digits());
     let mut out = output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)?;
+    out.warnings.splice(0..0, figure_warnings.iter().map(|w| warning_out(w, |_| None)));
     out.method = method;
     out.monte_carlo = result.map(|r| monte_carlo_out(&r, seed, &out.periods, real, digits)).transpose()?;
     if let Some(mc) = &mut out.monte_carlo {
@@ -626,7 +639,7 @@ fn output(
             })
             .collect(),
         later_years: figures.known.keys().next_back().map(|last| {
-            let rule = later_years(pack);
+            let rule = figures.later_years;
             let label = pack.tax_year_label(*last);
             let text = match rule {
                 LaterYears::Indexed => format!("Later tax years use {label}'s figures, indexed for inflation."),
@@ -636,17 +649,7 @@ fn output(
         }),
         edited: projection.figures_edited,
     };
-    let warnings = projection
-        .warnings
-        .iter()
-        .map(|w| WarningOut {
-            code: w.code.to_owned(),
-            tax_year: w.period.and_then(year_of),
-            person: w.person.clone(),
-            account: w.account.clone(),
-            data: w.data.clone(),
-        })
-        .collect();
+    let warnings = projection.warnings.iter().map(|w| warning_out(w, year_of)).collect();
     Ok(Output {
         household: HouseholdOut { id: household.id.clone(), name: household.name.clone(), sample: household.sample },
         scenario: Named { id: scenario.id.clone(), name: scenario.name.clone() },
@@ -661,10 +664,27 @@ fn output(
         summary,
         figures: figures_out,
         warnings,
-        scenario_fields: pack.scenario_fields().fields.iter().map(field_out).collect(),
+        scenario_fields: pack.scenario_fields().fields.iter().map(FieldOut::from).collect(),
         scenario_pack: scenario.pack.0.clone(),
         disclaimer: TextOut { code: DISCLAIMER_CODE.to_owned(), text: DISCLAIMER.to_owned() },
     })
+}
+
+/// A warning as the output gives it, with its period's tax year from `year_of`.
+fn warning_out(w: &Warning, year_of: impl Fn(usize) -> Option<TaxYear>) -> WarningOut {
+    WarningOut {
+        code: w.code.to_owned(),
+        tax_year: w.period.and_then(year_of),
+        person: w.person.clone(),
+        account: w.account.clone(),
+        data: w.data.clone(),
+    }
+}
+
+impl From<&FieldSpec> for FieldOut {
+    fn from(spec: &FieldSpec) -> Self {
+        field_out(spec)
+    }
 }
 
 fn field_out(spec: &FieldSpec) -> FieldOut {
@@ -675,6 +695,8 @@ fn field_out(spec: &FieldSpec) -> FieldOut {
         min: None,
         max: None,
         required: spec.required,
+        help: spec.help_key.map(str::to_owned),
+        unit: spec.unit_key.map(str::to_owned),
         choices: Vec::new(),
         fields: Vec::new(),
         shown_when: spec.shown_when.as_ref().map(|c| ConditionOut {

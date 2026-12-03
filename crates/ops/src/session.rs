@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use retirecraft_core::model::household::Household;
-use retirecraft_store::Store;
+use retirecraft_store::{FiguresFile, Store};
 
 use crate::error::OpError;
 
@@ -39,6 +39,15 @@ impl Session {
     /// Keeps `household` in memory under its id, in place of any file of that id. Nothing is written.
     pub fn hold(&mut self, household: Household) {
         self.held.insert(household.id.clone(), household);
+    }
+
+    /// The user's figures files for the pack `pack` (§8.1). A session with no data root has none, so a run uses the
+    /// built-in figures.
+    pub(crate) fn figures_files(&self, pack: &str) -> Result<Vec<FiguresFile>, OpError> {
+        match &self.store {
+            Some(store) => Ok(store.figures_files(pack)?),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// The household `id`: one held in memory, else the data root's file.

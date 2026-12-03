@@ -203,3 +203,60 @@ fn every_operation_has_an_object_schema_that_names_its_required_arguments() {
         }
     }
 }
+
+#[test]
+fn a_figures_file_in_the_data_root_changes_the_run_and_marks_its_figures_edited() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::new(root.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let mut session = Session::new(store);
+    let built = project(&mut session, sample_args()).unwrap();
+    assert!(!built.figures.edited, "no figures file, nothing edited");
+    let year = built.figures.years[0].clone();
+    let dir = root.path().join("figures");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join(format!("{}-{}.yaml", built.pack, year.tax_year));
+    let write = |change: Value| {
+        let mut years = serde_json::Map::new();
+        years.insert(year.tax_year.to_string(), change);
+        std::fs::write(&file, json!({ "years": years }).to_string()).unwrap();
+    };
+
+    // No zero-rate band taxes all income.
+    write(json!({ "revision": year.revision, "zero_rate_band": 0 }));
+    let edited = project(&mut session, sample_args()).unwrap();
+    assert!(edited.figures.edited);
+    assert!(edited.summary.total_tax > built.summary.total_tax, "a smaller band takes more tax");
+
+    // A change made against another revision keeps the user's value and says so (§8.2).
+    write(json!({ "revision": year.revision + 1, "zero_rate_band": 0 }));
+    let stale = project(&mut session, sample_args()).unwrap();
+    assert_eq!(stale.summary.total_tax, edited.summary.total_tax);
+    assert!(stale.warnings.len() > edited.warnings.len(), "{:?}", stale.warnings);
+
+    // A figure the pack doesn't have is refused, naming the file.
+    write(json!({ "revision": year.revision, "no_such_figure": 1 }));
+    let error = project(&mut session, sample_args()).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan");
+    let name = file.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(error.issues().iter().any(|i| i.path.contains(&name) && i.path.contains("no_such_figure")), "{error}");
+}
+
+#[test]
+fn a_field_s_help_and_unit_reach_the_form() {
+    use retirecraft_core::schema::{FieldSpec, FieldType};
+    use retirecraft_ops::project::FieldOut;
+    let spec = FieldSpec {
+        name: "years",
+        label_key: "Years",
+        ty: FieldType::Integer { min: Some(0), max: None },
+        required: false,
+        shown_when: None,
+        help_key: Some("How many years"),
+        unit_key: Some("years"),
+    };
+    let out = FieldOut::from(&spec);
+    assert_eq!((out.help.as_deref(), out.unit.as_deref()), (spec.help_key, spec.unit_key));
+    let bare = FieldOut::from(&FieldSpec { help_key: None, unit_key: None, ..spec });
+    assert_eq!((bare.help, bare.unit), (None, None));
+}

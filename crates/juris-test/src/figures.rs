@@ -2,10 +2,12 @@
 
 use std::collections::BTreeMap;
 
-use retirecraft_core::{Citation, Date, FigureOverrides, Figures, FiguresSource, Issue, PackData, ScheduledChange};
+use retirecraft_core::{
+    Citation, Date, FigureOverrides, Figures, FiguresSource, Issue, LaterYears, PackData, ScheduledChange, Warning,
+};
 use serde_json::{Value, json};
 
-use crate::data::FigureData;
+use crate::data::{FigureData, OverrideData};
 
 /// The pack's id, on its figures.
 pub const PACK_ID: &str = "flat";
@@ -58,7 +60,8 @@ impl FiguresSource for FlatFigures {
         &self.scheduled
     }
 
-    /// Reads `{"years": {"2026": {"zero_rate_band": 5000}}}`: each year names the figures changed.
+    /// Reads `{"years": {"2026": {"revision": 1, "zero_rate_band": 5000}}}`: each year names the
+    /// built-in revision it was changed from and the figures changed (§8.2).
     fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>> {
         let root: Value = serde_json::from_str(text)
             .map_err(|e| vec![issue("figures_syntax", "", format!("The figures file is not valid JSON: {e}"))])?;
@@ -76,7 +79,7 @@ impl FiguresSource for FlatFigures {
                         for (key, value) in by_year {
                             let path = format!("years.{key}");
                             let data = PackData(value.clone());
-                            match (key.parse::<i32>(), FigureData::parse(&data, &path)) {
+                            match (key.parse::<i32>(), OverrideData::parse(&data, &path)) {
                                 (Ok(year), Ok(_)) => {
                                     years.insert(year, data);
                                 }
@@ -95,5 +98,45 @@ impl FiguresSource for FlatFigures {
             }
         }
         if issues.is_empty() { Ok(FigureOverrides { years }) } else { Err(issues) }
+    }
+
+    /// The built-in year with the user's zero-rate band in place of its own. Changes made against
+    /// another revision keep the user's value, with a `flat.figures_revised` warning that carries
+    /// both values.
+    fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>> {
+        let path = format!("years.{}", built.tax_year);
+        let own = FigureData::parse(&built.data, "figures");
+        let change = OverrideData::parse(changes, &path);
+        let (own, change) = match (own, change) {
+            (Ok(own), Ok(change)) => (own, change),
+            (own, change) => {
+                return Err(own.err().into_iter().flatten().chain(change.err().into_iter().flatten()).collect());
+            }
+        };
+        let band = change.zero_rate_band.unwrap_or(own.zero_rate_band);
+        let mut warnings = Vec::new();
+        if change.revision != built.revision && change.zero_rate_band.is_some() {
+            warnings.push(Warning {
+                code: "flat.figures_revised",
+                period: None,
+                person: None,
+                account: None,
+                data: json!({
+                    "tax_year": built.tax_year,
+                    "figure": "zero_rate_band",
+                    "built_in": own.zero_rate_band,
+                    "yours": band,
+                    "changed_from_revision": change.revision,
+                    "revision": built.revision,
+                }),
+            });
+        }
+        let data = PackData(json!({ "zero_rate_band": band }));
+        Ok((Figures { data, ..built.clone() }, warnings))
+    }
+
+    /// The pack does not index: later years hold the last known year's figures.
+    fn later_years(&self) -> LaterYears {
+        LaterYears::Held
     }
 }
