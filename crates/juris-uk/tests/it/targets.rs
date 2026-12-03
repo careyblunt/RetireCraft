@@ -264,3 +264,88 @@ fn a_phase_that_fills_the_personal_allowance_draws_pension_income_up_to_it_throu
     assert!((drawn("dc") - 12_570.0).abs() < 0.01, "{:?}", first.withdrawals);
     assert!((drawn("cash") - 17_430.0).abs() < 0.01, "{:?}", first.withdrawals);
 }
+
+/// A plan for "a" in `region` with a SIPP and one phase filling `target` from the plan start.
+fn filling(region: &str, target: &str) -> retirecraft_core::model::plan::Plan {
+    let mut p = plan(Some(region), vec![person("a", date(1960, 5, 15))]);
+    p.accounts.push(account(
+        "dc",
+        "a",
+        "uk.sipp",
+        Role::PreTaxPension,
+        json!({ "crystallised": 100_000.0 }),
+        json!({ "access_method": "drawdown" }),
+    ));
+    p.drawdown = DrawdownPolicy::Phased(vec![DrawdownPhase {
+        id: "fill".to_owned(),
+        name: "fill".to_owned(),
+        start: PhaseStart::Boundary(StreamBoundary::PlanStart),
+        rule: PhaseRule::FillTarget { target: target.to_owned(), person: Some("a".to_owned()) },
+        stack: Vec::new(),
+    }]);
+    p
+}
+
+#[test]
+fn a_scottish_target_for_a_plan_with_no_scottish_taxpayer_is_refused() {
+    // uk.md §19: the Scottish targets need a Scottish taxpayer in some period.
+    for target in ["uk.scottish_basic_top", "uk.scottish_intermediate_top", "uk.scottish_higher_top"] {
+        let issues = prepared(&filling("eng", target)).err().unwrap_or_default();
+        assert!(
+            issues
+                .iter()
+                .any(|i| i.code == "uk.scottish_target_not_scottish_taxpayer" && i.path == "drawdown.phases[0].rule"),
+            "{target}: {issues:?}"
+        );
+        assert!(prepared(&filling("sct", target)).is_ok(), "{target} in Scotland");
+    }
+    // A plan that moves to Scotland later has a Scottish taxpayer.
+    let mut moving = filling("eng", "uk.scottish_basic_top");
+    moving.moves.push(retirecraft_core::model::policy::RegionMove {
+        from: StreamBoundary::Date(ym(2028, 4)),
+        region: "sct".to_owned(),
+    });
+    assert!(prepared(&moving).is_ok());
+}
+
+#[test]
+fn outside_scotland_a_scottish_target_holds_at_the_rest_of_the_uk_band_or_is_paused() {
+    // uk.md §19. The Scottish basic band's top holds at the basic-rate band's top:
+    // 12,570 + 37,700 − 10,000. The Scottish higher band's top at the higher-rate band's top,
+    // where the allowance is nil: 125,140 − 10,000. The intermediate band has no rest-of-UK
+    // counterpart: no room.
+    let r = rules().unwrap();
+    let state = r.initial_state();
+    let now = pension(10_000.0);
+    close(room(r.as_ref(), &state, "eng", "uk.scottish_basic_top", &now), 40_270.0);
+    close(room(r.as_ref(), &state, "eng", "uk.scottish_higher_top", &now), 115_140.0);
+    close(room(r.as_ref(), &state, "eng", "uk.scottish_intermediate_top", &now), 0.0);
+}
+
+#[test]
+fn each_period_outside_scotland_warns_that_a_scottish_target_is_held_or_paused() {
+    // A Scottish household moves to England in April 2028: the periods from then on warn, the
+    // ones before do not (uk.md §19).
+    for (target, held_at) in
+        [("uk.scottish_intermediate_top", None), ("uk.scottish_basic_top", Some("uk.basic_rate_top"))]
+    {
+        let mut p = filling("sct", target);
+        p.moves.push(retirecraft_core::model::policy::RegionMove {
+            from: StreamBoundary::Date(ym(2028, 4)),
+            region: "eng".to_owned(),
+        });
+        let run = crate::fixture::project(&p).unwrap();
+        let warned: Vec<_> = run.warnings.iter().filter(|w| w.code == "uk.scottish_target_outside_scotland").collect();
+        for period in &run.periods {
+            let here = warned.iter().filter(|w| w.period == Some(period.period)).count();
+            let expected = usize::from(period.start >= ym(2028, 4));
+            assert_eq!(here, expected, "{target} in {:?}", period.start);
+        }
+        assert!(!warned.is_empty());
+        for w in warned {
+            assert_eq!(w.data["target"], json!(target));
+            assert_eq!(w.data["held_at"], json!(held_at));
+            assert_eq!(w.data["paused"], json!(held_at.is_none()));
+        }
+    }
+}

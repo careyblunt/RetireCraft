@@ -33,7 +33,8 @@ use crate::pensions::{
 };
 use crate::targets::{
     BASIC_RATE_TOP, HIGHER_RATE_TOP, Level, PERSONAL_ALLOWANCE, SCOTTISH_BASIC_TOP, SCOTTISH_HIGHER_TOP,
-    SCOTTISH_INTERMEDIATE_TOP, TAPER_START, TAX_FREE_ONLY, UK_BASIC_RATE_LIMIT,
+    SCOTTISH_INTERMEDIATE_TOP, ScottishFill, TAPER_START, TAX_FREE_ONLY, UK_BASIC_RATE_LIMIT, is_scottish,
+    rest_of_uk_equivalent,
 };
 
 /// One contribution to a defined contribution pension, as accepted (uk.md §15.5): what counts as a
@@ -160,6 +161,8 @@ pub struct UkRules {
     entitlements: EntitlementOutput,
     conversions: Vec<ConversionSpec>,
     targets: Vec<TargetSpec>,
+    /// The plan's phases and conversions that fill a Scottish target (uk.md §19).
+    scottish_fills: Vec<ScottishFill>,
 }
 
 /// The one conversion pair (docs/07 §7.8; seam walk-through S2): tax-free cash from a workplace
@@ -272,8 +275,17 @@ impl UkRules {
         people: People,
         accounts: BTreeMap<AccountId, PensionAccount>,
         entitlements: EntitlementOutput,
+        scottish_fills: Vec<ScottishFill>,
     ) -> Self {
-        Self { book, people, accounts, entitlements, conversions: conversion_pairs(), targets: crate::targets::specs() }
+        Self {
+            book,
+            people,
+            accounts,
+            entitlements,
+            conversions: conversion_pairs(),
+            targets: crate::targets::specs(),
+            scottish_fills,
+        }
     }
 
     /// Figure `id` in the period's tax year, unscaled.
@@ -727,8 +739,37 @@ impl UkRules {
     /// The level a target sets on a person's income this period (uk.md §19): the allowance, a
     /// limit on taxable income above it, or adjusted net income for the taper. `None` for
     /// `uk.tax_free_only`, which is not a level.
+    /// uk.md §19: a warning for each Scottish target that may be filled in a period outside
+    /// Scotland, naming the rest-of-UK target it holds at, or saying
+    /// it is paused.
+    fn scottish_target_warnings(&self, ctx: &PeriodCtx) -> Vec<Warning> {
+        if ctx.region == Some(SCOTLAND) {
+            return Vec::new();
+        }
+        self.scottish_fills
+            .iter()
+            .filter(|f| is_scottish(&f.target) && f.overlaps(ctx.start, ctx.end))
+            .map(|f| {
+                let held_at = rest_of_uk_equivalent(&f.target).flatten();
+                Warning {
+                    code: "uk.scottish_target_outside_scotland",
+                    period: Some(ctx.period),
+                    person: f.person.clone(),
+                    account: None,
+                    data: json!({ "target": f.target, "held_at": held_at, "paused": held_at.is_none() }),
+                }
+            })
+            .collect()
+    }
+
     fn target_level(&self, ctx: &PeriodCtx, target: &str) -> Option<Level> {
         let scottish = ctx.region == Some(SCOTLAND);
+        // uk.md §19: outside Scotland a Scottish target holds at its rest-of-UK equivalent, or
+        // is paused (no room) where there is none.
+        let target = match rest_of_uk_equivalent(target) {
+            Some(equivalent) if !scottish => equivalent?,
+            _ => target,
+        };
         let limit = |id: &str| self.limit(ctx, id);
         let above = match target {
             PERSONAL_ALLOWANCE => return Some(Level::Allowance),
@@ -1350,6 +1391,7 @@ impl Rules for UkRules {
             }
         }
         warnings.extend(self.pension_tests(ctx, &year));
+        warnings.extend(self.scottish_target_warnings(ctx));
         PeriodEnd { warnings, ..PeriodEnd::default() }
     }
 }

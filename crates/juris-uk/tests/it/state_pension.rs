@@ -206,3 +206,15 @@ fn a_protected_payment_is_paid_on_top_and_rises_with_prices() {
     assert_eq!(protected.growth, GrowthRule::Inflation { floor: None, cap: None });
     assert_eq!(stream(&out, "sp").unwrap().growth, GrowthRule::Fixed(0.05));
 }
+
+#[test]
+fn deferral_counts_calendar_days_across_a_leap_february_and_never_runs_backwards() {
+    // 15 December 2027 to 1 March 2028: 17 days of December (15th to 31st), 31 of January and 29
+    // of February 2028, a leap year: 77 days, 11 whole weeks. A year earlier February has 28: 76
+    // days, still 10 weeks and 6 days, so 10 weeks.
+    assert_eq!(deferral_weeks(date(2027, 12, 15), ym(2028, 3)), 11);
+    assert_eq!(deferral_weeks(date(2026, 12, 15), ym(2027, 3)), 10);
+    // A claim in the month of State Pension age, or before it, defers nothing.
+    assert_eq!(deferral_weeks(date(2028, 7, 2), ym(2028, 7)), 0);
+    assert_eq!(deferral_weeks(date(2028, 7, 2), ym(2027, 1)), 0);
+}

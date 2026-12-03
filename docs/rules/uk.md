@@ -786,6 +786,13 @@ Each target belongs to a person (`TargetSpec` per person) and is a level of that
 
 Scottish figures are 2026/27 (§2.7); later years follow the figures timeline. `uk.tax_free_only` is offered only for an account under drawdown (§8 S7).
 
+- **Decided (Orchestrator ruling on #122): `uk.basic_rate_top` for a Scottish taxpayer** is read literally: the top of the Scottish basic band (PA + £16,956 in 2026/27), the same level as `uk.scottish_basic_top`. The other Scottish levels stay available by name.
+- **Decided (Orchestrator ruling on #122): Scottish targets outside Scotland.** `uk.scottish_basic_top`, `uk.scottish_intermediate_top` and `uk.scottish_higher_top` apply to a Scottish taxpayer (§2.2).
+  - A drawdown phase or conversion that fills one in a plan where no one is a Scottish taxpayer in any period (the region and every move are outside Scotland) is refused: `uk.scottish_target_not_scottish_taxpayer`.
+  - In a plan that is Scottish in some periods but not others, each non-Scottish period in which the phase or conversion may run raises `uk.scottish_target_outside_scotland`, and the target holds at the rest-of-UK equivalent for that period: `uk.scottish_basic_top` at `uk.basic_rate_top` (PA + BRL), and `uk.scottish_higher_top` at `uk.higher_rate_top` (taxable £125,140), the top of the higher band in each.
+  - `uk.scottish_intermediate_top` has no rest-of-UK equivalent, so it is paused in that period (no room), and the warning says so.
+  - Where a phase's start or end rests on a milestone or an account opening, the pack cannot tell the months without the core's timeline, so it treats that end as open and may warn in a period in which the phase does not run.
+
 ---
 
 ## 20. Scheduled changes and proposals found in part 2
@@ -995,4 +1002,4 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 **Death and estates**
 - Inheritance tax: on pensions from 6 April 2027, and on ISAs and everything else (§6.2, §6.3, docs/07 §15.3).
 - The special lump sum death benefits charge (§6.2).
-- Inherited pensions, while docs/07 says they are not modelled (§6.4, §8 S6).
+- A lump sum death benefit from an inherited DC pension: the pack passes every inherited DC pension on as beneficiary's drawdown, tested against the LSDBA as §6.2 sets out, and offers no lump sum option at 1.0 (§6.2, §6.4, §8 S6; Orchestrator ruling on #122).

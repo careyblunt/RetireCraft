@@ -25,6 +25,7 @@ pub mod targets;
 use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule};
 use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::plan::Plan;
+use retirecraft_core::model::policy::ConversionRule;
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::model::stream::StreamBoundary;
 use retirecraft_core::{Character, YearMonth};
@@ -269,6 +270,7 @@ impl UkPack {
         }
         issues.extend(Self::lisa_problems(plan));
         issues.extend(Self::tax_free_only_problems(plan));
+        issues.extend(Self::scottish_target_problems(plan));
         issues
     }
 
@@ -298,6 +300,34 @@ impl UkPack {
     /// A phase that fills `uk.tax_free_only` from a pension taken as uncrystallised funds pension
     /// lump sums: a quarter of each is tax-free and the rest taxable, so no withdrawal is tax-free
     /// only (uk.md §3.5, §19; seam walk-through S7).
+    /// uk.md §19: a Scottish target needs a Scottish taxpayer in some period of the plan.
+    fn scottish_target_problems(plan: &Plan) -> Vec<Issue> {
+        if ever_scottish(plan) {
+            return Vec::new();
+        }
+        let mut rules = Vec::new();
+        if let DrawdownPolicy::Phased(phases) = &plan.drawdown {
+            for (i, phase) in phases.iter().enumerate() {
+                if let PhaseRule::FillTarget { target, .. } = &phase.rule {
+                    rules.push((format!("drawdown.phases[{i}].rule"), target));
+                }
+            }
+        }
+        for (i, c) in plan.conversions.iter().enumerate() {
+            if let ConversionRule::FillTarget { target, .. } = &c.rule {
+                rules.push((format!("conversions[{i}].rule"), target));
+            }
+        }
+        rules
+            .into_iter()
+            .filter(|(_, target)| targets::is_scottish(target))
+            .map(|(path, target)| {
+                let message = format!("`{target}` applies only to a Scottish taxpayer, and no one in this plan is one");
+                issue("scottish_target_not_scottish_taxpayer", &path, message)
+            })
+            .collect()
+    }
+
     fn tax_free_only_problems(plan: &Plan) -> Vec<Issue> {
         let DrawdownPolicy::Phased(phases) = &plan.drawdown else { return Vec::new() };
         let mut issues = Vec::new();
@@ -500,6 +530,6 @@ impl Jurisdiction for UkPack {
         let mut warnings = Self::run_warnings(plan, figs, &milestones::milestones(plan, &book));
         warnings.append(&mut entitlements.warnings);
         entitlements.warnings = warnings;
-        Ok(Box::new(UkRules::new(book, people, pension_accounts(plan), entitlements)))
+        Ok(Box::new(UkRules::new(book, people, pension_accounts(plan), entitlements, targets::scottish_fills(plan))))
     }
 }
