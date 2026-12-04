@@ -176,5 +176,6 @@ fn an_entitlement_policy_with_an_unknown_field_is_refused() {
     let [sp, _] = new_entitlements();
     let policy = json!({"pack": {"uprating": "prices"}, "claim_age": 67});
     let args = json!({"household": sample::UK_ENGLAND_COUPLE, "entitlement": sp, "policy": policy});
-    assert!(call(&session, "add_entitlement", args).is_err());
+    let error = call(&session, "add_entitlement", args).unwrap_err().to_string();
+    assert!(error.contains("claim_age"), "{error}");
 }

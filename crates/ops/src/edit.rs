@@ -333,7 +333,7 @@ pub fn add_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -
         check_entitlement(h, &entitlement)?;
         for scenario in &mut h.scenarios {
             // With no `policy` the scenario gets an empty one, and the pack refuses a required field it lacks.
-            scenario.entitlements.entry(id.clone()).or_insert_with(|| policy.clone().unwrap_or_default());
+            scenario.entitlements.insert(id.clone(), policy.clone().unwrap_or_default());
         }
         add(&mut h.entitlements, entitlement, |e| &e.id, "entitlement")
     })?;

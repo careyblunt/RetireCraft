@@ -399,7 +399,7 @@ pub enum AccountCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum EntitlementCommand {
-    /// Add an entitlement (a right to future income), owned by one person, of one of the pack's kinds.
+    /// Add an entitlement (a right to future income), owned by one person, of one of the pack's kinds. Pass `--policy` for the scenarios' decisions.
     Add {
         #[command(flatten)]
         at: Hh,
