@@ -94,6 +94,16 @@ const NOT_TEXT: &[&str] = &[
     "depleted",
     "stopped",
     "internal",
+    // The core's warnings that it set a spending rule aside, the `reason` key of their data and its values, which the
+    // Spending screen turns into words (#161).
+    "spending_rule_nothing_to_cut",
+    "spending_rule_invalid",
+    "spending_rule_not_reached",
+    "reason",
+    "release_on_the_wrong_side",
+    "restore",
+    "values",
+    "no_planned_withdrawal_at_reference",
 ];
 
 /// A string literal and where it stands.

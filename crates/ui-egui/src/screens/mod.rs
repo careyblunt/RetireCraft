@@ -14,5 +14,8 @@ pub mod home_debts;
 pub mod home_debts_view;
 pub mod income;
 pub mod income_view;
+pub mod spending;
+pub mod spending_run;
+pub mod spending_view;
 pub mod timeline;
 pub mod timeline_view;

@@ -109,7 +109,7 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
 fn screens_that_are_not_built_say_so_and_what_if_says_it_is_not_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
-    for screen in ["Scenarios", "Spending", "Figures"] {
+    for screen in ["Scenarios", "Figures"] {
         let entry = window.by_label(screen);
         assert!(entry.is_some(), "the rail has {screen}");
         if let Some(entry) = entry {

@@ -220,8 +220,9 @@ pub struct Landed {
     pub accounts: BTreeMap<String, String>,
 }
 
-/// The run: `project` on the single path, then `explain_year` of each of its tax years, on `session`.
-fn run(
+/// The run: `project` on the single path, then `explain_year` of each of its tax years, on `session`. The Spending
+/// screen's run reads each year's cut from it too.
+pub(super) fn run(
     session: &Session,
     household: &str,
     scenario: &str,

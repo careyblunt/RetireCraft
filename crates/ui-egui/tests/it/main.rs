@@ -10,6 +10,7 @@ mod overview;
 mod packs;
 mod projection;
 mod shell;
+mod spending;
 mod timeline;
 mod uk;
 mod uncertainty;

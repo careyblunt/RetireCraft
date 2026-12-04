@@ -294,6 +294,7 @@ impl AccountsScreen {
             series: &recorded.series,
             kind: ChartKind::Stacked,
             currency: &currency,
+            shares: false,
             point: tr("Month shown"),
         };
         series_chart(ui, "accounts", &chart, &mut self.buffers);

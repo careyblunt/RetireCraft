@@ -417,6 +417,68 @@ pub struct ScenarioItem {
     /// Its annuity purchases, in order.
     #[serde(default)]
     pub annuities: Vec<AnnuityItem>,
+    /// Its spending rule.
+    #[serde(default)]
+    pub spending_rule: SpendingRuleItem,
+}
+
+/// What a guardrail measures (docs/07 §7.9 `GuardrailMeasure`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum GuardrailMeasureItem {
+    /// The portfolio at a period's start over the same period's portfolio in the scenario's single path.
+    #[default]
+    PlannedPath,
+    /// The period's planned withdrawal over the portfolio at its start, as a multiple of the same ratio at the
+    /// reference point.
+    WithdrawalRate {
+        /// A point after which the rule stops applying.
+        until: Option<Boundary>,
+    },
+}
+
+/// How cut spending returns (docs/07 §7.9 `Restore`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum RestoreItem {
+    /// At once.
+    #[default]
+    AtOnce,
+    /// In steps of this share of the cut each period.
+    InSteps(f64),
+}
+
+/// A scenario's spending rule (docs/07 §7.9 `SpendingRule`). Essential expenses are never cut.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum SpendingRuleItem {
+    /// No rule.
+    #[default]
+    None,
+    /// Cut discretionary spending while the measure is past `trigger`, until it passes `release`.
+    Guardrail {
+        /// What it measures.
+        measure: GuardrailMeasureItem,
+        /// The value past which spending is cut.
+        trigger: f64,
+        /// The value past which it is restored.
+        release: f64,
+        /// The cut, as a fraction of discretionary spending.
+        cut: f64,
+        /// How it is restored.
+        restore: RestoreItem,
+    },
+}
+
+/// `set_spending_rule`: the scenario's spending rule, replaced.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetSpendingRule<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The whole rule.
+    pub spending_rule: &'a SpendingRuleItem,
 }
 
 /// A person's retirement month and life expectancy in a scenario (docs/07 §5.3 `PersonPolicy`).
