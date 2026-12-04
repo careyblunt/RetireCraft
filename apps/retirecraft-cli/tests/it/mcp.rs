@@ -311,6 +311,7 @@ fn households_are_reached_by_id_and_a_path_is_refused_as_an_id() {
             ("list_snapshots", json!({"household": id})),
             ("delete_household", json!({"household": id, "confirm": true})),
             ("duplicate_household", json!({"household": "flat-sample", "name": "Copy", "id": id})),
+            ("duplicate_household", json!({"household": id, "name": "Copy"})),
         ] {
             let (code, _) = client.call(tool, args).unwrap_err();
             assert_eq!(code, "bad_household_id", "{tool} with {id:?}");
@@ -318,6 +319,18 @@ fn households_are_reached_by_id_and_a_path_is_refused_as_an_id() {
     }
     assert!(client.household_file().starts_with(b"#"), "the household is where it was");
     assert_eq!(std::fs::read_dir(client.write.path()).unwrap().count(), 0, "nothing was written outside");
+}
+
+#[test]
+fn a_household_file_that_does_not_read_can_be_deleted_with_its_preview_token() {
+    let mut client = Client::new();
+    let file = client.data.path().join("households").join("flat-sample.yaml");
+    std::fs::write(&file, [0xffu8, 0xfe, 0x00]).unwrap();
+    let preview = client.ok("delete_household", json!({"household": "flat-sample"}));
+    assert!(preview["current_unreadable"].is_object(), "{preview}");
+    let token = preview["preview_token"].as_str().unwrap().to_owned();
+    client.ok("delete_household", json!({"household": "flat-sample", "preview_token": token}));
+    assert!(!file.exists());
 }
 
 #[test]

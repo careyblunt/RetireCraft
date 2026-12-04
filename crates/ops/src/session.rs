@@ -445,6 +445,15 @@ impl Session {
         Ok(self.store()?.load(id)?)
     }
 
+    /// The hash of the household `id`'s file as its bytes are, whether or not they read as a household. A preview
+    /// token of a household whose file does not read is bound to this (§9.4).
+    ///
+    /// # Errors
+    /// No data root, a bad id, or no such file.
+    pub fn file_hash(&self, id: &str) -> Result<FileHash, OpError> {
+        Ok(self.store()?.file_hash(id)?)
+    }
+
     /// The data root's store.
     pub(crate) fn store(&self) -> Result<&Store, OpError> {
         self.inner.store.as_ref().ok_or(OpError::NoDataRoot)
@@ -461,7 +470,8 @@ impl Session {
     /// country-free ones and the pack's checks of each scenario's plan (R2). A check that cannot run is a warning, as
     /// for an edit. With `explicit`, an id already taken is refused with `household_exists`; without, the household gets
     /// the first of `<id>`, `<id>-2`, `<id>-3`, … that is free. A household held in the session, or open with unsaved
-    /// changes, takes its id as a file does. Gives the id it was written under. Not journalled: the file is written now.
+    /// changes, takes its id as a file does, and so does every sample's id, which is reserved (§9.2). Gives the id it
+    /// was written under. Not journalled: the file is written now.
     pub(crate) fn create_file(
         &self,
         mut household: Household,
@@ -472,6 +482,8 @@ impl Session {
         let _writer = self.writer();
         let mut taken: std::collections::BTreeSet<String> = store.list()?.into_iter().collect();
         taken.extend(self.lock().open.iter().filter(|(_, o)| o.held || o.dirty()).map(|(id, _)| id.clone()));
+        // A sample's id is the window's while it holds that sample in memory, which would hide a file of that id.
+        taken.extend(crate::sample::SAMPLES.iter().map(|s| s.id.to_owned()));
         if taken.contains(&household.id) {
             if explicit {
                 return Err(OpError::Exists(household.id));
@@ -529,7 +541,9 @@ impl Session {
                 }
                 open.base.ok_or_else(|| OpError::Held(id.to_owned()))?
             }
-            _ => store.load(id)?.hash,
+            // The file as its bytes are, so a file that does not read as a household can still be trashed or
+            // restored over: restoring is how one is recovered.
+            _ => store.file_hash(id)?,
         };
         let result = change(store, &base)?;
         let mut state = self.lock();

@@ -401,10 +401,10 @@ impl Tools for RetireTools {
              in memory, `undo` and `redo` work across calls, and nothing is written to the data folder until the \
              `save` tool is called, except by the tools that say they write at once (creating, duplicating and \
              deleting a household, and restoring a snapshot); changes not saved are lost when the server stops. \
-             Households are named by id, \
-             never by path. Destructive tools preview first and change nothing without `confirm: true` or the \
-             preview's `preview_token`: ask the user before applying one. File access is confined, and a write root \
-             can also be read: {}. A relative path is taken from the first write root. Text is in English.",
+             Households are named by id, never by path. Destructive tools preview first and change nothing without \
+             `confirm: true` or the preview's `preview_token`: ask the user before applying one. File access is \
+             confined, and a write root can also be read: {}. A relative path is taken from the first write root. \
+             Text is in English.",
             self.confined.describe()
         )
     }

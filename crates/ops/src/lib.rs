@@ -79,7 +79,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: households::CREATE_SAMPLE,
-        description: "Create one of the sample households this build has (see `list_households`) as a household of its own in the data folder, written at once and still marked as a sample. Sample households are invented, not anyone's real plan.",
+        description: "Create one of the sample households this build has (see `list_households`) as a household of its own in the data folder, written at once and still marked as a sample, under an id made from its name (a sample's own id is reserved). Sample households are invented, not anyone's real plan.",
         schema: households::create_sample_schema,
         run: households::create_sample,
     },
@@ -97,7 +97,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: households::DELETE_HOUSEHOLD,
-        description: "Move a household's file to the trash folder. Preview first: without `confirm` nothing is changed. Destructive: ask the user, then call again with `confirm: true`. Written at once, and `undo` does not bring it back. Refused with `unsaved_changes` while the household has changes in this session that are not saved, unless `discard_unsaved: true` is given too.",
+        description: "Move a household's file and its earlier copies to the trash folder; a file that no longer reads as a household can be deleted too. Preview first: without `confirm` nothing is changed. Destructive: ask the user, then call again with `confirm: true`. Written at once, and `undo` does not bring it back. Refused with `unsaved_changes` while the household has changes in this session that are not saved, unless `discard_unsaved: true` is given too.",
         schema: households::delete_household_schema,
         run: households::delete_household,
     },
@@ -109,7 +109,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: households::RESTORE_SNAPSHOT,
-        description: "Replace a household's file with one of its earlier copies (see `list_snapshots`); the file it replaces is kept as the newest copy. Preview first: without `confirm` nothing is changed and the result lists what would change. Destructive: ask the user, then call again with `confirm: true`. Written at once, and `undo` does not reach across it. Refused with `unsaved_changes` while the household has changes in this session that are not saved, unless `discard_unsaved: true` is given too.",
+        description: "Replace a household's file with one of its earlier copies (see `list_snapshots`); the file it replaces is kept as the newest copy. This also recovers a file that no longer reads as a household. When two copies share a number, as in a folder synced from two machines, `saved_ms` says which. Preview first: without `confirm` nothing is changed and the result lists what would change. Destructive: ask the user, then call again with `confirm: true`. Written at once, and `undo` does not reach across it. Refused with `unsaved_changes` while the household has changes in this session that are not saved, unless `discard_unsaved: true` is given too.",
         schema: households::restore_snapshot_schema,
         run: households::restore_snapshot,
     },

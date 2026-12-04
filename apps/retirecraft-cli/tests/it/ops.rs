@@ -337,3 +337,25 @@ fn the_household_operations_are_reachable_and_a_deletion_previews_with_a_token()
     assert!(!root.path().join("households").join("flat-sample.yaml").exists());
     assert!(json(&call("list_households", "{}"))["households"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn a_household_file_that_does_not_read_can_be_restored_with_a_token_from_another_run() {
+    let root = sample_root();
+    let call = |op: &str, args: &str| run(&in_root(root.path(), &["call", op, "--args", args]), b"");
+    json(&call("rename_household", r#"{"household":"flat-sample","name":"Renamed"}"#));
+    let saved = household_file(root.path());
+    let snapshots = json(&call("list_snapshots", r#"{"household":"flat-sample"}"#));
+    let number = snapshots["snapshots"][0]["snapshot"].as_u64().unwrap().to_string();
+    let file = root.path().join("households").join("flat-sample.yaml");
+    std::fs::write(&file, [0xffu8, 0xfe, 0x00]).unwrap();
+
+    let args = format!(r#"{{"household":"flat-sample","snapshot":{number}}}"#);
+    let preview = json(&call("restore_snapshot", &args));
+    assert!(preview["current_unreadable"].is_object(), "{preview}");
+    let token = preview["preview_token"].as_str().unwrap().to_owned();
+    let applied = run(&in_root(root.path(), &["call", "restore_snapshot", "--args", &args, "--token", &token]), b"");
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    let restored = household_file(root.path());
+    assert_ne!(restored, saved, "the snapshot from before the rename");
+    assert!(String::from_utf8(restored).unwrap().contains("id: flat-sample"), "the file reads again");
+}

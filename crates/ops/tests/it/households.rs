@@ -217,3 +217,172 @@ fn a_household_with_unsaved_changes_is_not_deleted_or_restored_without_discard_u
     assert!(!ids(&session).contains(&id));
     assert!(session.dirty_households().is_empty());
 }
+
+fn household_path(dir: &tempfile::TempDir, id: &str) -> std::path::PathBuf {
+    dir.path().join("households").join(format!("{id}.yaml"))
+}
+
+/// The sample saved under `id` twice more, renamed first to "First" and then to "Second": snapshot 1 holds the sample
+/// as created, snapshot 2 holds "First".
+fn with_two_snapshots(session: &Session) -> String {
+    let id = create_sample(session);
+    for name in ["First", "Second"] {
+        rename(session, &id, name);
+        call(session, "save", json!({})).unwrap();
+    }
+    id
+}
+
+/// A file that does not read as a household, of each kind a broken file can be.
+fn broken_files(dir: &tempfile::TempDir, id: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let text = std::fs::read_to_string(household_path(dir, id)).unwrap();
+    vec![
+        ("not UTF-8", vec![0xff, 0xfe, 0x00, 0x80]),
+        ("not YAML", b"schema_version: 1\nid: [unclosed\n".to_vec()),
+        ("another id", text.replace(&format!("id: {id}\n"), "id: someone-else\n").into_bytes()),
+    ]
+}
+
+#[test]
+fn a_sample_id_is_reserved_so_a_held_sample_never_hides_a_file() {
+    let (dir, cli) = folder();
+    let id = create_sample(&cli);
+    assert_ne!(id, sample::ID, "the sample's own id is never a file's");
+    for (op, args) in [
+        ("create_sample", json!({"sample": sample::ID, "id": sample::ID})),
+        ("duplicate_household", json!({"household": id, "name": "Copy", "id": sample::ID})),
+    ] {
+        assert_eq!(code(call(&cli, op, args)), "household_exists", "{op}");
+    }
+    let mut taken = new_household("uk", json!("eng"));
+    taken["id"] = json!(sample::ID);
+    assert_eq!(code(call(&cli, "create_household", taken)), "household_exists");
+
+    // The window holds the built-in sample in memory, in a session of its own over the same folder.
+    let window = Session::new(Store::new(dir.path()));
+    window.hold(sample::household().unwrap()).unwrap();
+    assert!(ids(&window).contains(&id), "the file is listed beside the held sample");
+    let copy = call(&window, "duplicate_household", json!({"household": id, "name": "Copy"})).unwrap();
+    assert_eq!(on_disk(&dir, copy["id"].as_str().unwrap()).sample, on_disk(&dir, &id).sample);
+    call(&window, "delete_household", json!({"household": id, "confirm": true})).unwrap();
+    assert!(!ids(&window).contains(&id));
+    assert!(window.household(sample::ID).is_ok(), "the held sample is untouched");
+}
+
+#[test]
+fn a_held_household_has_no_file_to_delete_or_restore() {
+    let (_dir, session) = folder();
+    session.hold(sample::household().unwrap()).unwrap();
+    for (op, args) in [
+        ("delete_household", json!({"household": sample::ID})),
+        ("delete_household", json!({"household": sample::ID, "confirm": true})),
+        ("restore_snapshot", json!({"household": sample::ID, "snapshot": 1})),
+        ("restore_snapshot", json!({"household": sample::ID, "snapshot": 1, "confirm": true})),
+    ] {
+        assert_eq!(code(call(&session, op, args.clone())), "household_held", "{op} {args}");
+    }
+    assert!(session.household(sample::ID).is_ok());
+}
+
+#[test]
+fn a_file_that_does_not_read_is_listed_as_a_warning() {
+    let (dir, session) = folder();
+    let good = create_sample(&session);
+    let broken = broken_files(&dir, &good);
+    for (i, (_, bytes)) in broken.iter().enumerate() {
+        std::fs::write(household_path(&dir, &format!("broken-{i}")), bytes).unwrap();
+    }
+    let out = call(&session, "list_households", json!({})).unwrap();
+    assert_eq!(ids(&session), vec![good]);
+    let warned: Vec<&str> = out["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "household_unreadable")
+        .map(|w| w["data"]["household"].as_str().unwrap())
+        .collect();
+    assert_eq!(warned.len(), broken.len(), "{out}");
+}
+
+#[test]
+fn a_file_that_does_not_read_can_be_restored_from_a_snapshot_or_deleted() {
+    let (dir, session) = folder();
+    let id = with_two_snapshots(&session);
+    let first = call(&session, "list_snapshots", json!({"household": id})).unwrap()["snapshots"][0]["snapshot"]
+        .as_u64()
+        .unwrap();
+    let restored_from = Store::new(dir.path()).load_snapshot(&id, first, None).unwrap().unwrap().household;
+    for (kind, bytes) in broken_files(&dir, &id) {
+        std::fs::write(household_path(&dir, &id), &bytes).unwrap();
+        let args = json!({"household": id, "snapshot": first});
+        let preview = call(&session, "restore_snapshot", args.clone()).unwrap();
+        assert!(preview["current_unreadable"].is_object(), "{kind}: {preview}");
+        assert!(preview["changed"].is_null(), "{kind}");
+        assert!(preview["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "household_unreadable"), "{kind}");
+        assert_eq!(std::fs::read(household_path(&dir, &id)).unwrap(), bytes, "{kind}: a preview changes nothing");
+
+        let mut apply = args;
+        apply["confirm"] = json!(true);
+        call(&session, "restore_snapshot", apply).unwrap();
+        assert_eq!(on_disk(&dir, &id), restored_from, "{kind}: the file reads again");
+    }
+
+    std::fs::write(household_path(&dir, &id), [0xffu8, 0xfe]).unwrap();
+    let preview = call(&session, "delete_household", json!({"household": id})).unwrap();
+    assert!(preview["current_unreadable"].is_object());
+    call(&session, "delete_household", json!({"household": id, "confirm": true})).unwrap();
+    assert!(!household_path(&dir, &id).exists());
+}
+
+#[test]
+fn two_snapshots_of_one_number_need_saved_ms_to_say_which() {
+    let (dir, session) = folder();
+    let id = with_two_snapshots(&session);
+    let history = dir.path().join(".history").join(&id);
+    let mut files: Vec<_> = std::fs::read_dir(&history).unwrap().flatten().map(|e| e.path()).collect();
+    files.sort();
+    // As a folder synced from another machine can leave it: a second snapshot numbered 1, holding "First".
+    std::fs::copy(&files[1], history.join("0000000001-1.yaml")).unwrap();
+
+    for confirm in [false, true] {
+        let args = json!({"household": id, "snapshot": 1, "confirm": confirm});
+        let error = call(&session, "restore_snapshot", args).unwrap_err();
+        assert_eq!(error.code(), "bad_arguments");
+        assert!(error.to_string().contains("saved_ms"), "{error}");
+    }
+    assert_eq!(on_disk(&dir, &id).name, "Second", "nothing was restored");
+    call(&session, "restore_snapshot", json!({"household": id, "snapshot": 1, "saved_ms": 1, "confirm": true}))
+        .unwrap();
+    assert_eq!(on_disk(&dir, &id).name, "First", "the snapshot taken at that time");
+}
+
+#[test]
+fn a_file_changed_on_disk_is_not_deleted_or_restored_over_unsaved_changes() {
+    let (dir, session) = folder();
+    let id = with_two_snapshots(&session);
+    rename(&session, &id, "Unsaved");
+    let mut changed = std::fs::read(household_path(&dir, &id)).unwrap();
+    changed.extend_from_slice(b"# changed by hand\n");
+    std::fs::write(household_path(&dir, &id), &changed).unwrap();
+    for (op, args) in [
+        ("delete_household", json!({"household": id, "confirm": true, "discard_unsaved": true})),
+        ("restore_snapshot", json!({"household": id, "snapshot": 1, "confirm": true, "discard_unsaved": true})),
+    ] {
+        assert_eq!(code(call(&session, op, args)), "changed_on_disk", "{op}");
+        assert_eq!(std::fs::read(household_path(&dir, &id)).unwrap(), changed, "{op}: the file is as it was");
+    }
+}
+
+#[test]
+fn a_deleted_households_snapshots_go_with_it() {
+    let (_dir, session) = folder();
+    let id = with_two_snapshots(&session);
+    call(&session, "delete_household", json!({"household": id, "confirm": true})).unwrap();
+    assert_eq!(code(call(&session, "list_snapshots", json!({"household": id}))), "household_not_found");
+    // A new household under the same id starts with no snapshots.
+    let mut again = new_household("uk", json!("eng"));
+    again["id"] = json!(id);
+    call(&session, "create_household", again).unwrap();
+    let listed = call(&session, "list_snapshots", json!({"household": id})).unwrap();
+    assert!(listed["snapshots"].as_array().unwrap().is_empty());
+}

@@ -9,7 +9,9 @@
 //! - **Rename.** `rename_household` changes the household's name, never its id, through [`Session::edit`] as any edit
 //!   does: it is journalled, an open household's session copy changes, and it is written by `save`.
 //! - **Destructive** (§9.4). `delete_household` moves the file to `.trash/`, and `restore_snapshot` replaces the file
-//!   with an earlier copy, after the store keeps the current one as a snapshot. Each previews without `confirm: true`.
+//!   with an earlier copy, after the store keeps the current one as a snapshot; a delete moves the snapshots to the
+//!   trash too. Each previews without `confirm: true`, and each works on a file that no longer reads as a household,
+//!   which restoring recovers.
 //!   Each writes at once and leaves nothing of the household in the session, so `undo` does not reach across it.
 //!   A household with unsaved changes in the session is refused with `unsaved_changes` unless `discard_unsaved: true`
 //!   is given with `confirm: true`; the preview says when that is so.
@@ -119,6 +121,8 @@ struct Restore {
     household: String,
     snapshot: u64,
     #[serde(default)]
+    saved_ms: Option<u64>,
+    #[serde(default)]
     confirm: bool,
     #[serde(default)]
     discard_unsaved: bool,
@@ -190,8 +194,7 @@ fn unsaved_warning(id: &str, discard: bool) -> OpWarning {
         OpWarning::new(
             "unsaved_changes",
             format!(
-                "The household \"{id}\" has changes in this session that are not saved. Save them first, or call \
-                 again with `discard_unsaved: true` as well as `confirm: true` to lose them."
+                "The household \"{id}\" has changes in this session that are not saved. Save them first, or call again with `discard_unsaved: true` as well as `confirm: true` to lose them."
             ),
         )
     }
@@ -244,6 +247,8 @@ pub fn get_household(session: &Session, args: Value, _: Option<&RunControl>) -> 
 /// `restore_snapshot` takes; `saved_ms` is when it was kept, in milliseconds since 1970-01-01 UTC (`null` if unknown).
 pub fn list_snapshots(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfHousehold { household } = parse(args)?;
+    // An id with no file is not a household, rather than one with no snapshots.
+    session.file_hash(&household)?;
     let snapshots: Vec<Value> = session
         .store()?
         .snapshot_list(&household)?
@@ -301,7 +306,8 @@ pub fn create_sample(session: &Session, args: Value, _: Option<&RunControl>) -> 
     let found = sample(&which).ok_or_else(|| OpError::UnknownSample { sample: which.clone(), known: sample_ids() })?;
     let mut household = found.household()?;
     let explicit = id.is_some();
-    household.id = id.unwrap_or_else(|| found.id.to_owned());
+    // Not the sample's own id: that is reserved for the window, which may hold the sample in memory under it.
+    household.id = id.unwrap_or_else(|| id_from(&household.name));
     household.sample = true;
     let name = household.name.clone();
     let (id, warnings) = session.create_file(household, explicit)?;
@@ -345,64 +351,165 @@ pub fn rename_household(session: &Session, args: Value, _: Option<&RunControl>) 
 
 // ---- destructive ----
 
-/// `delete_household`: without `confirm: true`, `{preview: true, delete: {household, name}, unsaved_changes, next}`
-/// and nothing changes; with it, the file goes to `.trash/` and the result is `{id, deleted: true}`.
+/// What a delete or a restore finds the household to be when it previews.
+enum Current {
+    /// As the session has it.
+    Read(Box<Household>),
+    /// A file that does not read as a household, and why. It can still be moved to the trash or restored over.
+    Unreadable(OpError),
+}
+
+/// The household `id` as a preview finds it, and whether it has unsaved changes in the session. A household held in
+/// memory only is `household_held`; an id with no file is `household_not_found`.
+fn current(session: &Session, id: &str) -> Result<(Current, bool), OpError> {
+    let (unsaved, held) = session.standing(id);
+    if held {
+        return Err(OpError::Held(id.to_owned()));
+    }
+    if unsaved {
+        return Ok((Current::Read(Box::new(session.household(id)?)), true));
+    }
+    session.file_hash(id)?;
+    Ok((session.household(id).map_or_else(Current::Unreadable, |h| Current::Read(Box::new(h))), false))
+}
+
+/// The preview's warnings, and its `current_unreadable` (`null` when the file reads): the unsaved changes the
+/// operation would lose, and a file that does not read, which the operation takes whole (`what`).
+fn preview_notes(id: &str, now: &Current, unsaved: bool, discard: bool, what: &str) -> (Vec<OpWarning>, Value) {
+    let mut warnings = Vec::new();
+    if unsaved {
+        warnings.push(unsaved_warning(id, discard));
+    }
+    let unreadable = match now {
+        Current::Read(_) => Value::Null,
+        Current::Unreadable(e) => {
+            warnings.push(
+                OpWarning::new(
+                    "household_unreadable",
+                    format!("The file of the household \"{id}\" can't be read as a household ({e}); {what}"),
+                )
+                .with_data(json!({ "household": id, "code": e.code() })),
+            );
+            json!({ "code": e.code(), "message": e.to_string() })
+        }
+    };
+    (warnings, unreadable)
+}
+
+/// `delete_household`: without `confirm: true`, `{preview: true, delete: {household, name}, unsaved_changes,
+/// current_unreadable, next}` and nothing changes; with it, the file goes to `.trash/`, its snapshots with it, and the
+/// result is `{id, deleted: true}`. A file that does not read as a household can be deleted: the preview says so, and
+/// `name` is `null`.
 pub fn delete_household(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let Delete { household, confirm, discard_unsaved } = parse(args)?;
     if confirm {
-        session.replace_file(&household, discard_unsaved, |store, base| Ok(store.trash(&household, base)?))?;
-        return Ok(json!({ "id": household, "deleted": true }));
+        let warnings = session.replace_file(&household, discard_unsaved, |store, base| {
+            store.trash(&household, base)?;
+            // The file is gone: snapshots left behind are a warning, not a failed delete.
+            Ok(match store.trash_history(&household) {
+                Ok(_) => Vec::new(),
+                Err(e) => vec![
+                    OpWarning::new(
+                        "history_not_trashed",
+                        format!("The household was deleted, but its snapshots were not moved to the trash folder: {e}"),
+                    )
+                    .with_data(json!({ "household": household })),
+                ],
+            })
+        })?;
+        return Ok(with_warnings(json!({ "id": household, "deleted": true }), warnings));
     }
-    let h = session.household(&household)?;
-    let (unsaved, held) = session.standing(&household);
-    if held {
-        return Err(OpError::Held(household));
-    }
-    let warnings = if unsaved { vec![unsaved_warning(&household, discard_unsaved)] } else { Vec::new() };
+    let (now, unsaved) = current(session, &household)?;
+    let what = "the whole file will be moved to the trash folder as it is.";
+    let (warnings, unreadable) = preview_notes(&household, &now, unsaved, discard_unsaved, what);
+    let name = match &now {
+        Current::Read(h) => json!(h.name),
+        Current::Unreadable(_) => Value::Null,
+    };
     Ok(with_warnings(
         json!({
             "preview": true,
-            "delete": { "household": household, "name": h.name },
+            "delete": { "household": household, "name": name },
             "unsaved_changes": unsaved,
-            "next": "Nothing was changed. Ask the user, then call again with `confirm: true`; the household's file is moved to the trash folder, and `undo` does not bring it back.",
+            "current_unreadable": unreadable,
+            "next": "Nothing was changed. Ask the user, then call again with `confirm: true`; the household's file and its snapshots are moved to the trash folder, and `undo` does not bring them back.",
         }),
         warnings,
     ))
 }
 
-/// `restore_snapshot`: without `confirm: true`, `{preview: true, restore: {household, snapshot}, changed,
-/// unsaved_changes, next}`, where `changed` lists the paths at which the snapshot differs from the household as the
-/// session has it; with it, the file becomes the snapshot (the file it replaces is kept as the newest snapshot) and the
-/// result is `{id, snapshot, written}`.
+/// The time of the one snapshot of `household` numbered `snapshot` (and taken at `saved_ms`, when given), to load it
+/// by. Two snapshots can share a number when the data folder is synced from two machines: then `saved_ms` must say
+/// which, and without it the call is refused with `bad_arguments` listing their times.
+fn pick(
+    store: &retirecraft_store::Store,
+    household: &str,
+    snapshot: u64,
+    saved_ms: Option<u64>,
+) -> Result<Option<u64>, OpError> {
+    let matching: Vec<Option<u64>> = store
+        .snapshot_list(household)?
+        .into_iter()
+        .filter(|(s, ms)| *s == snapshot && (saved_ms.is_none() || *ms == saved_ms))
+        .map(|(_, ms)| ms)
+        .collect();
+    match matching.as_slice() {
+        [] => Err(OpError::NoSnapshot { household: household.to_owned(), snapshot }),
+        [one] => Ok(*one),
+        several => {
+            let times: Vec<String> =
+                several.iter().map(|ms| ms.map_or_else(|| "unknown".to_owned(), |ms| ms.to_string())).collect();
+            Err(OpError::BadArgs(format!(
+                "the household {household:?} has {} snapshots numbered {snapshot}; give `saved_ms` to say which: {}",
+                several.len(),
+                times.join(", ")
+            )))
+        }
+    }
+}
+
+/// `restore_snapshot`: without `confirm: true`, `{preview: true, restore: {household, snapshot, saved_ms}, changed,
+/// unsaved_changes, current_unreadable, next}`, where `changed` lists the paths at which the snapshot differs from the
+/// household as the session has it (`null` when the file does not read); with it, the file becomes the snapshot (the
+/// file it replaces is kept as the newest snapshot, as it is) and the result is `{id, snapshot, saved_ms, written}`.
+/// Restoring is how a file that no longer reads is recovered.
 pub fn restore_snapshot(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let Restore { household, snapshot, confirm, discard_unsaved } = parse(args)?;
+    let Restore { household, snapshot, saved_ms, confirm, discard_unsaved } = parse(args)?;
     let missing = || OpError::NoSnapshot { household: household.clone(), snapshot };
     if confirm {
-        let written = session.replace_file(&household, discard_unsaved, |store, base| {
-            let earlier = store.load_snapshot(&household, snapshot)?.ok_or_else(missing)?;
+        let (time, written) = session.replace_file(&household, discard_unsaved, |store, base| {
+            let time = pick(store, &household, snapshot, saved_ms)?;
+            let earlier = store.load_snapshot(&household, snapshot, time)?.ok_or_else(missing)?;
             let saved = store.save_checked(&earlier.household, Some(base), &|h| {
                 retirecraft_core::validation::validate_household(h)
             })?;
-            Ok(saved.written)
+            Ok((time, saved.written))
         })?;
-        return Ok(json!({ "id": household, "snapshot": snapshot, "written": written }));
+        return Ok(json!({ "id": household, "snapshot": snapshot, "saved_ms": time, "written": written }));
     }
-    let current = session.household(&household)?;
-    let (unsaved, held) = session.standing(&household);
-    if held {
-        return Err(OpError::Held(household));
-    }
-    let earlier = session.store()?.load_snapshot(&household, snapshot)?.ok_or_else(missing)?;
-    let as_json = |h: &Household| serde_json::to_value(h).map_err(|e| OpError::Internal(format!("as JSON: {e}")));
-    let mut changed = Vec::new();
-    crate::what_if::diff("", &as_json(&current)?, &as_json(&earlier.household)?, &mut changed);
-    let warnings = if unsaved { vec![unsaved_warning(&household, discard_unsaved)] } else { Vec::new() };
+    let (now, unsaved) = current(session, &household)?;
+    let store = session.store()?;
+    let time = pick(store, &household, snapshot, saved_ms)?;
+    let earlier = store.load_snapshot(&household, snapshot, time)?.ok_or_else(missing)?;
+    let changed = match &now {
+        Current::Read(h) => {
+            let as_json =
+                |h: &Household| serde_json::to_value(h).map_err(|e| OpError::Internal(format!("as JSON: {e}")));
+            let mut changed = Vec::new();
+            crate::what_if::diff("", &as_json(h)?, &as_json(&earlier.household)?, &mut changed);
+            json!(changed)
+        }
+        Current::Unreadable(_) => Value::Null,
+    };
+    let what = "the whole file will be replaced by the snapshot, and kept as the newest snapshot as it is.";
+    let (warnings, unreadable) = preview_notes(&household, &now, unsaved, discard_unsaved, what);
     Ok(with_warnings(
         json!({
             "preview": true,
-            "restore": { "household": household, "snapshot": snapshot },
+            "restore": { "household": household, "snapshot": snapshot, "saved_ms": time },
             "changed": changed,
             "unsaved_changes": unsaved,
+            "current_unreadable": unreadable,
             "next": "Nothing was changed. Ask the user, then call again with `confirm: true`; the file the snapshot replaces is kept as the newest snapshot, and `undo` does not reach across the restore.",
         }),
         warnings,
@@ -433,7 +540,7 @@ pub fn of_household_schema() -> Value {
 pub fn create_household_schema() -> Value {
     object(
         json!({
-            "id": {"type": "string", "description": "The new household's id: lower-case letters, digits and `-`. Made from the name when left out, and then made free if it is taken; refused with `household_exists` when given and taken."},
+            "id": {"type": "string", "description": "The new household's id: lower-case letters, digits and `-`. Made from the name when left out, and then made free if it is taken; refused with `household_exists` when given and taken, and when it is a sample's id."},
             "name": {"type": "string"},
             "pack": {"type": "string", "description": "The pack it plans under (see `about`)."},
             "region": {"type": ["string", "null"], "description": "One of the pack's regions; required when the pack has regions, and left out when it has none."},
@@ -449,10 +556,17 @@ pub fn create_household_schema() -> Value {
 /// The schema of `create_sample`.
 pub fn create_sample_schema() -> Value {
     let ids: Vec<&str> = SAMPLES.iter().map(|s| s.id).collect();
+    let mut which = json!({"type": "string", "description": "Which sample (see `list_households`)."});
+    // A build with no sample has no value to list, and an empty `enum` is not a schema every client takes.
+    if !ids.is_empty()
+        && let Some(map) = which.as_object_mut()
+    {
+        map.insert("enum".to_owned(), json!(ids));
+    }
     object(
         json!({
-            "sample": {"type": "string", "enum": ids, "description": "Which sample (see `list_households`)."},
-            "id": {"type": "string", "description": "The id it gets in the data folder. The sample's own id when left out, made free if it is taken; refused with `household_exists` when given and taken."}
+            "sample": which,
+            "id": {"type": "string", "description": "The id it gets in the data folder. Made from the sample's name when left out, and then made free if it is taken; refused with `household_exists` when given and taken. A sample's own id is reserved and never given to a file."}
         }),
         &["sample"],
     )
@@ -469,7 +583,7 @@ pub fn duplicate_household_schema() -> Value {
         json!({
             "household": household_arg(),
             "name": {"type": "string", "description": "The copy's name."},
-            "id": {"type": "string", "description": "The copy's id. Made from the name when left out, and then made free if it is taken; refused with `household_exists` when given and taken."}
+            "id": {"type": "string", "description": "The copy's id. Made from the name when left out, and then made free if it is taken; refused with `household_exists` when given and taken, and when it is a sample's id."}
         }),
         &["household", "name"],
     )
@@ -497,6 +611,7 @@ pub fn restore_snapshot_schema() -> Value {
         json!({
             "household": household_arg(),
             "snapshot": {"type": "integer", "minimum": 0, "description": "The snapshot's number, from `list_snapshots`."},
+            "saved_ms": {"type": "integer", "minimum": 0, "description": "The snapshot's `saved_ms`, from `list_snapshots`: needed only when two snapshots share the number, as in a folder synced from two machines."},
             "confirm": {"type": "boolean", "description": "Restore. Without it, nothing changes and the result lists what would change."},
             "discard_unsaved": discard_arg()
         }),
