@@ -989,7 +989,7 @@ pub struct EntitlementSpec {
     pub policy_fields: FieldSet,
 }
 
-/// `list_kinds`: the pack's account and entitlement kinds and the fields of a property's `pack`.
+/// `list_kinds`: the pack's account and entitlement kinds and the fields of a property's and a person's `pack`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Kinds {
     /// The pack's id.
@@ -1000,6 +1000,8 @@ pub struct Kinds {
     pub entitlement_kinds: Vec<EntitlementSpec>,
     /// The fields of a property's `pack`, in form order.
     pub property_fields: Vec<FieldSpec>,
+    /// The fields of a person's `pack`: the pack's facts about them (#203).
+    pub person_fields: FieldSet,
 }
 
 /// What a timeline entry marks (docs/07 §5.9 `TimelineItem`).

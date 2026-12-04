@@ -153,7 +153,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::UPDATE_PERSON,
-        description: "Replace the person with the same id. Can be undone.",
+        description: "Replace the person with the same id, with their pack facts (the fields `list_kinds` gives in `person_fields`); the pack refuses a fact it does not take. Can be undone.",
         schema: edit::update_person_schema,
         run: edit::update_person,
     },
@@ -201,7 +201,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::LIST_KINDS,
-        description: "List the account and entitlement kinds the household's pack offers, with the fields each takes.",
+        description: "List the account and entitlement kinds the household's pack offers, with the fields each takes, and the fields of a property's and a person's pack facts.",
         schema: edit::list_kinds_schema,
         run: edit::list_kinds,
     },

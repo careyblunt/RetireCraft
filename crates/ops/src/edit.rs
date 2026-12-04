@@ -388,8 +388,8 @@ struct ListBalances {
     account: Option<String>,
 }
 
-/// `list_kinds`: the account and entitlement kinds of the household's pack, with their field schemas, and the fields of
-/// a property's `pack` (§9.2, #104).
+/// `list_kinds`: the account and entitlement kinds of the household's pack, with their field schemas, the fields of a
+/// property's `pack` (§9.2, #104) and the fields of a person's `pack` (#203).
 pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OnlyHousehold { household } = parse(args)?;
     let h = session.household(&household)?;
@@ -399,6 +399,7 @@ pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Res
         "account_kinds": pack.kinds(),
         "entitlement_kinds": pack.entitlement_kinds(),
         "property_fields": pack.property_schema(),
+        "person_fields": pack.person_fields(),
     }))
 }
 
@@ -526,7 +527,7 @@ pub(crate) fn remove_schema(what: &str) -> Value {
 pub fn add_person_schema() -> Value {
     put(
         "person",
-        "The person as stored: id, name, birth (year, month, day) and pack.",
+        "The person as stored: id, name, birth (year, month, day) and pack (the pack's facts about them, as `list_kinds` gives them in `person_fields`; checked by the pack).",
         Some((
             "policy",
             json!({"type": "object", "description": "The retirement month and life expectancy age the person gets in every scenario. Required when the household has scenarios."}),
@@ -535,7 +536,11 @@ pub fn add_person_schema() -> Value {
 }
 /// The schema of `update_person`.
 pub fn update_person_schema() -> Value {
-    put("person", "The person as stored, replacing the one with the same id.", None)
+    put(
+        "person",
+        "The person as stored, replacing the one with the same id: id, name, birth and pack (the pack's facts about them, as `list_kinds` gives them in `person_fields`; checked by the pack, which refuses a value it does not take).",
+        None,
+    )
 }
 /// The schema of `remove_person`.
 pub fn remove_person_schema() -> Value {

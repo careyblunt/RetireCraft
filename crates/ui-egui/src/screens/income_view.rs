@@ -929,6 +929,8 @@ impl IncomeScreen {
         // Keyed apart from the other items' fields, so a person, an entitlement and a stream of the same id never share
         // what is typed.
         let prefix = format!("@{}", person.id);
+        let currency = self.model.currency().to_owned();
+        let fields = self.model.person_fields().clone();
         let buffers = &mut self.buffers;
         let changed = form(ui, &person.name, |ui| {
             let mut next = person.clone();
@@ -942,17 +944,16 @@ impl IncomeScreen {
                 next.birth.month = month;
                 next.birth.day = day;
             }
+            // The pack's facts about them, from its person fields (§11.3).
+            let edits = pack_form(ui, &field_key(&prefix, 5), &fields, &person.pack, buffers, &currency);
+            if !edits.is_empty() {
+                next.pack = merged(&next.pack, edits);
+            }
             (next != *person).then_some(next)
         });
         if let Some(next) = changed {
             out.intents.push(IncomeIntent::UpdatePerson(next));
         }
-        Text::new(trf(
-            "The pack's own facts about {name}, such as allowances already used, can't be shown or changed on this screen yet.",
-            &[("name", &person.name)],
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
         let scenario = self.model.scenario_name();
         let heading = trf("{name} in {scenario}", &[("name", &person.name), ("scenario", &scenario)]);
         let Some(policy) = self.model.person_policy(&person.id) else {

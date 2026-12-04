@@ -553,3 +553,35 @@ fn targets_and_conversion_pairs_are_listed_for_a_pack_with_no_household() {
         assert_eq!(call(&empty, op, json!({"pack": "nowhere"})).unwrap_err().code(), "unknown_pack");
     }
 }
+
+#[test]
+fn the_flat_pack_lists_no_person_facts_so_a_person_round_trips_without_any_and_one_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+
+    let listed = call(&session, "list_kinds", json!({"household": sample::ID})).unwrap();
+    assert_eq!(listed["person_fields"]["fields"], json!([]), "{listed}");
+
+    // A person written with the facts the pack lists, none, comes back as written.
+    let mut person = serde_json::to_value(&household(&session).people[0]).unwrap();
+    person["name"] = json!("Renamed");
+    person["pack"] = json!({});
+    call(&session, "update_person", json!({"household": sample::ID, "person": person})).unwrap();
+    call(&session, "save", json!({})).unwrap();
+    let read = serde_json::to_value(&household(&Session::new(store)).people[0]).unwrap();
+    assert_eq!(read, person);
+
+    // A fact the pack does not list is refused by the pack, at its path, and nothing changes.
+    let before = household(&session);
+    person["pack"] = json!({"undeclared": 1.0});
+    let error = call(&session, "update_person", json!({"household": sample::ID, "person": person})).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan", "{error}");
+    assert!(
+        error.issues().iter().any(|i| i.code.starts_with("flat.") && i.path.ends_with("person.pack.undeclared")),
+        "{:?}",
+        error.issues()
+    );
+    assert_eq!(household(&session), before);
+}
