@@ -902,6 +902,7 @@ Frozen or fixed figures found in part 2: annual allowance £60,000, taper limits
 - **Q10. Inflation-linked annuity and the MPAA.** Is an RPI- or CPI-linked lifetime annuity one that "cannot decrease except in prescribed circumstances" [S56] (SI 2006/568, not read)? Decides whether `escalation: Inflation` sets `mpaa_triggered`.
   - **Decided (lead, 2026-12-03):** An RPI- or CPI-linked lifetime annuity does not trigger the MPAA. The Verifier confirms against SI 2006/568 (§3.6).
   - **Corrected (#175, Verifier finding D4):** SI 2006/568 reg 2(2)(a) allows falls only in line with RPI, or by no more than it [S131; S132]. An RPI-linked annuity, or one with a 0% floor, does not trigger the MPAA; one that can fall by more than RPI allows, such as CPI-linked with no floor, does (§3.6).
+  - **Decided (lead, #175):** with the account's `annuity_fall` not entered, a price-linked annuity is taken to trigger the MPAA, with a warning: it matches the projection (prices with no floor) and can't overstate the allowance. The setting stays per account for 1.0 (§10).
 - **Q11. The birthday and death month convention** (§1 point 3): open in the birthday month, or the month after?
   - **Decided (lead, 2026-12-03):** The birthday month (§1).
 - **Q12. Allocating the personal allowance in 2026/27.** s.25(2) requires the allocation that gives the least tax [S11]. May the pack set it against NSND first, then savings, then dividends, or must it search?
@@ -982,7 +983,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 
 **Pensions: access and allowances**
 - An account that funds several annuities, some of which trigger the MPAA, treats every purchase from it as triggering it, and the pack says so (`uk.annuity_mpaa_assumed`; §3.6).
-- How far a price-linked annuity can fall is one fact per pension account, not per annuity; with it not entered the annuity is taken to trigger the MPAA, and the pack says so (`uk.annuity_fall_not_entered`; §3.6).
+- How far a price-linked annuity can fall is one setting per pension account, `annuity_fall`, not one per annuity: **all the annuities bought from an account share it**, so two price-linked annuities from one pot can't differ (lead, #175; per-annuity facts would need `AnnuityEvent.pack`, a contract change under R22). With it not entered, a price-linked annuity is taken to trigger the MPAA, and the pack says so (`uk.annuity_fall_not_entered`; §3.6; lead, #175).
 - Protected pension ages, uniformed services schemes and ill-health early access (§3.1).
 - Protections of the LSA and LSDBA, enhancement factors, and pre-2006 lump sum rights (§3.3).
 - Transitional tax-free amount certificates, and the 100% LSDBA reduction for a serious ill-health lump sum taken under 75 before 6 April 2024 (§3.3; FA 2024 Sch 9 paras 127, 128(6)(a)(i), 129(1)).
