@@ -11,6 +11,7 @@ use retirecraft_juris_us::UsRules;
 use retirecraft_juris_us::rules::{
     STATE_RATE_NOT_ENTERED, STATE_RATE_SHARED, STATE_RATE_USER_ENTERED, STATE_TAX_NOT_COMPUTED, STUB_YEAR_PRORATED,
 };
+use retirecraft_juris_us::state_figures::CA_PHASEOUT_SINGLE;
 use serde_json::json;
 
 use crate::support::{Who, ctx, household, person, plan, rules, single};
@@ -107,18 +108,22 @@ fn california_adds_one_percent_over_a_million_and_loses_the_credit_at_high_incom
     // §17.4: T = 1,200,000 − 5,900 = 1,194,100; 1% × (1,194,100 − 1,000,000) = 1,941.
     let bhst = line(&result, "California Behavioral Health Services Tax").map(|l| l.amount);
     assert!(bhst.is_some_and(|b| near(b, 1_941.0)), "{bhst:?}");
-    // AGI is far over the phase-out ($252,203 + 158 ÷ 6 × 2,500 = $318,036): no credit is left.
+    // AGI is far over the phase-out (it ends about $66,000 past the start): no credit is left.
     assert!(line(&result, "California exemption credits").is_none());
 }
 
 #[test]
 fn california_reduces_each_credit_by_six_dollars_for_each_2500_over_the_start() {
     let rules = single_ann();
+    // §17.4, §9 Q29: the 2026 start is the 2025 one ($252,203) indexed by the pack's rule, so it is
+    // not below it.
+    let start = rules.figures_for(2026).map_or(0.0, |y| y.get(CA_PHASEOUT_SINGLE));
+    assert!(start > 252_203.0, "{start}");
     let result = tax_in(&rules, "ca", 2026, 1.0, &income(&[("ann", Character::Earnings, 270_000.0)]));
-    // §17.4 [S67 AGI Limitation Worksheet]: 270,000 − 252,203 = 17,797 over; 6 × 17,797 ÷ 2,500 =
-    // 42.7128 off the $158 credit leaves 115.2872.
+    // [S67 AGI Limitation Worksheet]: each credit loses 6 for each 2,500 of AGI over the start.
+    let expected = -(158.0 - 6.0 * (270_000.0 - start) / 2_500.0);
     let credit = line(&result, "California exemption credits").map(|l| l.amount);
-    assert!(credit.is_some_and(|c| near(c, -115.2872)), "{credit:?}");
+    assert!(credit.is_some_and(|c| near(c, expected)), "{credit:?} {expected}");
 }
 
 #[test]

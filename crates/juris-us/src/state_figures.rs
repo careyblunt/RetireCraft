@@ -38,6 +38,10 @@ pub const CA_CREDIT_SENIOR: &str = "ca_senior_credit";
 pub const CA_PHASEOUT_SINGLE: &str = "ca_credit_phaseout_single";
 /// Where the exemption credits start to phase out, joint (us.md §17.4 [S67], the 2025 figure).
 pub const CA_PHASEOUT_JOINT: &str = "ca_credit_phaseout_joint";
+/// California's exemption credit phase-out thresholds as the FTB last published them, for 2025
+/// (us.md §17.4 [S67]). The built-in 2026 year holds these, and `YearFigures::for_year` indexes
+/// them from 2025 by the pack's rule (§9 Q29).
+pub const CA_PHASEOUT_2025: [(&str, f64); 2] = [(CA_PHASEOUT_SINGLE, 252_203.0), (CA_PHASEOUT_JOINT, 504_411.0)];
 /// What each credit loses for each step of AGI over the start (us.md §17.4 [S67]).
 pub const CA_PHASEOUT_REDUCTION: &str = "ca_credit_phaseout_reduction";
 /// The step of AGI that costs each credit the reduction (us.md §17.4 [S67]).
@@ -235,8 +239,8 @@ pub(crate) fn data_2026() -> Vec<(&'static str, Value)> {
         (CA_CREDIT_PERSONAL_SINGLE, json!(158.0)),
         (CA_CREDIT_PERSONAL_JOINT, json!(316.0)),
         (CA_CREDIT_SENIOR, json!(158.0)),
-        // §17.4 [S67 AGI Limitation Worksheet]: the 2026 thresholds are not published, so the 2025
-        // ones stand (decided, §9 Q29: no estimate).
+        // §17.4 [S67 AGI Limitation Worksheet]: the 2026 thresholds are not published. These are the
+        // 2025 ones, indexed to 2026 when the year's figures are read (decided, §9 Q29).
         (CA_PHASEOUT_SINGLE, json!(252_203.0)),
         (CA_PHASEOUT_JOINT, json!(504_411.0)),
         (CA_PHASEOUT_REDUCTION, json!(6.0)),
@@ -288,7 +292,9 @@ pub(crate) fn sources_2026() -> Vec<Citation> {
     vec![
         sources::s65("2026 Schedules X and Y"),
         sources::s66("2026 standard deduction and exemption credits; 2026 thresholds not yet published"),
-        sources::s67("line 62; AGI Limitation Worksheet (2025 thresholds, the last published)"),
+        sources::s67(
+            "line 62; AGI Limitation Worksheet: thresholds indexed from 2025 by the pack's rule; FTB 2026 figures not yet \n             published",
+        ),
         sources::s68("§601(a)(1)(B)(vii), (c)(1)(B)(vii), (d-5)"),
         sources::s69("§612(c)(3-a)"),
         sources::s70("standard deduction table"),

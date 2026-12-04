@@ -436,7 +436,26 @@ impl YearFigures {
     /// # Errors
     /// No known year, or a known year whose figures don't read.
     pub fn for_year(figs: &FiguresTimeline, tax_year: i32, prices: &PriceCurve) -> Result<Self, Vec<Issue>> {
-        let parse = |year: i32, f: &Figures| Self::parse(&f.data, &format!("figures.{year}"));
+        let parse = |year: i32, f: &Figures| {
+            let mut parsed = Self::parse(&f.data, &format!("figures.{year}"))?;
+            // us.md §17.4, §9 Q29: California's 2026 phase-out thresholds are not published, so the
+            // built-in year holds the last published ones (2025) and they are indexed from 2025 by
+            // the pack's rule, as every later year is. A threshold the user changed is kept.
+            if year == BUILT_IN_YEARS[0] {
+                let factor = match figs.later_years {
+                    LaterYears::Indexed => prices.over_fiscal_years(year - 1, year),
+                    LaterYears::Held => 1.0,
+                };
+                for (name, published) in state_figures::CA_PHASEOUT_2025 {
+                    if let Some(FigureVal::Scalar(v)) = parsed.values.get_mut(name)
+                        && (*v - published).abs() < 1e-9
+                    {
+                        *v = index_to(*v, 0.0, factor);
+                    }
+                }
+            }
+            Ok(parsed)
+        };
         if let Some(f) = figs.known.get(&tax_year) {
             return parse(tax_year, f);
         }
