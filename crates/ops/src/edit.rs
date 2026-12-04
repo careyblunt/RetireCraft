@@ -527,7 +527,7 @@ pub(crate) fn remove_schema(what: &str) -> Value {
 pub fn add_person_schema() -> Value {
     put(
         "person",
-        "The person as stored: id, name, birth (year, month, day) and pack (the pack's facts about them, as `list_kinds` gives them in `person_fields`; checked by the pack).",
+        "The person as stored: id, name, birth (year, month, day) and pack (the pack's facts about them, as `list_kinds` gives them in `person_fields`; checked by the pack once the household has a scenario, §9.2 Pack fields).",
         Some((
             "policy",
             json!({"type": "object", "description": "The retirement month and life expectancy age the person gets in every scenario. Required when the household has scenarios."}),
@@ -538,7 +538,7 @@ pub fn add_person_schema() -> Value {
 pub fn update_person_schema() -> Value {
     put(
         "person",
-        "The person as stored, replacing the one with the same id: id, name, birth and pack (the pack's facts about them, as `list_kinds` gives them in `person_fields`; checked by the pack, which refuses a value it does not take).",
+        "The person as stored, replacing the one with the same id: id, name, birth and pack (the pack's facts about them, as `list_kinds` gives them in `person_fields`; checked by the pack once the household has a scenario, §9.2 Pack fields).",
         None,
     )
 }
