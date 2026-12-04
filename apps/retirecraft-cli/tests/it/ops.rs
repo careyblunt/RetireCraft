@@ -385,6 +385,8 @@ fn figures_check_reads_a_file_and_names_it_in_what_it_finds() {
 
     // The pack the name gives is the file's: another is refused.
     let other = run(&in_root(root.path(), &["figures", "check", "--pack", "uk", &good]), b"");
+    assert_eq!(other.code, 1, "{}", other.err);
+    assert!(other.out.is_empty());
     assert!(other.err.starts_with("error: figures_pack_mismatch: "), "{}", other.err);
     assert_eq!(tree(root.path()), before, "checking a file changes nothing");
 }

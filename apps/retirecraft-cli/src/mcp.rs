@@ -16,8 +16,8 @@
 //!   checks that the change and what it read are what the preview showed, and is no proof the user saw the preview.
 //! - **Paths** (§9.4, AGENTS.md rule 18). The agent paths a tool takes, `import_history`'s `path` and
 //!   `check_figures`' `path` (#135), are opened here through [`Confined`] and their text handed to the operation, as
-//!   `csv` and as `file` with the file's name, so the operation never opens an agent's path. The data folder is `--data-dir`, chosen by whoever starts the server. The server starts no child process
-//!   (RFC-0015 §3).
+//!   `csv` and as `file` with the file's name, so the operation never opens an agent's path. The data folder is
+//!   `--data-dir`, chosen by whoever starts the server. The server starts no child process (RFC-0015 §3).
 
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
