@@ -184,8 +184,9 @@ pub struct ProjectionScreen {
     hosted: bool,
     /// The commands committed edits made, for the shell to take.
     commits: Vec<(&'static str, Value)>,
-    /// What the Overview reads besides the run: the household's people and assumptions, the timeline, the milestones.
-    facts: Option<Facts>,
+    /// What the Overview reads besides the run: the household's people and assumptions, the timeline, the milestones;
+    /// or why the household could not be read. `None` until the first read.
+    facts: Option<Result<Facts, String>>,
     /// Whether the fan shows as a table.
     table: bool,
     /// The warnings panel was asked for, for the shell to open.
@@ -288,6 +289,11 @@ impl ProjectionScreen {
         self.job.is_some()
     }
 
+    /// Whether a run is going and has not finished: one that Cancel would stop.
+    pub fn working(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| !job.handle.is_finished())
+    }
+
     /// How many results, good or failed, the screen has taken since it was made.
     pub fn runs(&self) -> u64 {
         self.runs
@@ -367,7 +373,7 @@ impl ProjectionScreen {
         self.announce_failure = false;
         // The household's facts are read again, for an edit may have changed them; a draft changes only the run.
         if self.draft.is_empty() {
-            self.facts = Facts::read(&self.session, &self.household, &self.scenario).ok();
+            self.facts = Some(Facts::read(&self.session, &self.household, &self.scenario).map_err(|e| e.to_string()));
         }
         let scenario_pack = (!self.draft.is_empty()).then(|| self.merged(self.draft.clone()));
         // `what_if` takes a draft of the pack as a `set_scenario_pack` edit, after the shell's.

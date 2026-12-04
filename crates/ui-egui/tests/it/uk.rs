@@ -73,11 +73,16 @@ pub fn household(living: Option<f64>) -> Value {
 
 /// A session holding the UK household in memory.
 pub fn session(living: Option<f64>) -> Session {
+    session_of(household(living))
+}
+
+/// A session holding `household`, a household's JSON, in memory.
+pub fn session_of(household: Value) -> Session {
     let session = Session::without_store();
-    let held = serde_json::from_value(household(living))
+    let held = serde_json::from_value(household)
         .map_err(|e| e.to_string())
         .and_then(|h| session.hold(h).map_err(|e| e.to_string()));
-    assert!(held.is_ok(), "the UK household is held: {held:?}");
+    assert!(held.is_ok(), "the household is held: {held:?}");
     session
 }
 

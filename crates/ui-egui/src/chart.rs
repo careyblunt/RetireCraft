@@ -61,8 +61,8 @@ pub fn table_toggle(ui: &mut Ui, on: &mut bool) {
     }
 }
 
-/// `data` as a table, at its full height inside the screen's scroll: one Tab stop, the arrow keys move along the rows, and each cell is a node with its column. Two
-/// tables on one screen have different names.
+/// `data` as a table, at its full height inside the screen's scroll: one Tab stop, the arrow keys move along the
+/// rows, and each cell is a node with its column. Two tables on one screen have different names.
 pub fn table(ui: &mut Ui, data: &TableData) {
     let columns: Vec<ColumnSpec> = data
         .headers

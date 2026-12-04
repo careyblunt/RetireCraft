@@ -10,7 +10,7 @@
 
 use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, read};
 use super::screens::View;
-use super::warnings::{Group, ShellWarning, WarningStore};
+use super::warnings::{ShellWarning, WarningStore};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::uncertainty::UncertaintyScreen;
@@ -265,6 +265,13 @@ fn run_key(household: &str, scenario: &str, what_if: bool) -> String {
     format!("{op}/{household}/{scenario}")
 }
 
+/// The key the warnings of a household's scenario's Uncertainty run are kept under: its `monte_carlo` run, or its
+/// `what_if` run in the what-if mode.
+fn uncertainty_key(household: &str, scenario: &str, what_if: bool) -> String {
+    let op = if what_if { what_if::NAME } else { analysis::MONTE_CARLO };
+    format!("{op}/{UNCERTAINTY_RUN}/{household}/{scenario}")
+}
+
 /// An operation's refusal or failure in words: the translated text with the stable code (C2).
 fn error_text(error: &OpError) -> String {
     trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])
@@ -357,15 +364,37 @@ impl ShellModel {
         Some(run_key(self.household()?, self.scenario.as_deref()?, self.what_if()))
     }
 
-    /// The warnings and Issues of the current scenario's latest run, under their headings; `None` when it has not run
-    /// yet, so nothing can be said about its warnings.
-    pub fn current_warnings(&self) -> Option<Vec<(Group, Vec<&ShellWarning>)>> {
-        self.warnings.groups_of(&self.current_run()?)
+    /// The key of the current scenario's Uncertainty run in the current mode; `None` with no household or scenario.
+    fn current_uncertainty_run(&self) -> Option<String> {
+        Some(uncertainty_key(self.household()?, self.scenario.as_deref()?, self.what_if()))
     }
 
-    /// How many warnings and Issues the current scenario's latest run has; `None` when it has not run yet.
+    /// The warnings and Issues of the current scenario's latest runs, each under its heading in words: the
+    /// projection's, then the Uncertainty run's, whose headings name that run. `None` when neither has run yet, so
+    /// nothing can be said about their warnings.
+    pub fn current_warnings(&self) -> Option<Vec<(String, Vec<&ShellWarning>)>> {
+        let projection = self.current_run().and_then(|run| self.warnings.groups_of(&run));
+        let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.groups_of(&run));
+        if projection.is_none() && uncertainty.is_none() {
+            return None;
+        }
+        let mut groups: Vec<(String, Vec<&ShellWarning>)> =
+            projection.unwrap_or_default().into_iter().map(|(group, warnings)| (group.title(), warnings)).collect();
+        groups.extend(uncertainty.unwrap_or_default().into_iter().map(|(group, warnings)| {
+            (trf("Simulated paths on Uncertainty: {group}", &[("group", &group.title())]), warnings)
+        }));
+        Some(groups)
+    }
+
+    /// How many warnings and Issues the current scenario's latest runs have, the projection's and the Uncertainty
+    /// run's; `None` when neither has run yet.
     pub fn warning_count(&self) -> Option<usize> {
-        self.warnings.count_of(&self.current_run()?)
+        let projection = self.current_run().and_then(|run| self.warnings.count_of(&run));
+        let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.count_of(&run));
+        match (projection, uncertainty) {
+            (None, None) => None,
+            (p, u) => Some(p.unwrap_or_default() + u.unwrap_or_default()),
+        }
     }
 
     /// The unsaved-changes question waiting for an answer.
@@ -482,18 +511,26 @@ impl ShellModel {
         self.uncertainty.as_mut().map(|c| &mut c.screen)
     }
 
-    /// Takes the warnings of an Uncertainty run that has landed into the store, under its own run's key (C8). The
-    /// screen announces the run itself.
+    /// Takes an Uncertainty run that has finished, whatever view is shown: its warnings into the store, under the key of
+    /// the mode it ran in (C8), a "N new warnings" toast when some are new, and its announcement.
     fn poll_uncertainty(&mut self) {
         let Some(cached) = &mut self.uncertainty else { return };
+        cached.screen.poll_job();
+        if let Some(text) = cached.screen.take_announcement() {
+            self.announcements.push(text);
+        }
         if cached.screen.running() || cached.screen.runs() == cached.seen {
             return;
         }
         cached.seen = cached.screen.runs();
+        let Some(what_if) = cached.screen.landed().map(|landed| landed.what_if) else { return };
         let found: Vec<ShellWarning> = cached.screen.warnings().iter().map(ShellWarning::of_run).collect();
-        let op = if cached.what_if { what_if::NAME } else { analysis::MONTE_CARLO };
-        let key = format!("{op}/{UNCERTAINTY_RUN}/{}/{}", cached.household, cached.scenario);
-        self.warnings.put(&key, found);
+        let key = uncertainty_key(&cached.household, &cached.scenario, what_if);
+        let new = self.warnings.put(&key, found);
+        if new > 0 {
+            let count = u64::try_from(new).unwrap_or(u64::MAX);
+            self.toast(trn(count, "{n} new warning", "{n} new warnings"), ToastKind::Warnings);
+        }
     }
 
     /// Takes what the projection screen has finished since the last call: its warnings into the store, a "N new
@@ -754,22 +791,23 @@ impl ShellModel {
             Intent::KeepWhatIf => self.keep_what_if(),
             Intent::SetPanel(open) => self.panel = open,
             Intent::CancelRun => {
+                // Only a run that has not finished is cancelled; one that finished is taken at the next poll. Each
+                // screen's run is stopped, and one toast says what stays shown.
+                let mut stopped: Vec<bool> = Vec::new();
                 if let Some(cached) = &mut self.uncertainty
-                    && cached.screen.running()
+                    && cached.screen.working()
                 {
                     cached.screen.cancel();
-                    let text = if cached.screen.landed().is_some() {
-                        tr("The run was cancelled. The last result stays shown.")
-                    } else {
-                        tr("The run was cancelled, so there is no result to show.")
-                    };
-                    self.toast(text.to_owned(), ToastKind::Done);
+                    stopped.push(cached.screen.landed().is_some());
                 }
                 if let Some(cached) = &mut self.cached
-                    && cached.screen.running()
+                    && cached.screen.working()
                 {
                     cached.screen.cancel();
-                    let text = if cached.screen.output().is_some() {
+                    stopped.push(cached.screen.output().is_some());
+                }
+                if !stopped.is_empty() {
+                    let text = if stopped.iter().all(|shown| *shown) {
                         tr("The run was cancelled. The last result stays shown.")
                     } else {
                         tr("The run was cancelled, so there is no result to show.")

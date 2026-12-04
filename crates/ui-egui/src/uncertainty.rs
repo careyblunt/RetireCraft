@@ -32,11 +32,12 @@ use retirecraft_charts::{ChartStyle, Histogram};
 use retirecraft_money::Style;
 use retirecraft_ops::analysis::MONTE_CARLO;
 use retirecraft_ops::project::{
-    Args, BandOut, DEFAULT_PATHS, FiguresOut, Method, Named, Output, RunControl, TaxYear, TextOut, WarningOut,
+    Args, BandOut, DEFAULT_PATHS, FiguresOut, Method, Named, Output, PeriodOut, RunControl, TaxYear, TextOut,
+    WarningOut,
 };
-use retirecraft_ops::{OpError, Session};
+use retirecraft_ops::{OpError, Session, households};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
@@ -118,6 +119,49 @@ pub struct Landed {
     pub output: Output,
     /// `monte_carlo`; `None` in the what-if mode.
     pub monte_carlo: Option<MonteCarloOut>,
+    /// Whether it ran in the what-if mode, on a copy with the held edits.
+    pub what_if: bool,
+    /// Whether the scenario has a spending rule that can cut spending.
+    pub spending_rule: bool,
+}
+
+/// A scenario's spending rule, as `get_household` gives it: only whether there is one is read.
+#[derive(Clone, Debug, Default, Deserialize)]
+enum RuleOut {
+    /// No rule.
+    #[default]
+    None,
+    /// A guardrail, which can cut spending.
+    Guardrail(serde::de::IgnoredAny),
+}
+
+/// A scenario of `get_household`, for its spending rule.
+#[derive(Clone, Debug, Deserialize)]
+struct RuleScenarioOut {
+    id: String,
+    #[serde(default)]
+    spending_rule: RuleOut,
+}
+
+/// The household of `get_household`, for its scenarios' spending rules.
+#[derive(Clone, Debug, Deserialize)]
+struct RuleHouseholdOut {
+    scenarios: Vec<RuleScenarioOut>,
+}
+
+/// `get_household`, for the spending rules.
+#[derive(Clone, Debug, Deserialize)]
+struct RuleGotOut {
+    household: RuleHouseholdOut,
+}
+
+/// Whether `scenario` of `household` has a spending rule: `monte_carlo` reports how often spending was cut but not
+/// whether a rule could cut it.
+fn spending_rule(session: &Session, household: &str, scenario: &str) -> Result<bool, OpError> {
+    let got: RuleGotOut =
+        read(retirecraft_ops::call(session, households::GET_HOUSEHOLD, json!({ "household": household }))?)?;
+    let rule = got.household.scenarios.into_iter().find(|s| s.id == scenario).map(|s| s.spending_rule);
+    Ok(matches!(rule, Some(RuleOut::Guardrail(_))))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -182,9 +226,14 @@ pub struct UncertaintyModel {
     pub spread: Vec<SpreadRow>,
 }
 
-/// Each person's age at period `index`'s start, as "name age".
-fn ages_of(output: &Output, index: usize) -> String {
-    let Some(period) = output.periods.get(index) else { return String::new() };
+/// The single path's period of tax year `tax_year`.
+fn period_of(output: &Output, tax_year: i32) -> Option<&PeriodOut> {
+    output.periods.iter().find(|p| p.tax_year == tax_year)
+}
+
+/// Each person's age at the start of tax year `tax_year`, as "name age"; empty when the single path has no such year.
+fn ages_of(output: &Output, tax_year: i32) -> String {
+    let Some(period) = period_of(output, tax_year) else { return String::new() };
     let ages: Vec<String> = output
         .people
         .iter()
@@ -192,6 +241,14 @@ fn ages_of(output: &Output, index: usize) -> String {
         .map(|(p, age)| trf("{person} {age}", &[("person", &p.name), ("age", &age.to_string())]))
         .collect();
     ages.join(", ")
+}
+
+impl Depletion {
+    /// The bin the most paths first ran short in, the earliest of equals; `None` when none ran short.
+    pub fn fullest(&self) -> Option<usize> {
+        let (at, bin) = self.bins.iter().enumerate().max_by_key(|(i, bin)| (bin.paths, std::cmp::Reverse(*i)))?;
+        (bin.paths > 0).then_some(at)
+    }
 }
 
 impl UncertaintyModel {
@@ -206,17 +263,16 @@ impl UncertaintyModel {
                     paths: r.paths,
                     seed: r.seed,
                     cut_share: r.cut_share,
-                    spending_rule: false,
+                    spending_rule: landed.spending_rule,
                 };
                 let d = &r.diagnostics;
                 let bins = d
                     .depletion_by_tax_year
                     .iter()
-                    .enumerate()
-                    .map(|(i, bin)| DepletionBin {
+                    .map(|bin| DepletionBin {
                         tax_year: bin.label.clone(),
-                        ages: ages_of(output, i),
-                        age: output.periods.get(i).and_then(|p| p.ages.first().copied()),
+                        ages: ages_of(output, bin.tax_year),
+                        age: period_of(output, bin.tax_year).and_then(|p| p.ages.first().copied()),
                         paths: bin.paths,
                     })
                     .collect();
@@ -244,7 +300,7 @@ impl UncertaintyModel {
         };
         let retirement = depletion.as_ref().and_then(|d| d.retirement.clone());
         let spread = spread_rows(output, bands, retirement.as_deref());
-        Some(UncertaintyModel { what_if: landed.monte_carlo.is_none(), gauge, currency, real, depletion, spread })
+        Some(UncertaintyModel { what_if: landed.what_if, gauge, currency, real, depletion, spread })
     }
 }
 
@@ -254,7 +310,7 @@ fn spread_rows(output: &Output, bands: &[BandOut], retirement: Option<&str>) -> 
     let last = bands.len().saturating_sub(1);
     let mut rows = Vec::new();
     for (i, band) in bands.iter().enumerate() {
-        let first_age = output.periods.get(i).and_then(|p| p.ages.first().copied());
+        let first_age = period_of(output, band.tax_year).and_then(|p| p.ages.first().copied());
         let why = if i == 0 {
             Some(tr("start of the plan"))
         } else if retirement == Some(band.label.as_str()) {
@@ -274,7 +330,7 @@ fn spread_rows(output: &Output, bands: &[BandOut], retirement: Option<&str>) -> 
         };
         rows.push(SpreadRow {
             tax_year,
-            ages: ages_of(output, i),
+            ages: ages_of(output, band.tax_year),
             percentiles: [band.p10, band.p25, band.p50, band.p75, band.p90],
         });
     }
@@ -306,14 +362,16 @@ fn run(session: &Session, args: &Args, edits: Option<&[Value]>, control: &RunCon
     if let Some(edits) = edits {
         let args = Args { method: Some(Method::MonteCarlo), ..args.clone() };
         let output = projection::call(session, &args, Some(edits), Some(control))?;
-        return Ok(Landed { output, monte_carlo: None });
+        let spending_rule = output.monte_carlo.as_ref().is_some_and(|mc| mc.spending_rule);
+        return Ok(Landed { output, monte_carlo: None, what_if: true, spending_rule });
     }
     let single = Args { method: Some(Method::Deterministic), paths: None, ..args.clone() };
     let output = projection::call(session, &single, None, None)?;
+    let spending_rule = spending_rule(session, &args.household, &args.scenario)?;
     let request = MonteCarloArgs { household: &args.household, scenario: &args.scenario, paths: args.paths };
     let request = serde_json::to_value(request).map_err(|e| OpError::Internal(e.to_string()))?;
     let monte_carlo = read(retirecraft_ops::call_with(session, MONTE_CARLO, request, Some(control))?)?;
-    Ok(Landed { output, monte_carlo: Some(monte_carlo) })
+    Ok(Landed { output, monte_carlo: Some(monte_carlo), what_if: false, spending_rule })
 }
 
 /// The Uncertainty screen of one scenario of one household.
@@ -338,6 +396,8 @@ pub struct UncertaintyScreen {
     bin: f64,
     /// Whether the histogram shows as a table.
     table: bool,
+    /// What the last run to land is to be announced as, until the shell or the screen says it.
+    said: Option<String>,
 }
 
 impl UncertaintyScreen {
@@ -362,6 +422,7 @@ impl UncertaintyScreen {
             cancelled: false,
             bin: 0.0,
             table: false,
+            said: None,
         };
         screen.start();
         screen
@@ -395,9 +456,44 @@ impl UncertaintyScreen {
         self.failure.as_ref()
     }
 
-    /// Whether a run is going.
+    /// Whether a run is going, or has finished and not yet been taken ([`UncertaintyScreen::poll_job`]).
     pub fn running(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// Whether a run is going and has not finished: one that Cancel would stop.
+    pub fn working(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| !job.handle.is_finished())
+    }
+
+    /// Whether the result shown was run in the other mode than the screen runs in now: of the household as saved in the
+    /// what-if mode, or of a what-if copy outside it.
+    pub fn shows_other_mode(&self) -> bool {
+        self.landed.as_ref().is_some_and(|landed| landed.what_if != self.edits.is_some())
+    }
+
+    /// Takes the run's result if it has finished, with no window needed: the shell calls it every frame, whatever view
+    /// is shown, so a run that finishes behind another view is taken and its warnings stored. Returns whether one was.
+    pub fn poll_job(&mut self) -> bool {
+        if !self.job.as_ref().is_some_and(|job| job.handle.is_finished()) {
+            return false;
+        }
+        let Some(job) = self.job.take() else { return false };
+        self.land(job.handle.join());
+        if !self.cancelled {
+            self.said = Some(match (&self.failure, self.model()) {
+                (None, Some(model)) => {
+                    trf("Simulated paths finished. {result}", &[("result", &overview::gauge_text(&model.gauge))])
+                }
+                _ => tr("The simulated paths could not run.").to_owned(),
+            });
+        }
+        true
+    }
+
+    /// What the last run to land is to be announced as, taken: whoever takes it says it, once.
+    pub fn take_announcement(&mut self) -> Option<String> {
+        self.said.take()
     }
 
     /// How many runs have landed since the screen was made.
@@ -469,10 +565,12 @@ impl UncertaintyScreen {
         self.cancelled = false;
         match joined {
             Ok(Ok(landed)) => {
-                let last = landed.output.periods.len().saturating_sub(1) as f64;
-                self.bin = self.bin.clamp(0.0, last);
                 self.landed = Some(landed);
                 self.failure = None;
+                // The slider starts on the bin the most paths ran short in, which the chart's name speaks of too.
+                let depletion = self.model().and_then(|m| m.depletion);
+                let fullest = depletion.as_ref().and_then(Depletion::fullest).unwrap_or_default();
+                self.bin = fullest as f64;
             }
             // A cancelled run is no failure: the result before it stays, as it was.
             Ok(Err(OpError::Cancelled)) => self.cancelled = true,
@@ -485,26 +583,14 @@ impl UncertaintyScreen {
         }
     }
 
-    /// Takes the run's result if it has finished, and says so (C3). Asks for frames while it goes.
+    /// Takes the run's result if it has finished, and says so unless the shell already has (C3). Asks for frames while
+    /// it goes.
     fn poll(&mut self, ctx: &Context) {
-        let finished = self.job.as_ref().is_some_and(|job| job.handle.is_finished());
-        if !finished {
-            if self.job.is_some() {
-                ctx.request_repaint_after(PROGRESS_REPAINT);
-            }
-            return;
+        self.poll_job();
+        if self.job.is_some() {
+            ctx.request_repaint_after(PROGRESS_REPAINT);
         }
-        if let Some(job) = self.job.take() {
-            self.land(job.handle.join());
-            if self.cancelled {
-                return;
-            }
-            let text = match (&self.failure, self.model()) {
-                (None, Some(model)) => {
-                    trf("Simulated paths finished. {result}", &[("result", &overview::gauge_text(&model.gauge))])
-                }
-                _ => tr("The simulated paths could not run.").to_owned(),
-            };
+        if let Some(text) = self.take_announcement() {
             announce(ctx, &text, Politeness::Polite);
         }
     }
@@ -526,7 +612,15 @@ impl UncertaintyScreen {
                 if output.household.sample {
                     Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
                 }
-                if landed.monte_carlo.is_none() {
+                if self.shows_other_mode() {
+                    // A result of the other mode stays only until its rerun lands; it says whose it is.
+                    let text = if landed.what_if {
+                        tr("This result is of the what-if copy, not of the household as saved: the household's own run has given no result yet.")
+                    } else {
+                        tr("This result is of the household as saved, not of the what-if copy: the what-if run has given no result yet.")
+                    };
+                    Notice::new(Tone::Warn, text).show(ui);
+                } else if landed.what_if {
                     Notice::new(
                         Tone::Info,
                         tr("What-if result: the held edits are applied to a copy of the household. Nothing is saved."),
@@ -580,9 +674,8 @@ impl UncertaintyScreen {
 
 /// The histogram's numbers as a sentence, for its accessibility node.
 fn histogram_summary(heading: &str, depletion: &Depletion) -> String {
-    let fullest = depletion.bins.iter().enumerate().max_by_key(|(i, bin)| (bin.paths, std::cmp::Reverse(*i)));
-    let summary = match fullest {
-        Some((_, bin)) => trf(
+    let summary = match depletion.fullest().and_then(|at| depletion.bins.get(at)) {
+        Some(bin) => trf(
             "{failed} paths ran short. The most did so first in tax year {year} ({ages}): {n} paths.",
             &[
                 ("failed", &integer(u64::from(depletion.failed))),
@@ -680,6 +773,32 @@ fn show_depletion(ui: &mut Ui, model: &UncertaintyModel, bin: &mut f64, as_table
     Text::new(readout).show(ui);
 }
 
+/// The early and late failures in words. They are counted from the first retirement, so with nobody retiring within
+/// the plan they are not defined, and no count is given (the engine leaves both at 0 then).
+pub fn failures_text(d: &Depletion) -> String {
+    if d.failed == 0 {
+        return tr("No simulated path ran short.").to_owned();
+    }
+    let failed = integer(u64::from(d.failed));
+    let Some(year) = &d.retirement else {
+        return trf(
+            "{failed} paths ran short. Nobody retires within the plan, so they are not split into early and late failures: that split is counted from the first retirement.",
+            &[("failed", &failed)],
+        );
+    };
+    let window = trn(u64::from(d.window_years), "{n} year", "{n} years");
+    trf(
+        "Of the {failed} paths that ran short, {early} did so before the first retirement or within {window} of it (from tax year {year}), and {late} later.",
+        &[
+            ("failed", &failed),
+            ("early", &integer(u64::from(d.early))),
+            ("window", &window),
+            ("year", year),
+            ("late", &integer(u64::from(d.late))),
+        ],
+    )
+}
+
 /// The early and late failures: how many of the paths that ran short did so soon after the first retirement.
 fn show_failures(ui: &mut Ui, model: &UncertaintyModel) {
     Text::new(tr("Early and late failures")).role(TypeRole::Heading).show(ui);
@@ -689,32 +808,10 @@ fn show_failures(ui: &mut Ui, model: &UncertaintyModel) {
             .show(ui);
         return;
     };
+    Text::new(failures_text(d)).show(ui);
     if d.failed == 0 {
-        Text::new(tr("No simulated path ran short.")).show(ui);
         return;
     }
-    let window = trn(u64::from(d.window_years), "{n} year", "{n} years");
-    let text = match &d.retirement {
-        Some(year) => trf(
-            "Of the {failed} paths that ran short, {early} did so before the first retirement or within {window} of it (from tax year {year}), and {late} later.",
-            &[
-                ("failed", &integer(u64::from(d.failed))),
-                ("early", &integer(u64::from(d.early))),
-                ("window", &window),
-                ("year", year),
-                ("late", &integer(u64::from(d.late))),
-            ],
-        ),
-        None => trf(
-            "Nobody retires within the plan. Of the {failed} paths that ran short, {early} did so early and {late} later.",
-            &[
-                ("failed", &integer(u64::from(d.failed))),
-                ("early", &integer(u64::from(d.early))),
-                ("late", &integer(u64::from(d.late))),
-            ],
-        ),
-    };
-    Text::new(text).show(ui);
     Text::new(tr(
         "Each year's returns are drawn on their own, so a run of bad years in a row is rarer here than in history; a back-test replays the years that happened.",
     ))

@@ -562,10 +562,7 @@ impl Shell {
     /// and data until gap 34's sentences exist.
     fn panel(&mut self, ui: &mut Ui) {
         let groups: Option<Vec<(String, Vec<String>)>> = self.model.current_warnings().map(|groups| {
-            groups
-                .into_iter()
-                .map(|(group, warnings)| (group.title(), warnings.iter().map(|w| w.text()).collect()))
-                .collect()
+            groups.into_iter().map(|(title, warnings)| (title, warnings.iter().map(|w| w.text()).collect())).collect()
         });
         // Kept until the panel's real run has drawn: a slot sized by its content is measured first.
         let take_focus = self.keep.focus_panel;

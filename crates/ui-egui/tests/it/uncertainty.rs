@@ -14,7 +14,8 @@ use retirecraft_ops::{Session, sample};
 use retirecraft_ui::UncertaintyScreen;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::shell::results::read;
-use retirecraft_ui::uncertainty::MonteCarloOut;
+use retirecraft_ui::shell::{Intent, ShellModel, Source, View};
+use retirecraft_ui::uncertainty::{Depletion, DepletionBin, MonteCarloOut, failures_text};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -92,7 +93,10 @@ fn the_screen_names_its_charts_and_tables_and_says_what_is_not_built() {
 
 #[test]
 fn the_keyboard_steps_the_histogram_and_each_step_is_spoken() {
-    let (mut window, _) = window();
+    let (mut window, screen) = window();
+    let depletion = screen.borrow().model().and_then(|m| m.depletion);
+    let fullest = depletion.as_ref().and_then(|d| d.fullest().and_then(|at| d.bins.get(at)).cloned());
+    let Some(fullest) = fullest else { panic!("the stretched household has paths that ran short") };
     let focused = |window: &Fixture| {
         let tree = window.tree();
         (tree.name_of(tree.focused_key()).map(str::to_owned), tree.value_of(tree.focused_key()).map(str::to_owned))
@@ -106,6 +110,11 @@ fn the_keyboard_steps_the_histogram_and_each_step_is_spoken() {
     let (name, before) = focused(&window);
     assert!(name.is_some_and(|n| n.starts_with("Tax year of the first shortfall")), "Tab reaches the slider");
     assert!(before.as_deref().is_some_and(|v| v.contains("paths that ran short")), "{before:?}");
+    let start = format!("Tax year {} (", fullest.tax_year);
+    assert!(
+        before.as_deref().is_some_and(|v| v.starts_with(&start)),
+        "the slider starts on the fullest bin, not on an empty first one: {before:?}"
+    );
     window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
     assert_ne!(focused(&window).1, before, "a step to the next tax year changes what is spoken");
 }
@@ -131,4 +140,72 @@ fn a_finished_run_is_announced() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert!(said.iter().any(|s| s.starts_with("Simulated paths finished")), "{said:?}");
+}
+
+#[test]
+fn early_and_late_failures_are_not_split_when_nobody_retires_within_the_plan() {
+    set_lang(craft::i18n::Lang::EN);
+    let bins = vec![DepletionBin { tax_year: "2050".to_owned(), ages: String::new(), age: None, paths: 7 }];
+    let depletion = Depletion { bins, failed: 7, early: 0, late: 0, window_years: 5, retirement: None };
+    let text = failures_text(&depletion);
+    assert!(text.contains("Nobody retires"), "{text}");
+    assert!(!text.contains("0 did so") && !text.contains(" 0 "), "no count of an undefined split: {text}");
+}
+
+// The run in the shell (C3, C8).
+
+/// The stored UK household open in a shell, with its savings stretched so some paths run short.
+fn shell() -> std::io::Result<(tempfile::TempDir, ShellModel)> {
+    set_lang(craft::i18n::Lang::EN);
+    let (dir, sessions) = uk::stored(Some(STRETCHED))?;
+    let mut model = ShellModel::new(sessions);
+    model.apply(Intent::Open(Source::Stored(uk::ID.to_owned())));
+    Ok((dir, model))
+}
+
+/// Waits until the shell's Uncertainty run has finished, without taking it.
+fn finish(model: &mut ShellModel) {
+    for _ in 0..6000 {
+        if model.uncertainty().is_some_and(|s| !s.working()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_run_that_finishes_behind_another_view_is_taken_and_cancel_then_says_nothing() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    model.apply(Intent::Show(View::CashFlow));
+    finish(&mut model);
+    let _ = model.take_toasts();
+    model.apply(Intent::CancelRun);
+    let toasts: Vec<String> = model.take_toasts().into_iter().map(|t| t.text).collect();
+    assert!(!toasts.iter().any(|t| t.contains("cancelled")), "a finished run is not called cancelled: {toasts:?}");
+    model.poll();
+    assert_eq!(model.status().progress, None, "the finished run no longer shows as going");
+    assert!(model.warning_count().is_some(), "its warnings are stored and counted, on whatever view");
+    assert!(model.uncertainty().is_some_and(|s| s.model().is_some() && !s.cancelled()), "and its result is shown");
+}
+
+#[test]
+fn a_saved_result_under_the_what_if_mode_says_whose_it_is_and_its_warnings_keep_their_own_key() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    screen.wait();
+    model.poll();
+    model.apply(Intent::SetWhatIf(true));
+    // The what-if run is stopped before it gives a result: the household's own stays shown.
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    // The longest run there is, cancelled at once: it can't finish first.
+    screen.set_paths(MAX_PATHS);
+    screen.cancel();
+    screen.wait();
+    assert!(screen.shows_other_mode(), "the result shown is of the household as saved, and says so");
+    assert!(screen.model().is_some_and(|m| !m.what_if));
+    model.poll();
+    assert_eq!(model.warning_count(), None, "no what-if warnings are claimed from the saved run");
 }

@@ -60,6 +60,25 @@ fn key_dates_are_in_date_order_and_carry_the_pack_s_milestones_and_the_retiremen
     assert!(!model.timeline_left_out);
 }
 
+#[test]
+fn a_fixed_rate_account_keeps_the_key_dates_and_the_assumptions_and_is_on_the_card() {
+    let mut household = uk::household(None);
+    let account = household.pointer_mut("/accounts/0/allocation");
+    assert!(account.is_some(), "the household has an account with an allocation");
+    if let Some(allocation) = account {
+        *allocation = json!({ "FixedRate": 0.03 });
+    }
+    let screen = screen(uk::session_of(household));
+    let Some(model) = screen.overview() else { panic!("a result") };
+    assert!(model.unread.is_empty(), "everything was read: {:?}", model.unread);
+    let texts: Vec<&str> = model.key_dates.iter().map(|d| d.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("retires")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("State Pension age")), "{texts:?}");
+    let names: Vec<&str> = model.assumptions.iter().map(|(name, _)| name.as_str()).collect();
+    assert!(names.contains(&"Fixed rate"), "the fixed rate is on the card: {names:?}");
+    assert!(names.contains(&"Inflation"), "and the scenario's assumptions with it: {names:?}");
+}
+
 /// Opens the stored UK household in a shell, in the what-if mode, with a held edit that lowers every return.
 fn what_if_shell() -> Result<(tempfile::TempDir, ShellModel, Vec<Value>), std::io::Error> {
     set_lang(craft::i18n::Lang::EN);
@@ -144,7 +163,10 @@ fn the_uk_overview_names_every_part_and_the_runtime_finds_nothing_wrong() {
     let (window, _) = window(uk::session(None));
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let images = names(&window, AccessRole::Image);
-    assert!(images.iter().any(|n| n.starts_with("Gauge: ") && n.contains('%')), "the gauge says its share: {images:?}");
+    assert!(
+        images.iter().any(|n| n.starts_with("Simulated paths that last: ") && n.contains('%')),
+        "the gauge's name starts with its visible heading and says its share: {images:?}"
+    );
     let labels = names(&window, AccessRole::Label);
     for heading in ["Simulated paths that last", "Key ages and dates", "Top warnings", "Assumptions used"] {
         assert!(labels.iter().any(|l| l == heading), "{heading}: {labels:?}");

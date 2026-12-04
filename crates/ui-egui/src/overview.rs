@@ -65,8 +65,8 @@ pub struct ItemFacts {
     pub name: String,
 }
 
-/// The allocation an account's returns follow (docs/07 §7.5).
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+/// The allocation an account's returns follow (docs/07 §7.5): one of the five tiers, or a fixed rate.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub enum Allocation {
     /// The most in stocks.
     VeryAggressive,
@@ -78,17 +78,32 @@ pub enum Allocation {
     Conservative,
     /// The most in bonds.
     VeryConservative,
+    /// A fixed yearly rate, as a fraction, with no spread.
+    FixedRate(f64),
 }
 
 impl Allocation {
-    /// Its name in words.
-    pub fn name(self) -> &'static str {
+    /// The card's line for it: its name, and its returns under `a`.
+    fn line(self, a: &AssumptionsFacts) -> (String, String) {
+        let tier = |name: &str, mean: f64, spread: f64| {
+            (
+                trf("{allocation} returns", &[("allocation", name)]),
+                trf(
+                    "{mean} a year on average, with a yearly spread of {spread}",
+                    &[("mean", &rate(mean)), ("spread", &rate(spread))],
+                ),
+            )
+        };
+        let (r, v) = (&a.returns, &a.volatility);
         match self {
-            Allocation::VeryAggressive => tr("Very aggressive"),
-            Allocation::Aggressive => tr("Aggressive"),
-            Allocation::Moderate => tr("Moderate"),
-            Allocation::Conservative => tr("Conservative"),
-            Allocation::VeryConservative => tr("Very conservative"),
+            Allocation::VeryAggressive => tier(tr("Very aggressive"), r.very_aggressive, v.very_aggressive),
+            Allocation::Aggressive => tier(tr("Aggressive"), r.aggressive, v.aggressive),
+            Allocation::Moderate => tier(tr("Moderate"), r.moderate, v.moderate),
+            Allocation::Conservative => tier(tr("Conservative"), r.conservative, v.conservative),
+            Allocation::VeryConservative => tier(tr("Very conservative"), r.very_conservative, v.very_conservative),
+            Allocation::FixedRate(fixed) => {
+                (tr("Fixed rate").to_owned(), trf("{rate} a year, with no spread", &[("rate", &rate(fixed))]))
+            }
         }
     }
 }
@@ -106,19 +121,6 @@ pub struct Rates {
     pub conservative: f64,
     /// The very conservative allocation's.
     pub very_conservative: f64,
-}
-
-impl Rates {
-    /// The rate of `allocation`.
-    pub fn of(&self, allocation: Allocation) -> f64 {
-        match allocation {
-            Allocation::VeryAggressive => self.very_aggressive,
-            Allocation::Aggressive => self.aggressive,
-            Allocation::Moderate => self.moderate,
-            Allocation::Conservative => self.conservative,
-            Allocation::VeryConservative => self.very_conservative,
-        }
-    }
 }
 
 /// The shape of the yearly returns' distribution.
@@ -281,27 +283,36 @@ pub struct Facts {
     pub milestones: Vec<MilestoneOut>,
     /// The scenario the facts are of.
     pub scenario: String,
+    /// Why the timeline or the milestones could not be read, each an error in words; empty when both were.
+    pub unread: Vec<String>,
 }
 
 impl Facts {
     /// Reads the facts of `scenario` of `household` through the operations.
     ///
     /// # Errors
-    /// The household can't be read. A timeline or milestones that can't be read (a plan the pack refuses) leave theirs
-    /// empty: the run says why.
+    /// The household can't be read, or its result is not the shape the screen reads (C2). A timeline or milestones
+    /// that can't be read leave theirs empty, with the reason in [`Facts::unread`].
     pub fn read(session: &Session, household: &str, scenario: &str) -> Result<Facts, OpError> {
         let got: Got =
             read(retirecraft_ops::call(session, households::GET_HOUSEHOLD, json!({ "household": household }))?)?;
         let of = json!({ "household": household, "scenario": scenario });
+        let mut unread = Vec::new();
         let timeline = retirecraft_ops::call(session, queries::LIST_TIMELINE, of.clone())
             .and_then(read::<TimelineOut>)
             .map(|t| t.entries)
-            .unwrap_or_default();
+            .unwrap_or_else(|e| {
+                unread.push(trf("The timeline could not be read: {error}", &[("error", &e.to_string())]));
+                Vec::new()
+            });
         let milestones = retirecraft_ops::call(session, queries::LIST_MILESTONES, of)
             .and_then(read::<MilestonesOut>)
             .map(|m| m.milestones)
-            .unwrap_or_default();
-        Ok(Facts { household: got.household, timeline, milestones, scenario: scenario.to_owned() })
+            .unwrap_or_else(|e| {
+                unread.push(trf("The pack's milestones could not be read: {error}", &[("error", &e.to_string())]));
+                Vec::new()
+            });
+        Ok(Facts { household: got.household, timeline, milestones, scenario: scenario.to_owned(), unread })
     }
 }
 
@@ -364,8 +375,10 @@ pub struct OverviewModel {
     pub warning_total: usize,
     /// The assumptions used, each a name and its value.
     pub assumptions: Vec<(String, String)>,
-    /// Whether the card's inflation and returns are the household's as saved while the result is a what-if.
+    /// Whether the card's lines below the simulated paths are the household's as saved while the result is a what-if.
     pub assumptions_as_saved: bool,
+    /// What could not be read for the screen, each an error in words: the household, the timeline or the milestones.
+    pub unread: Vec<String>,
 }
 
 /// A month from `YYYY-MM`.
@@ -379,10 +392,12 @@ fn age_in(birth: Birth, month: Month) -> i32 {
     month.year - birth.year - i32::from(month.month < birth.month)
 }
 
-/// Each living person's age in `month`, as "name age".
-fn ages_at(people: &[PersonFacts], month: Month) -> String {
+/// Each person's age in `month`, as "name age", for everyone born by then and not past the life expectancy the
+/// scenario sets (`ends`, each person's id and the month of the timeline's entry for it).
+fn ages_at(people: &[PersonFacts], ends: &[(&str, Month)], month: Month) -> String {
     let ages: Vec<String> = people
         .iter()
+        .filter(|p| !ends.iter().any(|(id, end)| *id == p.id && *end < month))
         .map(|p| (p, age_in(p.birth, month)))
         .filter(|(_, age)| *age >= 0)
         .map(|(p, age)| trf("{person} {age}", &[("person", &p.name), ("age", &age.to_string())]))
@@ -402,9 +417,17 @@ fn period_ages(output: &Output, period: &PeriodOut) -> String {
 }
 
 impl OverviewModel {
-    /// The Overview of `output`. `facts` add the timeline's dates and the assumptions; `edited` says the result is not
-    /// of the household as saved (a what-if, or a draft), so the timeline's dates, which are, are left out.
-    pub fn of(output: &Output, facts: Option<&Facts>, edited: bool) -> OverviewModel {
+    /// The Overview of `output`. `facts` add the timeline's dates and the assumptions, or say why they could not be
+    /// read; `edited` says the result is not of the household as saved (a what-if, or a draft), so the timeline's
+    /// dates, which are, are left out.
+    pub fn of(output: &Output, facts: Option<&Result<Facts, String>>, edited: bool) -> OverviewModel {
+        let (facts, unread) = match facts {
+            Some(Ok(facts)) => (Some(facts), facts.unread.clone()),
+            Some(Err(error)) => {
+                (None, vec![trf("The household's details could not be read: {error}", &[("error", error)])])
+            }
+            None => (None, Vec::new()),
+        };
         let gauge = match (&output.method, &output.monte_carlo) {
             (Method::MonteCarlo, Some(mc)) => Some(Gauge {
                 success_rate: mc.success_rate.clamp(0.0, 1.0),
@@ -426,6 +449,7 @@ impl OverviewModel {
             warning_total,
             assumptions: assumptions(output, facts),
             assumptions_as_saved: edited && facts.is_some(),
+            unread,
         }
     }
 }
@@ -474,6 +498,9 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
             };
             let person =
                 |id: &str| people.iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.name.clone());
+            let ends: Vec<(&str, Month)> =
+                facts.timeline.iter().filter_map(|e| e.item.death.as_deref().map(|id| (id, e.when))).collect();
+            let ages_at = |month: Month| ages_at(people, &ends, month);
             for entry in &facts.timeline {
                 let i = &entry.item;
                 let text = if let Some(id) = &i.retirement {
@@ -487,14 +514,14 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
                 } else {
                     continue;
                 };
-                dates.push(KeyDate { month: entry.when, text, ages: ages_at(people, entry.when) });
+                dates.push(KeyDate { month: entry.when, text, ages: ages_at(entry.when) });
             }
             for milestone in &facts.milestones {
                 let mut text = label_text(&milestone.label, &output.currency);
                 if people.len() > 1 {
                     text = trf("{person}: {milestone}", &[("person", &person(&milestone.who)), ("milestone", &text)]);
                 }
-                dates.push(KeyDate { month: milestone.when, text, ages: ages_at(people, milestone.when) });
+                dates.push(KeyDate { month: milestone.when, text, ages: ages_at(milestone.when) });
             }
         }
         None => {
@@ -537,13 +564,7 @@ fn assumptions(output: &Output, facts: Option<&Facts>) -> Vec<(String, String)> 
         }
     }
     for allocation in used {
-        lines.push((
-            trf("{allocation} returns", &[("allocation", allocation.name())]),
-            trf(
-                "{mean} a year on average, with a yearly spread of {spread}",
-                &[("mean", &rate(a.returns.of(allocation))), ("spread", &rate(a.volatility.of(allocation)))],
-            ),
-        ));
+        lines.push(allocation.line(a));
     }
     let shape = match a.shape {
         Shape::LogNormal => tr("log-normal"),
@@ -601,7 +622,8 @@ pub fn show_gauge(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
     let label = tr("Paths that last");
     let share = gauge.success_rate * 100.0;
     Picture::painter(
-        trf("Gauge: {text}", &[("text", &text)]),
+        // The name starts with the heading the reader sees above it (rule 21), then the share.
+        trf("Simulated paths that last: {text}", &[("text", &text)]),
         ThumbAspect::new(10, 1),
         move |cx: &ContentPainterCx<'_>, rect| {
             let style = ChartStyle::from_tokens(cx.style_cx().tokens);
@@ -799,15 +821,14 @@ pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
             Text::new(line).show(ui);
         }
     });
-    if model.timeline_left_out {
-        let text = if model.what_if {
-            tr(
-                "Retirements, entitlements and the pack's milestones are not listed for this result yet: their dates are read from the household as saved, and this result is not of it.",
-            )
-        } else {
-            tr("Retirements, entitlements and the pack's milestones could not be read for this scenario.")
-        };
+    if model.timeline_left_out && model.what_if {
+        let text = tr(
+            "Retirements, entitlements and the pack's milestones are not listed for this result yet: their dates are read from the household as saved, and this result is not of it.",
+        );
         Text::new(text).shade(Shade::Muted).show(ui);
+    }
+    for error in &model.unread {
+        Text::new(error.clone()).shade(Shade::Muted).show(ui);
     }
 }
 
@@ -851,7 +872,9 @@ pub fn show_assumptions(ui: &mut Ui, model: &OverviewModel) {
         }
     });
     if model.assumptions_as_saved {
-        Text::new(tr("Inflation and returns are shown as saved: a what-if edit to them is not shown on this card."))
+        Text::new(tr(
+            "Every line after the simulated paths is read from the household as saved: inflation, the returns of the accounts' allocations, their shape, the single path's rate and the correlation. A what-if edit to any of them is not shown on this card.",
+        ))
             .shade(Shade::Muted)
             .show(ui);
     }
