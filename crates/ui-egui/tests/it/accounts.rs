@@ -208,6 +208,26 @@ fn in_the_what_if_mode_an_edit_is_held_shown_and_never_saved() {
     assert!(!shell.unsaved());
 }
 
+#[test]
+fn in_the_what_if_mode_an_edit_the_copy_refuses_is_not_held_and_not_announced_as_done() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    shell.apply(Intent::SetWhatIf(true));
+    let mut model = screen(&shell);
+    let pension = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").cloned().expect("a workplace pension");
+    // An ISA has no relief method: the pension's pack facts don't fit the new kind, so the edit is refused.
+    let mut changed = pension.clone();
+    changed.kind = "uk.isa".to_owned();
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::Update(changed));
+    assert!(shell.what_if_edits().is_empty(), "the refused edit is not held");
+    assert!(model.problem().is_some(), "the screen says why");
+    assert!(model.take_said().is_empty(), "nothing is announced as done");
+    // A later edit is still held and shown: the refused one did not block the replay.
+    add(&mut model, &mut shell, "Later savings", 100.0).expect("a later edit is taken");
+    assert_eq!(shell.what_if_edits().len(), 1);
+    assert!(names(&model).contains(&"Later savings".to_owned()));
+}
+
 /// The shell over the UK household, showing `view`, in a window drawn for a few frames.
 pub fn window(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
@@ -263,4 +283,26 @@ fn the_keyboard_opens_the_add_form_and_cancel_gives_the_focus_back() {
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the account").is_none(), "Cancel closes the form");
     assert!(focused_name(&window).starts_with("Add an account"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn the_removal_question_asks_again_after_it_was_answered_and_gives_the_focus_back() {
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    let reached = tab_to(&mut window, "Remove the account");
+    assert!(focused_name(&window).starts_with("Remove the account"), "Tab reaches Remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Escape keeps the account and closes the question");
+    assert!(focused_name(&window).starts_with("Remove the account"), "after Escape: {}", focused_name(&window));
+
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let keep = window.by_label("Keep it");
+    assert!(keep.is_some(), "the question is asked again");
+    if let Some(keep) = keep {
+        window.click(&keep).idle(4);
+    }
+    assert!(window.by_label("Keep it").is_none(), "Keep it closes the question");
+    assert!(focused_name(&window).starts_with("Remove the account"), "after Keep it: {}", focused_name(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was removed");
 }

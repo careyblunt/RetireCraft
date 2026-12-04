@@ -5,8 +5,8 @@ use super::accounts::{AccountDraft, AccountsIntent, AccountsModel, BalanceDraft,
 use super::common::money;
 use super::data::{AccountItem, Allocation, Role};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, data_table, field_key, month_field, number_field,
-    pack_form, reading_notices, removal_question, series_chart, text_field,
+    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, data_table, field_key, form, month_field,
+    number_field, pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field,
 };
 use crate::i18n::{tr, trf};
 use crate::shell::ShellModel;
@@ -29,12 +29,27 @@ pub struct AccountsScreen {
     /// The view model.
     pub model: AccountsModel,
     buffers: Buffers,
-    /// The control the focus goes back to when the removal question closes.
-    remove_button: Option<Id>,
-    /// The "Add an account" button, which the focus goes back to when its form closes.
-    add_button: Option<Id>,
-    /// Where the focus is to go next pass.
-    focus_next: Option<Id>,
+    /// Where the focus goes back to once the next pass has drawn: a question or a form closed.
+    focus_back: Option<Back>,
+}
+
+/// The control the focus goes back to when a question or a form closes (C9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Back {
+    /// The remove button of the item shown, or the add button when no item is left to show.
+    Remove,
+    /// The add button.
+    Add,
+}
+
+impl Back {
+    /// The control to focus among those a pass drew.
+    pub(super) fn target(self, remove: Option<Id>, add: Option<Id>) -> Option<Id> {
+        match self {
+            Back::Remove => remove.or(add),
+            Back::Add => add,
+        }
+    }
 }
 
 /// The tiers an account's money can be invested at, as the form offers them.
@@ -84,6 +99,7 @@ impl Tier {
 }
 
 /// What the account's settings form committed.
+#[derive(Default)]
 struct Settings {
     name: Option<String>,
     owner: Option<String>,
@@ -101,6 +117,9 @@ struct Shape<'a> {
     allocation: Allocation,
     fee: f64,
     pack: &'a Value,
+    /// An account that exists, rather than a new account's draft: its name may not be emptied, and its kind is
+    /// shown, not changed.
+    existing: bool,
 }
 
 /// The settings every account has, and its kind's own facts: the same form for a new account and for one shown. Each
@@ -119,24 +138,38 @@ fn settings_form(
     let kinds: Vec<Entry<String>> =
         model.kinds().iter().map(|k| Entry::new(k.id.clone(), model.kind_name(&k.id))).collect();
     let currency = model.currency().to_owned();
-    let name = text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name);
+    let name = if shape.existing {
+        required_text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name)
+    } else {
+        text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name)
+    };
     let owner = choice(ui, tr("Owner"), shape.owner.to_owned(), &people);
-    let kind = choice(ui, tr("Kind"), shape.kind.to_owned(), &kinds);
+    let kind = if shape.existing {
+        // The kind's facts and every scenario's policy for the account belong to its kind, so a new kind is a new
+        // account (rule 15: said, not offered and then refused).
+        Text::new(trf("Kind: {kind}", &[("kind", &model.kind_name(shape.kind))])).show(ui);
+        Text::new(tr("To change the kind, remove the account and add it again.")).shade(Shade::Muted).show(ui);
+        None
+    } else {
+        choice(ui, tr("Kind"), shape.kind.to_owned(), &kinds)
+    };
     let tier = choice(ui, tr("Invested as"), Tier::of(shape.allocation), &Tier::entries());
     let mut allocation = tier.map(|t| t.allocation(0.0));
     if let Allocation::FixedRate(rate) = shape.allocation {
         let key = field_key(prefix, 2);
-        let input =
-            NumberInput::new(tr("Fixed yearly rate"), &key, Some(rate), Number::Percent).range(Some(-1.0), Some(1.0));
-        if let Some(rate) = number_field(ui, buffers, input) {
-            allocation = Some(Allocation::FixedRate(rate.unwrap_or(0.0)));
+        let input = NumberInput::new(tr("Fixed yearly rate"), &key, Some(rate), Number::Percent)
+            .range(Some(-1.0), Some(1.0))
+            .required();
+        if let Some(Some(rate)) = number_field(ui, buffers, input) {
+            allocation = Some(Allocation::FixedRate(rate));
         }
     }
     let key = field_key(prefix, 3);
     let input = NumberInput::new(tr("Yearly fee"), &key, Some(shape.fee), Number::Percent)
         .range(Some(0.0), Some(1.0))
-        .help(tr("The yearly charge, as a share of the balance."));
-    let fee = number_field(ui, buffers, input).map(|fee| fee.unwrap_or(0.0));
+        .help(tr("The yearly charge, as a share of the balance."))
+        .required();
+    let fee = number_field(ui, buffers, input).flatten();
     let fields = model.kind(shape.kind).map(|k| k.fields.clone()).unwrap_or_default();
     let pack = pack_form(ui, &field_key(prefix, 4), &fields, shape.pack, buffers, &currency);
     Settings { name, owner, kind, allocation, fee, pack }
@@ -148,20 +181,16 @@ impl AccountsScreen {
         self.model.refresh(shell);
         self.buffers.sync(self.model.revision());
         let ctx = ui.ctx().clone();
-        if let Some(id) = self.focus_next.take() {
-            focus::request(&ctx, FocusTarget::Id(id));
-        }
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
             self.page(ui, shell, &mut out);
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        if drawn.add_button.is_some() {
-            self.add_button = drawn.add_button;
-        }
-        if drawn.remove_button.is_some() {
-            self.remove_button = drawn.remove_button;
+        // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
+        // it, or to the add button when the item it was on is gone (C9).
+        if let Some(id) = self.focus_back.take().and_then(|back| back.target(drawn.remove_button, drawn.add_button)) {
+            focus::request(&ctx, FocusTarget::Id(id));
         }
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CancelRemove | AccountsIntent::ConfirmRemove));
@@ -169,17 +198,16 @@ impl AccountsScreen {
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
-        // The question and the form closed: the focus goes back to the control that opened them (C9).
         if closes_dialog {
-            self.focus_next = self.remove_button.or(self.add_button);
+            self.focus_back = Some(Back::Remove);
         }
         if closes_form && self.model.new_account().is_none() {
-            self.focus_next = self.add_button;
+            self.focus_back = Some(Back::Add);
         }
         for text in self.model.take_said() {
             announce(&ctx, &text, Politeness::Polite);
         }
-        if self.focus_next.is_some() {
+        if self.focus_back.is_some() {
             ctx.request_repaint();
         }
     }
@@ -290,66 +318,75 @@ impl AccountsScreen {
 
     fn add_form(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let Some(draft) = self.model.new_account().cloned() else { return };
-        Text::new(tr("New account")).role(TypeRole::Heading).show(ui);
-        let mut next = draft.clone();
-        let pack = Value::Object(draft.pack.clone());
-        let shape = Shape {
-            name: &draft.name,
-            owner: &draft.owner,
-            kind: &draft.kind,
-            allocation: draft.allocation,
-            fee: draft.fee,
-            pack: &pack,
-        };
-        let settings = settings_form(ui, &self.model, &mut self.buffers, NEW, &shape);
-        apply_to_draft(&mut next, settings);
-        let currency = self.model.currency().to_owned();
-        let key = field_key(NEW, 5);
-        let input = NumberInput::new(tr("Balance"), &key, draft.balance, Number::Money(&currency))
-            .help(tr("Optional: the balance to record with the account."));
-        if let Some(balance) = number_field(ui, &mut self.buffers, input) {
-            next.balance = balance;
-        }
-        let key = field_key(NEW, 6);
-        if let Some(month) = month_field(ui, tr("Month of the balance"), &mut self.buffers, &key, Some(draft.as_of)) {
-            next.as_of = month;
-        }
-        let key = field_key(NEW, 7);
-        let input = NumberInput::new(tr("Cost basis"), &key, draft.cost_basis, Number::Money(&currency))
-            .range(Some(0.0), None)
-            .help(tr("What the investments cost, for the tax on gains."));
-        if self.model.kind(&next.kind).is_some_and(|k| k.role == Role::Taxable)
-            && let Some(basis) = number_field(ui, &mut self.buffers, input)
-        {
-            next.cost_basis = basis;
-        }
-        if next != draft {
-            out.intents.push(AccountsIntent::EditNew(next));
-        }
-        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            if Button::new(tr("Add the account")).show(ui).clicks > 0 {
-                out.intents.push(AccountsIntent::Add);
+        let (model, buffers) = (&self.model, &mut self.buffers);
+        let intents = form(ui, tr("New account"), |ui| {
+            let mut intents = Vec::new();
+            let mut next = draft.clone();
+            let pack = Value::Object(draft.pack.clone());
+            let shape = Shape {
+                name: &draft.name,
+                owner: &draft.owner,
+                kind: &draft.kind,
+                allocation: draft.allocation,
+                fee: draft.fee,
+                pack: &pack,
+                existing: false,
+            };
+            let settings = settings_form(ui, model, buffers, NEW, &shape);
+            apply_to_draft(&mut next, settings);
+            let currency = model.currency().to_owned();
+            let key = field_key(NEW, 5);
+            let input = NumberInput::new(tr("Balance"), &key, draft.balance, Number::Money(&currency))
+                .help(tr("Optional: the balance to record with the account."));
+            if let Some(balance) = number_field(ui, buffers, input) {
+                next.balance = balance;
             }
-            if Button::new(tr("Cancel")).show(ui).clicks > 0 {
-                out.intents.push(AccountsIntent::CloseAdd);
+            let key = field_key(NEW, 6);
+            if let Some(month) = month_field(ui, tr("Month of the balance"), buffers, &key, Some(draft.as_of)) {
+                next.as_of = month;
             }
+            let key = field_key(NEW, 7);
+            let input = NumberInput::new(tr("Cost basis"), &key, draft.cost_basis, Number::Money(&currency))
+                .range(Some(0.0), None)
+                .help(tr("What the investments cost, for the tax on gains."));
+            if model.kind(&next.kind).is_some_and(|k| k.role == Role::Taxable)
+                && let Some(basis) = number_field(ui, buffers, input)
+            {
+                next.cost_basis = basis;
+            }
+            if next != draft {
+                intents.push(AccountsIntent::EditNew(next));
+            }
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                if Button::new(tr("Add the account")).show(ui).clicks > 0 {
+                    intents.push(AccountsIntent::Add);
+                }
+                if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                    intents.push(AccountsIntent::CloseAdd);
+                }
+            });
+            intents
         });
+        out.intents.extend(intents);
     }
 
     fn detail(&mut self, ui: &mut Ui, shell: &ShellModel, account: &AccountItem, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
-        Text::new(account.name.clone()).role(TypeRole::Heading).show(ui);
         let prefix = format!("={}", account.id);
-        let shape = Shape {
-            name: &account.name,
-            owner: &account.owner,
-            kind: &account.kind,
-            allocation: account.allocation,
-            fee: account.fee,
-            pack: &account.pack,
-        };
-        let settings = settings_form(ui, &self.model, &mut self.buffers, &prefix, &shape);
-        if let Some(changed) = changed_account(account, settings) {
+        let (model, buffers) = (&self.model, &mut self.buffers);
+        let changed = form(ui, &account.name, |ui| {
+            let shape = Shape {
+                name: &account.name,
+                owner: &account.owner,
+                kind: &account.kind,
+                allocation: account.allocation,
+                fee: account.fee,
+                pack: &account.pack,
+                existing: true,
+            };
+            changed_account(account, settings_form(ui, model, buffers, &prefix, &shape))
+        });
+        if let Some(changed) = changed {
             out.intents.push(AccountsIntent::Update(changed));
         }
 
@@ -374,33 +411,38 @@ impl AccountsScreen {
         data_table(ui, &trf("Recorded balances of {account}", &[("account", &account.name)]), &headers, &rows);
 
         let draft = self.model.balance_draft();
-        let mut next: BalanceDraft = draft.clone();
-        let key = field_key(&prefix, 8);
-        let month_key = field_key(&key, 1);
-        if let Some(month) =
-            month_field(ui, tr("Month of the balance"), &mut self.buffers, &month_key, Some(draft.as_of))
-        {
-            next.as_of = month;
-        }
-        let balance_key = field_key(&key, 2);
-        let input = NumberInput::new(tr("Balance to record"), &balance_key, draft.balance, Number::Money(&currency))
-            .help(tr("A balance recorded for a month that has one replaces it."));
-        if let Some(balance) = number_field(ui, &mut self.buffers, input) {
-            next.balance = balance;
-        }
-        let basis_key = field_key(&key, 3);
-        let input =
-            NumberInput::new(tr("Cost basis to record"), &basis_key, draft.cost_basis, Number::Money(&currency))
-                .range(Some(0.0), None);
-        if taxable && let Some(basis) = number_field(ui, &mut self.buffers, input) {
-            next.cost_basis = basis;
-        }
-        if next != draft {
-            out.intents.push(AccountsIntent::EditBalance(next));
-        }
-        if Button::new(tr("Record the balance")).show(ui).clicks > 0 {
-            out.intents.push(AccountsIntent::Record);
-        }
+        let buffers = &mut self.buffers;
+        let intents = form(ui, tr("Record a balance"), |ui| {
+            let mut intents = Vec::new();
+            let mut next: BalanceDraft = draft.clone();
+            let key = field_key(&prefix, 8);
+            let month_key = field_key(&key, 1);
+            if let Some(month) = month_field(ui, tr("Month recorded"), buffers, &month_key, Some(draft.as_of)) {
+                next.as_of = month;
+            }
+            let balance_key = field_key(&key, 2);
+            let input =
+                NumberInput::new(tr("Balance to record"), &balance_key, draft.balance, Number::Money(&currency))
+                    .help(tr("A balance recorded for a month that has one replaces it."));
+            if let Some(balance) = number_field(ui, buffers, input) {
+                next.balance = balance;
+            }
+            let basis_key = field_key(&key, 3);
+            let input =
+                NumberInput::new(tr("Cost basis to record"), &basis_key, draft.cost_basis, Number::Money(&currency))
+                    .range(Some(0.0), None);
+            if taxable && let Some(basis) = number_field(ui, buffers, input) {
+                next.cost_basis = basis;
+            }
+            if next != draft {
+                intents.push(AccountsIntent::EditBalance(next));
+            }
+            if Button::new(tr("Record the balance")).show(ui).clicks > 0 {
+                intents.push(AccountsIntent::Record);
+            }
+            intents
+        });
+        out.intents.extend(intents);
 
         match self.model.contributions(shell, &account.id) {
             Some((scenario, lines)) => {
@@ -474,14 +516,12 @@ fn apply_to_draft(draft: &mut AccountDraft, settings: Settings) {
 /// The account as the settings form's committed edits make it, if they change it.
 fn changed_account(account: &AccountItem, settings: Settings) -> Option<AccountItem> {
     let mut next = account.clone();
-    if let Some(name) = settings.name.filter(|n| !n.trim().is_empty()) {
-        next.name = name.trim().to_owned();
+    // The name field commits only a name that is not empty; the kind is not offered for an account that exists.
+    if let Some(name) = settings.name {
+        next.name = name;
     }
     if let Some(owner) = settings.owner {
         next.owner = owner;
-    }
-    if let Some(kind) = settings.kind {
-        next.kind = kind;
     }
     if let Some(allocation) = settings.allocation {
         next.allocation = allocation;

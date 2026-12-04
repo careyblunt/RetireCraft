@@ -122,6 +122,8 @@ pub struct AccountsModel {
     said: Vec<String>,
     /// Moves on each time the household is read again or an edit is refused, so the fields show the values in force.
     revision: u64,
+    /// How many removal questions have been asked.
+    asked: u64,
 }
 
 impl AccountsModel {
@@ -142,13 +144,25 @@ impl AccountsModel {
                     args(&OfHousehold { household: &reading.household.id }),
                 )
                 .and_then(read::<Kinds>);
-                self.kinds = kinds.map(|k| k.account_kinds).unwrap_or_default();
                 if self.selected.as_ref().is_none_or(|id| !reading.household.accounts.iter().any(|a| &a.id == id)) {
                     self.selected = reading.household.accounts.first().map(|a| a.id.clone());
                     self.balance = None;
                 }
                 self.reading = Some(reading);
-                self.error = None;
+                // Without the pack's kinds no account can be added or shown with its facts: said, not hidden.
+                match kinds {
+                    Ok(kinds) => {
+                        self.kinds = kinds.account_kinds;
+                        self.error = None;
+                    }
+                    Err(error) => {
+                        self.kinds = Vec::new();
+                        self.error = Some(trf(
+                            "The pack's account kinds could not be read: {message} ({code})",
+                            &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                        ));
+                    }
+                }
             }
             Err(error) => {
                 self.reading = None;
@@ -378,6 +392,8 @@ impl AccountsModel {
                     self.selected = Some(id);
                     self.balance = None;
                     self.problem = None;
+                    // The fields show the new account's values, not what was typed for the last one.
+                    self.revision += 1;
                 }
             }
             AccountsIntent::Group(grouping) => self.grouping = grouping,
@@ -461,7 +477,8 @@ impl AccountsModel {
         };
         let household = reading.household.id.clone();
         let done = trf("Added the account {name}.", &[("name", &account.name)]);
-        let outcome = commit(shell, ADD_ACCOUNT, args(&PutAccount { household: &household, account: &account }), &done);
+        let request = args(&PutAccount { household: &household, account: &account });
+        let outcome = commit(shell, Some(reading), ADD_ACCOUNT, request, &done);
         if self.took(outcome) {
             self.new = None;
             self.selected = Some(id);
@@ -475,8 +492,8 @@ impl AccountsModel {
             return;
         }
         let done = trf("Changed the account {name}.", &[("name", &account.name)]);
-        let outcome =
-            commit(shell, UPDATE_ACCOUNT, args(&PutAccount { household: &household, account: &account }), &done);
+        let request = args(&PutAccount { household: &household, account: &account });
+        let outcome = commit(shell, self.reading.as_ref(), UPDATE_ACCOUNT, request, &done);
         self.took(outcome);
     }
 
@@ -502,7 +519,7 @@ impl AccountsModel {
         );
         let request =
             RecordBalance { household: &household, account: &account.id, as_of: draft.as_of, balance, cost_basis };
-        let outcome = commit(shell, RECORD_BALANCE, args(&request), &done);
+        let outcome = commit(shell, self.reading.as_ref(), RECORD_BALANCE, args(&request), &done);
         if self.took(outcome) {
             self.balance = None;
         }
@@ -519,14 +536,11 @@ impl AccountsModel {
         match preview {
             Ok(preview) => {
                 let scenarios = scenario_names(&reading.household);
-                self.removal = Some(PendingRemoval::of(
-                    REMOVE_ACCOUNT,
-                    id,
-                    &name,
-                    &preview.changes,
-                    &preview.warnings,
-                    &scenarios,
-                ));
+                let mut removal =
+                    PendingRemoval::of(REMOVE_ACCOUNT, id, &name, &preview.changes, &preview.warnings, &scenarios);
+                self.asked += 1;
+                removal.serial = self.asked;
+                self.removal = Some(removal);
                 self.problem = None;
             }
             Err(error) => {
@@ -546,7 +560,7 @@ impl AccountsModel {
         };
         let done = trf("Removed the account {name}.", &[("name", &removal.name)]);
         let request = Remove { household: &household, id: &removal.id, confirm: true };
-        let outcome = commit(shell, removal.op, args(&request), &done);
+        let outcome = commit(shell, self.reading.as_ref(), removal.op, args(&request), &done);
         if self.took(outcome) && self.selected.as_deref() == Some(removal.id.as_str()) {
             self.selected = None;
         }

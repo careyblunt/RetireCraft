@@ -103,15 +103,33 @@ fn replay(session: &Session, edits: &[HeldEdit]) -> Replayed {
 /// announce: applied, or held by the what-if mode. A refusal is toasted by the shell; it comes back as `Err` with the
 /// error's words.
 ///
+/// The what-if mode holds an edit without trying it, so in that mode the edit is first tried on `reading`'s copy, which
+/// has the held edits applied. One the copy refuses is not held: it comes back as `Err`, as in the normal mode, rather
+/// than being held and then refused at every later replay (rule 15).
+///
 /// # Errors
 /// The operation's refusal or failure, in words with its stable code.
-pub fn commit(shell: &mut ShellModel, op: &str, args: Value, done: &str) -> Result<Outcome, String> {
+pub fn commit(
+    shell: &mut ShellModel,
+    reading: Option<&Reading>,
+    op: &str,
+    args: Value,
+    done: &str,
+) -> Result<Outcome, String> {
+    let words = |error: &OpError| {
+        trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])
+    };
+    if shell.what_if()
+        && let Some(copy) = reading.filter(|r| r.what_if.is_some()).map(|r| &r.session)
+        && let Err(error) = retirecraft_ops::call(copy, op, args.clone())
+    {
+        return Err(words(&error));
+    }
     match shell.command(op, args) {
         Ok(Committed::Applied(result)) => {
             let warnings = read::<super::data::EditResult>(result).map(|r| r.warnings).unwrap_or_default();
-            if !warnings.is_empty()
-                && let Some(household) = shell.household().map(str::to_owned)
-            {
+            // The store keeps this operation's latest warnings: none clears those of the last time.
+            if let Some(household) = shell.household().map(str::to_owned) {
                 let key = format!("{op}/{household}");
                 shell.put_warnings(&key, warnings.iter().map(shell_warning).collect());
             }
@@ -121,9 +139,7 @@ pub fn commit(shell: &mut ShellModel, op: &str, args: Value, done: &str) -> Resu
             said: trf("{done} Held as what-if edit {n}, not saved.", &[("done", done), ("n", &n.to_string())]),
             warnings: Vec::new(),
         }),
-        Err(error) => {
-            Err(trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())]))
-        }
+        Err(error) => Err(words(&error)),
     }
 }
 
@@ -167,6 +183,8 @@ pub struct PendingRemoval {
     pub changes: Vec<String>,
     /// What the preview warns of, in words.
     pub warnings: Vec<String>,
+    /// Which question this is, counted by the screen: each asks afresh, whatever became of the one before.
+    pub serial: u64,
 }
 
 impl PendingRemoval {
@@ -198,6 +216,7 @@ impl PendingRemoval {
             name: name.to_owned(),
             changes,
             warnings: warnings.iter().map(warning_text).collect(),
+            serial: 0,
         }
     }
 }

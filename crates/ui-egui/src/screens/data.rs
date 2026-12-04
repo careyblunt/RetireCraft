@@ -42,6 +42,46 @@ pub struct HouseholdData {
     pub properties: Vec<PropertyItem>,
     /// Its scenarios.
     pub scenarios: Vec<ScenarioItem>,
+    /// Its shared events: read only for the ids of the items they plan.
+    #[serde(default)]
+    pub events: Vec<EventItem>,
+}
+
+impl HouseholdData {
+    /// The ids of the property and the loans that events plan to buy and take out, in the household's shared events and
+    /// in every scenario's own: a new item must not take one of them.
+    pub fn planned_ids(&self) -> (Vec<String>, Vec<String>) {
+        let mut properties = Vec::new();
+        let mut loans = Vec::new();
+        let events = self.events.iter().chain(self.scenarios.iter().flat_map(|s| s.events.iter()));
+        for effect in events.flat_map(|e| e.effects.iter()) {
+            if let Ok(PlannedEffect::BuyProperty { property, loan }) = serde_json::from_value(effect.clone()) {
+                properties.push(property.id);
+                loans.extend(loan.map(|l| l.id));
+            }
+        }
+        (properties, loans)
+    }
+}
+
+/// An event, as far as the screens read it: its effects.
+#[derive(Clone, Debug, Deserialize)]
+pub struct EventItem {
+    /// What it does, as stored.
+    #[serde(default)]
+    pub effects: Vec<Value>,
+}
+
+/// An effect that plans a new item: buying a property, with a loan that starts with it.
+#[derive(Clone, Debug, Deserialize)]
+enum PlannedEffect {
+    BuyProperty { property: Planned, loan: Option<Planned> },
+}
+
+/// An item an event plans, by id.
+#[derive(Clone, Debug, Deserialize)]
+struct Planned {
+    id: String,
 }
 
 /// A person, by id and name.
@@ -307,6 +347,9 @@ pub struct ScenarioItem {
     /// Its policy for each account, by account id.
     #[serde(default)]
     pub accounts: BTreeMap<String, AccountPolicyItem>,
+    /// Its own events: read only for the ids of the items they plan.
+    #[serde(default)]
+    pub events: Vec<EventItem>,
 }
 
 /// The contributions a scenario makes to one account.

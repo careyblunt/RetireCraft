@@ -7,7 +7,7 @@
 
 use super::common::{PendingRemoval, Reading, money};
 use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
-use crate::i18n::{tr, tr_text, trf};
+use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::results::Month;
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
 use craft::egui::Ui;
@@ -18,7 +18,7 @@ use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
-use craft::ui::form::{Field, Help};
+use craft::ui::form::{Field, FieldGroup, Help};
 use craft::ui::list::{ListRow, ThumbAspect};
 use craft::ui::notices::Notice;
 use craft::ui::pickers::{DatePrecision, PickedDate, Select};
@@ -51,6 +51,8 @@ pub struct Buffers {
     points: BTreeMap<String, f64>,
     /// The charts shown as tables.
     tables: BTreeSet<String>,
+    /// Why a field's last typed value was not taken, by the field's key, until it is typed in again.
+    alerts: BTreeMap<String, String>,
     /// The view model's revision the buffers were filled under.
     seen: u64,
 }
@@ -62,8 +64,19 @@ impl Buffers {
             self.numbers.clear();
             self.texts.clear();
             self.dates.clear();
+            self.alerts.clear();
             self.seen = revision;
         }
+    }
+}
+
+/// A field labelled `label` with its help line: why the last typed value was not taken, when it was not, else `help`.
+fn labelled(label: &str, alert: Option<&String>, help: Option<&str>) -> Field {
+    let field = Field::new(label.to_owned());
+    match (alert, help) {
+        (Some(alert), _) => field.help(Help::Status(Tone::Bad, alert.clone().into())),
+        (None, Some(help)) => field.help(Help::Text(help.to_owned().into())),
+        (None, None) => field,
     }
 }
 
@@ -73,6 +86,34 @@ pub fn text_field(ui: &mut Ui, label: &str, buffers: &mut Buffers, key: &str, cu
     let out =
         Field::new(label.to_owned()).show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
     out.inner.and_then(|o| o.events.committed().cloned())
+}
+
+/// A text field that must not be left empty, such as an item's name: the trimmed text when an edit commits. Emptied,
+/// it commits nothing and says beside the field that it needs a value, until typed in again.
+pub fn required_text_field(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: &str,
+) -> Option<String> {
+    let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| current.to_owned());
+    let alert = buffers.alerts.get(key).cloned();
+    let out = labelled(label, alert.as_ref(), None)
+        .show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
+    let committed = out.inner.and_then(|o| o.events.committed().cloned())?;
+    let trimmed = committed.trim();
+    if trimmed.is_empty() {
+        buffers.alerts.insert(key.to_owned(), needs_value(label));
+        return None;
+    }
+    buffers.alerts.remove(key);
+    Some(trimmed.to_owned())
+}
+
+/// What a field left empty that needs a value says.
+fn needs_value(label: &str) -> String {
+    trf("{field} needs a value. Nothing was changed.", &[("field", label)])
 }
 
 /// How a number field shows its value.
@@ -104,12 +145,22 @@ pub struct NumberInput<'a> {
     pub max: Option<f64>,
     /// A help line under it.
     pub help: Option<&'a str>,
+    /// Whether it needs a value: emptied, it commits nothing and says so.
+    pub required: bool,
 }
 
 impl<'a> NumberInput<'a> {
-    /// A field labelled `label`, kept under `key`, showing `current` as `kind`, with no range or help.
+    /// A field labelled `label`, kept under `key`, showing `current` as `kind`, with no range or help, that may be
+    /// emptied.
     pub fn new(label: &'a str, key: &'a str, current: Option<f64>, kind: Number<'a>) -> Self {
-        NumberInput { label, key, current, kind, min: None, max: None, help: None }
+        NumberInput { label, key, current, kind, min: None, max: None, help: None, required: false }
+    }
+
+    /// The field needs a value: emptied, it commits nothing and says so beside it.
+    #[must_use]
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
     }
 
     /// The range, in stored units.
@@ -128,18 +179,20 @@ impl<'a> NumberInput<'a> {
     }
 }
 
-/// A number field showing its value until typed in; the new value when an edit commits, `Some(None)` when the field
-/// was emptied.
+/// A number field showing its value until typed in; the new value when an edit commits, `Some(None)` when a field that
+/// may be empty was emptied.
+///
+/// A typed value outside the range, a fraction in a whole-number field, text the field reads only part of, and an
+/// emptied field that needs a value commit nothing: the field says why beside it until it is typed in again, rather
+/// than taking a value nobody typed.
 pub fn number_field(ui: &mut Ui, buffers: &mut Buffers, input: NumberInput<'_>) -> Option<Option<f64>> {
-    let NumberInput { label, key, current, kind, min, max, help } = input;
+    let NumberInput { label, key, current, kind, min, max, help, required } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
     let low = min.map_or(f64::MIN, |v| v * scale);
     let high = max.map_or(f64::MAX, |v| v * scale);
-    let mut field = Field::new(label.to_owned());
-    if let Some(help) = help {
-        field = field.help(Help::Text(help.to_owned().into()));
-    }
+    let alert = buffers.alerts.get(key).cloned();
+    let field = labelled(label, alert.as_ref(), help);
     let out = field.show(ui, |ui, _| {
         let mut number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high);
         number = match kind {
@@ -155,7 +208,38 @@ pub fn number_field(ui: &mut Ui, buffers: &mut Buffers, input: NumberInput<'_>) 
         };
         number.show(ui)
     });
-    let committed = out.inner.and_then(|o| o.edit.events.committed().copied())?;
+    let out = out.inner?;
+    let committed = out.edit.events.committed().copied()?;
+    let refused = if let Some(range) = &out.out_of_range {
+        let plain = |v: f64| ((v * 1000.0).round() / 1000.0).to_string();
+        if range.whole && range.typed.fract() != 0.0 {
+            Some(trf("{field} takes whole numbers only. Nothing was changed.", &[("field", label)]))
+        } else {
+            let (low, high) = (range.range.start(), range.range.end());
+            let limits = match (*low > f64::MIN, *high < f64::MAX) {
+                (true, true) => trf("from {low} to {high}", &[("low", &plain(*low)), ("high", &plain(*high))]),
+                (true, false) => trf("of at least {low}", &[("low", &plain(*low))]),
+                (false, _) => trf("of at most {high}", &[("high", &plain(*high))]),
+            };
+            Some(trf(
+                "{typed} is outside what {field} takes: type a value {limits}. Nothing was changed.",
+                &[("typed", &plain(range.typed)), ("field", label), ("limits", &limits)],
+            ))
+        }
+    } else if out.cut {
+        Some(trf("{field} could not read all of what was typed. Nothing was changed.", &[("field", label)]))
+    } else if required && committed.is_none() {
+        Some(needs_value(label))
+    } else {
+        None
+    };
+    if let Some(refused) = refused {
+        // The field shows the value in force again, beside why the typed one was not taken.
+        buffers.numbers.insert(key.to_owned(), current.map(|v| v * scale));
+        buffers.alerts.insert(key.to_owned(), refused);
+        return None;
+    }
+    buffers.alerts.remove(key);
     Some(committed.map(|v| v / scale))
 }
 
@@ -419,11 +503,12 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
     if let Some(total) = summary.total.and_then(|t| Some((t.first?, t.last?))) {
         parts.push(trf("in all from {first} to {last}", &[("first", &amount(total.0)), ("last", &amount(total.1))]));
     }
+    let points = trn(u64::try_from(summary.periods).unwrap_or(u64::MAX), "{n} point", "{n} points");
     let name = trf(
-        "{heading}: {periods} points from {first} to {last}. {series}.",
+        "{heading}: {points} from {first} to {last}. {series}.",
         &[
             ("heading", chart.heading),
-            ("periods", &summary.periods.to_string()),
+            ("points", &points),
             ("first", summary.first_period.unwrap_or_default()),
             ("last", summary.last_period.unwrap_or_default()),
             ("series", &parts.join("; ")),
@@ -480,7 +565,9 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
     });
     Text::new(current).show(ui);
     let as_table = buffers.tables.contains(key);
-    if ToggleButton::new(tr("Show as table"), Bind::given(as_table)).show(ui).clicks > 0 {
+    // Named with the chart's heading as well, so two charts' toggles are told apart by a screen reader.
+    let toggle = trf("Show as table: {heading}", &[("heading", chart.heading)]);
+    if ToggleButton::new(toggle, Bind::given(as_table)).show(ui).clicks > 0 {
         if as_table {
             buffers.tables.remove(key);
         } else {
@@ -579,16 +666,23 @@ pub fn removal_question(ui: &mut Ui, removal: &PendingRemoval, title: &str) -> O
     }
     lines.extend(removal.changes.iter().map(|c| Label::from(c.clone())));
     lines.extend(removal.warnings.iter().map(|w| Label::from(w.clone())));
-    let shown = StandardPrompt::custom(trf(
-        "Remove {name}? This also makes the changes listed. Undo takes it all back.",
-        &[("name", &removal.name)],
-    ))
-    .title(title.to_owned())
-    .lines(lines)
-    .button(PromptChoice::Proceed, tr("Remove"))
-    .button(PromptChoice::Cancel, tr("Keep it"))
-    .show(ui);
-    shown.answer.map(|answer| answer.choice == PromptChoice::Proceed)
+    // The prompt keeps whether it is open in memory under its place in the page, and an answer closes it there for
+    // good: each question gets a place of its own, so it opens afresh whatever became of the one before.
+    ui.push_id(removal.serial, |ui| {
+        let shown = StandardPrompt::custom(trf(
+            "Remove {name}? This also makes the changes listed. Undo takes it all back.",
+            &[("name", &removal.name)],
+        ))
+        .title(title.to_owned())
+        .lines(lines)
+        .button(PromptChoice::Proceed, tr("Remove"))
+        .button(PromptChoice::Cancel, tr("Keep it"))
+        // Enter keeps it: removing takes a deliberate choice.
+        .default_choice(PromptChoice::Cancel)
+        .show(ui);
+        shown.answer.map(|answer| answer.choice == PromptChoice::Proceed)
+    })
+    .inner
 }
 
 /// The notes above a screen that reads the household: that it is a sample, and in the what-if mode how many held edits
@@ -610,6 +704,15 @@ pub fn reading_notices(ui: &mut Ui, reading: &Reading) {
         }
         notice.show(ui);
     }
+}
+
+/// A form under a heading that names it, as a group of that name, so two forms' fields of the same label (the add form's
+/// Name and the shown item's Name) are told apart by a screen reader.
+///
+/// The body may run twice in a pass (craft's measuring run, then the real run): what it returns is the real run's.
+pub fn form<R: Default>(ui: &mut Ui, name: &str, mut body: impl FnMut(&mut Ui) -> R) -> R {
+    Text::new(name.to_owned()).role(TypeRole::Heading).show(ui);
+    FieldGroup::new(name.to_owned()).show(ui, |ui, _| body(ui)).inner.unwrap_or_default()
 }
 
 /// The key a form's field `n` keeps what is typed under: the form's prefix and the field's number. A form's prefix is

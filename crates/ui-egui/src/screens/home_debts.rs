@@ -193,6 +193,8 @@ pub struct HomeDebtsModel {
     warnings: Vec<String>,
     said: Vec<String>,
     revision: u64,
+    /// How many removal questions have been asked.
+    asked: u64,
 }
 
 impl HomeDebtsModel {
@@ -210,7 +212,21 @@ impl HomeDebtsModel {
                 let id = reading.household.id.clone();
                 let kinds = retirecraft_ops::call(&reading.session, LIST_KINDS, args(&OfHousehold { household: &id }))
                     .and_then(read::<Kinds>);
-                self.property_fields = FieldSet { fields: kinds.map(|k| k.property_fields).unwrap_or_default() };
+                // Without the pack's property fields no property can be added or shown with its facts: said, not
+                // hidden.
+                let kinds_error = match kinds {
+                    Ok(kinds) => {
+                        self.property_fields = FieldSet { fields: kinds.property_fields };
+                        None
+                    }
+                    Err(error) => {
+                        self.property_fields = FieldSet::default();
+                        Some(trf(
+                            "The pack's property fields could not be read: {message} ({code})",
+                            &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                        ))
+                    }
+                };
                 self.schedules = BTreeMap::new();
                 let mut found = Vec::new();
                 if let Some(scenario) = shell.scenario().map(str::to_owned) {
@@ -247,7 +263,7 @@ impl HomeDebtsModel {
                     self.amount = None;
                 }
                 self.reading = Some(reading);
-                self.error = None;
+                self.error = kinds_error;
             }
             Err(error) => {
                 self.reading = None;
@@ -433,13 +449,15 @@ impl HomeDebtsModel {
                     self.selected = Some(item);
                     self.amount = None;
                     self.problem = None;
+                    // The fields show the new item's values, not what was typed for the last one.
+                    self.revision += 1;
                 }
             }
             HomeDebtsIntent::OpenAddProperty => {
                 self.new = Some(NewItem::Property(PropertyDraft {
                     name: String::new(),
                     usage: PropertyUse::MainHome,
-                    owner: None,
+                    owner: self.only_person(),
                     value: None,
                     as_of: self.as_of(),
                     pack: pack_defaults(&self.property_fields),
@@ -451,7 +469,7 @@ impl HomeDebtsModel {
                 self.new = Some(NewItem::Debt(DebtDraft {
                     name: String::new(),
                     kind: DebtKind::Mortgage,
-                    owner: None,
+                    owner: self.only_person(),
                     balance: None,
                     as_of,
                     rate: 0.0,
@@ -475,7 +493,7 @@ impl HomeDebtsModel {
                     let done = trf("Changed the property {name}.", &[("name", &property.name)]);
                     let household = self.household();
                     let request = PutProperty { household: &household, property: &property };
-                    let outcome = commit(shell, UPDATE_PROPERTY, args(&request), &done);
+                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_PROPERTY, args(&request), &done);
                     self.took(outcome);
                 }
             }
@@ -483,12 +501,8 @@ impl HomeDebtsModel {
                 if !self.debts().contains(&debt) {
                     let done = trf("Changed the debt {name}.", &[("name", &debt.name)]);
                     let household = self.household();
-                    let outcome = commit(
-                        shell,
-                        UPDATE_LIABILITY,
-                        args(&PutDebt { household: &household, liability: &debt }),
-                        &done,
-                    );
+                    let request = args(&PutDebt { household: &household, liability: &debt });
+                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_LIABILITY, request, &done);
                     self.took(outcome);
                 }
             }
@@ -501,6 +515,15 @@ impl HomeDebtsModel {
                     self.said.push(tr("Nothing was removed.").to_owned());
                 }
             }
+        }
+    }
+
+    /// The household's one person, when it has one: a new item's owner starts there. With more, it starts at every
+    /// person in equal shares.
+    fn only_person(&self) -> Option<String> {
+        match self.reading.as_ref().map(|r| r.household.people.as_slice()) {
+            Some([one]) => Some(one.id.clone()),
+            _ => None,
         }
     }
 
@@ -535,7 +558,9 @@ impl HomeDebtsModel {
             self.problem = Some(tr("Give the property a name.").to_owned());
             return;
         }
-        let taken: Vec<&str> = reading.household.properties.iter().map(|p| p.id.as_str()).collect();
+        let (planned, _) = reading.household.planned_ids();
+        let mut taken: Vec<&str> = reading.household.properties.iter().map(|p| p.id.as_str()).collect();
+        taken.extend(planned.iter().map(String::as_str));
         let id = new_id(&draft.name, &taken);
         let property = PropertyItem {
             id: id.clone(),
@@ -550,8 +575,8 @@ impl HomeDebtsModel {
         };
         let household = reading.household.id.clone();
         let done = trf("Added the property {name}.", &[("name", &property.name)]);
-        let outcome =
-            commit(shell, ADD_PROPERTY, args(&PutProperty { household: &household, property: &property }), &done);
+        let request = args(&PutProperty { household: &household, property: &property });
+        let outcome = commit(shell, Some(reading), ADD_PROPERTY, request, &done);
         if self.took(outcome) {
             self.new = None;
             self.selected = Some(Item::Property(id));
@@ -576,7 +601,9 @@ impl HomeDebtsModel {
             RepaymentKind::Term => Repayment::Term { ends: draft.ends },
             RepaymentKind::InterestOnly => Repayment::InterestOnly { ends: draft.ends },
         };
-        let taken: Vec<&str> = reading.household.liabilities.iter().map(|d| d.id.as_str()).collect();
+        let (_, planned) = reading.household.planned_ids();
+        let mut taken: Vec<&str> = reading.household.liabilities.iter().map(|d| d.id.as_str()).collect();
+        taken.extend(planned.iter().map(String::as_str));
         let id = new_id(&draft.name, &taken);
         let debt = DebtItem {
             id: id.clone(),
@@ -595,7 +622,8 @@ impl HomeDebtsModel {
         };
         let household = reading.household.id.clone();
         let done = trf("Added the debt {name}.", &[("name", &debt.name)]);
-        let outcome = commit(shell, ADD_LIABILITY, args(&PutDebt { household: &household, liability: &debt }), &done);
+        let request = args(&PutDebt { household: &household, liability: &debt });
+        let outcome = commit(shell, Some(reading), ADD_LIABILITY, request, &done);
         if self.took(outcome) {
             self.new = None;
             self.selected = Some(Item::Debt(id));
@@ -618,7 +646,7 @@ impl HomeDebtsModel {
             );
             let request =
                 RecordValue { household: &household, property: &property.id, as_of: draft.as_of, value: amount };
-            commit(shell, RECORD_PROPERTY_VALUE, args(&request), &done)
+            commit(shell, self.reading.as_ref(), RECORD_PROPERTY_VALUE, args(&request), &done)
         } else if let Some(debt) = self.selected_debt().cloned() {
             let done = trf(
                 "Recorded a balance of {amount} for {month} on {name}.",
@@ -626,7 +654,7 @@ impl HomeDebtsModel {
             );
             let request =
                 RecordDebt { household: &household, liability: &debt.id, as_of: draft.as_of, balance: amount };
-            commit(shell, RECORD_DEBT_BALANCE, args(&request), &done)
+            commit(shell, self.reading.as_ref(), RECORD_DEBT_BALANCE, args(&request), &done)
         } else {
             return;
         };
@@ -655,7 +683,10 @@ impl HomeDebtsModel {
         match preview {
             Ok(preview) => {
                 let scenarios = scenario_names(&reading.household);
-                self.removal = Some(PendingRemoval::of(op, id, &name, &preview.changes, &preview.warnings, &scenarios));
+                let mut removal = PendingRemoval::of(op, id, &name, &preview.changes, &preview.warnings, &scenarios);
+                self.asked += 1;
+                removal.serial = self.asked;
+                self.removal = Some(removal);
                 self.problem = None;
             }
             Err(error) => {
@@ -672,7 +703,7 @@ impl HomeDebtsModel {
         let household = self.household();
         let done = trf("Removed {name}.", &[("name", &removal.name)]);
         let request = Remove { household: &household, id: &removal.id, confirm: true };
-        let outcome = commit(shell, removal.op, args(&request), &done);
+        let outcome = commit(shell, self.reading.as_ref(), removal.op, args(&request), &done);
         if self.took(outcome) {
             self.selected = None;
         }
