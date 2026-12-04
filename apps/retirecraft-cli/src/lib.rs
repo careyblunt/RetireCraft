@@ -2,7 +2,7 @@
 //!
 //! `main` only calls [`run`]; tests call it too. Every operation of `retirecraft-ops` can be run: `call <op>` runs any
 //! of them, `tools` lists them, and a subcommand per operation builds the arguments and goes through the same path
-//! ([`exec`]), so its result and its errors are `call`'s (P7). The MCP server's tool list is still empty.
+//! ([`exec`]), so its result and its errors are `call`'s (P7). The MCP server serves every operation as a tool ([`mcp`]).
 
 use std::ffi::OsString;
 use std::io::{BufRead, Write};
@@ -58,7 +58,7 @@ where
             return EXIT_OK;
         }
     };
-    match execute(cli.command, input, out) {
+    match execute(cli.command, input, out, err) {
         Ok(()) => EXIT_OK,
         // The reader closed early, as `| head` does: what it read was written, and there is nobody to tell.
         Err(CliError::Io(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => EXIT_OK,
@@ -79,7 +79,12 @@ fn exit_code(e: &CliError) -> u8 {
     }
 }
 
-fn execute(command: Command, input: &mut dyn BufRead, out: &mut dyn Write) -> Result<(), CliError> {
+fn execute(
+    command: Command,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), CliError> {
     if let Some(request) = request::of(&command)? {
         let result = exec::run(request)?;
         return print_json(&result, out);
@@ -90,7 +95,7 @@ fn execute(command: Command, input: &mut dyn BufRead, out: &mut dyn Write) -> Re
         Command::Mcp(args) => {
             let roots =
                 Roots::required(&args.automation_read_root, &args.automation_write_root).map_err(RootError::from)?;
-            mcp::serve(confine::Confined::new(roots)?, input, out)
+            mcp::serve(confine::Confined::new(roots)?, args.data_dir, input, out, err)
         }
         // `request::of` took every other command.
         _ => Ok(()),

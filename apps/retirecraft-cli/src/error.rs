@@ -25,6 +25,10 @@ pub enum CliError {
          Preview again, and apply what it shows"
     )]
     PreviewChanged,
+    /// An agent's path was refused by the confinement (docs/07 §9.4): the text names the path, the access and the
+    /// roots.
+    #[error("{0}")]
+    Refused(String),
     /// A token was given, and applying the operation would not be a preview of anything.
     #[error("the operation gave no preview to check the token against")]
     NoPreview,
@@ -38,6 +42,7 @@ impl CliError {
             CliError::Usage(_) => Some("bad_arguments"),
             CliError::PreviewChanged => Some("preview_token_stale"),
             CliError::NoPreview => Some("no_preview"),
+            CliError::Refused(_) => Some("path_refused"),
             CliError::Roots(_) | CliError::Io(_) => None,
         }
     }

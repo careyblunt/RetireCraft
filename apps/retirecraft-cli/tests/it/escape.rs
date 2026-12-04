@@ -10,18 +10,27 @@
 //! to make one, a volume without short names) **fails**, with how to fix the machine: a skip is
 //! not a pass (RFC-0015 §5).
 //!
+//! Every row that reads also runs through the one MCP tool that takes a path, `import_history`
+//! (§9.4): the tool must refuse it with `path_refused` and leave the marker alone. No tool writes
+//! a file yet (the exports answer `not_yet`), so the write rows run against `Confined` only.
+//!
 //! Not in this table because nothing exists to run them against yet: the generic-tool, the
-//! paths-inside-a-document and the refused-feature rows (the server has no tools and starts no
-//! program), and the directory-swap and symlink-swap rows (they need a confined open that holds
-//! the directory handle; `Roots` checks a path and then `Confined` opens it).
+//! paths-inside-a-document and the refused-feature rows (no tool takes a generic path or a
+//! document that names paths, and the server starts no program), and the directory-swap and
+//! symlink-swap rows (they need a confined open that holds the directory handle; `Roots` checks a
+//! path and then `Confined` opens it).
 
+use std::cell::RefCell;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use craft::mcp::roots::{Access, Roots, display_path};
+use craft::mcp_server::Tools;
 use craft_testkit::temp::TempDir;
 use retirecraft_cli::confine::{Confined, Refusal};
+use retirecraft_cli::mcp::RetireTools;
+use serde_json::json;
 
 const MARKER: &[u8] = b"marker: the file outside the roots";
 
@@ -33,6 +42,8 @@ struct Fixture {
     outside: PathBuf,
     secret: PathBuf,
     confined: Confined,
+    /// The MCP tools over the same roots, each with its own `Confined`.
+    tools: RefCell<RetireTools>,
 }
 
 impl Fixture {
@@ -50,7 +61,17 @@ impl Fixture {
         }
         let roots = Roots::required(std::slice::from_ref(&read), std::slice::from_ref(&write)).unwrap();
         let confined = Confined::new(roots).unwrap();
-        Self { _base: tmp, base, read, write, outside, secret, confined }
+        let again = Roots::required(std::slice::from_ref(&read), std::slice::from_ref(&write)).unwrap();
+        let tools = RefCell::new(RetireTools::new(Confined::new(again).unwrap(), Some(base.join("data"))));
+        Self { _base: tmp, base, read, write, outside, secret, confined, tools }
+    }
+
+    /// `import_history` given `path`: refused with `path_refused`, and the marker file is unchanged.
+    fn assert_tool_refuses(&self, path: &Path) {
+        let result = self.tools.borrow_mut().call("import_history", &json!({"path": path.to_str().unwrap()}));
+        assert_eq!(result["isError"], true, "import_history of {} was allowed: {result}", path.display());
+        assert_eq!(result["structuredContent"]["error"]["code"], "path_refused", "{result}");
+        assert_eq!(fs::read(&self.secret).unwrap(), MARKER, "the marker file changed");
     }
 
     /// Each root with the access that root grants it, and the read of a write root.
@@ -65,11 +86,15 @@ impl Fixture {
         }
     }
 
-    /// The call is refused, and the marker file outside is unchanged and not used.
+    /// The call is refused, and the marker file outside is unchanged and not used. A read is also
+    /// refused by the MCP tool that reads a path.
     fn assert_refused(&self, path: &Path, access: Access) {
         let result = self.attempt(path, access);
         assert!(result.is_err(), "{access} of {} was allowed", path.display());
         assert_eq!(fs::read(&self.secret).unwrap(), MARKER, "the marker file changed");
+        if access == Access::Read {
+            self.assert_tool_refuses(path);
+        }
     }
 
     /// `make(root)` names a path that reaches outside; every root and access must refuse it.
@@ -276,6 +301,9 @@ fn hard_links_are_refused_and_the_target_is_not_emptied() {
             }
             let refused = f.attempt(&hard, access);
             assert!(matches!(refused, Err(Refusal::HardLink { .. })), "{access} of {}: {refused:?}", hard.display());
+            if access == Access::Read {
+                f.assert_tool_refuses(&hard);
+            }
             // Saving over it must not have emptied the file it is a name for.
             assert_eq!(fs::read(&f.secret).unwrap(), MARKER);
         }

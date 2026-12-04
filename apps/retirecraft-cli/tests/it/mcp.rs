@@ -1,12 +1,18 @@
-//! docs/07 §9.4: the server refuses to start unconfined, and answers the protocol with no tools.
+//! docs/07 §9.4: the server refuses to start unconfined, serves every operation as a tool over one session, previews
+//! destructive tools with a token, and confines the paths an agent gives.
 
 use std::ffi::OsString;
+use std::path::Path;
 
+use craft::mcp::roots::{Roots, display_path};
+use craft::mcp_server::Server;
 use craft_testkit::mcp::McpChild;
 use craft_testkit::temp::TempDir;
+use retirecraft_cli::confine::Confined;
+use retirecraft_cli::mcp::{ADVICE_GUARD, PROJECTING, RetireTools};
 use serde_json::{Value, json};
 
-use crate::support::{args, json_lines, request, run};
+use crate::support::{args, in_root, json_lines, request, run, sample_root};
 
 fn roots() -> (TempDir, TempDir) {
     (TempDir::new("read").unwrap(), TempDir::new("write").unwrap())
@@ -20,7 +26,7 @@ fn with_roots(read: &TempDir, write: &TempDir) -> Vec<OsString> {
     words
 }
 
-fn session() -> String {
+fn initialize() -> String {
     [
         request(
             1,
@@ -28,10 +34,87 @@ fn session() -> String {
             json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}),
         ),
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n".to_owned(),
-        request(2, "tools/list", json!({})),
     ]
     .concat()
 }
+
+fn session() -> String {
+    [initialize(), request(2, "tools/list", json!({}))].concat()
+}
+
+/// A client talking to the server in this process, one JSON-RPC line at a time, over the sample household's data
+/// folder. The roots are a read root and a write root of their own.
+struct Client {
+    server: Server<RetireTools>,
+    next: u32,
+    data: tempfile::TempDir,
+    read: TempDir,
+    write: TempDir,
+}
+
+impl Client {
+    fn new() -> Self {
+        let (read, write) = roots();
+        let data = sample_root();
+        let roots = Roots::required(&[read.path().to_path_buf()], &[write.path().to_path_buf()]).unwrap();
+        let mut server = retirecraft_cli::mcp::server(Confined::new(roots).unwrap(), Some(data.path().to_path_buf()));
+        for line in initialize().lines() {
+            server.handle_line(line);
+        }
+        Self { server, next: 10, data, read, write }
+    }
+
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let reply = self.server.handle_line(&request(self.next, method, params)).unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+
+    fn tools(&mut self) -> Vec<Value> {
+        self.rpc("tools/list", json!({}))["tools"].as_array().unwrap().clone()
+    }
+
+    /// The tool's result as `Ok`, or its error's `(code, message)`.
+    fn call(&mut self, name: &str, arguments: Value) -> Result<Value, (String, String)> {
+        let result = self.rpc("tools/call", json!({"name": name, "arguments": arguments}));
+        if result["isError"] == true {
+            let error = &result["structuredContent"]["error"];
+            return Err((error["code"].as_str().unwrap().to_owned(), error["message"].as_str().unwrap().to_owned()));
+        }
+        // The text and the structured content are the same JSON.
+        let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(text, result["structuredContent"]);
+        Ok(text)
+    }
+
+    fn ok(&mut self, name: &str, arguments: Value) -> Value {
+        self.call(name, arguments).unwrap_or_else(|e| panic!("{name}: {e:?}"))
+    }
+
+    fn scenario_ids(&mut self) -> Vec<String> {
+        let listed = self.ok("list_scenarios", json!({"household": "flat-sample"}));
+        listed["scenarios"].as_array().unwrap().iter().map(|s| s["id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    fn clone_base(&mut self, id: &str) {
+        self.ok("clone_scenario", json!({"household": "flat-sample", "from": "base", "id": id, "name": id}));
+    }
+
+    fn household_file(&self) -> Vec<u8> {
+        std::fs::read(self.data.path().join("households").join("flat-sample.yaml")).unwrap()
+    }
+}
+
+/// What `retirecraft-cli call` gives for the same operation and arguments: the JSON, or the error line.
+fn cli_call(root: &Path, op: &str, arguments: &Value) -> Result<Value, String> {
+    let outcome = run(&in_root(root, &["call", op, "--args", &arguments.to_string()]), b"");
+    if outcome.code == 0 { Ok(serde_json::from_slice(&outcome.out).unwrap()) } else { Err(outcome.err) }
+}
+
+const HISTORY_CSV: &str =
+    "year,stocks,bonds,inflation\n2000,0.05,0.03,0.02\n2001,-0.10,0.04,0.03\n2002,0.12,0.02,0.02\n";
 
 #[test]
 fn it_refuses_to_start_when_either_root_is_missing() {
@@ -66,24 +149,170 @@ fn it_refuses_a_root_that_is_not_a_folder() {
 }
 
 #[test]
-fn it_answers_initialize_and_an_empty_tool_list_and_says_so() {
+fn tools_list_names_every_operation() {
     let (read, write) = roots();
     let outcome = run(&with_roots(&read, &write), session().as_bytes());
     assert_eq!(outcome.code, 0, "{}", outcome.err);
-    assert!(outcome.err.is_empty());
     let replies = json_lines(&outcome.out);
     assert_eq!(replies.len(), 2, "the notification gets no reply");
-    assert_eq!(replies[0]["id"], 1);
-    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
-    assert!(instructions.contains("no tools"), "{instructions}");
-    assert_eq!(replies[1]["id"], 2);
-    assert_eq!(replies[1]["result"]["tools"], Value::Array(Vec::new()));
+    let listed: Vec<&str> =
+        replies[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    let operations: Vec<&str> = retirecraft_ops::OPERATIONS.iter().map(|op| op.name).collect();
+    assert_eq!(listed, operations);
+}
+
+#[test]
+fn descriptions_carry_the_advice_guard_and_say_to_ask_before_a_destructive_change() {
+    let mut client = Client::new();
+    for tool in client.tools() {
+        let name = tool["name"].as_str().unwrap();
+        let description = tool["description"].as_str().unwrap();
+        assert!(!description.contains("  "), "{name}: {description}");
+        if PROJECTING.contains(&name) {
+            assert_eq!(description.matches(ADVICE_GUARD).count(), 1, "{name}: {description}");
+        }
+        if retirecraft_cli::token::is_destructive(name) {
+            assert!(description.contains("ask the user"), "{name}: {description}");
+            assert!(tool["inputSchema"]["properties"]["preview_token"].is_object(), "{name}");
+            assert_eq!(tool["annotations"]["destructiveHint"], true, "{name}");
+        }
+    }
+    let compare = client.tools().into_iter().find(|t| t["name"] == "compare").unwrap();
+    assert!(!compare["description"].as_str().unwrap().to_lowercase().contains("best"));
+}
+
+#[test]
+fn a_tool_call_gives_what_call_gives() {
+    let mut client = Client::new();
+    let root = client.data.path().to_path_buf();
+    let listed = json!({"household": "flat-sample"});
+    assert_eq!(client.ok("list_scenarios", listed.clone()), cli_call(&root, "list_scenarios", &listed).unwrap());
+
+    // A failure has the same code and the same words.
+    let bad = json!({"household": "flat-sample", "from": "nope", "id": "x", "name": "x"});
+    let (code, message) = client.call("clone_scenario", bad.clone()).unwrap_err();
+    let line = cli_call(&root, "clone_scenario", &bad).unwrap_err();
+    assert_eq!(line.trim_end(), format!("error: {code}: {message}"));
+    assert_eq!(code, "scenario_not_found");
+}
+
+#[test]
+fn undo_and_redo_work_across_calls_and_nothing_is_written_until_save() {
+    let mut client = Client::new();
+    let before = client.household_file();
+    client.clone_base("alt");
+    assert!(client.scenario_ids().contains(&"alt".to_owned()));
+    assert_eq!(client.household_file(), before, "a change waits for `save`");
+
+    client.ok("undo", json!({}));
+    assert!(!client.scenario_ids().contains(&"alt".to_owned()));
+    client.ok("redo", json!({}));
+    assert!(client.scenario_ids().contains(&"alt".to_owned()));
+
+    client.ok("save", json!({}));
+    assert_ne!(client.household_file(), before);
+}
+
+#[test]
+fn the_server_says_on_stderr_when_it_stops_with_changes_not_saved() {
+    let (read, write) = roots();
+    let data = sample_root();
+    let mut words = with_roots(&read, &write);
+    words.extend(["--data-dir".into(), data.path().into()]);
+    let clone = json!({"name": "clone_scenario", "arguments": {"household": "flat-sample", "from": "base", "id": "alt", "name": "alt"}});
+    let input = [initialize(), request(2, "tools/call", clone)].concat();
+    let outcome = run(&words, input.as_bytes());
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert!(outcome.err.contains("not saved") && outcome.err.contains("flat-sample"), "{}", outcome.err);
+}
+
+#[test]
+fn a_destructive_tool_without_confirm_previews_and_changes_nothing() {
+    let mut client = Client::new();
+    client.clone_base("alt");
+    client.ok("save", json!({}));
+    let before = client.household_file();
+
+    let preview = client.ok("delete_scenario", json!({"household": "flat-sample", "id": "alt"}));
+    assert_eq!(preview["preview"], true);
+    assert!(preview["preview_token"].as_str().is_some_and(|t| !t.is_empty()));
+    assert!(preview["next"].as_str().unwrap().contains("preview_token"));
+    client.ok("save", json!({}));
+    assert_eq!(client.household_file(), before);
+    assert!(client.scenario_ids().contains(&"alt".to_owned()));
+}
+
+#[test]
+fn a_preview_token_applies_the_change_and_a_stale_one_is_refused() {
+    let mut client = Client::new();
+    client.clone_base("alt");
+    let delete = json!({"household": "flat-sample", "id": "alt"});
+    let token = client.ok("delete_scenario", delete.clone())["preview_token"].as_str().unwrap().to_owned();
+
+    // Another change, not saved: the preview of deleting `alt` reads the same, the household does not.
+    client.ok("rename_scenario", json!({"household": "flat-sample", "id": "base", "name": "Renamed"}));
+    let mut stale = delete.clone();
+    stale["preview_token"] = json!(token);
+    let (code, _) = client.call("delete_scenario", stale).unwrap_err();
+    assert_eq!(code, "preview_token_stale");
+    assert!(client.scenario_ids().contains(&"alt".to_owned()));
+
+    let token = client.ok("delete_scenario", delete.clone())["preview_token"].as_str().unwrap().to_owned();
+    let mut fresh = delete;
+    fresh["preview_token"] = json!(token);
+    let applied = client.ok("delete_scenario", fresh);
+    assert!(applied.get("preview").is_none(), "{applied}");
+    assert!(!client.scenario_ids().contains(&"alt".to_owned()));
+}
+
+#[test]
+fn confirm_applies_a_destructive_tool_and_undo_restores_it() {
+    let mut client = Client::new();
+    client.clone_base("alt");
+    client.ok("delete_scenario", json!({"household": "flat-sample", "id": "alt", "confirm": true}));
+    assert!(!client.scenario_ids().contains(&"alt".to_owned()));
+    client.ok("undo", json!({}));
+    assert!(client.scenario_ids().contains(&"alt".to_owned()));
+}
+
+#[test]
+fn an_import_path_is_read_inside_the_roots_and_refused_outside_them() {
+    let mut client = Client::new();
+    let outside = TempDir::new("outside").unwrap();
+    let secret = outside.path().join("returns.csv");
+    std::fs::write(&secret, HISTORY_CSV).unwrap();
+    let (code, message) = client.call("import_history", json!({"path": secret.to_str().unwrap()})).unwrap_err();
+    assert_eq!(code, "path_refused");
+    for named in
+        [secret.display().to_string(), "read".to_owned(), display_path(client.read.path()).display().to_string()]
+    {
+        assert!(message.contains(&named), "{named} missing from: {message}");
+    }
+
+    // The same file inside a read root, by absolute path, and inside the write root, by relative path.
+    std::fs::write(client.read.path().join("returns.csv"), HISTORY_CSV).unwrap();
+    std::fs::write(client.write.path().join("returns.csv"), HISTORY_CSV).unwrap();
+    let inside = client.read.path().join("returns.csv");
+    let read = client.ok("import_history", json!({"path": inside.to_str().unwrap()}));
+    let relative = client.ok("import_history", json!({"path": "returns.csv"}));
+    let pasted = client.ok("import_history", json!({"csv": HISTORY_CSV, "source": "returns.csv"}));
+    assert_eq!(read, pasted);
+    assert_eq!(relative, pasted);
+}
+
+#[test]
+fn an_import_refusal_names_the_file_it_read() {
+    let mut client = Client::new();
+    std::fs::write(client.write.path().join("broken.csv"), "year,stocks\n2000,x\n").unwrap();
+    let (code, message) = client.call("import_history", json!({"path": "broken.csv"})).unwrap_err();
+    assert_eq!(code, "import_invalid");
+    assert!(message.contains("broken.csv"), "{message}");
 }
 
 #[test]
 fn it_refuses_a_call_to_a_tool_that_does_not_exist() {
     let (read, write) = roots();
-    let input = request(1, "tools/call", json!({"name": "project", "arguments": {}}));
+    let input = request(1, "tools/call", json!({"name": "no_such_tool", "arguments": {}}));
     let outcome = run(&with_roots(&read, &write), input.as_bytes());
     assert_eq!(outcome.code, 0);
     let replies = json_lines(&outcome.out);
@@ -97,7 +326,7 @@ fn the_built_binary_serves_over_real_pipes_and_refuses_without_roots() {
     let no_env: [(&str, &str); 0] = [];
     let mut child = McpChild::spawn(bin, with_roots(&read, &write).into_iter().skip(1), no_env).unwrap();
     child.initialize("2025-06-18").unwrap();
-    assert!(child.list_tools().unwrap().is_empty());
+    assert_eq!(child.list_tools().unwrap().len(), retirecraft_ops::OPERATIONS.len());
     let closed = child.close().unwrap();
     assert!(closed.status.is_some_and(|s| s.success()), "{closed:?}");
 
