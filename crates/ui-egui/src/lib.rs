@@ -6,6 +6,7 @@ pub mod chart;
 pub mod format;
 pub mod i18n;
 pub mod overview;
+pub mod packs;
 pub mod projection;
 pub mod screens;
 pub mod shell;

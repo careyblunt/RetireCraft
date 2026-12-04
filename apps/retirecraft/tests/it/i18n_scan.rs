@@ -70,6 +70,10 @@ const NOT_TEXT: &[&str] = &[
     "name",
     "method",
     "confirm",
+    // The ids of the packs the tester build's window offers, and the build feature that offers every pack (#164).
+    "uk",
+    "flat",
+    "all-packs",
     // The start of a removal's operation name, which previews without `confirm`; the id a kept what-if gets.
     "remove_",
     "what-if",
