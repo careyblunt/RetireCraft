@@ -2,6 +2,7 @@
 
 use crate::i18n::{language_named, region_is_readable, trf};
 use craft::theme::ModeChoice;
+use retirecraft_ops::sample::{SAMPLES, sample};
 use std::path::{Path, PathBuf};
 
 /// A view of the app: the shell's, whose keys `RETIRECRAFT_START_VIEW` takes (docs/07 §11.6).
@@ -20,6 +21,8 @@ pub struct Launch {
     pub region: Option<String>,
     /// The screen to open on (`RETIRECRAFT_START_VIEW`).
     pub view: View,
+    /// The id of the built-in sample to draw instead of the flat one (`RETIRECRAFT_SAMPLE`).
+    pub sample: Option<String>,
 }
 
 /// A request the app refuses, with the reason.
@@ -33,6 +36,8 @@ pub enum LaunchError {
     UnknownTheme(String),
     /// A `RETIRECRAFT_START_VIEW` that names no screen.
     UnknownView(String),
+    /// A `RETIRECRAFT_SAMPLE` that is not the id of a sample in this build.
+    UnknownSample(String),
     /// A `RETIRECRAFT_LANG` that no catalogue offers.
     UnknownLanguage(String),
     /// A `RETIRECRAFT_REGION` that is not a locale tag.
@@ -63,6 +68,13 @@ impl LaunchError {
             ),
             LaunchError::NotPng(path) => {
                 trf("The picture must be saved as a .png file, but the file is {path}.", &[("path", path)])
+            }
+            LaunchError::UnknownSample(value) => {
+                let known: Vec<&str> = SAMPLES.iter().map(|sample| sample.id).collect();
+                trf(
+                    "RETIRECRAFT_SAMPLE is {value}, but the samples are: {known}.",
+                    &[("value", value), ("known", &known.join(", "))],
+                )
             }
             LaunchError::UnknownView(value) => {
                 let known: Vec<&str> = View::ALL.iter().map(|view| view.key()).collect();
@@ -97,6 +109,10 @@ pub fn parse(
     }
     if let Some(view) = var("RETIRECRAFT_START_VIEW") {
         launch.view = View::from_key(&view).ok_or(LaunchError::UnknownView(view))?;
+    }
+    if let Some(id) = var("RETIRECRAFT_SAMPLE") {
+        sample(&id).ok_or_else(|| LaunchError::UnknownSample(id.clone()))?;
+        launch.sample = Some(id);
     }
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {

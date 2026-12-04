@@ -23,6 +23,9 @@ use serde_json::{Value, json};
 pub enum Source {
     /// The built-in sample, held in memory and never saved.
     Sample,
+    /// One of the built-in samples, by its id in the registry (screenshot mode, §11.6): held in memory like the
+    /// sample, and never saved.
+    Registry(String),
     /// A household of the data folder, by id.
     Stored(String),
 }
@@ -357,6 +360,18 @@ impl ShellModel {
     /// The warnings of every run.
     pub fn warnings(&self) -> &WarningStore {
         &self.warnings
+    }
+
+    /// Toasts an edit a screen found refused before it reached [`ShellModel::command`], as `command` toasts its own
+    /// refusals: the what-if mode's trial of an edit on the screen's copy.
+    pub fn refused(&mut self, error: &OpError) {
+        self.error(error);
+    }
+
+    /// Keeps the warnings a screen found under `run`, its own key, in place of those it last kept there (C8). How many
+    /// are new.
+    pub fn put_warnings(&mut self, run: &str, warnings: Vec<ShellWarning>) -> usize {
+        self.warnings.put(run, warnings)
     }
 
     /// The key of the current scenario's runs in the current mode; `None` with no household or scenario.
@@ -866,6 +881,14 @@ impl ShellModel {
                     return;
                 }
                 (sample::ID.to_owned(), true)
+            }
+            Source::Registry(sample_id) => {
+                let held = sample::household_of(sample_id).and_then(|household| session.hold(household));
+                if let Err(error) = held {
+                    self.error(&error);
+                    return;
+                }
+                (sample_id.clone(), true)
             }
             Source::Stored(id) => (id.clone(), false),
         };

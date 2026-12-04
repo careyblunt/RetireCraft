@@ -45,7 +45,8 @@ pub struct App {
 
 impl App {
     /// The app over its settings, in the language, region and mode the run asks for, else the saved ones. A run that
-    /// asks for a view other than Start opens the sample household on it, as screenshot mode draws one (§11.6).
+    /// asks for a view other than Start, or for a sample (`RETIRECRAFT_SAMPLE`), opens that sample on the view, as
+    /// screenshot mode draws one (§11.6): the flat one unless a sample is named.
     pub fn new(store: SettingsStore<Prefs>, report: &LoadReport, launch: &Launch) -> Self {
         let prefs = store.get().clone();
         // Language and region are decided apart: neither is read from the other (docs/07 §12.1, R15).
@@ -56,8 +57,8 @@ impl App {
         // Households are held in memory: the only one Start can open is the sample, which is never saved. Nothing is
         // read from or written to the data folder until households can be listed (#143, the household list).
         let mut model = ShellModel::new(Session::without_store);
-        if launch.view != View::Start {
-            model.apply(Intent::Open(Source::Sample));
+        if launch.view != View::Start || launch.sample.is_some() {
+            model.apply(Intent::Open(launch.sample.clone().map_or(Source::Sample, Source::Registry)));
             model.apply(Intent::Show(launch.view));
         }
         App {

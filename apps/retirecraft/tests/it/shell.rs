@@ -109,7 +109,7 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
 fn screens_that_are_not_built_say_so_and_what_if_says_it_is_not_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
-    for screen in ["Cash flow", "Timeline", "Accounts", "Income", "Scenarios", "Spending", "Figures"] {
+    for screen in ["Cash flow", "Timeline", "Income", "Scenarios", "Spending", "Figures"] {
         let entry = window.by_label(screen);
         assert!(entry.is_some(), "the rail has {screen}");
         if let Some(entry) = entry {
@@ -178,4 +178,32 @@ fn the_sample_opens_on_overview_with_the_projection() {
     assert!(!images.is_empty(), "Overview shows the projection's chart");
     assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");
     assert!(window.by_label(View::Overview.title()).is_some(), "the top bar names the view");
+}
+
+#[test]
+fn start_offers_every_sample_of_the_registry_by_name_and_each_one_opens() {
+    let _region = region_guard();
+    for sample in retirecraft_ops::sample::SAMPLES {
+        let Ok(household) = sample.household() else { panic!("{} reads", sample.id) };
+        let mut window = window("en-US");
+        if sample.id == retirecraft_ops::sample::ID {
+            continue;
+        }
+        let button = window.by_label(&household.name);
+        assert!(button.is_some(), "Start offers {}", household.name);
+        let tree = window.tree();
+        let named: Vec<String> = tree
+            .with_role(Role::Node(AccessRole::Button))
+            .into_iter()
+            .filter_map(|key| tree.name_of(key).map(str::to_owned))
+            .collect();
+        assert!(named.iter().any(|name| name.starts_with(&household.name)), "{named:?}");
+        let stale = labels(&window).iter().any(|label| label.contains("are not built yet"));
+        assert!(!stale, "Start no longer says the samples are not built");
+        if let Some(button) = button {
+            window.click(&button).idle(4);
+        }
+        assert!(labels(&window).iter().any(|label| label.contains(&household.name)), "{} is open", household.name);
+        assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    }
 }

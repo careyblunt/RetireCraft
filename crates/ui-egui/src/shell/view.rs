@@ -10,6 +10,8 @@
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
+use crate::screens::accounts_view::AccountsScreen;
+use crate::screens::home_debts_view::HomeDebtsScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -31,6 +33,7 @@ use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
+use retirecraft_ops::sample;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -121,12 +124,31 @@ pub struct Shell {
     intents: Vec<Intent>,
     /// What the window says above Start's content: the settings' problems, from the app.
     notes: Vec<String>,
+    /// The Accounts screen.
+    accounts: AccountsScreen,
+    /// The Home and debts screen.
+    home_debts: HomeDebtsScreen,
+    /// The id and name of each sample of the registry that Start offers beside the flat one, read once.
+    samples: Vec<(String, String)>,
 }
 
 impl Shell {
     /// The shell over `model`.
     pub fn new(model: ShellModel) -> Self {
-        Shell { model, keep: Keep::default(), intents: Vec::new(), notes: Vec::new() }
+        let samples = sample::SAMPLES
+            .iter()
+            .filter(|s| s.id != sample::ID)
+            .filter_map(|s| s.household().ok().map(|household| (s.id.to_owned(), household.name)))
+            .collect();
+        Shell {
+            model,
+            keep: Keep::default(),
+            intents: Vec::new(),
+            notes: Vec::new(),
+            accounts: AccountsScreen::default(),
+            home_debts: HomeDebtsScreen::default(),
+            samples,
+        }
     }
 
     /// Sets what Start says above its content: problems the app met that the user is to know about (rule 15).
@@ -509,6 +531,14 @@ impl Shell {
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
                 }
             }
+            View::Accounts => {
+                let Shell { model, accounts, .. } = self;
+                accounts.show(ui, model);
+            }
+            View::HomeAndDebts => {
+                let Shell { model, home_debts, .. } = self;
+                home_debts.show(ui, model);
+            }
             other => placeholder(ui, other),
         }
         if let Some(name) = pending {
@@ -534,6 +564,7 @@ impl Shell {
     /// Start: the households, the samples and create (§11.2), each saying plainly what is not built yet.
     fn start(&mut self, ui: &mut Ui) -> Drawn {
         let notes = self.notes.clone();
+        let samples = self.samples.clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             for note in &notes {
@@ -553,7 +584,12 @@ impl Shell {
             if sample.clicks > 0 {
                 drawn.intents.push(Intent::Open(Source::Sample));
             }
-            Text::new(tr("The US and UK sample households are not built yet.")).shade(Shade::Muted).show(ui);
+            // The other samples of the registry, one button each, named as the sample is (#164 redesigns Start).
+            for (id, name) in &samples {
+                if Button::new(name.clone()).show(ui).clicks > 0 {
+                    drawn.intents.push(Intent::Open(Source::Registry(id.clone())));
+                }
+            }
             Text::new(tr("Create a household")).role(TypeRole::Heading).show(ui);
             Text::new(tr("Creating a household is not built yet.")).shade(Shade::Muted).show(ui);
             drawn

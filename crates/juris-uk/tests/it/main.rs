@@ -5,6 +5,7 @@ mod death;
 mod defined_benefit;
 mod figures;
 mod fixture;
+mod gia_income;
 mod hostile;
 mod income_tax;
 mod isas;

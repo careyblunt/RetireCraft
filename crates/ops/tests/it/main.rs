@@ -11,6 +11,8 @@ mod model;
 #[cfg(test)]
 mod project;
 #[cfg(test)]
+mod samples;
+#[cfg(test)]
 mod session;
 #[cfg(test)]
 mod uk;

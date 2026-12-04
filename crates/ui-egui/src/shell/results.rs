@@ -2,8 +2,8 @@
 //! C2). A result that no longer matches is a test failure in `tests/it/shell.rs`, not a surprise at run time.
 
 use retirecraft_ops::OpError;
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Reads an operation's result as `T`.
@@ -123,8 +123,8 @@ pub struct BalanceRow {
     pub as_of: Month,
 }
 
-/// A month, as ops results write one.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+/// A month, as ops results write one and edits take one.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Month {
     /// The year.
     pub year: i32,
