@@ -27,6 +27,7 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::measure;
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{ChartStyle, Histogram};
 use retirecraft_money::Style;
@@ -590,7 +591,11 @@ impl UncertaintyScreen {
         if self.job.is_some() {
             ctx.request_repaint_after(PROGRESS_REPAINT);
         }
-        if let Some(text) = self.take_announcement() {
+        // A measuring run skips the announcement, so it is taken only in a pass that makes it: a run that lands while
+        // the layout is measured is still said.
+        if !measure::active(ctx)
+            && let Some(text) = self.take_announcement()
+        {
             announce(ctx, &text, Politeness::Polite);
         }
     }
