@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use retirecraft_core::{
-    Citation, Date, FigureIndexing, FigureInfo, FigureOverrides, FigureValue, Figures, FiguresSource, Issue,
-    LaterYears, PackData, ScheduledChange, Warning,
+    Citation, Date, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures, FiguresSource,
+    Issue, LaterYears, PackData, ScheduledChange, Warning,
 };
 use serde_json::{Map, Value, json};
 
@@ -184,10 +184,10 @@ pub const PRICES_INDEX: &str = "prices";
 pub const HIGHER_RATE_LIMIT_FROM: [&str; 2] = ["personal_allowance", "taper_threshold"];
 
 impl Indexing {
-    /// What [`FigureInfo`] says of a figure indexed this way (#117). A figure the pack never
-    /// indexes is carried unchanged, so it is held; the higher rate limit is derived, and so not
-    /// editable.
-    pub fn info(self) -> FigureInfo {
+    /// What [`FigureInfo`] says of a figure indexed this way, with its `label` and `unit` (#117,
+    /// #224). A figure the pack never indexes is carried unchanged, so it is held; the higher rate
+    /// limit is derived, and so not editable.
+    pub fn info(self, label: &str, unit: FigureUnit) -> FigureInfo {
         let indexing = match self {
             Statutory(_) | Pack => FigureIndexing::Indexed { by: PRICES_INDEX.to_owned() },
             Never => FigureIndexing::Held,
@@ -195,8 +195,84 @@ impl Indexing {
                 FigureIndexing::Derived { from: HIGHER_RATE_LIMIT_FROM.iter().map(|s| (*s).to_owned()).collect() }
             }
         };
-        FigureInfo { indexing, editable: self != HigherRateLimit }
+        FigureInfo { label: label.to_owned(), unit, indexing, editable: self != HigherRateLimit }
     }
+}
+
+impl Kind {
+    /// The unit [`FigureInfo`] gives a figure of this kind (#224): pounds are money, a fraction is a
+    /// rate, and the one figure in whole years, the normal minimum pension age, is an age.
+    pub fn unit(self) -> FigureUnit {
+        match self {
+            Kind::Amount => FigureUnit::Money,
+            Kind::Rate => FigureUnit::Rate,
+            Kind::Years => FigureUnit::Age,
+        }
+    }
+}
+
+/// The label of the figure `id`, built-in or scheduled only: its English, which is its translation
+/// key (rule 16), in uk.md's words (#224).
+pub fn label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        // uk.md §2.5, §2.6, §2.12.
+        "personal_allowance" => "Personal allowance",
+        "taper_threshold" => "Personal allowance income limit",
+        "basic_rate_limit" => "Basic rate limit",
+        "higher_rate_limit" => "Higher rate limit",
+        "basic_rate" => "Basic rate",
+        "higher_rate" => "Higher rate",
+        "additional_rate" => "Additional rate",
+        "savings_basic_rate" => "Savings basic rate",
+        "savings_higher_rate" => "Savings higher rate",
+        "savings_additional_rate" => "Savings additional rate",
+        "property_basic_rate" => "Property basic rate",
+        "property_higher_rate" => "Property higher rate",
+        "property_additional_rate" => "Property additional rate",
+        "dividend_ordinary_rate" => "Dividend ordinary rate",
+        "dividend_upper_rate" => "Dividend upper rate",
+        "dividend_additional_rate" => "Dividend additional rate",
+        "savings_starting_rate_limit" => "Starting rate limit for savings",
+        "savings_allowance_basic" => "Savings allowance, basic rate",
+        "savings_allowance_higher" => "Savings allowance, higher rate",
+        "dividend_allowance" => "Dividend allowance",
+        // uk.md §2.7.
+        "scottish_starter_rate" => "Scottish starter rate",
+        "scottish_basic_rate" => "Scottish basic rate",
+        "scottish_intermediate_rate" => "Scottish intermediate rate",
+        "scottish_higher_rate" => "Scottish higher rate",
+        "scottish_advanced_rate" => "Scottish advanced rate",
+        "scottish_top_rate" => "Scottish top rate",
+        "scottish_basic_threshold" => "Scottish basic rate threshold",
+        "scottish_intermediate_threshold" => "Scottish intermediate rate threshold",
+        "scottish_higher_threshold" => "Scottish higher rate threshold",
+        "scottish_advanced_threshold" => "Scottish advanced rate threshold",
+        "scottish_top_threshold" => "Scottish top rate threshold",
+        // uk.md §3.1, §3.3, §3.7, §15.
+        "normal_minimum_pension_age" => "Normal minimum pension age",
+        "lump_sum_allowance" => "Lump sum allowance",
+        "lump_sum_and_death_benefit_allowance" => "Lump sum and death benefit allowance",
+        "money_purchase_annual_allowance" => "Money purchase annual allowance",
+        "annual_allowance" => "Annual allowance",
+        "taper_adjusted_income_limit" => "Annual allowance taper, adjusted income limit",
+        "taper_threshold_income_limit" => "Annual allowance taper, threshold income limit",
+        "tapered_annual_allowance_minimum" => "Tapered annual allowance minimum",
+        "relief_basic_amount" => "Basic amount for pension tax relief",
+        // uk.md §11.1.
+        "state_pension_full_weekly" => "Full new State Pension, weekly",
+        // uk.md §13.
+        "isa_subscription_limit" => "ISA annual subscription limit",
+        "lifetime_isa_subscription_limit" => "Lifetime ISA subscription limit",
+        "lifetime_isa_bonus_rate" => "Lifetime ISA bonus rate",
+        "lifetime_isa_withdrawal_charge" => "Lifetime ISA withdrawal charge",
+        "lifetime_isa_home_price_limit" => "Lifetime ISA home price limit",
+        "lifetime_isa_over_limit_charge" => "Lifetime ISA charge for a home over the price limit",
+        // uk.md §14.1.
+        "cgt_annual_exempt_amount" => "Capital gains tax annual exempt amount",
+        "cgt_lower_rate" => "Capital gains tax lower rate",
+        "cgt_higher_rate" => "Capital gains tax higher rate",
+        _ => return None,
+    })
 }
 
 use Indexing::{HigherRateLimit, Never, Pack, Statutory};
@@ -610,15 +686,15 @@ impl FiguresSource for UkFigures {
         LaterYears::Indexed
     }
 
-    /// From [`FIGURES`]: each figure's [`Indexing`], as [`Indexing::info`] reads it (#117). A figure
-    /// that only scheduled changes set is held once set, and is not editable: no built-in year has
-    /// it for a user's file to change.
+    /// From [`FIGURES`]: each figure's [`Indexing`], as [`Indexing::info`] reads it, with its
+    /// [`label`] and its [`Kind`]'s unit (#117, #224). A figure that only scheduled changes set is
+    /// held once set, and is not editable: no built-in year has it for a user's file to change.
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
-        figure(id).map(|f| f.indexing.info()).or_else(|| {
-            SCHEDULED_ONLY
-                .iter()
-                .any(|(s, _)| *s == id)
-                .then_some(FigureInfo { indexing: FigureIndexing::Held, editable: false })
+        let label = label(id)?;
+        let unit = kind_of(id)?.unit();
+        Some(match figure(id) {
+            Some(f) => f.indexing.info(label, unit),
+            None => FigureInfo { label: label.to_owned(), unit, indexing: FigureIndexing::Held, editable: false },
         })
     }
 }

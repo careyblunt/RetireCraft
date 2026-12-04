@@ -124,10 +124,37 @@ pub enum FigureIndexing {
     Never,
 }
 
-/// What a pack says about one of its figures (§6.4, #117): how it moves in later years and whether
-/// a user's figures file may change it. Labels and units are the pack's own figure listing's.
+/// What one figure's value measures, so the Figures screen can write it (§6.4, #224). Written as
+/// `money`, `rate`, `count`, `age`, `months`, `years`, `rate_schedule` or `tax_year`.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FigureUnit {
+    /// An amount of money, in the pack's currency.
+    Money,
+    /// A rate or share, as a fraction.
+    Rate,
+    /// A number of things.
+    Count,
+    /// An age in whole years.
+    Age,
+    /// A number of months.
+    Months,
+    /// A number of years.
+    Years,
+    /// A schedule of rates, each row starting at an amount of money; its shape is the pack's.
+    RateSchedule,
+    /// A tax year, by the year it starts in.
+    TaxYear,
+}
+
+/// What a pack says about one of its figures (§6.4, #117, #224): its label and unit, how it moves
+/// in later years and whether a user's figures file may change it.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct FigureInfo {
+    /// The pack's label for it, in English, which is its translation key (rule 16).
+    pub label: String,
+    /// What its value measures.
+    pub unit: FigureUnit,
     /// How it moves in later years.
     pub indexing: FigureIndexing,
     /// Whether the user may change it; a derived figure is not.
@@ -169,8 +196,9 @@ pub trait FiguresSource: Send + Sync {
     fn later_years(&self) -> LaterYears {
         LaterYears::Indexed
     }
-    /// How the figure named `id` (its name in a year's data) moves in later years and whether the
-    /// user may change it (#117). `None` for a figure the pack does not describe.
+    /// The label and unit of the figure named `id` (its name in a year's data), how it moves in
+    /// later years and whether the user may change it (#117, #224). `None` for a figure the pack
+    /// does not describe.
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
         let _ = id;
         None

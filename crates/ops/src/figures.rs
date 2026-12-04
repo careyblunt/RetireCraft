@@ -67,8 +67,8 @@ fn pack_of(session: &Session, pack_id: Option<String>, household: Option<String>
 
 /// `get_figures`: for each tax year with built-in figures (or the one asked for): the built-in figures, the user's
 /// changes, the figures a run uses and whether they differ from the built-in ones, with the sources; for each figure,
-/// how it moves in later years and whether it may be changed (`info`, #117); then how years after the last one are
-/// filled and the law already made for them (§6.4). Warnings are the pack's, such as a change made against an older
+/// its label and unit, how it moves in later years and whether it may be changed (`info`, #117, #224); then how years
+/// after the last one are filled and the law already made for them (§6.4). Warnings are the pack's, such as a change made against an older
 /// revision of the built-in year (§8.2).
 pub fn get_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let GetArgs { pack: pack_id, household, tax_year } = parse(args)?;
