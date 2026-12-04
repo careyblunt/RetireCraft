@@ -25,6 +25,7 @@ use retirecraft_core::{
 use serde_json::json;
 
 use crate::accounts::{self, CatchUp};
+use crate::figures::IRA_PHASEOUT_FLOOR;
 use crate::kinds::{
     ACTIVE_PARTICIPANT_KINDS, GOV_457B, HSA, ROTH_401K, ROTH_IRA, SEP_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA,
 };
@@ -110,6 +111,12 @@ impl UsRules {
     /// A limit for the period: the tax year's figure, scaled for a stub.
     fn limit(&self, ctx: &PeriodCtx, name: &str) -> f64 {
         self.year_figures(ctx.tax_year).map_or(0.0, |y| y.get(name)) * self.share(ctx)
+    }
+
+    /// The least an IRA phase-out leaves unless it reaches zero: fixed in the statute, so a stub
+    /// year does not scale it (us.md §11.4).
+    pub(crate) fn phase_out_floor(&self, ctx: &PeriodCtx) -> f64 {
+        self.year_figures(ctx.tax_year).map_or(0.0, |y| y.get(IRA_PHASEOUT_FLOOR))
     }
 
     fn catch_up_of(&self, ctx: &PeriodCtx, person: &PersonId) -> CatchUp {
@@ -342,16 +349,17 @@ impl UsRules {
         let limit = self.ira_limit(ctx, person).unwrap_or(0.0);
         let combined = (limit - used.ira).min(self.ira_pay(ctx, income, person, call) - used.ira).max(0.0);
         let members = self.members(ctx, person);
+        let floor = self.phase_out_floor(ctx);
         let phased = if kind == ROTH_IRA {
             let (from, to) = self.roth_range(ctx);
             let magi = self.ira_magi(ctx, income, &members, call, true);
-            accounts::phased(limit, magi, from, to) - used.ira_roth
+            accounts::phased(limit, magi, from, to, floor) - used.ira_roth
         } else {
             let spouse_active = self.spouse(ctx, person).is_some_and(|s| active.contains(s));
             match self.deduction_range(ctx, active.contains(person), spouse_active) {
                 Some((from, to)) => {
                     let magi = self.ira_magi(ctx, income, &members, call, false);
-                    accounts::phased(limit, magi, from, to) - used.ira_deducted
+                    accounts::phased(limit, magi, from, to, floor) - used.ira_deducted
                 }
                 None => f64::INFINITY,
             }

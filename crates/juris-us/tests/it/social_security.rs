@@ -15,12 +15,19 @@ use retirecraft_juris_us::UsPack;
 use retirecraft_juris_us::milestones::full_retirement_age;
 use retirecraft_juris_us::rules::{Ledger, UsState};
 use retirecraft_juris_us::social_security::{
-    ADJUSTED_BASE_JOINT, ADJUSTED_BASE_SINGLE, BASE_JOINT, BASE_SINGLE, CLAIM_MONTH_ASSUMED,
-    SOCIAL_SECURITY_SIMPLIFIED, claim_factor, survivor_full_retirement_age, taxable_benefits, widow_benefit,
+    CLAIM_MONTH_ASSUMED, SOCIAL_SECURITY_SIMPLIFIED, claim_factor, survivor_full_retirement_age, taxable_benefits,
+    widow_benefit,
 };
 use serde_json::{Value, json};
 
 use crate::support::{Who, ctx, figures, household, joint, person, plan, rules, single};
+
+// The base and adjusted base amounts of 26 U.S.C. §86(c) (S47), fixed in the statute and held in the
+// figures (us.md §12.7); the tests pass them to `taxable_benefits` directly.
+const BASE_SINGLE: f64 = 25_000.0;
+const ADJUSTED_BASE_SINGLE: f64 = 34_000.0;
+const BASE_JOINT: f64 = 32_000.0;
+const ADJUSTED_BASE_JOINT: f64 = 44_000.0;
 
 fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-6

@@ -24,8 +24,8 @@
 
 use retirecraft_core::Date;
 
-use crate::federal::{CAPITAL_LOSS_LIMIT, Computed};
-use crate::figures::YearFigures;
+use crate::federal::Computed;
+use crate::figures::{CAPITAL_LOSS_LIMIT, YearFigures};
 use crate::kinds::{NEW_JERSEY, NO_INCOME_TAX_STATES, OTHER_STATE};
 use crate::rules::{FilingStatus, NJ_CONVERSION_EXCLUDED, NJ_EXCLUSION_STATUTE_UNREAD};
 use crate::state_figures::{
@@ -300,7 +300,7 @@ pub fn compute(year: &YearFigures, input: &Input, fed: &Computed) -> Option<Outc
         benefits: fed.taxable_benefits / share,
         members: input.members.iter().map(|m| m.whole(share)).collect(),
         // The federal return nets losses to at most $3,000 on the period's income (§13.1).
-        loss_limit: CAPITAL_LOSS_LIMIT / share,
+        loss_limit: year.get(CAPITAL_LOSS_LIMIT) / share,
         joint: input.status == FilingStatus::MarriedFilingJointly,
         tax_year: input.tax_year,
     };

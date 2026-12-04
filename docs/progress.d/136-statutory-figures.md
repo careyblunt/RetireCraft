@@ -1,0 +1,1 @@
+- US pack: the amounts the statute fixes (the section 121 exclusions, the section 1211(b) capital-loss limit, the section 86 base and adjusted base amounts and the section 219(g)(2)(B) phase-out floor) are figures in the built-in 2026 year, with citations and no indexation; revision 4 (#136).

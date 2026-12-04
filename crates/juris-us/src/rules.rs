@@ -40,7 +40,7 @@ use serde_json::json;
 
 use crate::accounts;
 use crate::federal::{self, ReturnFigures, ReturnIncome};
-use crate::figures::{BRACKETS_JOINT, BRACKETS_SINGLE, YearFigures};
+use crate::figures::{BRACKETS_JOINT, BRACKETS_SINGLE, HOME_EXCLUSION_JOINT, HOME_EXCLUSION_SINGLE, YearFigures};
 use crate::kinds::{
     self, ANNUITY_SOURCES, GOV_457B, HSA, IRA_RMD_KINDS, PENALISED_KINDS, PLAN_KINDS, RMD_KINDS, ROTH_401K, ROTH_IRA,
     ROTH_KINDS, SEP_IRA, SIMPLE_IRA, TRAD_401K, TRAD_IRA,
@@ -1260,6 +1260,9 @@ impl UsRules {
             state.and_then(|s| s.exclusion_year.get(p)).is_some_and(|y| ctx.tax_year.saturating_sub(*y) <= 2)
         };
         let owners: Vec<&PersonId> = gains.iter().map(|(p, _)| p).collect();
+        let year = self.year_figures(ctx.tax_year);
+        let exclusion = |name| year.map_or(0.0, |y| y.get(name));
+        let (exclusion_single, exclusion_joint) = (exclusion(HOME_EXCLUSION_SINGLE), exclusion(HOME_EXCLUSION_JOINT));
         // The groups taxed together: each has the owners in it, the people who take the exclusion
         // (who record it), and its limit.
         let survivor = self.filing == FilingStatus::MarriedFilingJointly
@@ -1268,27 +1271,26 @@ impl UsRules {
             (FilingStatus::MarriedFilingJointly, _) => {
                 let spouses: Vec<&PersonId> = ctx.alive.iter().collect();
                 let limit = if spouses.iter().all(|p| !barred(p)) {
-                    federal::HOME_EXCLUSION_JOINT
+                    exclusion_joint
                 } else {
-                    federal::HOME_EXCLUSION_SINGLE * spouses.iter().filter(|p| !barred(p)).count() as f64
+                    exclusion_single * spouses.iter().filter(|p| !barred(p)).count() as f64
                 };
                 vec![(owners.clone(), spouses, limit)]
             }
             (FilingStatus::Single, true) => {
                 let couple: Vec<&PersonId> = self.people.keys().collect();
                 let limit = if couple.iter().all(|p| !barred(p)) {
-                    federal::HOME_EXCLUSION_JOINT
+                    exclusion_joint
                 } else if ctx.alive.iter().all(|p| !barred(p)) {
-                    federal::HOME_EXCLUSION_SINGLE
+                    exclusion_single
                 } else {
                     0.0
                 };
                 vec![(owners.clone(), ctx.alive.iter().collect(), limit)]
             }
-            (FilingStatus::Single, false) => owners
-                .iter()
-                .map(|p| (vec![*p], vec![*p], if barred(p) { 0.0 } else { federal::HOME_EXCLUSION_SINGLE }))
-                .collect(),
+            (FilingStatus::Single, false) => {
+                owners.iter().map(|p| (vec![*p], vec![*p], if barred(p) { 0.0 } else { exclusion_single })).collect()
+            }
         };
         let mut taxed = gains.clone();
         let mut took: Vec<(PersonId, i32)> = Vec::new();
@@ -1427,11 +1429,12 @@ impl UsRules {
                 .is_some_and(|s| self.is_active_participant(ctx, s, self.ledger(ctx, s).plan_active));
             let active = self.is_active_participant(ctx, person, l.plan_active);
             let Some(limit) = self.ira_limit(ctx, person) else { continue };
+            let floor = self.phase_out_floor(ctx);
             if l.ira_deducted > 0.0
                 && let Some(range) = self.deduction_range(ctx, active, spouse_active)
             {
                 let magi = self.ira_magi(ctx, income, &members, &none, false);
-                let allowed = accounts::phased(limit, magi, range.0, range.1);
+                let allowed = accounts::phased(limit, magi, range.0, range.1, floor);
                 if l.ira_deducted > allowed + 0.005 {
                     out.push(Warning {
                         code: IRA_LIMIT_AFTER_WITHDRAWALS,
@@ -1445,7 +1448,7 @@ impl UsRules {
             if l.ira_roth > 0.0 {
                 let range = self.roth_range(ctx);
                 let magi = self.ira_magi(ctx, income, &members, &none, true);
-                let allowed = accounts::phased(limit, magi, range.0, range.1);
+                let allowed = accounts::phased(limit, magi, range.0, range.1, floor);
                 if l.ira_roth > allowed + 0.005 {
                     out.push(Warning {
                         code: IRA_LIMIT_AFTER_WITHDRAWALS,
@@ -2110,7 +2113,7 @@ impl Rules for UsRules {
         for (whose, members) in self.returns(ctx, people) {
             let Some((fig, on_return, _)) = self.net_return(ctx, income, &members) else { continue };
             let computed = federal::compute(&fig, &on_return, 0.0);
-            let carry = federal::carry_forward(&computed, &on_return);
+            let carry = federal::carry_forward(&fig, &computed, &on_return);
             // What the state's rules said of the period's return (rule 15; us.md §17.13).
             if let (Some(region), Some(year)) = (ctx.region, self.year_figures(ctx.tax_year)) {
                 let input = self.state_input(ctx, income, region, &members);
