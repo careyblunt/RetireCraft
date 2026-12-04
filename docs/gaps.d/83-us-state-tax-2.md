@@ -12,3 +12,4 @@ headless: yes. The CLI and MCP results carry the same state tax lines and warnin
 - Pennsylvania: an annuity's payments and year-to-date pensions are taxed while the person is still at work, and year-to-date pensions also before 59½; the early part of a Roth withdrawal is taxed; PA basis in a pension is not tracked. A loss in one class of income does not reduce another, and no loss is carried.
 - Virginia measures each spouse's VAGI for the spouse tax adjustment as their own income in federal AGI, and the filing threshold before the age deduction, as the statute reads (§9 Q52).
 - Georgia scales each person's gains by the federal $3,000 loss limit pro rata when the household's net loss exceeds it.
+- North Carolina: a person with both a Bailey-vested and a non-vested government pension is treated as if all of it were vested (decided, Orchestrator, 2026-12-04, PR #154).

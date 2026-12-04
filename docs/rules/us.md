@@ -1264,7 +1264,7 @@ Researched in issue #73, sources read 2026-12-03. **No statute was read**: ncleg
 - **Credits.** No retiree credit was found [S113 pp. 22–23]. Not modelled.
 - **Model.**
   - NC taxable income = max(0, federal AGI − taxable Social Security − Bailey amounts − standard deduction).
-  - Bailey amounts = the government `DefinedBenefit` of each person with the entitlement fact "Bailey-vested" (default no) (decided, §9 Q46(a)). The State 401(k) and 457 route is not modelled (§10).
+  - Bailey amounts = the government `DefinedBenefit` of each person with the person fact "Bailey-vested" (`nc_bailey_vested`, default no), which needs the person fact "Receives a government pension" too. **Decided (Orchestrator, 2026-12-04, PR #154):** a person fact, not an entitlement fact, as for the government pension (§17.5): defined benefit streams carry no pack facts, and giving them some is a contract change (R22). A person with both a Bailey-vested and a non-vested government pension is treated as if all of it were vested (§10). The State 401(k) and 457 route is not modelled (§10).
   - Uniformed services retired pay is left out and listed in §10 (decided, §9 Q46(b)).
   - NC tax = 3.99% × NC taxable income.
   - **Built-in years.** 2026 once the lead accepts the Department sources. 2027 on carries 3.99% with the warning (decided, §9 Q45).
@@ -1678,6 +1678,7 @@ Checked against the traits and types as coded in `crates/core/src/juris.rs`, `in
   - **(b) Uniformed services retired pay.** Model it with a second fact, or leave it out (overstating tax for military retirees)?
   - **(c) Inferences.** The 2026 standard deduction (unchanged) and capital gains as ordinary income rest on Department publications and inference; no statute was read.
   - **Decided (lead, 2026-12-03):** (a) A per-person fact, "Bailey-vested" (default no), covering that person's government `DefinedBenefit` (§17.11). (b) Leave uniformed-services retired pay out; listed in §10. (c) Accepted, marked as inferred (§17.11).
+  - **Superseded in part (Orchestrator, 2026-12-04, PR #154).** (a) is settled as a person fact, `nc_bailey_vested`, which needs the government pension person fact; §17.11 no longer calls it an entitlement fact. The decided line above is kept as written.
 - **Q47. Michigan.** No Michigan source could be reached (§17.12). Keep Michigan under §17.9 until a Researcher can read it, or take the verified set without it? Either way, nothing about Michigan is stated in this spec.
   - **Decided (lead, 2026-12-03):** Michigan stays under §17.9 (the user-entered rate) until a Researcher can read it. It is not in the verified set (§17.1, §17.12).
 - **Q48. New Jersey sources.** No N.J.S.A. section was read; every NJ rule rests on Division publications, and 2026 on a schedule page dated 28 September 2026. Accept the Division's publications for 2026, or wait for the statutes? Also: the joint 3.5% band prints a subtraction of $1,154.50, where the bands give $1,155.00. Use the printed figure (tax jumps $0.50 at $70,000) or the arithmetic?
@@ -1816,6 +1817,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - States outside the verified set (a user rate). Ohio until its 2026 figures are published. Michigan, which could not be researched. New Hampshire, until a page is read: the user enters the rate (0) (§17.1, §17.3, §17.8, §17.9, §17.12, §9 Q47, Q54).
 - Georgia: the disability route to the retirement income exclusion, the military retirement exclusion, the overtime and tips subtractions, the dependant deduction and the low income credit (§17.10).
 - North Carolina: uniformed services retired pay, and the Bailey route for a State 401(k) or 457 (§17.11, §9 Q46).
+- North Carolina: a person with both a Bailey-vested and a non-vested government pension has all of it treated as vested, since Bailey is a person fact (§17.11).
 - New Jersey: NJ basis in IRAs and in 403(b), 457 and SEP plans; the disability route and the special exclusion; the blind, disabled and veteran exemptions; the property tax deduction or credit and other credits; the exemption for small business stock gains; the medical expenses deduction, the other deductions on lines 31 to 37c and the $1,500 exemption per other dependant; NJ's treatment of HSAs (§17.13, §9 Q51, Q59).
 - Virginia: the low-income and earned income credits, the subtraction for US obligation interest, other narrow subtractions, and how Virginia treats a federal qualifying surviving spouse (the pack files the survivor single) (§17.14, §9 Q53).
 - New York: the disability exclusion, the tips subtraction from 2026, and the periodic-payment test for employer-plan payments in the $20,000 exclusion (§17.5). The head of household supplemental tax tables (§601(d-5)(2), (d-6)(2), (d-7)(2)), the $3,100 standard deduction for a single person claimed as a dependant and the $11,200 for head of household: head of household and dependant filers are not offered at 1.0 (§17.5, §9 Q60).
