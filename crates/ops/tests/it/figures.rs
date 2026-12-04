@@ -169,6 +169,17 @@ fn every_figure_of_every_pack_and_every_figure_a_scheduled_change_sets_has_a_lab
                 figures.insert(figure.clone(), info["label"].as_str().unwrap_or_default().to_owned());
             }
         }
+        // get_figures gives info for every figure a scheduled change names, by the name the change gives (#224). The US
+        // pack prefixes those names with `us.`, which its figure_info does not know: #226 decides which form is right.
+        for change in shown["scheduled"].as_array().unwrap() {
+            let figure = change["figure"].as_str().unwrap();
+            let info = &shown["info"][figure];
+            if id == "us" && figure.starts_with("us.") {
+                assert!(shown["info"].as_object().unwrap().contains_key(figure), "{figure} has no info entry");
+                continue;
+            }
+            assert!(info["label"].as_str().is_some_and(|l| !l.is_empty()), "{id}: scheduled {figure} has {info}");
+        }
         for change in source.scheduled() {
             let figure = scheduled_figure(id, &change.figure);
             let Some(info) = source.figure_info(figure) else { panic!("{id}.{figure} is scheduled and has no info") };

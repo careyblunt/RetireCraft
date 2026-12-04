@@ -67,8 +67,9 @@ fn pack_of(session: &Session, pack_id: Option<String>, household: Option<String>
 
 /// `get_figures`: for each tax year with built-in figures (or the one asked for): the built-in figures, the user's
 /// changes, the figures a run uses and whether they differ from the built-in ones, with the sources; for each figure,
-/// its label and unit, how it moves in later years and whether it may be changed (`info`, #117, #224); then how years
-/// after the last one are filled and the law already made for them (§6.4). Warnings are the pack's, such as a change made against an older
+/// its label and unit, how it moves in later years and whether it may be changed (`info`, #117, #224), also for each
+/// figure a scheduled change names; then how years after the last one are filled and the law already made for them
+/// (§6.4). Warnings are the pack's, such as a change made against an older
 /// revision of the built-in year (§8.2).
 pub fn get_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let GetArgs { pack: pack_id, household, tax_year } = parse(args)?;
@@ -112,14 +113,16 @@ pub fn get_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Re
             })
         })
         .collect();
-    // How each figure of the years shown moves in later years, and whether it may be changed (#117): the pack's, or
-    // null for a figure the pack does not describe.
+    // Each figure's label and unit, how it moves in later years, and whether it may be changed (#117, #224): the pack's,
+    // or null for a figure the pack does not describe. It covers the figures of the years shown and every figure a
+    // scheduled change names, by the name the change gives, so each scheduled change can be labelled.
     let info: BTreeMap<&String, Option<FigureInfo>> = timeline
         .known
         .iter()
         .filter(|(year, _)| wanted(year))
         .filter_map(|(_, effective)| effective.data.0.as_object())
         .flat_map(|figures| figures.keys())
+        .chain(timeline.scheduled.iter().map(|change| &change.figure))
         .map(|id| (id, source.figure_info(id)))
         .collect();
     let result = json!({
