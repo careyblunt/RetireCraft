@@ -189,6 +189,10 @@ pub const FIGURES: &[FigureSpec] = &[
     amount("hdhp_out_of_pocket_family", Indexing::Unrounded),
 ];
 
+fn spec_name(name: &str) -> &'static str {
+    spec(name).map_or("", |s| s.name)
+}
+
 /// The spec of the figure named `name`.
 pub fn spec(name: &str) -> Option<&'static FigureSpec> {
     specs().find(|f| f.name == name)
@@ -414,6 +418,31 @@ impl YearFigures {
         Self { values }
     }
 
+    /// Fills in a figure the source has published for an earlier year only (us.md §17.4, §9 Q29):
+    /// California's exemption credit phase-out starts. A year's start of 0 says none is published for
+    /// it, so it takes the published start (`ca_credit_phaseout_published_*`, of
+    /// `ca_credit_phaseout_published_year`) indexed by the pack's rule to this year, or held as it is
+    /// under `LaterYears::Held`. A start the user entered for the year, or the source later
+    /// publishes, is not 0 and is used as it stands.
+    fn derive_unpublished(&mut self, tax_year: i32, later_years: LaterYears, prices: &PriceCurve) {
+        let published_year = self.get(state_figures::CA_PHASEOUT_PUBLISHED_YEAR);
+        let factor = match later_years {
+            LaterYears::Indexed if published_year.is_finite() && published_year >= 1.0 => {
+                prices.over_fiscal_years(published_year.round() as i32, tax_year)
+            }
+            _ => 1.0,
+        };
+        for (start, published) in [
+            (state_figures::CA_PHASEOUT_SINGLE, state_figures::CA_PHASEOUT_PUBLISHED_SINGLE),
+            (state_figures::CA_PHASEOUT_JOINT, state_figures::CA_PHASEOUT_PUBLISHED_JOINT),
+        ] {
+            if self.get(start) == 0.0 {
+                let derived = index_to(self.get(published), 0.0, factor);
+                self.values.insert(spec_name(start), FigureVal::Scalar(derived));
+            }
+        }
+    }
+
     /// These figures with a scheduled change applied, if it names a scalar figure the pack holds.
     fn with_change(mut self, change: &ScheduledChange) -> Self {
         let name = change.figure.strip_prefix(&format!("{PACK_ID}.")).unwrap_or(&change.figure);
@@ -438,22 +467,7 @@ impl YearFigures {
     pub fn for_year(figs: &FiguresTimeline, tax_year: i32, prices: &PriceCurve) -> Result<Self, Vec<Issue>> {
         let parse = |year: i32, f: &Figures| {
             let mut parsed = Self::parse(&f.data, &format!("figures.{year}"))?;
-            // us.md §17.4, §9 Q29: California's 2026 phase-out thresholds are not published, so the
-            // built-in year holds the last published ones (2025) and they are indexed from 2025 by
-            // the pack's rule, as every later year is. A threshold the user changed is kept.
-            if year == BUILT_IN_YEARS[0] {
-                let factor = match figs.later_years {
-                    LaterYears::Indexed => prices.over_fiscal_years(year - 1, year),
-                    LaterYears::Held => 1.0,
-                };
-                for (name, published) in state_figures::CA_PHASEOUT_2025 {
-                    if let Some(FigureVal::Scalar(v)) = parsed.values.get_mut(name)
-                        && (*v - published).abs() < 1e-9
-                    {
-                        *v = index_to(*v, 0.0, factor);
-                    }
-                }
-            }
+            parsed.derive_unpublished(year, figs.later_years, prices);
             Ok(parsed)
         };
         if let Some(f) = figs.known.get(&tax_year) {

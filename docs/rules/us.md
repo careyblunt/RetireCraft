@@ -1262,7 +1262,7 @@ Researched in issue #73, sources read 2026-12-03. **No statute was read**: ncleg
 - **Credits.** No retiree credit was found [S113 pp. 22–23]. Not modelled.
 - **Model.**
   - NC taxable income = max(0, federal AGI − taxable Social Security − Bailey amounts − standard deduction).
-  - Bailey amounts = the government `DefinedBenefit` of each person with the person fact "Bailey-vested" (default no) (decided, §9 Q46(a)). The State 401(k) and 457 route is not modelled (§10).
+  - Bailey amounts = the government `DefinedBenefit` of each person with the entitlement fact "Bailey-vested" (default no) (decided, §9 Q46(a)). The State 401(k) and 457 route is not modelled (§10).
   - Uniformed services retired pay is left out and listed in §10 (decided, §9 Q46(b)).
   - NC tax = 3.99% × NC taxable income.
   - **Built-in years.** 2026 once the lead accepts the Department sources. 2027 on carries 3.99% with the warning (decided, §9 Q45).

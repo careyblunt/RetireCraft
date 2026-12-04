@@ -34,17 +34,23 @@ pub const CA_CREDIT_PERSONAL_SINGLE: &str = "ca_exemption_credit_single";
 pub const CA_CREDIT_PERSONAL_JOINT: &str = "ca_exemption_credit_joint";
 /// The senior exemption credit, for each person 65 or over (us.md §17.4, inferred; §9 Q39).
 pub const CA_CREDIT_SENIOR: &str = "ca_senior_credit";
-/// Where the exemption credits start to phase out, single (us.md §17.4 [S67], the 2025 figure).
+/// Where the exemption credits start to phase out, single (us.md §17.4 [S67]); 0 for a year the FTB
+/// has published none for, which the run derives from [`CA_PHASEOUT_PUBLISHED_SINGLE`].
 pub const CA_PHASEOUT_SINGLE: &str = "ca_credit_phaseout_single";
-/// Where the exemption credits start to phase out, joint (us.md §17.4 [S67], the 2025 figure).
+/// Where the exemption credits start to phase out, joint (us.md §17.4 [S67]); 0 for a year the FTB
+/// has published none for, which the run derives from [`CA_PHASEOUT_PUBLISHED_JOINT`].
 pub const CA_PHASEOUT_JOINT: &str = "ca_credit_phaseout_joint";
-/// California's exemption credit phase-out thresholds as the FTB last published them, for 2025
-/// (us.md §17.4 [S67]). The built-in 2026 year holds these, and `YearFigures::for_year` indexes
-/// them from 2025 by the pack's rule (§9 Q29).
-pub const CA_PHASEOUT_2025: [(&str, f64); 2] = [(CA_PHASEOUT_SINGLE, 252_203.0), (CA_PHASEOUT_JOINT, 504_411.0)];
-/// What each credit loses for each step of AGI over the start (us.md §17.4 [S67]).
+/// The phase-out start the FTB last published, single (us.md §17.4 [S67], 2025). A year's start,
+/// `ca_credit_phaseout_single`, is zero while the FTB has published none for it, and the run then
+/// derives it from this one (§9 Q29).
+pub const CA_PHASEOUT_PUBLISHED_SINGLE: &str = "ca_credit_phaseout_published_single";
+/// The phase-out start the FTB last published, joint (us.md §17.4 [S67], 2025).
+pub const CA_PHASEOUT_PUBLISHED_JOINT: &str = "ca_credit_phaseout_published_joint";
+/// The tax year of the published phase-out starts (us.md §17.4 [S67]).
+pub const CA_PHASEOUT_PUBLISHED_YEAR: &str = "ca_credit_phaseout_published_year";
+/// What each credit loses for each step of AGI over the start (us.md §17.4 [S67]); a statutory amount.
 pub const CA_PHASEOUT_REDUCTION: &str = "ca_credit_phaseout_reduction";
-/// The step of AGI that costs each credit the reduction (us.md §17.4 [S67]).
+/// The step of AGI that costs each credit the reduction (us.md §17.4 [S67]); a statutory amount.
 pub const CA_PHASEOUT_STEP: &str = "ca_credit_phaseout_step";
 
 /// New York's standard deduction, single (us.md §17.5 [S70]).
@@ -100,36 +106,44 @@ pub const NY_JOINT_OVER: [&str; 8] = [
     "ny_joint_over_8",
     "ny_joint_over_9",
 ];
+/// The joint supplemental tax's fifth row recapture base, which changes in 2033 (us.md §17.5).
+pub const NY_JOINT_BASE_5: &str = "ny_joint_supplemental_base_5";
+/// The joint supplemental tax's fourth row incremental benefit, which changes in 2033.
+pub const NY_JOINT_BENEFIT_4: &str = "ny_joint_supplemental_benefit_4";
+/// The joint supplemental tax's fifth row incremental benefit, which changes in 2033.
+pub const NY_JOINT_BENEFIT_5: &str = "ny_joint_supplemental_benefit_5";
+/// The single supplemental tax's fourth row recapture base, which changes in 2033.
+pub const NY_SINGLE_BASE_4: &str = "ny_single_supplemental_base_4";
+/// The single supplemental tax's third row incremental benefit, which changes in 2033.
+pub const NY_SINGLE_BENEFIT_3: &str = "ny_single_supplemental_benefit_3";
+/// The single supplemental tax's fourth row incremental benefit, which changes in 2033.
+pub const NY_SINGLE_BENEFIT_4: &str = "ny_single_supplemental_benefit_4";
 /// The supplemental tax's recapture base for each joint row (us.md §17.5 [S68 (d-5)(1)(A)]).
 pub const NY_JOINT_BASE: [&str; 5] = [
     "ny_joint_supplemental_base_1",
     "ny_joint_supplemental_base_2",
     "ny_joint_supplemental_base_3",
     "ny_joint_supplemental_base_4",
-    "ny_joint_supplemental_base_5",
+    NY_JOINT_BASE_5,
 ];
 /// The supplemental tax's incremental benefit for each joint row (us.md §17.5 [S68 (d-5)(1)(A)]).
 pub const NY_JOINT_BENEFIT: [&str; 5] = [
     "ny_joint_supplemental_benefit_1",
     "ny_joint_supplemental_benefit_2",
     "ny_joint_supplemental_benefit_3",
-    "ny_joint_supplemental_benefit_4",
-    "ny_joint_supplemental_benefit_5",
+    NY_JOINT_BENEFIT_4,
+    NY_JOINT_BENEFIT_5,
 ];
 /// The supplemental tax's recapture base for each single row (us.md §17.5 [S68 (d-5)(3)(A)]).
 pub const NY_SINGLE_BASE: [&str; 4] = [
     "ny_single_supplemental_base_1",
     "ny_single_supplemental_base_2",
     "ny_single_supplemental_base_3",
-    "ny_single_supplemental_base_4",
+    NY_SINGLE_BASE_4,
 ];
 /// The supplemental tax's incremental benefit for each single row (us.md §17.5 [S68 (d-5)(3)(A)]).
-pub const NY_SINGLE_BENEFIT: [&str; 4] = [
-    "ny_single_supplemental_benefit_1",
-    "ny_single_supplemental_benefit_2",
-    "ny_single_supplemental_benefit_3",
-    "ny_single_supplemental_benefit_4",
-];
+pub const NY_SINGLE_BENEFIT: [&str; 4] =
+    ["ny_single_supplemental_benefit_1", "ny_single_supplemental_benefit_2", NY_SINGLE_BENEFIT_3, NY_SINGLE_BENEFIT_4];
 
 /// Washington's capital gains excise tax rate (us.md §17.3.1 [S80 RCW 82.87.040]).
 pub const WA_RATE: &str = "wa_capital_gains_rate";
@@ -157,8 +171,13 @@ pub static STATE_FIGURES: LazyLock<Vec<FigureSpec>> = LazyLock::new(|| {
         amount(CA_CREDIT_SENIOR, Indexing::Unrounded),
         amount(CA_PHASEOUT_SINGLE, Indexing::Unrounded),
         amount(CA_PHASEOUT_JOINT, Indexing::Unrounded),
-        amount(CA_PHASEOUT_REDUCTION, Indexing::Unrounded),
-        amount(CA_PHASEOUT_STEP, Indexing::Unrounded),
+        // The published starts are facts of the FTB's 2025 worksheet, never indexed themselves: a later
+        // year's start is derived from them (§9 Q29).
+        amount(CA_PHASEOUT_PUBLISHED_SINGLE, Indexing::Fixed),
+        amount(CA_PHASEOUT_PUBLISHED_JOINT, Indexing::Fixed),
+        amount(CA_PHASEOUT_PUBLISHED_YEAR, Indexing::Fixed),
+        amount(CA_PHASEOUT_REDUCTION, Indexing::Fixed),
+        amount(CA_PHASEOUT_STEP, Indexing::Fixed),
         // §17.5: frozen at the 2018 figures [S90 §614(f); S91].
         amount(NY_STANDARD_SINGLE, Indexing::Fixed),
         amount(NY_STANDARD_JOINT, Indexing::Fixed),
@@ -239,10 +258,13 @@ pub(crate) fn data_2026() -> Vec<(&'static str, Value)> {
         (CA_CREDIT_PERSONAL_SINGLE, json!(158.0)),
         (CA_CREDIT_PERSONAL_JOINT, json!(316.0)),
         (CA_CREDIT_SENIOR, json!(158.0)),
-        // §17.4 [S67 AGI Limitation Worksheet]: the 2026 thresholds are not published. These are the
-        // 2025 ones, indexed to 2026 when the year's figures are read (decided, §9 Q29).
-        (CA_PHASEOUT_SINGLE, json!(252_203.0)),
-        (CA_PHASEOUT_JOINT, json!(504_411.0)),
+        // §17.4 [S67 AGI Limitation Worksheet]: the FTB has published the 2025 starts only. 0 here
+        // means none is published for 2026: the run derives it from the 2025 start (decided, §9 Q29).
+        (CA_PHASEOUT_SINGLE, json!(0.0)),
+        (CA_PHASEOUT_JOINT, json!(0.0)),
+        (CA_PHASEOUT_PUBLISHED_SINGLE, json!(252_203.0)),
+        (CA_PHASEOUT_PUBLISHED_JOINT, json!(504_411.0)),
+        (CA_PHASEOUT_PUBLISHED_YEAR, json!(2025.0)),
         (CA_PHASEOUT_REDUCTION, json!(6.0)),
         (CA_PHASEOUT_STEP, json!(2_500.0)),
         // §17.5 [S70; S90 §614].
@@ -292,9 +314,11 @@ pub(crate) fn sources_2026() -> Vec<Citation> {
     vec![
         sources::s65("2026 Schedules X and Y"),
         sources::s66("2026 standard deduction and exemption credits; 2026 thresholds not yet published"),
-        sources::s67(
-            "line 62; AGI Limitation Worksheet: thresholds indexed from 2025 by the pack's rule; FTB 2026 figures not yet \n             published",
-        ),
+        sources::s67(concat!(
+            "line 62; AGI Limitation Worksheet. The FTB has published 2025 thresholds only ($252,203 single, ",
+            "$504,411 joint, the values shown); later years, including 2026, are indexed from 2025 at the ",
+            "plan's inflation assumption, and the run uses that indexed value"
+        )),
         sources::s68("§601(a)(1)(B)(vii), (c)(1)(B)(vii), (d-5)"),
         sources::s69("§612(c)(3-a)"),
         sources::s70("standard deduction table"),
@@ -330,18 +354,18 @@ pub(crate) fn scheduled_changes() -> Vec<ScheduledChange> {
     }
     // 2033: the 9.65%, 10.3% and 10.9% bands end, and (d-7) has no $25,000,000 rule.
     let v2033 = || sources::s68("§601(a)(1)(B)(ix), (c)(1)(B)(ix), (d-7): tax years from 2033");
-    for name in &NY_RATES[6..] {
+    for name in NY_RATES.iter().skip(6) {
         out.push(change(2033, name, FigureValue::Rate(0.0882), v2033()));
     }
     out.push(change(2033, NY_FLAT_TOP_RATE, FigureValue::Rate(0.0), v2033()));
     out.push(change(2033, NY_JOINT_OFFSET_5, FigureValue::Amount(2_155_350.0), v2033()));
     out.push(change(2033, NY_SINGLE_OFFSET_4, FigureValue::Amount(1_077_550.0), v2033()));
     // (d-7): above $2,155,350 joint and $1,077,550 single the last row runs to the top.
-    out.push(change(2033, NY_JOINT_BENEFIT[3], FigureValue::Amount(42_461.0), v2033()));
-    out.push(change(2033, NY_JOINT_BASE[4], FigureValue::Amount(4_534.0), v2033()));
-    out.push(change(2033, NY_JOINT_BENEFIT[4], FigureValue::Amount(42_461.0), v2033()));
-    out.push(change(2033, NY_SINGLE_BENEFIT[2], FigureValue::Amount(21_228.0), v2033()));
-    out.push(change(2033, NY_SINGLE_BASE[3], FigureValue::Amount(2_829.0), v2033()));
-    out.push(change(2033, NY_SINGLE_BENEFIT[3], FigureValue::Amount(21_228.0), v2033()));
+    out.push(change(2033, NY_JOINT_BENEFIT_4, FigureValue::Amount(42_461.0), v2033()));
+    out.push(change(2033, NY_JOINT_BASE_5, FigureValue::Amount(4_534.0), v2033()));
+    out.push(change(2033, NY_JOINT_BENEFIT_5, FigureValue::Amount(42_461.0), v2033()));
+    out.push(change(2033, NY_SINGLE_BENEFIT_3, FigureValue::Amount(21_228.0), v2033()));
+    out.push(change(2033, NY_SINGLE_BASE_4, FigureValue::Amount(2_829.0), v2033()));
+    out.push(change(2033, NY_SINGLE_BENEFIT_4, FigureValue::Amount(21_228.0), v2033()));
     out
 }

@@ -6,7 +6,8 @@ use retirecraft_ops::project::Output;
 use retirecraft_ops::{Session, call};
 use serde_json::json;
 
-/// An invented household: one person in Pennsylvania, whose state tax is part 2 of #83 and still a stub, with a traditional IRA, filing single.
+/// An invented household: one person in Pennsylvania, whose state tax is part 2 of #83 and still a stub,
+/// with a traditional IRA, filing single.
 fn household() -> Household {
     let assumptions = json!({
         "inflation": 0.025,

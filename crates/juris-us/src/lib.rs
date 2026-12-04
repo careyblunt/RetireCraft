@@ -483,7 +483,13 @@ impl UsPack {
             }
             found
         };
-        notes.state_not_computed = named(state::NOT_YET_MODELLED);
+        notes.state_not_computed = named(
+            &regions
+                .iter()
+                .copied()
+                .filter(|r| state::Treatment::of(r) == state::Treatment::NotYet)
+                .collect::<Vec<_>>(),
+        );
         notes.user_rate_states = named(state::USER_RATE_STATES);
         notes.state_rate = scenario.as_ref().and_then(|s| s.number(kinds::STATE_INCOME_TAX_RATE));
 

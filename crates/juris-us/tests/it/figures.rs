@@ -150,3 +150,35 @@ fn a_plan_s_rules_hold_figures_for_every_year_it_runs() {
     let rules = rules(&plan);
     assert!((2026..=1960 + 90).all(|y| rules.figures_for(y).is_some()));
 }
+
+#[test]
+fn california_s_unpublished_2026_phase_out_start_is_indexed_from_the_published_2025_one() {
+    use retirecraft_core::LaterYears;
+    use retirecraft_juris_us::state_figures::{CA_PHASEOUT_PUBLISHED_SINGLE, CA_PHASEOUT_SINGLE};
+    let (figs, _) = timeline(r#"{ "years": {} }"#).unwrap();
+    // us.md §17.4, §9 Q29: the figures hold the 2025 start as published; 2026's own is not published.
+    let published = built_in().get(CA_PHASEOUT_PUBLISHED_SINGLE);
+    assert_eq!(built_in().get(CA_PHASEOUT_SINGLE), 0.0);
+    // The run's 2026 start is the 2025 one indexed one year, and a later year goes on from there.
+    let (y26, y27) = (year(&figs, 2026, 0.025), year(&figs, 2027, 0.025));
+    assert!(y26.get(CA_PHASEOUT_SINGLE) > published);
+    assert!(y27.get(CA_PHASEOUT_SINGLE) > y26.get(CA_PHASEOUT_SINGLE));
+    assert!((y27.get(CA_PHASEOUT_SINGLE) - published * 1.025_f64.powi(2)).abs() < 1e-6);
+    // With later years held, nothing is indexed.
+    let held = FiguresTimeline { later_years: LaterYears::Held, ..figs.clone() };
+    assert_eq!(year(&held, 2026, 0.025).get(CA_PHASEOUT_SINGLE), published);
+    assert_eq!(year(&held, 2028, 0.025).get(CA_PHASEOUT_SINGLE), published);
+}
+
+#[test]
+fn a_phase_out_start_the_user_enters_for_2026_is_used_as_it_is_even_at_the_published_value() {
+    use retirecraft_juris_us::state_figures::{CA_PHASEOUT_PUBLISHED_SINGLE, CA_PHASEOUT_SINGLE};
+    let published = built_in().get(CA_PHASEOUT_PUBLISHED_SINGLE);
+    for entered in [published, 300_000.0] {
+        let text = format!(
+            r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{CA_PHASEOUT_SINGLE}": {entered} }} }} }}"#
+        );
+        let (figs, _) = timeline(&text).unwrap();
+        assert_eq!(year(&figs, 2026, 0.025).get(CA_PHASEOUT_SINGLE), entered);
+    }
+}

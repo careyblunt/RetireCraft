@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use retirecraft_core::{Character, IncomeBreakdown, PackData, PeriodCtx, Rules, TaxResult};
+use retirecraft_core::{Character, IncomeBreakdown, Jurisdiction, PackData, PeriodCtx, Rules, TaxResult};
 use retirecraft_juris_us::UsRules;
 use retirecraft_juris_us::rules::{
     STATE_RATE_NOT_ENTERED, STATE_RATE_SHARED, STATE_RATE_USER_ENTERED, STATE_TAX_NOT_COMPUTED, STUB_YEAR_PRORATED,
@@ -306,15 +306,22 @@ fn a_state_whose_tax_is_still_to_come_is_named_in_a_warning_even_after_a_move() 
 }
 
 #[test]
-fn a_move_changes_the_state_that_taxes_the_period() {
-    let rules = single_ann();
-    let inc = income(&[("ann", Character::PensionTaxable, 100_000.0)]);
-    // §17.2: the region in force for the period taxes it whole. California to 2027, Texas from 2028.
-    let in_ca = tax_in(&rules, "ca", 2027, 1.0, &inc);
-    let in_tx = tax_in(&rules, "tx", 2028, 1.0, &inc);
-    assert!(in_ca.lines.iter().any(|l| l.label_key == "California income tax"));
-    assert!(in_tx.lines.iter().all(|l| !l.label_key.starts_with("California")));
-    assert!(in_ca.total > in_tx.total);
+fn a_code_the_pack_does_not_list_is_not_computed_and_never_taxed_at_the_users_rate() {
+    use retirecraft_juris_us::state::Treatment;
+    // us.md §17.2, rule 15: `prepare` refuses an unlisted region, and a period that still reached
+    // the tax with one adds no state tax and no line, rather than charging the user's rate.
+    assert_eq!(Treatment::of("zz"), Treatment::NotYet);
+    let pack = json!({ "filing_status": "single", "state_income_tax_rate": 0.04 });
+    let rules = rules_with(&[person("ann", (1980, 6, 15))], pack, &[]);
+    let inc = income(&[("ann", Character::PensionTaxable, 60_000.0)]);
+    assert!(state_tax(&rules, "zz", &inc).abs() < 1e-9);
+    let h = household(&[person("ann", (1980, 6, 15))], Some("zz"), Vec::new(), single());
+    assert!(
+        retirecraft_juris_us::UsPack::new()
+            .validate(&plan(&h), &crate::support::figures())
+            .iter()
+            .any(|i| i.code == "us.unknown_region")
+    );
 }
 
 #[test]
@@ -370,26 +377,66 @@ fn a_new_york_margin_sees_the_exclusion_end_and_the_state_band_edge() {
 fn the_margin_with_state_tax_is_the_slope_of_the_tax_and_changes_at_the_threshold_it_names() {
     // §3.8 "Margins": for incomes across California's and New York's edges, the marginal rate is the
     // change in total tax for a small rise in pension income, and the threshold is where it changes.
-    let rules = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
-    let total = |region: &str, pension: f64, wages: f64| {
-        let inc = income(&[("ann", Character::PensionTaxable, pension), ("ann", Character::Earnings, wages)]);
-        tax_in(&rules, region, 2026, 1.0, &inc)
-    };
-    for region in ["ca", "ny"] {
-        for (pension, wages) in
-            [(5_000.0, 0.0), (30_000.0, 20_000.0), (60_000.0, 40_000.0), (120_000.0, 0.0), (300_000.0, 0.0)]
-        {
-            let now = total(region, pension, wages);
-            let Some(margin) = now.margins.get("ann").copied() else { panic!("no margin") };
-            let slope = |from: f64| {
-                (total(region, pension + from + 0.01, wages).total - total(region, pension + from, wages).total) / 0.01
-            };
-            assert!((slope(0.0) - margin.marginal_rate).abs() < 1e-6, "{region} {pension} {wages}: {margin:?}");
-            if let Some(next) = margin.next_threshold {
-                // Just before the threshold the rate is the same; just after it is not.
-                assert!((slope(next - 0.5) - margin.marginal_rate).abs() < 1e-6, "{region} {pension}: before {next}");
-                assert!((slope(next + 0.5) - margin.marginal_rate).abs() > 1e-6, "{region} {pension}: after {next}");
-            }
+    let old = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    let young = single_ann();
+    let cases = [
+        ("ca", &old, 5_000.0, 0.0),
+        ("ny", &old, 5_000.0, 0.0),
+        ("ca", &old, 25_000.0, 0.0),
+        ("ny", &old, 30_000.0, 20_000.0),
+        ("ca", &old, 60_000.0, 40_000.0),
+        ("ny", &old, 60_000.0, 40_000.0),
+        ("ca", &old, 120_000.0, 0.0),
+        ("ny", &old, 120_000.0, 0.0),
+        ("ca", &old, 300_000.0, 0.0),
+        ("ny", &old, 300_000.0, 0.0),
+        ("ny", &young, 5_000.0, 0.0),
+        ("ca", &young, 5_000.0, 0.0),
+        ("ca", &young, 20_000.0, 0.0),
+    ];
+    for (region, rules, pension, wages) in cases {
+        let total = |pension: f64| {
+            let inc = income(&[("ann", Character::PensionTaxable, pension), ("ann", Character::Earnings, wages)]);
+            tax_in(rules, region, 2026, 1.0, &inc)
+        };
+        let now = total(pension);
+        let Some(margin) = now.margins.get("ann").copied() else { panic!("no margin") };
+        let slope = |from: f64| (total(pension + from + 0.01).total - total(pension + from).total) / 0.01;
+        assert!((slope(0.0) - margin.marginal_rate).abs() < 1e-6, "{region} {pension} {wages}: {margin:?}");
+        if let Some(next) = margin.next_threshold {
+            // Just before the threshold the rate is the same; just after it is not.
+            assert!((slope(next - 0.5) - margin.marginal_rate).abs() < 1e-6, "{region} {pension}: before {next}");
+            assert!((slope(next + 0.5) - margin.marginal_rate).abs() > 1e-6, "{region} {pension}: after {next}");
         }
     }
+    // Where the state tax starts, which the margin must see. New York, 46, pension 5,000: the 8,000
+    // standard deduction is 3,000 on. California, 66, pension 25,000: taxable income is 19,100 and
+    // the schedule's tax, 114.56 + 2% × 7,644 = 267.44, is under the two credits of 158 until it
+    // reaches 316, 48.56 ÷ 2% = 2,428 on.
+    let at = |region: &str, rules: &UsRules, pension: f64| {
+        let inc = income(&[("ann", Character::PensionTaxable, pension)]);
+        tax_in(rules, region, 2026, 1.0, &inc).margins.get("ann").and_then(|m| m.next_threshold)
+    };
+    assert!(at("ny", &young, 5_000.0).is_some_and(|t| near(t, 3_000.0)));
+    assert!(at("ca", &old, 25_000.0).is_some_and(|t| near(t, 2_428.0)));
+}
+
+#[test]
+fn on_a_joint_return_each_spouse_has_their_own_margin() {
+    let two = [person("ann", (1980, 6, 15)), person("ben", (1960, 2, 3))];
+    let rules = rules_with(&two, json!({ "filing_status": "married_filing_jointly" }), &[]);
+    let inc = income(&[("ann", Character::Earnings, 60_000.0), ("ben", Character::PensionTaxable, 5_000.0)]);
+    let result = tax_in(&rules, "ny", 2026, 1.0, &inc);
+    // §17.5: Ben, 66, has all of his pension left out up to 20,000, so his next dollars face the
+    // federal rate only: joint AGI 65,000 less 32,200 + 1,650 + 6,000 leaves 25,150 in the 12% band.
+    // New York's own rate starts when his exclusion is full, 15,000 on.
+    let ben = result.margins.get("ben");
+    assert!(
+        ben.is_some_and(|m| near(m.marginal_rate, 0.12) && m.next_threshold.is_some_and(|t| near(t, 15_000.0))),
+        "{ben:?}"
+    );
+    // Ann's next dollar of income is taxed by New York too: NY AGI 60,000 less 16,050 is 43,950,
+    // in the 5.4% band.
+    let ann = result.margins.get("ann");
+    assert!(ann.is_some_and(|m| near(m.marginal_rate, 0.12 + 0.054)), "{ann:?}");
 }

@@ -63,15 +63,18 @@ pub enum Treatment {
 }
 
 impl Treatment {
-    /// How `region` is taxed; a region the pack does not list is treated as `other` (§17.2).
+    /// How `region` is taxed (§17.2); a region the pack does not list is not computed, never taxed
+    /// at the user's rate.
     pub fn of(region: &str) -> Self {
         match region {
             CALIFORNIA => Self::California,
             NEW_YORK => Self::NewYork,
             WASHINGTON => Self::Washington,
             r if NO_INCOME_TAX_STATES.contains(&r) => Self::NoTax,
-            r if NOT_YET_MODELLED.contains(&r) => Self::NotYet,
-            _ => Self::UserRate,
+            r if USER_RATE_STATES.contains(&r) => Self::UserRate,
+            // A state in `NOT_YET_MODELLED`, and a code the pack does not list at all (which
+            // `prepare` refuses): its tax is not computed, and the run says so (rule 15).
+            _ => Self::NotYet,
         }
     }
 }
@@ -121,6 +124,9 @@ pub struct Outcome {
     pub taxable: f64,
     /// The state's adjusted gross income, where it has one.
     pub agi: f64,
+    /// California's tax on its schedule less the exemption credits, before the floor at zero: the
+    /// tax starts where this passes zero (§17.4).
+    pub gap: f64,
 }
 
 /// The tax on `x` by the schedule `rows` of (over, rate) rows (us.md §17.4).
@@ -169,6 +175,7 @@ pub fn compute(year: &YearFigures, input: &Input, fed: &Computed) -> Option<Outc
     out.total *= share;
     out.taxable *= share;
     out.agi *= share;
+    out.gap *= share;
     for line in &mut out.lines {
         line.1 *= share;
         line.2 *= share;
@@ -188,7 +195,13 @@ struct Whole {
 fn user_rate(rate: f64, whole: &Whole) -> Outcome {
     let base = (whole.agi - whole.benefits).max(0.0);
     let tax = rate * base;
-    Outcome { total: tax, lines: vec![("State tax at the rate you entered", base, tax)], taxable: base, agi: base }
+    Outcome {
+        total: tax,
+        lines: vec![("State tax at the rate you entered", base, tax)],
+        taxable: base,
+        agi: base,
+        ..Outcome::default()
+    }
 }
 
 /// Washington's capital gains excise tax (us.md §17.3.1 [S80 RCW 82.87.040, .060]): 7% of the
@@ -204,6 +217,7 @@ fn washington(year: &YearFigures, whole: &Whole) -> Outcome {
         lines: vec![("Washington capital gains tax", above_deduction, tax)],
         taxable: above_deduction,
         agi: 0.0,
+        gap: 0.0,
     }
 }
 
@@ -240,7 +254,7 @@ fn california(year: &YearFigures, input: &Input, whole: &Whole) -> Outcome {
     if credit > 0.0 {
         lines.push(("California exemption credits", credits, -credit));
     }
-    Outcome { total, lines, taxable, agi }
+    Outcome { total, lines, taxable, agi, gap: schedule - credits }
 }
 
 /// The cumulative tax at the start of each of New York's bands, each built from the previous one
@@ -306,10 +320,10 @@ fn ny_supplemental(year: &YearFigures, joint: bool, schedule: &([f64; 9], [f64; 
         return flat_rate * t - tab;
     }
     // The rows: joint rows are bands 4 to 8, single rows bands 5 to 8 (§17.5).
-    let (first_band, bases, benefits, last_offset) = if joint {
-        (3_usize, &NY_JOINT_BASE[..], &NY_JOINT_BENEFIT[..], NY_JOINT_OFFSET_5)
+    let (first_band, bases, benefits, last_offset): (usize, &[&str], &[&str], &str) = if joint {
+        (3, &NY_JOINT_BASE, &NY_JOINT_BENEFIT, NY_JOINT_OFFSET_5)
     } else {
-        (4_usize, &NY_SINGLE_BASE[..], &NY_SINGLE_BENEFIT[..], NY_SINGLE_OFFSET_4)
+        (4, &NY_SINGLE_BASE, &NY_SINGLE_BENEFIT, NY_SINGLE_OFFSET_4)
     };
     let Some(first_over) = overs.get(first_band) else { return 0.0 };
     // Less than the first row: the first band's rate on all of it, less the table tax. At exactly
@@ -356,7 +370,7 @@ fn new_york(year: &YearFigures, input: &Input, whole: &Whole) -> Outcome {
     if supplemental != 0.0 {
         lines.push(("New York supplemental tax", agi, supplemental));
     }
-    Outcome { total: table + supplemental, lines, taxable, agi }
+    Outcome { total: table + supplemental, lines, taxable, agi, gap: 0.0 }
 }
 
 /// The point where `measure`, which never falls as `d` rises, reaches `target`; `None` if it is
@@ -393,15 +407,17 @@ fn crossing(measure: impl Fn(f64) -> f64, target: f64) -> Option<f64> {
 
 /// Where the state's tax may turn, as extra ordinary income `d` from where the return stands (us.md
 /// §3.8 "Margins"): each edge of the state's schedule met by its taxable income, and the AGI
-/// thresholds of its credits and supplemental tax. `at` gives the state outcome with `d` more
-/// ordinary income (federal tax worked at `d` too), and the room left under New York's $20,000
-/// exclusion for the first person is found directly.
-pub fn turning_points(year: &YearFigures, input: &Input, at: &dyn Fn(f64) -> Option<Outcome>) -> Vec<f64> {
+/// thresholds of its credits and supplemental tax, the standard deduction (where the tax starts),
+/// and California's point where the schedule first passes the credits. `at` gives the state outcome
+/// with `d` more ordinary income for person `who` of the return (federal tax worked at `d` too), and
+/// the room left under New York's $20,000 exclusion for that person is found directly.
+pub fn turning_points(year: &YearFigures, input: &Input, who: usize, at: &dyn Fn(f64) -> Option<Outcome>) -> Vec<f64> {
     let share = if input.share.is_finite() && input.share > 0.0 { input.share.min(1.0) } else { 1.0 };
     let joint = input.status == FilingStatus::MarriedFilingJointly;
     let mut taxable_at: Vec<f64> = Vec::new();
     let mut agi_at: Vec<f64> = Vec::new();
     let mut points = Vec::new();
+    let mut gap_at = false;
     match Treatment::of(&input.region) {
         Treatment::California => {
             let (brackets, phase_start, personal) = if joint {
@@ -411,6 +427,9 @@ pub fn turning_points(year: &YearFigures, input: &Input, at: &dyn Fn(f64) -> Opt
             };
             taxable_at.extend(year.brackets(brackets).iter().map(|(over, _)| *over));
             taxable_at.push(year.get(CA_BHST_THRESHOLD));
+            agi_at.push(year.get(if joint { CA_STANDARD_JOINT } else { CA_STANDARD_SINGLE }));
+            // The tax starts once the schedule passes the credits (§17.4).
+            gap_at = true;
             // The agi here is California AGI + the standard deduction's worth is not needed: the
             // phase-out is on California AGI, which `Outcome::agi` is.
             let step = year.get(CA_PHASEOUT_STEP);
@@ -424,6 +443,7 @@ pub fn turning_points(year: &YearFigures, input: &Input, at: &dyn Fn(f64) -> Opt
         Treatment::NewYork => {
             let schedule = ny_schedule(year, joint);
             taxable_at.extend(schedule.0.iter().copied().filter(|o| *o > 0.0));
+            agi_at.push(year.get(if joint { NY_STANDARD_JOINT } else { NY_STANDARD_SINGLE }));
             let trigger = year.get(NY_SUPPLEMENTAL_TRIGGER);
             let width = year.get(NY_SUPPLEMENTAL_PHASE_IN);
             let offsets = [trigger, year.get(NY_FLAT_TOP_AGI)];
@@ -432,8 +452,8 @@ pub fn turning_points(year: &YearFigures, input: &Input, at: &dyn Fn(f64) -> Opt
             for start in offsets.into_iter().chain(row_starts).chain([last]) {
                 agi_at.extend([start, start + width]);
             }
-            // The first person's exclusion stops rising at the cap.
-            if let Some(first) = input.members.first().filter(|m| m.over_59_half) {
+            // The person's exclusion stops rising at the cap.
+            if let Some(first) = input.members.get(who).filter(|m| m.over_59_half) {
                 let room = year.get(NY_PENSION_EXCLUSION) * share - first.pension.max(0.0);
                 if room > 0.0 {
                     points.push(room);
@@ -444,6 +464,9 @@ pub fn turning_points(year: &YearFigures, input: &Input, at: &dyn Fn(f64) -> Opt
     }
     let measure_taxable = |d: f64| at(d).map_or(0.0, |o| o.taxable);
     let measure_agi = |d: f64| at(d).map_or(0.0, |o| o.agi);
+    if gap_at {
+        points.extend(crossing(|d| at(d).map_or(0.0, |o| o.gap), 0.0));
+    }
     points.extend(taxable_at.into_iter().filter_map(|t| crossing(measure_taxable, t * share)));
     points.extend(agi_at.into_iter().filter_map(|a| crossing(measure_agi, a * share)));
     points

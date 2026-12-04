@@ -1654,24 +1654,26 @@ impl Rules for UsRules {
                     result.lines.push(TaxLine { label_key, person: whose.cloned(), base, amount });
                 }
             }
-            let state_at = |d: f64| match (&state_input, year) {
-                (Some(input), Some(year)) => {
-                    let mut input = input.clone();
-                    if let Some(first) = input.members.first_mut() {
-                        first.pension += d;
+            // The margin is each person's own: the next dollar of pension income is that person's,
+            // so a spouse's exclusion room and the other's differ (us.md §3.8, §17.5).
+            for (who, member) in members.iter().enumerate() {
+                let state_at = |d: f64| match (&state_input, year) {
+                    (Some(input), Some(year)) => {
+                        let mut input = input.clone();
+                        if let Some(own) = input.members.get_mut(who) {
+                            own.pension += d;
+                        }
+                        state::compute(year, &input, &federal::compute(&fig, &on_return, d))
                     }
-                    state::compute(year, &input, &federal::compute(&fig, &on_return, d))
-                }
-                _ => None,
-            };
-            let state_points = match (&state_input, year) {
-                (Some(input), Some(year)) => state::turning_points(year, input, &state_at),
-                _ => Vec::new(),
-            };
-            let (marginal_rate, next_threshold) =
-                federal::margin_with(&fig, &on_return, &|d| state_at(d).map_or(0.0, |o| o.total), &state_points);
-            for member in members {
-                result.margins.insert(member.clone(), Margin { marginal_rate, next_threshold });
+                    _ => None,
+                };
+                let state_points = match (&state_input, year) {
+                    (Some(input), Some(year)) => state::turning_points(year, input, who, &state_at),
+                    _ => Vec::new(),
+                };
+                let (marginal_rate, next_threshold) =
+                    federal::margin_with(&fig, &on_return, &|d| state_at(d).map_or(0.0, |o| o.total), &state_points);
+                result.margins.insert((*member).clone(), Margin { marginal_rate, next_threshold });
             }
         }
         result
