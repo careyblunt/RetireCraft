@@ -189,10 +189,6 @@ pub const FIGURES: &[FigureSpec] = &[
     amount("hdhp_out_of_pocket_family", Indexing::Unrounded),
 ];
 
-fn spec_name(name: &str) -> &'static str {
-    spec(name).map_or("", |s| s.name)
-}
-
 /// The spec of the figure named `name`.
 pub fn spec(name: &str) -> Option<&'static FigureSpec> {
     specs().find(|f| f.name == name)
@@ -341,6 +337,24 @@ pub enum FigureVal {
 #[derive(Clone, Debug, PartialEq)]
 pub struct YearFigures {
     values: BTreeMap<&'static str, FigureVal>,
+    derived: Vec<Derived>,
+}
+
+/// A figure the run derived because the source has published none for the year (us.md §17.4, §9
+/// Q29): `us.figure_derived` says so, since the figures show the published value and the run uses
+/// another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Derived {
+    /// The figure, by name.
+    pub figure: &'static str,
+    /// The state it belongs to, by region code.
+    pub region: &'static str,
+    /// The value the source published.
+    pub published: f64,
+    /// The year it published it for.
+    pub published_year: i32,
+    /// Whether later years are held, so nothing was indexed.
+    pub held: bool,
 }
 
 impl YearFigures {
@@ -384,7 +398,7 @@ impl YearFigures {
                 }
             }
         }
-        if issues.is_empty() { Ok(Self { values }) } else { Err(issues) }
+        if issues.is_empty() { Ok(Self { values, derived: Vec::new() }) } else { Err(issues) }
     }
 
     /// These figures carried `factor` of price rises on (§6.4): each indexed figure raised and
@@ -415,7 +429,12 @@ impl YearFigures {
                 values.insert(spec.name, FigureVal::Scalar(source * by));
             }
         }
-        Self { values }
+        Self { values, derived: self.derived.clone() }
+    }
+
+    /// The figures the run derived rather than read (us.md §17.4).
+    pub fn derived(&self) -> &[Derived] {
+        &self.derived
     }
 
     /// Fills in a figure the source has published for an earlier year only (us.md §17.4, §9 Q29):
@@ -436,9 +455,18 @@ impl YearFigures {
             (state_figures::CA_PHASEOUT_SINGLE, state_figures::CA_PHASEOUT_PUBLISHED_SINGLE),
             (state_figures::CA_PHASEOUT_JOINT, state_figures::CA_PHASEOUT_PUBLISHED_JOINT),
         ] {
-            if self.get(start) == 0.0 {
-                let derived = index_to(self.get(published), 0.0, factor);
-                self.values.insert(spec_name(start), FigureVal::Scalar(derived));
+            if let Some(spec) = spec(start)
+                && self.get(start) == 0.0
+            {
+                let value = self.get(published);
+                self.values.insert(spec.name, FigureVal::Scalar(index_to(value, 0.0, factor)));
+                self.derived.push(Derived {
+                    figure: spec.name,
+                    region: "ca",
+                    published: value,
+                    published_year: published_year.round() as i32,
+                    held: matches!(later_years, LaterYears::Held),
+                });
             }
         }
     }

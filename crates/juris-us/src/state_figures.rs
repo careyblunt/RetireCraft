@@ -315,9 +315,9 @@ pub(crate) fn sources_2026() -> Vec<Citation> {
         sources::s65("2026 Schedules X and Y"),
         sources::s66("2026 standard deduction and exemption credits; 2026 thresholds not yet published"),
         sources::s67(concat!(
-            "line 62; AGI Limitation Worksheet. The FTB has published 2025 thresholds only ($252,203 single, ",
-            "$504,411 joint, the values shown); later years, including 2026, are indexed from 2025 at the ",
-            "plan's inflation assumption, and the run uses that indexed value"
+            "line 62; AGI Limitation Worksheet. The FTB has published 2025 thresholds only, shown as ",
+            "ca_credit_phaseout_published_*. The 2026 start shows 0 (not published), and the run indexes the ",
+            "2025 figure at the plan's inflation assumption, or holds it when later years are held"
         )),
         sources::s68("§601(a)(1)(B)(vii), (c)(1)(B)(vii), (d-5)"),
         sources::s69("§612(c)(3-a)"),

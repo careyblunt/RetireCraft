@@ -491,6 +491,7 @@ impl UsPack {
                 .collect::<Vec<_>>(),
         );
         notes.user_rate_states = named(state::USER_RATE_STATES);
+        notes.regions = regions.iter().map(|r| (*r).to_owned()).collect();
         notes.state_rate = scenario.as_ref().and_then(|s| s.number(kinds::STATE_INCOME_TAX_RATE));
 
         issues.extend(problems);

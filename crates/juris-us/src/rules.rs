@@ -64,6 +64,11 @@ pub const STATE_RATE_USER_ENTERED: &str = "us.state_rate_user_entered";
 /// Raised once a run when a state taxed at the user's rate is in the plan and no rate is entered:
 /// its state tax is nil (us.md §17.9, rule 15).
 pub const STATE_RATE_NOT_ENTERED: &str = "us.state_rate_not_entered";
+/// Raised once a run for each figure the pack derived because the source has published none for the
+/// year, when the plan is in the state it belongs to (us.md §17.4, §9 Q29): the figures show the
+/// published value and the run uses the derived one. Data: the figure, the published value and its
+/// year, the value used and whether later years are held.
+pub const FIGURE_DERIVED: &str = "us.figure_derived";
 /// Raised once a run when two or more states taxed at the user's rate are in the plan: the one
 /// rate is used for all of them (us.md §17.9).
 pub const STATE_RATE_SHARED: &str = "us.state_rate_shared_by_states";
@@ -330,6 +335,8 @@ pub struct RunNotes {
     pub state_not_computed: Vec<String>,
     /// The states in the plan taxed at the user's rate (us.md §17.9).
     pub user_rate_states: Vec<String>,
+    /// Every state in the plan, at the start and after each move (us.md §17.2).
+    pub regions: Vec<String>,
     /// The rate the user entered for those states, if any (us.md §17.9).
     pub state_rate: Option<f64>,
     /// Brokerage accounts with no dividend yield entered (us.md §4.1).
@@ -677,6 +684,22 @@ impl UsRules {
                     "year_to_date_missing": notes.year_to_date_missing,
                 }),
             ));
+        }
+        // us.md §17.4, §9 Q29: a figure the run derived is said, for a plan in the state it is for.
+        let mut said = BTreeSet::new();
+        for year in figures.values() {
+            for d in year.derived().iter().filter(|d| notes.regions.iter().any(|r| r == d.region)) {
+                if said.insert(d.figure) {
+                    run_warnings.push(warning(
+                        FIGURE_DERIVED,
+                        None,
+                        json!({
+                            "figure": d.figure, "published": d.published, "published_year": d.published_year,
+                            "used": year.get(d.figure), "held": d.held,
+                        }),
+                    ));
+                }
+            }
         }
         for (id, p) in &people {
             if milestones::rmd_age_unsettled(p.birth) {
