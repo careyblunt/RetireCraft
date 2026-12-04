@@ -12,6 +12,7 @@ use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
 use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
+use crate::screens::income_view::IncomeScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -128,6 +129,8 @@ pub struct Shell {
     accounts: AccountsScreen,
     /// The Home and debts screen.
     home_debts: HomeDebtsScreen,
+    /// The Income screen.
+    income: IncomeScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once.
     samples: Vec<(String, String)>,
 }
@@ -147,6 +150,7 @@ impl Shell {
             notes: Vec::new(),
             accounts: AccountsScreen::default(),
             home_debts: HomeDebtsScreen::default(),
+            income: IncomeScreen::default(),
             samples,
         }
     }
@@ -538,6 +542,10 @@ impl Shell {
             View::HomeAndDebts => {
                 let Shell { model, home_debts, .. } = self;
                 home_debts.show(ui, model);
+            }
+            View::Income => {
+                let Shell { model, income, .. } = self;
+                income.show(ui, model);
             }
             other => placeholder(ui, other),
         }

@@ -2,6 +2,7 @@
 
 mod accounts;
 mod home_debts;
+mod income;
 mod overview;
 mod projection;
 mod shell;

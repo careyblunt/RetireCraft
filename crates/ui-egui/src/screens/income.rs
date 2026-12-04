@@ -1,0 +1,1016 @@
+//! The Income screen's view model (docs/07 §11.2 "Income", §11.7 C1): the household's people with their retirement and
+//! life expectancy in the current scenario, their entitlements with the pack's facts and the scenario's decisions, the
+//! scenario's income streams and annuity purchases, and a timeline of when each starts and stops. Plain Rust: no egui.
+//! The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through the
+//! shell's one command path (C4, C5).
+//!
+//! Every label and field of an entitlement comes from the pack's `EntitlementSpec`, through `list_kinds`; the screen
+//! names no country's benefit.
+
+use super::common::{
+    Dated, DatedRow, Outcome, PendingRemoval, Reading, Stamp, boundary_words, commit, new_id, people_names,
+    read_household, scenario_names, stamp, warning_text,
+};
+use super::data::{
+    AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, EntitlementPolicyItem, EntitlementSpec,
+    Escalation, Growth, IncomeCharacter, Kinds, OfHousehold, OfScenario, PersonPolicyItem, PersonRow, PolicyKind,
+    PutEntitlement, PutPerson, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities,
+    SetPolicy, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
+    empty_object,
+};
+use super::fields::pack_defaults;
+use crate::format::{money, month_text, rate as rate_text};
+use crate::i18n::{tr, tr_text, trf};
+use crate::shell::ShellModel;
+use crate::shell::results::{Month, read};
+use retirecraft_money::Style;
+use retirecraft_ops::edit::{ADD_ENTITLEMENT, LIST_KINDS, REMOVE_ENTITLEMENT, UPDATE_ENTITLEMENT, UPDATE_PERSON};
+use retirecraft_ops::queries::LIST_TIMELINE;
+use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_ANNUITY_PURCHASES, SET_POLICY, UPDATE_STREAM};
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// What the screen shows in detail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// A person, by id.
+    Person(String),
+    /// An entitlement, by id.
+    Entitlement(String),
+    /// An income stream of the current scenario, by id.
+    Stream(String),
+    /// An annuity purchase of the current scenario, by its place in the scenario's list.
+    Annuity(usize),
+}
+
+/// A new entitlement, as its form holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EntitlementDraft {
+    /// Its name.
+    pub name: String,
+    /// The person entitled.
+    pub owner: String,
+    /// The pack's kind.
+    pub kind: String,
+    /// The kind's facts.
+    pub pack: Map<String, Value>,
+}
+
+/// A new income stream, as its form holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StreamDraft {
+    /// Its name.
+    pub name: String,
+    /// The person it belongs to, or `None` for the household.
+    pub owner: Option<String>,
+    /// The yearly amount, in plan-start money.
+    pub amount: Option<f64>,
+    /// When it starts.
+    pub start: Boundary,
+    /// When it ends.
+    pub end: Boundary,
+    /// How it grows.
+    pub growth: Growth,
+    /// What it is, as the core writes it.
+    pub character: String,
+}
+
+/// How an annuity's income rises, as a choice: [`Escalation`] without its rate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EscalationKind {
+    /// Flat.
+    Level,
+    /// With prices.
+    Inflation,
+    /// A fixed yearly rate.
+    Fixed,
+}
+
+impl EscalationKind {
+    /// The kind of `escalation`.
+    pub fn of(escalation: Escalation) -> Self {
+        match escalation {
+            Escalation::Level => EscalationKind::Level,
+            Escalation::Inflation => EscalationKind::Inflation,
+            Escalation::Fixed(_) => EscalationKind::Fixed,
+        }
+    }
+}
+
+/// A new annuity purchase, as its form holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnuityDraft {
+    /// The account the money comes from.
+    pub from: Option<String>,
+    /// When it is bought.
+    pub when: Boundary,
+    /// A share of the pot, rather than a fixed amount.
+    pub share: bool,
+    /// The share, as a fraction, or the amount.
+    pub amount: Option<f64>,
+    /// Whether any tax-free share is taken first.
+    pub tax_free_first: bool,
+    /// Yearly income per unit of premium, as a fraction.
+    pub rate: Option<f64>,
+    /// How the income rises.
+    pub escalation: EscalationKind,
+    /// The yearly rate, for a fixed escalation.
+    pub escalation_rate: Option<f64>,
+}
+
+/// The form open for a new item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NewItem {
+    /// An entitlement.
+    Entitlement(EntitlementDraft),
+    /// An income stream.
+    Stream(StreamDraft),
+    /// An annuity purchase.
+    Annuity(AnnuityDraft),
+}
+
+/// Something the user asked of the Income screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IncomeIntent {
+    /// Show an item.
+    Select(Item),
+    /// Open the form for a new entitlement.
+    OpenAddEntitlement,
+    /// Open the form for a new income stream.
+    OpenAddStream,
+    /// Open the form for a new annuity purchase.
+    OpenAddAnnuity,
+    /// Close the open form, dropping its draft.
+    CloseAdd,
+    /// The open form's draft changed.
+    EditNew(NewItem),
+    /// Add the item the open form describes.
+    Add,
+    /// A fact of the person shown was committed: the whole person as they are to be.
+    UpdatePerson(PersonRow),
+    /// The person's retirement or life expectancy in the current scenario was committed.
+    SetPersonPolicy(String, PersonPolicyItem),
+    /// A fact of the entitlement shown was committed: the whole entitlement as it is to be.
+    UpdateEntitlement(EntitlementItem),
+    /// A decision about the entitlement in the current scenario was committed: the whole of the pack's decisions.
+    SetEntitlementPolicy(String, Value),
+    /// A setting of the stream shown was committed: the whole stream as it is to be.
+    UpdateStream(StreamItem),
+    /// A setting of the annuity purchase shown was committed: the whole purchase as it is to be.
+    UpdateAnnuity(usize, AnnuityItem),
+    /// Ask to remove an item: its preview first.
+    AskRemove(Item),
+    /// Remove it, as the preview said.
+    ConfirmRemove,
+    /// Keep it.
+    CancelRemove,
+}
+
+/// The Income screen's state.
+#[derive(Default)]
+pub struct IncomeModel {
+    stamp: Option<Stamp>,
+    reading: Option<Reading>,
+    kinds: Vec<EntitlementSpec>,
+    timeline: Option<Result<TimelineResult, String>>,
+    error: Option<String>,
+    selected: Option<Item>,
+    new: Option<NewItem>,
+    removal: Option<PendingRemoval>,
+    problem: Option<String>,
+    warnings: Vec<String>,
+    said: Vec<String>,
+    revision: u64,
+    /// How many removal questions have been asked.
+    asked: u64,
+}
+
+/// The position of `month` on the timeline's axis, in years.
+fn time(month: Month) -> f64 {
+    f64::from(month.year) + (f64::from(month.month) - 1.0) / 12.0
+}
+
+/// One month, as a share of a year on the timeline's axis.
+const MONTH: f64 = 1.0 / 12.0;
+
+/// Where a boundary falls: its place on the axis, and its month in words when the timeline gives one.
+struct Anchor {
+    time: f64,
+    words: String,
+}
+
+impl IncomeModel {
+    /// Reads the household, the pack's entitlement kinds and the current scenario's timeline again when the shell has
+    /// changed since they were last read.
+    pub fn refresh(&mut self, shell: &mut ShellModel) {
+        let now = stamp(shell);
+        if now.is_none() || now == self.stamp {
+            return;
+        }
+        self.stamp = now;
+        self.revision += 1;
+        match read_household(shell) {
+            Ok(reading) => {
+                let id = reading.household.id.clone();
+                let kinds = retirecraft_ops::call(&reading.session, LIST_KINDS, args(&OfHousehold { household: &id }))
+                    .and_then(read::<Kinds>);
+                // Without the pack's entitlement kinds no entitlement can be shown with its facts or added: said, not
+                // hidden.
+                let kinds_error = match kinds {
+                    Ok(kinds) => {
+                        self.kinds = kinds.entitlement_kinds;
+                        None
+                    }
+                    Err(error) => {
+                        self.kinds = Vec::new();
+                        Some(trf(
+                            "The pack's entitlement kinds could not be read: {message} ({code})",
+                            &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                        ))
+                    }
+                };
+                self.timeline = shell.scenario().map(str::to_owned).map(|scenario| {
+                    let request = OfScenario { household: &id, scenario: &scenario };
+                    let got = retirecraft_ops::call(&reading.session, LIST_TIMELINE, args(&request))
+                        .and_then(read::<TimelineResult>);
+                    match got {
+                        Ok(timeline) => {
+                            // Its warnings go into the shell's store, under their run (C8).
+                            let found = timeline.warnings.iter().map(super::common::shell_warning).collect();
+                            shell.put_warnings(&format!("{LIST_TIMELINE}/{id}/{scenario}"), found);
+                            Ok(timeline)
+                        }
+                        Err(error) => Err(trf(
+                            "The timeline could not be worked out: {message} ({code})",
+                            &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                        )),
+                    }
+                });
+                self.reading = Some(reading);
+                if !self.selected.as_ref().is_some_and(|item| self.exists(item)) {
+                    self.selected = self.people().first().map(|p| Item::Person(p.id.clone()));
+                }
+                self.error = kinds_error;
+            }
+            Err(error) => {
+                self.reading = None;
+                self.error = Some(trf(
+                    "The household could not be read: {message} ({code})",
+                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                ));
+            }
+        }
+    }
+
+    /// Whether `item` is in what was read.
+    fn exists(&self, item: &Item) -> bool {
+        match item {
+            Item::Person(id) => self.people().iter().any(|p| &p.id == id),
+            Item::Entitlement(id) => self.entitlements().iter().any(|e| &e.id == id),
+            Item::Stream(id) => self.streams().iter().any(|s| &s.id == id),
+            Item::Annuity(index) => *index < self.annuities().len(),
+        }
+    }
+
+    /// What was read, if it was.
+    pub fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
+    }
+
+    /// Why the household or the pack's kinds could not be read.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The household's people.
+    pub fn people(&self) -> &[PersonRow] {
+        self.reading.as_ref().map_or(&[], |r| r.household.people.as_slice())
+    }
+
+    /// The names of the household's people, by id.
+    pub fn names(&self) -> BTreeMap<String, String> {
+        self.reading.as_ref().map(|r| people_names(&r.household)).unwrap_or_default()
+    }
+
+    /// A person's name, or their id when they are not in the household.
+    pub fn person_name(&self, id: &str) -> String {
+        self.people().iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.name.clone())
+    }
+
+    /// The household's entitlements.
+    pub fn entitlements(&self) -> &[EntitlementItem] {
+        self.reading.as_ref().map_or(&[], |r| r.household.entitlements.as_slice())
+    }
+
+    /// The pack's entitlement kinds.
+    pub fn kinds(&self) -> &[EntitlementSpec] {
+        &self.kinds
+    }
+
+    /// The pack's entitlement kind `id`.
+    pub fn kind(&self, id: &str) -> Option<&EntitlementSpec> {
+        self.kinds.iter().find(|k| k.id == id)
+    }
+
+    /// The name of the pack's entitlement kind `id`, from its label; the id itself for a kind the pack doesn't list.
+    pub fn kind_name(&self, id: &str) -> String {
+        self.kind(id).map_or_else(|| id.to_owned(), |k| tr_text(&k.label_key))
+    }
+
+    /// The current scenario, as read.
+    pub fn scenario(&self) -> Option<&ScenarioItem> {
+        let id = self.stamp.as_ref().and_then(|(_, _, scenario)| scenario.as_deref())?;
+        self.reading.as_ref()?.household.scenarios.iter().find(|s| s.id == id)
+    }
+
+    /// The current scenario's name.
+    pub fn scenario_name(&self) -> String {
+        self.scenario().map(|s| s.name.clone()).unwrap_or_default()
+    }
+
+    /// The current scenario's income streams; its spending is the Spending screen's.
+    pub fn streams(&self) -> Vec<&StreamItem> {
+        self.scenario()
+            .map(|s| s.streams.iter().filter(|x| x.direction == StreamDirection::Income).collect())
+            .unwrap_or_default()
+    }
+
+    /// The current scenario's annuity purchases.
+    pub fn annuities(&self) -> &[AnnuityItem] {
+        self.scenario().map_or(&[], |s| s.annuities.as_slice())
+    }
+
+    /// Person `id`'s retirement and life expectancy in the current scenario.
+    pub fn person_policy(&self, id: &str) -> Option<PersonPolicyItem> {
+        self.scenario()?.people.get(id).copied()
+    }
+
+    /// The current scenario's decisions about entitlement `id`: the pack's fields, an empty object when it has none.
+    pub fn entitlement_policy(&self, id: &str) -> Value {
+        self.scenario().and_then(|s| s.entitlements.get(id)).map_or_else(empty_object, |p| p.pack.clone())
+    }
+
+    /// The household's accounts.
+    pub fn accounts(&self) -> &[AccountItem] {
+        self.reading.as_ref().map_or(&[], |r| r.household.accounts.as_slice())
+    }
+
+    /// The accounts an annuity can be offered from: the pensions funded before tax. The pack decides which of them it
+    /// takes, and a projection warns of one it doesn't.
+    pub fn pension_accounts(&self) -> Vec<&AccountItem> {
+        self.accounts().iter().filter(|a| a.role() == Role::PreTaxPension).collect()
+    }
+
+    /// Account `id`'s name, or the id itself when the household has no such account.
+    pub fn account_name(&self, id: &str) -> String {
+        self.accounts().iter().find(|a| a.id == id).map_or_else(|| id.to_owned(), |a| a.name.clone())
+    }
+
+    /// The currency of the household's money.
+    pub fn currency(&self) -> &str {
+        self.reading.as_ref().map_or("", |r| r.household.currency.as_str())
+    }
+
+    /// The timeline of the current scenario, or why it could not be worked out; `None` with no scenario.
+    pub fn timeline(&self) -> Option<&Result<TimelineResult, String>> {
+        self.timeline.as_ref()
+    }
+
+    /// The item shown.
+    pub fn selected(&self) -> Option<&Item> {
+        self.selected.as_ref()
+    }
+
+    /// The person shown.
+    pub fn selected_person(&self) -> Option<&PersonRow> {
+        let Some(Item::Person(id)) = &self.selected else { return None };
+        self.people().iter().find(|p| &p.id == id)
+    }
+
+    /// The entitlement shown.
+    pub fn selected_entitlement(&self) -> Option<&EntitlementItem> {
+        let Some(Item::Entitlement(id)) = &self.selected else { return None };
+        self.entitlements().iter().find(|e| &e.id == id)
+    }
+
+    /// The stream shown.
+    pub fn selected_stream(&self) -> Option<&StreamItem> {
+        let Some(Item::Stream(id)) = &self.selected else { return None };
+        self.streams().into_iter().find(|s| &s.id == id)
+    }
+
+    /// The annuity purchase shown, with its place in the scenario's list.
+    pub fn selected_annuity(&self) -> Option<(usize, &AnnuityItem)> {
+        let Some(Item::Annuity(index)) = &self.selected else { return None };
+        self.annuities().get(*index).map(|a| (*index, a))
+    }
+
+    /// The form open for a new item.
+    pub fn new_item(&self) -> Option<&NewItem> {
+        self.new.as_ref()
+    }
+
+    /// The removal waiting for its confirmation.
+    pub fn removal(&self) -> Option<&PendingRemoval> {
+        self.removal.as_ref()
+    }
+
+    /// A problem with a draft or an edit, while it stands.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// The warnings the last change carried, in words.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The revision: it moves on each time the fields are to show the values in force again.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// What to announce, taken.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// An annuity purchase in words: the account it is bought from.
+    pub fn annuity_name(&self, annuity: &AnnuityItem) -> String {
+        trf("Annuity from {account}", &[("account", &self.account_name(&annuity.from))])
+    }
+
+    /// How much of the pot an annuity purchase uses, in words.
+    pub fn annuity_amount_text(&self, amount: AnnuityAmount) -> String {
+        match amount {
+            AnnuityAmount::Share(share) => trf("{share} of the pot", &[("share", &rate_text(share))]),
+            AnnuityAmount::Fixed(fixed) => money(self.currency(), fixed, Style::Full),
+        }
+    }
+
+    /// A stream's growth in words.
+    pub fn growth_text(growth: &Growth) -> String {
+        match growth {
+            Growth::Inflation { floor: None, cap: None } => tr("rises with prices").to_owned(),
+            Growth::Inflation { floor, cap } => {
+                let bound = |rate: &Option<f64>| rate.map_or_else(|| tr("none").to_owned(), rate_text);
+                trf(
+                    "rises with prices, at least {floor} and at most {cap} a year",
+                    &[("floor", &bound(floor)), ("cap", &bound(cap))],
+                )
+            }
+            Growth::Fixed(rate) => trf("rises by {rate} a year", &[("rate", &rate_text(*rate))]),
+            Growth::None => tr("stays the same in money").to_owned(),
+        }
+    }
+
+    /// An annuity's escalation in words.
+    pub fn escalation_text(escalation: Escalation) -> String {
+        match escalation {
+            Escalation::Level => tr("level").to_owned(),
+            Escalation::Inflation => tr("rises with prices").to_owned(),
+            Escalation::Fixed(rate) => trf("rises by {rate} a year", &[("rate", &rate_text(rate))]),
+        }
+    }
+
+    /// What a stream's character means, in words; the stored name for one this build has no words for.
+    pub fn character_name(character: &str) -> String {
+        IncomeCharacter::ALL
+            .into_iter()
+            .find(|c| c.code() == character)
+            .map_or_else(|| character.to_owned(), |c| character_words(c).to_owned())
+    }
+
+    /// When a boundary falls, on the timeline's axis and in words: the boundary in words, with its month when the
+    /// timeline gives one.
+    fn anchor(&self, boundary: &Boundary) -> Option<Anchor> {
+        let Some(Ok(timeline)) = &self.timeline else { return None };
+        let words = boundary_words(boundary, &self.names());
+        let entry = |wanted: &TimelineItem| timeline.entries.iter().find(|e| &e.item == wanted).map(|e| e.when);
+        let at = |month: Month| Anchor {
+            time: time(month),
+            words: trf("{when} ({month})", &[("when", &words), ("month", &month_text(month))]),
+        };
+        let near = |t: f64| Anchor { time: t, words: words.clone() };
+        match boundary {
+            Boundary::PlanStart => Some(at(timeline.start)),
+            Boundary::PlanEnd => Some(at(timeline.end)),
+            Boundary::Date(month) => Some(Anchor { time: time(*month), words }),
+            Boundary::AtRetirement(who) => entry(&TimelineItem::Retirement(who.clone())).map(at),
+            // The death is in the month the timeline gives; what ends at it ends the month after.
+            Boundary::AtDeath(who) => entry(&TimelineItem::Death(who.clone())).map(|m| Anchor {
+                time: time(m) + MONTH,
+                words: trf("{when} ({month})", &[("when", &words), ("month", &month_text(m))]),
+            }),
+            Boundary::AtAge(Who::Person(who), age) => {
+                let birth = self.people().iter().find(|p| &p.id == who)?.birth;
+                let month = Month { year: birth.year + i32::from(*age), month: birth.month };
+                Some(at(month))
+            }
+            Boundary::AtAge(Who::Dependant(_), _) => None,
+            Boundary::BeforeDeath { who, months } => {
+                entry(&TimelineItem::Death(who.clone())).map(|m| near(time(m) + MONTH - f64::from(*months) * MONTH))
+            }
+            Boundary::Milestone { who, code } => {
+                entry(&TimelineItem::Milestone { who: who.clone(), code: code.clone() }).map(at)
+            }
+            Boundary::DebtCleared(debt) => entry(&TimelineItem::DebtCleared(debt.clone())).map(at),
+            Boundary::Event { id, edge, offset_months } => {
+                let span = timeline.events.get(id)?;
+                let month = match edge {
+                    super::data::EventEdge::Start => span.start,
+                    super::data::EventEdge::End => span.end.unwrap_or(span.start),
+                };
+                Some(near(time(month) + f64::from(*offset_months) * MONTH))
+            }
+        }
+    }
+
+    /// When each person retires and dies, each entitlement starts and stops paying, each income stream starts and
+    /// stops, and each annuity is bought and pays, as rows of a timeline (§11.2). An item whose dates the timeline
+    /// doesn't give is left off the chart and listed in words by [`IncomeModel::undated`].
+    pub fn timeline_rows(&self) -> Vec<DatedRow> {
+        let Some(Ok(timeline)) = &self.timeline else { return Vec::new() };
+        let entry = |wanted: &TimelineItem| timeline.entries.iter().find(|e| &e.item == wanted).map(|e| e.when);
+        let mut rows = Vec::new();
+        for person in self.people() {
+            let mut items = Vec::new();
+            if let Some(month) = entry(&TimelineItem::Retirement(person.id.clone())) {
+                items.push(Dated::point(tr("Retires"), time(month), month_text(month)));
+            }
+            if let Some(month) = entry(&TimelineItem::Death(person.id.clone())) {
+                items.push(Dated::point(tr("Life expectancy reached"), time(month), month_text(month)));
+            }
+            rows.push(DatedRow { label: person.name.clone(), items });
+        }
+        // What is paid to a person stops at their death; a survivor's share is not on this chart.
+        let death = |owner: &str| self.anchor(&Boundary::AtDeath(owner.to_owned()));
+        for entitlement in self.entitlements() {
+            let mut items = Vec::new();
+            if let Some(month) = entry(&TimelineItem::EntitlementStart(entitlement.id.clone())) {
+                let stop = death(&entitlement.owner);
+                items.push(Dated {
+                    label: tr("Paid").to_owned(),
+                    start: time(month),
+                    end: stop.as_ref().map(|s| s.time),
+                    when: trf(
+                        "from {start} until {stop}",
+                        &[
+                            ("start", &month_text(month)),
+                            ("stop", &stop.map_or_else(|| tr("the end of the plan").to_owned(), |s| s.words)),
+                        ],
+                    ),
+                });
+            }
+            rows.push(DatedRow { label: entitlement.name.clone(), items });
+        }
+        for stream in self.streams() {
+            let mut items = Vec::new();
+            if let Some(start) = self.anchor(&stream.start) {
+                let end = self.anchor(&stream.end);
+                let when = match &end {
+                    Some(end) => trf("from {start} until {stop}", &[("start", &start.words), ("stop", &end.words)]),
+                    None => trf("from {start}", &[("start", &start.words)]),
+                };
+                items.push(Dated { label: tr("Paid").to_owned(), start: start.time, end: end.map(|e| e.time), when });
+            }
+            rows.push(DatedRow { label: stream.name.clone(), items });
+        }
+        for (index, annuity) in self.annuities().iter().enumerate() {
+            let mut items = Vec::new();
+            if let Some(month) = entry(&TimelineItem::Annuity(index)) {
+                items.push(Dated::point(tr("Bought"), time(month), month_text(month)));
+                // Its income starts the month after the purchase and stops at the owner's death.
+                let owner = self.accounts().iter().find(|a| a.id == annuity.from).map(|a| a.owner.clone());
+                let stop = owner.and_then(|o| death(&o));
+                items.push(Dated {
+                    label: tr("Income").to_owned(),
+                    start: time(month) + MONTH,
+                    end: stop.as_ref().map(|s| s.time),
+                    when: trf(
+                        "from the month after {month} until {stop}",
+                        &[
+                            ("month", &month_text(month)),
+                            ("stop", &stop.map_or_else(|| tr("the end of the plan").to_owned(), |s| s.words)),
+                        ],
+                    ),
+                });
+            }
+            rows.push(DatedRow { label: self.annuity_name(annuity), items });
+        }
+        rows
+    }
+
+    /// The items the timeline can't place, each in words with why.
+    pub fn undated(&self) -> Vec<String> {
+        self.timeline_rows()
+            .into_iter()
+            .filter(|row| row.items.is_empty())
+            .map(|row| trf("{item}: no date within the plan", &[("item", &row.label)]))
+            .collect()
+    }
+
+    /// Carries out what the user asked, through the shell for anything that changes the household.
+    pub fn apply(&mut self, shell: &mut ShellModel, intent: IncomeIntent) {
+        self.refresh(shell);
+        match intent {
+            IncomeIntent::Select(item) => {
+                if self.selected.as_ref() != Some(&item) {
+                    self.selected = Some(item);
+                    self.problem = None;
+                    // The fields show the new item's values, not what was typed for the last one.
+                    self.revision += 1;
+                }
+            }
+            IncomeIntent::OpenAddEntitlement => {
+                let kind = self.kinds.first().map(|k| k.id.clone()).unwrap_or_default();
+                let pack = self.kind(&kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
+                let owner = self.people().first().map(|p| p.id.clone()).unwrap_or_default();
+                self.new = Some(NewItem::Entitlement(EntitlementDraft { name: String::new(), owner, kind, pack }));
+                self.problem = None;
+            }
+            IncomeIntent::OpenAddStream => {
+                self.new = Some(NewItem::Stream(StreamDraft {
+                    name: String::new(),
+                    owner: self.only_person(),
+                    amount: None,
+                    start: Boundary::PlanStart,
+                    end: Boundary::PlanEnd,
+                    growth: Growth::Inflation { floor: None, cap: None },
+                    character: IncomeCharacter::Earnings.code(),
+                }));
+                self.problem = None;
+            }
+            IncomeIntent::OpenAddAnnuity => {
+                let from = self.pension_accounts().first().map(|a| a.id.clone());
+                let when = self
+                    .accounts()
+                    .iter()
+                    .find(|a| Some(&a.id) == from.as_ref())
+                    .map_or(Boundary::PlanStart, |a| Boundary::AtRetirement(a.owner.clone()));
+                self.new = Some(NewItem::Annuity(AnnuityDraft {
+                    from,
+                    when,
+                    share: true,
+                    amount: None,
+                    tax_free_first: true,
+                    rate: None,
+                    escalation: EscalationKind::Level,
+                    escalation_rate: None,
+                }));
+                self.problem = None;
+            }
+            IncomeIntent::CloseAdd => {
+                self.new = None;
+                self.problem = None;
+            }
+            IncomeIntent::EditNew(draft) => self.edit_new(draft),
+            IncomeIntent::Add => self.add(shell),
+            IncomeIntent::UpdatePerson(person) => {
+                if !self.people().contains(&person) {
+                    let done = trf("Changed {name}.", &[("name", &person.name)]);
+                    let household = self.household();
+                    let request = args(&PutPerson { household: &household, person: &person });
+                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_PERSON, request, &done);
+                    self.took(outcome);
+                }
+            }
+            IncomeIntent::SetPersonPolicy(id, policy) => {
+                if self.person_policy(&id) != Some(policy) {
+                    let done = trf(
+                        "Changed {name}'s retirement and life expectancy in {scenario}.",
+                        &[("name", &self.person_name(&id)), ("scenario", &self.scenario_name())],
+                    );
+                    self.set_policy(shell, PolicyKind::Person, &id, json!(policy), &done);
+                }
+            }
+            IncomeIntent::UpdateEntitlement(entitlement) => {
+                if !self.entitlements().contains(&entitlement) {
+                    let done = trf("Changed {name}.", &[("name", &entitlement.name)]);
+                    let household = self.household();
+                    let request = args(&PutEntitlement { household: &household, entitlement: &entitlement });
+                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_ENTITLEMENT, request, &done);
+                    self.took(outcome);
+                }
+            }
+            IncomeIntent::SetEntitlementPolicy(id, pack) => {
+                if self.entitlement_policy(&id) != pack {
+                    let name = self.entitlements().iter().find(|e| e.id == id).map(|e| e.name.clone());
+                    let done = trf(
+                        "Changed the decisions about {name} in {scenario}.",
+                        &[("name", &name.unwrap_or_else(|| id.clone())), ("scenario", &self.scenario_name())],
+                    );
+                    let policy = json!(EntitlementPolicyItem { pack });
+                    self.set_policy(shell, PolicyKind::Entitlement, &id, policy, &done);
+                }
+            }
+            IncomeIntent::UpdateStream(stream) => {
+                if !self.streams().contains(&&stream) {
+                    let done = trf("Changed the income {name}.", &[("name", &stream.name)]);
+                    let (household, scenario) = (self.household(), self.scenario_id());
+                    let request = args(&PutStream { household: &household, scenario: &scenario, stream: &stream });
+                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_STREAM, request, &done);
+                    self.took(outcome);
+                }
+            }
+            IncomeIntent::UpdateAnnuity(index, annuity) => {
+                let mut all = self.annuities().to_vec();
+                let done = trf("Changed the {name}.", &[("name", &self.annuity_name(&annuity))]);
+                if let Some(slot) = all.get_mut(index)
+                    && *slot != annuity
+                {
+                    *slot = annuity;
+                    self.set_annuities(shell, &all, &done);
+                }
+            }
+            IncomeIntent::AskRemove(item) => self.ask_remove(&item),
+            IncomeIntent::ConfirmRemove => self.confirm_remove(shell),
+            IncomeIntent::CancelRemove => {
+                if self.removal.take().is_some() {
+                    self.said.push(tr("Nothing was removed.").to_owned());
+                }
+            }
+        }
+    }
+
+    /// Takes the open form's new draft. A new entitlement kind starts its facts afresh: the old kind's don't fit it.
+    fn edit_new(&mut self, draft: NewItem) {
+        let draft = match (draft, &self.new) {
+            (NewItem::Entitlement(mut next), Some(NewItem::Entitlement(old))) if next.kind != old.kind => {
+                next.pack = self.kind(&next.kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
+                NewItem::Entitlement(next)
+            }
+            (draft, _) => draft,
+        };
+        self.new = Some(draft);
+    }
+
+    /// The household's one person, when it has one: a new stream's owner starts there. With more, it starts at the
+    /// household.
+    fn only_person(&self) -> Option<String> {
+        match self.people() {
+            [one] => Some(one.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open household's id.
+    fn household(&self) -> String {
+        self.reading.as_ref().map(|r| r.household.id.clone()).unwrap_or_default()
+    }
+
+    /// The current scenario's id.
+    fn scenario_id(&self) -> String {
+        self.stamp.as_ref().and_then(|(_, _, s)| s.clone()).unwrap_or_default()
+    }
+
+    /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
+    /// fields show the values in force.
+    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+        match outcome {
+            Ok(outcome) => {
+                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                self.said.push(outcome.said);
+                self.problem = None;
+                true
+            }
+            Err(reason) => {
+                // In the what-if mode the edit was tried on the copy first: the copy is read again, so it shows only
+                // what is held.
+                self.stamp = None;
+                self.revision += 1;
+                self.problem = Some(reason);
+                false
+            }
+        }
+    }
+
+    /// Replaces the current scenario's policy for one person or entitlement.
+    fn set_policy(&mut self, shell: &mut ShellModel, kind: PolicyKind, id: &str, policy: Value, done: &str) {
+        let (household, scenario) = (self.household(), self.scenario_id());
+        let request = SetPolicy { household: &household, scenario: &scenario, kind, id, policy };
+        let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), done);
+        self.took(outcome);
+    }
+
+    /// Replaces the current scenario's annuity purchases.
+    fn set_annuities(&mut self, shell: &mut ShellModel, annuities: &[AnnuityItem], done: &str) -> bool {
+        let (household, scenario) = (self.household(), self.scenario_id());
+        let request = SetAnnuities { household: &household, scenario: &scenario, annuities };
+        let outcome = commit(shell, self.reading.as_ref(), SET_ANNUITY_PURCHASES, args(&request), done);
+        self.took(outcome)
+    }
+
+    fn add(&mut self, shell: &mut ShellModel) {
+        match self.new.clone() {
+            Some(NewItem::Entitlement(draft)) => self.add_entitlement(shell, draft),
+            Some(NewItem::Stream(draft)) => self.add_stream(shell, draft),
+            Some(NewItem::Annuity(draft)) => self.add_annuity(shell, &draft),
+            None => {}
+        }
+    }
+
+    fn add_entitlement(&mut self, shell: &mut ShellModel, draft: EntitlementDraft) {
+        let Some(reading) = self.reading.as_ref() else { return };
+        if draft.name.trim().is_empty() {
+            self.problem = Some(tr("Give the entitlement a name.").to_owned());
+            return;
+        }
+        let taken: Vec<&str> = reading.household.entitlements.iter().map(|e| e.id.as_str()).collect();
+        let id = new_id(&draft.name, &taken);
+        let entitlement = EntitlementItem {
+            id: id.clone(),
+            owner: draft.owner,
+            name: draft.name.trim().to_owned(),
+            kind: draft.kind,
+            pack: Value::Object(draft.pack),
+        };
+        let household = reading.household.id.clone();
+        let done = trf("Added {name}.", &[("name", &entitlement.name)]);
+        let request = args(&PutEntitlement { household: &household, entitlement: &entitlement });
+        let outcome = commit(shell, Some(reading), ADD_ENTITLEMENT, request, &done);
+        if self.took(outcome) {
+            self.new = None;
+            self.selected = Some(Item::Entitlement(id));
+        }
+    }
+
+    fn add_stream(&mut self, shell: &mut ShellModel, draft: StreamDraft) {
+        if draft.name.trim().is_empty() {
+            self.problem = Some(tr("Give the income a name.").to_owned());
+            return;
+        }
+        // The yearly amount needs a value: none is made up (rule 15).
+        let Some(amount) = draft.amount else {
+            self.problem = Some(tr("Type the yearly amount.").to_owned());
+            return;
+        };
+        let Some(scenario) = self.scenario() else {
+            self.problem = Some(tr("The household has no scenario to add the income to.").to_owned());
+            return;
+        };
+        let taken: Vec<&str> = scenario.streams.iter().map(|s| s.id.as_str()).collect();
+        let id = new_id(&draft.name, &taken);
+        let stream = StreamItem {
+            id: id.clone(),
+            name: draft.name.trim().to_owned(),
+            owner: draft.owner,
+            direction: StreamDirection::Income,
+            annual_amount: amount,
+            start: draft.start,
+            end: draft.end,
+            growth: draft.growth,
+            survivor_percentage: None,
+            kind: StreamKind::General,
+            character: draft.character,
+            class: SpendingClass::Essential,
+            rest: Map::new(),
+        };
+        let (household, scenario) = (self.household(), self.scenario_id());
+        let done = trf(
+            "Added the income {name} to {scenario}.",
+            &[("name", &stream.name), ("scenario", &self.scenario_name())],
+        );
+        let request = args(&PutStream { household: &household, scenario: &scenario, stream: &stream });
+        let outcome = commit(shell, self.reading.as_ref(), ADD_STREAM, request, &done);
+        if self.took(outcome) {
+            self.new = None;
+            self.selected = Some(Item::Stream(id));
+        }
+    }
+
+    fn add_annuity(&mut self, shell: &mut ShellModel, draft: &AnnuityDraft) {
+        let Some(from) = draft.from.clone() else {
+            self.problem = Some(tr("Choose the pension the annuity is bought from.").to_owned());
+            return;
+        };
+        let (Some(amount), Some(rate)) = (draft.amount, draft.rate) else {
+            self.problem = Some(tr("Type how much is used and the annuity rate.").to_owned());
+            return;
+        };
+        let escalation = match (draft.escalation, draft.escalation_rate) {
+            (EscalationKind::Level, _) => Escalation::Level,
+            (EscalationKind::Inflation, _) => Escalation::Inflation,
+            (EscalationKind::Fixed, Some(rate)) => Escalation::Fixed(rate),
+            (EscalationKind::Fixed, None) => {
+                self.problem = Some(tr("Type the yearly rate the income rises by.").to_owned());
+                return;
+            }
+        };
+        let annuity = AnnuityItem {
+            from,
+            when: draft.when.clone(),
+            amount: if draft.share { AnnuityAmount::Share(amount) } else { AnnuityAmount::Fixed(amount) },
+            tax_free_first: draft.tax_free_first,
+            rate,
+            escalation,
+            survivor: None,
+            guarantee_years: None,
+        };
+        let mut all = self.annuities().to_vec();
+        let done = trf(
+            "Added the {name} to {scenario}.",
+            &[("name", &self.annuity_name(&annuity)), ("scenario", &self.scenario_name())],
+        );
+        all.push(annuity);
+        if self.set_annuities(shell, &all, &done) {
+            self.new = None;
+            self.selected = Some(Item::Annuity(all.len() - 1));
+        }
+    }
+
+    /// Previews the removal of `item` in the session the screen reads (the copy, in the what-if mode), so nothing
+    /// changes until it is confirmed (C5). An annuity purchase is referred to by nothing else, so its question says
+    /// that nothing else changes.
+    fn ask_remove(&mut self, item: &Item) {
+        let Some(reading) = &self.reading else { return };
+        let household = reading.household.id.clone();
+        let scenario = self.scenario_id();
+        let previewed = |op: &str, request: Value| {
+            retirecraft_ops::call(&reading.session, op, request)
+                .and_then(read::<RemovalPreview>)
+                .map(|p| (p.changes, p.warnings))
+        };
+        let (op, id, name, preview) = match item {
+            Item::Person(_) => return,
+            Item::Entitlement(id) => {
+                let name =
+                    self.entitlements().iter().find(|e| &e.id == id).map_or_else(|| id.clone(), |e| e.name.clone());
+                let request = Remove { household: &household, id, confirm: false };
+                (REMOVE_ENTITLEMENT, id.clone(), name, previewed(REMOVE_ENTITLEMENT, args(&request)))
+            }
+            Item::Stream(id) => {
+                let name =
+                    self.streams().into_iter().find(|s| &s.id == id).map_or_else(|| id.clone(), |s| s.name.clone());
+                let request = RemoveStream { household: &household, scenario: &scenario, id, confirm: false };
+                (REMOVE_STREAM, id.clone(), name, previewed(REMOVE_STREAM, args(&request)))
+            }
+            Item::Annuity(index) => {
+                // Nothing refers to an annuity purchase, so removing it changes nothing else.
+                let Some(annuity) = self.annuities().get(*index) else { return };
+                (SET_ANNUITY_PURCHASES, index.to_string(), self.annuity_name(annuity), Ok((Vec::new(), Vec::new())))
+            }
+        };
+        match preview {
+            Ok((changes, warnings)) => {
+                let scenarios = scenario_names(&reading.household);
+                let mut removal = PendingRemoval::of(op, &id, &name, &changes, &warnings, &scenarios);
+                self.asked += 1;
+                removal.serial = self.asked;
+                self.removal = Some(removal);
+                self.problem = None;
+            }
+            Err(error) => {
+                self.problem = Some(trf(
+                    "{name} can't be removed: {message} ({code})",
+                    &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
+                ));
+            }
+        }
+    }
+
+    fn confirm_remove(&mut self, shell: &mut ShellModel) {
+        let Some(removal) = self.removal.take() else { return };
+        let (household, scenario) = (self.household(), self.scenario_id());
+        let done = trf("Removed {name}.", &[("name", &removal.name)]);
+        let removed = match removal.op {
+            REMOVE_STREAM => {
+                let request =
+                    RemoveStream { household: &household, scenario: &scenario, id: &removal.id, confirm: true };
+                let outcome = commit(shell, self.reading.as_ref(), REMOVE_STREAM, args(&request), &done);
+                self.took(outcome)
+            }
+            SET_ANNUITY_PURCHASES => {
+                let Ok(index) = removal.id.parse::<usize>() else { return };
+                let mut all = self.annuities().to_vec();
+                if index >= all.len() {
+                    return;
+                }
+                all.remove(index);
+                self.set_annuities(shell, &all, &done)
+            }
+            op => {
+                let request = Remove { household: &household, id: &removal.id, confirm: true };
+                let outcome = commit(shell, self.reading.as_ref(), op, args(&request), &done);
+                self.took(outcome)
+            }
+        };
+        if removed {
+            self.selected = None;
+        }
+    }
+}
+
+/// What an income's character means, in words: what the pack taxes it as.
+pub fn character_words(character: IncomeCharacter) -> &'static str {
+    match character {
+        IncomeCharacter::Earnings => tr("Pay from work"),
+        IncomeCharacter::DefinedBenefit => tr("A defined-benefit pension"),
+        IncomeCharacter::Annuity => tr("Annuity income"),
+        IncomeCharacter::Rental => tr("Rent, net of costs"),
+        IncomeCharacter::Interest => tr("Interest"),
+        IncomeCharacter::Dividends => tr("Dividends"),
+        IncomeCharacter::TaxFree => tr("Income that is free of tax"),
+        IncomeCharacter::Windfall => tr("An inheritance or gift"),
+    }
+}
