@@ -248,6 +248,11 @@ impl YearFigures {
     pub fn full_savings_allowance(&self) -> f64 {
         self.savings_allowance[0]
     }
+
+    /// Whether these are a Scottish taxpayer's figures (uk.md §2.2, §2.7).
+    pub fn is_scottish(&self) -> bool {
+        self.scottish.is_some()
+    }
 }
 
 /// One person's income for the year by component (uk.md §2.4, §2.11 step 1), and the gross
@@ -284,6 +289,8 @@ pub struct PersonTax {
     pub over_basic: f64,
     /// The savings allowance the person has (uk.md §2.8).
     pub savings_allowance: f64,
+    /// The tax on their savings and dividends (uk.md §2.11 steps 10 and 11).
+    pub savings_dividend_tax: f64,
     /// Savings above the starting rate that the full allowance would have covered and this one
     /// doesn't: above zero, income above a limit cut the allowance, a cliff (docs/07 §6.3).
     pub savings_allowance_lost: f64,
@@ -364,18 +371,10 @@ fn charge(
 }
 
 /// One person's tax. `nsnd` carries the rate of change the margin needs; `given` is the Marriage
-/// Allowance they transfer (uk.md §16.3); `round` applies s.35(3)'s rounding of the tapered
+/// Allowance they transfer (uk.md §16.3); `mode.round` applies s.35(3)'s rounding of the tapered
 /// allowance.
-fn person(
-    t: &mut Trace,
-    f: &YearFigures,
-    income: &PersonIncome,
-    nsnd: Lin,
-    given: f64,
-    round: bool,
-    want_lines: bool,
-) -> PersonTax {
-    let mut lines = Lines(want_lines.then(Vec::new));
+fn person(t: &mut Trace, f: &YearFigures, income: &PersonIncome, nsnd: Lin, given: f64, mode: Mode) -> PersonTax {
+    let mut lines = Lines(mode.lines.then(Vec::new));
     let g = income.ras_gross.max(0.0);
     // uk.md §2.4, §2.7, §9 Q3: rental income is its own class from 2027/28 for a rest-of-UK
     // taxpayer; a Scottish taxpayer's is taxed at Scottish rates, as NSND is, so it joins NSND.
@@ -393,7 +392,7 @@ fn person(
     // whole pound (s.35(3)).
     let excess = t.pos(ani - Lin::fixed(f.taper));
     let mut tapered = t.pos(Lin::fixed(f.pa) - excess * 0.5);
-    if round {
+    if mode.round {
         tapered.v = round_up(tapered.v, 1.0);
     }
     // Marriage Allowance given up reduces the giver's allowance (s.55B(6); §16.3).
@@ -419,10 +418,12 @@ fn person(
 
     // Step 6: s.192(4) extends the basic and higher rate limits by the gross contribution; for a
     // Scottish taxpayer s.192(4A) extends the Scottish basic limit and every one above it, and
-    // the UK limits too (§5.2, §9 Q5).
+    // the pack extends the UK limits too, a reading that is not settled (§5.2, §9 Q5). Only the
+    // comparison behind `uk.scottish_relief_extension_unsettled` leaves the UK limits alone.
     lines.push("Rate limits extended by relief at source contributions", g, 0.0);
-    let brl = Lin::fixed(f.brl + g);
-    let hrl = Lin::fixed(f.hrl + g);
+    let uk_g = if f.scottish.is_some() && !mode.scottish_uk_extension { 0.0 } else { g };
+    let brl = Lin::fixed(f.brl + uk_g);
+    let hrl = Lin::fixed(f.hrl + uk_g);
     let uk_limits = [brl, hrl];
 
     // Steps 7-8: NSND from the bottom.
@@ -463,7 +464,8 @@ fn person(
     let nil = t.min(Lin::fixed(sa), after_starting);
     lines.push("Starting rate for savings", starting.v, 0.0);
     lines.push("Personal savings allowance", nil.v, 0.0);
-    tax = tax + charge(t, &mut lines, (a0 + starting + nil, a0 + s), &uk_limits, &f.savings, &SAVINGS);
+    let savings_tax = charge(t, &mut lines, (a0 + starting + nil, a0 + s), &uk_limits, &f.savings, &SAVINGS);
+    tax = tax + savings_tax;
     let sa_lost = (after_starting.v.min(sa_basic) - sa).max(0.0);
     let over_sa = if additional { total.v - hrl.v } else { total.v - brl.v };
 
@@ -471,7 +473,8 @@ fn person(
     let b0 = a0 + s;
     let dividend_nil = t.min(Lin::fixed(f.dividend_allowance), d);
     lines.push("Dividend allowance", dividend_nil.v, 0.0);
-    tax = tax + charge(t, &mut lines, (b0 + dividend_nil, b0 + d), &uk_limits, &f.dividend, &DIVIDEND);
+    let dividend_tax = charge(t, &mut lines, (b0 + dividend_nil, b0 + d), &uk_limits, &f.dividend, &DIVIDEND);
+    tax = tax + dividend_tax;
 
     // Basic-rate taxpayer for Marriage Allowance (§16.3, §9 Q29b): nothing above the basic rate
     // limit and, in Scotland, no NSND above the intermediate rate.
@@ -489,6 +492,7 @@ fn person(
         basic_rate_only,
         over_basic: over_basic.max(0.0),
         savings_allowance: sa,
+        savings_dividend_tax: (savings_tax + dividend_tax).v,
         savings_allowance_lost: sa_lost,
         over_savings_limit: over_sa.max(0.0),
         marriage_transferred: transferred.v,
@@ -602,6 +606,9 @@ struct Mode {
     vary: Option<(usize, f64)>,
     round: bool,
     lines: bool,
+    /// Whether a Scottish taxpayer's relief-at-source contributions extend the UK limits too, as
+    /// the pack reads s.192(4) (uk.md §9 Q5, Q37).
+    scottish_uk_extension: bool,
 }
 
 fn household_with(
@@ -618,9 +625,8 @@ fn household_with(
             _ => base,
         }
     };
-    let compute = |t: &mut Trace, i: usize, income: &PersonIncome, given: f64| {
-        person(t, f, income, nsnd(i, income), given, mode.round, mode.lines)
-    };
+    let compute =
+        |t: &mut Trace, i: usize, income: &PersonIncome, given: f64| person(t, f, income, nsnd(i, income), given, mode);
     let mut people: Vec<PersonTax> = incomes.iter().enumerate().map(|(i, inc)| compute(t, i, inc, 0.0)).collect();
     let mut outcome = None;
     if let Some(m) = marriage
@@ -679,7 +685,21 @@ fn household_with(
 
 /// The household's tax, with every line, as the law computes it.
 pub fn household(f: &YearFigures, incomes: &[PersonIncome], marriage: Option<Marriage>) -> Household {
-    household_with(&mut Trace::default(), f, incomes, marriage, Mode { vary: None, round: true, lines: true })
+    let mode = Mode { vary: None, round: true, lines: true, scottish_uk_extension: true };
+    household_with(&mut Trace::default(), f, incomes, marriage, mode)
+}
+
+/// The household's tax on the other reading of s.192(4) for a Scottish taxpayer: their
+/// relief-at-source contributions extend only the Scottish limits (s.192(4A)), not the UK limits
+/// that govern their savings, dividends and gains (uk.md §9 Q5, Q37). The pack does not charge
+/// this; it is what `uk.scottish_relief_extension_unsettled` compares against. Without lines.
+pub fn household_without_scottish_uk_extension(
+    f: &YearFigures,
+    incomes: &[PersonIncome],
+    marriage: Option<Marriage>,
+) -> Household {
+    let mode = Mode { vary: None, round: true, lines: false, scottish_uk_extension: false };
+    household_with(&mut Trace::default(), f, incomes, marriage, mode)
 }
 
 /// Steps the margin walk takes before giving up on finding where the rate changes.
@@ -694,7 +714,7 @@ const PAST: f64 = 1e-6;
 pub fn margin(f: &YearFigures, incomes: &[PersonIncome], marriage: Option<Marriage>, who: usize) -> (f64, Option<f64>) {
     let eval = |extra: f64| {
         let mut t = Trace { on: true, turns: Vec::new() };
-        let mode = Mode { vary: Some((who, extra)), round: false, lines: false };
+        let mode = Mode { vary: Some((who, extra)), round: false, lines: false, scottish_uk_extension: true };
         let total = household_with(&mut t, f, incomes, marriage, mode).total;
         (total, t.turns)
     };
