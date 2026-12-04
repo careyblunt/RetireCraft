@@ -444,7 +444,7 @@ impl Shell {
                 let banner = Notice::new(Tone::Info, message)
                     .title(tr("What-if: not saved"))
                     .lines([tr(
-                        "Keep as new scenario copies this scenario with the edits. Edits to the household itself, such as its people and accounts, then apply to every scenario.",
+                        "Keep as new scenario copies this scenario with the edits, and also makes any scenario the edits create. Edits to the household itself, such as its people and accounts, then apply to every scenario.",
                     )])
                     .action(NoticeAction::new(tr("Keep as new scenario")).enabled(held > 0))
                     .action(NoticeAction::new(tr("Discard")))

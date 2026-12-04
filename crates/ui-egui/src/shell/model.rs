@@ -885,14 +885,18 @@ impl ShellModel {
 
     /// Turns the what-if mode on, with no edits held yet. The results screens run again, through `what_if`.
     fn start_what_if(&mut self) {
-        let Some(base) = self.scenario.clone() else { return };
         if self.what_if.is_some() || self.open.is_none() {
             return;
         }
+        // The mode works on a scenario: with none, the switch says why it does nothing (rule 15).
+        let Some(base) = self.scenario.clone() else {
+            self.toast(tr("Add a scenario before using what-if mode.").to_owned(), ToastKind::Error);
+            return;
+        };
         self.what_if = Some(WhatIf { base, edits: Vec::new(), undone: Vec::new(), refused: None });
         self.generation += 1;
         self.announcements.push(
-            tr("What-if mode is on. Edits are held on a copy and not saved, until they are kept as a new scenario.")
+            tr("What-if mode is on. Edits are held on a copy and not saved, until they are kept as a new scenario. The scenario selector is locked until you keep or discard them.")
                 .to_owned(),
         );
     }

@@ -464,16 +464,12 @@ fn f6_keeps_the_focus_inside_the_unsaved_changes_question() {
 #[test]
 fn the_new_warnings_toasts_show_warnings_opens_the_panel() {
     let (mut window, shell) = window(View::Overview);
-    let mut action = None;
-    // The projection runs on its own thread while the window keeps drawing.
-    for _ in 0..600 {
-        action = window.by_label("Show warnings");
-        if action.is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        window.idle(1);
+    // The projection runs on its own thread while the window keeps drawing: wait for it, then let the window take it.
+    if let Some(screen) = shell.borrow_mut().model.projection() {
+        screen.wait();
     }
+    window.idle(3);
+    let action = window.by_label("Show warnings");
     assert!(action.is_some(), "the run's warnings are toasted with an action");
     assert!(!shell.borrow().model.panel());
     // The card slides in: it is clicked where it rests, found again by its accessibility node.
@@ -829,13 +825,10 @@ fn overview_window() -> Result<Opened, Box<dyn std::error::Error>> {
     let (dir, mut model) = stored()?;
     model.apply(Intent::Show(View::Overview));
     let (mut window, shell) = window_of(model);
-    for _ in 0..600 {
-        if window.by_label("Flat tax rate").is_some() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        window.idle(1);
+    if let Some(screen) = shell.borrow_mut().model.projection() {
+        screen.wait();
     }
+    window.idle(3);
     Ok((dir, window, shell))
 }
 
@@ -898,4 +891,24 @@ fn the_mode_does_not_hold_an_edit_of_another_scenario() {
     assert!(model.what_if() && model.what_if_edits().is_empty(), "the mode stays on, holding none of them");
     // The base scenario and the household are still held.
     assert!(matches!(pack_edit(&mut model, 0.45), Ok(Committed::Held(1))));
+}
+
+#[test]
+fn the_what_if_switch_with_no_scenario_says_why_it_does_nothing() {
+    set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir().expect("a data folder");
+    let mut household = sample::household().expect("the sample");
+    household.id = "empty".to_owned();
+    household.scenarios.clear();
+    Store::new(dir.path()).save(&household, None).expect("a household with no scenario is stored");
+    let root = dir.path().to_path_buf();
+    let mut model = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    model.apply(Intent::Open(Source::Stored("empty".to_owned())));
+    assert_eq!(model.scenario(), None);
+    model.take_toasts();
+    model.apply(Intent::SetWhatIf(true));
+    assert!(!model.what_if());
+    let errors: Vec<String> =
+        model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).map(|t| t.text).collect();
+    assert!(errors.iter().any(|t| t.contains("Add a scenario")), "{errors:?}");
 }
