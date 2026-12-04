@@ -1,7 +1,7 @@
 //! The figures group, import, the app group and the exports, through the registry (docs/07 §9.2). Each check is a
 //! relation (changed, restored, refused with a code), not a value we chose (rule 28).
 
-use retirecraft_ops::packs::pack;
+use retirecraft_ops::packs::{pack, packs};
 use retirecraft_ops::{OpError, Session, call, sample};
 use retirecraft_store::Store;
 use serde_json::{Value, json};
@@ -105,23 +105,59 @@ fn a_figure_the_pack_refuses_is_an_error_with_its_codes_and_changes_nothing() {
 }
 
 #[test]
-fn the_uk_packs_derived_figure_is_refused_with_its_code() {
+fn the_uk_packs_derived_figure_is_shown_as_not_editable_and_refused_with_its_code() {
     let session = Session::without_store();
     let shown = call(&session, "get_figures", json!({"pack": "uk"})).unwrap();
     let year = first_year(&shown);
+    let info = &shown["info"]["higher_rate_limit"];
+    assert_eq!(info["editable"], false, "{info}");
+    assert_eq!(info["indexing"]["kind"], "derived", "{info}");
     let error = call(
         &session,
         "set_figures",
         json!({"pack": "uk", "tax_year": year, "figures": {"higher_rate_limit": 100000}}),
     )
     .unwrap_err();
-    assert_eq!(error.code(), "invalid_plan");
-    assert!(error.issues().iter().any(|i| i.code.ends_with("derived_figure")), "{:?}", error.issues());
+    assert_eq!(error.code(), "figure_not_editable");
+    assert!(error.to_string().contains("higher_rate_limit"), "the refusal names the figure: {error}");
     assert_eq!(call(&session, "get_figures", json!({"pack": "uk"})).unwrap()["edited"], false);
+    assert!(matches!(call(&session, "undo", json!({})), Err(OpError::NothingToUndo)), "nothing was journalled");
     // A figure it does take is accepted.
     call(&session, "set_figures", json!({"pack": "uk", "tax_year": year, "figures": {"personal_allowance": 13000}}))
         .unwrap();
     assert_eq!(call(&session, "get_figures", json!({"pack": "uk"})).unwrap()["edited"], true);
+}
+
+#[test]
+fn every_figure_of_every_pack_has_info_and_a_pack_that_holds_later_years_indexes_none() {
+    let session = Session::without_store();
+    for jurisdiction in packs() {
+        let id = jurisdiction.id();
+        let shown = call(&session, "get_figures", json!({"pack": id})).unwrap();
+        for year in shown["years"].as_array().unwrap() {
+            for figure in year["built_in"].as_object().unwrap().keys() {
+                let info = &shown["info"][figure];
+                assert!(info["editable"].is_boolean(), "{id}.{figure}: {info}");
+                if shown["later_years"] == "held" {
+                    assert_ne!(info["indexing"]["kind"], "indexed", "{id}.{figure}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_us_figure_set_as_a_multiple_of_another_names_the_figure_it_follows() {
+    let shown = call(&Session::without_store(), "get_figures", json!({"pack": "us"})).unwrap();
+    let info = shown["info"].as_object().unwrap();
+    let scaled: Vec<_> = info.iter().filter(|(_, i)| i["indexing"]["kind"] == "scaled").collect();
+    assert!(!scaled.is_empty(), "the US pack has scaled figures (us.md §3.4, §3.5)");
+    for (id, i) in scaled {
+        let of = i["indexing"]["of"].as_str().unwrap();
+        assert!(of != id && info.contains_key(of), "{id} follows {of}, one of the pack's figures");
+        assert!(i["indexing"]["factor"].as_f64().is_some_and(|f| f > 0.0), "{id}: {i}");
+        assert_eq!(i["editable"], true, "{id}");
+    }
 }
 
 #[test]

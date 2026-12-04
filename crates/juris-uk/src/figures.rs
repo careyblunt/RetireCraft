@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use retirecraft_core::{
-    Citation, Date, FigureOverrides, FigureValue, Figures, FiguresSource, Issue, LaterYears, PackData, ScheduledChange,
-    Warning,
+    Citation, Date, FigureIndexing, FigureInfo, FigureOverrides, FigureValue, Figures, FiguresSource, Issue,
+    LaterYears, PackData, ScheduledChange, Warning,
 };
 use serde_json::{Map, Value, json};
 
@@ -174,6 +174,29 @@ const fn fig(
     source: Source,
 ) -> Figure {
     Figure { id, kind, value, indexing, section, source }
+}
+
+/// The code [`FigureInfo`] gives for the index the pack's indexed figures follow: prices, as the
+/// scenario's price level gives them (uk.md §2.12, §9 Q4; docs/07 §6.4).
+pub const PRICES_INDEX: &str = "prices";
+
+/// The figures the higher rate limit is worked out from (ITA 2007 s.10(5A), uk.md §2.6).
+pub const HIGHER_RATE_LIMIT_FROM: [&str; 2] = ["personal_allowance", "taper_threshold"];
+
+impl Indexing {
+    /// What [`FigureInfo`] says of a figure indexed this way (#117). A figure the pack never
+    /// indexes is carried unchanged, so it is held; the higher rate limit is derived, and so not
+    /// editable.
+    pub fn info(self) -> FigureInfo {
+        let indexing = match self {
+            Statutory(_) | Pack => FigureIndexing::Indexed { by: PRICES_INDEX.to_owned() },
+            Never => FigureIndexing::Held,
+            HigherRateLimit => {
+                FigureIndexing::Derived { from: HIGHER_RATE_LIMIT_FROM.iter().map(|s| (*s).to_owned()).collect() }
+            }
+        };
+        FigureInfo { indexing, editable: self != HigherRateLimit }
+    }
 }
 
 use Indexing::{HigherRateLimit, Never, Pack, Statutory};
@@ -564,5 +587,17 @@ impl FiguresSource for UkFigures {
     /// out, with the frozen thresholds held by scheduled changes (uk.md §2.12, §9 Q2, Q4).
     fn later_years(&self) -> LaterYears {
         LaterYears::Indexed
+    }
+
+    /// From [`FIGURES`]: each figure's [`Indexing`], as [`Indexing::info`] reads it (#117). A figure
+    /// that only scheduled changes set is held once set, and is not editable: no built-in year has
+    /// it for a user's file to change.
+    fn figure_info(&self, id: &str) -> Option<FigureInfo> {
+        figure(id).map(|f| f.indexing.info()).or_else(|| {
+            SCHEDULED_ONLY
+                .iter()
+                .any(|(s, _)| *s == id)
+                .then_some(FigureInfo { indexing: FigureIndexing::Held, editable: false })
+        })
     }
 }

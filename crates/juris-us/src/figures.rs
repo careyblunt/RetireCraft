@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use retirecraft_core::model::price_level::{PriceCurve, index_to};
 use retirecraft_core::{
-    Citation, FigureOverrides, FigureValue, Figures, FiguresSource, FiguresTimeline, Issue, LaterYears, PackData,
-    ScheduledChange, Warning,
+    Citation, FigureIndexing, FigureInfo, FigureOverrides, FigureValue, Figures, FiguresSource, FiguresTimeline, Issue,
+    LaterYears, PackData, ScheduledChange, Warning,
 };
 use serde_json::{Map, Value, json};
 
@@ -59,6 +59,25 @@ pub enum Indexing {
         /// The multiple.
         by: f64,
     },
+}
+
+/// The code [`FigureInfo`] gives for the index the pack's indexed figures follow: prices, as the
+/// scenario's price level gives them (us.md §3.3, §19; docs/07 §6.4).
+pub const PRICES_INDEX: &str = "prices";
+
+impl FigureSpec {
+    /// What [`FigureInfo`] says of this figure (#117). A rate is never indexed, whatever its
+    /// indexing says; a fixed figure is held. Every figure the pack holds may be changed by the
+    /// user, a scaled one included: the multiple sets it only in later years.
+    pub fn info(&self) -> FigureInfo {
+        let indexing = match self.indexing {
+            _ if self.kind == Kind::Rate => FigureIndexing::Held,
+            Indexing::Step(_) | Indexing::Unrounded => FigureIndexing::Indexed { by: PRICES_INDEX.to_owned() },
+            Indexing::Fixed => FigureIndexing::Held,
+            Indexing::Scaled { of, by } => FigureIndexing::Scaled { of: of.to_owned(), factor: by },
+        };
+        FigureInfo { indexing, editable: true }
+    }
 }
 
 /// What kind of value a figure is.
@@ -810,5 +829,11 @@ impl FiguresSource for UsFigures {
     /// The pack indexes later years from the last known one (us.md §3.3, §19; docs/07 §6.4).
     fn later_years(&self) -> LaterYears {
         LaterYears::Indexed
+    }
+
+    /// From [`FIGURES`] and the state figures: each figure's spec, as [`FigureSpec::info`] reads it
+    /// (#117).
+    fn figure_info(&self, id: &str) -> Option<FigureInfo> {
+        spec(id).map(FigureSpec::info)
     }
 }

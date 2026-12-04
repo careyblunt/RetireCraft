@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use retirecraft_core::{
-    Citation, Date, FigureOverrides, Figures, FiguresSource, Issue, LaterYears, PackData, ScheduledChange, Warning,
+    Citation, Date, FigureIndexing, FigureInfo, FigureOverrides, Figures, FiguresSource, Issue, LaterYears, PackData,
+    ScheduledChange, Warning,
 };
 use serde_json::{Value, json};
 
@@ -17,6 +18,9 @@ pub const BUILT_IN_YEAR: i32 = 2026;
 
 /// The citation on every figure: what the figures are.
 pub const CITATION_DOCUMENT: &str = "test data, not law";
+
+/// The pack's one figure.
+const ZERO_RATE_BAND: &str = "zero_rate_band";
 
 /// The flat pack's figures.
 #[derive(Clone, Debug, Default)]
@@ -142,5 +146,11 @@ impl FiguresSource for FlatFigures {
     /// The pack does not index: later years hold the last known year's figures.
     fn later_years(&self) -> LaterYears {
         LaterYears::Held
+    }
+
+    /// The one figure, `zero_rate_band`, is held like every later year, and the user may change it
+    /// (#117).
+    fn figure_info(&self, id: &str) -> Option<FigureInfo> {
+        (id == ZERO_RATE_BAND).then_some(FigureInfo { indexing: FigureIndexing::Held, editable: true })
     }
 }

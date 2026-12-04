@@ -95,6 +95,45 @@ pub enum LaterYears {
     Held,
 }
 
+/// How one figure moves in the years after the last built-in one (§6.4, #117). Written with a
+/// `kind` of `indexed`, `held`, `scaled`, `derived` or `never`.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FigureIndexing {
+    /// Raised each year by an index. `by` is the pack's code for the index, an opaque string the
+    /// pack explains.
+    Indexed {
+        /// The index's code.
+        by: String,
+    },
+    /// Carried unchanged; only a scheduled change moves it.
+    Held,
+    /// Set as a multiple of another figure, so it follows that figure once that one has moved.
+    Scaled {
+        /// The figure it follows, by its name in a year's data.
+        of: String,
+        /// The multiple.
+        factor: f64,
+    },
+    /// Worked out from other figures in every year, so it is never set on its own.
+    Derived {
+        /// The figures it is worked out from, by their names in a year's data.
+        from: Vec<String>,
+    },
+    /// Not carried into later years.
+    Never,
+}
+
+/// What a pack says about one of its figures (§6.4, #117): how it moves in later years and whether
+/// a user's figures file may change it. Labels and units are the pack's own figure listing's.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct FigureInfo {
+    /// How it moves in later years.
+    pub indexing: FigureIndexing,
+    /// Whether the user may change it; a derived figure is not.
+    pub editable: bool,
+}
+
 /// What a run uses: every known year, the scheduled changes, and the user's overrides already
 /// applied (§6.4).
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -129,6 +168,12 @@ pub trait FiguresSource: Send + Sync {
     /// How years after the last built-in year are filled (§6.4, #57).
     fn later_years(&self) -> LaterYears {
         LaterYears::Indexed
+    }
+    /// How the figure named `id` (its name in a year's data) moves in later years and whether the
+    /// user may change it (#117). `None` for a figure the pack does not describe.
+    fn figure_info(&self, id: &str) -> Option<FigureInfo> {
+        let _ = id;
+        None
     }
 }
 
