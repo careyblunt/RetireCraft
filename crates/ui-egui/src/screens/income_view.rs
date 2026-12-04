@@ -1,7 +1,7 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 
-use super::common::{boundary_words, warning_text};
+use super::common::{Names, boundary_words, warning_text};
 use super::data::{
     AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, Growth, IncomeCharacter, PersonRow, StreamItem,
     StreamKind, Who,
@@ -213,7 +213,7 @@ fn boundary_field(ui: &mut Ui, cx: &mut Ctx<'_>, label: &str, key: &str, current
     }
     entries.push(Entry::new(Pick::PlanEnd, tr("The end of the plan")));
     if set == Pick::Other {
-        entries.push(Entry::new(Pick::Other, boundary_words(current, cx.names)));
+        entries.push(Entry::new(Pick::Other, boundary_words(current, &Names::with_people(cx.names.clone()))));
     }
     let mut out = None;
     if let Some(picked) = choice(ui, label, shown.clone(), &entries)
@@ -692,7 +692,7 @@ impl IncomeScreen {
         if model.scenario().is_none() {
             return;
         }
-        let names = model.names();
+        let names = Names::with_people(model.names());
         Text::new(trf("Annuity purchases in {scenario}", &[("scenario", &model.scenario_name())]))
             .role(TypeRole::Heading)
             .show(ui);

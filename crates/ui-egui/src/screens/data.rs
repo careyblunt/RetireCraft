@@ -1,6 +1,7 @@
 //! The typed results and arguments of the household operations the screens call (docs/07 §11.7 C2): `get_household`,
 //! which the Overview reads too, `list_kinds`, `debt_schedule` and a removal's preview, and the household's accounts,
-//! debts and property as the `add_*` and `update_*` operations take them back.
+//! debts and property as the `add_*` and `update_*` operations take them back; and events, their overrides and the
+//! timeline (`list_events`, `list_timeline`, `list_milestones` and the event edits).
 //!
 //! An item a screen sends back whole (an account, a debt, a property) keeps every field it does not name in `rest`, so
 //! an update never drops what the screen does not show. A result that no longer matches is a test failure in
@@ -34,6 +35,9 @@ pub struct HouseholdData {
     pub as_of: Month,
     /// Its people.
     pub people: Vec<PersonRow>,
+    /// Its dependants.
+    #[serde(default)]
+    pub dependants: Vec<DependantRow>,
     /// Its accounts.
     pub accounts: Vec<AccountItem>,
     /// Its entitlements.
@@ -126,6 +130,17 @@ pub struct EntitlementItem {
     /// The facts the pack needs, such as a forecast amount.
     #[serde(default = "empty_object")]
     pub pack: Value,
+}
+
+/// A dependant, by id and name, with their date of birth.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct DependantRow {
+    /// Their id.
+    pub id: String,
+    /// Their name.
+    pub name: String,
+    /// Their date of birth, which may be in the future for a planned child.
+    pub birth: Birth,
 }
 
 /// An account's balance on a month.
@@ -257,6 +272,7 @@ pub struct RateStep {
 
 /// How a debt is repaid (docs/07 §5.7).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Repayment {
     /// A fixed monthly payment.
     Payment {
@@ -308,6 +324,7 @@ impl DebtItem {
 
 /// What a property is used as (docs/07 §5.7).
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum PropertyUse {
     /// The main home.
     MainHome,
@@ -326,6 +343,7 @@ pub struct ValueObservation {
 
 /// How an amount grows over time: a property's value or a stream's amount (docs/07 §5.4 `GrowthRule`).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Growth {
     /// With the price level, held between a floor and a cap when they are given.
     Inflation {
@@ -418,8 +436,14 @@ pub struct EntitlementPolicyItem {
     pub pack: Value,
 }
 
+// The point types below, and those of events and the timeline further down (docs/07 §5.4, §5.9), mirror the core's
+// field for field and variant for variant, and refuse a field they do not know where the core does, so an item the
+// screens send back whole loses nothing, and a core type that grows is a test failure in `tests/it/timeline.rs`, not a
+// field dropped at run time.
+
 /// Whose age or life a boundary follows (docs/07 §5.4 `Who`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
 pub enum Who {
     /// One of the household's people.
     Person(String),
@@ -429,6 +453,7 @@ pub enum Who {
 
 /// Which end of an event a boundary is relative to (docs/07 §5.4 `EventEdge`).
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum EventEdge {
     /// The month the event starts.
     Start,
@@ -437,7 +462,8 @@ pub enum EventEdge {
 }
 
 /// A point in a scenario's plan (docs/07 §5.4 `StreamBoundary`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum Boundary {
     /// The plan's first month.
     PlanStart,
@@ -478,8 +504,9 @@ pub enum Boundary {
     },
 }
 
-/// Whether a stream's money comes in or goes out (docs/07 §5.4).
+/// Whether a stream's or an event's money comes in or goes out (docs/07 §5.4 `StreamDirection`).
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum StreamDirection {
     /// Money in.
     Income,
@@ -497,10 +524,12 @@ pub enum StreamKind {
     DefinedBenefit,
 }
 
-/// Whether a guardrail may cut spending (docs/07 §5.4).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+/// Whether a guardrail may cut spending (docs/07 §5.4 `SpendingClass`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum SpendingClass {
     /// Never cut.
+    #[default]
     Essential,
     /// Cut by a guardrail spending rule.
     Discretionary,
@@ -898,7 +927,7 @@ pub struct TimelineEntry {
     pub item: TimelineItem,
 }
 
-/// An event's span: `[start, end)`, `end` none for a single moment.
+/// An event's span, clipped to the plan: `[start, end)`, `end` none for a single moment.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 pub struct EventSpan {
     /// The first month.
@@ -1281,4 +1310,366 @@ pub fn empty_object() -> Value {
 /// The arguments as the registry's JSON.
 pub fn args(value: &impl Serialize) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
+}
+
+// ---- events and the timeline (docs/07 §5.9) ----
+//
+// Mirrors of the core's types, as the point types above are: `deny_unknown_fields` where the core has it.
+
+/// How an event ends (§5.9 `EventEnd`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum EventEndData {
+    /// At a point.
+    Until(Boundary),
+    /// After a number of months.
+    For {
+        /// The months it lasts.
+        months: u32,
+    },
+}
+
+/// An event's group (§5.9): grouping only, no behaviour depends on it.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum EventCategory {
+    /// Education.
+    Education,
+    /// Care.
+    Care,
+    /// Work.
+    Work,
+    /// Home.
+    Home,
+    /// Debt.
+    Debt,
+    /// A gift.
+    Gift,
+    /// An inheritance.
+    Inheritance,
+    /// Anything else.
+    Other,
+}
+
+impl EventCategory {
+    /// Every group, in the order a form lists them.
+    pub const ALL: [EventCategory; 8] = [
+        EventCategory::Work,
+        EventCategory::Home,
+        EventCategory::Education,
+        EventCategory::Care,
+        EventCategory::Debt,
+        EventCategory::Gift,
+        EventCategory::Inheritance,
+        EventCategory::Other,
+    ];
+}
+
+/// What income is, for tax (§6.1 `Character`), as the core writes it: its name, or `other:<pack>.<code>`. The screens
+/// keep it as text, so a character this build has no name for comes back unchanged.
+pub type CharacterCode = String;
+
+/// How much of a debt an overpayment pays (§5.9 `Overpayment`).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum OverpaymentData {
+    /// A fixed amount.
+    Fixed(f64),
+    /// The whole balance.
+    ClearInFull,
+}
+
+/// A property a planned purchase creates (§5.9 `PlannedProperty`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedPropertyData {
+    /// The new property's id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// What it is used as.
+    pub usage: PropertyUse,
+    /// Owners' shares, summing to 1.
+    pub owners: Vec<(String, f64)>,
+    /// How its value grows.
+    pub growth: Growth,
+    /// Its pack facts.
+    pub pack: Value,
+}
+
+/// A loan a planned purchase starts (§5.9 `PlannedLoan`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PlannedLoanData {
+    /// The new debt's id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The amount borrowed.
+    pub amount: f64,
+    /// The yearly interest rate, as a fraction.
+    pub annual_rate: f64,
+    /// How it is repaid.
+    pub repayment: Repayment,
+}
+
+/// What an event does to the plan's money (§5.9 `Effect`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum EffectData {
+    /// Income or spending for the event's span.
+    Flow {
+        /// In or out.
+        direction: StreamDirection,
+        /// The yearly amount, in plan-start money.
+        annual_amount: f64,
+        /// How it grows.
+        growth: Growth,
+        /// For spending: whether a guardrail may cut it.
+        class: SpendingClass,
+        /// For income: what it is.
+        character: CharacterCode,
+        /// Who pays or receives it outside the household.
+        counterparty: Option<Who>,
+    },
+    /// One amount at the event's start.
+    LumpSum {
+        /// In or out.
+        direction: StreamDirection,
+        /// The amount.
+        amount: f64,
+        /// In today's money, raised with prices to the date.
+        real: bool,
+        /// For money in: what it is.
+        character: CharacterCode,
+        /// The account it lands in or leaves.
+        account: Option<String>,
+        /// Who pays or receives it outside the household.
+        counterparty: Option<Who>,
+    },
+    /// Multiplies a stream for the span; 0 stops it.
+    ScaleStream {
+        /// The stream.
+        stream: String,
+        /// The factor.
+        factor: f64,
+    },
+    /// Multiplies the member's own contributions to one account.
+    ScaleContribution {
+        /// The account.
+        account: String,
+        /// The factor.
+        factor: f64,
+    },
+    /// Pays off part or all of a debt early.
+    Overpay {
+        /// The debt.
+        liability: String,
+        /// How much.
+        amount: OverpaymentData,
+        /// The account it is paid from; `None` for the drawdown order.
+        from: Option<String>,
+    },
+    /// Sells all or part of a property.
+    SellProperty {
+        /// The property.
+        property: String,
+        /// The share sold, 0 to 1.
+        share: f64,
+        /// Selling costs.
+        costs: f64,
+        /// The account the proceeds land in.
+        proceeds_to: String,
+    },
+    /// Buys a property.
+    BuyProperty {
+        /// The property bought.
+        property: PlannedPropertyData,
+        /// The price.
+        price: f64,
+        /// Buying costs.
+        costs: f64,
+        /// The account it is paid from; `None` for the drawdown order.
+        from: Option<String>,
+        /// A loan that starts with it.
+        loan: Option<PlannedLoanData>,
+    },
+}
+
+/// An event (§5.9 `Event`): its dates and its effects.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EventData {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Its group.
+    pub category: EventCategory,
+    /// The person or dependant it is about.
+    pub about: Option<Who>,
+    /// When it starts.
+    pub start: Boundary,
+    /// When it ends; `None` for a single moment.
+    pub end: Option<EventEndData>,
+    /// What it does.
+    pub effects: Vec<EffectData>,
+    /// A note.
+    pub note: String,
+}
+
+/// A scenario's change to a shared event (§5.9 `EventOverride`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EventOverrideData {
+    /// Switches it on or off.
+    pub enabled: Option<bool>,
+    /// Moves its start.
+    pub start: Option<Boundary>,
+    /// Changes its end.
+    pub end: Option<EventEndData>,
+    /// Multiplies the amounts of its `Flow` and `LumpSum` effects.
+    pub scale: Option<f64>,
+}
+
+/// Where an event lives: the household's shared events, or one scenario's own.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EventScope {
+    /// Shared by every scenario.
+    Household,
+    /// One scenario's own.
+    Scenario,
+}
+
+/// One row of `list_events`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EventRow {
+    /// Where it lives.
+    pub scope: EventScope,
+    /// Whether it happens in the scenario listed: a shared event the scenario switches off does not.
+    pub enabled: bool,
+    /// Whether the scenario overrides it.
+    pub overridden: bool,
+    /// The scenario's override, as stored.
+    #[serde(rename = "override")]
+    pub over: Option<EventOverrideData>,
+    /// The event, with the scenario's override applied.
+    pub event: EventData,
+}
+
+/// `list_events`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct EventsResult {
+    /// The shared events, then the scenario's own.
+    pub events: Vec<EventRow>,
+}
+
+/// The law that sets a milestone.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct CitationData {
+    /// The document's title.
+    pub document: String,
+    /// The section within it.
+    pub section: String,
+}
+
+/// A later change of a milestone that a scheduled change of law makes.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MilestoneChangeData {
+    /// The month it changes.
+    pub when: Month,
+    /// What changes.
+    pub label: crate::format::LabelOut,
+}
+
+/// One milestone of `list_milestones`: a dated age the pack sets for a person.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MilestoneData {
+    /// The person.
+    pub who: String,
+    /// The pack's code.
+    pub code: String,
+    /// The month.
+    pub when: Month,
+    /// What it is.
+    pub label: crate::format::LabelOut,
+    /// The law that sets it.
+    pub citation: CitationData,
+    /// Later changes.
+    #[serde(default)]
+    pub changes: Vec<MilestoneChangeData>,
+}
+
+/// `list_milestones`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MilestonesResult {
+    /// Each person's milestones.
+    pub milestones: Vec<MilestoneData>,
+}
+
+/// `list_events`: the shared events, and with a scenario its own, overrides applied.
+#[derive(Clone, Debug, Serialize)]
+pub struct ListEvents<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<&'a str>,
+}
+
+/// `add_event`, `update_event`.
+#[derive(Clone, Debug, Serialize)]
+pub struct PutEvent<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// Where the event lives.
+    pub scope: EventScope,
+    /// The scenario, for a scenario's own event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<&'a str>,
+    /// The whole event.
+    pub event: &'a EventData,
+}
+
+/// `remove_event`: without `confirm` it only previews.
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoveEvent<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// Where the event lives.
+    pub scope: EventScope,
+    /// The scenario, for a scenario's own event.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scenario: Option<&'a str>,
+    /// The event's id.
+    pub id: &'a str,
+    /// Whether to remove, rather than preview.
+    pub confirm: bool,
+}
+
+/// `set_event_override`.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetOverride<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The shared event's id.
+    pub event: &'a str,
+    /// The whole override.
+    #[serde(rename = "override")]
+    pub over: &'a EventOverrideData,
+}
+
+/// `clear_event_override`, `detach_event`.
+#[derive(Clone, Debug, Serialize)]
+pub struct OfEvent<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The shared event's id.
+    pub event: &'a str,
 }

@@ -137,6 +137,19 @@ impl Month {
     pub fn iso(self) -> String {
         format!("{:04}-{:02}", self.year, self.month)
     }
+
+    /// The month before: the last month of a span `[start, end)` whose end is this month. `None` for a month that is
+    /// not a calendar month.
+    ///
+    /// Not through `chrono` (AGENTS.md rule 12): as a direct dependency it fails `cargo deny`'s advisories check
+    /// (RUSTSEC-2026-0543, unmaintained), and a month has no days, leap years or zones for it to get right.
+    pub fn previous(self) -> Option<Month> {
+        match self.month {
+            1 => Some(Month { year: self.year.checked_sub(1)?, month: 12 }),
+            2..=12 => Some(Month { year: self.year, month: self.month - 1 }),
+            _ => None,
+        }
+    }
 }
 
 /// `list_balances`.
