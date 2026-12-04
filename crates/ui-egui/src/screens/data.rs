@@ -1172,31 +1172,59 @@ pub enum PolicyKind {
     Entitlement,
 }
 
-/// What income a stream is, as the core names it (docs/07 §6.2 `Character`): the characters a screen offers for a new
-/// income. The core's others (a pension withdrawal's parts, gains, a pack's own) arise from accounts and sales, not
-/// from a stream someone types.
+/// What income a stream is, as the core names it (docs/07 §6.2 `Character`), but for a pack's own (`other:…`), which
+/// is written as its code. [`IncomeCharacter::ALL`] is what a screen offers for a new income; the rest (a state
+/// pension, a pension withdrawal's parts, gains) usually arise from entitlements, accounts and sales, but a stream read
+/// back may have one.
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum IncomeCharacter {
     /// Pay from work.
     Earnings,
+    /// A state pension or similar public benefit.
+    StatePension,
     /// A defined-benefit pension.
     DefinedBenefit,
     /// Annuity income.
     Annuity,
-    /// Rent, net of costs.
-    Rental,
+    /// The taxable part of a pension withdrawal.
+    PensionTaxable,
+    /// The tax-free part of a pension withdrawal.
+    PensionTaxFree,
     /// Interest.
     Interest,
     /// Dividends.
     Dividends,
-    /// Income free of tax.
-    TaxFree,
+    /// A gain realised on investments.
+    RealisedGain,
+    /// A gain on a property sale.
+    PropertyGain,
+    /// Rent, net of costs.
+    Rental,
     /// An inheritance or gift.
     Windfall,
+    /// Income free of tax.
+    TaxFree,
 }
 
 impl IncomeCharacter {
-    /// Every character offered, in the order a form lists them.
+    /// Every character the core names, as a stream read back may have it.
+    pub const KNOWN: [IncomeCharacter; 13] = [
+        IncomeCharacter::Earnings,
+        IncomeCharacter::StatePension,
+        IncomeCharacter::DefinedBenefit,
+        IncomeCharacter::Annuity,
+        IncomeCharacter::PensionTaxable,
+        IncomeCharacter::PensionTaxFree,
+        IncomeCharacter::Interest,
+        IncomeCharacter::Dividends,
+        IncomeCharacter::RealisedGain,
+        IncomeCharacter::PropertyGain,
+        IncomeCharacter::Rental,
+        IncomeCharacter::Windfall,
+        IncomeCharacter::TaxFree,
+    ];
+
+    /// Every character offered for a new income, in the order a form lists them.
     pub const ALL: [IncomeCharacter; 8] = [
         IncomeCharacter::Earnings,
         IncomeCharacter::DefinedBenefit,

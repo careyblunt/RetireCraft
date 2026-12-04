@@ -5,8 +5,9 @@ use crate::accounts::{UK, focused_name, tab_to, uk_household, uk_shell, window};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
 use craft::ui::contract::Role;
+use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{Session, call, edit, queries};
+use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{Boundary, Kinds, TimelineResult};
 use retirecraft_ui::screens::income::{EscalationKind, IncomeIntent, IncomeModel, Item, NewItem};
@@ -210,40 +211,106 @@ fn in_the_what_if_mode_an_edit_is_held_and_one_the_copy_refuses_is_not() {
     assert!(!model.entitlements().iter().any(|e| e.name == "What-if pension") && !shell.unsaved());
 }
 
+/// Every control the window shows that a keyboard or a screen reader reaches by name: buttons, selects, number and
+/// text fields and sliders, each with its name.
+fn control_names(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    [AccessRole::Button, AccessRole::ComboBox, AccessRole::SpinButton, AccessRole::TextInput, AccessRole::Slider]
+        .into_iter()
+        .flat_map(|role| tree.with_role(Role::Node(role)))
+        .map(|k| tree.name_of(k).unwrap_or_default().to_owned())
+        .collect()
+}
+
+/// The names that more than one control in `names` has, but for the two that are not this screen's own.
+fn shared_names(mut names: Vec<String>) -> Vec<String> {
+    // Two names are exempt, and only these, because neither is this screen's own. "Income" is the view's name, given
+    // once by the shell's rail entry and once by its tab: exactly that pair, which the caller checks. "Pick a date" is
+    // the name craft's date picker gives its calendar button whatever its field is; that is held for the project lead
+    // as a craft-libs finding, not fixed here.
+    names.retain(|n| n != "Income" && n != "Pick a date");
+    names.sort();
+    let mut twice: Vec<String> =
+        names.iter().zip(names.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
+    twice.dedup();
+    twice
+}
+
 #[test]
 fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them() {
     let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
     assert_eq!(shell.borrow().model.household(), Some(UK));
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
-    let tree = window.tree();
-    let mut names: Vec<String> = [AccessRole::Button, AccessRole::ComboBox]
-        .into_iter()
-        .flat_map(|role| tree.with_role(Role::Node(role)))
-        .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .collect();
+    let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    for label in ["Add an entitlement", "Add an income", "Add an annuity purchase"] {
+    for label in ["Add an entitlement", "Add an income", "Add an annuity purchase", "Item shown", "Life expectancy"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    // Two names are exempt, and only these, because neither is this screen's own. "Income" is the view's name, given
-    // once by the shell's rail entry and once by its tab: exactly that pair. "Pick a date" is the name craft's date
-    // picker gives its calendar button whatever its field is; that is held for the project lead as a craft-libs
-    // finding, not fixed here.
     let views = names.iter().filter(|n| *n == "Income").count();
     assert_eq!(views, 2, "the view is named once by the rail and once by its tab, and no control here is: {names:?}");
-    names.retain(|n| n != "Income" && n != "Pick a date");
-    names.sort();
-    let twice: Vec<&String> = names.windows(2).filter(|w| w[0] == w[1]).map(|w| &w[0]).collect();
-    assert!(twice.is_empty(), "no two controls share a name: {twice:?}");
-    let reached = tab_to(&mut window, "Add an income");
-    assert!(focused_name(&window).starts_with("Add an income"), "Tab reaches Add an income: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(3);
-    assert!(window.by_label("Add the income").is_some(), "Enter opens the form");
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
-    let reached = tab_to(&mut window, "Cancel");
-    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Add an income"), "the focus goes back: {}", focused_name(&window));
+    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
+
+    // Each add form, opened by keyboard while an item is shown: the focus goes to its first field, the names stay
+    // unique, and Cancel gives the focus back to the button that opened it.
+    for (add, first) in
+        [("Add an entitlement", "Name"), ("Add an income", "Name"), ("Add an annuity purchase", "Bought from")]
+    {
+        let reached = tab_to(&mut window, add);
+        assert!(focused_name(&window).starts_with(add), "Tab reaches {add}: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(focused_name(&window).starts_with(first), "{add} puts the focus on {first}: {}", focused_name(&window));
+        assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
+        assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two share a name with {add} open");
+        let reached = tab_to(&mut window, "Cancel");
+        assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(focused_name(&window).starts_with(add), "the focus goes back to {add}: {}", focused_name(&window));
+    }
+}
+
+#[test]
+fn a_warning_about_the_timeline_is_shown_on_the_income_screen() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let before = shown_text(&window);
+    assert!(!before.iter().any(|t| t.contains("event_before_plan_start")), "no such warning to begin with");
+    // An event dated before the plan starts: working out the dates warns of it.
+    let event = json!({
+        "id": "past", "name": "Past move", "category": "Work", "about": null,
+        "start": { "Date": { "year": 2000, "month": 1 } }, "end": null, "effects": [], "note": "",
+    });
+    let added = shell
+        .borrow_mut()
+        .model
+        .command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }));
+    assert!(added.is_ok(), "{added:?}");
+    window.idle(4);
+    let texts = shown_text(&window);
+    assert!(texts.iter().any(|t| t.contains("event_before_plan_start")), "the warning is shown: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("about these dates")), "under a count: {texts:?}");
+}
+
+/// What the window shows in words: the text it paints and the names in its accessibility tree.
+fn shown_text(window: &Fixture) -> Vec<String> {
+    let painted = window.texts().iter().map(|t| t.text.clone());
+    let tree = window.tree();
+    let named: Vec<String> =
+        tree.update().nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect();
+    painted.chain(named).collect()
+}
+
+#[test]
+fn an_income_that_ends_before_it_starts_draws_no_bar_and_the_screen_says_so() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let mut stream = model.streams().first().map(|s| (*s).clone()).expect("an income");
+    stream.start = Boundary::PlanStart;
+    stream.end = Boundary::Date(Month { year: 2001, month: 1 });
+    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    assert!(model.problem().is_some_and(|p| p.contains(&stream.name)), "said after the change: {:?}", model.problem());
+    model.refresh(&mut shell);
+    assert_eq!(find_span(&model.timeline_rows(), &stream.name, "Paid"), None, "no bar is drawn");
+    let words = model.undated();
+    assert!(words.iter().any(|w| w.contains(&stream.name) && w.contains("ends before it starts")), "{words:?}");
 }
 
 #[test]

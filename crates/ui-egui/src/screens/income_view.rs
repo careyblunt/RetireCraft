@@ -1,21 +1,21 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 
-use super::common::boundary_words;
+use super::common::{boundary_words, warning_text};
 use super::data::{
     AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, Growth, IncomeCharacter, PersonRow, StreamItem,
     StreamKind, Who,
 };
 use super::fields::{
-    Buffers, Number, NumberInput, choice, day_field, field_key, form, month_field, number_field, pack_form,
-    reading_notices, removal_question, required_text_field, text_field, timeline_chart,
+    Buffers, Number, NumberInput, choice, choice_at, day_field, field_key, form, month_field, number_field, pack_form,
+    reading_notices, removal_question, required_text_field, text_field_at, timeline_chart,
 };
 use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, StreamDraft,
     character_words,
 };
 use crate::format::{money, month_text, rate};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trn};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::TypeRole;
@@ -29,6 +29,7 @@ use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
+use retirecraft_ops::scenarios::{REMOVE_STREAM, SET_ANNUITY_PURCHASES};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -49,7 +50,7 @@ pub struct IncomeScreen {
     seen: u64,
 }
 
-/// Which add form is open.
+/// Which add form is open, or which collection a removal is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding {
     Entitlement,
@@ -57,13 +58,35 @@ enum Adding {
     Annuity,
 }
 
-/// The control the focus goes back to when a question or a form closes (C9).
+impl Adding {
+    /// The collection the removal `op` removes from.
+    fn of_removal(op: &str) -> Adding {
+        match op {
+            REMOVE_STREAM => Adding::Stream,
+            SET_ANNUITY_PURCHASES => Adding::Annuity,
+            _ => Adding::Entitlement,
+        }
+    }
+
+    /// The title of the question that asks before removing from this collection.
+    fn removal_title(self) -> &'static str {
+        match self {
+            Adding::Entitlement => tr("Remove the entitlement"),
+            Adding::Stream => tr("Remove the income"),
+            Adding::Annuity => tr("Remove the annuity purchase"),
+        }
+    }
+}
+
+/// The control the focus goes back to when a question or a form closes, or goes to when a form opens (C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Back {
-    /// The remove button of the item shown, or the first add button when no item is left to show.
-    Remove,
+    /// The remove button of the item shown, or, when that item is gone, the add button of its collection.
+    Remove(Adding),
     /// The add button of a form.
     Add(Adding),
+    /// The first field of the add form that has just opened.
+    Form,
 }
 
 /// A choice made that waits for its value.
@@ -142,6 +165,19 @@ struct Drawn {
     add_stream: Option<Id>,
     add_annuity: Option<Id>,
     remove_button: Option<Id>,
+    /// The first field of the add form drawn.
+    first_field: Option<Id>,
+}
+
+impl Drawn {
+    /// The add button of `collection`, as this pass drew it.
+    fn add_button(&self, collection: Adding) -> Option<Id> {
+        match collection {
+            Adding::Entitlement => self.add_entitlement,
+            Adding::Stream => self.add_stream,
+            Adding::Annuity => self.add_annuity,
+        }
+    }
 }
 
 /// The key prefix of the new item forms' fields.
@@ -399,16 +435,17 @@ impl IncomeScreen {
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
-        // it, or to an add button when the item it was on is gone (C9).
+        // it, or to its collection's add button when the item it was on is gone. A form opened last pass: the focus
+        // goes to its first field, since the add button that opened it is no longer drawn (C9).
         let back = self.focus_back.take().and_then(|back| match back {
-            Back::Remove => drawn.remove_button.or(drawn.add_entitlement),
-            Back::Add(Adding::Entitlement) => drawn.add_entitlement,
-            Back::Add(Adding::Stream) => drawn.add_stream,
-            Back::Add(Adding::Annuity) => drawn.add_annuity,
+            Back::Remove(collection) => drawn.remove_button.or(drawn.add_button(collection)),
+            Back::Add(collection) => drawn.add_button(collection),
+            Back::Form => drawn.first_field,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
+        let mut opens_form = false;
         for intent in &drawn.intents {
             match intent {
                 IncomeIntent::OpenAddEntitlement => self.adding = Some(Adding::Entitlement),
@@ -417,15 +454,23 @@ impl IncomeScreen {
                 IncomeIntent::Select(_) => self.held.clear(),
                 _ => {}
             }
+            opens_form |= matches!(
+                intent,
+                IncomeIntent::OpenAddEntitlement | IncomeIntent::OpenAddStream | IncomeIntent::OpenAddAnnuity
+            );
         }
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, IncomeIntent::CancelRemove | IncomeIntent::ConfirmRemove));
+        let removed_from = self.model.removal().map(|r| Adding::of_removal(r.op));
         let closes_form = drawn.intents.iter().any(|i| matches!(i, IncomeIntent::CloseAdd | IncomeIntent::Add));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
         if closes_dialog {
-            self.focus_back = Some(Back::Remove);
+            self.focus_back = Some(Back::Remove(removed_from.unwrap_or(Adding::Entitlement)));
+        }
+        if opens_form && self.model.new_item().is_some() {
+            self.focus_back = Some(Back::Form);
         }
         if closes_form
             && self.model.new_item().is_none()
@@ -460,13 +505,22 @@ impl IncomeScreen {
         self.entitlement_list(ui, out);
         self.stream_list(ui, out);
         self.annuity_list(ui, out);
-        match self.model.new_item().cloned() {
+        // An add form takes the place of the chosen item's details while it is open, so that no two fields on the
+        // screen share a name (a new income's "Name" beside the shown one's).
+        let adding = self.model.new_item().cloned();
+        match adding {
             Some(NewItem::Entitlement(draft)) => self.add_entitlement(ui, &draft, out),
             Some(NewItem::Stream(draft)) => self.add_stream(ui, &draft, out),
             Some(NewItem::Annuity(draft)) => self.add_annuity(ui, &draft, out),
             None => {}
         }
-        if let Some(person) = self.model.selected_person().cloned() {
+        if self.model.new_item().is_some() {
+            if self.model.selected().is_some() {
+                Text::new(tr("The details of the item chosen show again once this form is closed."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+        } else if let Some(person) = self.model.selected_person().cloned() {
             self.person_detail(ui, &person, out);
         } else if let Some(entitlement) = self.model.selected_entitlement().cloned() {
             self.entitlement_detail(ui, &entitlement, out);
@@ -476,11 +530,7 @@ impl IncomeScreen {
             self.annuity_detail(ui, index, &annuity, out);
         }
         if let Some(removal) = self.model.removal().cloned() {
-            let title = match self.model.selected() {
-                Some(Item::Stream(_)) => tr("Remove the income"),
-                Some(Item::Annuity(_)) => tr("Remove the annuity purchase"),
-                _ => tr("Remove the entitlement"),
-            };
+            let title = Adding::of_removal(removal.op).removal_title();
             match removal_question(ui, &removal, title) {
                 Some(true) => out.intents.push(IncomeIntent::ConfirmRemove),
                 Some(false) => out.intents.push(IncomeIntent::CancelRemove),
@@ -499,9 +549,20 @@ impl IncomeScreen {
                 Text::new(heading).role(TypeRole::Heading).show(ui);
                 Notice::new(Tone::Warn, why.clone()).show(ui);
             }
-            Some(Ok(_)) => {
+            Some(Ok(timeline)) => {
+                // What working out the dates warned of: shown here, where the dates are (C8, rule 15).
+                let warnings: Vec<String> = timeline.warnings.iter().map(warning_text).collect();
                 let rows = self.model.timeline_rows();
                 timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
+                if !warnings.is_empty() {
+                    let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
+                    Text::new(trn(count, "{n} warning about these dates", "{n} warnings about these dates"))
+                        .role(TypeRole::Heading)
+                        .show(ui);
+                    for warning in warnings {
+                        Notice::new(Tone::Warn, warning).show(ui);
+                    }
+                }
                 for line in self.model.undated() {
                     Text::new(line).shade(Shade::Muted).show(ui);
                 }
@@ -683,10 +744,11 @@ impl IncomeScreen {
         let currency = self.model.currency().to_owned();
         let (model, buffers) = (&self.model, &mut self.buffers);
         let prefix = field_key(NEW, 1);
-        let intents = form(ui, tr("New entitlement"), |ui| {
+        let (intents, first) = form(ui, tr("New entitlement"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
-            if let Some(name) = text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name) {
+            let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name);
+            if let Some(name) = name {
                 next.name = name;
             }
             let people: Vec<Entry<String>> =
@@ -713,9 +775,10 @@ impl IncomeScreen {
                 intents.push(IncomeIntent::EditNew(NewItem::Entitlement(next)));
             }
             Self::form_buttons(ui, tr("Add the entitlement"), &mut intents);
-            intents
+            (intents, first)
         });
         out.intents.extend(intents);
+        out.first_field = first;
     }
 
     fn add_stream(&mut self, ui: &mut Ui, draft: &StreamDraft, out: &mut Drawn) {
@@ -724,10 +787,11 @@ impl IncomeScreen {
         let people = self.model.people().to_vec();
         let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
         let prefix = field_key(NEW, 2);
-        let intents = form(ui, tr("New income"), |ui| {
+        let (intents, first) = form(ui, tr("New income"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
-            if let Some(name) = text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name) {
+            let (name, first) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name);
+            if let Some(name) = name {
                 next.name = name;
             }
             if let Some(owner) = choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)) {
@@ -758,9 +822,10 @@ impl IncomeScreen {
                 intents.push(IncomeIntent::EditNew(NewItem::Stream(next)));
             }
             Self::form_buttons(ui, tr("Add the income"), &mut intents);
-            intents
+            (intents, first)
         });
         out.intents.extend(intents);
+        out.first_field = first;
     }
 
     fn add_annuity(&mut self, ui: &mut Ui, draft: &AnnuityDraft, out: &mut Drawn) {
@@ -770,10 +835,11 @@ impl IncomeScreen {
         let pensions = pension_entries(&self.model, draft.from.as_deref());
         let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
         let prefix = field_key(NEW, 3);
-        let intents = form(ui, tr("New annuity purchase"), |ui| {
+        let (intents, first) = form(ui, tr("New annuity purchase"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
-            if let Some(from) = choice(ui, tr("Bought from"), draft.from.clone(), &pensions) {
+            let (from, first) = choice_at(ui, tr("Bought from"), draft.from.clone(), &pensions);
+            if let Some(from) = from {
                 next.from = from;
             }
             if let Some(when) = boundary_field(ui, &mut cx, tr("Bought"), &field_key(&prefix, 1), &draft.when) {
@@ -794,8 +860,8 @@ impl IncomeScreen {
             if let Some(amount) = number_field(ui, cx.buffers, input) {
                 next.amount = amount;
             }
-            let mut first = draft.tax_free_first;
-            let checked = Checkbox::new(Bind::bound(&mut first)).label(tr("Take any tax-free share first")).show(ui);
+            let mut tax_free = draft.tax_free_first;
+            let checked = Checkbox::new(Bind::bound(&mut tax_free)).label(tr("Take any tax-free share first")).show(ui);
             if let Some(value) = checked.events.committed() {
                 next.tax_free_first = *value;
             }
@@ -822,9 +888,10 @@ impl IncomeScreen {
                 intents.push(IncomeIntent::EditNew(NewItem::Annuity(next)));
             }
             Self::form_buttons(ui, tr("Add the annuity purchase"), &mut intents);
-            intents
+            (intents, first)
         });
         out.intents.extend(intents);
+        out.first_field = first;
     }
 
     /// The remove button of the item shown, which asks first.
@@ -1068,7 +1135,7 @@ impl IncomeScreen {
             None => tr("nothing continues after the owner's death").to_owned(),
         };
         let guarantee = match annuity.guarantee_years {
-            Some(years) => trf("paid for at least {years} years", &[("years", &years.to_string())]),
+            Some(years) => trn(u64::from(years), "paid for at least {n} year", "paid for at least {n} years"),
             None => tr("no guaranteed period").to_owned(),
         };
         Text::new(trf(
@@ -1107,7 +1174,7 @@ impl IncomeScreen {
         .show(ui);
         Notice::new(
             Tone::Info,
-            tr("The pack is not yet told which annuity it prices, so rules that turn on the annuity bought, such as how its income rises, use the pension's own settings instead. The projection's warnings say when this applies.")
+            tr("The pack is not yet told which annuity is being bought, so a rule that depends on the annuity bought is decided from the pension's settings and its other purchases; the income itself rises as set here. The projection's warnings say when this applies.")
                 .to_owned(),
         )
         .show(ui);

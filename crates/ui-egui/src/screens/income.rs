@@ -207,6 +207,11 @@ impl IncomeModel {
         if now.is_none() || now == self.stamp {
             return;
         }
+        // A question asked about another scenario's income or purchase is not this one's to answer.
+        let scenario_of = |stamp: &Option<Stamp>| stamp.as_ref().and_then(|(_, _, s)| s.clone());
+        if scenario_of(&now) != scenario_of(&self.stamp) {
+            self.removal = None;
+        }
         self.stamp = now;
         self.revision += 1;
         match read_household(shell) {
@@ -473,12 +478,13 @@ impl IncomeModel {
         }
     }
 
-    /// What a stream's character means, in words; the stored name for one this build has no words for.
+    /// What a stream's character means, in words. A pack's own character, which the core has no name for, is named
+    /// as set elsewhere, with its code.
     pub fn character_name(character: &str) -> String {
-        IncomeCharacter::ALL
+        IncomeCharacter::KNOWN
             .into_iter()
             .find(|c| c.code() == character)
-            .map_or_else(|| character.to_owned(), |c| character_words(c).to_owned())
+            .map_or_else(|| trf("Set elsewhere ({code})", &[("code", character)]), |c| character_words(c).to_owned())
     }
 
     /// When a boundary falls, on the timeline's axis and in words: the boundary in words, with its month when the
@@ -566,6 +572,11 @@ impl IncomeModel {
         }
         for stream in self.streams() {
             let mut items = Vec::new();
+            // One that ends before it starts pays nothing: no bar is drawn, and it is listed in words instead.
+            if self.ends_before_start(stream) {
+                rows.push(DatedRow { label: stream.name.clone(), items });
+                continue;
+            }
             if let Some(start) = self.anchor(&stream.start) {
                 let end = self.anchor(&stream.end);
                 let when = match &end {
@@ -603,11 +614,18 @@ impl IncomeModel {
 
     /// The items the timeline can't place, each in words with why.
     pub fn undated(&self) -> Vec<String> {
-        self.timeline_rows()
+        let backwards: Vec<String> =
+            self.streams().into_iter().filter(|s| self.ends_before_start(s)).map(|s| s.name.clone()).collect();
+        let mut out: Vec<String> = self
+            .timeline_rows()
             .into_iter()
-            .filter(|row| row.items.is_empty())
+            .filter(|row| row.items.is_empty() && !backwards.contains(&row.label))
             .map(|row| trf("{item}: no date within the plan", &[("item", &row.label)]))
-            .collect()
+            .collect();
+        out.extend(
+            backwards.iter().map(|name| trf("{item}: ends before it starts, so it pays nothing", &[("item", name)])),
+        );
+        out
     }
 
     /// Carries out what the user asked, through the shell for anything that changes the household.
@@ -710,7 +728,9 @@ impl IncomeModel {
                     let (household, scenario) = (self.household(), self.scenario_id());
                     let request = args(&PutStream { household: &household, scenario: &scenario, stream: &stream });
                     let outcome = commit(shell, self.reading.as_ref(), UPDATE_STREAM, request, &done);
-                    self.took(outcome);
+                    if self.took(outcome) {
+                        self.say_if_backwards(shell, &stream.id);
+                    }
                 }
             }
             IncomeIntent::UpdateAnnuity(index, annuity) => {
@@ -875,7 +895,34 @@ impl IncomeModel {
         let outcome = commit(shell, self.reading.as_ref(), ADD_STREAM, request, &done);
         if self.took(outcome) {
             self.new = None;
-            self.selected = Some(Item::Stream(id));
+            self.selected = Some(Item::Stream(id.clone()));
+            self.say_if_backwards(shell, &id);
+        }
+    }
+
+    /// Whether `stream` ends before it starts, as the timeline places its dates: it then pays nothing.
+    pub fn ends_before_start(&self, stream: &StreamItem) -> bool {
+        match (self.anchor(&stream.start), self.anchor(&stream.end)) {
+            (Some(start), Some(end)) => end.time < start.time,
+            _ => false,
+        }
+    }
+
+    /// After a change to the stream `id` was made, says on the screen if the stream now ends before it starts: the
+    /// change was taken, but the income pays nothing (rule 15).
+    fn say_if_backwards(&mut self, shell: &mut ShellModel, id: &str) {
+        self.refresh(shell);
+        let backwards = self
+            .streams()
+            .into_iter()
+            .find(|s| s.id == id)
+            .filter(|s| self.ends_before_start(s))
+            .map(|s| s.name.clone());
+        if let Some(name) = backwards {
+            self.problem = Some(trf(
+                "{name} ends before it starts, so it pays nothing. Change when it starts or ends.",
+                &[("name", &name)],
+            ));
         }
     }
 
@@ -1005,12 +1052,17 @@ impl IncomeModel {
 pub fn character_words(character: IncomeCharacter) -> &'static str {
     match character {
         IncomeCharacter::Earnings => tr("Pay from work"),
+        IncomeCharacter::StatePension => tr("A state pension or similar public benefit"),
         IncomeCharacter::DefinedBenefit => tr("A defined-benefit pension"),
         IncomeCharacter::Annuity => tr("Annuity income"),
-        IncomeCharacter::Rental => tr("Rent, net of costs"),
+        IncomeCharacter::PensionTaxable => tr("The taxable part of a pension withdrawal"),
+        IncomeCharacter::PensionTaxFree => tr("The tax-free part of a pension withdrawal"),
         IncomeCharacter::Interest => tr("Interest"),
         IncomeCharacter::Dividends => tr("Dividends"),
-        IncomeCharacter::TaxFree => tr("Income that is free of tax"),
+        IncomeCharacter::RealisedGain => tr("A gain on investments"),
+        IncomeCharacter::PropertyGain => tr("A gain on a property sale"),
+        IncomeCharacter::Rental => tr("Rent, net of costs"),
         IncomeCharacter::Windfall => tr("An inheritance or gift"),
+        IncomeCharacter::TaxFree => tr("Income that is free of tax"),
     }
 }

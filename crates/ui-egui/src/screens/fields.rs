@@ -11,7 +11,7 @@ use crate::chart::{TableData, TableOptions, table};
 use crate::format::money;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::results::Month;
-use craft::egui::Ui;
+use craft::egui::{Id, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
@@ -82,10 +82,25 @@ fn labelled(label: &str, alert: Option<&String>, help: Option<&str>) -> Field {
 
 /// A text field labelled `label`, showing `current` until typed in; the text when an edit commits.
 pub fn text_field(ui: &mut Ui, label: &str, buffers: &mut Buffers, key: &str, current: &str) -> Option<String> {
+    text_field_at(ui, label, buffers, key, current).0
+}
+
+/// [`text_field`], with the id of the field drawn, so that the focus can be put on it: the first field of a form that
+/// has just opened, for one (C9).
+pub fn text_field_at(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: &str,
+) -> (Option<String>, Option<Id>) {
     let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| current.to_owned());
     let out =
         Field::new(label.to_owned()).show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
-    out.inner.and_then(|o| o.events.committed().cloned())
+    match out.inner {
+        Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
+        None => (None, None),
+    }
 }
 
 /// A text field that must not be left empty, such as an item's name: the trimmed text when an edit commits. Emptied,
@@ -301,10 +316,23 @@ pub fn choice<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
     current: T,
     entries: &[Entry<T>],
 ) -> Option<T> {
+    choice_at(ui, label, current, entries).0
+}
+
+/// [`choice`], with the id of the select drawn, so that the focus can be put on it.
+pub fn choice_at<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
+    ui: &mut Ui,
+    label: &str,
+    current: T,
+    entries: &[Entry<T>],
+) -> (Option<T>, Option<Id>) {
     let mut value = current;
     let out = Field::new(label.to_owned())
         .show(ui, |ui, _| Select::new(label.to_owned(), Bind::bound(&mut value), entries).show(ui));
-    out.inner.and_then(|o| o.events.committed().cloned())
+    match out.inner {
+        Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
+        None => (None, None),
+    }
 }
 
 /// The value a pack field has in `values`.
@@ -613,8 +641,9 @@ fn year_text(time: f64) -> String {
     (time.floor() as i64).to_string()
 }
 
-/// Draws a timeline of `rows` under `heading`: the picture named by a summary in words, a key, a slider that reads out
-/// one item at a time in time order, and a toggle that shows the same items as a table (docs/07 §11.4, §11.5). The
+/// Draws a timeline of `rows` under `heading`: the picture named by a summary in words, a line on how to read it (each
+/// row is named at its left, and bars and markers are told apart by shape), a slider that reads out one item at a time
+/// in time order, and a toggle that shows the same items as a table (docs/07 §11.4, §11.5). The
 /// chart paints only; the slider and the table are what a keyboard and a screen reader reach.
 pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) {
     Text::new(heading.to_owned()).role(TypeRole::Heading).show(ui);
