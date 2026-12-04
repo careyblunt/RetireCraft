@@ -1,0 +1,1 @@
+- `retirecraft-cli` runs every operation (#89): `call <op> --args`, `tools [--json]`, and a subcommand per operation grouped as in docs/07 §9.2, all through `retirecraft_ops::call`; a change is saved when the command ends, and a destructive operation previews with a token (`--token`) that applies only that change to that file, or applies with `--confirm`.
