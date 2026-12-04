@@ -14,6 +14,7 @@ use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
+use crate::screens::spending_view::SpendingScreen;
 use crate::screens::timeline_view::TimelineScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
@@ -133,6 +134,8 @@ pub struct Shell {
     home_debts: HomeDebtsScreen,
     /// The Income screen.
     income: IncomeScreen,
+    /// The Spending screen.
+    spending: SpendingScreen,
     /// The Cash flow screen and the Tax year inspector.
     cash_flow: CashFlowScreen,
     /// The Timeline and the event editor.
@@ -158,6 +161,7 @@ impl Shell {
             accounts: AccountsScreen::default(),
             home_debts: HomeDebtsScreen::default(),
             income: IncomeScreen::default(),
+            spending: SpendingScreen::default(),
             cash_flow: CashFlowScreen::default(),
             timeline: TimelineScreen::default(),
             samples,
@@ -567,6 +571,10 @@ impl Shell {
                 let Shell { model, income, .. } = self;
                 income.show(ui, model);
             }
+            View::Spending => {
+                let Shell { model, spending, .. } = self;
+                spending.show(ui, model);
+            }
             View::CashFlow | View::TaxYear => {
                 let Shell { model, cash_flow, .. } = self;
                 // Picking a year on Cash flow opens the inspector on it; "Run again" runs both again.
@@ -715,8 +723,9 @@ impl Shell {
                         Text::new(mode.clone()).show(ui);
                     }
                     if let Some((done, paths)) = status.progress {
-                        let fraction = if paths > 0 { done as f32 / paths as f32 } else { 0.0 };
-                        let out = StatusProgress::new(tr("Projection"), Some(fraction)).cancel(tr("Cancel")).show(ui);
+                        // A run that does not know how much it has to do yet reports nothing, rather than none done.
+                        let fraction = (paths > 0).then(|| done as f32 / paths as f32);
+                        let out = StatusProgress::new(tr("Projection"), fraction).cancel(tr("Cancel")).show(ui);
                         if out.cancelled {
                             drawn.intents.push(Intent::CancelRun);
                         }
