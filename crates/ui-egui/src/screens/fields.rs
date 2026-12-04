@@ -780,6 +780,22 @@ pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], 
 /// The removal question (C5): what the preview said the removal would change, with Remove and Keep it. Escape keeps
 /// it. `Some(true)` when Remove is chosen, `Some(false)` when it is kept, `None` while it waits.
 pub fn removal_question(ui: &mut Ui, removal: &PendingRemoval, title: &str) -> Option<bool> {
+    let ask =
+        trf("Remove {name}? This also makes the changes listed. Undo takes it all back.", &[("name", &removal.name)]);
+    question(ui, removal, title, ask, tr("Remove"))
+}
+
+/// [`removal_question`] for what the screen deletes rather than removes, such as a scenario: one verb, Delete, on the
+/// button that asks and in the question.
+pub fn deletion_question(ui: &mut Ui, removal: &PendingRemoval, title: &str) -> Option<bool> {
+    let ask =
+        trf("Delete {name}? This also makes the changes listed. Undo takes it all back.", &[("name", &removal.name)]);
+    question(ui, removal, title, ask, tr("Delete"))
+}
+
+/// The question of a removal or deletion: `ask`, the changes and warnings the preview gave, and `proceed` beside Keep
+/// it.
+fn question(ui: &mut Ui, removal: &PendingRemoval, title: &str, ask: String, proceed: &str) -> Option<bool> {
     let mut lines: Vec<Label> = Vec::new();
     if removal.changes.is_empty() {
         lines.push(tr("Nothing else changes.").into());
@@ -789,17 +805,14 @@ pub fn removal_question(ui: &mut Ui, removal: &PendingRemoval, title: &str) -> O
     // The prompt keeps whether it is open in memory under its place in the page, and an answer closes it there for
     // good: each question gets a place of its own, so it opens afresh whatever became of the one before.
     ui.push_id(removal.serial, |ui| {
-        let shown = StandardPrompt::custom(trf(
-            "Remove {name}? This also makes the changes listed. Undo takes it all back.",
-            &[("name", &removal.name)],
-        ))
-        .title(title.to_owned())
-        .lines(lines)
-        .button(PromptChoice::Proceed, tr("Remove"))
-        .button(PromptChoice::Cancel, tr("Keep it"))
-        // Enter keeps it: removing takes a deliberate choice.
-        .default_choice(PromptChoice::Cancel)
-        .show(ui);
+        let shown = StandardPrompt::custom(ask)
+            .title(title.to_owned())
+            .lines(lines)
+            .button(PromptChoice::Proceed, proceed.to_owned())
+            .button(PromptChoice::Cancel, tr("Keep it"))
+            // Enter keeps it: removing takes a deliberate choice.
+            .default_choice(PromptChoice::Cancel)
+            .show(ui);
         shown.answer.map(|answer| answer.choice == PromptChoice::Proceed)
     })
     .inner

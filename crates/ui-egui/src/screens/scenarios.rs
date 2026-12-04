@@ -1,0 +1,1013 @@
+//! The Scenarios screen's view model (docs/07 §11.2 "Scenarios", §11.7 C1): the household's scenarios with clone,
+//! rename and delete; the comparison of key results and assumptions; the what-if sliders; and the current scenario's
+//! moves between regions as a dated list. Plain Rust: no egui. The view turns what the user does into a
+//! [`ScenariosIntent`], and [`ScenariosModel::apply`] carries it out through the shell's one command path (C4, C5).
+//!
+//! **The sliders.** Retirement age, spending and return are edits like any other, sent through
+//! [`super::common::commit`]. Moving one turns the shell's what-if mode on first (C4), so the edit is held on a copy,
+//! shown on every results screen, and never saved unless kept as a new scenario. Each slider sets its value against the
+//! scenario as saved: spending as a share of each expense as saved, the return as a shift of every allocation's mean
+//! return from the saved one. The rest of the item edited is taken from the copy, so another held edit of it stays.
+//!
+//! **The comparison (R17).** The scenarios keep the household's own order, the current one first, and every difference
+//! is said as more, less or the same as the first, never as better or worse. Rows whose values differ say so in words.
+//!
+//! **Moves.** No operation lists a pack's regions (gap `160-pack-regions`), so a move's region is typed as the pack's
+//! code, and the list shows codes.
+
+use super::common::{
+    Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, scenario_names, stamp,
+    warning_text,
+};
+use super::compare::{CompareAsk, Landed, RESULTS, is_share, result_name};
+use super::data::{
+    Assumptions, Boundary, HouseholdData, HouseholdResult, MilestoneData, MilestonesResult, OfHousehold, OfScenario,
+    PersonPolicyItem, PolicyKind, PutStream, RegionMoveData, RemovalPreview, Remove, RenameScenario, ScenarioItem,
+    SetAssumptions, SetMoves, SetPolicy, StreamDirection, TimelineItem, TimelineResult, args,
+};
+use crate::format::{decimal, money, month_text, percent, rate};
+use crate::i18n::{tr, tr_text, trf, trn};
+use crate::shell::results::{Month, read};
+use crate::shell::{Intent, ShellModel};
+use retirecraft_money::Style;
+use retirecraft_ops::households::GET_HOUSEHOLD;
+use retirecraft_ops::queries::{LIST_MILESTONES, LIST_TIMELINE};
+use retirecraft_ops::scenarios::{
+    CLONE_SCENARIO, DELETE_SCENARIO, RENAME_SCENARIO, SET_ASSUMPTIONS, SET_MOVES, SET_POLICY, UPDATE_STREAM,
+};
+use std::collections::BTreeMap;
+
+/// The youngest retirement age the slider offers.
+pub const RETIRE_FROM: u8 = 50;
+/// The oldest retirement age the slider offers.
+pub const RETIRE_TO: u8 = 75;
+/// The smallest share of the saved spending the slider offers.
+pub const SPENDING_FROM: f64 = 0.5;
+/// The largest share of the saved spending the slider offers.
+pub const SPENDING_TO: f64 = 1.5;
+/// The largest shift of the mean returns the slider offers, either way.
+pub const RETURN_SHIFT: f64 = 0.03;
+
+/// A new move, as its form holds it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MoveDraft {
+    /// When it happens; `None` until chosen.
+    pub from: Option<Boundary>,
+    /// The pack's code of the region moved to.
+    pub region: String,
+}
+
+/// Something the user asked of the Scenarios screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ScenariosIntent {
+    /// Open the form that clones a scenario.
+    OpenClone(String),
+    /// Close it, dropping its name.
+    CloseClone,
+    /// The clone's name changed.
+    EditClone(String),
+    /// Make the clone.
+    Clone,
+    /// Rename a scenario.
+    Rename {
+        /// The scenario's id.
+        id: String,
+        /// Its new name.
+        name: String,
+    },
+    /// Ask to delete a scenario: its preview first.
+    AskDelete(String),
+    /// Delete it, as the preview said.
+    ConfirmDelete,
+    /// Keep it.
+    CancelDelete,
+    /// Compare with simulated paths as well as the single path, or not.
+    SetPaths(bool),
+    /// Set a person's retirement age, in what-if mode.
+    RetirementAge {
+        /// The person's id.
+        person: String,
+        /// The age.
+        age: u8,
+    },
+    /// Set the spending to a share of the scenario's as saved, in what-if mode.
+    Spending(f64),
+    /// Shift every allocation's mean return from the saved one, in what-if mode.
+    Return(f64),
+    /// Open the form for a new move.
+    OpenMove,
+    /// Close it, dropping its draft.
+    CloseMove,
+    /// The new move's draft changed.
+    EditMove(MoveDraft),
+    /// Add the new move.
+    AddMove,
+    /// Remove the move at an index of the current scenario's list.
+    RemoveMove(usize),
+}
+
+/// The clone form's state: the scenario it copies and the copy's name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CloneDraft {
+    /// The id of the scenario copied.
+    pub from: String,
+    /// The copy's name.
+    pub name: String,
+}
+
+/// One move of the current scenario, as the list shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MoveRow {
+    /// Its index in the scenario's moves.
+    pub index: usize,
+    /// The month it happens, when the timeline could place it.
+    pub month: Option<Month>,
+    /// The point it follows, in words.
+    pub point: String,
+    /// The region's code.
+    pub region: String,
+}
+
+/// A person's retirement age, as its slider shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgeSlider {
+    /// The person's id.
+    pub person: String,
+    /// Their name.
+    pub name: String,
+    /// The age they retire at in the scenario shown, in whole years.
+    pub age: u8,
+}
+
+/// What the what-if sliders show.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sliders {
+    /// Each person's retirement age.
+    pub ages: Vec<AgeSlider>,
+    /// The spending shown, as a share of the spending as saved.
+    pub spending: f64,
+    /// The spending as saved, each year in plan-start money.
+    pub saved_spending: f64,
+    /// The shift of the mean returns from those saved.
+    pub return_shift: f64,
+}
+
+/// One line of the comparison: what it is, its value in each scenario, and whether they differ.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompareLine {
+    /// What it is.
+    pub label: String,
+    /// Its value in each scenario, in words, in the order of the columns; for each scenario after the first, with how
+    /// it differs from the first.
+    pub cells: Vec<String>,
+    /// Its value in each scenario as a number, where it is one.
+    pub values: Vec<Option<f64>>,
+    /// Whether any scenario's value differs from the first's.
+    pub differs: bool,
+}
+
+/// What the comparison shows (C1): the scenarios side by side, the first the one the others are compared with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comparison {
+    /// The scenarios' names, in order.
+    pub columns: Vec<String>,
+    /// The key results.
+    pub results: Vec<CompareLine>,
+    /// The assumptions and decisions.
+    pub assumptions: Vec<CompareLine>,
+    /// The currency's ISO 4217 code.
+    pub currency: String,
+    /// Whether the amounts are in today's money.
+    pub real: bool,
+    /// Whether simulated paths ran.
+    pub paths: bool,
+    /// What running the scenarios noted, in words.
+    pub warnings: Vec<String>,
+}
+
+/// The Scenarios screen's state.
+#[derive(Default)]
+pub struct ScenariosModel {
+    stamp: Option<Stamp>,
+    reading: Option<Reading>,
+    /// The household as the shell's session holds it: the sliders' base in the what-if mode.
+    saved: Option<HouseholdData>,
+    scenario: Option<String>,
+    milestones: Vec<MilestoneData>,
+    /// The month each move of the current scenario is placed at, by its index.
+    moves_placed: BTreeMap<usize, Month>,
+    /// What placing the moves warned of, in words.
+    moves_warnings: Vec<String>,
+    error: Option<String>,
+    clone: Option<CloneDraft>,
+    new_move: Option<MoveDraft>,
+    removal: Option<PendingRemoval>,
+    paths: bool,
+    problem: Option<String>,
+    warnings: Vec<String>,
+    said: Vec<String>,
+    revision: u64,
+    asked: u64,
+    /// In the what-if mode: the scenario the mode works on, the only one it lets be renamed or copied.
+    what_if_base: Option<String>,
+}
+
+impl ScenariosModel {
+    /// Reads the household again when the shell has changed since it was last read.
+    pub fn refresh(&mut self, shell: &ShellModel) {
+        self.what_if_base = shell.what_if_base().map(str::to_owned);
+        let now = stamp(shell);
+        if now.is_none() || now == self.stamp {
+            return;
+        }
+        self.stamp = now;
+        self.revision += 1;
+        self.scenario = shell.scenario().map(str::to_owned);
+        let reading = match read_household(shell) {
+            Ok(reading) => reading,
+            Err(error) => {
+                self.reading = None;
+                self.error = Some(trf(
+                    "The household could not be read: {message} ({code})",
+                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                ));
+                return;
+            }
+        };
+        self.error = None;
+        let household = reading.household.id.clone();
+        self.saved = if reading.what_if.is_some() {
+            retirecraft_ops::call(shell.session(), GET_HOUSEHOLD, args(&OfHousehold { household: &household }))
+                .and_then(read::<HouseholdResult>)
+                .ok()
+                .map(|r| r.household)
+        } else {
+            Some(reading.household.clone())
+        };
+        self.moves_placed.clear();
+        self.moves_warnings.clear();
+        self.milestones.clear();
+        if let Some(scenario) = self.scenario.clone() {
+            let of = args(&OfScenario { household: &household, scenario: &scenario });
+            match retirecraft_ops::call(&reading.session, LIST_TIMELINE, of.clone()).and_then(read::<TimelineResult>) {
+                Ok(timeline) => {
+                    for entry in &timeline.entries {
+                        if let TimelineItem::Move(index) = entry.item {
+                            self.moves_placed.entry(index).or_insert(entry.when);
+                        }
+                    }
+                    self.moves_warnings =
+                        timeline.warnings.iter().filter(|w| w.code.starts_with("move")).map(warning_text).collect();
+                }
+                Err(error) => self.moves_warnings.push(trf(
+                    "The moves could not be placed on the timeline: {message} ({code})",
+                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                )),
+            }
+            // The milestones name the points a move can follow; without them the points are still offered by kind.
+            self.milestones = retirecraft_ops::call(&reading.session, LIST_MILESTONES, of)
+                .and_then(read::<MilestonesResult>)
+                .map(|m| m.milestones)
+                .unwrap_or_default();
+        }
+        if self.clone.as_ref().is_some_and(|c| !reading.household.scenarios.iter().any(|s| s.id == c.from)) {
+            self.clone = None;
+        }
+        self.reading = Some(reading);
+    }
+
+    /// What was read, if it was.
+    pub fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
+    }
+
+    /// Why the household could not be read.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The household's scenarios, in its order.
+    pub fn scenarios(&self) -> &[ScenarioItem] {
+        self.reading.as_ref().map_or(&[], |r| r.household.scenarios.as_slice())
+    }
+
+    /// The current scenario's id.
+    pub fn scenario(&self) -> Option<&str> {
+        self.scenario.as_deref()
+    }
+
+    /// The current scenario as the screen shows it.
+    pub fn current(&self) -> Option<&ScenarioItem> {
+        let id = self.scenario.as_deref()?;
+        self.scenarios().iter().find(|s| s.id == id)
+    }
+
+    /// The name of scenario `id`, or its id.
+    pub fn name_of(&self, id: &str) -> String {
+        self.scenarios().iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone())
+    }
+
+    /// The pack's milestones in the current scenario.
+    pub fn milestones(&self) -> &[MilestoneData] {
+        &self.milestones
+    }
+
+    /// The clone form, while it is open.
+    pub fn clone_draft(&self) -> Option<&CloneDraft> {
+        self.clone.as_ref()
+    }
+
+    /// The new move's form, while it is open.
+    pub fn new_move(&self) -> Option<&MoveDraft> {
+        self.new_move.as_ref()
+    }
+
+    /// The deletion waiting for its confirmation.
+    pub fn removal(&self) -> Option<&PendingRemoval> {
+        self.removal.as_ref()
+    }
+
+    /// Whether the comparison runs simulated paths as well as the single path.
+    pub fn paths(&self) -> bool {
+        self.paths
+    }
+
+    /// A problem with a draft or an edit, while it stands.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// The warnings the last change carried, in words.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// What placing the moves on the timeline warned of, in words.
+    pub fn moves_warnings(&self) -> &[String] {
+        &self.moves_warnings
+    }
+
+    /// The revision: it moves on each time the fields are to show the values in force again.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// What to announce, taken.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// The household's currency.
+    pub fn currency(&self) -> &str {
+        self.reading.as_ref().map_or("", |r| r.household.currency.as_str())
+    }
+
+    /// The household's own region's code, for a pack with regions.
+    pub fn region(&self) -> Option<&str> {
+        self.reading.as_ref().and_then(|r| r.household.jurisdiction.region.as_deref())
+    }
+
+    /// Whether scenario `id` can be renamed or copied now: in the what-if mode only the scenario the mode works on can,
+    /// since the mode holds edits of that scenario and the household alone.
+    pub fn can_rename_or_copy(&self, id: &str) -> bool {
+        self.what_if_base.as_deref().is_none_or(|base| base == id)
+    }
+
+    /// Whether a scenario can be deleted now: not in the what-if mode, which never holds a deletion.
+    pub fn can_delete(&self) -> bool {
+        self.what_if_base.is_none()
+    }
+
+    /// In the what-if mode, what the scenario actions it does not allow are, in words; `None` outside it.
+    pub fn what_if_limits(&self) -> Option<String> {
+        let base = self.what_if_base.as_deref()?;
+        Some(trf(
+            "What-if mode is on, so only {scenario} can be renamed or copied, and no scenario can be deleted. Keep or discard the what-if edits to do the rest.",
+            &[("scenario", &self.name_of(base))],
+        ))
+    }
+
+    /// What the comparison is to ask for: every scenario, the current one first and the rest in the household's order;
+    /// `None` with fewer than two.
+    pub fn ask(&self) -> Option<CompareAsk> {
+        let current = self.scenario.clone()?;
+        let mut scenarios = vec![current.clone()];
+        scenarios.extend(self.scenarios().iter().map(|s| s.id.clone()).filter(|id| *id != current));
+        (scenarios.len() >= 2).then_some(CompareAsk { scenarios, paths: self.paths })
+    }
+
+    /// The current scenario's moves, in its order, each with the month the timeline places it at.
+    pub fn moves(&self) -> Vec<MoveRow> {
+        let Some(scenario) = self.current() else { return Vec::new() };
+        let people = self.reading.as_ref().map(|r| people_names(&r.household)).unwrap_or_default();
+        scenario
+            .moves
+            .iter()
+            .enumerate()
+            .map(|(index, m)| MoveRow {
+                index,
+                month: self.moves_placed.get(&index).copied(),
+                point: super::common::boundary_words(&m.from, &super::common::Names::with_people(people.clone())),
+                region: m.region.clone(),
+            })
+            .collect()
+    }
+
+    /// What the what-if sliders show: the scenario shown (in the what-if mode, the copy with the held edits) against the
+    /// scenario as saved. `None` with no scenario.
+    pub fn sliders(&self) -> Option<Sliders> {
+        let shown = self.current()?;
+        let household = &self.reading.as_ref()?.household;
+        let saved = self.saved_scenario().unwrap_or(shown);
+        let ages = household
+            .people
+            .iter()
+            .filter_map(|p| {
+                let policy = shown.people.get(&p.id)?;
+                Some(AgeSlider { person: p.id.clone(), name: p.name.clone(), age: age_at(p.birth, policy.retirement) })
+            })
+            .collect();
+        let saved_spending = spending_of(saved);
+        let spending = if saved_spending > 0.0 { spending_of(shown) / saved_spending } else { 1.0 };
+        let return_shift = shown.assumptions.returns.moderate - saved.assumptions.returns.moderate;
+        Some(Sliders { ages, spending, saved_spending, return_shift })
+    }
+
+    /// The current scenario as saved: the what-if sliders' base.
+    fn saved_scenario(&self) -> Option<&ScenarioItem> {
+        let id = self.scenario.as_deref()?;
+        self.saved.as_ref()?.scenarios.iter().find(|s| s.id == id)
+    }
+
+    /// The comparison a run that landed shows, with each scenario's assumptions read from the household shown.
+    pub fn comparison(&self, landed: &Landed) -> Comparison {
+        let result = &landed.result;
+        let columns: Vec<String> = result.scenarios.iter().map(|r| r.scenario.name.clone()).collect();
+        let first = columns.first().cloned().unwrap_or_default();
+        let currency = result.currency.clone();
+        let paths = result.scenarios.iter().any(|r| r.results.contains_key("success_rate"));
+        let results = RESULTS
+            .iter()
+            .filter(|key| result.scenarios.iter().any(|r| r.results.contains_key(**key)))
+            .map(|key| {
+                let values: Vec<Option<f64>> = result.scenarios.iter().map(|r| r.results.get(*key).copied()).collect();
+                let cells = result
+                    .scenarios
+                    .iter()
+                    .zip(&values)
+                    .map(|(row, value)| {
+                        let Some(value) = value else { return tr("not given").to_owned() };
+                        let shown = result_text(key, *value, &currency);
+                        match row.difference_from_first.as_ref().and_then(|d| d.get(*key)) {
+                            Some(difference) => trf(
+                                "{value} ({difference})",
+                                &[
+                                    ("value", &shown),
+                                    ("difference", &difference_text(key, *difference, &currency, &first)),
+                                ],
+                            ),
+                            None => shown,
+                        }
+                    })
+                    .collect();
+                let differs = result
+                    .scenarios
+                    .iter()
+                    .skip(1)
+                    .any(|r| r.difference_from_first.as_ref().and_then(|d| d.get(*key)).is_some_and(|d| *d != 0.0));
+                CompareLine { label: result_name(key), cells, values, differs }
+            })
+            .collect();
+        // The assumptions are read from the household as the run read it, so both tables are of the same moment (R15).
+        let household = &landed.household;
+        let items: Vec<Option<&ScenarioItem>> =
+            result.scenarios.iter().map(|r| household.scenarios.iter().find(|s| s.id == r.scenario.id)).collect();
+        let assumptions = assumption_lines(household, &items, &first);
+        let warnings = result
+            .warnings
+            .iter()
+            .map(|w| {
+                let scenario = w
+                    .data
+                    .as_ref()
+                    .and_then(|d| d.get("scenario"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(|id| household.scenarios.iter().find(|s| s.id == id).map_or(id, |s| s.name.as_str()));
+                let text = trf("{message} ({code})", &[("message", &tr_text(&w.message)), ("code", &w.code)]);
+                match scenario {
+                    Some(scenario) => trf("{scenario}: {text}", &[("scenario", scenario), ("text", &text)]),
+                    None => text,
+                }
+            })
+            .collect();
+        Comparison { columns, results, assumptions, currency, real: result.real, paths, warnings }
+    }
+
+    /// Carries out what the user asked, through the shell for anything that changes the household.
+    pub fn apply(&mut self, shell: &mut ShellModel, intent: ScenariosIntent) {
+        self.refresh(shell);
+        self.act(shell, intent);
+        // What the change made is shown at once, not only at the next pass.
+        self.refresh(shell);
+    }
+
+    fn act(&mut self, shell: &mut ShellModel, intent: ScenariosIntent) {
+        match intent {
+            ScenariosIntent::OpenClone(from) if !self.can_rename_or_copy(&from) => {
+                self.refuse(self.what_if_limits().unwrap_or_default());
+            }
+            ScenariosIntent::Rename { id, .. } if !self.can_rename_or_copy(&id) => {
+                self.refuse(self.what_if_limits().unwrap_or_default());
+            }
+            ScenariosIntent::OpenClone(from) => {
+                let name = trf("{scenario} (copy)", &[("scenario", &self.name_of(&from))]);
+                self.clone = Some(CloneDraft { from, name });
+                self.problem = None;
+            }
+            ScenariosIntent::CloseClone => {
+                self.clone = None;
+                self.problem = None;
+            }
+            ScenariosIntent::EditClone(name) => {
+                if let Some(draft) = &mut self.clone {
+                    draft.name = name;
+                }
+            }
+            ScenariosIntent::Clone => self.make_clone(shell),
+            ScenariosIntent::Rename { id, name } => self.rename(shell, &id, &name),
+            ScenariosIntent::AskDelete(id) => self.ask_delete(&id),
+            ScenariosIntent::ConfirmDelete => self.confirm_delete(shell),
+            ScenariosIntent::CancelDelete => {
+                if self.removal.take().is_some() {
+                    self.said.push(tr("Nothing was deleted.").to_owned());
+                }
+            }
+            ScenariosIntent::SetPaths(on) => self.paths = on,
+            ScenariosIntent::RetirementAge { person, age } => self.set_age(shell, &person, age),
+            ScenariosIntent::Spending(share) => self.set_spending(shell, share),
+            ScenariosIntent::Return(shift) => self.set_return(shell, shift),
+            ScenariosIntent::OpenMove => {
+                self.new_move = Some(MoveDraft::default());
+                self.problem = None;
+            }
+            ScenariosIntent::CloseMove => {
+                self.new_move = None;
+                self.problem = None;
+            }
+            ScenariosIntent::EditMove(draft) => self.new_move = Some(draft),
+            ScenariosIntent::AddMove => self.add_move(shell),
+            ScenariosIntent::RemoveMove(index) => self.remove_move(shell, index),
+        }
+    }
+
+    /// The open household's id.
+    fn household(&self) -> String {
+        self.reading.as_ref().map(|r| r.household.id.clone()).unwrap_or_default()
+    }
+
+    /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
+    /// fields show the values in force.
+    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+        match outcome {
+            Ok(outcome) => {
+                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                self.said.push(outcome.said);
+                self.problem = None;
+                true
+            }
+            Err(reason) => {
+                self.stamp = None;
+                self.revision += 1;
+                self.problem = Some(reason);
+                false
+            }
+        }
+    }
+
+    /// Shows why a draft or an edit was not sent, and announces it, since nothing else does: the shell toasts only a
+    /// refusal of an operation it was sent (rule 21).
+    fn refuse(&mut self, why: String) {
+        self.said.push(why.clone());
+        self.problem = Some(why);
+    }
+
+    fn make_clone(&mut self, shell: &mut ShellModel) {
+        let Some(draft) = self.clone.clone() else { return };
+        let name = draft.name.trim().to_owned();
+        if name.is_empty() {
+            self.refuse(tr("Give the new scenario a name.").to_owned());
+            return;
+        }
+        let taken: Vec<&str> = self.scenarios().iter().map(|s| s.id.as_str()).collect();
+        let id = new_id(&name, &taken);
+        let household = self.household();
+        let done =
+            trf("Made {name}, a copy of {scenario}.", &[("name", &name), ("scenario", &self.name_of(&draft.from))]);
+        let request = super::data::CloneScenario { household: &household, from: &draft.from, id: &id, name: &name };
+        let outcome = commit(shell, self.reading.as_ref(), CLONE_SCENARIO, args(&request), &done);
+        if self.took(outcome) {
+            self.clone = None;
+        }
+    }
+
+    fn rename(&mut self, shell: &mut ShellModel, id: &str, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            self.refuse(tr("A scenario needs a name. Nothing was changed.").to_owned());
+            return;
+        }
+        if self.name_of(id) == name {
+            return;
+        }
+        let household = self.household();
+        let done = trf("Renamed {old} to {name}.", &[("old", &self.name_of(id)), ("name", name)]);
+        let request = RenameScenario { household: &household, id, name };
+        let outcome = commit(shell, self.reading.as_ref(), RENAME_SCENARIO, args(&request), &done);
+        self.took(outcome);
+    }
+
+    /// Previews the deletion of scenario `id` in the session the screen reads (the copy, in the what-if mode), so nothing
+    /// changes until it is confirmed (C5).
+    fn ask_delete(&mut self, id: &str) {
+        if let Some(limits) = self.what_if_limits() {
+            self.refuse(limits);
+            return;
+        }
+        let Some(reading) = &self.reading else { return };
+        let name = self.name_of(id);
+        let request = Remove { household: &reading.household.id, id, confirm: false };
+        let preview =
+            retirecraft_ops::call(&reading.session, DELETE_SCENARIO, args(&request)).and_then(read::<RemovalPreview>);
+        match preview {
+            Ok(preview) => {
+                let scenarios = scenario_names(&reading.household);
+                let mut removal =
+                    PendingRemoval::of(DELETE_SCENARIO, id, &name, &preview.changes, &preview.warnings, &scenarios);
+                self.asked += 1;
+                removal.serial = self.asked;
+                self.removal = Some(removal);
+                self.problem = None;
+            }
+            Err(error) => self.refuse(trf(
+                "{name} can't be deleted: {message} ({code})",
+                &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
+            )),
+        }
+    }
+
+    fn confirm_delete(&mut self, shell: &mut ShellModel) {
+        let Some(removal) = self.removal.take() else { return };
+        let household = self.household();
+        let done = trf("Deleted {name}.", &[("name", &removal.name)]);
+        let request = Remove { household: &household, id: &removal.id, confirm: true };
+        let outcome = commit(shell, self.reading.as_ref(), DELETE_SCENARIO, args(&request), &done);
+        self.took(outcome);
+    }
+
+    /// Turns the shell's what-if mode on, if it is off, and reads the copy it shows: a slider's edit is held there.
+    /// Whether the mode is on. The shell announces the mode starting, so the screen does not say it again.
+    fn turn_on_what_if(&mut self, shell: &mut ShellModel) -> bool {
+        if !shell.what_if() {
+            shell.apply(Intent::SetWhatIf(true));
+            if !shell.what_if() {
+                self.refuse(tr("The sliders need a scenario to work on: add one first.").to_owned());
+                return false;
+            }
+        }
+        self.refresh(shell);
+        true
+    }
+
+    fn set_age(&mut self, shell: &mut ShellModel, person: &str, age: u8) {
+        if !self.turn_on_what_if(shell) {
+            return;
+        }
+        let Some(scenario) = self.current() else { return };
+        let household = self.household();
+        let found = self.reading.as_ref().and_then(|r| r.household.people.iter().find(|p| p.id == person)).cloned();
+        let (Some(policy), Some(who)) = (scenario.people.get(person).copied(), found) else {
+            self.refuse(tr("This scenario has no retirement for that person, so the slider can't set one.").to_owned());
+            return;
+        };
+        let year = who.birth.year.saturating_add(i32::from(age));
+        let policy = PersonPolicyItem { retirement: Month { year, month: who.birth.month }, ..policy };
+        if scenario.people.get(person) == Some(&policy) {
+            return;
+        }
+        let scenario = scenario.id.clone();
+        let done = trf("{person} retires at {age}.", &[("person", &who.name), ("age", &age.to_string())]);
+        let request = SetPolicy {
+            household: &household,
+            scenario: &scenario,
+            kind: PolicyKind::Person,
+            id: person,
+            policy: args(&policy),
+        };
+        let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), &done);
+        self.took(outcome);
+    }
+
+    fn set_spending(&mut self, shell: &mut ShellModel, share: f64) {
+        if !self.turn_on_what_if(shell) {
+            return;
+        }
+        let (Some(shown), Some(saved)) = (self.current().cloned(), self.saved_scenario().cloned()) else { return };
+        let expenses: Vec<_> =
+            saved.streams.iter().filter(|s| s.direction == StreamDirection::Expense && s.annual_amount > 0.0).collect();
+        if expenses.is_empty() {
+            self.refuse(tr("This scenario has no spending as saved, so the slider has nothing to scale.").to_owned());
+            return;
+        }
+        let household = self.household();
+        let mut warnings = Vec::new();
+        let mut said = None;
+        for stream in expenses {
+            // The rest of the stream is the copy's, so another held edit of it stays; one the copy no longer has is said.
+            let Some(mut next) = shown.streams.iter().find(|s| s.id == stream.id).cloned() else {
+                self.refuse(trf(
+                    "The spending {name} is no longer in this scenario, so the slider can't scale it.",
+                    &[("name", &stream.name)],
+                ));
+                return;
+            };
+            next.annual_amount = stream.annual_amount * share;
+            if shown.streams.contains(&next) {
+                continue;
+            }
+            let request = PutStream { household: &household, scenario: &shown.id, stream: &next };
+            let done = trf("Spending set to {share} of the saved amount.", &[("share", &percent(share))]);
+            match commit(shell, self.reading.as_ref(), UPDATE_STREAM, args(&request), &done) {
+                Ok(outcome) => {
+                    warnings.extend(outcome.warnings);
+                    said = Some(outcome.said);
+                }
+                // A refusal stops the slider at the stream refused: the ones before it stay held, and are shown.
+                Err(reason) => {
+                    self.took(Err(reason));
+                    return;
+                }
+            }
+        }
+        // One announcement for the slider, however many streams it scaled.
+        if let Some(said) = said {
+            self.took(Ok(Outcome { said, warnings }));
+        }
+    }
+
+    fn set_return(&mut self, shell: &mut ShellModel, shift: f64) {
+        if !self.turn_on_what_if(shell) {
+            return;
+        }
+        let (Some(shown), Some(saved)) = (self.current().cloned(), self.saved_scenario().cloned()) else { return };
+        let assumptions =
+            Assumptions { returns: saved.assumptions.returns.shifted(shift), ..shown.assumptions.clone() };
+        if assumptions == shown.assumptions {
+            return;
+        }
+        let household = self.household();
+        let request = SetAssumptions { household: &household, scenario: &shown.id, assumptions: &assumptions };
+        let done = trf("Mean returns set {shift} against those saved.", &[("shift", &points_text(shift))]);
+        let outcome = commit(shell, self.reading.as_ref(), SET_ASSUMPTIONS, args(&request), &done);
+        self.took(outcome);
+    }
+
+    fn add_move(&mut self, shell: &mut ShellModel) {
+        let Some(draft) = self.new_move.clone() else { return };
+        let Some(scenario) = self.current().cloned() else {
+            self.refuse(tr("The household has no scenario, so a move can't be added to one.").to_owned());
+            return;
+        };
+        let Some(from) = draft.from else {
+            self.refuse(tr("Choose when the move happens.").to_owned());
+            return;
+        };
+        let region = draft.region.trim().to_owned();
+        if region.is_empty() {
+            self.refuse(tr("Type the code of the region moved to.").to_owned());
+            return;
+        }
+        let mut moves = scenario.moves.clone();
+        moves.push(RegionMoveData { from, region: region.clone() });
+        let household = self.household();
+        let request = SetMoves { household: &household, scenario: &scenario.id, moves: &moves };
+        let done = trf("Added a move to {region} in {scenario}.", &[("region", &region), ("scenario", &scenario.name)]);
+        let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
+        if self.took(outcome) {
+            self.new_move = None;
+        }
+    }
+
+    fn remove_move(&mut self, shell: &mut ShellModel, index: usize) {
+        let Some(scenario) = self.current().cloned() else { return };
+        let mut moves = scenario.moves.clone();
+        if index >= moves.len() {
+            return;
+        }
+        let gone = moves.remove(index);
+        let household = self.household();
+        let request = SetMoves { household: &household, scenario: &scenario.id, moves: &moves };
+        let done = trf(
+            "Removed the move to {region} from {scenario}. Undo puts it back.",
+            &[("region", &gone.region), ("scenario", &scenario.name)],
+        );
+        let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
+        self.took(outcome);
+    }
+}
+
+/// The whole years from `birth` to `month`: the age someone born then is in that month.
+pub fn age_at(birth: super::data::Birth, month: Month) -> u8 {
+    let years = month.year - birth.year - i32::from(month.month < birth.month);
+    u8::try_from(years.max(0)).unwrap_or(u8::MAX)
+}
+
+/// A scenario's spending each year, in plan-start money: its expense streams added up.
+fn spending_of(scenario: &ScenarioItem) -> f64 {
+    scenario.streams.iter().filter(|s| s.direction == StreamDirection::Expense).map(|s| s.annual_amount).sum()
+}
+
+/// A scenario's income streams each year, in plan-start money, added up.
+fn income_of(scenario: &ScenarioItem) -> f64 {
+    scenario.streams.iter().filter(|s| s.direction == StreamDirection::Income).map(|s| s.annual_amount).sum()
+}
+
+/// A shift of a rate in percentage points, with its sign.
+pub fn points_text(shift: f64) -> String {
+    let points = decimal((shift * 100.0).abs(), 1);
+    if shift > 0.0 {
+        trf("{points} points higher", &[("points", &points)])
+    } else if shift < 0.0 {
+        trf("{points} points lower", &[("points", &points)])
+    } else {
+        tr("unchanged").to_owned()
+    }
+}
+
+/// A key result's value in words: a share as a percentage, an amount in the currency.
+fn result_text(key: &str, value: f64, currency: &str) -> String {
+    if is_share(key) { percent(value) } else { money(currency, value, Style::NoMinor) }
+}
+
+/// How a key result differs from the first scenario's, in words: more, less or the same, never better or worse (R17).
+fn difference_text(key: &str, difference: f64, currency: &str, first: &str) -> String {
+    let size = if is_share(key) {
+        trf("{points} points", &[("points", &decimal((difference * 100.0).abs(), 1))])
+    } else {
+        money(currency, difference.abs(), Style::NoMinor)
+    };
+    if difference > 0.0 {
+        trf("{size} more than {first}", &[("size", &size), ("first", first)])
+    } else if difference < 0.0 {
+        trf("{size} less than {first}", &[("size", &size), ("first", first)])
+    } else {
+        trf("the same as {first}", &[("first", first)])
+    }
+}
+
+/// A line of the assumptions compared: its label and each scenario's value in words; it differs when any value is not
+/// the first's.
+fn line(label: String, cells: Vec<String>) -> CompareLine {
+    let differs = cells.iter().skip(1).any(|c| Some(c) != cells.first());
+    let values = vec![None; cells.len()];
+    CompareLine { label, cells, values, differs }
+}
+
+/// The assumptions and decisions of each scenario of `items`, side by side; a scenario the household no longer has
+/// says so.
+fn assumption_lines(household: &HouseholdData, items: &[Option<&ScenarioItem>], first: &str) -> Vec<CompareLine> {
+    let missing = || tr("not in the household now").to_owned();
+    let each = |f: &dyn Fn(&ScenarioItem) -> String| -> Vec<String> {
+        items.iter().map(|item| item.map_or_else(missing, f)).collect()
+    };
+    let currency = household.currency.as_str();
+    let amount = |v: f64| money(currency, v, Style::NoMinor);
+    let mut lines = Vec::new();
+    for person in &household.people {
+        lines.push(line(
+            trf("{person} retires", &[("person", &person.name)]),
+            each(&|s: &ScenarioItem| {
+                s.people.get(&person.id).map_or_else(
+                    || tr("no retirement set").to_owned(),
+                    |p| {
+                        trf(
+                            "{month}, at {age}",
+                            &[
+                                ("month", &month_text(p.retirement)),
+                                ("age", &age_at(person.birth, p.retirement).to_string()),
+                            ],
+                        )
+                    },
+                )
+            }),
+        ));
+        lines.push(line(
+            trf("{person}'s life expectancy", &[("person", &person.name)]),
+            each(&|s: &ScenarioItem| {
+                s.people.get(&person.id).map_or_else(
+                    || tr("not set").to_owned(),
+                    |p| trf("age {age}", &[("age", &p.life_expectancy_age.to_string())]),
+                )
+            }),
+        ));
+    }
+    lines.push(line(
+        tr("Spending each year, in plan-start money").to_owned(),
+        each(&|s: &ScenarioItem| amount(spending_of(s))),
+    ));
+    lines.push(line(
+        tr("Income from streams each year, in plan-start money").to_owned(),
+        each(&|s: &ScenarioItem| amount(income_of(s))),
+    ));
+    lines.push(line(tr("Inflation").to_owned(), each(&|s: &ScenarioItem| rate(s.assumptions.inflation))));
+    lines.push(line(
+        tr("Mean yearly return, moderate allocation").to_owned(),
+        each(&|s: &ScenarioItem| rate(s.assumptions.returns.moderate)),
+    ));
+    lines.push(line(
+        tr("Mean yearly returns of the other allocations").to_owned(),
+        each(&|s: &ScenarioItem| {
+            let r = s.assumptions.returns;
+            [r.very_aggressive, r.aggressive, r.conservative, r.very_conservative]
+                .iter()
+                .map(|v| rate(*v))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }),
+    ));
+    // The rest of the assumptions, said as the same as the first scenario's or not, so a difference is never hidden.
+    // Inflation and the mean returns have lines of their own above, so they are left out of this one.
+    let base = items.first().copied().flatten().map(|s| &s.assumptions);
+    let same = trf("the same as {first}", &[("first", first)]);
+    let cells: Vec<String> = items
+        .iter()
+        .enumerate()
+        .map(|(i, item)| match (item, base) {
+            (None, _) => missing(),
+            (Some(s), Some(base)) if i > 0 => {
+                let rest = Assumptions { returns: base.returns, inflation: base.inflation, ..s.assumptions.clone() };
+                if rest == *base { same.clone() } else { trf("differs from {first}", &[("first", first)]) }
+            }
+            (Some(_), _) => tr("as set").to_owned(),
+        })
+        .collect();
+    // Each scenario after the first says whether it is the same as the first, so the line differs when one does not.
+    let differs = cells.iter().skip(1).any(|c| *c != same);
+    let values = vec![None; cells.len()];
+    lines.push(CompareLine {
+        label: tr("Spread of returns, survivor spending and the other assumptions").to_owned(),
+        cells,
+        values,
+        differs,
+    });
+    lines.push(line(
+        tr("How accounts are drawn").to_owned(),
+        each(&|s: &ScenarioItem| match &s.drawdown {
+            super::data::DrawdownData::Proportional => tr("in proportion to balances").to_owned(),
+            super::data::DrawdownData::Phased(phases) => {
+                let names: Vec<&str> = phases.iter().map(|p| p.name.as_str()).collect();
+                trf(
+                    "{count}: {names}",
+                    &[
+                        ("count", &trn(u64::try_from(phases.len()).unwrap_or(u64::MAX), "{n} phase", "{n} phases")),
+                        ("names", &names.join(", ")),
+                    ],
+                )
+            }
+        }),
+    ));
+    let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+    lines.push(line(
+        tr("Conversions").to_owned(),
+        each(&|s: &ScenarioItem| trn(count(s.conversions.len()), "{n} conversion", "{n} conversions")),
+    ));
+    lines.push(line(
+        tr("Spending rule").to_owned(),
+        each(&|s: &ScenarioItem| match s.spending_rule {
+            super::data::SpendingRuleItem::None => tr("none").to_owned(),
+            super::data::SpendingRuleItem::Guardrail { .. } => tr("a guardrail").to_owned(),
+        }),
+    ));
+    lines.push(line(
+        tr("Moves between regions").to_owned(),
+        each(&|s: &ScenarioItem| {
+            if s.moves.is_empty() {
+                tr("none").to_owned()
+            } else {
+                s.moves.iter().map(|m| m.region.clone()).collect::<Vec<_>>().join(", ")
+            }
+        }),
+    ));
+    lines.push(line(
+        tr("Annuity purchases").to_owned(),
+        each(&|s: &ScenarioItem| trn(count(s.annuities.len()), "{n} purchase", "{n} purchases")),
+    ));
+    lines.push(line(
+        tr("Its own events").to_owned(),
+        each(&|s: &ScenarioItem| trn(count(s.events.len()), "{n} event", "{n} events")),
+    ));
+    lines.push(line(
+        tr("Shared events it changes").to_owned(),
+        each(&|s: &ScenarioItem| trn(count(s.event_overrides.len()), "{n} event", "{n} events")),
+    ));
+    lines
+}

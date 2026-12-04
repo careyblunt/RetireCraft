@@ -94,6 +94,25 @@ const NOT_TEXT: &[&str] = &[
     "depleted",
     "stopped",
     "internal",
+    // The keys of `compare`'s results, which the Scenarios screen names in words, and the start of the codes of the
+    // warnings about moves between regions; the codes of the warnings that set a conversion aside, and the field that
+    // says which.
+    "end_net_worth",
+    "lifetime_income",
+    "lifetime_spending",
+    "lifetime_tax",
+    "converted_total",
+    "conversion_tax_total",
+    "shortfall_total",
+    "success_rate",
+    "cut_share",
+    "move",
+    "conversion",
+    "conversion_not_allowed",
+    "conversion_refused",
+    "conversion_unresolved",
+    "conversion_outside_plan",
+    "conversion_ends_before_start",
     // The core's warnings that it set a spending rule aside, the `reason` key of their data and its values, which the
     // Spending screen turns into words (#161).
     "spending_rule_nothing_to_cut",

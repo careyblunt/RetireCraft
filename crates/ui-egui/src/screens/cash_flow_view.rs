@@ -58,8 +58,7 @@ impl CashFlowScreen {
         }
         let buffers = &mut self.buffers;
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
-            let mut drawn = Drawn::default();
-            status(ui, run, &mut drawn);
+            let mut drawn = Drawn { run_again: run_status(ui, run), ..Drawn::default() };
             match view {
                 View::TaxYear => inspector(ui, run, &mut drawn),
                 _ => cash_flow(ui, run, buffers, &mut drawn),
@@ -96,8 +95,9 @@ impl CashFlowScreen {
 }
 
 /// The household and the scenario, what the result is of, how far a run has gone, and why the last one failed or that
-/// it was cancelled, with the way to run again.
-fn status(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
+/// it was cancelled, with the way to run again. Whether "Run again" was pressed. The Withdrawals screen shows it too,
+/// over the same run.
+pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
     if let Some(landed) = run.landed() {
         let output = &landed.output;
         Text::new(trf(
@@ -166,8 +166,9 @@ fn status(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
     if (run.cancelled() || run.failure().is_some()) && !run.running() {
         let again =
             Button::new(tr("Run again")).description(tr("Runs the projection and reads its tax years again.")).show(ui);
-        drawn.run_again = again.clicks > 0;
+        return again.clicks > 0;
     }
+    false
 }
 
 /// The Cash flow screen: money in and out by tax year, as stacked bars or a table, and the way into the inspector.

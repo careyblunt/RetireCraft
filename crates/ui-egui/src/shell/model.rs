@@ -15,6 +15,7 @@ use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::screens::cash_flow::CashFlowRun;
 use crate::screens::common::read_household;
+use crate::screens::compare::{CompareAsk, CompareRun};
 use crate::screens::spending_run::{Settings as SpendingSettings, SpendingRun};
 use crate::uncertainty::UncertaintyScreen;
 use retirecraft_ops::project::Method;
@@ -255,6 +256,21 @@ struct CachedCashFlow {
     run: CashFlowRun,
     /// The run's count when its warnings were last read.
     seen: u64,
+    /// The generation the result shown is of; `None` before a result lands.
+    landed: Option<u64>,
+}
+
+/// The Scenarios screen's comparison, cached as the projection's run is: for one household, generation and ask.
+struct CachedCompare {
+    household: String,
+    generation: u64,
+    /// What the run going now, or the last, asked for.
+    ask: CompareAsk,
+    /// Whether it reads a what-if copy.
+    what_if: bool,
+    run: CompareRun,
+    /// The run's count when its warnings were last read.
+    seen: u64,
 }
 
 /// The Spending screen's run, cached as the projection's is.
@@ -308,6 +324,8 @@ pub struct ShellModel {
     uncertainty: Option<CachedUncertainty>,
     /// The Cash flow screen's run, made when Cash flow or the Tax year inspector is first shown.
     cash_flow: Option<CachedCashFlow>,
+    /// The Scenarios screen's comparison, made when it is first asked for.
+    compare: Option<CachedCompare>,
     /// The Spending screen's run, made when Spending is first shown.
     spending: Option<CachedSpending>,
     /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across the
@@ -335,6 +353,22 @@ fn cash_flow_key(household: &str, scenario: &str, what_if: bool) -> String {
     let op = if what_if { what_if::NAME } else { analysis::EXPLAIN_YEAR };
     let run = View::CashFlow.key();
     format!("{op}/{run}/{household}/{scenario}")
+}
+
+/// The key the warnings of a household's comparison are kept under: its `compare` run, or in the what-if mode its run
+/// on the what-if copy, under `what_if`'s name so that ending the mode forgets them. One key for every scenario it
+/// compares: each warning says in its data which scenario it is from.
+fn compare_key(household: &str, what_if: bool) -> String {
+    let op = if what_if { what_if::NAME } else { analysis::COMPARE };
+    let run = View::Scenarios.key();
+    format!("{op}/{run}/{household}")
+}
+
+/// Whether a comparison's warning says what a run of its scenario already said: the same code, about the same person
+/// and account. The comparison's warnings carry no tax year and add the scenario to their data, so they are matched
+/// on what they share.
+fn said_before(warning: &ShellWarning, said: &[ShellWarning]) -> bool {
+    said.iter().any(|w| w.code == warning.code && w.person == warning.person && w.account == warning.account)
 }
 
 /// The key of the warnings of a household's scenario's Spending run: its `sustainable_spending` run, or in the what-if
@@ -370,6 +404,7 @@ impl ShellModel {
             cached: None,
             uncertainty: None,
             cash_flow: None,
+            compare: None,
             spending: None,
             spending_settings: SpendingSettings::default(),
         }
@@ -465,7 +500,13 @@ impl ShellModel {
         let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.groups_of(&run));
         let cash_flow = self.cash_flow_extra();
         let spending = self.spending_extra();
-        if projection.is_none() && uncertainty.is_none() && cash_flow.is_none() && spending.is_none() {
+        let compare = self.compare_extra();
+        if projection.is_none()
+            && uncertainty.is_none()
+            && cash_flow.is_none()
+            && spending.is_none()
+            && compare.is_none()
+        {
             return None;
         }
         let mut groups: Vec<(String, Vec<&ShellWarning>)> =
@@ -483,22 +524,54 @@ impl ShellModel {
                 .into_iter()
                 .map(|(group, warnings)| (trf("Spending: {group}", &[("group", &group.title())]), warnings)),
         );
+        groups.extend(
+            grouped(compare.unwrap_or_default()).into_iter().map(|(group, warnings)| {
+                (trf("Scenarios side by side: {group}", &[("group", &group.title())]), warnings)
+            }),
+        );
         Some(groups)
     }
 
-    /// How many warnings and Issues the current scenario's latest runs have, the projection's, the Uncertainty run's and
-    /// those of the Cash flow run that the projection's do not have; `None` when none has run yet.
+    /// How many warnings and Issues the current scenario's latest runs have, the projection's, the Uncertainty run's,
+    /// those of the Cash flow run that the projection's do not have, and those of the comparison that no run of their
+    /// scenario has said; `None` when none has run yet.
     pub fn warning_count(&self) -> Option<usize> {
         let projection = self.current_run().and_then(|run| self.warnings.count_of(&run));
         let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.count_of(&run));
         let cash_flow = self.cash_flow_extra().map(|extra| extra.len());
         let spending = self.spending_extra().map(|extra| extra.len());
-        match (projection, uncertainty, cash_flow, spending) {
-            (None, None, None, None) => None,
-            (p, u, c, s) => {
-                Some(p.unwrap_or_default() + u.unwrap_or_default() + c.unwrap_or_default() + s.unwrap_or_default())
-            }
+        let compare = self.compare_extra().map(|extra| extra.len());
+        let counts = [projection, uncertainty, cash_flow, spending, compare];
+        if counts.iter().all(Option::is_none) {
+            return None;
         }
+        Some(counts.iter().map(|c| c.unwrap_or_default()).sum())
+    }
+
+    /// The warnings of the open household's comparison in the current mode that no projection or Cash flow run of
+    /// their scenario has said: those are listed and counted once. `None` when the comparison has not run.
+    fn compare_extra(&self) -> Option<Vec<&ShellWarning>> {
+        let household = self.household()?;
+        let found = self.warnings.of(&compare_key(household, self.what_if()))?;
+        Some(found.iter().filter(|w| !self.said_by_runs(household, w, self.what_if())).collect())
+    }
+
+    /// Whether a run of the comparison warning's scenario, its projection, Cash flow or Spending run, said it already.
+    fn said_by_runs(&self, household: &str, warning: &ShellWarning, what_if: bool) -> bool {
+        let Some(scenario) = warning.data.get("scenario").and_then(Value::as_str) else { return false };
+        [
+            run_key(household, scenario, what_if),
+            cash_flow_key(household, scenario, what_if),
+            spending_key(household, scenario, what_if),
+        ]
+        .iter()
+        .any(|key| said_before(warning, self.warnings.of(key).unwrap_or_default()))
+    }
+
+    /// Whether the Cash flow run's result is of the household as it is now: it landed, and nothing changed since its
+    /// run started. What the run numbers by its place in a list (a conversion set aside) matches that list only then.
+    pub fn cash_flow_current(&self) -> bool {
+        self.cash_flow.as_ref().is_some_and(|c| c.landed == Some(self.generation) && c.generation == self.generation)
     }
 
     /// The warnings of the current scenario's Spending run in the current mode that neither its projection's run nor
@@ -657,11 +730,104 @@ impl ShellModel {
                         old.run.cancel();
                     }
                     let run = CashFlowRun::new(reading, household.clone(), scenario.clone());
-                    *cached = Some(CachedCashFlow { household, scenario, generation, what_if, run, seen: 0 });
+                    *cached =
+                        Some(CachedCashFlow { household, scenario, generation, what_if, run, seen: 0, landed: None });
                 }
             }
         }
         self.cash_flow.as_mut().map(|c| &mut c.run)
+    }
+
+    /// The comparison of `ask` for the open household, made, or run again, as [`ShellModel::cash_flow`] makes its run: a
+    /// change since the last run, or another ask, runs it again, keeping the last result shown until the new one lands.
+    /// In the what-if mode it reads a copy of the household with the held edits applied. `None` with no household open,
+    /// or when `ask` has fewer than two scenarios, which `compare` refuses.
+    pub fn compare(&mut self, ask: CompareAsk) -> Option<&mut CompareRun> {
+        let household = self.household()?.to_owned();
+        if ask.scenarios.len() < 2 {
+            return None;
+        }
+        let (generation, what_if) = (self.generation, self.what_if());
+        let same = self.compare.as_ref().is_some_and(|c| c.household == household);
+        let stale = !same || self.compare.as_ref().is_some_and(|c| c.generation != generation || c.ask != ask);
+        if stale {
+            let reading = read_household(self);
+            let cached = match &mut self.compare {
+                Some(c) if same => c,
+                cached => {
+                    if let Some(old) = cached {
+                        old.run.cancel();
+                    }
+                    cached.insert(CachedCompare {
+                        household: household.clone(),
+                        generation,
+                        ask: ask.clone(),
+                        what_if,
+                        run: CompareRun::new(household),
+                        seen: 0,
+                    })
+                }
+            };
+            cached.generation = generation;
+            cached.what_if = what_if;
+            cached.ask = ask.clone();
+            cached.run.start(reading, ask);
+        }
+        self.compare.as_mut().map(|c| &mut c.run)
+    }
+
+    /// The comparison's run as it stands, without starting one.
+    pub fn compare_run(&self) -> Option<&CompareRun> {
+        self.compare.as_ref().map(|c| &c.run)
+    }
+
+    /// Takes a comparison that has finished, whatever view is shown, as [`ShellModel::poll_cash_flow`] does: its warnings
+    /// into the store under its own key (C8), a "N new warnings" toast for those no run of their scenario has said, and
+    /// its announcement, which says how many are new. A run started before a change of the household, the edits or the
+    /// mode is dropped unseen and unsaid, and its warnings are not counted; the screen asks again when next shown.
+    fn poll_compare(&mut self) {
+        let Some(cached) = &mut self.compare else { return };
+        if cached.generation != self.generation {
+            cached.run.discard();
+            for what_if in [false, true] {
+                self.warnings.remove(&compare_key(&cached.household, what_if));
+            }
+            return;
+        }
+        cached.run.poll_job();
+        let mut new = 0;
+        if !cached.run.running() && cached.run.runs() != cached.seen {
+            cached.seen = cached.run.runs();
+            if let Some(what_if) = cached.run.landed().map(|landed| landed.what_if.is_some())
+                && cached.run.failure().is_none()
+                && !cached.run.cancelled()
+            {
+                let household = cached.household.clone();
+                let found = cached.run.warnings();
+                let key = compare_key(&household, what_if);
+                let before = self.warnings.of(&key).map(<[ShellWarning]>::to_vec).unwrap_or_default();
+                new =
+                    found.iter().filter(|w| !before.contains(w) && !self.said_by_runs(&household, w, what_if)).count();
+                self.warnings.put(&key, found);
+            }
+        }
+        let Some(cached) = &mut self.compare else { return };
+        if let Some(text) = cached.run.take_announcement() {
+            let count = u64::try_from(new).unwrap_or(u64::MAX);
+            let text = if new > 0 {
+                trf(
+                    "{updated} {warnings}.",
+                    &[("updated", &text), ("warnings", &trn(count, "{n} new warning", "{n} new warnings"))],
+                )
+            } else {
+                text
+            };
+            self.announcements.push(text);
+        }
+        if new > 0 {
+            let count = u64::try_from(new).unwrap_or(u64::MAX);
+            self.toast(trn(count, "{n} new warning", "{n} new warnings"), ToastKind::Warnings);
+        }
     }
 
     /// The Spending screen's run for the current scenario, made, or run again, as [`ShellModel::cash_flow`] makes its
@@ -780,6 +946,10 @@ impl ShellModel {
             return;
         }
         cached.seen = cached.run.runs();
+        // A failed or cancelled run leaves the last result shown, which is of an earlier generation.
+        if cached.run.failure().is_none() && !cached.run.cancelled() && cached.run.landed().is_some() {
+            cached.landed = Some(cached.generation);
+        }
         let Some(what_if) = cached.run.landed().map(|landed| landed.what_if.is_some()) else { return };
         let found: Vec<ShellWarning> = cached.run.warnings().iter().map(ShellWarning::of_run).collect();
         let key = cash_flow_key(&cached.household, &cached.scenario, what_if);
@@ -832,6 +1002,7 @@ impl ShellModel {
         self.poll_uncertainty();
         self.poll_cash_flow();
         self.poll_spending();
+        self.poll_compare();
         let commits = self.cached.as_mut().map(|c| c.screen.take_commits()).unwrap_or_default();
         for (op, args) in commits {
             // A refusal is toasted by `command` itself; the form shows the values in force again.
@@ -936,7 +1107,8 @@ impl ShellModel {
             .and_then(|c| c.screen.progress())
             .or_else(|| self.uncertainty.as_ref().and_then(|c| c.screen.progress()))
             .or_else(|| self.cash_flow.as_ref().and_then(|c| c.run.progress()))
-            .or_else(|| self.spending.as_ref().and_then(|c| c.run.progress()).map(|p| (p.done, p.total)));
+            .or_else(|| self.spending.as_ref().and_then(|c| c.run.progress()).map(|p| (p.done, p.total)))
+            .or_else(|| self.compare.as_ref().and_then(|c| c.run.progress()));
         Status { household: Some(household), balances, figures, run_mode, progress, hint }
     }
 
@@ -1113,6 +1285,12 @@ impl ShellModel {
                     cached.run.cancel();
                     stopped.push(cached.run.landed().is_some());
                 }
+                if let Some(cached) = &mut self.compare
+                    && cached.run.working()
+                {
+                    cached.run.cancel();
+                    stopped.push(cached.run.landed().is_some());
+                }
                 if !stopped.is_empty() {
                     let text = if stopped.iter().all(|shown| *shown) {
                         tr("The run was cancelled. The last result stays shown.")
@@ -1245,10 +1423,14 @@ impl ShellModel {
         if let Some(old) = &mut self.spending {
             old.run.cancel();
         }
+        if let Some(old) = &mut self.compare {
+            old.run.cancel();
+        }
         self.session = session;
         self.cached = None;
         self.uncertainty = None;
         self.cash_flow = None;
+        self.compare = None;
         self.spending = None;
         // A household opened starts from the default share and scope, not the last household's.
         self.spending_settings = SpendingSettings::default();
@@ -1408,6 +1590,11 @@ impl ShellModel {
         }
         if self.spending.as_ref().is_some_and(|c| c.what_if)
             && let Some(mut old) = self.spending.take()
+        {
+            old.run.cancel();
+        }
+        if self.compare.as_ref().is_some_and(|c| c.what_if)
+            && let Some(mut old) = self.compare.take()
         {
             old.run.cancel();
         }

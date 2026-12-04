@@ -1,0 +1,417 @@
+//! The Scenarios screen: its view model run headless over the England sample (docs/07 §11.7 C11), the comparison it
+//! reads (C2, C3), the what-if sliders (C4), and what a keyboard and a screen reader reach in it (C9, rule 21).
+
+use crate::accounts::{Got, UK, focused_name, tab_to, uk_household, uk_shell};
+use crate::{RUN_TIMEOUT, wait_until};
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::{call, scenarios as ops_scenarios};
+use retirecraft_ui::screens::compare::CompareAsk;
+use retirecraft_ui::screens::data::{Boundary, ConversionData, ConversionRuleData, Growth};
+use retirecraft_ui::screens::scenarios::{Comparison, MoveDraft, ScenariosIntent, ScenariosModel};
+use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+fn screen(shell: &ShellModel) -> ScenariosModel {
+    let mut model = ScenariosModel::default();
+    model.refresh(shell);
+    assert!(model.error().is_none(), "{:?}", model.error());
+    model
+}
+
+/// The comparison of `ask`, run to its end.
+fn compared(shell: &mut ShellModel, model: &ScenariosModel, ask: CompareAsk) -> Got<Comparison> {
+    let run = shell.compare(ask).ok_or("a comparison of two scenarios runs")?;
+    run.wait();
+    if let Some(failure) = run.failure() {
+        return Err(format!("the comparison failed: {} ({})", failure.message, failure.code).into());
+    }
+    let landed = run.landed().ok_or("the comparison landed")?;
+    Ok(model.comparison(landed))
+}
+
+fn line<'a>(comparison: &'a Comparison, label: &str) -> Option<&'a retirecraft_ui::screens::scenarios::CompareLine> {
+    comparison.assumptions.iter().chain(&comparison.results).find(|l| l.label.contains(label))
+}
+
+/// The saved household, as JSON, read on the shell's own session: never the what-if copy.
+fn saved(shell: &ShellModel) -> Got<Value> {
+    Ok(call(shell.session(), retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": UK }))?)
+}
+
+#[test]
+fn the_comparison_reads_as_the_screens_typed_result_says_what_differs_and_never_ranks() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let model = screen(&shell);
+    let ask = model.ask().expect("two scenarios are compared");
+    assert_eq!(ask.scenarios.first().map(String::as_str), model.scenario(), "the current scenario comes first");
+    let comparison = compared(&mut shell, &model, ask).expect("the comparison runs");
+    assert_eq!(comparison.columns.len(), 2);
+    assert!(!comparison.results.is_empty(), "the key results are shown");
+    let retirement = line(&comparison, "Ellis (sample) retires").expect("each person's retirement is a line");
+    assert!(retirement.differs, "retiring at 60 and at 67 differ: {retirement:?}");
+    assert!(comparison.results.iter().any(|l| l.differs), "so do some results");
+    let words: Vec<String> = comparison
+        .results
+        .iter()
+        .chain(&comparison.assumptions)
+        .flat_map(|l| std::iter::once(l.label.clone()).chain(l.cells.iter().cloned()))
+        .map(|w| w.to_lowercase())
+        .collect();
+    for ranking in ["better", "best", "worse", "recommend", "should"] {
+        assert!(words.iter().all(|w| !w.contains(ranking)), "R17: no {ranking:?} in {words:?}");
+    }
+}
+
+#[test]
+fn a_copy_compares_the_same_as_the_scenario_it_copies() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let from = model.scenario().expect("a current scenario").to_owned();
+    model.apply(&mut shell, ScenariosIntent::OpenClone(from.clone()));
+    model.apply(&mut shell, ScenariosIntent::EditClone("Copy to try".to_owned()));
+    model.apply(&mut shell, ScenariosIntent::Clone);
+    assert_eq!(model.problem(), None);
+    assert!(model.clone_draft().is_none(), "the form closes");
+    let copy = model.scenarios().iter().find(|s| s.name == "Copy to try").map(|s| s.id.clone());
+    let copy = copy.expect("the copy is listed");
+    let comparison = compared(&mut shell, &model, CompareAsk { scenarios: vec![from, copy], paths: false })
+        .expect("the comparison runs");
+    let differ: Vec<&str> = comparison
+        .results
+        .iter()
+        .chain(&comparison.assumptions)
+        .filter(|l| l.differs)
+        .map(|l| l.label.as_str())
+        .collect();
+    assert_eq!(differ, Vec::<&str>::new(), "a copy differs in nothing");
+}
+
+#[test]
+fn a_copy_without_a_name_is_not_made_and_the_screen_says_why() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let count = model.scenarios().len();
+    let from = model.scenario().expect("a current scenario").to_owned();
+    model.apply(&mut shell, ScenariosIntent::OpenClone(from));
+    model.apply(&mut shell, ScenariosIntent::EditClone("  ".to_owned()));
+    model.apply(&mut shell, ScenariosIntent::Clone);
+    assert!(model.problem().is_some() && model.clone_draft().is_some(), "the form stays open and says why");
+    assert!(!model.take_said().is_empty(), "and it is announced");
+    assert_eq!(model.scenarios().len(), count);
+    assert!(!shell.unsaved());
+}
+
+#[test]
+fn deleting_a_scenario_previews_first_and_only_the_confirm_deletes_it() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    model.apply(&mut shell, ScenariosIntent::AskDelete("retire-at-67".to_owned()));
+    assert!(model.removal().is_some(), "the question is asked");
+    assert!(!shell.unsaved(), "nothing is deleted yet");
+    model.apply(&mut shell, ScenariosIntent::CancelDelete);
+    assert!(model.removal().is_none() && model.scenarios().iter().any(|s| s.id == "retire-at-67"));
+    model.apply(&mut shell, ScenariosIntent::AskDelete("retire-at-67".to_owned()));
+    model.apply(&mut shell, ScenariosIntent::ConfirmDelete);
+    assert!(model.scenarios().iter().all(|s| s.id != "retire-at-67"), "the confirm deletes it");
+    assert!(model.ask().is_none(), "one scenario left has nothing to be compared with");
+}
+
+#[test]
+fn a_slider_turns_the_what_if_mode_on_and_holds_its_change_unsaved() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let before = model.sliders().expect("the sliders show");
+    let ellis = before.ages.iter().find(|a| a.person == "ellis").map(|a| a.age).expect("Ellis retires");
+    model.apply(&mut shell, ScenariosIntent::RetirementAge { person: "ellis".to_owned(), age: ellis + 2 });
+    assert_eq!(model.problem(), None);
+    assert!(shell.what_if(), "the slider turned the what-if mode on");
+    assert!(!shell.what_if_edits().is_empty(), "the change is held");
+    model.refresh(&shell);
+    let after = model.sliders().expect("the sliders show");
+    assert!(after.ages.iter().any(|a| a.person == "ellis" && a.age > ellis), "the slider shows the later age");
+
+    model.apply(&mut shell, ScenariosIntent::Spending(1.2));
+    model.apply(&mut shell, ScenariosIntent::Return(0.01));
+    model.refresh(&shell);
+    let after = model.sliders().expect("the sliders show");
+    assert!(after.spending > 1.0, "spending is above the saved: {}", after.spending);
+    assert!(after.return_shift > 0.0, "returns are above the saved: {}", after.return_shift);
+
+    let household = saved(&shell).expect("the saved household reads");
+    let original = uk_household().expect("the sample reads");
+    let retirement = |h: &Value| h["scenarios"][0]["people"]["ellis"]["retirement"].clone();
+    assert_eq!(retirement(&household["household"]), retirement(&original), "the saved household keeps its own");
+    assert!(!shell.unsaved(), "nothing is saved");
+}
+
+#[test]
+fn a_move_is_placed_on_the_timeline_and_can_be_removed() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    model.apply(&mut shell, ScenariosIntent::OpenMove);
+    let draft = MoveDraft { from: Some(Boundary::AtRetirement("ellis".to_owned())), region: "sct".to_owned() };
+    model.apply(&mut shell, ScenariosIntent::EditMove(draft));
+    model.apply(&mut shell, ScenariosIntent::AddMove);
+    assert_eq!(model.problem(), None);
+    let moves = model.moves();
+    assert_eq!(moves.len(), 1);
+    assert!(moves.iter().all(|m| m.month.is_some()), "the timeline places the move: {moves:?}");
+    model.apply(&mut shell, ScenariosIntent::RemoveMove(0));
+    assert!(model.moves().is_empty());
+}
+
+#[test]
+fn a_comparison_started_before_an_edit_is_dropped_unseen() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let model = screen(&shell);
+    let ask = model.ask().expect("two scenarios are compared");
+    assert!(shell.compare(ask).is_some(), "the comparison starts");
+    let rename = json!({ "household": UK, "id": "retire-at-67", "name": "Retire later" });
+    shell.command(ops_scenarios::RENAME_SCENARIO, rename).expect("the rename is taken");
+    // However soon the run finishes, it read the household before the rename.
+    assert!(wait_until(RUN_TIMEOUT, || {
+        shell.poll();
+        shell.compare_run().is_some_and(|r| !r.working())
+    }));
+    let run = shell.compare_run().expect("the run is kept");
+    assert!(run.landed().is_none() && run.runs() == 0, "its result is never shown");
+}
+
+#[test]
+fn cancel_stops_a_comparison_and_nothing_lands() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let model = screen(&shell);
+    // The paths make the run long enough to be cancelled while it runs.
+    let ask = CompareAsk { paths: true, ..model.ask().expect("two scenarios are compared") };
+    assert!(shell.compare(ask).is_some_and(|r| r.working()), "the comparison starts");
+    shell.apply(Intent::CancelRun);
+    assert!(wait_until(RUN_TIMEOUT, || {
+        shell.poll();
+        shell.compare_run().is_some_and(|r| !r.working())
+    }));
+    let run = shell.compare_run().expect("the run is kept");
+    assert!(run.cancelled() && run.landed().is_none(), "Cancel stopped it before it landed");
+}
+
+/// The codes of the warnings the panel lists under the comparison's own heading.
+fn side_by_side(shell: &ShellModel) -> Vec<String> {
+    let groups = shell.current_warnings().unwrap_or_default();
+    groups
+        .iter()
+        .filter(|(title, _)| title.starts_with("Scenarios side by side"))
+        .flat_map(|(_, warnings)| warnings.iter().map(|w| w.code.clone()))
+        .collect()
+}
+
+#[test]
+fn a_comparisons_warnings_are_kept_said_and_counted_once() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    // A conversion that ends before it starts: the projection sets it aside, with a warning (R15).
+    let backwards = ConversionData {
+        from: "ellis-dc".to_owned(),
+        to: "ellis-cash".to_owned(),
+        rule: ConversionRuleData::Fixed { amount: 5000.0, growth: Growth::Inflation { floor: None, cap: None } },
+        start: Boundary::PlanEnd,
+        end: Boundary::PlanStart,
+        pay_tax_from: None,
+    };
+    let mut withdrawals = WithdrawalsModel::default();
+    withdrawals.refresh(&shell);
+    withdrawals.apply(&mut shell, WithdrawalsIntent::SetConversions(vec![backwards]));
+    assert_eq!(withdrawals.problem(), None);
+    let model = screen(&shell);
+    let ask = CompareAsk { paths: false, ..model.ask().expect("two scenarios are compared") };
+    let before = shell.warning_count().unwrap_or_default();
+    shell.take_announcements();
+    assert!(shell.compare(ask).is_some(), "the comparison starts");
+    // Polled as the window polls it, so the run is taken and said as it lands.
+    assert!(wait_until(RUN_TIMEOUT, || {
+        shell.poll();
+        shell.compare_run().is_some_and(|r| r.runs() > 0 && !r.working())
+    }));
+    let codes = side_by_side(&shell);
+    assert!(codes.iter().any(|c| c.starts_with("conversion_")), "the panel lists the comparison's: {codes:?}");
+    assert!(shell.warning_count().unwrap_or_default() > before, "and the count has them");
+    let said = shell.take_announcements();
+    assert!(said.iter().any(|s| s.contains("new warning")), "the update says they are new: {said:?}");
+
+    // The scenario's own run says the same: it is listed and counted under that run alone.
+    shell.cash_flow().expect("the Cash flow run starts").wait();
+    shell.poll();
+    let codes = side_by_side(&shell);
+    assert!(codes.iter().all(|c| !c.starts_with("conversion_")), "not again under the comparison: {codes:?}");
+}
+
+/// The shell over the England sample, showing the Scenarios screen, drawn until the comparison has landed.
+fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    window_after(|_| {})
+}
+
+/// [`window`], after `setup` has changed the shell first.
+fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut model) = uk_shell()?;
+    setup(&mut model);
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let landed = wait_until(RUN_TIMEOUT, || {
+        fixture.idle(1);
+        shell.borrow().model.compare_run().is_some_and(|r| r.landed().is_some())
+    });
+    if !landed {
+        return Err("the comparison did not land".into());
+    }
+    fixture.idle(3);
+    Ok((dir, fixture, shell))
+}
+
+/// The names of the screen's buttons, toggles, fields and sliders, left out the shell's view titles.
+fn control_names(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    let titles: Vec<&str> = View::ALL.iter().map(|v| v.title()).collect();
+    let roles =
+        [AccessRole::Button, AccessRole::TextInput, AccessRole::ComboBox, AccessRole::Slider, AccessRole::CheckBox];
+    roles
+        .into_iter()
+        .flat_map(|role| tree.with_role(Role::Node(role)))
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .filter(|name| !titles.contains(&name.as_str()))
+        .collect()
+}
+
+fn duplicates(names: &[String]) -> Vec<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    names.iter().filter(|n| !seen.insert(n.as_str())).cloned().collect()
+}
+
+#[test]
+fn the_scenarios_screen_names_its_controls_once_each_and_the_runtime_finds_nothing_wrong() {
+    let (_dir, window, _shell) = window().expect("the window opens");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let names = control_names(&window);
+    assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name");
+    for wanted in
+        ["Copy Retire at 60", "Delete Retire at 67", "Retirement age: Ellis", "Spending level", "Return", "Add a move"]
+    {
+        assert!(names.iter().any(|n| n.starts_with(wanted)), "{wanted} is reached by name: {names:?}");
+    }
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("Key results")), "the comparison is shown: {texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("is not built yet")), "the placeholder is gone");
+}
+
+#[test]
+fn the_keyboard_opens_the_copy_form_and_cancel_gives_the_focus_back() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    let reached = tab_to(&mut window, "Copy Retire at 60");
+    assert!(focused_name(&window).starts_with("Copy Retire at 60"), "Tab reaches the copy button: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Make the copy").is_some(), "Enter opens the form");
+    assert!(
+        focused_name(&window).starts_with("New scenario's name"),
+        "the focus is on its name: {}",
+        focused_name(&window)
+    );
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Make the copy").is_none(), "Cancel closes the form");
+    assert!(focused_name(&window).starts_with("Copy Retire at 60"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn the_deletion_question_keeps_the_scenario_on_escape_and_gives_the_focus_back() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    let reached = tab_to(&mut window, "Delete Retire at 67");
+    assert!(focused_name(&window).starts_with("Delete Retire at 67"), "Tab reaches Delete: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Escape closes the question");
+    assert!(focused_name(&window).starts_with("Delete Retire at 67"), "after Escape: {}", focused_name(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was deleted");
+}
+
+#[test]
+fn a_copy_with_no_name_is_announced_as_well_as_shown() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    tab_to(&mut window, "Copy Retire at 60");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    // The name field has the focus: empty it.
+    window.key(Key::A, Modifiers::COMMAND).key(Key::Delete, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).idle(3);
+    let reached = tab_to(&mut window, "Make the copy");
+    assert!(focused_name(&window).starts_with("Make the copy"), "Tab reaches Make the copy: {reached:?}");
+    take_output(window.ctx());
+    window.key(Key::Enter, Modifiers::NONE);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..4 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert!(window.by_label("Make the copy").is_some(), "the form stays open");
+    assert!(said.iter().any(|s| s.contains("Give the new scenario a name")), "the problem is announced: {said:?}");
+}
+
+#[test]
+fn a_confirmed_delete_gives_the_focus_to_a_copy_button_still_drawn() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    tab_to(&mut window, "Delete Retire at 67");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let delete = window.by_label("Delete");
+    assert!(delete.is_some(), "the question's button says Delete");
+    if let Some(delete) = delete {
+        window.click(&delete).idle(4);
+    }
+    let names = control_names(&window);
+    assert!(names.iter().all(|n| !n.starts_with("Delete Retire at 67")), "the scenario is gone: {names:?}");
+    assert!(focused_name(&window).starts_with("Copy Retire at 60"), "the focus: {}", focused_name(&window));
+}
+
+#[test]
+fn removing_a_move_while_the_move_form_is_open_gives_the_focus_to_the_form() {
+    let (_dir, mut window, _shell) = window_after(|shell| {
+        let mut model = screen(shell);
+        model.apply(shell, ScenariosIntent::OpenMove);
+        let draft = MoveDraft { from: Some(Boundary::AtRetirement("ellis".to_owned())), region: "sct".to_owned() };
+        model.apply(shell, ScenariosIntent::EditMove(draft));
+        model.apply(shell, ScenariosIntent::AddMove);
+    })
+    .expect("the window opens");
+    tab_to(&mut window, "Add a move");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Region code"), "the form is open: {}", focused_name(&window));
+    let reached = tab_to(&mut window, "Remove the move");
+    assert!(focused_name(&window).starts_with("Remove the move"), "Tab reaches Remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let names = control_names(&window);
+    assert!(names.iter().all(|n| !n.starts_with("Remove the move")), "the move is gone: {names:?}");
+    assert!(focused_name(&window).starts_with("Region code"), "the focus: {}", focused_name(&window));
+}
+
+#[test]
+fn in_the_what_if_mode_the_screen_says_what_it_cannot_do_and_those_buttons_are_off() {
+    let (_dir, window, _shell) = window_after(|shell| shell.apply(Intent::SetWhatIf(true))).expect("the window opens");
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("no scenario can be deleted")), "the screen says so: {texts:?}");
+    let tree = window.tree();
+    let off = |start: &str| {
+        tree.with_role(Role::Node(AccessRole::Button))
+            .into_iter()
+            .find(|k| tree.name_of(*k).is_some_and(|n| n.starts_with(start)))
+            .map(|k| tree.is_disabled_key(k))
+    };
+    assert_eq!(off("Delete Retire at 60"), Some(true), "no scenario is deleted in the mode");
+    assert_eq!(off("Copy Retire at 67"), Some(true), "nor another scenario copied");
+    assert_eq!(off("Copy Retire at 60"), Some(false), "the scenario being tried is copied");
+}

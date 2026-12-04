@@ -207,6 +207,8 @@ impl View {
                 | View::Accounts
                 | View::HomeAndDebts
                 | View::Income
+                | View::Scenarios
+                | View::Withdrawals
                 | View::Spending
         )
     }
