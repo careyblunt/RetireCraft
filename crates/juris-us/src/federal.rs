@@ -328,7 +328,7 @@ const NEAR: f64 = 1e-6;
 const FAR: f64 = 1e9;
 /// How far past a step at the income itself the margin is taken: a cent's tenth, more than
 /// [`NEAR`] and far less than any amount the plan shows.
-pub const PAST_STEP: f64 = 1e-3;
+const PAST_STEP: f64 = 1e-3;
 
 /// The extra ordinary income `d` at which `measure` reaches `target`. The measures used, taxable
 /// income before its floor (us.md §3.8 step 7) and AGI (step 4), rise by at least $1 for each $1
@@ -416,9 +416,12 @@ pub fn margin_with(
     // A state's step that the income sits exactly on, such as New Jersey's exclusion at $100,000
     // of total income or Illinois's exemption at its AGI limit, is a point at nil: the tax jumps on
     // the next dollar. The rate is the one just past the jump, and the threshold is that jump, so
-    // the cliff shows (us.md §3.8 "Margins", §17.2).
+    // the cliff shows (us.md §3.8 "Margins", §17.2). The slope past the step is taken over the
+    // next `PAST_STEP` only, so another turn soon after can't mix in; and a point at nil where the
+    // rate only changes (a kink, such as Georgia's unearned income at nil) has no jump, so it is
+    // not a cliff and the margin is worked as usual.
     if extra_points.iter().any(|d| d.is_finite() && d.abs() <= NEAR) {
-        let after = (tax(PAST_STEP + 1.0) - tax(PAST_STEP)) / 1.0;
+        let after = (tax(2.0 * PAST_STEP) - tax(PAST_STEP)) / PAST_STEP;
         let jump = tax(PAST_STEP) - tax(0.0) - after * PAST_STEP;
         if jump.abs() > SAME_RATE {
             return (after, Some(PAST_STEP));

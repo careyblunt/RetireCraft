@@ -897,9 +897,9 @@ fn the_margin_in_each_new_state_is_the_slope_of_the_tax_either_side_of_its_retir
     }
 }
 
-/// New Jersey's tax on wages of 60,000 for Ann, 46, after she defers 10,000 to a traditional 401(k)
-/// account with `facts`, through the contribution hook.
-fn nj_tax_after_deferral(facts: serde_json::Value) -> f64 {
+/// New Jersey's tax, and the federal tax, on wages of 60,000 for Ann, 46, after she defers 10,000 to a
+/// traditional 401(k) account with `facts`, through the contribution hook.
+fn nj_tax_after_deferral(facts: serde_json::Value) -> (f64, f64) {
     let plan_401k = crate::support::account("k", "ann", TRAD_401K, "PreTaxPension", 50_000.0, facts.clone());
     let h = household(&[person("ann", (1980, 6, 15))], Some("nj"), vec![plan_401k], single());
     let rules = rules_for_household(&h);
@@ -914,15 +914,24 @@ fn nj_tax_after_deferral(facts: serde_json::Value) -> f64 {
         rules.apply(&mut state, &r.effects);
     }
     let at = |region| rules.tax(&PeriodCtx { region: Some(region), ..ctx(2026, &alive, &state) }, &wages).total;
-    at("nj") - at("tx")
+    (at("nj") - at("tx"), at("tx"))
+}
+
+/// The federal tax on the same wages with no deferral.
+fn nj_tax_after_deferral_none() -> f64 {
+    let rules = single_ann();
+    tax_in(&rules, "tx", 2026, 1.0, &income(&[("ann", Character::Earnings, 60_000.0)])).total
 }
 
 #[test]
 fn new_jersey_keeps_a_403b_deferral_in_wages_and_takes_a_401k_one_off() {
     // §17.13 [S121 p. 8 line 15]: 401(k): 5.525% × (60,000 − 10,000 − 1,000) − 1,492.50 = 1,214.75.
     // 403(b): 5.525% × (60,000 − 1,000) − 1,492.50 = 1,767.25.
-    assert!(near(nj_tax_after_deferral(json!({})), 1_214.75));
-    assert!(near(nj_tax_after_deferral(json!({ "is_403b": true })), 1_767.25));
+    let (k401, k403) = (nj_tax_after_deferral(json!({})), nj_tax_after_deferral(json!({ "is_403b": true })));
+    assert!(near(k401.0, 1_214.75) && near(k403.0, 1_767.25), "{k401:?} {k403:?}");
+    // The 403(b) deferral is still made and still lowers federal tax, by the same as the 401(k)'s:
+    // only New Jersey keeps it in wages.
+    assert!(k403.1 < nj_tax_after_deferral_none() - 1_000.0 && near(k403.1, k401.1), "{k401:?} {k403:?}");
 }
 
 /// On a state's cliff, where the income sits exactly on the threshold, the margin gives the rate just
@@ -975,4 +984,30 @@ fn a_region_the_pack_does_not_compute_is_named_in_a_run_warning() {
     let warnings = rules.entitlement_streams().warnings;
     let found = warnings.iter().find(|w| w.code == STATE_TAX_NOT_COMPUTED);
     assert!(found.is_some_and(|w| w.data["states"] == json!(["zz"])), "{warnings:?}");
+}
+
+#[test]
+fn a_kink_at_the_income_is_not_a_cliff_and_a_cliff_takes_the_slope_just_past_it() {
+    // §17.10: Ann, 66, in Georgia with wages of 74,549.50 only. Her unearned income is nil, a point
+    // where the slope may change but the tax doesn't jump. The extra pension is inside her exclusion
+    // (5,000 + 0 is far under 65,000), so Georgia adds nothing; federal taxable income is 74,549.50 −
+    // 16,100 − 2,050 − 6,000 = 50,399.50, in the 12% band, until the senior deduction starts to
+    // phase out at 75,000 of MAGI, 0.50 on (§3.4).
+    let old = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    let base = [("ann", Character::Earnings, 74_549.5)];
+    check_margin("ga", &old, "ann", &base);
+    let m = tax_in(&old, "ga", 2026, 1.0, &income(&base)).margins.get("ann").copied();
+    assert!(m.is_some_and(|m| near(m.marginal_rate, 0.12) && m.next_threshold.is_some_and(|t| near(t, 0.5))), "{m:?}");
+
+    // §17.13: a joint return, Ann 66 with a pension of 34,000.80 and Ben 50 with wages of 65,999.20:
+    // total income is exactly 100,000, so her pension is excluded whole: 2.45% × (65,999.20 − 3,000) −
+    // 420 = 1,123.4804. Past it the exclusion is 50% of her pension: taxable 100,000 − 17,000.40 −
+    // 3,000 = 79,999.60, 3.5% × 79,999.60 − 1,154.50 = 1,645.486, a jump of 522.0056. The 5.525% band
+    // starts at 80,000, which half of each further dollar reaches 0.80 on. Just past the step the
+    // rate is the federal 12% (100,000 − 32,200 − 1,650 − 6,000 = 60,150) and 3.5% × 50% = 1.75%.
+    let joint = joint_of(&[person("ann", (1960, 6, 15)), person("ben", (1976, 2, 3))]);
+    let base = [("ann", Character::PensionTaxable, 34_000.8), ("ben", Character::Earnings, 65_999.2)];
+    check_cliff("nj", &joint, &base, 522.005_6);
+    let m = tax_in(&joint, "nj", 2026, 1.0, &income(&base)).margins.get("ann").copied();
+    assert!(m.is_some_and(|m| near(m.marginal_rate, 0.12 + 0.0175)), "{m:?}");
 }
