@@ -1828,6 +1828,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - New York: the bases of the table tax for 2026 are built as the statute prints them for 2027 and 2033, each from the one before, rounded to the dollar (they reproduce the $1,174 joint and $4,191 single bases of §17.5); the Verifier reads the 2026 text of §601 to confirm them. Taxable income exactly at the first supplemental row's lower bound ($27,900 joint, $80,650 single) takes the "less than" rule (§9 Q55(b) is not decided).
 - Local income taxes (§17.2).
 - Pennsylvania tax forgiveness, and PA basis in plan contributions (§17.6).
+- New Jersey: which plan a stub year's year-to-date deferrals went to is not entered, so when the person has any account marked "This is a 403(b) plan" they all stay in NJ wages (§17.13; decided, Orchestrator, 2026-12-04, PR #154).
 - Pennsylvania: periods are yearly, so the year a person retires counts as a year at work. A payment from an employer plan, or an annuity's payment, in that year is taxed as if made before separation (§17.6).
 - California's treatment of HSAs (§17.4, §9 Q29).
 - New York's $20,000 pension and annuity exclusion is applied to all `PensionTaxable`, `Annuity` and non-government `DefinedBenefit` income, including lump-sum employer-plan distributions the law excludes (§17.5, §9 Q40).
