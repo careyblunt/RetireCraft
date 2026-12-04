@@ -11,6 +11,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The window offers every pack. Without it, the tester build, it offers only the UK and flat packs (#164).
+all-packs = ["retirecraft-ui/all-packs"]
+
 [dependencies]
 # The craft-libs crates this app uses: the shell with its eframe entry point (whose close path ends in craft-quit),
 # the settings store and the PNG writer of screenshot mode. craft-i18n and craft-theme are always in the facade.

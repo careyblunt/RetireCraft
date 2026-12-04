@@ -131,7 +131,8 @@ pub struct Shell {
     home_debts: HomeDebtsScreen,
     /// The Cash flow screen and the Tax year inspector.
     cash_flow: CashFlowScreen,
-    /// The id and name of each sample of the registry that Start offers beside the flat one, read once.
+    /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
+    /// the window offers (#164).
     samples: Vec<(String, String)>,
 }
 
@@ -140,7 +141,7 @@ impl Shell {
     pub fn new(model: ShellModel) -> Self {
         let samples = sample::SAMPLES
             .iter()
-            .filter(|s| s.id != sample::ID)
+            .filter(|s| s.id != sample::ID && crate::packs::offered(s.pack))
             .filter_map(|s| s.household().ok().map(|household| (s.id.to_owned(), household.name)))
             .collect();
         Shell {
