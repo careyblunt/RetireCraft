@@ -236,15 +236,17 @@ fn case_5_a_defined_benefit_pension_with_commutation_and_a_bridging_amount() {
     // of £8,000 a year to State Pension age.
     // - Bridging (PTM062340 [S88]): the step-down at 67 is within 60 to the later of 65 and State
     //   Pension age, and £8,000 is within 2 × £241.30 × 52 = £25,095.20.
-    // - The lump sum is the PCLS maximum on the main pension, 20fg/(20 + 3f) = 9,000,000/65 =
-    //   £138,461.54 (FA 2004 Sch 29 para 2C [S49], HMRC's example 7), well within the £268,275
-    //   lump sum allowance, so tax-free; the main pension left is £30,000 − £138,461.54/15 =
-    //   £20,769.23. (Whether the bridging pension should raise this maximum is finding D6.)
-    // - 2031/32: taxable £20,769.23 + £8,000 = £28,769.23; tax 20% × (£28,769.23 − £12,570) =
-    //   £3,239.85. The lump sum is not taxed.
-    // - 2033/34: the bridging pension has stopped at the State Pension age milestone: the main
-    //   pension alone, tax 20% × (£20,769.23 − £12,570) = £1,639.85.
-    let lump = 9_000_000.0 / 65.0;
+    // - The lump sum is the PCLS maximum with the bridging pension in C, as it is paid from the
+    //   day of entitlement (finding D6, #242): 20f(g + b)/(20 + 3f) = 20 × 15 × £38,000 / 65 =
+    //   £175,384.62 (FA 2004 Sch 29 para 2C(2) [S49]; PTM062340 [S88]), well within the £268,275
+    //   lump sum allowance, so tax-free; the main pension left is £30,000 − £175,384.62/15 =
+    //   £18,307.69. In 2031/32 the scheme pays £18,307.69 + £175,384.62 = £193,692.31.
+    // - 2031/32: taxable £18,307.69 + £8,000 = £26,307.69; tax 20% × (£26,307.69 − £12,570) =
+    //   £2,747.54. The lump sum is not taxed.
+    // - 2032/33 and 2033/34 pay the main pension, £18,307.69. In 2033/34 the bridging pension has
+    //   stopped at the State Pension age milestone: tax 20% × (£18,307.69 − £12,570) = £1,147.54.
+    // Updated with the D6 fix (#242); the Citation Checker recomputed these figures.
+    let lump = 20.0 * 15.0 * 38_000.0 / 65.0;
     let main = 30_000.0 - lump / 15.0;
     let mut p = flat_plan("eng", vec![person("a", date(1966, 4, 10))]);
     p.entitlements.push(entitlement(

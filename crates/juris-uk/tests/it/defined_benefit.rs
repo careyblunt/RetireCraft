@@ -188,29 +188,36 @@ fn a_bridging_pension_stops_at_state_pension_age_within_twice_the_full_rate() {
 }
 
 #[test]
-fn a_bridging_pension_counts_in_the_pension_that_sets_the_largest_lump_sum() {
-    // D6 (#242). FA 2004 Sch 29 para 2C(2) [S49]: applicable amount (A + 20C)/4, where C is the
-    // pension payable in the 12 months from entitlement at the rate on that day; PTM063240: "the
-    // actual post-commutation pension". A bridging pension paid from that day is part of it.
-    // £30,000 commuted at 15, £8,000 bridging from 65 (April 2031) to State Pension age (April
-    // 2033): A ≤ (A + 20 × (£30,000 − A/15 + £8,000))/4, so A = 20 × 15 × £38,000 / 65 =
-    // £175,384.62, and the main pension left is £30,000 − A/15 = £18,307.69.
+fn the_largest_lump_sum_never_gives_up_more_than_the_main_pension() {
+    // §12.4, a model rule: the pack commutes only the main pension, so it never offers more than
+    // f × g. £10,000 at 12 with £20,000 bridging: the law's 20 × 12 × £30,000 / 56 = £128,571.43
+    // would give up £10,714.29 a year, more than the £10,000 there is. The most is 12 × £10,000 =
+    // £120,000, within the applicable amount (£120,000 + 20 × £20,000)/4 = £130,000, and no main
+    // pension is left.
+    close(commutation_maximum(12.0, 10_000.0, 20_000.0), 120_000.0);
     let p = with_db(
-        facts(json!({ "annual_pension": 30_000.0, "commutation_factor": 15.0, "bridging_pension": 8_000.0 })),
+        facts(json!({ "commutation_factor": 12.0, "bridging_pension": 20_000.0 })),
         json!({ "lump_sum": "maximum" }),
         json!({}),
     );
     let out = output(&p).unwrap();
-    let lump = 20.0 * 15.0 * 38_000.0 / 65.0;
-    close(out.lumps.first().unwrap().1.amount, lump);
-    close(stream(&out, "db").unwrap().annual_amount, 30_000.0 - lump / 15.0);
-    close(stream(&out, "db.bridging").unwrap().annual_amount, 8_000.0);
+    close(out.lumps.first().unwrap().1.amount, 120_000.0);
+    close(stream(&out, "db").unwrap().annual_amount, 0.0);
+}
 
-    // Only the main pension is commuted, so the lump sum is never more than all of it. £10,000
-    // at 12 with £20,000 bridging: 20 × 12 × £30,000 / 56 = £128,571.43 would give up more than
-    // £10,000 a year, so the most is 12 × £10,000 = £120,000, within (£120,000 + 20 × £20,000)/4
-    // = £130,000, and no main pension is left.
-    close(commutation_maximum(12.0, 10_000.0, 20_000.0), 120_000.0);
+#[test]
+fn a_bridging_pension_that_stops_within_the_first_year_counts_at_its_full_rate() {
+    // §12.4: FA 2004 Sch 29 para 2C(2) [S49] takes C as payable for the 12 months "at the rate at
+    // which it is payable on that day". Starting in March 2033, a month before State Pension age
+    // (10 April 2033), the bridging pension stops after a month but still counts at £8,000:
+    // 20 × 15 × (£30,000 + £8,000) / 65 = £175,384.62.
+    let p = with_db(
+        facts(json!({ "annual_pension": 30_000.0, "commutation_factor": 15.0, "bridging_pension": 8_000.0 })),
+        json!({ "lump_sum": "maximum", "start": ym(2033, 3) }),
+        json!({}),
+    );
+    let out = output(&p).unwrap();
+    close(out.lumps.first().unwrap().1.amount, 20.0 * 15.0 * 38_000.0 / 65.0);
 }
 
 #[test]
