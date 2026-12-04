@@ -1,0 +1,69 @@
+//! Money follows the household's currency and dates follow the region setting (docs/07 §12.1, C6; #166).
+
+use crate::{RUN_TIMEOUT, region_guard, wait_until};
+use craft::egui::vec2;
+use craft::ui::shell::app::ShellApp as _;
+use craft::ui::testing::Fixture;
+use retirecraft::app::App;
+use retirecraft::launch::{Launch, View};
+use retirecraft::settings::open;
+use retirecraft_ops::sample::UK_ENGLAND_COUPLE;
+use retirecraft_ui::shell::key_overrides;
+
+/// The names of everything the Income screen of the UK sample shows, written for the region `region`, once its
+/// people are listed.
+fn income_names(region: &str) -> Vec<String> {
+    let (store, report) = open(false);
+    let launch = Launch {
+        language: Some("en-GB".to_owned()),
+        region: Some(region.to_owned()),
+        view: View::Income,
+        sample: Some(UK_ENGLAND_COUPLE.to_owned()),
+        ..Launch::default()
+    };
+    let mut app = App::new(store, &report, &launch);
+    let (root, host) = (app.root(), app.host());
+    let mut fixture = Fixture::new(move |ui| app.ui(ui));
+    fixture.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let mut shown = Vec::new();
+    let listed = wait_until(RUN_TIMEOUT, || {
+        fixture.idle(1);
+        let tree = fixture.tree();
+        shown = tree.update().nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect();
+        shown.iter().any(|name| name.contains(": born "))
+    });
+    assert!(listed, "the Income screen lists the people: {shown:?}");
+    shown
+}
+
+/// The numbers of the date of birth the person `who` is listed with, in the order they are written.
+fn birth_numbers(shown: &[String], who: &str) -> Vec<u32> {
+    let listed = shown.iter().find(|name| name.starts_with(who) && name.contains(": born "));
+    let born = listed.and_then(|name| name.split(": born ").nth(1)).and_then(|rest| rest.split(',').next());
+    born.unwrap_or_default().split(|c: char| !c.is_ascii_digit()).filter_map(|n| n.parse().ok()).collect()
+}
+
+/// The amount a stream named `stream` is listed with.
+fn stream_amount<'a>(shown: &'a [String], stream: &str) -> &'a str {
+    let prefix = format!("{stream}: ");
+    shown.iter().find_map(|name| name.strip_prefix(prefix.as_str())).unwrap_or_default()
+}
+
+#[test]
+fn a_uk_household_writes_pounds_and_its_dates_follow_the_region() {
+    let _region = region_guard();
+    // Morgan, in the sample, is born on the 21st of September: a day that can't be read as a month.
+    let (day, month) = (21, 9);
+    let order = |numbers: &[u32]| (numbers.iter().position(|n| *n == day), numbers.iter().position(|n| *n == month));
+    let gb = income_names("en-GB");
+    let (gb_day, gb_month) = order(&birth_numbers(&gb, "Morgan"));
+    assert!(gb_day.is_some() && gb_month.is_some(), "a day and a month: {gb:?}");
+    assert!(gb_day < gb_month, "en-GB writes the day before the month: {gb:?}");
+    assert!(stream_amount(&gb, "Morgan pay").starts_with('£'), "a UK household's money is in pounds: {gb:?}");
+
+    let us = income_names("en-US");
+    let (us_day, us_month) = order(&birth_numbers(&us, "Morgan"));
+    assert!(us_day.is_some() && us_month.is_some(), "a day and a month: {us:?}");
+    assert!(us_month < us_day, "the order is the region's: en-US writes the month first: {us:?}");
+    assert!(stream_amount(&us, "Morgan pay").starts_with('£'), "the currency is the household's, whatever the region");
+}

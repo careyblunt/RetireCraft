@@ -14,7 +14,7 @@ use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, StreamDraft,
     character_words,
 };
-use crate::format::{money, month_text, rate};
+use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
 use crate::pass;
 use crate::shell::ShellModel;
@@ -1249,7 +1249,7 @@ fn annuity_amount(
     Some(if share { AnnuityAmount::Share(value) } else { AnnuityAmount::Fixed(value) })
 }
 
-/// A date of birth as `YYYY-MM-DD`, the ISO fallback of C6 until dates are formatted for the locale.
+/// A date of birth in the region's short form: day first in en-GB, month first in en-US.
 fn birth_text(person: &PersonRow) -> String {
-    format!("{:04}-{:02}-{:02}", person.birth.year, person.birth.month, person.birth.day)
+    date_text(person.birth.year, person.birth.month, person.birth.day)
 }
