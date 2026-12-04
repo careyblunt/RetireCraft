@@ -82,7 +82,10 @@ pub fn issue_in_session(session: &Session, op: &str, args: &Value, preview: &Val
     let mut state = String::new();
     if let Some(id) = args.get("household").and_then(Value::as_str) {
         state.push_str("household:");
-        state.push_str(&serde_json::to_string(&session.household(id)?).map_err(internal)?);
+        // Through `serde_json::Value`, whose maps are sorted (no `preserve_order`), so the text is the same for the
+        // same household whatever map types it holds.
+        let canonical = serde_json::to_value(session.household(id)?).map_err(internal)?;
+        state.push_str(&serde_json::to_string(&canonical).map_err(internal)?);
         state.push('\n');
     }
     if let Some(pack) = preview.get("pack").and_then(Value::as_str) {

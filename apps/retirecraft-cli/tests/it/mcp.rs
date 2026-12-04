@@ -227,6 +227,19 @@ fn the_server_says_on_stderr_when_it_stops_with_changes_not_saved() {
 }
 
 #[test]
+fn two_previews_of_an_unchanged_session_give_the_same_token() {
+    let mut client = Client::new();
+    // Once with the household as the file holds it, once as the session holds it with an unsaved change.
+    client.clone_base("alt");
+    client.ok("save", json!({}));
+    let delete = json!({"household": "flat-sample", "id": "alt"});
+    let token = |client: &mut Client| client.ok("delete_scenario", delete.clone())["preview_token"].clone();
+    assert_eq!(token(&mut client), token(&mut client));
+    client.clone_base("other");
+    assert_eq!(token(&mut client), token(&mut client));
+}
+
+#[test]
 fn a_destructive_tool_without_confirm_previews_and_changes_nothing() {
     let mut client = Client::new();
     client.clone_base("alt");
