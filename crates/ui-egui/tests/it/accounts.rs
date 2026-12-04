@@ -11,6 +11,7 @@ use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
 use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
+use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use serde_json::{Value, json};
@@ -184,8 +185,11 @@ fn in_the_what_if_mode_an_edit_the_copy_refuses_is_not_held_and_not_announced_as
     let mut changed = pension.clone();
     changed.kind = "uk.isa".to_owned();
     model.take_said();
+    shell.take_toasts();
     model.apply(&mut shell, AccountsIntent::Update(changed));
     assert!(shell.what_if_edits().is_empty(), "the refused edit is not held");
+    let toasts = shell.take_toasts();
+    assert!(toasts.len() == 1 && toasts[0].kind == ToastKind::Error, "toasted once, as in the normal mode: {toasts:?}");
     assert!(model.problem().is_some(), "the screen says why");
     assert!(model.take_said().is_empty(), "nothing is announced as done");
     // A later edit is still held and shown: the refused one did not block the replay.
@@ -271,4 +275,17 @@ fn the_removal_question_asks_again_after_it_was_answered_and_gives_the_focus_bac
     assert!(window.by_label("Keep it").is_none(), "Keep it closes the question");
     assert!(focused_name(&window).starts_with("Remove the account"), "after Keep it: {}", focused_name(&window));
     assert!(!shell.borrow().model.unsaved(), "nothing was removed");
+}
+
+#[test]
+fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() {
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    let generation = shell.borrow().model.generation();
+    let reached = tab_to(&mut window, "Yearly fee");
+    assert!(focused_name(&window).starts_with("Yearly fee"), "Tab reaches the fee: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    assert!(!shell.borrow().model.unsaved());
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("outside what Yearly fee takes")), "the field says why: {texts:?}");
 }

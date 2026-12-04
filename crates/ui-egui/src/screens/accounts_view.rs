@@ -31,6 +31,8 @@ pub struct AccountsScreen {
     buffers: Buffers,
     /// Where the focus goes back to once the next pass has drawn: a question or a form closed.
     focus_back: Option<Back>,
+    /// An account switched to a fixed yearly rate, held until its rate is typed: the account's id.
+    to_fixed: Option<String>,
 }
 
 /// The control the focus goes back to when a question or a form closes (C9).
@@ -130,6 +132,7 @@ fn settings_form(
     buffers: &mut Buffers,
     prefix: &str,
     shape: &Shape<'_>,
+    to_fixed: &mut bool,
 ) -> Settings {
     let people: Vec<Entry<String>> = model
         .reading()
@@ -153,15 +156,35 @@ fn settings_form(
     } else {
         choice(ui, tr("Kind"), shape.kind.to_owned(), &kinds)
     };
-    let tier = choice(ui, tr("Invested as"), Tier::of(shape.allocation), &Tier::entries());
-    let mut allocation = tier.map(|t| t.allocation(0.0));
-    if let Allocation::FixedRate(rate) = shape.allocation {
+    // An account that exists is switched to a fixed rate only once its rate is typed: no rate is made up. A new
+    // account's draft takes the switch at once, since nothing is committed until it is added.
+    let held = shape.existing && *to_fixed;
+    let shown = if held { Tier::Fixed } else { Tier::of(shape.allocation) };
+    let mut allocation = None;
+    if let Some(tier) = choice(ui, tr("Invested as"), shown, &Tier::entries())
+        && tier != shown
+    {
+        *to_fixed = shape.existing && tier == Tier::Fixed && !matches!(shape.allocation, Allocation::FixedRate(_));
+        if !*to_fixed {
+            allocation = Some(tier.allocation(0.0));
+        }
+    }
+    let rate = match shape.allocation {
+        Allocation::FixedRate(rate) if !(*to_fixed) => Some(Some(rate)),
+        _ if shape.existing && *to_fixed => Some(None),
+        _ => None,
+    };
+    if let Some(rate) = rate {
         let key = field_key(prefix, 2);
-        let input = NumberInput::new(tr("Fixed yearly rate"), &key, Some(rate), Number::Percent)
+        let input = NumberInput::new(tr("Fixed yearly rate"), &key, rate, Number::Percent)
             .range(Some(-1.0), Some(1.0))
             .required();
+        if rate.is_none() {
+            Text::new(tr("Type the yearly rate: the account changes once it is typed.")).shade(Shade::Muted).show(ui);
+        }
         if let Some(Some(rate)) = number_field(ui, buffers, input) {
             allocation = Some(Allocation::FixedRate(rate));
+            *to_fixed = false;
         }
     }
     let key = field_key(prefix, 3);
@@ -195,6 +218,9 @@ impl AccountsScreen {
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CancelRemove | AccountsIntent::ConfirmRemove));
         let closes_form = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CloseAdd | AccountsIntent::Add));
+        if drawn.intents.iter().any(|i| matches!(i, AccountsIntent::Select(_))) {
+            self.to_fixed = None;
+        }
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
@@ -332,7 +358,7 @@ impl AccountsScreen {
                 pack: &pack,
                 existing: false,
             };
-            let settings = settings_form(ui, model, buffers, NEW, &shape);
+            let settings = settings_form(ui, model, buffers, NEW, &shape, &mut false);
             apply_to_draft(&mut next, settings);
             let currency = model.currency().to_owned();
             let key = field_key(NEW, 5);
@@ -374,6 +400,8 @@ impl AccountsScreen {
         let currency = self.model.currency().to_owned();
         let prefix = format!("={}", account.id);
         let (model, buffers) = (&self.model, &mut self.buffers);
+        // A switch to a fixed rate is held here until its rate is typed.
+        let mut to_fixed = self.to_fixed.as_deref() == Some(account.id.as_str());
         let changed = form(ui, &account.name, |ui| {
             let shape = Shape {
                 name: &account.name,
@@ -384,8 +412,9 @@ impl AccountsScreen {
                 pack: &account.pack,
                 existing: true,
             };
-            changed_account(account, settings_form(ui, model, buffers, &prefix, &shape))
+            changed_account(account, settings_form(ui, model, buffers, &prefix, &shape, &mut to_fixed))
         });
+        self.to_fixed = to_fixed.then(|| account.id.clone());
         if let Some(changed) = changed {
             out.intents.push(AccountsIntent::Update(changed));
         }

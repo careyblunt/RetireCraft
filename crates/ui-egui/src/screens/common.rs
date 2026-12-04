@@ -101,7 +101,7 @@ fn replay(session: &Session, edits: &[HeldEdit]) -> Replayed {
 
 /// Sends an edit through the shell's one command path (C4, C5) and says what came of it, in words, for the screen to
 /// announce: applied, or held by the what-if mode. A refusal is toasted by the shell; it comes back as `Err` with the
-/// error's words.
+/// error's words, and the caller is to read its copy again, since the trial on the copy may have changed it.
 ///
 /// The what-if mode holds an edit without trying it, so in that mode the edit is first tried on `reading`'s copy, which
 /// has the held edits applied. One the copy refuses is not held: it comes back as `Err`, as in the normal mode, rather
@@ -123,6 +123,7 @@ pub fn commit(
         && let Some(copy) = reading.filter(|r| r.what_if.is_some()).map(|r| &r.session)
         && let Err(error) = retirecraft_ops::call(copy, op, args.clone())
     {
+        shell.refused(&error);
         return Err(words(&error));
     }
     match shell.command(op, args) {

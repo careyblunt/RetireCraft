@@ -437,6 +437,9 @@ impl AccountsModel {
                 true
             }
             Err(reason) => {
+                // In the what-if mode the edit was tried on the copy first: the copy is read again, so it shows only
+                // what is held.
+                self.stamp = None;
                 self.revision += 1;
                 self.problem = Some(reason);
                 false
