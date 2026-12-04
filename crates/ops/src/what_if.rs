@@ -246,7 +246,7 @@ pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Resu
 
 /// Adds to `out` the paths at which `a` and `b` differ, in the household's own path style (`scenarios[0].pack.rate`):
 /// as deep as both have the same shape, so a list that grew or shrank is named whole.
-fn diff(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
+pub(crate) fn diff(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
     if a == b {
         return;
     }

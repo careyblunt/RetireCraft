@@ -125,26 +125,38 @@ impl Store {
         let path = self.household_path(id)?;
         let bytes =
             read_capped(&path)?.ok_or_else(|| StoreError::NotFound { id: id.to_owned(), path: path.clone() })?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| StoreError::Parse {
-            path: path.clone(),
-            yaml_path: ".".to_owned(),
-            line: None,
-            column: None,
-            message: "the file is not UTF-8 text".to_owned(),
-        })?;
-        let decoded = format::decode(text, &path)?;
-        if decoded.household.id != id {
-            return Err(StoreError::Invalid(vec![Issue {
-                code: "store.id_mismatch".to_owned(),
-                path: "id".to_owned(),
-                message: format!(
-                    "the household's id {:?} is not its file name {id:?}; rename the file or fix the id",
-                    decoded.household.id
-                ),
-                citation: None,
-            }]));
-        }
-        Ok(Loaded { household: decoded.household, hash: FileHash::of(&bytes), migrated_from: decoded.migrated_from })
+        decode_household(&bytes, &path, id)
+    }
+
+    /// The snapshots of a household, oldest first, each as its sequence number and the time it was taken in
+    /// milliseconds since 1970-01-01 UTC, as its file name gives them (`None` when the name has no time). The sequence
+    /// number is what [`Store::load_snapshot`] takes.
+    pub fn snapshot_list(&self, id: &str) -> Result<Vec<(u64, Option<u64>)>, StoreError> {
+        check_id(id)?;
+        Ok(self
+            .snapshots(id)?
+            .into_iter()
+            .map(|(sequence, path)| {
+                let millis = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(".yaml"))
+                    .and_then(|n| n.split('-').nth(1))
+                    .and_then(|m| m.parse::<u64>().ok());
+                (sequence, millis)
+            })
+            .collect())
+    }
+
+    /// Reads the snapshot `sequence` of household `id` as [`Store::load`] reads its file: migrated in memory when older,
+    /// refused when newer or when its `id` is not `id`. `None` when the household has no snapshot of that number. The
+    /// hash is the snapshot's own.
+    pub fn load_snapshot(&self, id: &str, sequence: u64) -> Result<Option<Loaded>, StoreError> {
+        check_id(id)?;
+        let Some((_, path)) = self.snapshots(id)?.into_iter().find(|(s, _)| *s == sequence) else { return Ok(None) };
+        // A snapshot removed since the folder was listed is no longer one.
+        let Some(bytes) = read_capped(&path)? else { return Ok(None) };
+        decode_household(&bytes, &path, id).map(Some)
     }
 
     /// [`Store::save_checked`] with no checks.
@@ -423,6 +435,32 @@ pub fn check_id(id: &str) -> Result<(), StoreError> {
             && (id.starts_with("com") || id.starts_with("lpt"))
             && id.ends_with(|c: char| c.is_ascii_digit());
     if ok_first && ok_rest && id.len() <= 64 && !device { Ok(()) } else { Err(StoreError::BadId(id.to_owned())) }
+}
+
+/// A household file's bytes, read from `path`, as the household `id`: refused when it is not UTF-8, does not decode, is
+/// newer than this build, or names another id (a copied file would otherwise be saved over the household it was copied
+/// from).
+fn decode_household(bytes: &[u8], path: &Path, id: &str) -> Result<Loaded, StoreError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| StoreError::Parse {
+        path: path.to_path_buf(),
+        yaml_path: ".".to_owned(),
+        line: None,
+        column: None,
+        message: "the file is not UTF-8 text".to_owned(),
+    })?;
+    let decoded = format::decode(text, path)?;
+    if decoded.household.id != id {
+        return Err(StoreError::Invalid(vec![Issue {
+            code: "store.id_mismatch".to_owned(),
+            path: "id".to_owned(),
+            message: format!(
+                "the household's id {:?} is not its file name {id:?}; rename the file or fix the id",
+                decoded.household.id
+            ),
+            citation: None,
+        }]));
+    }
+    Ok(Loaded { household: decoded.household, hash: FileHash::of(bytes), migrated_from: decoded.migrated_from })
 }
 
 /// Reads a regular file, at most [`MAX_FILE_BYTES`]; `None` if it does not exist. The file is opened once and the

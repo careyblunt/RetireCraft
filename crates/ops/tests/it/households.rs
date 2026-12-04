@@ -1,0 +1,219 @@
+//! The Households group (docs/07 §9.2, #148) over a data folder of its own: what each operation does to the folder
+//! and to the session, as relations between before and after (rule 28).
+
+use retirecraft_core::model::household::Household;
+use retirecraft_ops::{OpError, Session, call, sample};
+use retirecraft_store::Store;
+use serde_json::{Value, json};
+
+fn folder() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let session = Session::new(Store::new(dir.path()));
+    (dir, session)
+}
+
+fn listed(session: &Session) -> Vec<Value> {
+    call(session, "list_households", json!({})).unwrap()["households"].as_array().unwrap().clone()
+}
+
+fn ids(session: &Session) -> Vec<String> {
+    listed(session).iter().map(|h| h["id"].as_str().unwrap().to_owned()).collect()
+}
+
+fn on_disk(dir: &tempfile::TempDir, id: &str) -> Household {
+    Store::new(dir.path()).load(id).unwrap().household
+}
+
+fn create_sample(session: &Session) -> String {
+    let made = call(session, "create_sample", json!({"sample": sample::ID})).unwrap();
+    made["id"].as_str().unwrap().to_owned()
+}
+
+fn rename(session: &Session, id: &str, name: &str) {
+    call(session, "rename_household", json!({"household": id, "name": name})).unwrap();
+}
+
+fn code(result: Result<Value, OpError>) -> &'static str {
+    result.unwrap_err().code()
+}
+
+fn person() -> Value {
+    serde_json::to_value(&sample::household().unwrap().people[0]).unwrap()
+}
+
+fn new_household(pack: &str, region: Value) -> Value {
+    json!({
+        "name": "Our plan",
+        "pack": pack,
+        "region": region,
+        "currency": "GBP",
+        "as_of": {"year": 2026, "month": 4},
+        "people": [person()],
+    })
+}
+
+#[test]
+fn a_created_household_is_listed_and_reads_back() {
+    let (dir, session) = folder();
+    assert!(ids(&session).is_empty());
+    let made = call(&session, "create_household", new_household("uk", json!("eng"))).unwrap();
+    let id = made["id"].as_str().unwrap();
+    assert!(ids(&session).contains(&id.to_owned()));
+    let got = call(&session, "get_household", json!({"household": id})).unwrap();
+    assert_eq!(got["household"]["name"], "Our plan");
+    assert_eq!(got["household"]["people"][0], person());
+    assert_eq!(on_disk(&dir, id).id, id, "written to the data folder at once");
+
+    // The same name again gets an id of its own; an id given and taken is refused.
+    let again = call(&session, "create_household", new_household("uk", json!("eng"))).unwrap();
+    assert_ne!(again["id"], made["id"]);
+    let mut taken = new_household("uk", json!("eng"));
+    taken["id"] = json!(id);
+    assert_eq!(code(call(&session, "create_household", taken)), "household_exists");
+}
+
+#[test]
+fn create_refuses_a_pack_or_region_the_build_does_not_have_and_a_household_the_checks_refuse() {
+    let (_dir, session) = folder();
+    assert_eq!(code(call(&session, "create_household", new_household("atlantis", Value::Null))), "unknown_pack");
+    assert_eq!(code(call(&session, "create_household", new_household("uk", json!("atlantis")))), "unknown_region");
+    assert_eq!(code(call(&session, "create_household", new_household("uk", Value::Null))), "unknown_region");
+    let mut nobody = new_household("uk", json!("eng"));
+    nobody["people"] = json!([]);
+    assert_eq!(code(call(&session, "create_household", nobody)), "invalid_plan");
+    assert!(ids(&session).is_empty(), "nothing refused was written");
+}
+
+#[test]
+fn create_sample_opens_a_household_that_projects() {
+    let (_dir, session) = folder();
+    let id = create_sample(&session);
+    let entry = listed(&session).into_iter().find(|h| h["id"] == id.as_str()).unwrap();
+    assert_eq!(entry["sample"], true, "labelled as a sample");
+    let projected = call(&session, "project", json!({"household": id, "scenario": sample::SCENARIO})).unwrap();
+    assert!(!projected["periods"].as_array().unwrap().is_empty());
+    let second = create_sample(&session);
+    assert_ne!(second, id, "a second copy of the sample does not overwrite the first");
+    assert_eq!(code(call(&session, "create_sample", json!({"sample": "nope"}))), "unknown_sample");
+    let listed_samples = call(&session, "list_households", json!({})).unwrap()["samples"].clone();
+    assert!(listed_samples.as_array().unwrap().iter().any(|s| s["id"] == sample::ID));
+}
+
+#[test]
+fn a_duplicate_has_a_new_id_and_the_same_content() {
+    let (dir, session) = folder();
+    let id = create_sample(&session);
+    let made = call(&session, "duplicate_household", json!({"household": id, "name": "Copy"})).unwrap();
+    let copy_id = made["id"].as_str().unwrap();
+    assert_ne!(copy_id, id);
+    let (original, mut copy) = (on_disk(&dir, &id), on_disk(&dir, copy_id));
+    assert_eq!(copy.name, "Copy");
+    copy.id = original.id.clone();
+    copy.name = original.name.clone();
+    assert_eq!(copy, original);
+}
+
+#[test]
+fn rename_changes_the_name_and_not_the_id_and_updates_the_session() {
+    let (dir, session) = folder();
+    let id = create_sample(&session);
+    let before = on_disk(&dir, &id);
+    rename(&session, &id, "Renamed");
+    let entry = listed(&session).into_iter().find(|h| h["id"] == id.as_str()).unwrap();
+    assert_eq!(entry["name"], "Renamed", "the list shows the session's copy");
+    assert_eq!(entry["unsaved"], true);
+    assert_eq!(session.household(&id).unwrap().name, "Renamed");
+    assert_eq!(on_disk(&dir, &id), before, "an edit is written by `save`");
+    call(&session, "save", json!({})).unwrap();
+    let after = on_disk(&dir, &id);
+    assert_eq!((after.id.as_str(), after.name.as_str()), (id.as_str(), "Renamed"));
+    assert_eq!(ids(&session), vec![id.clone()], "no second file");
+    call(&session, "undo", json!({})).unwrap();
+    assert_eq!(session.household(&id).unwrap().name, before.name, "it can be undone");
+}
+
+#[test]
+fn delete_previews_without_confirm_and_moves_the_file_to_the_trash_with_it() {
+    let (dir, session) = folder();
+    let id = create_sample(&session);
+    let file = || std::fs::read(dir.path().join("households").join(format!("{id}.yaml")));
+    let before = file().unwrap();
+    let preview = call(&session, "delete_household", json!({"household": id})).unwrap();
+    assert_eq!(preview["preview"], true);
+    assert_eq!(file().unwrap(), before, "a preview changes nothing");
+    assert!(ids(&session).contains(&id));
+
+    call(&session, "delete_household", json!({"household": id, "confirm": true})).unwrap();
+    assert!(!ids(&session).contains(&id));
+    let trashed = std::fs::read_dir(dir.path().join(".trash")).unwrap().flatten().map(|e| std::fs::read(e.path()));
+    assert!(trashed.flatten().any(|bytes| bytes == before), "the file is in the trash folder");
+    assert_eq!(code(call(&session, "get_household", json!({"household": id}))), "household_not_found");
+}
+
+#[test]
+fn snapshots_list_oldest_first_and_restore_brings_back_the_earlier_content() {
+    let (dir, session) = folder();
+    let id = create_sample(&session);
+    let original = on_disk(&dir, &id);
+    for name in ["First", "Second"] {
+        rename(&session, &id, name);
+        call(&session, "save", json!({})).unwrap();
+    }
+    let listed = call(&session, "list_snapshots", json!({"household": id})).unwrap();
+    let numbers: Vec<u64> =
+        listed["snapshots"].as_array().unwrap().iter().map(|s| s["snapshot"].as_u64().unwrap()).collect();
+    assert_eq!(numbers.len(), 2, "one snapshot per save that replaced a file");
+    assert!(numbers.windows(2).all(|w| w[0] < w[1]), "in order: {numbers:?}");
+
+    let oldest = numbers[0];
+    let preview = call(&session, "restore_snapshot", json!({"household": id, "snapshot": oldest})).unwrap();
+    assert_eq!(preview["preview"], true);
+    assert!(preview["changed"].as_array().unwrap().contains(&json!("name")));
+    assert_eq!(on_disk(&dir, &id).name, "Second", "a preview changes nothing");
+
+    call(&session, "restore_snapshot", json!({"household": id, "snapshot": oldest, "confirm": true})).unwrap();
+    assert_eq!(on_disk(&dir, &id), original);
+    assert_eq!(session.household(&id).unwrap(), original);
+    let after = call(&session, "list_snapshots", json!({"household": id})).unwrap();
+    assert!(after["snapshots"].as_array().unwrap().len() > numbers.len(), "the replaced file is kept");
+    assert_eq!(
+        code(call(&session, "restore_snapshot", json!({"household": id, "snapshot": 999_999, "confirm": true}))),
+        "snapshot_not_found"
+    );
+}
+
+#[test]
+fn a_household_with_unsaved_changes_is_not_deleted_or_restored_without_discard_unsaved() {
+    let (dir, session) = folder();
+    let id = create_sample(&session);
+    rename(&session, &id, "Saved");
+    call(&session, "save", json!({})).unwrap();
+    rename(&session, &id, "Unsaved");
+    let snapshot = call(&session, "list_snapshots", json!({"household": id})).unwrap()["snapshots"][0]["snapshot"]
+        .as_u64()
+        .unwrap();
+    let on_file = on_disk(&dir, &id);
+
+    for (op, mut args) in [
+        ("delete_household", json!({"household": id})),
+        ("restore_snapshot", json!({"household": id, "snapshot": snapshot})),
+    ] {
+        let preview = call(&session, op, args.clone()).unwrap();
+        assert_eq!(preview["unsaved_changes"], true, "{op}: the preview says so");
+        assert_eq!(preview["warnings"][0]["code"], "unsaved_changes", "{op}");
+        args["confirm"] = json!(true);
+        assert_eq!(code(call(&session, op, args)), "unsaved_changes", "{op}");
+        assert_eq!(on_disk(&dir, &id), on_file, "{op}: the file is as it was");
+        assert_eq!(session.household(&id).unwrap().name, "Unsaved", "{op}: the edit is kept");
+    }
+
+    let restore = json!({"household": id, "snapshot": snapshot, "confirm": true, "discard_unsaved": true});
+    call(&session, "restore_snapshot", restore).unwrap();
+    assert!(session.dirty_households().is_empty(), "the unsaved edit was discarded");
+    assert_ne!(session.household(&id).unwrap().name, "Unsaved");
+
+    rename(&session, &id, "Unsaved again");
+    call(&session, "delete_household", json!({"household": id, "confirm": true, "discard_unsaved": true})).unwrap();
+    assert!(!ids(&session).contains(&id));
+    assert!(session.dirty_households().is_empty());
+}

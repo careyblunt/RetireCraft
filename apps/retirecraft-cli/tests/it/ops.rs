@@ -309,3 +309,31 @@ fn a_previews_text_has_no_runs_of_spaces_on_either_surface() {
         assert_eq!(preview["preview_token"], "abc");
     }
 }
+
+#[test]
+fn the_household_operations_are_reachable_and_a_deletion_previews_with_a_token() {
+    let root = sample_root();
+    let call = |op: &str, args: &str| run(&in_root(root.path(), &["call", op, "--args", args]), b"");
+    let listed = json(&call("list_households", "{}"));
+    assert!(listed["households"].as_array().unwrap().iter().any(|h| h["id"] == "flat-sample"));
+
+    // A rename is an edit, saved when the command ends.
+    json(&call("rename_household", r#"{"household":"flat-sample","name":"Renamed"}"#));
+    assert!(String::from_utf8(household_file(root.path())).unwrap().contains("name: Renamed"));
+
+    let before = household_file(root.path());
+    let preview = json(&call("delete_household", r#"{"household":"flat-sample"}"#));
+    assert_eq!(preview["preview"], true);
+    assert_eq!(household_file(root.path()), before, "a preview changes nothing");
+    let token = preview["preview_token"].as_str().unwrap().to_owned();
+    let applied = run(
+        &in_root(
+            root.path(),
+            &["call", "delete_household", "--args", r#"{"household":"flat-sample"}"#, "--token", &token],
+        ),
+        b"",
+    );
+    assert_eq!(applied.code, 0, "{}", applied.err);
+    assert!(!root.path().join("households").join("flat-sample.yaml").exists());
+    assert!(json(&call("list_households", "{}"))["households"].as_array().unwrap().is_empty());
+}
