@@ -1,0 +1,1 @@
+- **Property-sale proceeds only into cash or taxable accounts (#131).** Core validation now refuses a `SellProperty` whose `proceeds_to` is not a cash or taxable account, with the same `income_account_role` Issue a lump sum gets, for every pack; the UK pack's own interim check is gone.
