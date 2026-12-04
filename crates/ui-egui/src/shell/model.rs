@@ -13,8 +13,9 @@ use super::screens::View;
 use super::warnings::{Group, ShellWarning, WarningStore};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
+use crate::uncertainty::UncertaintyScreen;
 use retirecraft_ops::project::Method;
-use retirecraft_ops::{OpError, Session, edit, figures, history, sample, scenarios, what_if};
+use retirecraft_ops::{OpError, Session, analysis, edit, figures, history, sample, scenarios, what_if};
 use serde_json::{Value, json};
 
 /// Where a household to open comes from.
@@ -206,6 +207,18 @@ struct Cached {
     seen: u64,
 }
 
+/// The Uncertainty screen's run, cached as the projection's is.
+struct CachedUncertainty {
+    household: String,
+    scenario: String,
+    generation: u64,
+    /// Whether it runs `what_if`.
+    what_if: bool,
+    screen: UncertaintyScreen,
+    /// The screen's run count when its warnings were last read.
+    seen: u64,
+}
+
 /// What the status bar shows (docs/07 §11.1), in words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -241,6 +254,8 @@ pub struct ShellModel {
     announcements: Vec<String>,
     pending: Option<PendingOpen>,
     cached: Option<Cached>,
+    /// The Uncertainty screen, made when it is first shown.
+    uncertainty: Option<CachedUncertainty>,
 }
 
 /// The key the warnings of a household's scenario's projection are kept under: its `project` run, or its `what_if`
@@ -273,6 +288,7 @@ impl ShellModel {
             announcements: Vec::new(),
             pending: None,
             cached: None,
+            uncertainty: None,
         }
     }
 
@@ -440,11 +456,52 @@ impl ShellModel {
         self.cached.as_mut().map(|c| &mut c.screen)
     }
 
+    /// The Uncertainty screen of the current scenario, made, or run again, as [`ShellModel::projection`] makes its
+    /// screen. `None` with no household or scenario.
+    pub fn uncertainty(&mut self) -> Option<&mut UncertaintyScreen> {
+        let (household, scenario) = (self.household()?.to_owned(), self.scenario.clone()?);
+        let edits: Option<Vec<Value>> = self.what_if.as_ref().map(|w| w.edits.iter().map(HeldEdit::json).collect());
+        let generation = self.generation;
+        match &mut self.uncertainty {
+            Some(c) if c.household == household && c.scenario == scenario => {
+                if c.generation != generation {
+                    c.what_if = edits.is_some();
+                    c.generation = generation;
+                    c.screen.rerun(edits);
+                }
+            }
+            cached => {
+                if let Some(old) = cached {
+                    old.screen.cancel();
+                }
+                let what_if = edits.is_some();
+                let screen = UncertaintyScreen::new(self.session.clone(), household.clone(), scenario.clone(), edits);
+                *cached = Some(CachedUncertainty { household, scenario, generation, what_if, screen, seen: 0 });
+            }
+        }
+        self.uncertainty.as_mut().map(|c| &mut c.screen)
+    }
+
+    /// Takes the warnings of an Uncertainty run that has landed into the store, under its own run's key (C8). The
+    /// screen announces the run itself.
+    fn poll_uncertainty(&mut self) {
+        let Some(cached) = &mut self.uncertainty else { return };
+        if cached.screen.running() || cached.screen.runs() == cached.seen {
+            return;
+        }
+        cached.seen = cached.screen.runs();
+        let found: Vec<ShellWarning> = cached.screen.warnings().iter().map(ShellWarning::of_run).collect();
+        let op = if cached.what_if { what_if::NAME } else { analysis::MONTE_CARLO };
+        let key = format!("{op}/{UNCERTAINTY_RUN}/{}/{}", cached.household, cached.scenario);
+        self.warnings.put(&key, found);
+    }
+
     /// Takes what the projection screen has finished since the last call: its warnings into the store, a "N new
     /// warnings" toast when some are new, and the household's name. Call once a frame, and after waiting on a run.
     ///
     /// The edits the screen's form committed are sent on first, through [`ShellModel::command`].
     pub fn poll(&mut self) {
+        self.poll_uncertainty();
         let commits = self.cached.as_mut().map(|c| c.screen.take_commits()).unwrap_or_default();
         for (op, args) in commits {
             // A refusal is toasted by `command` itself; the form shows the values in force again.
@@ -543,7 +600,11 @@ impl ShellModel {
             // A what-if run says so in words: its result is of a copy, not of the household (C4).
             if shown_what_if { trf("{mode} (what-if, not saved)", &[("mode", &mode)]) } else { mode }
         });
-        let progress = self.cached.as_ref().and_then(|c| c.screen.progress());
+        let progress = self
+            .cached
+            .as_ref()
+            .and_then(|c| c.screen.progress())
+            .or_else(|| self.uncertainty.as_ref().and_then(|c| c.screen.progress()));
         Status { household: Some(household), balances, figures, run_mode, progress, hint }
     }
 
@@ -693,6 +754,17 @@ impl ShellModel {
             Intent::KeepWhatIf => self.keep_what_if(),
             Intent::SetPanel(open) => self.panel = open,
             Intent::CancelRun => {
+                if let Some(cached) = &mut self.uncertainty
+                    && cached.screen.running()
+                {
+                    cached.screen.cancel();
+                    let text = if cached.screen.landed().is_some() {
+                        tr("The run was cancelled. The last result stays shown.")
+                    } else {
+                        tr("The run was cancelled, so there is no result to show.")
+                    };
+                    self.toast(text.to_owned(), ToastKind::Done);
+                }
                 if let Some(cached) = &mut self.cached
                     && cached.screen.running()
                 {
@@ -764,8 +836,12 @@ impl ShellModel {
         if let Some(old) = &mut self.cached {
             old.screen.cancel();
         }
+        if let Some(old) = &mut self.uncertainty {
+            old.screen.cancel();
+        }
         self.session = session;
         self.cached = None;
+        self.uncertainty = None;
         self.warnings.clear();
         self.panel = false;
         if self.what_if.take().is_some() {
@@ -907,6 +983,11 @@ impl ShellModel {
         // A what-if result is not left on show, nor in the status bar, until a screen runs again on the household.
         if self.cached.as_ref().is_some_and(|c| c.what_if)
             && let Some(mut old) = self.cached.take()
+        {
+            old.screen.cancel();
+        }
+        if self.uncertainty.as_ref().is_some_and(|c| c.what_if)
+            && let Some(mut old) = self.uncertainty.take()
         {
             old.screen.cancel();
         }
@@ -1052,6 +1133,9 @@ impl ShellModel {
             .unwrap_or_default()
     }
 }
+
+/// The part of the Uncertainty run's key in the warnings store after its operation: an id, not text for people.
+const UNCERTAINTY_RUN: &str = "uncertainty";
 
 /// The part of a kept scenario's id after its base scenario's id: an id, not text for people.
 const KEPT_ID: &str = "what-if";

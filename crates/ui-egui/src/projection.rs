@@ -1,5 +1,6 @@
-//! The projection screen (docs/07 §11.2, §11.4): a scenario's assumptions as a form generated from the pack's fields,
-//! and the result as a chart, a year-by-year readout and the figures behind it, with the disclaimer (R18).
+//! The projection screen, which shows the Overview (docs/07 §11.2, §11.4): a scenario's pack decisions as a form
+//! generated from the pack's fields, and the result as [`crate::overview`] draws it, with the figures behind it and the
+//! disclaimer (R18).
 //!
 //! On its own, the screen holds a draft of the scenario's pack values. A committed edit runs `project` again with the
 //! draft as its `scenario_pack`; nothing is saved (docs/07 §9.1). In the shell it is hosted
@@ -9,27 +10,23 @@
 //! thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
 //! still going (§7.5 `RunControl`).
 
-use crate::i18n::{region, tr, tr_text, trf};
+use crate::i18n::{tr, tr_text, trf};
+use crate::overview::{self, Facts, OverviewModel};
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::{Picture, PictureSize, Progress, Shade, Text};
+use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
-use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
-use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::text::NumberField;
-use craft::ui::value_drag::Slider;
-use retirecraft_charts::{Band, ChartStyle, Fan, FanColours};
-use retirecraft_money::{Currency, Money, Style};
 use retirecraft_ops::project::{
-    Args, BandOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, LaterYears, Method, MonteCarloOut, Output, PeriodOut,
-    RunControl, TaxYear, TextOut, WarningOut,
+    Args, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, FiguresOut, LaterYears, Method, Output, PeriodOut, RunControl,
+    TaxYear, TextOut, WarningOut,
 };
 use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
@@ -44,7 +41,7 @@ use std::time::Duration;
 const STOPPED: &str = "stopped";
 
 /// How often the window redraws while a run is going, to show its progress.
-const PROGRESS_REPAINT: Duration = Duration::from_millis(100);
+pub(crate) const PROGRESS_REPAINT: Duration = Duration::from_millis(100);
 
 /// Why the last run gave no result: the operation's stable code, and each problem with its path.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,7 +59,8 @@ pub struct Failure {
 }
 
 impl Failure {
-    fn of(error: &OpError) -> Failure {
+    /// The failure an operation's error gives.
+    pub fn of(error: &OpError) -> Failure {
         let edit = match error {
             OpError::InEdit { index, op, .. } | OpError::NotAnEdit { index, op, .. } => Some((*index, op.clone())),
             _ => None,
@@ -98,9 +96,9 @@ struct Job {
     what_if: bool,
 }
 
-/// The one request `project`, or `what_if` with `edits`, takes from this screen, as the registry's JSON, as the CLI and
-/// MCP send it (P7).
-fn call(
+/// The one request `project`, or `what_if` with `edits`, takes from a results screen, as the registry's JSON, as the CLI
+/// and MCP send it (P7).
+pub(crate) fn call(
     session: &Session,
     args: &Args,
     edits: Option<&[Value]>,
@@ -129,20 +127,23 @@ pub fn read_what_if(result: Value) -> Result<Output, OpError> {
     fields.remove("changed");
     fields.insert("warnings".to_owned(), Value::Array(Vec::new()));
     let mut output: Output = read(Value::Object(fields))?;
-    output.warnings = warnings
-        .into_iter()
-        .map(|warning| WarningOut {
-            tax_year: warning
-                .period
-                .and_then(|period| output.periods.get(period))
-                .map(|p| TaxYear { tax_year: p.tax_year, label: p.label.clone() }),
-            person: warning.person,
-            account: warning.account,
-            data: warning.data.unwrap_or(Value::String(warning.message)),
-            code: warning.code,
-        })
-        .collect();
+    output.warnings = warnings.into_iter().map(|warning| warning_out(warning, &output.periods)).collect();
     Ok(output)
+}
+
+/// A warning in the shape every ops result shares, as `project`'s: its period by its tax year. A warning with no period
+/// and no data carries its message.
+pub fn warning_out(warning: OpWarningOut, periods: &[PeriodOut]) -> WarningOut {
+    WarningOut {
+        tax_year: warning
+            .period
+            .and_then(|period| periods.get(period))
+            .map(|p| TaxYear { tax_year: p.tax_year, label: p.label.clone() }),
+        person: warning.person,
+        account: warning.account,
+        data: warning.data.unwrap_or(Value::String(warning.message)),
+        code: warning.code,
+    }
 }
 
 /// The projection screen of one scenario of one household.
@@ -183,6 +184,12 @@ pub struct ProjectionScreen {
     hosted: bool,
     /// The commands committed edits made, for the shell to take.
     commits: Vec<(&'static str, Value)>,
+    /// What the Overview reads besides the run: the household's people and assumptions, the timeline, the milestones.
+    facts: Option<Facts>,
+    /// Whether the fan shows as a table.
+    table: bool,
+    /// The warnings panel was asked for, for the shell to open.
+    wants_panel: bool,
 }
 
 impl ProjectionScreen {
@@ -224,6 +231,9 @@ impl ProjectionScreen {
             shown_what_if: false,
             hosted,
             commits: Vec::new(),
+            facts: None,
+            table: false,
+            wants_panel: false,
         };
         screen.start(false);
         screen
@@ -250,6 +260,22 @@ impl ProjectionScreen {
     /// The result shown, if a run succeeded.
     pub fn output(&self) -> Option<&Output> {
         self.output.as_ref()
+    }
+
+    /// The Overview of the result shown, if a run succeeded: what the screen draws, as plain data.
+    pub fn overview(&self) -> Option<OverviewModel> {
+        let edited = self.shown_what_if || !self.draft.is_empty();
+        self.output.as_ref().map(|output| OverviewModel::of(output, self.facts.as_ref(), edited))
+    }
+
+    /// Whether the screen's "Show all warnings" was pressed since the last call, for the shell to open its panel.
+    pub fn take_panel_request(&mut self) -> bool {
+        std::mem::take(&mut self.wants_panel)
+    }
+
+    /// Shows the fan as a table, or as the chart: what the "Show as table" toggle does, for scripts and tests.
+    pub fn set_table(&mut self, on: bool) {
+        self.table = on;
     }
 
     /// Why the last run failed, if it did.
@@ -339,6 +365,10 @@ impl ProjectionScreen {
             old.control.cancel.store(true, Ordering::Relaxed);
         }
         self.announce_failure = false;
+        // The household's facts are read again, for an edit may have changed them; a draft changes only the run.
+        if self.draft.is_empty() {
+            self.facts = Facts::read(&self.session, &self.household, &self.scenario).ok();
+        }
         let scenario_pack = (!self.draft.is_empty()).then(|| self.merged(self.draft.clone()));
         // `what_if` takes a draft of the pack as a `set_scenario_pack` edit, after the shell's.
         let edits: Option<Vec<Value>> = self.edits.clone().map(|mut edits| {
@@ -455,16 +485,17 @@ impl ProjectionScreen {
         }
     }
 
-    /// Shows the screen.
+    /// Shows the screen: the Overview of the result, the form of the pack's decisions among its cards.
     pub fn show(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
         let progress = self.job.as_ref().map(|job| (job.control.progress.load(Ordering::Relaxed), job.paths));
+        let model = self.overview();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
             // The body may run twice in a pass, measuring and then real: the edits are each run's own.
             let mut edits: Vec<(String, Value)> = Vec::new();
+            let mut panel = false;
             if let Some(output) = &self.output {
                 heading(ui, output, self.shown_what_if);
-                form(ui, output, &self.draft, &mut self.inputs, &mut edits);
             }
             if let Some((done, paths)) = progress {
                 running(ui, done, paths);
@@ -472,13 +503,24 @@ impl ProjectionScreen {
             if let Some(failure) = &self.failure {
                 failure_notice(ui, failure);
             }
-            if let Some(output) = &self.output {
-                result(ui, output, &mut self.selected);
+            if let (Some(output), Some(model)) = (&self.output, &model) {
+                // One column: a chart that fills its width is drawn whole only outside a grid's cells.
+                Stack::new().gap(Gap::Section).show(ui, |ui, _| {
+                    // The choices first, as #171 put them, then what they give.
+                    form(ui, output, &self.draft, &mut self.inputs, &mut edits);
+                    overview::show_gauge(ui, model.gauge.as_ref(), progress.is_some());
+                    overview::show_fan(ui, output, &mut self.selected, &mut self.table);
+                    overview::show_key_dates(ui, model);
+                    panel = overview::show_top_warnings(ui, model);
+                    overview::show_assumptions(ui, model);
+                });
+                figures_and_disclaimer(ui, &output.figures, &output.disclaimer);
             }
-            edits
+            (edits, panel)
         });
         // The real run's edits, once, after it (`Inner::settle`).
-        let edits = shown.settle(|_, edits| std::mem::take(edits)).unwrap_or_default();
+        let (edits, panel) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
+        self.wants_panel |= panel;
         if edits.is_empty() {
             return;
         }
@@ -509,13 +551,6 @@ fn running(ui: &mut Ui, done: u32, paths: u32) {
     Progress::new(share as f32).label(tr("Projection progress")).show(ui);
 }
 
-/// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%; a share above
-/// none that rounds down to 0 reads as "less than 1%", not as none.
-fn percent(share: f64) -> String {
-    let whole = (share * 100.0).floor().clamp(0.0, 100.0) as u32;
-    if whole == 0 && share > 0.0 { tr("less than 1%").to_owned() } else { trf("{n}%", &[("n", &whole.to_string())]) }
-}
-
 /// The household and the scenario, with what kind of result this is.
 fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
     Text::new(trf(
@@ -534,33 +569,13 @@ fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
         )
         .show(ui);
     }
-    match (&output.method, &output.monte_carlo) {
-        (Method::MonteCarlo, Some(mc)) => monte_carlo_notice(ui, mc),
-        _ => {
-            Notice::new(
-                Tone::Info,
-                tr("This is one path at the scenario's own assumptions: it shows no spread and no chance of any outcome."),
-            )
-            .show(ui);
-        }
+    if output.method == Method::Deterministic {
+        Notice::new(
+            Tone::Info,
+            tr("This is one path at the scenario's own assumptions: it shows no spread and no chance of any outcome."),
+        )
+        .show(ui);
     }
-}
-
-/// What the simulated paths came to, as outcomes: it ranks nothing and recommends nothing (R17).
-fn monte_carlo_notice(ui: &mut Ui, mc: &MonteCarloOut) {
-    let mut text = trf(
-        "{share} of {paths} simulated paths last to the end of the plan.",
-        &[("share", &percent(mc.success_rate)), ("paths", &mc.paths.to_string())],
-    );
-    // With a spending rule, even no cut is a finding; without one, "0% cut" would only puzzle.
-    if let Some(cut) = mc.cut_share.filter(|share| mc.spending_rule || *share > 0.0) {
-        text.push(' ');
-        text.push_str(&trf(
-            "In {share} of those, the scenario's spending rule cut spending at least once.",
-            &[("share", &percent(cut))],
-        ));
-    }
-    Notice::new(Tone::Info, text).show(ui);
 }
 
 /// The value a pack field has: the draft's, else the result's.
@@ -600,7 +615,7 @@ fn form(
     if output.scenario_fields.is_empty() {
         return;
     }
-    Text::new(tr("Assumptions")).role(TypeRole::Heading).show(ui);
+    Text::new(tr("The scenario's choices under the pack")).role(TypeRole::BodyStrong).show(ui);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for field in output.scenario_fields.iter().filter(|f| shown(f, output, draft)) {
             field_control(ui, field, current(&field.name, output, draft), inputs, edits);
@@ -708,74 +723,6 @@ pub fn what_if_refusal(index: usize, op: &str, failure: &Failure) -> String {
     )
 }
 
-/// Writes money in the result's currency for the region in use.
-fn money(output: &Output, amount: f64, style: Style) -> String {
-    match Currency::from_code(&output.currency).ok().and_then(|c| Money::format(amount, c, &region(), style).ok()) {
-        Some(text) => text,
-        None => format!("{amount:.0} {}", output.currency),
-    }
-}
-
-/// What a screen reader hears for one period, and what the year slider says: the deterministic path's figures, then
-/// where the simulated paths are that year.
-fn point_text(output: &Output, period: &PeriodOut, band: Option<&BandOut>) -> String {
-    let ages: Vec<String> = period.ages.iter().map(u16::to_string).collect();
-    let mut text = trf(
-        "Tax year {year}, age {age}. One path at the scenario's assumptions: net worth {net_worth}, income {income}, spending {spending}, tax {tax}.",
-        &[
-            ("year", &period.label),
-            ("age", &ages.join(", ")),
-            ("net_worth", &money(output, period.net_worth, Style::NoMinor)),
-            ("income", &money(output, period.income, Style::NoMinor)),
-            ("spending", &money(output, period.expenses, Style::NoMinor)),
-            ("tax", &money(output, period.taxes, Style::NoMinor)),
-        ],
-    );
-    if period.shortfall > 0.0 {
-        text.push(' ');
-        text.push_str(&trf("Shortfall {amount}.", &[("amount", &money(output, period.shortfall, Style::NoMinor))]));
-    }
-    if let Some(band) = band {
-        text.push(' ');
-        text.push_str(&trf(
-            "Simulated paths: net worth {p10} at the 10th percentile, {p50} at the median, {p90} at the 90th.",
-            &[
-                ("p10", &money(output, band.p10, Style::NoMinor)),
-                ("p50", &money(output, band.p50, Style::NoMinor)),
-                ("p90", &money(output, band.p90, Style::NoMinor)),
-            ],
-        ));
-    }
-    text
-}
-
-/// The chart's name: its visible heading, then what it shows in words, so a screen reader gets the picture's content
-/// (rule 21).
-fn chart_summary(heading: &str, output: &Output, first: &PeriodOut, last: &PeriodOut, bands: &[BandOut]) -> String {
-    let summary = match bands.last() {
-        Some(end) => trf(
-            "Chart from tax year {first} to {last}: bands for the middle 80% and middle 50% of simulated paths, their median, and one path at the scenario's assumptions. In tax year {last}, the 10th percentile is {p10}, the median {p50} and the 90th percentile {p90}.",
-            &[
-                ("first", &first.label),
-                ("last", &last.label),
-                ("p10", &money(output, end.p10, Style::NoMinor)),
-                ("p50", &money(output, end.p50, Style::NoMinor)),
-                ("p90", &money(output, end.p90, Style::NoMinor)),
-            ],
-        ),
-        None => trf(
-            "Chart of one path at the scenario's assumptions, from tax year {first} to {last}: {start} at the start and {end} at the end.",
-            &[
-                ("first", &first.label),
-                ("last", &last.label),
-                ("start", &money(output, first.net_worth, Style::NoMinor)),
-                ("end", &money(output, last.net_worth, Style::NoMinor)),
-            ],
-        ),
-    };
-    trf("{heading}: {summary}", &[("heading", heading), ("summary", &summary)])
-}
-
 /// How tax years after the last one with published figures get theirs (R18, P6).
 fn later_years_text(rule: LaterYears, last: &str) -> String {
     match rule {
@@ -794,92 +741,11 @@ pub fn disclaimer_text(disclaimer: &TextOut) -> String {
     }
 }
 
-/// The chart, the year slider, the summary, the figures and the disclaimer.
-fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
-    let labels: Vec<String> = output.periods.iter().map(|p| p.label.clone()).collect();
-    let path: Vec<f64> = output.periods.iter().map(|p| p.net_worth).collect();
-    let (Some(first), Some(last)) = (output.periods.first(), output.periods.last()) else {
-        Text::new(tr("The projection has no tax years.")).show(ui);
-        return;
-    };
-    let basis = if output.real { tr("in today's money") } else { tr("in the money of each year") };
-    let heading = trf("Net worth, {basis}", &[("basis", basis)]);
-    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
-
-    let bands_out: &[BandOut] = output.monte_carlo.as_ref().map_or(&[], |mc| mc.bands.as_slice());
-    // The outer band first: the middle 80% of paths, then the middle 50%.
-    let bands: Vec<Band> = if bands_out.is_empty() {
-        Vec::new()
-    } else {
-        vec![
-            Band { low: bands_out.iter().map(|b| b.p10).collect(), high: bands_out.iter().map(|b| b.p90).collect() },
-            Band { low: bands_out.iter().map(|b| b.p25).collect(), high: bands_out.iter().map(|b| b.p75).collect() },
-        ]
-    };
-    let median: Vec<f64> = bands_out.iter().map(|b| b.p50).collect();
-
-    let index = (selected.round().max(0.0) as usize).min(path.len().saturating_sub(1));
-    let axis = |v: f64| money(output, v, Style::Compact);
-    Picture::painter(
-        chart_summary(&heading, output, first, last, bands_out),
-        ThumbAspect::new(3, 1),
-        |cx: &ContentPainterCx<'_>, rect| {
-            // The shell body draws on the window's background, so the lines are picked to hold 3:1 there.
-            let style = ChartStyle::from_tokens(cx.style_cx().tokens);
-            let colours = FanColours::from_tokens(cx.style_cx().tokens);
-            let mut fan = Fan::new(&labels).line(&path);
-            if !bands.is_empty() {
-                fan = fan.bands(&bands).median(&median);
-            }
-            fan.paint(&cx.painter, rect, &style, &colours, &axis, Some(index));
-        },
-    )
-    .extent(PictureSize::Fill)
-    .show(ui);
-    // What each mark is, in words, so colour is not the only signal (rule 21).
-    let key = if bands.is_empty() {
-        tr("The line is the one path at the scenario's own assumptions.")
-    } else {
-        tr(
-            "Shaded bands: the outer band holds the middle 80% of simulated paths, the inner band the middle 50%. Solid line: their median. Dashed line: one path at the scenario's own assumptions.",
-        )
-    };
-    Text::new(key).shade(Shade::Muted).show(ui);
-
-    let current = output.periods.get(index).map(|p| point_text(output, p, bands_out.get(index))).unwrap_or_default();
-    let top = path.len().saturating_sub(1) as f64;
-    Field::new(tr("Tax year")).show(ui, |ui, _| {
-        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
-    });
-    Text::new(current).show(ui);
-
-    match &output.summary.first_shortfall {
-        Some(year) => Text::new(trf(
-            "On the path at the scenario's assumptions, spending can't be paid in full from tax year {year}.",
-            &[("year", &year.label)],
-        )),
-        None => Text::new(tr("On the path at the scenario's assumptions, spending is paid in full in every tax year.")),
-    }
-    .show(ui);
-    Text::new(trf(
-        "Tax over the whole plan on that path: {amount}.",
-        &[("amount", &money(output, output.summary.total_tax, Style::NoMinor))],
-    ))
-    .show(ui);
-
-    for warning in &output.warnings {
-        let year = warning.tax_year.as_ref().map(|y| y.label.as_str()).unwrap_or_default();
-        let text = match warning.code.as_str() {
-            "depleted" => trf("On that path, the savings run out in tax year {year}.", &[("year", year)]),
-            code if year.is_empty() => trf("Warning: {code}", &[("code", code)]),
-            code => trf("Warning: {code}, tax year {year}", &[("code", code), ("year", year)]),
-        };
-        Notice::new(Tone::Warn, text).show(ui);
-    }
-
-    // The figures the result rests on, with their tax years and sources (R18).
+/// The figures a result rests on, with their tax years and sources, and the disclaimer (R18): every results screen
+/// shows them.
+pub fn figures_and_disclaimer(ui: &mut Ui, figures: &FiguresOut, disclaimer: &TextOut) {
     Text::new(tr("Figures used")).role(TypeRole::Heading).show(ui);
-    for year in &output.figures.years {
+    for year in &figures.years {
         let sources: Vec<String> = year.sources.iter().map(|s| format!("{}, {}", s.document, s.section)).collect();
         Text::new(trf(
             "Tax year {year}, revision {revision}: {sources}",
@@ -887,11 +753,11 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
         ))
         .show(ui);
     }
-    if let Some(later) = &output.figures.later_years {
+    if let Some(later) = &figures.later_years {
         Text::new(later_years_text(later.rule, &later.last.label)).show(ui);
     }
-    if output.figures.edited {
+    if figures.edited {
         Text::new(tr("Some of these figures were changed by you.")).show(ui);
     }
-    Text::new(disclaimer_text(&output.disclaimer)).shade(Shade::Muted).show(ui);
+    Text::new(disclaimer_text(disclaimer)).shade(Shade::Muted).show(ui);
 }

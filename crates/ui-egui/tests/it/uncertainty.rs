@@ -1,0 +1,134 @@
+//! The Uncertainty screen on a UK household: its view model run headless (docs/07 §11.7 C11), and what a keyboard and
+//! a screen reader reach in it (C9, rule 21).
+
+use crate::uk::{self, scrolled};
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::analysis::MONTE_CARLO;
+use retirecraft_ops::project::MAX_PATHS;
+use retirecraft_ops::{Session, sample};
+use retirecraft_ui::UncertaintyScreen;
+use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::shell::results::read;
+use retirecraft_ui::uncertainty::MonteCarloOut;
+use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Living costs the UK household's savings can't always carry, so some simulated paths run short.
+const STRETCHED: f64 = 48_000.0;
+
+fn screen(session: Session, paths: u32) -> UncertaintyScreen {
+    set_lang(craft::i18n::Lang::EN);
+    let mut screen = UncertaintyScreen::new(session, uk::ID, sample::SCENARIO, None);
+    screen.set_paths(paths);
+    screen.wait();
+    screen
+}
+
+#[test]
+fn the_depletion_histogram_adds_up_to_the_paths_that_ran_short() {
+    let session = uk::session(Some(STRETCHED));
+    let screen = screen(session.clone(), 200);
+    let Some(model) = screen.model() else { panic!("the run lands: {:?}", screen.failure()) };
+    let Some(depletion) = model.depletion else { panic!("monte_carlo gives the diagnostics") };
+    assert!(depletion.failed > 0, "the stretched household has paths that run short");
+    let binned: u32 = depletion.bins.iter().map(|b| b.paths).sum();
+    assert_eq!(binned, depletion.failed, "each path that ran short is in one bin");
+    assert_eq!(depletion.early + depletion.late, depletion.failed, "and is early or late");
+    assert!((0.0..=1.0).contains(&model.gauge.success_rate));
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": 200 });
+    let ops = retirecraft_ops::call(&session, MONTE_CARLO, args).and_then(read::<MonteCarloOut>).ok();
+    assert_eq!(Some(model.gauge.success_rate), ops.map(|o| o.result.success_rate), "the screen's rate is the op's");
+}
+
+#[test]
+fn a_cancelled_run_leaves_the_previous_result_shown() {
+    let mut screen = screen(uk::session(Some(STRETCHED)), 100);
+    let before = screen.model();
+    assert!(before.is_some(), "a first result");
+    // The longest run there is, cancelled at once: it can't finish first.
+    screen.set_paths(MAX_PATHS);
+    assert!(screen.running());
+    screen.cancel();
+    screen.wait();
+    assert!(screen.cancelled(), "the run says it was cancelled");
+    assert!(screen.failure().is_none(), "which is not a failure");
+    assert_eq!(screen.model(), before, "and the result before it stays shown");
+}
+
+// The view: names, roles and the keyboard (C9).
+
+fn window() -> (Fixture, Rc<RefCell<UncertaintyScreen>>) {
+    let screen = Rc::new(RefCell::new(screen(uk::session(Some(STRETCHED)), 200)));
+    let shown = screen.clone();
+    let mut fixture = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    fixture.window(vec2(1280.0, 1400.0)).idle(4);
+    (fixture, screen)
+}
+
+fn names(fixture: &Fixture, role: AccessRole) -> Vec<String> {
+    let tree = fixture.tree();
+    tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+}
+
+#[test]
+fn the_screen_names_its_charts_and_tables_and_says_what_is_not_built() {
+    let (window, _) = window();
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let images = names(&window, AccessRole::Image);
+    assert!(images.iter().any(|n| n.starts_with("When the paths that ran short") && n.contains("paths")), "{images:?}");
+    let tables = names(&window, AccessRole::Table);
+    assert!(tables.iter().any(|n| n.starts_with("Net worth at key ages, in")), "real or nominal is said: {tables:?}");
+    let labels = names(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l.contains("Back-test cohorts are not built")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("stress-test editor is not built")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("not advice")), "the not-advice line (R18)");
+}
+
+#[test]
+fn the_keyboard_steps_the_histogram_and_each_step_is_spoken() {
+    let (mut window, _) = window();
+    let focused = |window: &Fixture| {
+        let tree = window.tree();
+        (tree.name_of(tree.focused_key()).map(str::to_owned), tree.value_of(tree.focused_key()).map(str::to_owned))
+    };
+    for _ in 0..12 {
+        window.key(Key::Tab, Modifiers::NONE);
+        if focused(&window).0.is_some_and(|n| n.starts_with("Tax year of the first shortfall")) {
+            break;
+        }
+    }
+    let (name, before) = focused(&window);
+    assert!(name.is_some_and(|n| n.starts_with("Tax year of the first shortfall")), "Tab reaches the slider");
+    assert!(before.as_deref().is_some_and(|v| v.contains("paths that ran short")), "{before:?}");
+    window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    assert_ne!(focused(&window).1, before, "a step to the next tax year changes what is spoken");
+}
+
+#[test]
+fn a_finished_run_is_announced() {
+    let screen = Rc::new(RefCell::new({
+        set_lang(craft::i18n::Lang::EN);
+        let mut s = UncertaintyScreen::new(uk::session(None), uk::ID, sample::SCENARIO, None);
+        s.set_paths(50);
+        s
+    }));
+    let shown = screen.clone();
+    let mut window = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    window.window(vec2(1280.0, 1400.0));
+    let mut said = Vec::new();
+    for _ in 0..1000 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+        if !screen.borrow().running() && screen.borrow().runs() > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(said.iter().any(|s| s.starts_with("Simulated paths finished")), "{said:?}");
+}

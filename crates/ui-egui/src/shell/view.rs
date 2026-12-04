@@ -495,6 +495,15 @@ impl Shell {
             View::Overview => {
                 if let Some(screen) = self.model.projection() {
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
+                    // "Show all warnings" on the Overview opens the panel.
+                    if screen.take_panel_request() {
+                        drawn.intents.push(Intent::SetPanel(true));
+                    }
+                }
+            }
+            View::Uncertainty => {
+                if let Some(screen) = self.model.uncertainty() {
+                    Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
                 }
             }
             other => placeholder(ui, other),

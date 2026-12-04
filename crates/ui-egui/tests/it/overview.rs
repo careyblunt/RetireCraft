@@ -1,0 +1,179 @@
+//! The Overview screen on a UK household: its view model run headless (docs/07 §11.7 C11), and what a keyboard and a
+//! screen reader reach in it (C9, rule 21).
+
+use crate::uk::{self, scrolled};
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::analysis::MONTE_CARLO;
+use retirecraft_ops::project::{self, Output};
+use retirecraft_ops::{Session, households, sample, scenarios, what_if};
+use retirecraft_ui::ProjectionScreen;
+use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::projection::read_what_if;
+use retirecraft_ui::shell::results::read;
+use retirecraft_ui::shell::{Intent, ShellModel, Source};
+use retirecraft_ui::uncertainty::MonteCarloOut;
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The Overview of the UK household, its first run landed.
+fn screen(session: Session) -> ProjectionScreen {
+    set_lang(craft::i18n::Lang::EN);
+    let mut screen = ProjectionScreen::new(session, uk::ID, sample::SCENARIO);
+    screen.wait();
+    screen
+}
+
+/// The success rate `monte_carlo` gives for the UK household's scenario, run on its own.
+fn monte_carlo_rate(session: &Session) -> Option<f64> {
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO });
+    retirecraft_ops::call(session, MONTE_CARLO, args)
+        .and_then(read::<MonteCarloOut>)
+        .ok()
+        .map(|o| o.result.success_rate)
+}
+
+#[test]
+fn the_gauge_is_a_share_of_paths_and_matches_monte_carlo() {
+    let session = uk::session(None);
+    let screen = screen(session.clone());
+    let gauge = screen.overview().and_then(|m| m.gauge);
+    let Some(gauge) = gauge else { panic!("the first run lands with its simulated paths") };
+    assert!((0.0..=1.0).contains(&gauge.success_rate), "{}", gauge.success_rate);
+    assert_eq!(Some(gauge.success_rate), monte_carlo_rate(&session), "the gauge is monte_carlo's rate, same seed");
+}
+
+#[test]
+fn key_dates_are_in_date_order_and_carry_the_pack_s_milestones_and_the_retirement() {
+    let screen = screen(uk::session(None));
+    let Some(model) = screen.overview() else { panic!("a result") };
+    let months: Vec<_> = model.key_dates.iter().map(|d| d.month).collect();
+    assert!(months.windows(2).all(|w| w[0] <= w[1]), "in date order: {months:?}");
+    let texts: Vec<&str> = model.key_dates.iter().map(|d| d.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("State Pension age")), "the pack's milestone, in its words: {texts:?}");
+    assert!(texts.iter().any(|t| t.contains("retires")), "{texts:?}");
+    assert!(model.key_dates.iter().all(|d| !d.ages.is_empty()), "each date has the ages then");
+    assert!(!model.timeline_left_out);
+}
+
+/// Opens the stored UK household in a shell, in the what-if mode, with a held edit that lowers every return.
+fn what_if_shell() -> Result<(tempfile::TempDir, ShellModel, Vec<Value>), std::io::Error> {
+    set_lang(craft::i18n::Lang::EN);
+    let (dir, sessions) = uk::stored(None)?;
+    let mut model = ShellModel::new(sessions);
+    model.apply(Intent::Open(Source::Stored(uk::ID.to_owned())));
+    let got = retirecraft_ops::call(model.session(), households::GET_HOUSEHOLD, json!({ "household": uk::ID }));
+    let assumptions = got.ok().and_then(|g| g.pointer("/household/scenarios/0/assumptions").cloned());
+    let mut assumptions = assumptions.unwrap_or_default();
+    if let Some(returns) = assumptions.get_mut("returns").and_then(Value::as_object_mut) {
+        for rate in returns.values_mut() {
+            *rate = json!(rate.as_f64().unwrap_or_default() - 0.03);
+        }
+    }
+    model.apply(Intent::SetWhatIf(true));
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "assumptions": assumptions });
+    assert!(model.command(scenarios::SET_ASSUMPTIONS, args.clone()).is_ok(), "the edit is held");
+    let edits = vec![json!({ "op": scenarios::SET_ASSUMPTIONS, "args": args })];
+    Ok((dir, model, edits))
+}
+
+/// `what_if` with `edits` on the UK household, with `paths` paths, as the ops give it.
+fn what_if_output(session: &Session, edits: &[Value], paths: u32) -> Option<Output> {
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "edits": edits, "paths": paths });
+    retirecraft_ops::call(session, what_if::NAME, args).and_then(read_what_if).ok()
+}
+
+#[test]
+fn in_the_what_if_mode_the_overview_and_uncertainty_show_the_what_if_result() {
+    let Ok((_dir, mut model, edits)) = what_if_shell() else { panic!("a data folder") };
+    let Some(screen) = model.projection() else { panic!("Overview's screen") };
+    screen.set_paths(60);
+    screen.wait();
+    let shown = screen.output().cloned();
+    let overview = screen.overview();
+    let expected = what_if_output(model.session(), &edits, 60);
+    assert!(expected.is_some());
+    assert_eq!(shown, expected, "the Overview shows what_if's result");
+    let saved = retirecraft_ops::call(
+        model.session(),
+        project::NAME,
+        json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": 60 }),
+    )
+    .and_then(read::<Output>)
+    .ok();
+    assert_ne!(shown.map(|o| o.periods), saved.map(|o| o.periods), "which is not the household's as saved");
+    let Some(overview) = overview else { panic!("a result") };
+    assert!(overview.what_if && overview.timeline_left_out, "the dates of the saved household are not passed off");
+    assert_eq!(
+        overview.gauge.map(|g| g.success_rate),
+        expected.and_then(|o| o.monte_carlo).map(|mc| mc.success_rate),
+        "the gauge is the what-if's"
+    );
+
+    let Some(uncertainty) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    uncertainty.set_paths(60);
+    uncertainty.wait();
+    let Some(shown) = uncertainty.model() else { panic!("a result") };
+    let expected = what_if_output(model.session(), &edits, 60).and_then(|o| o.monte_carlo);
+    assert!(shown.what_if, "Uncertainty shows the what-if too");
+    assert_eq!(Some(shown.gauge.success_rate), expected.map(|mc| mc.success_rate));
+    assert!(shown.depletion.is_none(), "what_if gives no diagnostics, and none are made up");
+}
+
+// The view: names, roles and the keyboard (C9).
+
+fn window(session: Session) -> (Fixture, Rc<RefCell<ProjectionScreen>>) {
+    let screen = Rc::new(RefCell::new(screen(session)));
+    let shown = screen.clone();
+    let mut fixture = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    fixture.window(vec2(1280.0, 1400.0)).idle(4);
+    (fixture, screen)
+}
+
+fn names(fixture: &Fixture, role: AccessRole) -> Vec<String> {
+    let tree = fixture.tree();
+    tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+}
+
+#[test]
+fn the_uk_overview_names_every_part_and_the_runtime_finds_nothing_wrong() {
+    let (window, _) = window(uk::session(None));
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let images = names(&window, AccessRole::Image);
+    assert!(images.iter().any(|n| n.starts_with("Gauge: ") && n.contains('%')), "the gauge says its share: {images:?}");
+    let labels = names(&window, AccessRole::Label);
+    for heading in ["Simulated paths that last", "Key ages and dates", "Top warnings", "Assumptions used"] {
+        assert!(labels.iter().any(|l| l == heading), "{heading}: {labels:?}");
+    }
+    assert!(labels.iter().any(|l| l.contains("not advice")), "the not-advice line (R17, R18)");
+    assert!(labels.iter().any(|l| l.contains("Income Tax Act")), "the UK figures name their source");
+}
+
+#[test]
+fn the_keyboard_reaches_the_table_toggle_and_it_swaps_the_chart_for_a_table() {
+    let (mut window, _) = window(uk::session(None));
+    assert!(names(&window, AccessRole::Table).is_empty(), "the chart shows first");
+    let mut found = false;
+    for _ in 0..12 {
+        window.key(Key::Tab, Modifiers::NONE);
+        let tree = window.tree();
+        if tree.name_of(tree.focused_key()).is_some_and(|n| n.starts_with("Show as table")) {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "Tab reaches the toggle, and egui's focus is on it");
+    window.key(Key::Space, Modifiers::NONE).idle(3);
+    let tables = names(&window, AccessRole::Table);
+    assert!(tables.iter().any(|n| n.starts_with("Net worth, ")), "the fan's numbers as a table: {tables:?}");
+    assert!(!names(&window, AccessRole::Image).iter().any(|n| n.starts_with("Net worth")), "in place of the chart");
+    let tree = window.tree();
+    let toggle = tree.focused_key();
+    assert!(tree.name_of(toggle).is_some_and(|n| n.starts_with("Show as table")), "the focus stays on the toggle");
+    assert!(tree.toggled_of(toggle).is_some(), "which says whether it is on");
+    assert!(!window.by_role(Role::Node(AccessRole::Cell)).is_empty(), "each value is a cell");
+}
