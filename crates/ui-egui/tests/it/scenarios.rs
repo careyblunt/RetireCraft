@@ -184,9 +184,31 @@ fn a_comparison_started_before_an_edit_is_dropped_unseen() {
     assert!(run.landed().is_none() && run.runs() == 0, "its result is never shown");
 }
 
+#[test]
+fn cancel_stops_a_comparison_and_nothing_lands() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let model = screen(&shell);
+    // The paths make the run long enough to be cancelled while it runs.
+    let ask = CompareAsk { paths: true, ..model.ask().expect("two scenarios are compared") };
+    assert!(shell.compare(ask).is_some_and(|r| r.working()), "the comparison starts");
+    shell.apply(Intent::CancelRun);
+    assert!(wait_until(RUN_TIMEOUT, || {
+        shell.poll();
+        shell.compare_run().is_some_and(|r| !r.working())
+    }));
+    let run = shell.compare_run().expect("the run is kept");
+    assert!(run.cancelled() && run.landed().is_none(), "Cancel stopped it before it landed");
+}
+
 /// The shell over the England sample, showing the Scenarios screen, drawn until the comparison has landed.
 fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    window_after(|_| {})
+}
+
+/// [`window`], after `setup` has changed the shell first.
+fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
+    setup(&mut model);
     model.apply(Intent::Show(View::Scenarios));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
@@ -289,4 +311,57 @@ fn a_copy_with_no_name_is_announced_as_well_as_shown() {
     }
     assert!(window.by_label("Make the copy").is_some(), "the form stays open");
     assert!(said.iter().any(|s| s.contains("Give the new scenario a name")), "the problem is announced: {said:?}");
+}
+
+#[test]
+fn a_confirmed_delete_gives_the_focus_to_a_copy_button_still_drawn() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    tab_to(&mut window, "Delete Retire at 67");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let delete = window.by_label("Delete");
+    assert!(delete.is_some(), "the question's button says Delete");
+    if let Some(delete) = delete {
+        window.click(&delete).idle(4);
+    }
+    let names = control_names(&window);
+    assert!(names.iter().all(|n| !n.starts_with("Delete Retire at 67")), "the scenario is gone: {names:?}");
+    assert!(focused_name(&window).starts_with("Copy Retire at 60"), "the focus: {}", focused_name(&window));
+}
+
+#[test]
+fn removing_a_move_while_the_move_form_is_open_gives_the_focus_to_the_form() {
+    let (_dir, mut window, _shell) = window_after(|shell| {
+        let mut model = screen(shell);
+        model.apply(shell, ScenariosIntent::OpenMove);
+        let draft = MoveDraft { from: Some(Boundary::AtRetirement("ellis".to_owned())), region: "sct".to_owned() };
+        model.apply(shell, ScenariosIntent::EditMove(draft));
+        model.apply(shell, ScenariosIntent::AddMove);
+    })
+    .expect("the window opens");
+    tab_to(&mut window, "Add a move");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Region code"), "the form is open: {}", focused_name(&window));
+    let reached = tab_to(&mut window, "Remove the move");
+    assert!(focused_name(&window).starts_with("Remove the move"), "Tab reaches Remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let names = control_names(&window);
+    assert!(names.iter().all(|n| !n.starts_with("Remove the move")), "the move is gone: {names:?}");
+    assert!(focused_name(&window).starts_with("Region code"), "the focus: {}", focused_name(&window));
+}
+
+#[test]
+fn in_the_what_if_mode_the_screen_says_what_it_cannot_do_and_those_buttons_are_off() {
+    let (_dir, window, _shell) = window_after(|shell| shell.apply(Intent::SetWhatIf(true))).expect("the window opens");
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("no scenario can be deleted")), "the screen says so: {texts:?}");
+    let tree = window.tree();
+    let off = |start: &str| {
+        tree.with_role(Role::Node(AccessRole::Button))
+            .into_iter()
+            .find(|k| tree.name_of(*k).is_some_and(|n| n.starts_with(start)))
+            .map(|k| tree.is_disabled_key(k))
+    };
+    assert_eq!(off("Delete Retire at 60"), Some(true), "no scenario is deleted in the mode");
+    assert_eq!(off("Copy Retire at 67"), Some(true), "nor another scenario copied");
+    assert_eq!(off("Copy Retire at 60"), Some(false), "the scenario being tried is copied");
 }

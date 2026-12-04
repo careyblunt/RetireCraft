@@ -176,7 +176,13 @@ fn the_accounts_drawn_add_up_to_each_years_withdrawals() {
 
 /// The shell over the England sample, showing the Withdrawals screen, drawn until the Cash flow run has landed.
 fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    window_after(|_| {})
+}
+
+/// [`window`], after `setup` has changed the shell first.
+fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
+    setup(&mut model);
     model.apply(Intent::Show(View::Withdrawals));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
@@ -259,4 +265,41 @@ fn the_keyboard_opens_the_conversion_form_on_its_first_field() {
     assert!(focused_name(&window).starts_with("Cancel adding"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(focused_name(&window).starts_with("Add a conversion"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn removing_a_conversion_while_the_conversion_form_is_open_gives_the_focus_to_the_form() {
+    let (_dir, mut window, _shell) = window_after(|shell| {
+        let mut model = screen(shell);
+        model.apply(shell, WithdrawalsIntent::OpenConversion);
+        let draft = ConversionDraft {
+            from: Some("ellis-dc".to_owned()),
+            to: Some("ellis-cash".to_owned()),
+            amount: Some(5000.0),
+        };
+        model.apply(shell, WithdrawalsIntent::EditConversion(draft));
+        model.apply(shell, WithdrawalsIntent::AddConversion);
+    })
+    .expect("the window opens");
+    tab_to(&mut window, "Add a conversion");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Convert from"), "the form is open: {}", focused_name(&window));
+    let reached = tab_to(&mut window, "Remove conversion 1");
+    assert!(focused_name(&window).starts_with("Remove conversion 1"), "Tab reaches Remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let names = control_names(&window);
+    assert!(names.iter().all(|n| !n.starts_with("Remove conversion")), "the conversion is gone: {names:?}");
+    assert!(focused_name(&window).starts_with("Convert from"), "the focus: {}", focused_name(&window));
+}
+
+#[test]
+fn taking_an_account_out_of_a_phase_keeps_the_focus_in_that_phase() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    let reached = tab_to(&mut window, "Take ");
+    let name = focused_name(&window);
+    assert!(name.ends_with("out of phase 1"), "Tab reaches phase 1's first entry: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let names = control_names(&window);
+    assert!(!names.contains(&name), "the entry is gone: {names:?}");
+    assert!(focused_name(&window).starts_with("Phase 1: add to the order"), "the focus: {}", focused_name(&window));
 }
