@@ -5,7 +5,7 @@ use super::accounts::{AccountDraft, AccountsIntent, AccountsModel, BalanceDraft,
 use super::data::{AccountItem, Allocation, Role};
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field,
+    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
 };
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, month_text};
@@ -36,21 +36,24 @@ pub struct AccountsScreen {
     to_fixed: Option<String>,
 }
 
-/// The control the focus goes back to when a question or a form closes (C9).
+/// The control the focus goes back to when a question or a form closes, or goes to when the form opens (C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Back {
     /// The remove button of the item shown, or the add button when no item is left to show.
     Remove,
     /// The add button.
     Add,
+    /// The first field of the add form that has just opened.
+    Form,
 }
 
 impl Back {
     /// The control to focus among those a pass drew.
-    pub(super) fn target(self, remove: Option<Id>, add: Option<Id>) -> Option<Id> {
+    pub(super) fn target(self, remove: Option<Id>, add: Option<Id>, form: Option<Id>) -> Option<Id> {
         match self {
             Back::Remove => remove.or(add),
             Back::Add => add,
+            Back::Form => form,
         }
     }
 }
@@ -110,6 +113,8 @@ struct Settings {
     allocation: Option<Allocation>,
     fee: Option<f64>,
     pack: Vec<(String, Value)>,
+    /// The name field of a new account's draft, as drawn: the form's first field.
+    name_field: Option<Id>,
 }
 
 /// What the settings form shows: an account's, or a new account's draft.
@@ -142,10 +147,10 @@ fn settings_form(
     let kinds: Vec<Entry<String>> =
         model.kinds().iter().map(|k| Entry::new(k.id.clone(), model.kind_name(&k.id))).collect();
     let currency = model.currency().to_owned();
-    let name = if shape.existing {
-        required_text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name)
+    let (name, name_field) = if shape.existing {
+        (required_text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name), None)
     } else {
-        text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name)
+        text_field_at(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name)
     };
     let owner = choice(ui, tr("Owner"), shape.owner.to_owned(), &people);
     let kind = if shape.existing {
@@ -196,7 +201,7 @@ fn settings_form(
     let fee = number_field(ui, buffers, input).flatten();
     let fields = model.kind(shape.kind).map(|k| k.fields.clone()).unwrap_or_default();
     let pack = pack_form(ui, &field_key(prefix, 4), &fields, shape.pack, buffers, &currency);
-    Settings { name, owner, kind, allocation, fee, pack }
+    Settings { name, owner, kind, allocation, fee, pack, name_field }
 }
 
 impl AccountsScreen {
@@ -212,10 +217,13 @@ impl AccountsScreen {
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
-        // it, or to the add button when the item it was on is gone (C9).
-        if let Some(id) = self.focus_back.take().and_then(|back| back.target(drawn.remove_button, drawn.add_button)) {
+        // it, or to the add button when the item it was on is gone. The form opened last pass: the focus goes to its
+        // first field, since the add button that opened it is no longer drawn (C9).
+        let back = self.focus_back.take();
+        if let Some(id) = back.and_then(|back| back.target(drawn.remove_button, drawn.add_button, drawn.first_field)) {
             focus::request(&ctx, FocusTarget::Id(id));
         }
+        let opens_form = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::OpenAdd));
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CancelRemove | AccountsIntent::ConfirmRemove));
         let closes_form = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CloseAdd | AccountsIntent::Add));
@@ -227,6 +235,9 @@ impl AccountsScreen {
         }
         if closes_dialog {
             self.focus_back = Some(Back::Remove);
+        }
+        if opens_form && self.model.new_account().is_some() {
+            self.focus_back = Some(Back::Form);
         }
         if closes_form && self.model.new_account().is_none() {
             self.focus_back = Some(Back::Add);
@@ -346,7 +357,7 @@ impl AccountsScreen {
     fn add_form(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let Some(draft) = self.model.new_account().cloned() else { return };
         let (model, buffers) = (&self.model, &mut self.buffers);
-        let intents = form(ui, tr("New account"), |ui| {
+        let (intents, first) = form(ui, tr("New account"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let pack = Value::Object(draft.pack.clone());
@@ -360,6 +371,7 @@ impl AccountsScreen {
                 existing: false,
             };
             let settings = settings_form(ui, model, buffers, NEW, &shape, &mut false);
+            let first = settings.name_field;
             apply_to_draft(&mut next, settings);
             let currency = model.currency().to_owned();
             let key = field_key(NEW, 5);
@@ -392,9 +404,10 @@ impl AccountsScreen {
                     intents.push(AccountsIntent::CloseAdd);
                 }
             });
-            intents
+            (intents, first)
         });
         out.intents.extend(intents);
+        out.first_field = first;
     }
 
     fn detail(&mut self, ui: &mut Ui, shell: &ShellModel, account: &AccountItem, out: &mut Drawn) {
@@ -516,6 +529,8 @@ struct Drawn {
     intents: Vec<AccountsIntent>,
     add_button: Option<Id>,
     remove_button: Option<Id>,
+    /// The first field of the add form drawn.
+    first_field: Option<Id>,
 }
 
 /// Puts what the settings form committed into a new account's draft.
