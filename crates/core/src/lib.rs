@@ -37,7 +37,7 @@ pub mod validation;
 
 pub use debt::{DebtObservation, Liability, LiabilityKind, RateStep, Repayment};
 pub use figures::{
-    Citation, FigureId, FigureIndexing, FigureInfo, FigureOverrides, FigureValue, Figures, FiguresSource,
+    Citation, FigureId, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures, FiguresSource,
     FiguresTimeline, LaterYears, ScheduledChange, figures_timeline,
 };
 pub use grid::Period;

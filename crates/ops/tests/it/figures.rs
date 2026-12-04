@@ -1,6 +1,9 @@
 //! The figures group, import, the app group and the exports, through the registry (docs/07 §9.2). Each check is a
 //! relation (changed, restored, refused with a code), not a value we chose (rule 28).
 
+use std::collections::BTreeMap;
+
+use retirecraft_core::{FigureUnit, FigureValue};
 use retirecraft_ops::packs::{pack, packs};
 use retirecraft_ops::{OpError, Session, call, sample};
 use retirecraft_store::Store;
@@ -144,6 +147,111 @@ fn every_figure_of_every_pack_has_info_and_a_pack_that_holds_later_years_indexes
             }
         }
     }
+}
+
+/// The figure a scheduled change of pack `pack` sets, by its name in a year's data: a pack may prefix it with its id.
+fn scheduled_figure<'a>(pack: &str, figure: &'a str) -> &'a str {
+    figure.strip_prefix(pack).and_then(|rest| rest.strip_prefix('.')).unwrap_or(figure)
+}
+
+#[test]
+fn every_figure_of_every_pack_and_every_figure_a_scheduled_change_sets_has_a_label_no_other_figure_of_its_pack_has() {
+    let session = Session::without_store();
+    for jurisdiction in packs() {
+        let id = jurisdiction.id();
+        let source = jurisdiction.figures();
+        let shown = call(&session, "get_figures", json!({"pack": id})).unwrap();
+        let mut figures = BTreeMap::new();
+        for year in shown["years"].as_array().unwrap() {
+            for figure in year["built_in"].as_object().unwrap().keys() {
+                let info = &shown["info"][figure];
+                assert!(info["unit"].as_str().is_some_and(|u| !u.is_empty()), "{id}.{figure}: {info}");
+                figures.insert(figure.clone(), info["label"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        // get_figures gives info for every figure a scheduled change names, by the name the change gives (#224). The US
+        // pack prefixes those names with `us.`, which its figure_info does not know: #226 decides which form is right.
+        for change in shown["scheduled"].as_array().unwrap() {
+            let figure = change["figure"].as_str().unwrap();
+            let info = &shown["info"][figure];
+            if id == "us" && figure.starts_with("us.") {
+                assert!(shown["info"].as_object().unwrap().contains_key(figure), "{figure} has no info entry");
+                continue;
+            }
+            assert!(
+                info["label"].as_str().is_some_and(|l| !l.is_empty() && l != figure),
+                "{id}: scheduled {figure} has {info}"
+            );
+        }
+        for change in source.scheduled() {
+            let figure = scheduled_figure(id, &change.figure);
+            let Some(info) = source.figure_info(figure) else { panic!("{id}.{figure} is scheduled and has no info") };
+            figures.insert(figure.to_owned(), info.label);
+        }
+        let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+        for (figure, label) in &figures {
+            // A pack shows a figure it has no label for by its id, so the id is no label.
+            assert!(!label.trim().is_empty() && label != figure, "{id}.{figure} has no label");
+            assert_eq!(label.trim(), label, "{id}.{figure}");
+            if let Some(other) = seen.insert(label, figure) {
+                panic!("{id}.{figure} and {id}.{other} are both labelled {label:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_figures_unit_agrees_with_how_its_pack_reads_it_and_schedules_it() {
+    let (mut rates, mut amounts) = (0, 0);
+    for jurisdiction in packs() {
+        let id = jurisdiction.id();
+        let source = jurisdiction.figures();
+        let shown = call(&Session::without_store(), "get_figures", json!({"pack": id})).unwrap();
+        for year in shown["years"].as_array().unwrap() {
+            let tax_year = &year["tax_year"];
+            for (figure, value) in year["built_in"].as_object().unwrap() {
+                let info = &shown["info"][figure];
+                // A value a rate can't be and an amount of money can: the pack must refuse it for a rate and take it for
+                // money.
+                let set = |v: f64| {
+                    call(
+                        &Session::without_store(),
+                        "set_figures",
+                        json!({"pack": id, "tax_year": tax_year, "figures": {figure: v}}),
+                    )
+                };
+                let editable = info["editable"] == true;
+                match info["unit"].as_str().unwrap() {
+                    "rate" => {
+                        rates += 1;
+                        assert!(value.as_f64().is_some_and(|r| (0.0..=1.0).contains(&r)), "{id}.{figure}: {value}");
+                        assert!(!editable || set(1.5).is_err(), "{id}.{figure} is a rate and took 1.5");
+                    }
+                    "money" => {
+                        amounts += 1;
+                        assert!(value.as_f64().is_some_and(|a| a >= 0.0), "{id}.{figure}: {value}");
+                        if editable {
+                            assert!(set(value.as_f64().unwrap() + 1.5).is_ok(), "{id}.{figure} is money and refused");
+                        }
+                    }
+                    "rate_schedule" => assert!(value.is_array(), "{id}.{figure}: {value}"),
+                    unit => assert!(value.is_number(), "{id}.{figure} is {unit}: {value}"),
+                }
+            }
+        }
+        for change in source.scheduled() {
+            let figure = scheduled_figure(id, &change.figure);
+            let unit = source.figure_info(figure).map(|i| i.unit);
+            let expected = match change.value {
+                FigureValue::Amount(_) => FigureUnit::Money,
+                FigureValue::Rate(_) => FigureUnit::Rate,
+                FigureValue::Age { .. } => FigureUnit::Age,
+                FigureValue::Date(_) => panic!("{id}.{figure}: no pack schedules a month yet"),
+            };
+            assert_eq!(unit, Some(expected), "{id}.{figure} is scheduled as {:?}", change.value);
+        }
+    }
+    assert!(rates > 0 && amounts > 0, "the packs have rates ({rates}) and amounts ({amounts})");
 }
 
 #[test]

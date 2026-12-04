@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use retirecraft_core::{
-    Citation, Date, FigureIndexing, FigureInfo, FigureOverrides, Figures, FiguresSource, Issue, LaterYears, PackData,
-    ScheduledChange, Warning,
+    Citation, Date, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, Figures, FiguresSource, Issue, LaterYears,
+    PackData, ScheduledChange, Warning,
 };
 use serde_json::{Value, json};
 
@@ -149,9 +149,14 @@ impl FiguresSource for FlatFigures {
         LaterYears::Held
     }
 
-    /// The one figure, `zero_rate_band`, is held like every later year, and the user may change it
-    /// (#117).
+    /// The one figure, `zero_rate_band`, an amount of money, is held like every later year, and the
+    /// user may change it (#117, #224).
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
-        (id == ZERO_RATE_BAND).then_some(FigureInfo { indexing: FigureIndexing::Held, editable: true })
+        (id == ZERO_RATE_BAND).then(|| FigureInfo {
+            label: "Zero-rate band".to_owned(),
+            unit: FigureUnit::Money,
+            indexing: FigureIndexing::Held,
+            editable: true,
+        })
     }
 }

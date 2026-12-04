@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 use retirecraft_core::model::price_level::{PriceCurve, index_to};
 use retirecraft_core::{
-    Citation, FigureIndexing, FigureInfo, FigureOverrides, FigureValue, Figures, FiguresSource, FiguresTimeline, Issue,
-    LaterYears, PackData, ScheduledChange, Warning,
+    Citation, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures, FiguresSource,
+    FiguresTimeline, Issue, LaterYears, PackData, ScheduledChange, Warning,
 };
 use serde_json::{Map, Value, json};
 
@@ -66,9 +66,11 @@ pub enum Indexing {
 pub const PRICES_INDEX: &str = "prices";
 
 impl FigureSpec {
-    /// What [`FigureInfo`] says of this figure (#117). A rate is never indexed, whatever its
-    /// indexing says; a fixed figure is held. Every figure the pack holds may be changed by the
-    /// user, a scaled one included: the multiple sets it only in later years.
+    /// What [`FigureInfo`] says of this figure (#117, #224): its [`label`], its [`unit`](Self::unit),
+    /// and how it moves. A rate is never indexed, whatever its indexing says; a fixed figure is
+    /// held. Every figure the pack holds may be changed by the user, a scaled one included: the
+    /// multiple sets it only in later years. How it moves and whether it is editable never depend
+    /// on the label: a figure with no label is shown by its name, which the ops label test refuses.
     pub fn info(&self) -> FigureInfo {
         let indexing = match self.indexing {
             _ if self.kind == Kind::Rate => FigureIndexing::Held,
@@ -76,8 +78,91 @@ impl FigureSpec {
             Indexing::Fixed => FigureIndexing::Held,
             Indexing::Scaled { of, by } => FigureIndexing::Scaled { of: of.to_owned(), factor: by },
         };
-        FigureInfo { indexing, editable: true }
+        let label = label(self.name).unwrap_or(self.name).to_owned();
+        FigureInfo { label, unit: self.unit(), indexing, editable: true }
     }
+
+    /// What its value measures (#224): an amount is money, except the tax year California's
+    /// published phase-out starts are for, which the pack reads as a plain amount; a rate is a rate;
+    /// a rate schedule is one.
+    pub fn unit(&self) -> FigureUnit {
+        match self.kind {
+            Kind::Amount if self.name == state_figures::CA_PHASEOUT_PUBLISHED_YEAR => FigureUnit::TaxYear,
+            Kind::Amount => FigureUnit::Money,
+            Kind::Rate => FigureUnit::Rate,
+            Kind::Brackets => FigureUnit::RateSchedule,
+        }
+    }
+}
+
+/// The label of the federal figure `name`, else of the state figure: its English, which is its
+/// translation key (rule 16), in us.md's words (#224).
+pub fn label(name: &str) -> Option<&'static str> {
+    Some(match name {
+        // us.md §3.2–§3.7.
+        BRACKETS_JOINT => "Tax brackets, joint",
+        BRACKETS_SINGLE => "Tax brackets, single",
+        STANDARD_DEDUCTION_JOINT => "Standard deduction, joint",
+        STANDARD_DEDUCTION_SINGLE => "Standard deduction, single",
+        AGE_ADDITION_MARRIED => "Additional standard deduction for age, married",
+        AGE_ADDITION_UNMARRIED => "Additional standard deduction for age, unmarried",
+        GAINS_ZERO_TOP_JOINT => "Top of the 0% capital gains rate, joint",
+        GAINS_ZERO_TOP_SINGLE => "Top of the 0% capital gains rate, single",
+        GAINS_FIFTEEN_TOP_JOINT => "Top of the 15% capital gains rate, joint",
+        GAINS_FIFTEEN_TOP_SINGLE => "Top of the 15% capital gains rate, single",
+        SENIOR_DEDUCTION => "Deduction for seniors",
+        SENIOR_PHASEOUT_RATE => "Deduction for seniors, phase-out rate",
+        SENIOR_PHASEOUT_SINGLE => "Deduction for seniors, phase-out start, single",
+        SENIOR_PHASEOUT_JOINT => "Deduction for seniors, phase-out start, joint",
+        NIIT_RATE => "Net investment income tax rate",
+        NIIT_THRESHOLD_JOINT => "Net investment income tax threshold, joint",
+        NIIT_THRESHOLD_SINGLE => "Net investment income tax threshold, single",
+        // us.md §11.4, §12.7, §13.1, §13.2.
+        HOME_EXCLUSION_SINGLE => "Home sale gain exclusion, single",
+        HOME_EXCLUSION_JOINT => "Home sale gain exclusion, joint",
+        CAPITAL_LOSS_LIMIT => "Capital loss allowed against other income",
+        SS_BASE_SINGLE => "Social Security base amount, single",
+        SS_ADJUSTED_BASE_SINGLE => "Social Security adjusted base amount, single",
+        SS_BASE_JOINT => "Social Security base amount, joint",
+        SS_ADJUSTED_BASE_JOINT => "Social Security adjusted base amount, joint",
+        IRA_PHASEOUT_FLOOR => "Smallest IRA limit after a phase-out",
+        // us.md §11.1, §11.2.
+        "elective_deferral_limit" => "Elective deferral limit",
+        "deferral_limit_457b" => "Governmental 457(b) deferral limit",
+        "catch_up_50" => "Catch-up, age 50 or over",
+        "catch_up_60_63" => "Catch-up, reaching 60 to 63 in the year",
+        "roth_catch_up_wage_threshold" => "Roth catch-up wage threshold",
+        "compensation_limit" => "Compensation a plan may count",
+        "annual_additions_limit" => "Annual additions limit",
+        // us.md §11.4.
+        "ira_limit" => "IRA contribution limit",
+        "ira_catch_up" => "IRA catch-up, age 50 or over",
+        "ira_deduction_phaseout_single_from" => "IRA deduction phase-out start, single",
+        "ira_deduction_phaseout_single_to" => "IRA deduction phase-out end, single",
+        "ira_deduction_phaseout_joint_from" => "IRA deduction phase-out start, joint",
+        "ira_deduction_phaseout_joint_to" => "IRA deduction phase-out end, joint",
+        "ira_deduction_phaseout_spouse_from" => "IRA deduction phase-out start, spouse in a plan",
+        "ira_deduction_phaseout_spouse_to" => "IRA deduction phase-out end, spouse in a plan",
+        "roth_ira_phaseout_single_from" => "Roth IRA phase-out start, single",
+        "roth_ira_phaseout_single_to" => "Roth IRA phase-out end, single",
+        "roth_ira_phaseout_joint_from" => "Roth IRA phase-out start, joint",
+        "roth_ira_phaseout_joint_to" => "Roth IRA phase-out end, joint",
+        // us.md §11.5.
+        "simple_deferral_limit" => "SIMPLE IRA deferral limit",
+        "simple_deferral_limit_higher" => "SIMPLE IRA deferral limit, higher-limit plans",
+        "simple_catch_up_50" => "SIMPLE IRA catch-up, age 50 or over",
+        "simple_catch_up_60_63" => "SIMPLE IRA catch-up, reaching 60 to 63 in the year",
+        "simple_catch_up_higher" => "SIMPLE IRA catch-up, higher-limit plans",
+        // us.md §11.6.
+        "hsa_self_only" => "HSA limit, self-only coverage",
+        "hsa_family" => "HSA limit, family coverage",
+        "hsa_catch_up_55" => "HSA catch-up, age 55 or over",
+        "hdhp_min_deductible_self_only" => "High-deductible plan minimum deductible, self-only",
+        "hdhp_min_deductible_family" => "High-deductible plan minimum deductible, family",
+        "hdhp_out_of_pocket_self_only" => "High-deductible plan out-of-pocket maximum, self-only",
+        "hdhp_out_of_pocket_family" => "High-deductible plan out-of-pocket maximum, family",
+        _ => return state_figures::label(name),
+    })
 }
 
 /// What kind of value a figure is.
@@ -854,7 +939,7 @@ impl FiguresSource for UsFigures {
     }
 
     /// From [`FIGURES`] and the state figures: each figure's spec, as [`FigureSpec::info`] reads it
-    /// (#117).
+    /// (#117, #224).
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
         spec(id).map(FigureSpec::info)
     }
