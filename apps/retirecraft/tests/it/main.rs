@@ -1,5 +1,6 @@
 //! The integration tests of the desktop app: one binary (AGENTS.md rule 30).
 
+mod formats;
 mod i18n_scan;
 mod language;
 mod launch;
