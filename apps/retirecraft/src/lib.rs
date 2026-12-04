@@ -1,5 +1,5 @@
-//! RetireCraft desktop app: the craft-ui shell around the start view and the projection screen, with the translation
-//! system and the settings wired from the start (docs/07 §11, §12). The CLI and the MCP server live in `retirecraft-cli`.
+//! RetireCraft desktop app: the app shell of `retirecraft-ui` in the craft-ui runtime, with the translation system and
+//! the settings wired from the start (docs/07 §11, §12). The CLI and the MCP server live in `retirecraft-cli`.
 
 pub mod app;
 pub mod launch;

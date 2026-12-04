@@ -924,6 +924,7 @@ dependencies = [
  "craft-i18n",
  "craft-i18n-build",
  "craft-imaging",
+ "craft-keymap",
  "craft-mcp",
  "craft-mcp-server",
  "craft-pages",
@@ -5526,7 +5527,9 @@ dependencies = [
  "retirecraft-money",
  "retirecraft-ops",
  "retirecraft-store",
+ "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

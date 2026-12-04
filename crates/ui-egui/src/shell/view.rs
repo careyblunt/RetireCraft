@@ -1,0 +1,628 @@
+//! The shell's view (docs/07 §11.1, §11.7 C1, C7, C9): the craft-ui `AppShell` with the left rail, the top bar, the
+//! content, the warnings panel and the status bar, and the toasts, the dialog, the keyboard and the live regions around
+//! them. It reads the [`ShellModel`] and turns what the user does into [`Intent`]s; it changes nothing itself.
+//!
+//! F6 and Shift+F6 cycle the five regions in the order §11.7 C9 gives: rail, top bar, content, panel, status bar. The
+//! craft-ui shell's own pane cycle follows the order its slots claim room in (top, bottom, start, end, body), so the
+//! shell unbinds it ([`key_overrides`]) and moves the focus itself, with `focus::request`, to the first control of the
+//! next region that has one.
+
+use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
+use super::screens::{Destination, View};
+use crate::i18n::{tr, trf};
+use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
+use craft::keymap::Overrides;
+use craft::quit::{CloseAnswer, CloseScope};
+use craft::theme::TypeRole;
+use craft::theme::variant::Tone;
+use craft::ui::bars::StatusProgress;
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _};
+use craft::ui::dialog::UnsavedChangesDialog;
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::notices::Notice;
+use craft::ui::pickers::Select;
+use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::commands::{CommandSet as _, NavCommand};
+use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
+use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
+use craft::ui::shell::slots::STATUS;
+use craft::ui::shell::{AppShell, Slot, SlotSize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// The key of the rail's slot.
+const RAIL: &str = "rail";
+/// The key of the top bar's slot.
+const TOP: &str = "top";
+/// The key of the warnings panel's slot.
+const PANEL: &str = "warnings";
+
+/// A region of the window, in the order F6 visits them (C9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Region {
+    /// The left rail.
+    Rail,
+    /// The top bar.
+    TopBar,
+    /// The content.
+    Content,
+    /// The warnings panel.
+    Panel,
+    /// The status bar.
+    StatusBar,
+}
+
+impl Region {
+    /// Every region, in F6 order.
+    pub const ALL: [Region; 5] = [Region::Rail, Region::TopBar, Region::Content, Region::Panel, Region::StatusBar];
+
+    /// The region's name, which F6 announces and the pane carries.
+    pub fn title(self) -> &'static str {
+        match self {
+            Region::Rail => tr("Screens"),
+            Region::TopBar => tr("Top bar"),
+            Region::Content => tr("Content"),
+            Region::Panel => tr("Warnings"),
+            Region::StatusBar => tr("Status bar"),
+        }
+    }
+}
+
+/// The key overrides the window runs under: the craft-ui pane moves unbound, so F6 reaches the shell, which cycles the
+/// regions in the order C9 gives.
+pub fn key_overrides() -> Arc<Overrides> {
+    let mut overrides = Overrides::new();
+    overrides.insert(NavCommand::NextPane.id(), Vec::new());
+    overrides.insert(NavCommand::PreviousPane.id(), Vec::new());
+    Arc::new(overrides)
+}
+
+/// What one region drew in its real run: what the user asked, and the controls the keyboard moves to.
+#[derive(Default)]
+struct Drawn {
+    intents: Vec<Intent>,
+    /// The region's first control: where F6 puts the focus.
+    first: Option<Id>,
+    /// The warnings button, which Escape on the panel returns the focus to.
+    warnings: Option<Id>,
+}
+
+/// What the view keeps between passes: where each region is, and the controls the keyboard moves to.
+#[derive(Default)]
+struct Keep {
+    rects: BTreeMap<Region, Rect>,
+    first: BTreeMap<Region, Id>,
+    warnings_button: Option<Id>,
+    /// The "N new warnings" toasts posted and not yet ended.
+    warning_toasts: Vec<ToastId>,
+    /// The panel was opened and its first control is to take the focus.
+    focus_panel: bool,
+    /// The focus is to go back to the warnings button.
+    focus_opener: bool,
+    /// Whether the window lays out right to left, as the shell's body last found it.
+    rtl: bool,
+}
+
+/// The window's shell: the view model and what the view keeps.
+pub struct Shell {
+    /// The view model.
+    pub model: ShellModel,
+    keep: Keep,
+    intents: Vec<Intent>,
+    /// What the window says above Start's content: the settings' problems, from the app.
+    notes: Vec<String>,
+}
+
+impl Shell {
+    /// The shell over `model`.
+    pub fn new(model: ShellModel) -> Self {
+        Shell { model, keep: Keep::default(), intents: Vec::new(), notes: Vec::new() }
+    }
+
+    /// Sets what Start says above its content: problems the app met that the user is to know about (rule 15).
+    pub fn set_notes(&mut self, notes: Vec<String>) {
+        self.notes = notes;
+    }
+
+    /// Shows the window's shell and carries out what the user asked in it.
+    pub fn show(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        // F6 is read before anything is drawn, so no control sees it.
+        let step = take_f6(&ctx);
+        let title = self.model.view().title();
+        let panel = self.model.panel();
+        let output = AppShell::new(WindowKey::main())
+            .window_title(tr("RetireCraft"))
+            .body_label(title)
+            .top(
+                Slot::new(TOP).size(SlotSize::Content).label(Region::TopBar.title()),
+                |_| None,
+                |ui, _, s: &mut Shell| {
+                    s.top_bar(ui);
+                },
+            )
+            .bottom(
+                Slot::new(STATUS).size(SlotSize::Content).label(Region::StatusBar.title()),
+                |_| None,
+                |ui, _, s: &mut Shell| s.status_bar(ui),
+            )
+            .start(
+                Slot::new(RAIL).size(SlotSize::Content).label(Region::Rail.title()),
+                |_| None,
+                |ui, _, s: &mut Shell| {
+                    s.rail(ui);
+                },
+            )
+            .end(
+                Slot::new(PANEL).size(SlotSize::Content).visible(panel).label(Region::Panel.title()),
+                |_| None,
+                |ui, _, s: &mut Shell| s.panel(ui),
+            )
+            .body(|ui, cx, s: &mut Shell| {
+                s.keep.rtl = cx.env.direction().is_rtl();
+                s.content(ui);
+            })
+            .show(ui, self);
+        let mut rects = BTreeMap::new();
+        rects.insert(Region::Content, output.regions.body);
+        for (key, rect) in &output.regions.slots {
+            let region = match *key {
+                RAIL => Region::Rail,
+                TOP => Region::TopBar,
+                PANEL => Region::Panel,
+                STATUS => Region::StatusBar,
+                _ => continue,
+            };
+            rects.insert(region, *rect);
+        }
+        self.keep.rects = rects;
+        if !panel {
+            self.keep.first.remove(&Region::Panel);
+        }
+        self.escape(&ctx);
+        // The unsaved-changes question holds the focus until it is answered: F6 does not take it out of the dialog.
+        if let Some(forward) = step
+            && self.model.pending().is_none()
+        {
+            self.cycle(&ctx, forward);
+        }
+        for intent in std::mem::take(&mut self.intents) {
+            self.apply(intent);
+        }
+        self.model.poll();
+        self.effects(&ctx);
+    }
+
+    /// Carries out an intent, with what it means for the focus.
+    fn apply(&mut self, intent: Intent) {
+        match intent {
+            Intent::SetPanel(true) if !self.model.panel() => self.keep.focus_panel = true,
+            Intent::SetPanel(false) if self.model.panel() => self.keep.focus_opener = true,
+            _ => {}
+        }
+        self.model.apply(intent);
+    }
+
+    /// Escape that no control took closes the warnings panel and returns the focus to the button that opened it (C9).
+    /// A dialog takes its own Escape before this reads it.
+    fn escape(&mut self, ctx: &Context) {
+        if !self.model.panel() {
+            return;
+        }
+        let closed = with_window_intents(ctx, self.keep.rtl, |intents| intents.take(KeyIntent::Cancel));
+        if closed {
+            self.intents.push(Intent::SetPanel(false));
+        }
+    }
+
+    /// Moves the focus to the first control of the next region that has one, forward or back, and says its name.
+    fn cycle(&mut self, ctx: &Context, forward: bool) {
+        let focused = ctx.memory(|memory| memory.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect);
+        let here = focused.and_then(|rect| {
+            Region::ALL
+                .into_iter()
+                .find(|region| self.keep.rects.get(region).is_some_and(|r| r.contains(rect.center())))
+        });
+        let order: Vec<Region> =
+            Region::ALL.into_iter().filter(|region| self.keep.first.contains_key(region)).collect();
+        let Some(next) = next_region(&order, here, forward) else { return };
+        if let Some(id) = self.keep.first.get(&next) {
+            focus::request(ctx, FocusTarget::Id(*id));
+            announce(ctx, next.title(), Politeness::Polite);
+        }
+    }
+
+    /// Posts the toasts and makes the announcements the model asks for, and moves the focus where an intent left it.
+    fn effects(&mut self, ctx: &Context) {
+        let window = WindowKey::main();
+        for message in self.model.take_toasts() {
+            let toast = Toast::new(message.text);
+            let toast = match message.kind {
+                ToastKind::Done => toast,
+                // An error stays until it is dismissed (§11.1).
+                ToastKind::Error => toast.tone(Tone::Bad).timeout(None),
+                ToastKind::Warnings => toast.tone(Tone::Warn).action(ToastAction::new(tr("Show warnings"))),
+            };
+            let id = toast::post(ctx, &window, toast);
+            if message.kind == ToastKind::Warnings {
+                self.keep.warning_toasts.push(id);
+            }
+        }
+        // A "N new warnings" toast whose action was taken opens the panel.
+        let mut open_panel = false;
+        self.keep.warning_toasts.retain(|id| match toast::end(ctx, *id) {
+            Some(ToastEnd::Action(_)) => {
+                open_panel = true;
+                false
+            }
+            Some(_) => false,
+            None => true,
+        });
+        if open_panel {
+            self.apply(Intent::SetPanel(true));
+        }
+        for text in self.model.take_announcements() {
+            announce(ctx, &text, Politeness::Polite);
+        }
+        if std::mem::take(&mut self.keep.focus_opener)
+            && let Some(id) = self.keep.warnings_button
+        {
+            focus::request(ctx, FocusTarget::Id(id));
+        }
+    }
+
+    /// Records what a region drew.
+    fn drawn(&mut self, region: Region, drawn: Drawn) {
+        match drawn.first {
+            Some(id) => {
+                self.keep.first.insert(region, id);
+            }
+            None => {
+                self.keep.first.remove(&region);
+            }
+        }
+        if drawn.warnings.is_some() {
+            self.keep.warnings_button = drawn.warnings;
+        }
+        self.intents.extend(drawn.intents);
+    }
+
+    /// The left rail: the household menu, then the eight destinations (§11.1). Without a household open, only the
+    /// household menu works, and the destinations say so by being disabled.
+    fn rail(&mut self, ui: &mut Ui) {
+        let model = &self.model;
+        let (view, open) = (model.view(), model.household().is_some());
+        let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
+            let mut drawn = Drawn::default();
+            let households = Button::new(tr("Households"))
+                .description(tr("Opens Start, where a household is opened or a sample tried."))
+                .selected(view == View::Start)
+                .show(ui);
+            drawn.first = Some(households.response.id);
+            if households.clicks > 0 {
+                drawn.intents.push(Intent::Show(View::Start));
+            }
+            for destination in Destination::ALL {
+                let on = view.destination() == Some(destination);
+                let entry = ToggleButton::new(destination.title(), Bind::given(on)).enabled(open).show(ui);
+                if entry.clicks > 0 {
+                    drawn.intents.push(Intent::Show(destination.first()));
+                }
+            }
+            drawn
+        });
+        if let Some(drawn) = shown.settle(|_, drawn| std::mem::take(drawn)) {
+            self.drawn(Region::Rail, drawn);
+        }
+    }
+
+    /// The top bar: the view's title and subtitle, then the scenario selector, what-if, Save, Undo, Redo and the warnings
+    /// button; the what-if banner under them while the mode is on.
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let model = &self.model;
+        let view = model.view();
+        let open = model.household().is_some();
+        let unsaved = model.unsaved();
+        let sample = model.is_sample();
+        let (can_undo, can_redo) = model.can_undo_redo();
+        let entries: Vec<Entry<String>> =
+            model.scenarios().iter().map(|s| Entry::new(s.id.clone(), s.name.clone())).collect();
+        let mut scenario = model.scenario().unwrap_or_default().to_owned();
+        let (what_if, panel) = (model.what_if(), model.panel());
+        let count = match model.warning_count() {
+            Some(n) => trf("Warnings: {n}", &[("n", &n.to_string())]),
+            // Before the scenario has run, nothing is known about its warnings: "0" would claim there are none.
+            None => tr("Warnings: not run yet").to_owned(),
+        };
+        let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).fill_width().show(ui, |ui, _| {
+            let mut drawn = Drawn::default();
+            Row::new().align(RowAlign::SpaceBetween).fill_width().gap(Gap::Section).show(ui, |ui, _| {
+                Stack::new().show(ui, |ui, _| {
+                    Text::new(view.title()).role(TypeRole::Title).show(ui);
+                    Text::new(view.subtitle()).shade(Shade::Muted).show(ui);
+                });
+                Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                    if open {
+                        let picked = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries).show(ui);
+                        drawn.first = Some(picked.response.id);
+                        if let Some(id) = picked.events.committed() {
+                            drawn.intents.push(Intent::SelectScenario(id.clone()));
+                        }
+                        let mode = ToggleButton::new(tr("What-if"), Bind::given(what_if))
+                            .description(tr("What-if mode is not available yet."))
+                            .show(ui);
+                        if mode.clicks > 0 {
+                            drawn.intents.push(Intent::SetWhatIf(!what_if));
+                        }
+                        // The unsaved state shows in the button's words, not in a colour alone (C9).
+                        let (label, why) = if sample {
+                            (tr("Save"), tr("A sample household is never saved."))
+                        } else if unsaved {
+                            (tr("Save changes"), tr("The household has unsaved changes."))
+                        } else {
+                            (tr("Save"), tr("Everything is saved."))
+                        };
+                        if Button::new(label).description(why).enabled(unsaved).show(ui).clicks > 0 {
+                            drawn.intents.push(Intent::Save);
+                        }
+                        if Button::new(tr("Undo")).enabled(can_undo).show(ui).clicks > 0 {
+                            drawn.intents.push(Intent::Undo);
+                        }
+                        if Button::new(tr("Redo")).enabled(can_redo).show(ui).clicks > 0 {
+                            drawn.intents.push(Intent::Redo);
+                        }
+                    }
+                    let warnings = Button::new(count.clone())
+                        .description(tr("Shows or hides the warnings panel."))
+                        .selected(panel)
+                        .show(ui);
+                    drawn.first = drawn.first.or(Some(warnings.response.id));
+                    drawn.warnings = Some(warnings.response.id);
+                    if warnings.clicks > 0 {
+                        drawn.intents.push(Intent::SetPanel(!panel));
+                    }
+                });
+            });
+            if what_if {
+                // The banner says in words what the mode does not do yet (rule 15), and is not colour alone (C4).
+                Notice::new(
+                    Tone::Info,
+                    tr("What-if: not available yet. Edits still change the scenario and can be saved; Keep and Discard come later."),
+                )
+                .show(ui);
+            }
+            drawn
+        });
+        if let Some(drawn) = shown.settle(|_, drawn| std::mem::take(drawn)) {
+            self.drawn(Region::TopBar, drawn);
+        }
+    }
+
+    /// The content: the view's tabs, then the view itself, and the unsaved-changes question while it waits.
+    fn content(&mut self, ui: &mut Ui) {
+        let view = self.model.view();
+        let mut drawn = Drawn::default();
+        let pending = self.model.pending().map(|p| p.name.clone());
+        let mut shown = Stack::new().show(ui, |ui, _| {
+            let mut drawn = Drawn::default();
+            if let Some(destination) = view.destination() {
+                Row::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
+                    for tab in destination.views() {
+                        let out = ToggleButton::new(tab.title(), Bind::given(*tab == view)).show(ui);
+                        drawn.first = drawn.first.or(Some(out.edit.response.id));
+                        if out.clicks > 0 {
+                            drawn.intents.push(Intent::Show(*tab));
+                        }
+                    }
+                });
+            }
+            drawn
+        });
+        if let Some(header) = shown.settle(|_, drawn| std::mem::take(drawn)) {
+            drawn = header;
+        }
+        match view {
+            View::Start => {
+                let start = self.start(ui);
+                drawn.first = drawn.first.or(start.first);
+                drawn.intents.extend(start.intents);
+            }
+            View::Overview => {
+                if let Some(screen) = self.model.projection() {
+                    Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
+                }
+            }
+            other => placeholder(ui, other),
+        }
+        if let Some(name) = pending {
+            let answer = UnsavedChangesDialog::new(CloseScope::Close, name.clone())
+                .message(trf(
+                    "{household} has unsaved changes. Save them before another household is opened?",
+                    &[("household", &name)],
+                ))
+                .show(ui)
+                .answer;
+            if let Some(answer) = answer {
+                let answer = match answer.answer {
+                    CloseAnswer::Save => OpenAnswer::Save,
+                    CloseAnswer::DontSave => OpenAnswer::DontSave,
+                    CloseAnswer::Cancel => OpenAnswer::Cancel,
+                };
+                drawn.intents.push(Intent::AnswerOpen(answer));
+            }
+        }
+        self.drawn(Region::Content, drawn);
+    }
+
+    /// Start: the households, the samples and create (§11.2), each saying plainly what is not built yet.
+    fn start(&mut self, ui: &mut Ui) -> Drawn {
+        let notes = self.notes.clone();
+        let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
+            let mut drawn = Drawn::default();
+            for note in &notes {
+                Notice::new(Tone::Warn, note.clone()).show(ui);
+            }
+            Text::new(tr("Your households")).role(TypeRole::Heading).show(ui);
+            Text::new(tr(
+                "The list of your households is not built yet, so none can be opened here. Listing and organizing households comes in a later release.",
+            ))
+            .show(ui);
+            Text::new(tr("Try a sample household")).role(TypeRole::Heading).show(ui);
+            Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
+                .shade(Shade::Muted)
+                .show(ui);
+            let sample = Button::new(tr("Open the sample household")).show(ui);
+            drawn.first = Some(sample.response.id);
+            if sample.clicks > 0 {
+                drawn.intents.push(Intent::Open(Source::Sample));
+            }
+            Text::new(tr("The US and UK sample households are not built yet.")).shade(Shade::Muted).show(ui);
+            Text::new(tr("Create a household")).role(TypeRole::Heading).show(ui);
+            Text::new(tr("Creating a household is not built yet.")).shade(Shade::Muted).show(ui);
+            drawn
+        });
+        shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default()
+    }
+
+    /// The warnings panel: Issues first, then by tax year, person and account (§11.1, C8), each warning as its code
+    /// and data until gap 34's sentences exist.
+    fn panel(&mut self, ui: &mut Ui) {
+        let groups: Option<Vec<(String, Vec<String>)>> = self.model.current_warnings().map(|groups| {
+            groups
+                .into_iter()
+                .map(|(group, warnings)| (group.title(), warnings.iter().map(|w| w.text()).collect()))
+                .collect()
+        });
+        // Kept until the panel's real run has drawn: a slot sized by its content is measured first.
+        let take_focus = self.keep.focus_panel;
+        let mut shown = Stack::new()
+            .pad(Pad::Control)
+            .gap(Gap::Tight)
+            .wrap_width(craft::ui::contract::WrapWidth::Column)
+            .scroll(Scroll::vertical())
+            .show(ui, |ui, _| {
+                let mut drawn = Drawn::default();
+                Text::new(tr("Warnings")).role(TypeRole::Heading).show(ui);
+                let mut close = Button::new(tr("Close warnings"));
+                if take_focus {
+                    close = close.request_focus(focus::FocusRequest::Take);
+                }
+                let close = close.show(ui);
+                drawn.first = Some(close.response.id);
+                if close.clicks > 0 {
+                    drawn.intents.push(Intent::SetPanel(false));
+                }
+                let groups = match &groups {
+                    None => {
+                        Text::new(tr("This scenario has not run yet, so its warnings are not known."))
+                            .shade(Shade::Muted)
+                            .show(ui);
+                        return drawn;
+                    }
+                    Some(groups) => groups,
+                };
+                if groups.is_empty() {
+                    Text::new(tr("No warnings.")).shade(Shade::Muted).show(ui);
+                }
+                Text::new(tr("Each warning shows its code and data: the sentences for warnings are not written yet."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                for (title, lines) in groups {
+                    Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
+                    for line in lines {
+                        Text::new(line.clone()).show(ui);
+                    }
+                }
+                drawn
+            });
+        if let Some(drawn) = shown.settle(|_, drawn| std::mem::take(drawn)) {
+            self.keep.focus_panel = false;
+            self.drawn(Region::Panel, drawn);
+        }
+    }
+
+    /// The status bar, in §11.1's three groups in order: the household, the balances and the figures; the run's mode
+    /// and progress; the hint. The groups wrap whole onto new lines in a narrow window, and never interleave.
+    fn status_bar(&mut self, ui: &mut Ui) {
+        let status = self.model.status();
+        let mut shown = Row::new().wrap(true).pad(Pad::Control).gap(Gap::Section).show(ui, |ui, _| {
+            let mut drawn = Drawn::default();
+            Row::new().gap(Gap::Section).show(ui, |ui, _| {
+                if let Some(household) = &status.household {
+                    Text::new(household.clone()).show(ui);
+                }
+                if let Some(balances) = &status.balances {
+                    Text::new(balances.clone()).show(ui);
+                }
+                if let Some(figures) = &status.figures {
+                    let link = Button::new(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
+                    drawn.first = Some(link.response.id);
+                    if link.clicks > 0 {
+                        drawn.intents.push(Intent::Show(View::Figures));
+                    }
+                }
+            });
+            if status.run_mode.is_some() || status.progress.is_some() {
+                Row::new().gap(Gap::Section).show(ui, |ui, _| {
+                    if let Some(mode) = &status.run_mode {
+                        Text::new(mode.clone()).show(ui);
+                    }
+                    if let Some((done, paths)) = status.progress {
+                        let fraction = if paths > 0 { done as f32 / paths as f32 } else { 0.0 };
+                        let out = StatusProgress::new(tr("Projection"), Some(fraction)).cancel(tr("Cancel")).show(ui);
+                        if out.cancelled {
+                            drawn.intents.push(Intent::CancelRun);
+                        }
+                    }
+                });
+            }
+            Text::new(status.hint.clone()).shade(Shade::Muted).show(ui);
+            drawn
+        });
+        if let Some(drawn) = shown.settle(|_, drawn| std::mem::take(drawn)) {
+            self.drawn(Region::StatusBar, drawn);
+        }
+    }
+}
+
+/// A view that is not built yet says so, plainly (AGENTS.md rule 15).
+fn placeholder(ui: &mut Ui, view: View) {
+    Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
+        Text::new(trf("{view} is not built yet.", &[("view", view.title())])).role(TypeRole::Heading).show(ui);
+        Text::new(tr("This screen comes in a later release. Nothing here works yet.")).show(ui);
+    });
+}
+
+/// Takes this pass's F6 or Shift+F6 from egui's input: `Some(true)` forward, `Some(false)` back.
+fn take_f6(ctx: &Context) -> Option<bool> {
+    ctx.input_mut(|input| {
+        if input.consume_key(Modifiers::SHIFT, Key::F6) {
+            Some(false)
+        } else if input.consume_key(Modifiers::NONE, Key::F6) {
+            Some(true)
+        } else {
+            None
+        }
+    })
+}
+
+/// The region after `here`, or before it, in the F6 order, going round and passing over the regions not in `available`
+/// (a closed panel, a region with no control); from no region, the first or the last available.
+pub fn next_region(available: &[Region], here: Option<Region>, forward: bool) -> Option<Region> {
+    let all = Region::ALL;
+    let n = all.len();
+    let at = here.and_then(|region| all.iter().position(|r| *r == region));
+    (1..=n)
+        .map(|step| match (at, forward) {
+            (Some(at), true) => (at + step) % n,
+            (Some(at), false) => (at + n - step) % n,
+            (None, true) => step - 1,
+            (None, false) => n - step,
+        })
+        .filter_map(|index| all.get(index).copied())
+        .find(|region| available.contains(region))
+}

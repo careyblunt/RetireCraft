@@ -19,15 +19,30 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_REGION",
     "RETIRECRAFT_THEME",
     "RETIRECRAFT_START_VIEW",
-    // The values those variables and `config.toml` take.
+    // The values those variables and `config.toml` take: the views' keys, the themes, a setting that follows the system.
     "start",
-    "projection",
+    "overview",
+    "uncertainty",
+    "cashflow",
+    "taxyear",
+    "timeline",
+    "events",
+    "accounts",
+    "homedebts",
+    "income",
+    "scenarios",
+    "withdrawals",
+    "spending",
+    "figures",
+    "settings",
     "light",
     "dark",
     "system",
     "auto",
     // The keys of the shell's slots.
-    "sidebar",
+    "rail",
+    "top",
+    "warnings",
     // The file beside a screenshot, and the developer's dump of its accessibility tree.
     "a11y.txt",
     // The generated catalogue module, after `OUT_DIR`.

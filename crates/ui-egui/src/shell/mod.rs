@@ -1,0 +1,13 @@
+//! The app shell (docs/07 §11.1, §11.7): the frame every screen sits in. A view model ([`model`]), the screens of the
+//! rail ([`screens`]), the warnings store ([`warnings`]), the typed results of the operations it calls ([`results`]) and
+//! the view ([`view`]).
+
+pub mod model;
+pub mod results;
+pub mod screens;
+pub mod view;
+pub mod warnings;
+
+pub use model::{Intent, OpenAnswer, ShellModel, Source};
+pub use screens::{Destination, View};
+pub use view::{Region, Shell, key_overrides};

@@ -53,7 +53,7 @@ fn the_language_is_not_taken_from_the_region_nor_the_region_from_the_language() 
         set_lang(language_of(language));
         (
             tr(
-                "There is nothing to organize yet. Households, scenarios and projections will appear here as they are built.",
+                "The list of your households is not built yet, so none can be opened here. Listing and organizing households comes in a later release.",
             ),
             trn(1_234_567, "{n} household", "{n} households"),
         )

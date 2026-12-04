@@ -10,6 +10,7 @@ use craft::ui::testing::access::violations;
 use retirecraft::app::App;
 use retirecraft::launch::{Launch, View};
 use retirecraft::settings::open;
+use retirecraft_ui::shell::key_overrides;
 
 /// The window in `language`, drawn for a few frames.
 fn window(language: &str) -> Fixture {
@@ -18,7 +19,7 @@ fn window(language: &str) -> Fixture {
     let mut app = App::new(store, &report, &launch);
     let (root, host) = (app.root(), app.host());
     let mut fixture = Fixture::new(move |ui| app.ui(ui));
-    fixture.root(root).host(host).window(vec2(1000.0, 640.0)).idle(4);
+    fixture.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
     fixture
 }
 
@@ -32,12 +33,12 @@ fn labels(fixture: &Fixture) -> Vec<String> {
 }
 
 #[test]
-fn the_start_view_says_that_nothing_is_built_yet_and_shows_no_stand_in_screen() {
+fn the_start_view_says_what_is_not_built_yet_and_offers_the_sample() {
     let _region = region_guard();
     let window = window("en-US");
-    assert!(labels(&window).iter().any(|label| label.contains("early development") && label.contains("no households")));
-    // One sidebar entry for each screen that exists, and no other control: nothing pretends to work (rule 15).
-    assert_eq!(window.by_role(Role::Node(AccessRole::Button)).len(), View::ALL.len());
+    let shown = labels(&window);
+    assert!(shown.iter().any(|label| label.contains("not built yet") && label.contains("households")), "{shown:?}");
+    assert!(window.by_label("Open the sample household").is_some(), "Start offers the sample");
 }
 
 #[test]
@@ -45,7 +46,7 @@ fn the_words_follow_the_language() {
     let _region = region_guard();
     let (us, gb) = (labels(&window("en-US")), labels(&window("en-GB")));
     assert_ne!(us, gb, "the same window reads differently in en-GB");
-    assert!(us.iter().any(|label| label.contains("organize")) && gb.iter().any(|label| label.contains("organise")));
+    assert!(us.iter().any(|label| label.contains("organizing")) && gb.iter().any(|label| label.contains("organising")));
 }
 
 #[test]
@@ -55,16 +56,78 @@ fn every_control_has_a_name_and_the_runtime_finds_nothing_wrong() {
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
 }
 
+/// The window with the sample household open, from Start, as a user opens it.
+fn with_sample(language: &str) -> Fixture {
+    let mut window = window(language);
+    let sample = window.by_label("Open the sample household");
+    assert!(sample.is_some(), "Start offers the sample");
+    if let Some(sample) = sample {
+        window.click(&sample).idle(4);
+    }
+    window
+}
+
+fn focused_name(window: &Fixture) -> String {
+    let tree = window.tree();
+    tree.name_of(tree.focused_key()).unwrap_or_default().to_owned()
+}
+
 #[test]
-fn the_keyboard_reaches_the_sidebar_and_moves_the_focus_not_only_a_highlight() {
+fn the_keyboard_reaches_the_shell_and_moves_the_focus_not_only_a_highlight() {
     let _region = region_guard();
     let mut window = window("en-US");
     assert!(window.focused().is_none(), "nothing has the focus at the start");
     window.key(Key::Tab, Modifiers::NONE);
-    let tree = window.tree();
-    let focused = tree.name_of(tree.focused_key()).map(str::to_owned);
-    assert_eq!(focused.as_deref(), Some(View::Start.title()), "Tab lands on the entry named by its visible label");
-    assert!(window.focused().is_some(), "egui's own focus is on it");
+    assert!(window.focused().is_some(), "egui's own focus is on a control");
+    assert!(!focused_name(&window).is_empty(), "named by its visible label");
+}
+
+#[test]
+fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
+    let _region = region_guard();
+    let mut window = with_sample("en-US");
+    let mut visited: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+        let name = focused_name(&window);
+        // Round to the first control again: every stop is visited. Names repeat across regions ("Overview").
+        if visited.first() == Some(&name) {
+            break;
+        }
+        visited.push(name);
+    }
+    let at = |start: &str| visited.iter().position(|name| name.starts_with(start));
+    let (top, status, rail, content) = (at("Scenario"), at("Figures:"), at("Households"), at("Uncertainty"));
+    assert!([top, status, rail, content].iter().all(Option::is_some), "Tab reaches every region: {visited:?}");
+    // Not the reading order C9 asks for (rail, top bar, content, panel, status bar): craft-ui's AppShell draws its
+    // slots top, bottom, start, end and then the body, and Tab follows the drawing. The departure is recorded in the
+    // pull request; F6 does follow C9 (crates/ui-egui's tests).
+    assert!(top < status && status < rail && rail < content, "Tab order {visited:?}");
+}
+
+#[test]
+fn screens_that_are_not_built_and_what_if_say_they_do_not_work() {
+    let _region = region_guard();
+    let mut window = with_sample("en-US");
+    for screen in ["Cash flow", "Timeline", "Accounts", "Income", "Scenarios", "Spending", "Figures"] {
+        let entry = window.by_label(screen);
+        assert!(entry.is_some(), "the rail has {screen}");
+        if let Some(entry) = entry {
+            window.click(&entry).idle(3);
+        }
+        let shown = labels(&window);
+        assert!(
+            shown.iter().any(|label| label.contains("is not built yet")),
+            "{screen} says it is not built: {shown:?}"
+        );
+        assert!(shown.iter().any(|label| label.contains("Nothing here works yet")), "{shown:?}");
+    }
+    let what_if = window.by_label("What-if");
+    assert!(what_if.is_some(), "the top bar has the what-if switch");
+    if let Some(what_if) = what_if {
+        window.click(&what_if).idle(3);
+    }
+    assert!(labels(&window).iter().any(|label| label.contains("not available yet")), "what-if says it does not work");
 }
 
 #[test]
@@ -87,7 +150,7 @@ fn a_damaged_settings_file_is_said_in_the_window_with_where_it_went() {
     let mut app = App::new(store, &report, &launch);
     let (root, host) = (app.root(), app.host());
     let mut fixture = Fixture::new(move |ui| app.ui(ui));
-    fixture.root(root).host(host).window(vec2(1000.0, 640.0)).idle(4);
+    fixture.root(root).host(host).window(vec2(1280.0, 720.0)).idle(4);
     let shown = labels(&fixture);
     let _ = std::fs::remove_dir_all(&folder);
     assert!(!moved.is_empty());
@@ -95,14 +158,9 @@ fn a_damaged_settings_file_is_said_in_the_window_with_where_it_went() {
 }
 
 #[test]
-fn the_sidebar_opens_the_projection_screen() {
+fn the_sample_opens_on_overview_with_the_projection() {
     let _region = region_guard();
-    let mut window = window("en-US");
-    let entry = window.by_label(View::Projection.title());
-    assert!(entry.is_some(), "the sidebar has an entry for the projection");
-    if let Some(entry) = entry {
-        window.click(&entry).idle(4);
-    }
+    let mut window = with_sample("en-US");
     // The projection runs on its own thread while the window keeps drawing.
     for _ in 0..600 {
         if !window.tree().with_role(Role::Node(AccessRole::Image)).is_empty() {
@@ -112,6 +170,7 @@ fn the_sidebar_opens_the_projection_screen() {
         window.idle(1);
     }
     let images = window.tree().with_role(Role::Node(AccessRole::Image));
-    assert!(!images.is_empty(), "the projection screen shows its chart");
+    assert!(!images.is_empty(), "Overview shows the projection's chart");
     assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");
+    assert!(window.by_label(View::Overview.title()).is_some(), "the top bar names the view");
 }
