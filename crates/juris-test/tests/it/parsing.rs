@@ -163,7 +163,9 @@ fn the_built_in_year_says_it_is_test_data_and_not_law() {
 fn a_figures_file_is_read_with_the_same_strictness() {
     let source = FlatPack::new().figures().built_in_years().to_vec();
     let year = source.first().copied().expect("a year");
-    let good = format!(r#"{{ "years": {{ "{year}": {{ "revision": 1, "zero_rate_band": 5000 }} }} }}"#);
+    let good = format!(
+        r#"{{ "years": {{ "{year}": {{ "revisions": {{ "zero_rate_band": 1 }}, "zero_rate_band": 5000 }} }} }}"#
+    );
     let overrides = FlatPack::new().figures().parse_overrides(&good).expect("valid");
     assert!(overrides.years.contains_key(&year));
 
@@ -171,8 +173,17 @@ fn a_figures_file_is_read_with_the_same_strictness() {
         (r#"{ "years": { "2026": { "zero_rate_band": 5000, "rate": 1 } } }"#, "years.2026.rate"),
         (r#"{ "years": { "soon": { "zero_rate_band": 5000 } } }"#, "years.soon"),
         (r#"{ "years": { "2026": { "zero_rate_band": "much" } } }"#, "years.2026.zero_rate_band"),
-        (r#"{ "years": { "2026": { "zero_rate_band": 5000 } } }"#, "years.2026.revision"),
-        (r#"{ "years": { "2026": { "revision": 1.5 } } }"#, "years.2026.revision"),
+        (r#"{ "years": { "2026": { "zero_rate_band": 5000 } } }"#, "years.2026.revisions"),
+        (
+            r#"{ "years": { "2026": { "revisions": { "zero_rate_band": 1.5 }, "zero_rate_band": 5000 } } }"#,
+            "years.2026.revisions.zero_rate_band",
+        ),
+        // Every changed figure has a revision, and no other figure does (#118).
+        (
+            r#"{ "years": { "2026": { "revisions": {}, "zero_rate_band": 5000 } } }"#,
+            "years.2026.revisions.zero_rate_band",
+        ),
+        (r#"{ "years": { "2026": { "revisions": { "zero_rate_band": 1 } } } }"#, "years.2026.revisions.zero_rate_band"),
         (r#"{ "years": 3 }"#, "years"),
         (r#"{ "extra": 3, "years": {} }"#, "extra"),
         (r#"{}"#, "years"),

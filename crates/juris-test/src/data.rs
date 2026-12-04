@@ -28,14 +28,12 @@ pub struct FigureData {
     pub zero_rate_band: f64,
 }
 
-/// One tax year's changes in a user's figures file (docs/07 §8.2): the built-in revision they were
-/// made against, and each figure changed.
+/// One tax year's changes in a user's figures file (docs/07 §8.2): each figure changed, with the
+/// built-in revision it was changed against (#118).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OverrideData {
-    /// The revision of the built-in year the changes were made against.
-    pub revision: u32,
-    /// The zero-rate band, if changed.
-    pub zero_rate_band: Option<f64>,
+    /// The zero-rate band and the revision it was changed against, if changed.
+    pub zero_rate_band: Option<(f64, u32)>,
 }
 
 /// The facts on a fixed-amount entitlement.
@@ -142,26 +140,39 @@ impl FigureData {
 }
 
 impl OverrideData {
-    /// Reads one year's changes, found at `path`.
+    /// Reads one year's changes, found at `path`: the figures changed, and in `revisions` the
+    /// built-in revision of each, naming every figure changed and no other (#118).
     pub fn parse(data: &PackData, path: &str) -> Result<Self, Vec<Issue>> {
         let mut issues = Vec::new();
-        let read = object(&data.0, path, &["revision", "zero_rate_band"], &mut issues).map(|map| {
-            let revision = number(map, "revision", path, (0.0, f64::from(u32::MAX)), true, &mut issues).and_then(|n| {
-                if n.fract() == 0.0 {
-                    Some(n as u32)
-                } else {
-                    issues.push(issue(
-                        "wrong_type",
-                        &child(path, "revision"),
-                        "`revision` must be a whole number".to_owned(),
-                    ));
-                    None
-                }
-            });
+        let read = object(&data.0, path, &["revisions", "zero_rate_band"], &mut issues).and_then(|map| {
             let band = number(map, "zero_rate_band", path, (0.0, f64::MAX), false, &mut issues);
-            revision.map(|revision| Self { revision, zero_rate_band: band })
+            let changed = map.contains_key("zero_rate_band");
+            let at = child(path, "revisions");
+            let Some(revisions) = map.get("revisions") else {
+                issues.push(issue("missing_field", &at, "Missing field `revisions`".to_owned()));
+                return None;
+            };
+            let allowed: &[&str] = if changed { &["zero_rate_band"] } else { &[] };
+            let revisions = object(revisions, &at, allowed, &mut issues)?;
+            if !changed {
+                return Some(Self { zero_rate_band: None });
+            }
+            let revision = number(revisions, "zero_rate_band", &at, (0.0, f64::from(u32::MAX)), true, &mut issues)
+                .and_then(|n| {
+                    if n.fract() == 0.0 {
+                        Some(n as u32)
+                    } else {
+                        issues.push(issue(
+                            "wrong_type",
+                            &child(&at, "zero_rate_band"),
+                            "The revision of `zero_rate_band` must be a whole number".to_owned(),
+                        ));
+                        None
+                    }
+                });
+            Some(Self { zero_rate_band: band.zip(revision) })
         });
-        finish(read.flatten(), issues)
+        finish(read, issues)
     }
 }
 

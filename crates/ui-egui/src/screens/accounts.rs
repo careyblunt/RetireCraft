@@ -448,10 +448,17 @@ impl AccountsModel {
         }
     }
 
+    /// Shows why a draft or a removal was not sent, and announces it, since nothing else does: the shell toasts only a
+    /// refusal of an operation it was sent (rule 21).
+    fn refuse(&mut self, why: String) {
+        self.said.push(why.clone());
+        self.problem = Some(why);
+    }
+
     fn add(&mut self, shell: &mut ShellModel) {
         let (Some(draft), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else { return };
         if draft.name.trim().is_empty() {
-            self.problem = Some(tr("Give the account a name.").to_owned());
+            self.refuse(tr("Give the account a name.").to_owned());
             return;
         }
         let taken: Vec<&str> = reading.household.accounts.iter().map(|a| a.id.as_str()).collect();
@@ -509,7 +516,7 @@ impl AccountsModel {
         };
         let draft = self.balance_draft();
         let Some(balance) = draft.balance else {
-            self.problem = Some(tr("Type the balance to record.").to_owned());
+            self.refuse(tr("Type the balance to record.").to_owned());
             return;
         };
         let cost_basis = draft.cost_basis.filter(|_| account.role() == Role::Taxable);
@@ -548,7 +555,7 @@ impl AccountsModel {
                 self.problem = None;
             }
             Err(error) => {
-                self.problem = Some(trf(
+                self.refuse(trf(
                     "{name} can't be removed: {message} ({code})",
                     &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
                 ));

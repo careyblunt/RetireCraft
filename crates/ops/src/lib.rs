@@ -471,13 +471,13 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: figures::LIST_FIGURES,
-        description: "A pack's tax years with the revision of each built-in year, and which years the user has changed. Give `pack` or `household`.",
+        description: "A pack's tax years with the revision of each built-in year, which years the user has changed, and for each changed year `changes_revision`: the oldest built-in revision any of its changed figures was changed against. Give `pack` or `household`.",
         schema: figures::of_pack_schema,
         run: figures::list_figures,
     },
     Op {
         name: figures::CHECK_FIGURES,
-        description: "For each tax year the user has changed figures for, whether the changes were made against an older revision of the built-in year, with the pack's warnings. Give `pack` or `household`. Or check a figures file instead: give `file` (its name and text) and `pack`, which may be left out when the name is `<pack>-<year>.yaml`; its problems come back as `invalid_plan` issues named by the file's name.",
+        description: "For each tax year the user has changed figures for: `changes_revision`, the oldest built-in revision any of its changed figures was changed against, and `older`, true when any changed figure's revision is older than the built-in year's. The pack's warnings name each such figure. Give `pack` or `household`. Or check a figures file instead: give `file` (its name and text) and `pack`, which may be left out when the name is `<pack>-<year>.yaml`; its problems come back as `invalid_plan` issues named by the file's name.",
         schema: figures::check_figures_schema,
         run: figures::check_figures,
     },

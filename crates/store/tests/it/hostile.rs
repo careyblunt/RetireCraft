@@ -83,6 +83,18 @@ fn deep_nesting_and_alias_bombs_in_figures_files_are_refused_not_followed() {
 }
 
 #[test]
+fn migrating_a_version_1_figures_file_never_grows_it_far_beyond_its_size() {
+    // A long `revision` copied to each of many keys would grow a file at the size cap past any memory (#118).
+    let keys: String = (0..2000).map(|i| format!("    k{i}: 1\n")).collect();
+    for revision in [format!("\"{}\"", "x".repeat(20_000)), "1".to_owned()] {
+        let text = format!("schema_version: 1\nyears:\n  2026:\n    revision: {revision}\n{keys}");
+        let decoded = decode_figures(&text, Path::new("flat-2026.yaml")).unwrap_or_default();
+        assert!(!decoded.is_empty(), "the file is read for the pack to judge");
+        assert!(decoded.len() < 4 * text.len(), "{} bytes from {}", decoded.len(), text.len());
+    }
+}
+
+#[test]
 fn damaged_history_files_never_panic() {
     let seed = "year,stocks,bonds,inflation
 1990,0.12,0.08,0.04

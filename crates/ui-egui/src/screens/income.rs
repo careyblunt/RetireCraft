@@ -843,8 +843,8 @@ impl IncomeModel {
         }
     }
 
-    /// Shows why a draft was not sent, and announces it, since nothing else does: the shell toasts only a refusal of an
-    /// operation it was sent (rule 21).
+    /// Shows a problem the screen found itself, such as why a draft or a removal was not sent, and announces it, since
+    /// nothing else does: the shell toasts only a refusal of an operation it was sent (rule 21).
     fn refuse(&mut self, why: String) {
         self.said.push(why.clone());
         self.problem = Some(why);
@@ -893,16 +893,16 @@ impl IncomeModel {
 
     fn add_stream(&mut self, shell: &mut ShellModel, draft: StreamDraft) {
         if draft.name.trim().is_empty() {
-            self.problem = Some(tr("Give the income a name.").to_owned());
+            self.refuse(tr("Give the income a name.").to_owned());
             return;
         }
         // The yearly amount needs a value: none is made up (rule 15).
         let Some(amount) = draft.amount else {
-            self.problem = Some(tr("Type the yearly amount.").to_owned());
+            self.refuse(tr("Type the yearly amount.").to_owned());
             return;
         };
         let Some(scenario) = self.scenario() else {
-            self.problem = Some(tr("The household has no scenario to add the income to.").to_owned());
+            self.refuse(tr("The household has no scenario to add the income to.").to_owned());
             return;
         };
         let taken: Vec<&str> = scenario.streams.iter().map(|s| s.id.as_str()).collect();
@@ -955,7 +955,7 @@ impl IncomeModel {
             .filter(|s| self.ends_before_start(s))
             .map(|s| s.name.clone());
         if let Some(name) = backwards {
-            self.problem = Some(trf(
+            self.refuse(trf(
                 "{name} ends before it starts, so it pays nothing. Change when it starts or ends.",
                 &[("name", &name)],
             ));
@@ -964,11 +964,11 @@ impl IncomeModel {
 
     fn add_annuity(&mut self, shell: &mut ShellModel, draft: &AnnuityDraft) {
         let Some(from) = draft.from.clone() else {
-            self.problem = Some(tr("Choose the pension the annuity is bought from.").to_owned());
+            self.refuse(tr("Choose the pension the annuity is bought from.").to_owned());
             return;
         };
         let (Some(amount), Some(rate)) = (draft.amount, draft.rate) else {
-            self.problem = Some(tr("Type how much is used and the annuity rate.").to_owned());
+            self.refuse(tr("Type how much is used and the annuity rate.").to_owned());
             return;
         };
         let escalation = match (draft.escalation, draft.escalation_rate) {
@@ -976,7 +976,7 @@ impl IncomeModel {
             (EscalationKind::Inflation, _) => Escalation::Inflation,
             (EscalationKind::Fixed, Some(rate)) => Escalation::Fixed(rate),
             (EscalationKind::Fixed, None) => {
-                self.problem = Some(tr("Type the yearly rate the income rises by.").to_owned());
+                self.refuse(tr("Type the yearly rate the income rises by.").to_owned());
                 return;
             }
         };
@@ -1044,7 +1044,7 @@ impl IncomeModel {
                 self.problem = None;
             }
             Err(error) => {
-                self.problem = Some(trf(
+                self.refuse(trf(
                     "{name} can't be removed: {message} ({code})",
                     &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
                 ));
