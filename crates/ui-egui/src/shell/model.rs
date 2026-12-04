@@ -339,6 +339,18 @@ impl ShellModel {
         &self.warnings
     }
 
+    /// Toasts an edit a screen found refused before it reached [`ShellModel::command`], as `command` toasts its own
+    /// refusals: the what-if mode's trial of an edit on the screen's copy.
+    pub fn refused(&mut self, error: &OpError) {
+        self.error(error);
+    }
+
+    /// Keeps the warnings a screen found under `run`, its own key, in place of those it last kept there (C8). How many
+    /// are new.
+    pub fn put_warnings(&mut self, run: &str, warnings: Vec<ShellWarning>) -> usize {
+        self.warnings.put(run, warnings)
+    }
+
     /// The key of the current scenario's runs in the current mode; `None` with no household or scenario.
     fn current_run(&self) -> Option<String> {
         Some(run_key(self.household()?, self.scenario.as_deref()?, self.what_if()))

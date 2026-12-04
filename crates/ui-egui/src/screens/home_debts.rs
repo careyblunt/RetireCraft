@@ -1,0 +1,714 @@
+//! The Home and debts screen's view model (docs/07 §11.2 "Home and debts", §11.7 C1): each property's value over
+//! time, each debt's schedule with its payments, interest and cleared month, drafts to record a value or a balance,
+//! net worth as accounts plus property minus debts, and the drafts that add, change and remove property and debts.
+//! Plain Rust: no egui. The view turns what the user does into a [`HomeDebtsIntent`], and [`HomeDebtsModel::apply`]
+//! carries it out through the shell's one command path (C4, C5).
+
+use super::common::{
+    Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, money, new_id, owners_of, read_household,
+    scenario_names, stamp, warning_text,
+};
+use super::data::{
+    DebtItem, DebtKind, DebtObservation, DebtSchedule, FieldSet, Growth, Kinds, OfDebt, OfHousehold, PropertyItem,
+    PropertyUse, PutDebt, PutProperty, RateStep, RecordDebt, RecordValue, RemovalPreview, Remove, Repayment,
+    ValueObservation, args, empty_object,
+};
+use super::fields::pack_defaults;
+use crate::i18n::{tr, tr_text, trf};
+use crate::shell::ShellModel;
+use crate::shell::results::{Month, read};
+use retirecraft_money::Style;
+use retirecraft_ops::edit::LIST_KINDS;
+use retirecraft_ops::facts::{
+    ADD_LIABILITY, ADD_PROPERTY, RECORD_DEBT_BALANCE, RECORD_PROPERTY_VALUE, REMOVE_LIABILITY, REMOVE_PROPERTY,
+    UPDATE_LIABILITY, UPDATE_PROPERTY,
+};
+use retirecraft_ops::queries::DEBT_SCHEDULE;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
+
+/// Net worth from the latest amount recorded for each item: accounts plus property minus debts (docs/07 §5.7).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NetWorth {
+    /// Every account's latest balance.
+    pub accounts: f64,
+    /// Every property's latest value.
+    pub property: f64,
+    /// Every debt's latest balance.
+    pub debts: f64,
+    /// Accounts plus property minus debts.
+    pub net: f64,
+}
+
+/// How a new debt is repaid, as its form offers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepaymentKind {
+    /// A fixed monthly payment.
+    Payment,
+    /// Cleared by a month.
+    Term,
+    /// Interest only, the balance due at a month.
+    InterestOnly,
+}
+
+/// A new debt, as its form holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DebtDraft {
+    /// Its name.
+    pub name: String,
+    /// What it is.
+    pub kind: DebtKind,
+    /// Its owner, or `None` for every person in equal shares.
+    pub owner: Option<String>,
+    /// What is owed.
+    pub balance: Option<f64>,
+    /// The month of that balance.
+    pub as_of: Month,
+    /// The yearly interest rate, as a fraction.
+    pub rate: f64,
+    /// How it is repaid.
+    pub repayment: RepaymentKind,
+    /// The monthly payment, for a fixed payment.
+    pub monthly: Option<f64>,
+    /// The month it ends, for a term or interest only.
+    pub ends: Month,
+    /// The property it is secured on.
+    pub secured_on: Option<String>,
+}
+
+/// A new property, as its form holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropertyDraft {
+    /// Its name.
+    pub name: String,
+    /// What it is used as.
+    pub usage: PropertyUse,
+    /// Its owner, or `None` for every person in equal shares.
+    pub owner: Option<String>,
+    /// Its value.
+    pub value: Option<f64>,
+    /// The month of that value.
+    pub as_of: Month,
+    /// The pack's property facts.
+    pub pack: Map<String, Value>,
+}
+
+/// An amount to record for a month: a property's value or a debt's balance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AmountDraft {
+    /// The month.
+    pub as_of: Month,
+    /// The amount.
+    pub amount: Option<f64>,
+}
+
+/// What the screen shows in detail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Item {
+    /// A property, by id.
+    Property(String),
+    /// A debt, by id.
+    Debt(String),
+}
+
+/// Something the user asked of the Home and debts screen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum HomeDebtsIntent {
+    /// Show a property or a debt.
+    Select(Item),
+    /// Open the form for a new property.
+    OpenAddProperty,
+    /// Open the form for a new debt.
+    OpenAddDebt,
+    /// Close the open form, dropping its draft.
+    CloseAdd,
+    /// The new property's draft changed.
+    EditNewProperty(PropertyDraft),
+    /// The new debt's draft changed.
+    EditNewDebt(DebtDraft),
+    /// Add the new property.
+    AddProperty,
+    /// Add the new debt.
+    AddDebt,
+    /// A setting of the property shown was committed: the whole property as it is to be.
+    UpdateProperty(PropertyItem),
+    /// A setting of the debt shown was committed: the whole debt as it is to be.
+    UpdateDebt(DebtItem),
+    /// The draft of an amount to record changed.
+    EditAmount(AmountDraft),
+    /// Record the drafted amount on the item shown.
+    Record,
+    /// Ask to remove the item shown: its preview first.
+    AskRemove(Item),
+    /// Remove it, as the preview said.
+    ConfirmRemove,
+    /// Keep it.
+    CancelRemove,
+}
+
+/// One calendar year of a debt's schedule.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScheduleYear {
+    /// The year.
+    pub year: i32,
+    /// The payments made in it, a balance paid in full at the end included.
+    pub payments: f64,
+    /// The interest charged in it.
+    pub interest: f64,
+    /// What is owed at its end.
+    pub balance: f64,
+}
+
+/// A debt's schedule as the screen shows it, or why there is none.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Schedule {
+    /// The schedule by its own terms.
+    Ready(DebtSchedule),
+    /// Why it could not be worked out, in words.
+    Failed(String),
+}
+
+/// The form open for a new item.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NewItem {
+    /// A property.
+    Property(PropertyDraft),
+    /// A debt.
+    Debt(DebtDraft),
+}
+
+/// The Home and debts screen's state.
+#[derive(Default)]
+pub struct HomeDebtsModel {
+    stamp: Option<Stamp>,
+    reading: Option<Reading>,
+    property_fields: FieldSet,
+    schedules: BTreeMap<String, Schedule>,
+    error: Option<String>,
+    selected: Option<Item>,
+    new: Option<NewItem>,
+    amount: Option<AmountDraft>,
+    removal: Option<PendingRemoval>,
+    problem: Option<String>,
+    warnings: Vec<String>,
+    said: Vec<String>,
+    revision: u64,
+    /// How many removal questions have been asked.
+    asked: u64,
+}
+
+impl HomeDebtsModel {
+    /// Reads the household, and each debt's schedule in the current scenario, again when the shell has changed since
+    /// they were last read.
+    pub fn refresh(&mut self, shell: &mut ShellModel) {
+        let now = stamp(shell);
+        if now.is_none() || now == self.stamp {
+            return;
+        }
+        self.stamp = now;
+        self.revision += 1;
+        match read_household(shell) {
+            Ok(reading) => {
+                let id = reading.household.id.clone();
+                let kinds = retirecraft_ops::call(&reading.session, LIST_KINDS, args(&OfHousehold { household: &id }))
+                    .and_then(read::<Kinds>);
+                // Without the pack's property fields no property can be added or shown with its facts: said, not
+                // hidden.
+                let kinds_error = match kinds {
+                    Ok(kinds) => {
+                        self.property_fields = FieldSet { fields: kinds.property_fields };
+                        None
+                    }
+                    Err(error) => {
+                        self.property_fields = FieldSet::default();
+                        Some(trf(
+                            "The pack's property fields could not be read: {message} ({code})",
+                            &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                        ))
+                    }
+                };
+                self.schedules = BTreeMap::new();
+                let mut found = Vec::new();
+                if let Some(scenario) = shell.scenario().map(str::to_owned) {
+                    for debt in &reading.household.liabilities {
+                        let request = OfDebt { household: &id, scenario: &scenario, liability: &debt.id };
+                        let schedule = match retirecraft_ops::call(&reading.session, DEBT_SCHEDULE, args(&request))
+                            .and_then(read::<DebtSchedule>)
+                        {
+                            Ok(schedule) => {
+                                found.extend(schedule.warnings.iter().map(super::common::shell_warning));
+                                Schedule::Ready(schedule)
+                            }
+                            Err(error) => Schedule::Failed(trf(
+                                "The schedule could not be worked out: {message} ({code})",
+                                &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                            )),
+                        };
+                        self.schedules.insert(debt.id.clone(), schedule);
+                    }
+                    // The schedules' warnings go into the shell's store, under their run (C8).
+                    shell.put_warnings(&format!("{DEBT_SCHEDULE}/{id}/{scenario}"), found);
+                }
+                let exists = |item: &Item| match item {
+                    Item::Property(p) => reading.household.properties.iter().any(|x| &x.id == p),
+                    Item::Debt(d) => reading.household.liabilities.iter().any(|x| &x.id == d),
+                };
+                if !self.selected.as_ref().is_some_and(exists) {
+                    self.selected = reading
+                        .household
+                        .properties
+                        .first()
+                        .map(|p| Item::Property(p.id.clone()))
+                        .or_else(|| reading.household.liabilities.first().map(|d| Item::Debt(d.id.clone())));
+                    self.amount = None;
+                }
+                self.reading = Some(reading);
+                self.error = kinds_error;
+            }
+            Err(error) => {
+                self.reading = None;
+                self.error = Some(trf(
+                    "The household could not be read: {message} ({code})",
+                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
+                ));
+            }
+        }
+    }
+
+    /// What was read, if it was.
+    pub fn reading(&self) -> Option<&Reading> {
+        self.reading.as_ref()
+    }
+
+    /// Why the household could not be read.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The household's property.
+    pub fn properties(&self) -> &[PropertyItem] {
+        self.reading.as_ref().map_or(&[], |r| r.household.properties.as_slice())
+    }
+
+    /// The household's debts.
+    pub fn debts(&self) -> &[DebtItem] {
+        self.reading.as_ref().map_or(&[], |r| r.household.liabilities.as_slice())
+    }
+
+    /// The pack's property facts.
+    pub fn property_fields(&self) -> &FieldSet {
+        &self.property_fields
+    }
+
+    /// The currency of the household's money.
+    pub fn currency(&self) -> &str {
+        self.reading.as_ref().map_or("", |r| r.household.currency.as_str())
+    }
+
+    /// The item shown.
+    pub fn selected(&self) -> Option<&Item> {
+        self.selected.as_ref()
+    }
+
+    /// The property shown.
+    pub fn selected_property(&self) -> Option<&PropertyItem> {
+        let Some(Item::Property(id)) = &self.selected else { return None };
+        self.properties().iter().find(|p| &p.id == id)
+    }
+
+    /// The debt shown.
+    pub fn selected_debt(&self) -> Option<&DebtItem> {
+        let Some(Item::Debt(id)) = &self.selected else { return None };
+        self.debts().iter().find(|d| &d.id == id)
+    }
+
+    /// The schedule of debt `id` in the current scenario.
+    pub fn schedule(&self, id: &str) -> Option<&Schedule> {
+        self.schedules.get(id)
+    }
+
+    /// The form open for a new item.
+    pub fn new_item(&self) -> Option<&NewItem> {
+        self.new.as_ref()
+    }
+
+    /// The draft of an amount to record on the item shown.
+    pub fn amount_draft(&self) -> AmountDraft {
+        self.amount.clone().unwrap_or_else(|| AmountDraft { as_of: self.as_of(), amount: None })
+    }
+
+    /// The removal waiting for its confirmation.
+    pub fn removal(&self) -> Option<&PendingRemoval> {
+        self.removal.as_ref()
+    }
+
+    /// A problem with a draft, while it stands.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// The warnings the last change carried, in words.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
+    }
+
+    /// The revision: it moves on each time the fields are to show the values in force again.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// What to announce, taken.
+    pub fn take_said(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.said)
+    }
+
+    /// The month the household's facts describe.
+    fn as_of(&self) -> Month {
+        self.reading.as_ref().map_or(Month { year: 2000, month: 1 }, |r| r.household.as_of)
+    }
+
+    /// Net worth from the latest amount recorded for each account, property and debt.
+    pub fn net_worth(&self) -> NetWorth {
+        let Some(reading) = &self.reading else { return NetWorth::default() };
+        let h = &reading.household;
+        let accounts: f64 = h.accounts.iter().filter_map(|a| a.latest().map(|o| o.balance)).sum();
+        let property: f64 = h.properties.iter().filter_map(|p| p.latest().map(|o| o.value)).sum();
+        let debts: f64 = h.liabilities.iter().filter_map(|d| d.latest().map(|o| o.balance)).sum();
+        NetWorth { accounts, property, debts, net: accounts + property - debts }
+    }
+
+    /// Each property's recorded values, as series over the months they were recorded in.
+    pub fn values(&self) -> Recorded {
+        Recorded::of(
+            self.properties()
+                .iter()
+                .map(|p| (p.name.clone(), vec![p.observations.iter().map(|o| (o.as_of, o.value)).collect()]))
+                .collect(),
+        )
+    }
+
+    /// Debt `id`'s schedule by calendar year.
+    pub fn schedule_years(&self, id: &str) -> Vec<ScheduleYear> {
+        let Some(Schedule::Ready(schedule)) = self.schedules.get(id) else { return Vec::new() };
+        let mut years: Vec<ScheduleYear> = Vec::new();
+        for m in &schedule.months {
+            match years.last_mut() {
+                Some(year) if year.year == m.month.year => {
+                    year.payments += m.payment + m.balloon;
+                    year.interest += m.interest;
+                    year.balance = m.balance;
+                }
+                _ => years.push(ScheduleYear {
+                    year: m.month.year,
+                    payments: m.payment + m.balloon,
+                    interest: m.interest,
+                    balance: m.balance,
+                }),
+            }
+        }
+        years
+    }
+
+    /// A debt's repayment terms in words.
+    pub fn repayment_text(&self, debt: &DebtItem) -> String {
+        match &debt.repayment {
+            Repayment::Payment { monthly } => trf(
+                "{amount} a month until it is cleared",
+                &[("amount", &money(self.currency(), *monthly, Style::Full))],
+            ),
+            Repayment::Term { ends } => trf("repaid in full by {month}", &[("month", &ends.iso())]),
+            Repayment::InterestOnly { ends } => {
+                trf("interest only, the balance due in {month}", &[("month", &ends.iso())])
+            }
+        }
+    }
+
+    /// A debt's kind in words.
+    pub fn debt_kind_name(kind: DebtKind) -> &'static str {
+        match kind {
+            DebtKind::Mortgage => tr("Mortgage"),
+            DebtKind::Loan => tr("Loan"),
+            DebtKind::Other => tr("Other debt"),
+        }
+    }
+
+    /// A property's use in words.
+    pub fn usage_name(usage: PropertyUse) -> &'static str {
+        match usage {
+            PropertyUse::MainHome => tr("Main home"),
+            PropertyUse::Other => tr("Other property"),
+        }
+    }
+
+    /// Carries out what the user asked, through the shell for anything that changes the household.
+    pub fn apply(&mut self, shell: &mut ShellModel, intent: HomeDebtsIntent) {
+        self.refresh(shell);
+        match intent {
+            HomeDebtsIntent::Select(item) => {
+                if self.selected.as_ref() != Some(&item) {
+                    self.selected = Some(item);
+                    self.amount = None;
+                    self.problem = None;
+                    // The fields show the new item's values, not what was typed for the last one.
+                    self.revision += 1;
+                }
+            }
+            HomeDebtsIntent::OpenAddProperty => {
+                self.new = Some(NewItem::Property(PropertyDraft {
+                    name: String::new(),
+                    usage: PropertyUse::MainHome,
+                    owner: self.only_person(),
+                    value: None,
+                    as_of: self.as_of(),
+                    pack: pack_defaults(&self.property_fields),
+                }));
+                self.problem = None;
+            }
+            HomeDebtsIntent::OpenAddDebt => {
+                let as_of = self.as_of();
+                self.new = Some(NewItem::Debt(DebtDraft {
+                    name: String::new(),
+                    kind: DebtKind::Mortgage,
+                    owner: self.only_person(),
+                    balance: None,
+                    as_of,
+                    rate: 0.0,
+                    repayment: RepaymentKind::Term,
+                    monthly: None,
+                    ends: Month { year: as_of.year + 20, month: as_of.month },
+                    secured_on: self.properties().first().map(|p| p.id.clone()),
+                }));
+                self.problem = None;
+            }
+            HomeDebtsIntent::CloseAdd => {
+                self.new = None;
+                self.problem = None;
+            }
+            HomeDebtsIntent::EditNewProperty(draft) => self.new = Some(NewItem::Property(draft)),
+            HomeDebtsIntent::EditNewDebt(draft) => self.new = Some(NewItem::Debt(draft)),
+            HomeDebtsIntent::AddProperty => self.add_property(shell),
+            HomeDebtsIntent::AddDebt => self.add_debt(shell),
+            HomeDebtsIntent::UpdateProperty(property) => {
+                if !self.properties().contains(&property) {
+                    let done = trf("Changed the property {name}.", &[("name", &property.name)]);
+                    let household = self.household();
+                    let request = PutProperty { household: &household, property: &property };
+                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_PROPERTY, args(&request), &done);
+                    self.took(outcome);
+                }
+            }
+            HomeDebtsIntent::UpdateDebt(debt) => {
+                if !self.debts().contains(&debt) {
+                    let done = trf("Changed the debt {name}.", &[("name", &debt.name)]);
+                    let household = self.household();
+                    let request = args(&PutDebt { household: &household, liability: &debt });
+                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_LIABILITY, request, &done);
+                    self.took(outcome);
+                }
+            }
+            HomeDebtsIntent::EditAmount(draft) => self.amount = Some(draft),
+            HomeDebtsIntent::Record => self.record(shell),
+            HomeDebtsIntent::AskRemove(item) => self.ask_remove(&item),
+            HomeDebtsIntent::ConfirmRemove => self.confirm_remove(shell),
+            HomeDebtsIntent::CancelRemove => {
+                if self.removal.take().is_some() {
+                    self.said.push(tr("Nothing was removed.").to_owned());
+                }
+            }
+        }
+    }
+
+    /// The household's one person, when it has one: a new item's owner starts there. With more, it starts at every
+    /// person in equal shares.
+    fn only_person(&self) -> Option<String> {
+        match self.reading.as_ref().map(|r| r.household.people.as_slice()) {
+            Some([one]) => Some(one.id.clone()),
+            _ => None,
+        }
+    }
+
+    /// The open household's id.
+    fn household(&self) -> String {
+        self.reading.as_ref().map(|r| r.household.id.clone()).unwrap_or_default()
+    }
+
+    /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
+    /// fields show the values in force.
+    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+        match outcome {
+            Ok(outcome) => {
+                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                self.said.push(outcome.said);
+                self.problem = None;
+                true
+            }
+            Err(reason) => {
+                // In the what-if mode the edit was tried on the copy first: the copy is read again, so it shows only
+                // what is held.
+                self.stamp = None;
+                self.revision += 1;
+                self.problem = Some(reason);
+                false
+            }
+        }
+    }
+
+    fn add_property(&mut self, shell: &mut ShellModel) {
+        let (Some(NewItem::Property(draft)), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else {
+            return;
+        };
+        if draft.name.trim().is_empty() {
+            self.problem = Some(tr("Give the property a name.").to_owned());
+            return;
+        }
+        let (planned, _) = reading.household.planned_ids();
+        let mut taken: Vec<&str> = reading.household.properties.iter().map(|p| p.id.as_str()).collect();
+        taken.extend(planned.iter().map(String::as_str));
+        let id = new_id(&draft.name, &taken);
+        let property = PropertyItem {
+            id: id.clone(),
+            name: draft.name.trim().to_owned(),
+            usage: draft.usage,
+            owners: owners_of(draft.owner.as_deref(), &reading.household),
+            observations: draft.value.map(|value| ValueObservation { as_of: draft.as_of, value }).into_iter().collect(),
+            cost_basis: None,
+            growth: Growth::Inflation { floor: None, cap: None },
+            pack: if draft.pack.is_empty() { empty_object() } else { Value::Object(draft.pack.clone()) },
+            rest: Map::new(),
+        };
+        let household = reading.household.id.clone();
+        let done = trf("Added the property {name}.", &[("name", &property.name)]);
+        let request = args(&PutProperty { household: &household, property: &property });
+        let outcome = commit(shell, Some(reading), ADD_PROPERTY, request, &done);
+        if self.took(outcome) {
+            self.new = None;
+            self.selected = Some(Item::Property(id));
+            self.amount = None;
+        }
+    }
+
+    fn add_debt(&mut self, shell: &mut ShellModel) {
+        let (Some(NewItem::Debt(draft)), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else { return };
+        if draft.name.trim().is_empty() {
+            self.problem = Some(tr("Give the debt a name.").to_owned());
+            return;
+        }
+        let repayment = match draft.repayment {
+            RepaymentKind::Payment => match draft.monthly {
+                Some(monthly) => Repayment::Payment { monthly },
+                None => {
+                    self.problem = Some(tr("Type the monthly payment.").to_owned());
+                    return;
+                }
+            },
+            RepaymentKind::Term => Repayment::Term { ends: draft.ends },
+            RepaymentKind::InterestOnly => Repayment::InterestOnly { ends: draft.ends },
+        };
+        let (_, planned) = reading.household.planned_ids();
+        let mut taken: Vec<&str> = reading.household.liabilities.iter().map(|d| d.id.as_str()).collect();
+        taken.extend(planned.iter().map(String::as_str));
+        let id = new_id(&draft.name, &taken);
+        let debt = DebtItem {
+            id: id.clone(),
+            name: draft.name.trim().to_owned(),
+            kind: draft.kind,
+            owners: owners_of(draft.owner.as_deref(), &reading.household),
+            observations: draft
+                .balance
+                .map(|balance| DebtObservation { as_of: draft.as_of, balance })
+                .into_iter()
+                .collect(),
+            rate: vec![RateStep { from: draft.as_of, annual_rate: draft.rate }],
+            repayment,
+            secured_on: draft.secured_on.clone(),
+            rest: Map::new(),
+        };
+        let household = reading.household.id.clone();
+        let done = trf("Added the debt {name}.", &[("name", &debt.name)]);
+        let request = args(&PutDebt { household: &household, liability: &debt });
+        let outcome = commit(shell, Some(reading), ADD_LIABILITY, request, &done);
+        if self.took(outcome) {
+            self.new = None;
+            self.selected = Some(Item::Debt(id));
+            self.amount = None;
+        }
+    }
+
+    fn record(&mut self, shell: &mut ShellModel) {
+        let household = self.household();
+        let draft = self.amount_draft();
+        let Some(amount) = draft.amount else {
+            self.problem = Some(tr("Type the amount to record.").to_owned());
+            return;
+        };
+        let text = money(self.currency(), amount, Style::Full);
+        let outcome = if let Some(property) = self.selected_property().cloned() {
+            let done = trf(
+                "Recorded a value of {amount} for {month} on {name}.",
+                &[("amount", &text), ("month", &draft.as_of.iso()), ("name", &property.name)],
+            );
+            let request =
+                RecordValue { household: &household, property: &property.id, as_of: draft.as_of, value: amount };
+            commit(shell, self.reading.as_ref(), RECORD_PROPERTY_VALUE, args(&request), &done)
+        } else if let Some(debt) = self.selected_debt().cloned() {
+            let done = trf(
+                "Recorded a balance of {amount} for {month} on {name}.",
+                &[("amount", &text), ("month", &draft.as_of.iso()), ("name", &debt.name)],
+            );
+            let request =
+                RecordDebt { household: &household, liability: &debt.id, as_of: draft.as_of, balance: amount };
+            commit(shell, self.reading.as_ref(), RECORD_DEBT_BALANCE, args(&request), &done)
+        } else {
+            return;
+        };
+        if self.took(outcome) {
+            self.amount = None;
+        }
+    }
+
+    /// Previews the removal of `item` in the session the screen reads (the copy, in the what-if mode), so nothing
+    /// changes until it is confirmed (C5).
+    fn ask_remove(&mut self, item: &Item) {
+        let Some(reading) = &self.reading else { return };
+        let (op, id, name) = match item {
+            Item::Property(id) => {
+                let name = reading.household.properties.iter().find(|p| &p.id == id).map(|p| p.name.clone());
+                (REMOVE_PROPERTY, id, name)
+            }
+            Item::Debt(id) => {
+                let name = reading.household.liabilities.iter().find(|d| &d.id == id).map(|d| d.name.clone());
+                (REMOVE_LIABILITY, id, name)
+            }
+        };
+        let name = name.unwrap_or_else(|| id.clone());
+        let request = Remove { household: &reading.household.id, id, confirm: false };
+        let preview = retirecraft_ops::call(&reading.session, op, args(&request)).and_then(read::<RemovalPreview>);
+        match preview {
+            Ok(preview) => {
+                let scenarios = scenario_names(&reading.household);
+                let mut removal = PendingRemoval::of(op, id, &name, &preview.changes, &preview.warnings, &scenarios);
+                self.asked += 1;
+                removal.serial = self.asked;
+                self.removal = Some(removal);
+                self.problem = None;
+            }
+            Err(error) => {
+                self.problem = Some(trf(
+                    "{name} can't be removed: {message} ({code})",
+                    &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
+                ));
+            }
+        }
+    }
+
+    fn confirm_remove(&mut self, shell: &mut ShellModel) {
+        let Some(removal) = self.removal.take() else { return };
+        let household = self.household();
+        let done = trf("Removed {name}.", &[("name", &removal.name)]);
+        let request = Remove { household: &household, id: &removal.id, confirm: true };
+        let outcome = commit(shell, self.reading.as_ref(), removal.op, args(&request), &done);
+        if self.took(outcome) {
+            self.selected = None;
+        }
+    }
+}

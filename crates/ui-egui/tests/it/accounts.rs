@@ -1,0 +1,291 @@
+//! The Accounts screen: its view model run headless over a UK household built through ops (docs/07 §11.7 C11), the
+//! typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
+
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::{Session, call, edit, households, sample};
+use retirecraft_store::Store;
+use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
+use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
+use retirecraft_ui::shell::model::ToastKind;
+use retirecraft_ui::shell::results::{Month, read};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The id of the UK household the tests open: the England sample (#163).
+pub const UK: &str = sample::UK_ENGLAND_COUPLE;
+
+/// What a helper of these tests gives, or why it could not.
+pub type Got<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// The England sample, as JSON: two people with a workplace pension, a SIPP, an ISA, general investments, cash
+/// savings, a home and State Pension forecasts. Every figure is the sample's, invented.
+pub fn uk_household() -> Got<Value> {
+    let found = sample::SAMPLES.iter().find(|s| s.id == UK).ok_or("the England sample is built in")?;
+    Ok(serde_json::to_value(found.household()?)?)
+}
+
+/// A data folder holding the UK household, and a shell over it with the household open.
+pub fn uk_shell() -> Got<(tempfile::TempDir, ShellModel)> {
+    set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let household = serde_json::from_value(uk_household()?)?;
+    Store::new(dir.path()).save(&household, None)?;
+    let root = dir.path().to_path_buf();
+    let mut model = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    model.apply(Intent::Open(Source::Stored(UK.to_owned())));
+    if model.household() != Some(UK) {
+        return Err("the UK household did not open".into());
+    }
+    Ok((dir, model))
+}
+
+/// The screen's model, read over `shell`.
+fn screen(shell: &ShellModel) -> AccountsModel {
+    let mut model = AccountsModel::default();
+    model.refresh(shell);
+    assert!(model.error().is_none(), "{:?}", model.error());
+    model
+}
+
+fn names(model: &AccountsModel) -> Vec<String> {
+    model.accounts().iter().map(|a| a.name.clone()).collect()
+}
+
+/// Opens the add form, names the account and gives it a kind and a balance, and adds it.
+fn add(model: &mut AccountsModel, shell: &mut ShellModel, name: &str, balance: f64) -> Got<()> {
+    model.apply(shell, AccountsIntent::OpenAdd);
+    let mut draft = model.new_account().cloned().ok_or("the form opens with a draft")?;
+    draft.name = name.to_owned();
+    draft.kind = "uk.cash".to_owned();
+    draft.balance = Some(balance);
+    model.apply(shell, AccountsIntent::EditNew(draft));
+    model.apply(shell, AccountsIntent::Add);
+    if let Some(problem) = model.problem() {
+        return Err(problem.to_owned().into());
+    }
+    model.refresh(shell);
+    Ok(())
+}
+
+#[test]
+fn the_household_and_kinds_read_as_the_screens_typed_results() {
+    let session = Session::without_store();
+    session
+        .hold(serde_json::from_value(uk_household().expect("the UK household")).expect("a household"))
+        .expect("held");
+    let got = call(&session, households::GET_HOUSEHOLD, json!({ "household": UK })).and_then(read::<HouseholdResult>);
+    let household = got.expect("get_household reads as HouseholdResult").household;
+    assert!(!household.accounts.is_empty() && household.accounts.iter().all(|a| a.kind.starts_with("uk.")));
+    let kinds = call(&session, edit::LIST_KINDS, json!({ "household": UK })).and_then(read::<Kinds>);
+    let kinds = kinds.expect("list_kinds reads as Kinds");
+    assert!(household.accounts.iter().all(|a| kinds.account_kinds.iter().any(|k| k.id == a.kind)), "every kind listed");
+}
+
+#[test]
+fn adding_an_account_lists_it_and_it_is_unsaved() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let before = names(&model);
+    add(&mut model, &mut shell, "Rainy day", 1_000.0).expect("the account is added");
+    let after = names(&model);
+    assert!(after.contains(&"Rainy day".to_owned()) && after.len() > before.len(), "{after:?}");
+    assert!(shell.unsaved(), "the change waits to be saved");
+    assert!(model.total() > 0.0);
+    assert!(model.take_said().iter().any(|s| s.contains("Rainy day")), "the addition is announced");
+}
+
+#[test]
+fn an_account_without_a_name_is_not_added_and_the_screen_says_why() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let before = names(&model);
+    model.apply(&mut shell, AccountsIntent::OpenAdd);
+    model.apply(&mut shell, AccountsIntent::Add);
+    assert!(model.problem().is_some());
+    model.refresh(&shell);
+    assert_eq!(names(&model), before);
+    assert!(!shell.unsaved());
+}
+
+#[test]
+fn recording_a_balance_changes_the_balance_series() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let account = model.accounts().first().cloned().expect("an account");
+    let latest = account.latest().expect("a recorded balance");
+    let before = model.recorded();
+    model.apply(&mut shell, AccountsIntent::Select(account.id.clone()));
+    let later = Month { year: latest.as_of.year + 1, month: latest.as_of.month };
+    let draft = BalanceDraft { as_of: later, balance: Some(latest.balance * 2.0 + 1.0), cost_basis: None };
+    model.apply(&mut shell, AccountsIntent::EditBalance(draft));
+    model.apply(&mut shell, AccountsIntent::Record);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&shell);
+    let after = model.recorded();
+    assert!(after.months.contains(&later) && !before.months.contains(&later), "the new month is in the series");
+    assert!(model.selected().is_some_and(|a| a.observations.len() > account.observations.len()));
+}
+
+#[test]
+fn removing_an_account_previews_first_and_only_the_confirm_removes_it() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let account = model.accounts().first().cloned().expect("an account");
+    let generation = shell.generation();
+    model.apply(&mut shell, AccountsIntent::AskRemove(account.id.clone()));
+    assert!(model.removal().is_some_and(|r| r.name == account.name), "the preview is shown");
+    model.refresh(&shell);
+    assert!(names(&model).contains(&account.name), "the preview removed nothing");
+    assert_eq!(shell.generation(), generation, "and changed nothing in the session");
+
+    model.apply(&mut shell, AccountsIntent::CancelRemove);
+    assert!(model.removal().is_none());
+    model.refresh(&shell);
+    assert!(names(&model).contains(&account.name), "Keep it keeps it");
+
+    model.apply(&mut shell, AccountsIntent::AskRemove(account.id.clone()));
+    model.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    model.refresh(&shell);
+    assert!(!names(&model).contains(&account.name), "the confirm removes it");
+    assert!(shell.unsaved());
+}
+
+#[test]
+fn in_the_what_if_mode_an_edit_is_held_shown_and_never_saved() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    shell.apply(Intent::SetWhatIf(true));
+    assert!(shell.what_if());
+    let mut model = screen(&shell);
+    add(&mut model, &mut shell, "What-if savings", 500.0).expect("the account is added");
+    assert_eq!(shell.what_if_edits().len(), 1, "the edit is held");
+    assert!(!shell.unsaved(), "nothing waits to be saved");
+    assert!(names(&model).contains(&"What-if savings".to_owned()), "the screen shows the held edit");
+    assert!(model.reading().is_some_and(|r| r.what_if.as_ref().is_some_and(|w| w.applied == 1)));
+
+    shell.apply(Intent::SetWhatIf(false));
+    model.refresh(&shell);
+    assert!(!names(&model).contains(&"What-if savings".to_owned()), "leaving the mode drops it");
+    assert!(!shell.unsaved());
+}
+
+#[test]
+fn in_the_what_if_mode_an_edit_the_copy_refuses_is_not_held_and_not_announced_as_done() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    shell.apply(Intent::SetWhatIf(true));
+    let mut model = screen(&shell);
+    let pension = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").cloned().expect("a workplace pension");
+    // An ISA has no relief method: the pension's pack facts don't fit the new kind, so the edit is refused.
+    let mut changed = pension.clone();
+    changed.kind = "uk.isa".to_owned();
+    model.take_said();
+    shell.take_toasts();
+    model.apply(&mut shell, AccountsIntent::Update(changed));
+    assert!(shell.what_if_edits().is_empty(), "the refused edit is not held");
+    let toasts = shell.take_toasts();
+    assert!(toasts.len() == 1 && toasts[0].kind == ToastKind::Error, "toasted once, as in the normal mode: {toasts:?}");
+    assert!(model.problem().is_some(), "the screen says why");
+    assert!(model.take_said().is_empty(), "nothing is announced as done");
+    // A later edit is still held and shown: the refused one did not block the replay.
+    add(&mut model, &mut shell, "Later savings", 100.0).expect("a later edit is taken");
+    assert_eq!(shell.what_if_edits().len(), 1);
+    assert!(names(&model).contains(&"Later savings".to_owned()));
+}
+
+/// The shell over the UK household, showing `view`, in a window drawn for a few frames.
+pub fn window(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut model) = uk_shell()?;
+    model.apply(Intent::Show(view));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    Ok((dir, fixture, shell))
+}
+
+pub fn focused_name(fixture: &Fixture) -> String {
+    let tree = fixture.tree();
+    tree.name_of(tree.focused_key()).unwrap_or_default().to_owned()
+}
+
+/// Tabs on until the focus is on a control whose name starts with `start`; the names passed on the way.
+pub fn tab_to(fixture: &mut Fixture, start: &str) -> Vec<String> {
+    let mut reached = Vec::new();
+    for _ in 0..200 {
+        fixture.key(Key::Tab, Modifiers::NONE).idle(1);
+        let name = focused_name(fixture);
+        reached.push(name.clone());
+        if name.starts_with(start) {
+            break;
+        }
+    }
+    reached
+}
+
+#[test]
+fn the_accounts_screen_names_its_controls_and_the_runtime_finds_nothing_wrong() {
+    let (_dir, window, shell) = window(View::Accounts).expect("the window opens");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    assert!(window.by_label("Add an account").is_some(), "the add button is named by its label");
+    let accounts = shell.borrow().model.household().map(str::to_owned);
+    assert_eq!(accounts.as_deref(), Some(UK));
+    let tree = window.tree();
+    let buttons = tree.with_role(Role::Node(AccessRole::Button));
+    let named: Vec<String> = buttons.iter().filter_map(|k| tree.name_of(*k).map(str::to_owned)).collect();
+    assert!(named.iter().all(|n| !n.is_empty()), "every button has a name: {named:?}");
+}
+
+#[test]
+fn the_keyboard_opens_the_add_form_and_cancel_gives_the_focus_back() {
+    let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
+    let reached = tab_to(&mut window, "Add an account");
+    assert!(focused_name(&window).starts_with("Add an account"), "Tab reaches the add button: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Add the account").is_some(), "Enter opens the form");
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add the account").is_none(), "Cancel closes the form");
+    assert!(focused_name(&window).starts_with("Add an account"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn the_removal_question_asks_again_after_it_was_answered_and_gives_the_focus_back() {
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    let reached = tab_to(&mut window, "Remove the account");
+    assert!(focused_name(&window).starts_with("Remove the account"), "Tab reaches Remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Escape keeps the account and closes the question");
+    assert!(focused_name(&window).starts_with("Remove the account"), "after Escape: {}", focused_name(&window));
+
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let keep = window.by_label("Keep it");
+    assert!(keep.is_some(), "the question is asked again");
+    if let Some(keep) = keep {
+        window.click(&keep).idle(4);
+    }
+    assert!(window.by_label("Keep it").is_none(), "Keep it closes the question");
+    assert!(focused_name(&window).starts_with("Remove the account"), "after Keep it: {}", focused_name(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was removed");
+}
+
+#[test]
+fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() {
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    let generation = shell.borrow().model.generation();
+    let reached = tab_to(&mut window, "Yearly fee");
+    assert!(focused_name(&window).starts_with("Yearly fee"), "Tab reaches the fee: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    assert!(!shell.borrow().model.unsaved());
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("outside what Yearly fee takes")), "the field says why: {texts:?}");
+}
