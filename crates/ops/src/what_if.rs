@@ -28,9 +28,10 @@ pub const NAME: &str = "what_if";
 pub const DESCRIPTION: &str = "Project one scenario of one household as `project` does, after applying `edits` in \
      order to a copy of the household. Each edit is `{op, args}`: an edit operation and its own arguments (`household` \
      may be left out). Nothing is saved, journalled or kept, and the household is unchanged afterwards. A refused \
-     edit refuses the whole call, with its code and its index in `edits`. A removal in `edits` needs `confirm: true`. \
-     The result is `project`'s, with `warnings` (the edits', then the run's) and `changed` (the paths in the household \
-     the edits changed). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
+     edit refuses the whole call, with its code and its index in `edits`. A removal in `edits` needs `confirm: \
+     true`. It takes `project`'s run arguments too (`real`, `scenario_pack`, `method`, `paths`, `seed`). The result \
+     is `project`'s, with `warnings` (the edits', then the run's) and `changed` (the paths in the household the edits \
+     changed). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
      them as such and do not recommend products or actions.";
 
 /// The operations `edits` may hold: every edit of the household, and nothing else. Each changes only the household it
@@ -82,7 +83,7 @@ pub const EDITS: &[&str] = &[
     scenarios::SET_SCENARIO_PACK,
 ];
 
-/// The arguments.
+/// The arguments: `project`'s, with `edits`.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct Args {
@@ -92,7 +93,13 @@ struct Args {
     #[serde(default)]
     real: Option<bool>,
     #[serde(default)]
+    scenario_pack: Option<Value>,
+    #[serde(default)]
     method: Option<Method>,
+    #[serde(default)]
+    paths: Option<u32>,
+    #[serde(default)]
+    seed: Option<u64>,
 }
 
 /// One entry of `edits`.
@@ -104,42 +111,33 @@ struct EditIn {
     args: Value,
 }
 
-/// The arguments' JSON schema.
+/// The arguments' JSON schema: `project`'s, with `edits`. The run arguments are `project`'s own, so the two cannot
+/// drift apart.
 pub fn schema() -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["household", "scenario", "edits"],
-        "properties": {
-            "household": {"type": "string", "description": "The household's id."},
-            "scenario": {"type": "string", "description": "The scenario's id."},
-            "edits": {
-                "type": "array",
-                "description": "The edits to apply to a copy, in order; an empty list projects the household as it is.",
-                "items": {
+    let mut schema = project::schema();
+    let edits = json!({
+        "type": "array",
+        "description": "The edits to apply to a copy, in order; an empty list projects the household as it is.",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["op", "args"],
+            "properties": {
+                "op": {"type": "string", "enum": EDITS, "description": "An edit operation."},
+                "args": {
                     "type": "object",
-                    "additionalProperties": false,
-                    "required": ["op", "args"],
-                    "properties": {
-                        "op": {"type": "string", "enum": EDITS, "description": "An edit operation."},
-                        "args": {
-                            "type": "object",
-                            "description": "Its arguments, as the operation takes them. `household` may be left out; if given it must be this household. A removal needs `confirm: true`."
-                        }
-                    }
+                    "description": "Its arguments, as the operation takes them. `household` may be left out; if given it must be this household. A removal needs `confirm: true`."
                 }
-            },
-            "real": {
-                "type": "boolean",
-                "description": "Amounts in today's money (true) or nominal (false); the scenario's own setting when left out."
-            },
-            "method": {
-                "type": "string",
-                "enum": ["monte_carlo", "deterministic"],
-                "description": "monte_carlo (the default) adds the spread and the share of paths that last; deterministic runs the one path only."
             }
         }
-    })
+    });
+    if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+        properties.insert("edits".to_owned(), edits);
+    }
+    if let Some(Value::Array(required)) = schema.get_mut("required") {
+        required.push(json!("edits"));
+    }
+    schema
 }
 
 /// Whether `op` is a removal, which applies only with `confirm: true` and otherwise only previews.
@@ -209,10 +207,10 @@ pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Resu
         household: args.household,
         scenario: args.scenario,
         real: args.real,
-        scenario_pack: None,
+        scenario_pack: args.scenario_pack,
         method: args.method,
-        paths: None,
-        seed: None,
+        paths: args.paths,
+        seed: args.seed,
     };
     let (output, run_warnings) = project::run_warned(&copy, &project_args, control)?;
     let json_error = |e: serde_json::Error| OpError::Internal(format!("the result could not be written as JSON: {e}"));

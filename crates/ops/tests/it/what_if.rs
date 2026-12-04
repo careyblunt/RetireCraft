@@ -151,3 +151,15 @@ fn an_entry_that_is_not_an_edit_is_refused() {
     assert!(out["changed"].as_array().is_some_and(|c| !c.is_empty()));
     assert!(session.household(sample::ID).unwrap().scenarios[0].streams.iter().any(|s| s.id == "living"));
 }
+
+#[test]
+fn with_the_same_seed_and_no_edits_monte_carlo_is_project_s() {
+    let session = held();
+    let run = json!({"household": sample::ID, "scenario": sample::SCENARIO, "paths": 50, "seed": 7});
+    let plain = call(&session, "project", run.clone()).unwrap();
+    let mut args = run;
+    args["edits"] = json!([]);
+    let out = call(&session, "what_if", args).unwrap();
+    assert!(plain["monte_carlo"].is_object());
+    assert_eq!(out["monte_carlo"], plain["monte_carlo"]);
+}

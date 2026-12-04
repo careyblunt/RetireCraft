@@ -1,6 +1,7 @@
 //! Times `what_if` from a form edit to the redrawn chart (docs/07 §14.7, #35).
 //!
-//! `what_if` is not an operation yet (M2). Its stand-in is what the thin slice does when a form field is edited:
+//! `what_if` is an operation now (#114; `retirecraft-ops`' `what_if_ops` bench times it), but the screen does not
+//! call it yet. This bench times what the thin slice does when a form field is edited:
 //! [`ProjectionScreen::set_field`] starts `project` with the draft as `scenario_pack` (the deterministic path and
 //! 1,000 Monte Carlo paths) through the registry on a thread of its own, and one frame then draws the screen: the
 //! fan chart, its key, the table and the figures. The frame is drawn headless in craft's test fixture, so it covers
