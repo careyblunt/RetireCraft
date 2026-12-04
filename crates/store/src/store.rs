@@ -161,24 +161,51 @@ impl Store {
         decode_household(&bytes, &path, id).map(Some)
     }
 
-    /// Moves a household's snapshots, `.history/<id>/`, to `.trash/<id>-<milliseconds>.history/`, so a household made
-    /// later under the same id starts with none. `None` when it has none. A link or a file in the folder's place is
-    /// refused and left where it is.
-    pub fn trash_history(&self, id: &str) -> Result<Option<PathBuf>, StoreError> {
+    /// Moves a household's snapshots, `.history/<id>/`, into `.trash/` beside its file, `trashed` (what
+    /// [`Store::trash`] gave): `<id>-<milliseconds>.yaml` gets `<id>-<milliseconds>.history/`, so the pair share one
+    /// time. A household made later under the same id starts with none. `None` when it has none. A link or a file in the
+    /// folder's place is refused and left where it is.
+    pub fn trash_history(&self, id: &str, trashed: &Path) -> Result<Option<PathBuf>, StoreError> {
         check_id(id)?;
         let dir = self.history_dir(id);
-        match fs::symlink_metadata(&dir) {
-            Ok(meta) if guard::is_link(&meta) || !meta.is_dir() => return Err(StoreError::NotRegular { path: dir }),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(StoreError::io(dir, e)),
+        if !self.history_exists(id)? {
+            return Ok(None);
         }
         let trash = self.root.join(".trash");
         ensure_dir(&trash)?;
-        let target = trash.join(format!("{id}-{}.history", now_millis()));
+        let stem = trashed
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map_or_else(|| format!("{id}-{}", now_millis()), str::to_owned);
+        let target = trash.join(format!("{stem}.history"));
         plain_file_or_absent(&target)?;
         fs::rename(&dir, &target).map_err(|e| StoreError::io(&dir, e))?;
         Ok(Some(target))
+    }
+
+    /// Whether `.history/<id>/` is there: snapshots left by a household of that id, which a household made under it
+    /// would take as its own. A link or a file in the folder's place is refused.
+    pub fn history_exists(&self, id: &str) -> Result<bool, StoreError> {
+        check_id(id)?;
+        let dir = self.history_dir(id);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if guard::is_link(&meta) || !meta.is_dir() => Err(StoreError::NotRegular { path: dir }),
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StoreError::io(dir, e)),
+        }
+    }
+
+    /// Whether the household `id` has a file, from its metadata, without reading it. A link, a folder or a device in
+    /// its place is refused.
+    pub fn file_exists(&self, id: &str) -> Result<bool, StoreError> {
+        let path = self.household_path(id)?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if guard::is_link(&meta) || !meta.is_file() => Err(StoreError::NotRegular { path }),
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StoreError::io(path, e)),
+        }
     }
 
     /// [`Store::save_checked`] with no checks.

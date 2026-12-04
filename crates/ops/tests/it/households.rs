@@ -244,7 +244,7 @@ fn broken_files(dir: &tempfile::TempDir, id: &str) -> Vec<(&'static str, Vec<u8>
 }
 
 #[test]
-fn a_sample_id_is_reserved_so_a_held_sample_never_hides_a_file() {
+fn ops_never_create_a_sample_id_so_a_held_sample_hides_none_of_their_files() {
     let (dir, cli) = folder();
     let id = create_sample(&cli);
     assert_ne!(id, sample::ID, "the sample's own id is never a file's");
@@ -375,14 +375,66 @@ fn a_file_changed_on_disk_is_not_deleted_or_restored_over_unsaved_changes() {
 
 #[test]
 fn a_deleted_households_snapshots_go_with_it() {
-    let (_dir, session) = folder();
+    let (dir, session) = folder();
     let id = with_two_snapshots(&session);
     call(&session, "delete_household", json!({"household": id, "confirm": true})).unwrap();
     assert_eq!(code(call(&session, "list_snapshots", json!({"household": id}))), "household_not_found");
+    // The file and its snapshots sit side by side in the trash, under one time.
+    let names: Vec<String> = std::fs::read_dir(dir.path().join(".trash"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    let file = names.iter().find(|n| n.ends_with(".yaml")).unwrap();
+    assert!(names.contains(&file.replace(".yaml", ".history")), "{names:?}");
     // A new household under the same id starts with no snapshots.
     let mut again = new_household("uk", json!("eng"));
     again["id"] = json!(id);
     call(&session, "create_household", again).unwrap();
     let listed = call(&session, "list_snapshots", json!({"household": id})).unwrap();
     assert!(listed["snapshots"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_file_from_a_newer_version_is_never_promised_a_restore_but_can_be_deleted() {
+    let (dir, session) = folder();
+    let id = with_two_snapshots(&session);
+    let text = std::fs::read_to_string(household_path(&dir, &id)).unwrap();
+    let newer = text.replacen(
+        "schema_version: 1
+",
+        "schema_version: 999
+",
+        1,
+    );
+    assert_ne!(newer, text);
+    std::fs::write(household_path(&dir, &id), &newer).unwrap();
+    for confirm in [false, true] {
+        let args = json!({"household": id, "snapshot": 1, "confirm": confirm});
+        assert_eq!(code(call(&session, "restore_snapshot", args)), "newer_schema", "confirm: {confirm}");
+    }
+    assert_eq!(std::fs::read_to_string(household_path(&dir, &id)).unwrap(), newer, "never rewritten");
+
+    let preview = call(&session, "delete_household", json!({"household": id})).unwrap();
+    assert_eq!(preview["current_unreadable"]["code"], "newer_schema");
+    call(&session, "delete_household", json!({"household": id, "confirm": true})).unwrap();
+    assert!(!household_path(&dir, &id).exists(), "moved to the trash, not rewritten");
+}
+
+#[test]
+fn snapshots_left_under_an_id_are_never_inherited_unannounced() {
+    let (dir, session) = folder();
+    let left = dir.path().join(".history").join("our-plan");
+    std::fs::create_dir_all(&left).unwrap();
+    std::fs::write(left.join("0000000001-1.yaml"), b"left behind").unwrap();
+
+    let made = call(&session, "create_household", new_household("uk", json!("eng"))).unwrap();
+    assert_ne!(made["id"], "our-plan", "a made id passes over them");
+    assert!(made.get("warnings").is_none(), "{made}");
+
+    let mut given = new_household("uk", json!("eng"));
+    given["id"] = json!("our-plan");
+    let made = call(&session, "create_household", given).unwrap();
+    assert_eq!(made["id"], "our-plan");
+    assert!(made["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "history_inherited"), "{made}");
 }

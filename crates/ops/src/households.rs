@@ -247,10 +247,13 @@ pub fn get_household(session: &Session, args: Value, _: Option<&RunControl>) -> 
 /// `restore_snapshot` takes; `saved_ms` is when it was kept, in milliseconds since 1970-01-01 UTC (`null` if unknown).
 pub fn list_snapshots(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfHousehold { household } = parse(args)?;
-    // An id with no file is not a household, rather than one with no snapshots.
-    session.file_hash(&household)?;
-    let snapshots: Vec<Value> = session
-        .store()?
+    // An id with no file is not a household, rather than one with no snapshots. Its metadata says so; it is not read.
+    let store = session.store()?;
+    if !store.file_exists(&household)? {
+        let path = store.household_path(&household)?;
+        return Err(retirecraft_store::StoreError::NotFound { id: household, path }.into());
+    }
+    let snapshots: Vec<Value> = store
         .snapshot_list(&household)?
         .into_iter()
         .map(|(snapshot, saved_ms)| json!({ "snapshot": snapshot, "saved_ms": saved_ms }))
@@ -360,8 +363,10 @@ enum Current {
 }
 
 /// The household `id` as a preview finds it, and whether it has unsaved changes in the session. A household held in
-/// memory only is `household_held`; an id with no file is `household_not_found`.
-fn current(session: &Session, id: &str) -> Result<(Current, bool), OpError> {
+/// memory only is `household_held`; an id with no file is `household_not_found`. With `rewrites`, for an operation that
+/// writes over the file, a file from a newer version of the app is refused with `newer_schema`, as the write would be
+/// (R7): such a file is never rewritten, so it is not one a preview can promise to replace.
+fn current(session: &Session, id: &str, rewrites: bool) -> Result<(Current, bool), OpError> {
     let (unsaved, held) = session.standing(id);
     if held {
         return Err(OpError::Held(id.to_owned()));
@@ -370,7 +375,11 @@ fn current(session: &Session, id: &str) -> Result<(Current, bool), OpError> {
         return Ok((Current::Read(Box::new(session.household(id)?)), true));
     }
     session.file_hash(id)?;
-    Ok((session.household(id).map_or_else(Current::Unreadable, |h| Current::Read(Box::new(h))), false))
+    match session.household(id) {
+        Ok(h) => Ok((Current::Read(Box::new(h)), false)),
+        Err(e @ OpError::Store(retirecraft_store::StoreError::NewerSchema { .. })) if rewrites => Err(e),
+        Err(e) => Ok((Current::Unreadable(e), false)),
+    }
 }
 
 /// The preview's warnings, and its `current_unreadable` (`null` when the file reads): the unsaved changes the
@@ -404,9 +413,9 @@ pub fn delete_household(session: &Session, args: Value, _: Option<&RunControl>) 
     let Delete { household, confirm, discard_unsaved } = parse(args)?;
     if confirm {
         let warnings = session.replace_file(&household, discard_unsaved, |store, base| {
-            store.trash(&household, base)?;
+            let trashed = store.trash(&household, base)?;
             // The file is gone: snapshots left behind are a warning, not a failed delete.
-            Ok(match store.trash_history(&household) {
+            Ok(match store.trash_history(&household, &trashed) {
                 Ok(_) => Vec::new(),
                 Err(e) => vec![
                     OpWarning::new(
@@ -419,7 +428,7 @@ pub fn delete_household(session: &Session, args: Value, _: Option<&RunControl>) 
         })?;
         return Ok(with_warnings(json!({ "id": household, "deleted": true }), warnings));
     }
-    let (now, unsaved) = current(session, &household)?;
+    let (now, unsaved) = current(session, &household, false)?;
     let what = "the whole file will be moved to the trash folder as it is.";
     let (warnings, unreadable) = preview_notes(&household, &now, unsaved, discard_unsaved, what);
     let name = match &now {
@@ -487,7 +496,7 @@ pub fn restore_snapshot(session: &Session, args: Value, _: Option<&RunControl>) 
         })?;
         return Ok(json!({ "id": household, "snapshot": snapshot, "saved_ms": time, "written": written }));
     }
-    let (now, unsaved) = current(session, &household)?;
+    let (now, unsaved) = current(session, &household, true)?;
     let store = session.store()?;
     let time = pick(store, &household, snapshot, saved_ms)?;
     let earlier = store.load_snapshot(&household, snapshot, time)?.ok_or_else(missing)?;

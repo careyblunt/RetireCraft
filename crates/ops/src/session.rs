@@ -243,13 +243,11 @@ fn new_problems(before: &[Issue], after: Vec<Issue>) -> Vec<Issue> {
     after.into_iter().filter(|i| worse.contains(&i.code)).collect()
 }
 
-/// The first of `<base>-2`, `<base>-3`, … that is a household id and is not in `taken`. `base` is cut so that the
+/// The first of `<base>-2`, `<base>-3`, … that is a household id and is `free`. `base` is cut so that the
 /// suffix fits the 64 characters an id may have.
-fn free_id(base: &str, taken: &std::collections::BTreeSet<String>) -> Option<String> {
+fn free_id(base: &str, free: impl Fn(&str) -> bool) -> Option<String> {
     let stem = base.get(..base.len().min(56)).unwrap_or(base).trim_end_matches('-');
-    (2..10_000u32)
-        .map(|n| format!("{stem}-{n}"))
-        .find(|id| !taken.contains(id) && retirecraft_store::check_id(id).is_ok())
+    (2..10_000u32).map(|n| format!("{stem}-{n}")).find(|id| free(id) && retirecraft_store::check_id(id).is_ok())
 }
 
 impl Session {
@@ -469,7 +467,8 @@ impl Session {
     /// `duplicate_household`), after the checks an edit makes, all of them, since nothing was there before: the
     /// country-free ones and the pack's checks of each scenario's plan (R2). A check that cannot run is a warning, as
     /// for an edit. With `explicit`, an id already taken is refused with `household_exists`; without, the household gets
-    /// the first of `<id>`, `<id>-2`, `<id>-3`, … that is free. A household held in the session, or open with unsaved
+    /// the first of `<id>`, `<id>-2`, `<id>-3`, … that is free and has no snapshots left under it; a given id that has
+    /// some gets a `history_inherited` warning. A household held in the session, or open with unsaved
     /// changes, takes its id as a file does, and so does every sample's id, which is reserved (§9.2). Gives the id it
     /// was written under. Not journalled: the file is written now.
     pub(crate) fn create_file(
@@ -484,18 +483,34 @@ impl Session {
         taken.extend(self.lock().open.iter().filter(|(_, o)| o.held || o.dirty()).map(|(id, _)| id.clone()));
         // A sample's id is the window's while it holds that sample in memory, which would hide a file of that id.
         taken.extend(crate::sample::SAMPLES.iter().map(|s| s.id.to_owned()));
-        if taken.contains(&household.id) {
-            if explicit {
+        // A made id also passes over snapshots left behind under it (a delete whose history move failed), which the
+        // new household would take as its own. A folder that can't be checked counts as there.
+        let free = |id: &str| !taken.contains(id) && !store.history_exists(id).unwrap_or(true);
+        let mut warnings = Vec::new();
+        if explicit {
+            if taken.contains(&household.id) {
                 return Err(OpError::Exists(household.id));
             }
-            household.id = free_id(&household.id, &taken).ok_or_else(|| OpError::Exists(household.id.clone()))?;
+            if store.history_exists(&household.id)? {
+                warnings.push(
+                    OpWarning::new(
+                        "history_inherited",
+                        format!(
+                            "Snapshots of an earlier household with the id \"{}\" are still in the data folder; `list_snapshots` shows them as this household's.",
+                            household.id
+                        ),
+                    )
+                    .with_data(serde_json::json!({ "household": household.id })),
+                );
+            }
+        } else if !free(&household.id) {
+            household.id = free_id(&household.id, free).ok_or_else(|| OpError::Exists(household.id.clone()))?;
         }
         let issues = validate_household(&household);
         if !issues.is_empty() {
             return Err(OpError::Invalid(issues));
         }
         // A household with no scenario has no plan for the pack to check, as for an edit (§9.2, "Pack fields").
-        let mut warnings = Vec::new();
         if !household.scenarios.is_empty() {
             let figures = Figures {
                 session: self,
