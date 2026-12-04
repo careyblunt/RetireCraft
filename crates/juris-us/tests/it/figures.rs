@@ -2,10 +2,10 @@
 //! later years are indexed, held or changed by law as us.md says.
 
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::{FiguresTimeline, FiscalYear, Jurisdiction, Rules, figures_timeline};
+use retirecraft_core::{FigureIndexing, FiguresTimeline, FiscalYear, Jurisdiction, Rules, figures_timeline};
 use retirecraft_juris_us::figures::{
     BRACKETS_JOINT, BRACKETS_SINGLE, FIGURES, Indexing, Kind, NIIT_THRESHOLD_JOINT, REVISION_2026, SENIOR_DEDUCTION,
-    STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE,
+    STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE, spec,
 };
 use retirecraft_juris_us::{UsPack, YearFigures};
 
@@ -213,4 +213,57 @@ fn the_run_says_when_it_uses_a_phase_out_start_derived_from_the_published_one() 
     );
     assert!(warnings_for(&entered, Some("ca")).is_empty());
     assert!(warnings_for(r#"{ "years": {} }"#, Some("tx")).is_empty());
+}
+
+/// A figure's value as the thresholds it holds: the amount, or a schedule's `over` of each row.
+fn thresholds(figures: &YearFigures, name: &str) -> Vec<f64> {
+    match spec(name).map(|s| s.kind) {
+        Some(Kind::Brackets) => figures.brackets(name).iter().map(|(over, _)| *over).collect(),
+        _ => vec![figures.get(name)],
+    }
+}
+
+/// Every figure of every built-in year has its info, and the next year moves it as the info says
+/// (#117): an indexed figure rises with prices (a threshold of 0 stays 0), a held one stays, and a
+/// scaled one is the figure it follows times its factor. A figure a scheduled change sets in the
+/// next year is law, not indexing, so it is left out. Every figure is editable.
+#[test]
+fn each_figure_s_info_says_how_the_next_year_moves_it() {
+    let pack = UsPack::new();
+    let source = pack.figures();
+    let (figs, _) = timeline(r#"{ "years": {} }"#).unwrap();
+    for known_year in source.built_in_years() {
+        let next_year = known_year + 1;
+        let (known, next) = (year(&figs, *known_year, 0.10), year(&figs, next_year, 0.10));
+        let by_law: Vec<&str> = source
+            .scheduled()
+            .iter()
+            .filter(|c| c.from_tax_year == next_year)
+            .map(|c| c.figure.trim_start_matches("us."))
+            .collect();
+        let built = source.built_in(*known_year).unwrap();
+        for id in built.data.0.as_object().unwrap().keys() {
+            let Some(info) = source.figure_info(id) else { panic!("{id} has no info") };
+            assert!(info.editable, "{id}");
+            if by_law.contains(&id.as_str()) {
+                continue;
+            }
+            let (before, after) = (thresholds(&known, id), thresholds(&next, id));
+            match &info.indexing {
+                FigureIndexing::Indexed { .. } => {
+                    assert_eq!(before.len(), after.len(), "{id}");
+                    for (b, a) in before.iter().zip(&after) {
+                        assert!(if *b > 0.0 { a > b } else { a == b }, "{id}: {b} to {a}");
+                    }
+                }
+                FigureIndexing::Held => assert_eq!(after, before, "{id}"),
+                FigureIndexing::Scaled { of, factor } => {
+                    let followed = next.get(of) * factor;
+                    assert!((next.get(id) - followed).abs() < 1e-6, "{id} follows {of}");
+                    assert!(next.get(of) > known.get(of), "{of}, which {id} follows, moved");
+                }
+                other => panic!("{id}: the US pack has no {other:?} figure"),
+            }
+        }
+    }
 }

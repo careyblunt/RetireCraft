@@ -1,7 +1,7 @@
 //! The figures (docs/07 §6.4, §8.2; uk.md §2.12, §20): citations, the override round trip, and
 //! how later years are filled. Values named here are the ones uk.md cites (R21).
 
-use retirecraft_core::{FigureOverrides, Jurisdiction, LaterYears, figures_timeline};
+use retirecraft_core::{FigureIndexing, FigureOverrides, Jurisdiction, LaterYears, figures_timeline};
 use retirecraft_juris_uk::UkPack;
 use retirecraft_juris_uk::book::Book;
 use retirecraft_juris_uk::figures::{BUILT_IN_YEAR, FIGURES};
@@ -228,6 +228,38 @@ fn over_any_price_path_the_indexed_amounts_never_decrease() {
                 let (now, before) = (b.get(year, id).unwrap_or(0.0), b.get(year - 1, id).unwrap_or(f64::MAX));
                 assert!(now >= before, "path {path}: {id} fell in {year}: {before} to {now}");
             }
+        }
+    }
+}
+
+/// Every figure of every built-in year has its info, and the book moves it as the info says (#117):
+/// an indexed figure rises with prices, a held one stays, and a derived one, which the user may not
+/// change, moves exactly when a figure it is worked out from moves. The two years compared are past
+/// every scheduled change, so only indexing moves a figure.
+#[test]
+fn each_figure_s_info_says_how_later_years_move_it() {
+    let pack = UkPack::new();
+    let source = pack.figures();
+    let b = book(false);
+    let last_change = source.scheduled().iter().map(|c| c.from_tax_year).max().unwrap_or(BUILT_IN_YEAR);
+    let (from, to) = (last_change + 1, last_change + 2);
+    for year in source.built_in_years() {
+        let built = source.built_in(*year).unwrap();
+        for id in built.data.0.as_object().unwrap().keys() {
+            let Some(info) = source.figure_info(id) else { panic!("{id} has no info") };
+            let (before, after) = (b.get(from, id).unwrap(), b.get(to, id).unwrap());
+            match &info.indexing {
+                FigureIndexing::Indexed { .. } => assert!(after > before, "{id}: {before} to {after}"),
+                FigureIndexing::Held => assert_eq!(after, before, "{id}"),
+                FigureIndexing::Derived { from: inputs } => {
+                    assert!(!inputs.is_empty(), "{id}");
+                    let moved = inputs.iter().any(|input| b.get(from, input) != b.get(to, input));
+                    assert_eq!(after != before, moved, "{id} moves with {inputs:?}");
+                }
+                other => panic!("{id}: the UK pack has no {other:?} figure"),
+            }
+            let derived = matches!(info.indexing, FigureIndexing::Derived { .. });
+            assert_eq!(info.editable, !derived, "{id}: only a derived figure is not editable");
         }
     }
 }

@@ -459,13 +459,13 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: figures::GET_FIGURES,
-        description: "A pack's figures for each tax year: the built-in ones, the user's changes, the ones a run uses, their sources, and how years after the last are filled. Give `pack` or `household`.",
+        description: "A pack's figures for each tax year: the built-in ones, the user's changes, the ones a run uses, their sources, for each figure how it moves in later years and whether it can be changed (`info`), and how years after the last are filled. Give `pack` or `household`.",
         schema: figures::get_figures_schema,
         run: figures::get_figures,
     },
     Op {
         name: figures::SET_FIGURES,
-        description: "Set, or with null clear, the user's change to figures of one tax year. Kept until saved, can be undone. The pack refuses a figure it does not have, a value out of range and a figure it derives from others.",
+        description: "Set, or with null clear, the user's change to figures of one tax year. Kept until saved, can be undone. A figure whose `info` in get_figures is not editable, such as one the pack derives from others, is refused with `figure_not_editable`; the pack refuses a figure it does not have and a value out of range.",
         schema: figures::set_figures_schema,
         run: figures::set_figures,
     },

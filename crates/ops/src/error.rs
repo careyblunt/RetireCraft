@@ -131,6 +131,17 @@ pub enum OpError {
         /// The snapshot asked for.
         snapshot: u64,
     },
+    /// `set_figures` was given a value for a figure the pack says may not be changed, such as one it works out from
+    /// other figures (#117). Nothing was changed.
+    #[error(
+        "the figure {figure:?} of the pack {pack:?} can't be changed: the pack sets it, for example from other figures"
+    )]
+    NotEditable {
+        /// The pack.
+        pack: String,
+        /// The figure, by its name in a year's data.
+        figure: String,
+    },
 }
 
 /// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
@@ -176,6 +187,7 @@ impl OpError {
             OpError::UnknownRegion { .. } => "unknown_region",
             OpError::UnknownSample { .. } => "unknown_sample",
             OpError::NoSnapshot { .. } => "snapshot_not_found",
+            OpError::NotEditable { .. } => "figure_not_editable",
         }
     }
 
