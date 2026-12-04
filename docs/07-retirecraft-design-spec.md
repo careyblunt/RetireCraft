@@ -1178,6 +1178,17 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 ### 11.1 Shell
 - `craft-ui` shell: a sidebar of screens, the content area and a status bar. The status bar shows the household, the scenario, the figures' tax year, how old the balances are, and update notices.
 - The scenario selector is always visible. A "Compare with…" toggle adds a second scenario to every chart.
+- **Layout (decided by the lead in M3 planning).** The `craft-ui` shell is used wherever it provides these parts.
+  - **Left rail.** The screens of §11.2, in eight pairs: Overview + Uncertainty; Cash flow + Tax year; Timeline + the event editor; Accounts + Home and debts; Income; Scenarios + Withdrawals; Spending; Figures + Settings. Start is shown when no household is open, and can be reached from the household menu. The Tax year inspector opens from Cash flow.
+  - **Top bar.** The view's title and subtitle on the left. On the right: the scenario selector, Save, Undo, Redo, and the warnings icon with a count. Unsaved changes show on the Save button.
+  - **One household open at a time.** Opening another closes the current one, with a prompt if it has unsaved changes.
+  - **What-if is an app-wide mode** (§11.7 C4).
+  - **Warnings panel.** It slides in from the right when the warnings icon is selected. It holds run warnings and validation Issues, Issues first and the rest grouped by tax year, person and account, each with a link to what it concerns.
+  - **Toasts** give feedback on the action just taken ("Saved", "Undone: …") and report an operation's refusal or failure. An error toast stays until dismissed. After a run, a "N new warnings" toast opens the panel. Toasts are announced through a live region, and nothing important times out.
+  - **Status bar.** It is thin.
+    - Left: the household and where it is saved, how old the balances are, and the figures in force (pack, tax year and revision).
+    - Middle: the last run's mode (deterministic, or Monte Carlo with its number of paths; real or nominal), and progress with Cancel during a long run.
+    - Right: the update notice, or otherwise a hint that the app also works from `retirecraft-cli` and over MCP.
 
 ### 11.2 Screens
 
@@ -1228,6 +1239,91 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 - `cargo run -p retirecraft -- --screenshot out.png` renders a sample household (CashCraft pattern).
 - `RETIRECRAFT_START_VIEW=overview|cashflow|…`, `RETIRECRAFT_THEME=light|dark`, `RETIRECRAFT_LANG` and `RETIRECRAFT_PACK=us|uk` choose what is drawn.
 - Screenshots go in PR descriptions, not the repository.
+
+### 11.7 View models
+Every M3 screen follows these conventions, and a screen brief cites them by number. The projection screen (`crates/ui-egui/src/projection.rs`) is the prototype they generalise: a draft held on the screen, `call_with` on its own thread, `RunControl` for progress and cancel, and the disclaimer.
+
+#### C1. Layers
+- **`retirecraft-ui` (crate `ui-egui`)** holds the screens. A screen is three parts: a **view model** (plain Rust, no egui), a **view** (egui drawing only) and **commands** (ops calls).
+- **The view model** owns what the screen shows. It is built from ops results and holds the user's draft edits. It is testable with no window.
+- **The view** reads the view model and returns user intents, such as `Intent::SetRetirementAge(p, 60)`. It never calls ops and never mutates anything except through intents.
+- **`retirecraft-charts`** depends on egui and craft-theme only (§4.2). It takes plain series data, with no ops types.
+
+#### C2. Reaching the engine (R1, AGENTS rule 14)
+- A screen reaches core and the packs only through `retirecraft_ops::call` / `call_with` with an op name and JSON args. It never imports core or a pack.
+- **Typed results.** Each op a screen uses gets a `serde::Deserialize` struct in `ui-egui`, mirroring the ops result schema. A schema mismatch is a test failure, not a runtime surprise. One test per op deserialises a sample-household result.
+- **One command path.** Every state change is an ops call, so anything a panel does can also be done over CLI/MCP (rule 14). No screen-only behaviour that changes state.
+- **Errors.** An `OpError` becomes a toast (§11.1): the stable code plus the translated text, kept until dismissed. A refusal with `data` (such as `household_not_saved`) names what failed.
+
+#### C3. Runs and threads
+- Any op that can take more than about 100 ms (`project`, Monte Carlo, `backtest`, `compare`, `sustainable_spending`, `what_if`) runs on a worker thread through `call_with` with a `RunControl`, as the projection screen does.
+- **A newer request cancels an older one** for the same screen and scenario. A result whose request was superseded is dropped.
+- **Progress and Cancel** go in the status bar (§11.1). The screen shows its last good result dimmed with "Updating…" rather than blanking.
+- **A finished run** is announced through a live region (§11.5), along with its new warnings count (the "N new warnings" toast, §11.1).
+- Quick ops (list, add, update, remove) run on the UI thread. If one ever proves slow, it moves to the worker without changing the view model.
+
+#### C4. Session, scenario and what-if
+- **One `Session` per app**, holding one open household (§11.1). The current scenario id lives in the shell's state. Screens read it and never keep their own copy.
+- **Switching scenario** (top bar) invalidates every screen's cached results. Each screen re-requests lazily, when it is next shown.
+- **Edits** are ops calls, so they enter the ops journal. Undo and Redo in the top bar call the `undo` / `redo` ops; screens don't keep their own undo. Save calls `save`. A partial save is shown as its `failed` data in an error toast.
+- **What-if is an app-wide mode** (§11.1). In the mode, edits go to `what_if` (a list of edits on a copy, #114). They are never saved, and every results screen shows the what-if result.
+  - A persistent banner in the top bar shows "What-if: not saved", with "Keep as new scenario" and "Discard". Keeping it calls the ops that clone and apply.
+  - The banner is not colour-only and is announced when the mode turns on or off.
+- **Compare with…** (§11.1) is a shell toggle that adds a second scenario to every chart. Its runs follow C3. `compare` never ranks (R17).
+
+#### C5. Forms
+- Forms for kinds, entitlements, pack facts and scenario pack values are generated from the pack's schemas (§11.3), as the projection screen already does. A hand-written form exists only where §11.2 needs something richer, such as the event editor or the drawdown phase editor.
+- **Drafts.** Each field edit updates the view model's draft. It is committed on Enter or focus loss, as one ops call. Validation Issues from that call appear inline on the field and in the warnings panel.
+- **Destructive actions** (`remove_*`, `reset_figures`) first call the op without `confirm`. The preview it returns goes in a confirm dialog, which then calls it with `confirm: true`. This is the ops preview pattern (#86); the GUI needs no tokens.
+
+#### C6. Formatting (P8, §12)
+- **Money** stays `f64` in view models. It is rounded only when drawn, by `retirecraft-money` in the user's currency display setting.
+- **Dates** come from ops as ISO strings. They are parsed to core-shaped `{year, month, day}` and formatted for the locale, with an ISO fallback (#102 ruling). There is no chrono.
+- **Labels** are ops `{key, args, text}`. The view formats `args` itself (Date, Money, Number, Text) and uses `text` only as the English fallback.
+- **Real or nominal:** every amount on screen carries which it is, in the chart axis or the column header. The status bar shows the run's mode (§11.1).
+
+#### C7. Theme and layout (AGENTS rule 14)
+- **Colours, sizes, spacing and fonts come only from craft-theme tokens.** No `Color32::from_rgb` in screens (unlike CashCraft's `pal()`). A test greps `ui-egui` and `charts` for colour literals.
+- **The shell is the craft-ui shell** wherever it provides the parts §11.1 lists; a part it lacks is added in RetireCraft (or offered to craft-libs), not copied from another app.
+- **Screens fit 1280×720 without horizontal scroll.** Tables scroll vertically within the screen.
+
+#### C8. Warnings
+- **Each run's `warnings` (the OpWarning shape)** go into one shell-level store, keyed by run. The panel groups them as §11.1 says (Issues first, then by tax year, person and account), with "go to" links to a screen and selection.
+- **Screens** may show a small marker beside the field or row a warning names; the marker opens the panel at that warning.
+- **The sentence for a warning code** comes from the translation catalogue. Gap 34 (no sentences yet) needs a catalogue issue before the panel ships. Until then the panel shows the code plus its data, never just "Warning".
+
+#### C9. Accessibility (rule 21, §11.5)
+- **Every control and drawn surface** exposes role, a translated name that starts with its visible label, state and editability. Charts expose a text summary node, and each point is reachable (§11.4).
+- **Keyboard:**
+  - the rail, top bar, content, warnings panel and status bar are reachable by F6 / Shift+F6, in that cycle;
+  - focus moves with `request_focus`;
+  - Esc closes the panel and dialogs and returns focus to the opener;
+  - no focus trap.
+- **Live regions** announce: run finished, new warnings, toasts, what-if on/off, scenario switched.
+- **Text contrast is 4.5:1 and controls 3:1**, from tokens. Colour is never the only signal.
+
+#### C10. i18n (R14, AGENTS rule 16)
+- All user-facing text goes through `i18n.rs` with English as the key. Feature PRs add English only.
+- Numbers, money and dates follow the four separate settings (§12.1).
+
+#### C11. Tests (AGENTS rules 27–32)
+- **View models** are tested headless against the flat or sample household: intents in, view model out, relations asserted (e.g. "the depletion age moves later when spending falls"). These are integration tests in `crates/ui-egui/tests/it/`.
+- **Views:** a few `ui-testing` tests per screen read the accessibility tree. They check that each control has a name and role, that keyboard order reaches every control, and that the summary node exists. No pixel snapshots.
+- **No tests** of egui layout constants or theme values.
+- Each screen PR includes a screenshot (light and dark) and an accessibility tree dump in the PR description (§11.6, rule 21).
+
+#### C12. What a screen brief cites
+Each M3 screen issue cites:
+- C1–C11;
+- the §11.2 row(s);
+- the ops it uses and the issues it waits on;
+- the done-means:
+  - every action reachable by keyboard;
+  - the accessibility tree checked;
+  - light and dark themes;
+  - English strings only;
+  - no colour literals;
+  - its view-model tests.
 
 ---
 
