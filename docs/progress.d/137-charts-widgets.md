@@ -1,0 +1,1 @@
+- Adds the remaining 1.0 chart widgets to `retirecraft-charts`: stacked area, stacked bar, line, histogram, band bar and timeline, each with a layout that maps an index to x and back, a readout, a table and a numeric summary (#137).

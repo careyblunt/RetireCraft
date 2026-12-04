@@ -61,18 +61,18 @@ pub struct FanStyle {
     pub gap: f32,
 }
 
-fn color(rgba: Rgba) -> Color32 {
+pub(crate) fn color(rgba: Rgba) -> Color32 {
     let [r, g, b, a] = rgba.0;
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
 /// `rgba` as the painter will blend it: egui keeps colours premultiplied, which moves a translucent fill's channels by a
 /// little, enough to tip a contrast that is just above the line below it.
-fn painted(rgba: Rgba) -> Rgba {
+pub(crate) fn painted(rgba: Rgba) -> Rgba {
     Rgba::from(color(rgba))
 }
 
-fn family(slot: FontSlot) -> FontFamily {
+pub(crate) fn family(slot: FontSlot) -> FontFamily {
     match slot {
         FontSlot::Mono => FontFamily::Monospace,
         _ => FontFamily::Proportional,
@@ -85,7 +85,7 @@ pub const LINE_CONTRAST: f64 = 3.0;
 
 /// What the colours are picked to hold: [`LINE_CONTRAST`] with some headroom, so a renderer that blends the fills a
 /// little differently (without rounding to 8 bits, say) still keeps every mark at 3:1.
-const PICK_CONTRAST: f64 = 3.1;
+pub(crate) const PICK_CONTRAST: f64 = 3.1;
 
 /// The fills' opacities to try, the strongest first: (outer band, inner band). A fainter fill leaves its edges and the
 /// lines over it more contrast; the edges, not the fills, show where a band ends.
@@ -110,7 +110,7 @@ pub fn least_contrast(mark: Rgba, backdrops: &[Rgba]) -> f64 {
 }
 
 /// The first of `candidates` that holds [`PICK_CONTRAST`] over every backdrop, else the one that comes closest.
-fn pick(candidates: &[Rgba], backdrops: &[Rgba]) -> Rgba {
+pub(crate) fn pick(candidates: &[Rgba], backdrops: &[Rgba]) -> Rgba {
     candidates.iter().copied().find(|c| least_contrast(*c, backdrops) >= PICK_CONTRAST).unwrap_or_else(|| {
         candidates
             .iter()
@@ -150,7 +150,7 @@ fn band_colours(tokens: &Tokens, surface: Rgba) -> (Rgba, [Rgba; 2]) {
 pub const TEXT_CONTRAST: f64 = 4.5;
 
 /// The first of `candidates` that holds [`TEXT_CONTRAST`] on `surface`, else the one that comes closest.
-fn readable(candidates: &[Rgba], surface: Rgba) -> Rgba {
+pub(crate) fn readable(candidates: &[Rgba], surface: Rgba) -> Rgba {
     candidates.iter().copied().find(|c| contrast_ratio(*c, surface) >= TEXT_CONTRAST).unwrap_or_else(|| {
         candidates
             .iter()
