@@ -112,6 +112,17 @@ impl HeldEdit {
         json!({ "op": self.op, "args": self.args })
     }
 
+    /// The ids of the existing scenarios the edit names: the arguments [`HeldEdit::retarget`] lists, and
+    /// `delete_scenario`'s `id`.
+    fn scenarios(&self) -> Vec<&str> {
+        let keys: &[&str] = match self.op.as_str() {
+            scenarios::RENAME_SCENARIO | scenarios::DELETE_SCENARIO => &["scenario", "id"],
+            scenarios::CLONE_SCENARIO => &["scenario", "from"],
+            _ => &["scenario"],
+        };
+        keys.iter().filter_map(|key| self.args.get(*key).and_then(Value::as_str)).collect()
+    }
+
     /// The id of the scenario the edit makes, if it makes one: `create_scenario`'s and `clone_scenario`'s.
     fn makes(&self) -> Option<&str> {
         match self.op.as_str() {
@@ -556,7 +567,9 @@ impl ShellModel {
     ///
     /// In the what-if mode an edit of the household is held in the mode's edit list instead, unapplied, and the results
     /// screens project through `what_if` with it. A removal without `confirm: true` only previews, so it still runs in
-    /// the session, which it does not change. Anything else is refused: the mode holds edits alone.
+    /// the session, which it does not change. Anything else is refused: the mode holds edits alone, and only those of
+    /// its base scenario and of the household itself; an edit that names another scenario, or deletes the base, is
+    /// refused.
     ///
     /// A refusal becomes an error toast and is returned.
     ///
@@ -591,7 +604,21 @@ impl ShellModel {
                 self.toast(text.to_owned(), ToastKind::Error);
                 return Err(error);
             }
-            what_if.edits.push(HeldEdit { op: op.to_owned(), args });
+            // An edit of another scenario can't change what the mode shows, and Keep would change that scenario for
+            // real: the mode holds edits of its base scenario and of the household alone.
+            let held = HeldEdit { op: op.to_owned(), args };
+            if let Some(other) = held.scenarios().into_iter().find(|id| *id != what_if.base) {
+                let error = OpError::BadArgs(
+                    tr("the what-if mode holds edits of its own scenario and the household alone").to_owned(),
+                );
+                let text = trf(
+                    "What-if mode can't hold {op} of the scenario {scenario}: it holds edits of the scenario it works on and of the household alone. Discard the what-if edits first, then make it.",
+                    &[("op", op), ("scenario", other)],
+                );
+                self.toast(text, ToastKind::Error);
+                return Err(error);
+            }
+            what_if.edits.push(held);
             what_if.undone.clear();
             let held = what_if.edits.len();
             self.generation += 1;

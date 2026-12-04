@@ -652,7 +652,8 @@ fn a_refused_what_if_edit_is_an_error_toast_that_names_it_and_keep_then_leaves_n
     pack_edit(&mut model, 0.45).expect("the edit is taken");
     let refused = model.command(
         scenarios::RENAME_SCENARIO,
-        json!({ "household": "first", "id": "no-such-scenario", "name": "Nowhere" }),
+        // No `name`: what_if refuses it with `bad_arguments`.
+        json!({ "household": "first", "id": sample::SCENARIO }),
     );
     assert!(matches!(refused, Ok(Committed::Held(2))), "held like any edit, for what_if to judge: {refused:?}");
     model.take_toasts();
@@ -871,4 +872,30 @@ fn a_drag_on_the_rate_commits_once_on_release() {
     assert_eq!(shell.borrow().model.session().can_undo_redo(), (false, false), "nothing is committed mid-drag");
     window.release_at(at + vec2(30.0, 0.0)).idle(3);
     assert_eq!(shell.borrow().model.session().can_undo_redo(), (true, false), "the release commits it");
+}
+
+#[test]
+fn the_mode_does_not_hold_an_edit_of_another_scenario() {
+    let (_dir, mut model) = stored().expect("a stored household open");
+    let cloned = model.command(
+        scenarios::CLONE_SCENARIO,
+        json!({ "household": "first", "from": sample::SCENARIO, "id": "other", "name": "Other" }),
+    );
+    assert!(cloned.is_ok(), "{cloned:?}");
+    model.apply(Intent::SetWhatIf(true));
+    model.take_toasts();
+    let other_pack = json!({ "household": "first", "scenario": "other", "pack": {} });
+    for (op, args) in [
+        (scenarios::SET_SCENARIO_PACK, other_pack),
+        (scenarios::RENAME_SCENARIO, json!({ "household": "first", "id": "other", "name": "Renamed" })),
+        (scenarios::CLONE_SCENARIO, json!({ "household": "first", "from": "other", "id": "third", "name": "Third" })),
+        (scenarios::DELETE_SCENARIO, json!({ "household": "first", "id": "other", "confirm": true })),
+    ] {
+        assert!(model.command(op, args).is_err(), "{op} of another scenario is refused");
+        let errors = model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).count();
+        assert_eq!(errors, 1, "{op}: the refusal is said");
+    }
+    assert!(model.what_if() && model.what_if_edits().is_empty(), "the mode stays on, holding none of them");
+    // The base scenario and the household are still held.
+    assert!(matches!(pack_edit(&mut model, 0.45), Ok(Committed::Held(1))));
 }
