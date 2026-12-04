@@ -212,7 +212,8 @@ pub fn share_before(months: (YearMonth, YearMonth), month: YearMonth) -> f64 {
 pub struct Relief {
     /// The part that gets relief.
     pub given: f64,
-    /// The part within relievable earnings taken as paid at 75 or over, so getting none.
+    /// The whole member amount, when no month of the period is before the 75th-birthday month, so
+    /// none of it gets relief. Nil otherwise.
     pub after_75: f64,
     /// The part above relievable earnings.
     pub over_limit: f64,
