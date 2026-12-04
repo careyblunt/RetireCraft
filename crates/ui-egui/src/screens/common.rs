@@ -13,6 +13,7 @@ use super::data::{
 };
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
+use crate::sentences::{Raised, sentence};
 use crate::shell::model::HeldEdit;
 use crate::shell::results::{Month, read};
 use crate::shell::warnings::ShellWarning;
@@ -167,9 +168,12 @@ pub fn shell_warning(warning: &WarningItem) -> ShellWarning {
     }
 }
 
-/// A warning in words: its code with its English message, until gap 34's sentences exist.
+/// A warning in words with its code: its sentence from the catalogue, or else its English message.
 pub fn warning_text(warning: &WarningItem) -> String {
-    trf("{message} ({code})", &[("message", &tr_text(&warning.message)), ("code", &warning.code)])
+    let data = warning.data.clone().unwrap_or(Value::Null);
+    let raised = Raised { code: &warning.code, data: &data, account: None, currency: None };
+    let message = sentence(&raised).unwrap_or_else(|| tr_text(&warning.message));
+    trf("{message} ({code})", &[("message", &message), ("code", &warning.code)])
 }
 
 /// A removal waiting for its confirmation (C5): what the operation's preview said it would do.

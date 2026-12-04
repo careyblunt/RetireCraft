@@ -492,6 +492,11 @@ impl ShellModel {
         Some(uncertainty_key(self.household()?, self.scenario.as_deref()?, self.what_if()))
     }
 
+    /// The currency the open household's amounts are in, from its projection's result; `None` until that has landed.
+    pub fn currency(&self) -> Option<&str> {
+        self.cached.as_ref()?.screen.output().map(|output| output.currency.as_str())
+    }
+
     /// The warnings and Issues of the current scenario's latest runs, each under its heading in words: the
     /// projection's, then the Uncertainty run's, whose headings name that run. `None` when neither has run yet, so
     /// nothing can be said about their warnings.

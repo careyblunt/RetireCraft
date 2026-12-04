@@ -2,10 +2,11 @@
 //! validation Issues of a run the plan refused, grouped for the warnings panel: Issues first, then by tax year, person
 //! and account.
 //!
-//! The catalogue of warning sentences does not exist yet (gap 34), so a warning is shown as its stable code and its data,
-//! never as a bare "Warning".
+//! A warning is shown as its sentence from the catalogue ([`crate::sentences`]) with its code, and an Issue as its
+//! message; one with no sentence is shown as its stable code and its data, never as a bare "Warning".
 
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::{Raised, sentence};
 use retirecraft_ops::project::WarningOut;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -71,9 +72,34 @@ impl ShellWarning {
         }
     }
 
-    /// The warning in words: its code, then what it concerns and its data. Until gap 34's catalogue exists this is the
-    /// whole of what the panel can say, so nothing is left out.
-    pub fn text(&self) -> String {
+    /// The warning in words, its amounts in `currency` when it is known: its sentence, then what it concerns and its
+    /// code; an Issue's message in place of the sentence. With no sentence, its code, then what it concerns and its
+    /// data, so nothing is left out.
+    pub fn text(&self, currency: Option<&str>) -> String {
+        if let Some(said) = self.sentence(currency) {
+            let mut parts = self.concerns();
+            parts.push(self.code.clone());
+            return trf("{sentence} ({details})", &[("sentence", &said), ("details", &parts.join("; "))]);
+        }
+        let mut parts = self.concerns();
+        parts.extend(data_text(&self.data));
+        if parts.is_empty() {
+            self.code.clone()
+        } else {
+            trf("{code}: {details}", &[("code", &self.code), ("details", &parts.join("; "))])
+        }
+    }
+
+    /// The catalogue's sentence for a warning, or an Issue's message; `None` for neither.
+    fn sentence(&self, currency: Option<&str>) -> Option<String> {
+        if self.issue {
+            return self.data.as_str().filter(|message| !message.is_empty()).map(tr_text);
+        }
+        sentence(&Raised { code: &self.code, data: &self.data, account: self.account.as_deref(), currency })
+    }
+
+    /// What it concerns, in words: where it points, its tax year, its person and its account.
+    fn concerns(&self) -> Vec<String> {
         let mut parts = Vec::new();
         if let Some(path) = &self.path {
             parts.push(trf("at {path}", &[("path", path)]));
@@ -87,12 +113,7 @@ impl ShellWarning {
         if let Some(account) = &self.account {
             parts.push(trf("account {id}", &[("id", account)]));
         }
-        parts.extend(data_text(&self.data));
-        if parts.is_empty() {
-            self.code.clone()
-        } else {
-            trf("{code}: {details}", &[("code", &self.code), ("details", &parts.join("; "))])
-        }
+        parts
     }
 }
 

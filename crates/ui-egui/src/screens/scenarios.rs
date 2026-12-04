@@ -27,6 +27,7 @@ use super::data::{
 };
 use crate::format::{decimal, money, month_text, percent, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
+use crate::sentences::{Raised, sentence};
 use crate::shell::results::{Month, read};
 use crate::shell::{Intent, ShellModel};
 use retirecraft_money::Style;
@@ -493,7 +494,11 @@ impl ScenariosModel {
                     .and_then(|d| d.get("scenario"))
                     .and_then(serde_json::Value::as_str)
                     .map(|id| household.scenarios.iter().find(|s| s.id == id).map_or(id, |s| s.name.as_str()));
-                let text = trf("{message} ({code})", &[("message", &tr_text(&w.message)), ("code", &w.code)]);
+                let data = w.data.clone().unwrap_or(serde_json::Value::Null);
+                let raised =
+                    Raised { code: &w.code, data: &data, account: w.account.as_deref(), currency: Some(&currency) };
+                let message = sentence(&raised).unwrap_or_else(|| tr_text(&w.message));
+                let text = trf("{message} ({code})", &[("message", &message), ("code", &w.code)]);
                 match scenario {
                     Some(scenario) => trf("{scenario}: {text}", &[("scenario", scenario), ("text", &text)]),
                     None => text,
