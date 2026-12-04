@@ -91,6 +91,9 @@ struct PutAccount {
 struct PutEntitlement {
     household: String,
     entitlement: Entitlement,
+    /// The decisions to give the entitlement in every scenario (`add_entitlement` only).
+    #[serde(default)]
+    policy: Option<EntitlementPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -324,12 +327,13 @@ fn check_entitlement(h: &Household, entitlement: &Entitlement) -> Result<(), OpE
 
 /// `add_entitlement`.
 pub fn add_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let PutEntitlement { household, entitlement } = parse(args)?;
+    let PutEntitlement { household, entitlement, policy } = parse(args)?;
     let id = entitlement.id.clone();
     let edited = session.edit(ADD_ENTITLEMENT, &household, |h| {
         check_entitlement(h, &entitlement)?;
         for scenario in &mut h.scenarios {
-            scenario.entitlements.entry(id.clone()).or_insert_with(EntitlementPolicy::default);
+            // With no `policy` the scenario gets an empty one, and the pack refuses a required field it lacks.
+            scenario.entitlements.insert(id.clone(), policy.clone().unwrap_or_default());
         }
         add(&mut h.entitlements, entitlement, |e| &e.id, "entitlement")
     })?;
@@ -338,7 +342,12 @@ pub fn add_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -
 
 /// `update_entitlement`.
 pub fn update_entitlement(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let PutEntitlement { household, entitlement } = parse(args)?;
+    let PutEntitlement { household, entitlement, policy } = parse(args)?;
+    if policy.is_some() {
+        return Err(OpError::BadArgs(
+            "`policy` is for `add_entitlement`; a scenario's policy is changed with `set_policy`".to_owned(),
+        ));
+    }
     let id = entitlement.id.clone();
     let edited = session.edit(UPDATE_ENTITLEMENT, &household, |h| {
         check_entitlement(h, &entitlement)?;
@@ -566,7 +575,14 @@ pub fn remove_account_schema() -> Value {
 }
 /// The schema of `add_entitlement`.
 pub fn add_entitlement_schema() -> Value {
-    put("entitlement", "The entitlement as stored: id, owner (a person's id), name, kind (the pack's) and pack.", None)
+    put(
+        "entitlement",
+        "The entitlement as stored: id, owner (a person's id), name, kind (the pack's) and pack.",
+        Some((
+            "policy",
+            json!({"type": "object", "description": "The entitlement's decisions in every scenario, as stored: `pack` holds the kind's decision fields, such as `uprating` for a UK State Pension. Leave out and the scenarios get none, and a pack that needs a decision field refuses the add, naming it."}),
+        )),
+    )
 }
 /// The schema of `update_entitlement`.
 pub fn update_entitlement_schema() -> Value {

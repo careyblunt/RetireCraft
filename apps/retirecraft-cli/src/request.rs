@@ -227,8 +227,9 @@ fn account(command: &AccountCommand) -> Result<Request, CliError> {
 
 fn entitlement(command: &EntitlementCommand) -> Result<Request, CliError> {
     Ok(match command {
-        EntitlementCommand::Add { at, entitlement } => {
-            at.ask("add_entitlement", json!({"entitlement": value(entitlement)?}))
+        EntitlementCommand::Add { at, entitlement, policy } => {
+            let policy = policy.as_ref().map(value).transpose()?;
+            at.ask("add_entitlement", json!({"entitlement": value(entitlement)?, "policy": policy}))
         }
         EntitlementCommand::Update { at, entitlement } => {
             at.ask("update_entitlement", json!({"entitlement": value(entitlement)?}))
