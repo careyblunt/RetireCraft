@@ -907,9 +907,15 @@ pub enum FiguresCommand {
         of: Pk,
     },
     /// For each tax year the user has changed, whether the changes were made against an older revision.
+    ///
+    /// Given a figures file, checks that file instead, and its problems are named by its file name. `--pack` may be
+    /// left out when the file is named `<pack>-<year>.yaml`.
     Check {
         #[command(flatten)]
         of: Pk,
+        /// A figures file to check in place of the user's changes.
+        #[arg(value_name = "FILE", conflicts_with = "household")]
+        file: Option<PathBuf>,
     },
     /// Go back to the built-in values for named figures of one tax year, or all of its changes.
     ///

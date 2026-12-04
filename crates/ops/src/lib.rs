@@ -477,8 +477,8 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: figures::CHECK_FIGURES,
-        description: "For each tax year the user has changed figures for, whether the changes were made against an older revision of the built-in year, with the pack's warnings. Give `pack` or `household`.",
-        schema: figures::of_pack_schema,
+        description: "For each tax year the user has changed figures for, whether the changes were made against an older revision of the built-in year, with the pack's warnings. Give `pack` or `household`. Or check a figures file instead: give `file` (its name and text) and `pack`, which may be left out when the name is `<pack>-<year>.yaml`; its problems come back as `invalid_plan` issues named by the file's name.",
+        schema: figures::check_figures_schema,
         run: figures::check_figures,
     },
     Op {

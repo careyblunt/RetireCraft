@@ -142,6 +142,17 @@ pub enum OpError {
         /// The figure, by its name in a year's data.
         figure: String,
     },
+    /// `check_figures` was given a figures file whose name names one pack (`<pack>-<year>.yaml`) and a `pack` that is
+    /// another. Nothing was checked.
+    #[error("the figures file {file:?} is named for the pack {named:?}, not {pack:?}")]
+    PackMismatch {
+        /// The pack given.
+        pack: String,
+        /// The file's name.
+        file: String,
+        /// The pack its name gives.
+        named: String,
+    },
 }
 
 /// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
@@ -188,6 +199,7 @@ impl OpError {
             OpError::UnknownSample { .. } => "unknown_sample",
             OpError::NoSnapshot { .. } => "snapshot_not_found",
             OpError::NotEditable { .. } => "figure_not_editable",
+            OpError::PackMismatch { .. } => "figures_pack_mismatch",
         }
     }
 

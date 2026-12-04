@@ -3,8 +3,9 @@
 //! A subcommand only builds the arguments; it never runs anything itself, so its result and its errors are `call`'s.
 
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use retirecraft_store::MAX_FILE_BYTES;
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
@@ -190,6 +191,30 @@ pub fn value(arg: &JsonArg) -> Result<Value, CliError> {
     serde_json::from_str(text).map_err(|e| CliError::Usage(format!("the JSON argument is not valid JSON: {e}")))
 }
 
+/// The file at `path`, read as the user who runs the CLI can, at most one byte over [`MAX_FILE_BYTES`].
+fn read_capped(path: &Path) -> Result<Vec<u8>, CliError> {
+    let cannot = |e: std::io::Error| CliError::Usage(format!("cannot read {}: {e}", path.display()));
+    let mut bytes = Vec::new();
+    let file = std::fs::File::open(path).map_err(cannot)?;
+    file.take(MAX_FILE_BYTES.saturating_add(1)).read_to_end(&mut bytes).map_err(cannot)?;
+    Ok(bytes)
+}
+
+/// `check_figures`' `file` argument for the file at `path`, already read as `bytes` (by the CLI, or by the MCP server
+/// through its confinement): its file name and its text. The operation is given no path (#135).
+///
+/// # Errors
+/// The file is larger than [`MAX_FILE_BYTES`] or is not UTF-8 text.
+pub fn figures_file(path: &Path, bytes: Vec<u8>) -> Result<Value, CliError> {
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
+        return Err(CliError::Usage(format!("{} is larger than {MAX_FILE_BYTES} bytes", path.display())));
+    }
+    let text = String::from_utf8(bytes)
+        .map_err(|_| CliError::Usage(format!("{} is not UTF-8 text, so it is not a figures file", path.display())))?;
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    Ok(json!({"name": name, "text": text}))
+}
+
 fn person(command: &PersonCommand) -> Result<Request, CliError> {
     Ok(match command {
         PersonCommand::Add { at, person, policy } => {
@@ -352,7 +377,11 @@ fn figures(command: &FiguresCommand) -> Result<Request, CliError> {
             of.ask("set_figures", json!({"tax_year": tax_year})).with("figures", value(figures)?)
         }
         FiguresCommand::List { of } => of.ask("list_figures", json!({})),
-        FiguresCommand::Check { of } => of.ask("check_figures", json!({})),
+        FiguresCommand::Check { of, file: None } => of.ask("check_figures", json!({})),
+        FiguresCommand::Check { of, file: Some(path) } => {
+            let bytes = read_capped(path)?;
+            of.ask("check_figures", json!({"file": figures_file(path, bytes)?}))
+        }
         FiguresCommand::Reset { of, tax_year, figures, apply } => {
             of.ask("reset_figures", json!({"tax_year": tax_year, "figures": figures})).applying(apply)
         }
