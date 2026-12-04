@@ -113,7 +113,8 @@ pub fn ctx<'a>(tax_year: i32, alive: &'a [String], state: &'a PackState) -> Peri
         start: YearMonth { year: tax_year, month: 1 },
         end: YearMonth { year: tax_year + 1, month: 1 },
         fraction: 1.0,
-        region: Some("ca"),
+        // A state with no tax on wages, so the federal tests see federal tax alone (us.md §17.3).
+        region: Some("tx"),
         alive,
         state,
     }

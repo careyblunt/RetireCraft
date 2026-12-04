@@ -244,6 +244,7 @@ fn someone_born_on_1_january_counts_as_65_a_year_early() {
         retirement: YearMonth { year: 2027, month: 1 },
         age_59_half: None,
         death: None,
+        government_pension: false,
     };
     assert!(facts(1).counts_as_65(2026));
     assert!(!facts(2).counts_as_65(2026));

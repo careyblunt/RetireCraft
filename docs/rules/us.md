@@ -1110,7 +1110,7 @@ Population is the Census Bureau's Vintage 2025 estimate for 1 July 2025 [S62; S6
   - **Tips.** From 2026, up to $25,000 of tips allowed federally under §224 is subtracted [S69 §612(c)(48)]. Not modelled (§10).
   - **Capital gains.** Taxed in the same schedule. §601 has no preferential rate; it was read in full [S68].
 - **Model.**
-  - NY AGI = federal AGI − taxable Social Security − government pension income (an entitlement fact, "government pension", default no) − Σ per person min($20,000, that person's qualifying amounts received from 59½).
+  - NY AGI = federal AGI − taxable Social Security − government pension income (a person fact, "Receives a government pension", default no; decided on #83, §10) − Σ per person min($20,000, that person's qualifying amounts received from 59½).
   - A Roth conversion after 59½ counts toward the $20,000, as an IRA distribution "whether or not the payments are periodic in nature" (decided, §9 Q56; this reverses Q30's "no").
   - The $20,000 exclusion is applied to all `PensionTaxable`, `Annuity` and non-government `DefinedBenefit` income. The law allows periodic payments from employer plans and IRA or annuity distributions in any form, but not lump-sum 401(k), 403(b) or 457 distributions [S69 §612(c)(3-a); S70 line 29]. The simplification is kept and listed in §10 (§9 Q40).
   - NY taxable income = NY AGI − standard deduction. NY tax = table tax + supplemental tax (decided, §9 Q55).
@@ -1262,7 +1262,7 @@ Researched in issue #73, sources read 2026-12-03. **No statute was read**: ncleg
 - **Credits.** No retiree credit was found [S113 pp. 22–23]. Not modelled.
 - **Model.**
   - NC taxable income = max(0, federal AGI − taxable Social Security − Bailey amounts − standard deduction).
-  - Bailey amounts = the government `DefinedBenefit` of each person with the entitlement fact "Bailey-vested" (default no) (decided, §9 Q46(a)). The State 401(k) and 457 route is not modelled (§10).
+  - Bailey amounts = the government `DefinedBenefit` of each person with the person fact "Bailey-vested" (default no) (decided, §9 Q46(a)). The State 401(k) and 457 route is not modelled (§10).
   - Uniformed services retired pay is left out and listed in §10 (decided, §9 Q46(b)).
   - NC tax = 3.99% × NC taxable income.
   - **Built-in years.** 2026 once the lead accepts the Department sources. 2027 on carries 3.99% with the warning (decided, §9 Q45).
@@ -1819,6 +1819,9 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - New York: the disability exclusion, the tips subtraction from 2026, and the periodic-payment test for employer-plan payments in the $20,000 exclusion (§17.5). The head of household supplemental tax tables (§601(d-5)(2), (d-6)(2), (d-7)(2)), the $3,100 standard deduction for a single person claimed as a dependant and the $11,200 for head of household: head of household and dependant filers are not offered at 1.0 (§17.5, §9 Q60).
 - The federal deduction for qualified net disaster losses (§63(b)(8), added by Pub. L. 119-108), accepted (§0, §9 Q57).
 - Part-year residence, and taxes on a former state's source income (§17.2).
+- A person with both a government and a private defined benefit pension: the person fact "Receives a government pension" treats all of that person's `DefinedBenefit` income as government, for New York's subtraction (§17.5) and North Carolina's Bailey deduction (§17.11). The fact is per person, not per stream (docs/07 §5.6; Orchestrator's ruling on #83).
+- California: the exemption credit reduction is worked on each dollar of AGI over the start ($6 per $2,500 of it), not by whole $2,500 steps; the senior credit uses the federal rule for who is 65 (§17.4).
+- New York: the bases of the table tax for 2026 are built as the statute prints them for 2027 and 2033, each from the one before, rounded to the dollar (they reproduce the $1,174 joint and $4,191 single bases of §17.5); the Verifier reads the 2026 text of §601 to confirm them. Taxable income exactly at the first supplemental row's lower bound ($27,900 joint, $80,650 single) takes the "less than" rule (§9 Q55(b) is not decided).
 - Local income taxes (§17.2).
 - Pennsylvania tax forgiveness, and PA basis in plan contributions (§17.6).
 - California's treatment of HSAs (§17.4, §9 Q29).
