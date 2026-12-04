@@ -310,8 +310,8 @@ pub struct ShellModel {
     cash_flow: Option<CachedCashFlow>,
     /// The Spending screen's run, made when Spending is first shown.
     spending: Option<CachedSpending>,
-    /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across
-    /// scenarios and never saved.
+    /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across the
+    /// scenarios of one household, reset when a household is opened, and never saved.
     spending_settings: SpendingSettings,
 }
 
@@ -1250,6 +1250,8 @@ impl ShellModel {
         self.uncertainty = None;
         self.cash_flow = None;
         self.spending = None;
+        // A household opened starts from the default share and scope, not the last household's.
+        self.spending_settings = SpendingSettings::default();
         self.warnings.clear();
         self.panel = false;
         if self.what_if.take().is_some() {

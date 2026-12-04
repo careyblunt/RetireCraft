@@ -122,12 +122,17 @@ impl SpendingScreen {
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to the add button when the expense it was on is gone. A form opened last pass: the focus goes to its
-        // first field, since the add button that opened it is no longer drawn (C9).
-        let back = self.focus_back.take().and_then(|back| match back {
-            Back::Remove => drawn.remove_button.or(drawn.add),
-            Back::Add => drawn.add,
-            Back::Form => drawn.first_field,
-        });
+        // first field, since the add button that opened it is no longer drawn (C9). A measuring pass skips focus
+        // requests, so the focus waits for a pass that makes them, as the announcements do.
+        let back = if measure::active(&ctx) {
+            None
+        } else {
+            self.focus_back.take().and_then(|back| match back {
+                Back::Remove => drawn.remove_button.or(drawn.add),
+                Back::Add => drawn.add,
+                Back::Form => drawn.first_field,
+            })
+        };
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
