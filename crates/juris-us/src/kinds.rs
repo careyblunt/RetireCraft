@@ -89,6 +89,11 @@ pub const ACTIVE_PARTICIPANT: &str = "active_participant";
 /// and North Carolina's Bailey deduction can cover it (us.md §17.5, §17.11). A person with both a
 /// government and a private pension has all of it treated as government (us.md §10).
 pub const GOVERNMENT_PENSION: &str = "government_pension";
+/// Person fact: vested in a Bailey plan, so North Carolina leaves their government pension out of
+/// income (us.md §17.11, decided §9 Q46(a)). A person fact, as the government pension is, because a
+/// defined benefit pension is a stream, which carries no pack facts (Orchestrator's ruling on #83).
+/// It covers the `DefinedBenefit` income of a person who also receives a government pension.
+pub const BAILEY_VESTED: &str = "nc_bailey_vested";
 /// Scenario decision: the flat state income tax rate for a state outside the verified set (us.md
 /// §17.9).
 pub const STATE_INCOME_TAX_RATE: &str = "state_income_tax_rate";
@@ -347,6 +352,16 @@ pub fn person_fields() -> FieldSet {
                  government. Some states leave government pensions out of income. If you have both a government \
                  and a private pension, answer yes only if you accept that all of your defined benefit pension \
                  income is treated as government.",
+            ),
+            field(
+                BAILEY_VESTED,
+                "Vested in a North Carolina government pension by 12 August 1989",
+                FieldType::Bool,
+                "Whether you had five or more years of creditable service on 12 August 1989 in a defined \
+                 benefit plan of North Carolina, one of its local governments, or the federal government, \
+                 including the military. North Carolina then leaves that pension out of income. It applies only \
+                 if you also say you receive a government pension. Plans of other states and the State's 401(k) \
+                 and 457 plans are not covered here.",
             ),
             field(
                 BUYS_MARKETPLACE_COVERAGE,

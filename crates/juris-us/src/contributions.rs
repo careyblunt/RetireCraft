@@ -416,6 +416,10 @@ impl UsRules {
                     d.roth_basis += within;
                 } else {
                     d.ledger.pre_tax += within;
+                    d.ledger.deferred_wages += within;
+                    if kind == TRAD_401K {
+                        d.ledger.deferred_401k += within;
+                    }
                 }
             }
             SIMPLE_IRA => {
@@ -441,6 +445,7 @@ impl UsRules {
                 d.ledger.deferrals += ordinary;
                 d.ledger.simple_catch_up += catch_up;
                 d.ledger.pre_tax += d.member;
+                d.ledger.deferred_wages += d.member;
             }
             TRAD_IRA | ROTH_IRA => {
                 let (combined, room, limit) = self.ira_room(ctx, income, owner, kind, active, call);
@@ -995,6 +1000,9 @@ impl Ledger {
             pre_tax: self.pre_tax - other.pre_tax,
             converted: self.converted - other.converted,
             plan_active: self.plan_active,
+            deferred_wages: self.deferred_wages - other.deferred_wages,
+            deferred_401k: self.deferred_401k - other.deferred_401k,
+            pa_taxable: self.pa_taxable - other.pa_taxable,
         }
     }
 }

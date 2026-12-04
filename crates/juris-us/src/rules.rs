@@ -12,10 +12,11 @@
 //! **Losses, the main home and a part year (#109).** A net capital loss is carried forward in pack
 //! state (§13.1); a main home's sale gets the §121 exclusion (§13.2); a plan that starts part way
 //! through a year can be given what the year has already brought (§3.8 "Stub period").
-//! **What it does not do yet, and says so** (rule 15): state tax (#83) is not computed, with the
-//! warning [`STATE_TAX_NOT_COMPUTED`]. Each simplification of the account rules and of Social
-//! Security that bears on the plan has its own warning (us.md §10). Each run warning is raised
-//! once, through `entitlement_streams`.
+//! **State tax (#83).** Each state of the verified set is its own line, worked in [`crate::state`]
+//! (us.md §17).
+//! **What it does not do, and says so** (rule 15): each simplification of the account rules, of
+//! Social Security and of the state rules that bears on the plan has its own warning (us.md §10).
+//! Each run warning is raised once, through `entitlement_streams`.
 //!
 //! **The #66 approach.** §72(t) charges its 10% on the part of an early withdrawal that is income,
 //! not on the gross, and for a Roth account that part depends on how much basis is left (us.md
@@ -53,10 +54,29 @@ use crate::state;
 /// additional tax (us.md §4.3, §4.4, §8 U1; #66).
 pub const EARLY_DISTRIBUTION: &str = "us.early_distribution";
 
-/// Raised once a run while the tax of a state in the plan is not computed yet: Pennsylvania,
-/// Illinois, Georgia, North Carolina, New Jersey or Virginia, until part 2 of #83 lands (us.md
-/// §17.6, §17.7, §17.10, §17.11, §17.13, §17.14). It names them. Federal tax is computed (us.md §3).
+/// Raised once a run if the plan names a region whose tax the pack does not compute. `prepare`
+/// refuses a region the pack does not list, and every listed one is computed, so a run that gets
+/// this far never raises it; it stays so that such a region could never pass in silence (rule 15).
 pub const STATE_TAX_NOT_COMPUTED: &str = "us.state_tax_not_computed";
+/// Raised once a run for a plan in Georgia that runs past 2026: whether the 2027 rate and standard
+/// deduction steps are made turns on the 1 December 2026 determination, not read, so 2026's carry on
+/// (us.md §17.10, decided §9 Q44).
+pub const GA_2027_STEP_UNDETERMINED: &str = "us.ga_2027_step_undetermined";
+/// Raised once a run for a plan in North Carolina that runs past 2026: the rate from 2027 is not
+/// settled, so 2026's 3.99% carries on (us.md §17.11, decided §9 Q45).
+pub const NC_RATE_AFTER_2026_UNSETTLED: &str = "us.nc_rate_after_2026_unsettled";
+/// Raised once a run for a plan in New Jersey with a pre-tax retirement account: New Jersey taxed
+/// some contributions when they were made, but the pack taxes withdrawals at the federal amounts
+/// (us.md §17.13, decided §9 Q50(b)).
+pub const NJ_BASIS_NOT_TRACKED: &str = "us.nj_basis_not_tracked";
+/// Raised for a period in which New Jersey's other retirement income exclusion is a share of total
+/// income above $100,000, as the Division's Worksheet D has it; the statute was not read (us.md
+/// §17.13, decided §9 Q49).
+pub const NJ_EXCLUSION_STATUTE_UNREAD: &str = "us.nj_exclusion_statute_unread";
+/// Raised for a period in which a Roth conversion of someone 62 or over is left out of New Jersey
+/// income by the pension exclusion, as the forms allow; no Division statement says so (us.md
+/// §17.13, decided §9 Q50(a)).
+pub const NJ_CONVERSION_EXCLUDED: &str = "us.nj_conversion_excluded";
 /// Raised once a run when a state in the plan is taxed at the rate the user enters: Ohio until its
 /// 2026 figures are published, and any state outside the verified set (us.md §17.8, §17.9, §9 Q32,
 /// Q33). It names the states and the rate used.
@@ -169,6 +189,9 @@ pub struct PersonFacts {
     /// Whether they receive a government pension: all their `DefinedBenefit` income counts as one
     /// for the states that subtract it (us.md §17.5, §17.11, §10).
     pub government_pension: bool,
+    /// Whether they are vested in a Bailey plan: North Carolina leaves their government pension out
+    /// of income (us.md §17.11, §9 Q46(a)).
+    pub bailey_vested: bool,
 }
 
 impl PersonFacts {
@@ -330,8 +353,8 @@ pub enum PlannedAmount {
 pub struct RunNotes {
     /// The share of a year the first tax year covers, when it is a stub (us.md §3.8 "Stub period").
     pub stub_fraction: Option<f64>,
-    /// The states in the plan, at the start or after a move, whose tax is not computed yet (part 2
-    /// of #83, [`crate::state::NOT_YET_MODELLED`]).
+    /// The regions in the plan, at the start or after a move, whose tax is not computed
+    /// ([`crate::state::Treatment::Unlisted`]).
     pub state_not_computed: Vec<String>,
     /// The states in the plan taxed at the user's rate (us.md §17.9).
     pub user_rate_states: Vec<String>,
@@ -402,6 +425,15 @@ pub struct Ledger {
     pub converted: f64,
     /// Money paid into the person's 401(k), 403(b), SEP or SIMPLE: an active participant (§11.4).
     pub plan_active: bool,
+    /// Pre-tax elective deferrals, which come off wages: to a traditional 401(k) or 403(b), a 457(b)
+    /// or a SIMPLE IRA (§11.7). Georgia's earned income is wages after them (§17.10).
+    pub deferred_wages: f64,
+    /// Of which to a traditional 401(k) or 403(b), the deferrals New Jersey leaves out of wages
+    /// (§17.13 [S121 p. 8 line 15]).
+    pub deferred_401k: f64,
+    /// Withdrawals and conversions Pennsylvania taxes: from an account whose access is `Penalised`,
+    /// or from an employer plan before the owner's retirement month (§17.6).
+    pub pa_taxable: f64,
 }
 
 impl Ledger {
@@ -425,6 +457,9 @@ impl Ledger {
             pre_tax: self.pre_tax + other.pre_tax,
             converted: self.converted + other.converted,
             plan_active: self.plan_active || other.plan_active,
+            deferred_wages: self.deferred_wages + other.deferred_wages,
+            deferred_401k: self.deferred_401k + other.deferred_401k,
+            pa_taxable: self.pa_taxable + other.pa_taxable,
         }
     }
 
@@ -685,6 +720,19 @@ impl UsRules {
                 }),
             ));
         }
+        // us.md §17.10, §17.11, §17.13: what a plan in Georgia, North Carolina or New Jersey leaves
+        // unsettled (§9 Q44, Q45, Q50(b)).
+        let in_region = |code: &str| notes.regions.iter().any(|r| r == code);
+        let past_2026 = figures.keys().any(|y| *y > 2026);
+        if in_region(state::GEORGIA) && past_2026 {
+            run_warnings.push(warning(GA_2027_STEP_UNDETERMINED, None, json!({ "carried_from": 2026 })));
+        }
+        if in_region(state::NORTH_CAROLINA) && past_2026 {
+            run_warnings.push(warning(NC_RATE_AFTER_2026_UNSETTLED, None, json!({ "carried_from": 2026 })));
+        }
+        if in_region(kinds::NEW_JERSEY) && facts.accounts.values().any(|a| RMD_KINDS.contains(&a.kind.as_str())) {
+            run_warnings.push(warning(NJ_BASIS_NOT_TRACKED, None, json!({ "not_tracked": ["nj_basis"] })));
+        }
         // us.md §17.4, §9 Q29: a figure the run derived is said, for a plan in the state it is for.
         let mut said = BTreeSet::new();
         for year in figures.values() {
@@ -831,6 +879,30 @@ impl UsRules {
     /// every employer (§8 U5).
     fn separated(&self, owner: &PersonId, ctx: &PeriodCtx) -> bool {
         self.people.get(owner).is_some_and(|p| p.retirement.add_months(1) <= ctx.start)
+    }
+
+    /// Whether Pennsylvania taxes a withdrawal from `acct` in the period, for a plan in Pennsylvania
+    /// (us.md §17.6): the account's access is `Penalised` [S74, citing PIT Bulletin 2008-01], or it
+    /// is an employer plan and the owner has not retired, the retirement month standing for
+    /// "retired from that employer" [S74 Gross Compensation] (§8 U5). A 403(b) shares the 401(k)'s
+    /// kind (§4.1).
+    fn pa_taxes(&self, ctx: &PeriodCtx, acct: &AccountView) -> bool {
+        ctx.region == Some(state::PENNSYLVANIA)
+            && (matches!(self.access(ctx, acct), Access::Penalised { .. })
+                || ([TRAD_401K, GOV_457B].contains(&acct.kind.as_str()) && !self.separated(acct.owner, ctx)))
+    }
+
+    /// The effect that records a withdrawal Pennsylvania taxes ([`UsRules::pa_taxes`]).
+    fn pa_taxable(&self, ctx: &PeriodCtx, acct: &AccountView, gross: f64) -> PackEffects {
+        if self.pa_taxes(ctx, acct) && gross > 0.0 {
+            let ledger = Ledger { pa_taxable: gross, ..Ledger::default() };
+            PackEffects::new(UsEffects {
+                ledger: vec![(acct.owner.clone(), ctx.tax_year, ledger)],
+                ..UsEffects::default()
+            })
+        } else {
+            PackEffects::none()
+        }
     }
 
     /// The Rule of 55 (us.md §4.3, [S12 §72(t)(2)(A)(v)]): the owner retired in or after the
@@ -994,9 +1066,10 @@ impl UsRules {
         }
     }
 
-    /// What a state's rules need of the return's people (us.md §17.2, §17.3.1, §17.5): their
-    /// pensions, government pensions and realised gains, with the year's earlier amounts counted
-    /// first (§3.8 "Stub period") and a loss brought in netted with the gains (§13.1).
+    /// What a state's rules need of the return's people (us.md §17.2–§17.14): their income by kind,
+    /// with the year's earlier amounts counted first (§3.8 "Stub period") and a loss brought in
+    /// netted with the gains (§13.1); what their contributions take off; their ages and facts; and
+    /// the part of their withdrawals Pennsylvania taxes (§17.6).
     fn state_input(
         &self,
         ctx: &PeriodCtx,
@@ -1007,30 +1080,79 @@ impl UsRules {
         let people = members
             .iter()
             .map(|member| {
-                let government = self.people.get(*member).is_some_and(|p| p.government_pension);
-                let mut out =
-                    state::Member { over_59_half: self.reached_59_half(member, ctx), ..state::Member::default() };
+                let facts = self.people.get(*member);
+                let government = facts.is_some_and(|p| p.government_pension);
+                let ledger = self.ledger(ctx, member);
+                // us.md §17.6: an annuity, and a pension of the year to date, are taxed in
+                // Pennsylvania while the person has not retired (an employer plan's payment before
+                // the retirement month); the year to date also before 59½, when a withdrawal would
+                // have been early. The withdrawals the plan makes say for themselves (`pa_taxable`).
+                let at_work = !self.separated(member, ctx);
+                let early_years = at_work || !self.reached_59_half(member, ctx);
+                let mut out = state::Member {
+                    over_59_half: self.reached_59_half(member, ctx),
+                    birth: facts.map(|p| p.birth),
+                    bailey_vested: facts.is_some_and(|p| p.bailey_vested),
+                    deferred_wages: ledger.deferred_wages,
+                    deferred_401k: ledger.deferred_401k,
+                    pre_tax: ledger.pre_tax,
+                    converted: ledger.converted,
+                    ..state::Member::default()
+                };
+                let mut pension_taxable = 0.0;
                 for (character, amount) in income.by_person.get(*member).into_iter().flatten() {
+                    let amount = *amount;
                     match character {
-                        Character::PensionTaxable | Character::Annuity => out.pension += amount,
+                        Character::PensionTaxable => {
+                            out.pension += amount;
+                            pension_taxable += amount;
+                        }
+                        Character::Annuity => {
+                            out.pension += amount;
+                            if at_work {
+                                out.pa_taxable += amount;
+                            }
+                        }
                         Character::DefinedBenefit if government => out.government += amount,
                         Character::DefinedBenefit => out.pension += amount,
                         Character::RealisedGain => out.realised_gain += amount,
-                        _ => {}
+                        Character::PropertyGain => out.property_gain += amount,
+                        Character::Earnings => out.earnings += amount,
+                        Character::Interest => out.interest += amount,
+                        Character::Dividends => out.dividends += amount,
+                        Character::Rental => out.rental += amount,
+                        Character::Other(code) if code == EARLY_DISTRIBUTION => out.early += amount,
+                        Character::Other(_) => out.other += amount,
+                        Character::StatePension
+                        | Character::PensionTaxFree
+                        | Character::TaxFree
+                        | Character::Windfall => {}
                     }
                 }
+                // What the period's withdrawals and conversions recorded, no more than they are.
+                out.pa_taxable += ledger.pa_taxable.clamp(0.0, pension_taxable.max(0.0));
                 if let Some(ytd) = self.year_to_date(ctx, member) {
                     out.pension += ytd.pensions;
                     out.realised_gain += ytd.gains;
+                    out.earnings += ytd.earnings;
+                    out.interest += ytd.interest;
+                    out.dividends += ytd.dividends;
+                    out.rental += ytd.rental;
+                    out.other += ytd.other;
+                    if early_years {
+                        out.pa_taxable += ytd.pensions;
+                    }
                 }
                 let carried = ctx.state.get::<UsState>().and_then(|s| s.loss_carry.get(*member)).copied();
-                out.realised_gain -= carried.unwrap_or(0.0);
+                out.carried = carried.unwrap_or(0.0);
+                out.realised_gain -= out.carried;
                 out
             })
             .collect();
         state::Input {
             region: region.to_owned(),
             status: self.filing_status(ctx),
+            tax_year: ctx.tax_year,
             aged: members
                 .iter()
                 .filter(|m| {
@@ -1609,7 +1731,11 @@ impl Rules for UsRules {
             return self.characterise_roth(ctx, acct, gross);
         }
         match acct.role {
-            Role::PreTaxPension => parts_for(owner, &[(Character::PensionTaxable, gross)]),
+            Role::PreTaxPension => {
+                let mut parts = parts_for(owner, &[(Character::PensionTaxable, gross)]);
+                parts.effects = self.pa_taxable(ctx, acct, gross);
+                parts
+            }
             Role::Taxable => {
                 let gain_share = match acct.cost_basis {
                     Some(basis) if acct.balance > 0.0 => ((acct.balance - basis) / acct.balance).clamp(0.0, 1.0),
@@ -1643,8 +1769,8 @@ impl Rules for UsRules {
 
     /// Federal income tax (us.md §3, [`crate::federal`]) on income net of pre-tax contributions
     /// (§11.7): one return for the household under joint filing, with lines for the household and
-    /// one margin for both people; under single filing one return for each person. State tax is
-    /// not computed yet (#83, [`STATE_TAX_NOT_COMPUTED`]).
+    /// one margin for both people; under single filing one return for each person. The state's tax
+    /// is its own line ([`crate::state`], us.md §17).
     fn tax(&self, ctx: &PeriodCtx, income: &IncomeBreakdown) -> TaxResult {
         let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
         let mut result = TaxResult::default();
@@ -1837,9 +1963,15 @@ impl Rules for UsRules {
         }
         let amount = amount.max(0.0);
         let mut parts = parts_for(from.owner, &[(Character::PensionTaxable, amount)]);
+        // us.md §17.6: Pennsylvania taxes a conversion as it does a withdrawal from the account.
+        let pa_taxable = if self.pa_taxes(ctx, from) { amount } else { 0.0 };
         parts.effects = PackEffects::new(UsEffects {
             basis_added: vec![(to.id.clone(), amount)],
-            ledger: vec![(from.owner.clone(), ctx.tax_year, Ledger { converted: amount, ..Ledger::default() })],
+            ledger: vec![(
+                from.owner.clone(),
+                ctx.tax_year,
+                Ledger { converted: amount, pa_taxable, ..Ledger::default() },
+            )],
             ..UsEffects::default()
         });
         Ok(parts)
@@ -1971,13 +2103,27 @@ impl Rules for UsRules {
     fn end_period(&self, ctx: &PeriodCtx, accts: &[AccountView], income: &IncomeBreakdown) -> PeriodEnd {
         let people: BTreeSet<&PersonId> = income.by_person.keys().chain(ctx.alive.iter()).collect();
         let mut loss_carry: Vec<(PersonId, f64)> = Vec::new();
-        for (_, members) in self.returns(ctx, people) {
+        let mut warnings: Vec<Warning> = Vec::new();
+        for (whose, members) in self.returns(ctx, people) {
             let Some((fig, on_return, _)) = self.net_return(ctx, income, &members) else { continue };
-            let carry = federal::carry_forward(&federal::compute(&fig, &on_return, 0.0), &on_return);
+            let computed = federal::compute(&fig, &on_return, 0.0);
+            let carry = federal::carry_forward(&computed, &on_return);
+            // What the state's rules said of the period's return (rule 15; us.md §17.13).
+            if let (Some(region), Some(year)) = (ctx.region, self.year_figures(ctx.tax_year)) {
+                let input = self.state_input(ctx, income, region, &members);
+                for (code, amount) in state::compute(year, &input, &computed).map(|o| o.notes).unwrap_or_default() {
+                    warnings.push(Warning {
+                        code,
+                        period: Some(ctx.period),
+                        person: whose.cloned(),
+                        account: None,
+                        data: json!({ "amount": amount }),
+                    });
+                }
+            }
             let each = carry / members.len().max(1) as f64;
             loss_carry.extend(members.into_iter().map(|m| (m.clone(), each)));
         }
-        let mut warnings: Vec<Warning> = Vec::new();
         warnings.extend(self.ira_after_withdrawals(ctx, income));
         let prior_year_end = accts
             .iter()

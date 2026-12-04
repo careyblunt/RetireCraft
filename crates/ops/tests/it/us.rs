@@ -1,13 +1,13 @@
-//! A US household prepared and projected through the registry (#79). Federal tax is worked out (#80); what is
-//! still stubbed, such as state tax, the run must say so and never show as real (rule 15).
+//! A US household prepared and projected through the registry (#79). Federal tax is worked out (#80); what the
+//! run can't work out, such as a state's tax with no rate entered, it must say so and never show as real (rule 15).
 
 use retirecraft_core::model::household::Household;
 use retirecraft_ops::project::Output;
 use retirecraft_ops::{Session, call};
 use serde_json::json;
 
-/// An invented household: one person in Pennsylvania, whose state tax is part 2 of #83 and still a stub,
-/// with a traditional IRA, filing single.
+/// An invented household: one person in Ohio, whose state tax is at the user's rate and none is entered
+/// (us.md §17.9), with a traditional IRA, filing single.
 fn household() -> Household {
     let assumptions = json!({
         "inflation": 0.025,
@@ -39,7 +39,7 @@ fn household() -> Household {
     });
     serde_json::from_value(json!({
         "schema_version": 1, "id": "us-test", "name": "Test household", "sample": false,
-        "jurisdiction": { "pack": "us", "region": "pa" }, "currency": "USD", "as_of": { "year": 2026, "month": 1 },
+        "jurisdiction": { "pack": "us", "region": "oh" }, "currency": "USD", "as_of": { "year": 2026, "month": 1 },
         "people": [{ "id": "ann", "name": "Ann", "birth": { "year": 1961, "month": 5, "day": 20 }, "pack": {} }],
         "dependants": [], "accounts": [ira], "liabilities": [], "properties": [], "events": [], "entitlements": [],
         "sources": [], "scenarios": [scenario],
@@ -48,7 +48,7 @@ fn household() -> Household {
 }
 
 #[test]
-fn a_us_household_projects_with_federal_tax_and_names_a_state_whose_tax_is_not_computed_yet() {
+fn a_us_household_projects_with_federal_tax_and_says_when_its_states_rate_is_not_entered() {
     let session = Session::without_store();
     session.hold(household()).unwrap();
     let args = json!({ "household": "us-test", "scenario": "base", "method": "deterministic" });
@@ -56,14 +56,15 @@ fn a_us_household_projects_with_federal_tax_and_names_a_state_whose_tax_is_not_c
     assert_eq!(out.pack, "us");
     assert!(out.periods.len() > 1);
     assert!(out.figures.years.iter().all(|y| !y.sources.is_empty()), "R18");
-    // Withdrawals from a pre-tax IRA are taxed federally (#80); state tax is still a stub, and says so (rule 15).
+    // Withdrawals from a pre-tax IRA are taxed federally (#80); with no state rate entered the state's tax is
+    // nil, and the run says so (rule 15).
     assert!(out.periods.iter().any(|p| p.taxes > 0.0));
-    assert!(out.warnings.iter().any(|w| w.code == "us.state_tax_not_computed"), "{:?}", out.warnings);
+    assert!(out.warnings.iter().any(|w| w.code == "us.state_rate_not_entered"), "{:?}", out.warnings);
 }
 
 #[test]
 fn explain_year_carries_the_warnings_that_are_about_the_whole_run() {
-    // `us.state_tax_not_computed` belongs to no one period, so it must reach every year's explanation (rule 15).
+    // `us.state_rate_not_entered` belongs to no one period, so it must reach every year's explanation (rule 15).
     let session = Session::without_store();
     session.hold(household()).unwrap();
     let table: Output = serde_json::from_value(
@@ -75,7 +76,7 @@ fn explain_year_carries_the_warnings_that_are_about_the_whole_run() {
         let args = json!({"household": "us-test", "scenario": "base", "tax_year": period.tax_year});
         let out = call(&session, "explain_year", args).unwrap();
         let codes: Vec<&str> = out["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
-        assert!(codes.contains(&"us.state_tax_not_computed"), "{}: {codes:?}", period.tax_year);
+        assert!(codes.contains(&"us.state_rate_not_entered"), "{}: {codes:?}", period.tax_year);
         assert_eq!(out["pack_state_real"], json!(false));
     }
 }

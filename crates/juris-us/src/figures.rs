@@ -34,8 +34,9 @@ pub const PACK_ID: &str = "us";
 pub const BUILT_IN_YEARS: [i32; 1] = [2026];
 
 /// The revision of the built-in 2026 year (R4). Raised to correct an error or to add figures, with a
-/// release note: 2 adds the state figures of #83 (us.md §17).
-pub const REVISION_2026: u32 = 2;
+/// release note: 2 adds the state figures of #83 (us.md §17); 3 adds those of Pennsylvania, Illinois,
+/// Georgia, North Carolina, New Jersey and Virginia (§17.6, §17.7, §17.10, §17.11, §17.13, §17.14).
+pub const REVISION_2026: u32 = 3;
 
 /// How a figure is carried into a year past the last known one (§6.4).
 #[derive(Clone, Copy, Debug, PartialEq)]
