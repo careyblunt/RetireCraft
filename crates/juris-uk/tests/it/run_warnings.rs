@@ -59,13 +59,13 @@ fn a_plan_that_starts_mid_year_is_told_its_first_year_is_prorated() {
 }
 
 #[test]
-fn a_general_investment_account_s_income_is_named_as_not_computed() {
-    let not_computed =
-        |p: &Plan| run_warnings(p).map(|ws| ws.into_iter().find(|w| w.code == "uk.tax_not_computed").map(|w| w.data));
+fn a_general_investment_account_no_longer_raises_the_blanket_not_computed_warning() {
+    // Its income is taxed from the yields (uk.md §14.2); an account with none entered is named in
+    // `uk.gia_yield_not_entered` instead (tests/it/gia_income.rs).
     let mut p = one("eng");
-    assert_eq!(not_computed(&p).unwrap(), None);
     p.accounts.push(account("gia", "a", "uk.gia", Role::Taxable, json!({}), json!({})));
-    assert_eq!(not_computed(&p).unwrap(), Some(json!({ "not_computed": ["general_investment_account_income"] })));
+    assert!(!codes(&p).unwrap().contains(&"uk.tax_not_computed"));
+    assert!(codes(&p).unwrap().contains(&"uk.gia_yield_not_entered"));
 }
 
 #[test]
