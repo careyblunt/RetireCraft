@@ -1,5 +1,6 @@
 //! Integration tests for `retirecraft-juris-uk` (AGENTS.md rule 30: one binary per crate).
 
+mod cgt;
 mod death;
 mod defined_benefit;
 mod figures;

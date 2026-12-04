@@ -22,7 +22,7 @@ use crate::fixture::{date, figures, person, plan};
 
 const TOLERANCE: f64 = 1e-6;
 
-fn rules(region: &str, people: &[&str], pack: Value) -> Result<Box<dyn Rules>, Vec<Issue>> {
+pub(crate) fn rules(region: &str, people: &[&str], pack: Value) -> Result<Box<dyn Rules>, Vec<Issue>> {
     let people: Vec<(&str, Date)> = people.iter().map(|id| (*id, date(1960, 5, 15))).collect();
     rules_in(region, &people, pack, 0.02)
 }
@@ -36,7 +36,7 @@ fn rules_in(region: &str, people: &[(&str, Date)], pack: Value, inflation: f64) 
 }
 
 /// The context of the whole tax year 2026/27, or the share `fraction` of it.
-fn ctx<'a>(region: &'a str, alive: &'a [PersonId], state: &'a PackState, fraction: f64) -> PeriodCtx<'a> {
+pub(crate) fn ctx<'a>(region: &'a str, alive: &'a [PersonId], state: &'a PackState, fraction: f64) -> PeriodCtx<'a> {
     PeriodCtx {
         period: 0,
         tax_year: 2026,
@@ -49,7 +49,7 @@ fn ctx<'a>(region: &'a str, alive: &'a [PersonId], state: &'a PackState, fractio
     }
 }
 
-fn income(parts: &[(&str, Character, f64)]) -> IncomeBreakdown {
+pub(crate) fn income(parts: &[(&str, Character, f64)]) -> IncomeBreakdown {
     let mut out = IncomeBreakdown::default();
     for (who, character, amount) in parts {
         *out.by_person.entry((*who).to_owned()).or_default().entry(character.clone()).or_insert(0.0) += amount;
@@ -57,12 +57,12 @@ fn income(parts: &[(&str, Character, f64)]) -> IncomeBreakdown {
     out
 }
 
-fn ids(people: &[&str]) -> Vec<PersonId> {
+pub(crate) fn ids(people: &[&str]) -> Vec<PersonId> {
     people.iter().map(|p| (*p).to_owned()).collect()
 }
 
 /// The tax on `parts` for the people given, in `region`, for the whole of 2026/27.
-fn tax_of(r: &dyn Rules, region: &str, people: &[&str], parts: &[(&str, Character, f64)]) -> TaxResult {
+pub(crate) fn tax_of(r: &dyn Rules, region: &str, people: &[&str], parts: &[(&str, Character, f64)]) -> TaxResult {
     let state = r.initial_state();
     let alive = ids(people);
     r.tax(&ctx(region, &alive, &state, 1.0), &income(parts))
@@ -75,15 +75,15 @@ fn one(r: &dyn Rules, region: &str, parts: &[(Character, f64)]) -> TaxResult {
 }
 
 /// Rules for one person "a" in each region.
-fn single(region: &str) -> Result<Box<dyn Rules>, Vec<Issue>> {
+pub(crate) fn single(region: &str) -> Result<Box<dyn Rules>, Vec<Issue>> {
     rules(region, &["a"], json!({}))
 }
 
-fn close(actual: f64, expected: f64) {
+pub(crate) fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < TOLERANCE, "{actual} is not {expected}");
 }
 
-fn line(result: &TaxResult, who: &str, label: &str) -> Option<(f64, f64)> {
+pub(crate) fn line(result: &TaxResult, who: &str, label: &str) -> Option<(f64, f64)> {
     result.lines.iter().find(|l| l.person.as_deref() == Some(who) && l.label_key == label).map(|l| (l.base, l.amount))
 }
 
@@ -190,7 +190,7 @@ fn dividends_straddling_the_basic_rate_limit_pay_both_dividend_rates() {
 /// Records `gross` paid by `who`, who has `earnings`, to a relief-at-source SIPP, through the
 /// pack's own `contribute` and `apply`, as the core does (docs/07 §6.1). Relief needs relievable
 /// earnings (uk.md §15.1).
-fn after_ras(r: &dyn Rules, region: &str, who: &str, gross: f64, earnings: f64) -> PackState {
+pub(crate) fn after_ras(r: &dyn Rules, region: &str, who: &str, gross: f64, earnings: f64) -> PackState {
     let mut state = r.initial_state();
     let alive = ids(&[who]);
     let (id, owner, kind) = ("sipp".to_owned(), who.to_owned(), "uk.sipp".to_owned());
@@ -464,17 +464,6 @@ fn the_margin_is_the_slope_of_the_tax_and_changes_at_the_next_threshold() {
 }
 
 #[test]
-fn gains_get_a_line_of_their_own_labelled_not_computed() {
-    let result = one(
-        single("eng").unwrap().as_ref(),
-        "eng",
-        &[(Character::Earnings, 30_000.0), (Character::RealisedGain, 5_000.0)],
-    );
-    close(result.total, 3_486.0);
-    assert_eq!(line(&result, "a", "UK capital gains tax not computed yet"), Some((5_000.0, 0.0)));
-}
-
-#[test]
 fn hostile_amounts_give_a_tax_never_a_panic() {
     // R9: the sweep of docs/07 §14.5 for the tax hook. Amounts near f64::MAX may overflow to an
     // infinite tax, but never to a negative or undefined one.
@@ -488,6 +477,8 @@ fn hostile_amounts_give_a_tax_never_a_panic() {
                     ("a", Character::Interest, b),
                     ("b", Character::Dividends, a),
                     ("b", Character::Rental, b),
+                    ("a", Character::RealisedGain, b),
+                    ("b", Character::PropertyGain, a),
                 ];
                 let result = tax_of(r.as_ref(), region, &["a", "b"], &parts);
                 assert!(result.total >= 0.0, "{a} {b}: {}", result.total);

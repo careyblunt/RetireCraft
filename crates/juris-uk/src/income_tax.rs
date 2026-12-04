@@ -14,7 +14,9 @@
 //!    and the savings allowance, dividends after the dividend allowance (§2.8, §2.9). Nil-rate
 //!    income still uses up band (§9 Q6);
 //! 12. the total, less Marriage Allowance as a Step 6 reduction limited to the tax due (§16.3,
-//!     §9 Q29).
+//!     §9 Q29);
+//! 13. capital gains tax on the year's gains, after income tax, on the Step 3 income and the
+//!     extended UK basic rate limit of steps 6 and 7 (§14.1, §14.4).
 //!
 //! Every amount is carried with its rate of change as one person's NSND income rises (a [`Lin`]),
 //! and every comparison notes how far it is from turning. So one pass gives the tax, the marginal
@@ -163,6 +165,10 @@ pub struct YearFigures {
     /// Marriage Allowance: the transferable amount and the receiver's rate (uk.md §16.3).
     ma_amount: f64,
     ma_rate: f64,
+    /// Capital gains tax: the annual exempt amount (scaled) and the lower and higher rates
+    /// (uk.md §14.1).
+    cgt_exempt: f64,
+    cgt_rates: [f64; 2],
 }
 
 /// `x` rounded up to a multiple of `step`; a value already on one, within rounding error, stays.
@@ -228,6 +234,8 @@ impl YearFigures {
             scottish,
             ma_amount,
             ma_rate,
+            cgt_exempt: amount("cgt_annual_exempt_amount"),
+            cgt_rates: ["cgt_lower_rate", "cgt_higher_rate"].map(get),
         }
     }
 
@@ -256,6 +264,11 @@ pub struct PersonIncome {
     pub dividends: f64,
     /// Gross relief-at-source contributions (uk.md §5.2).
     pub ras_gross: f64,
+    /// The year's gains less its losses, from general investment accounts and property: negative
+    /// when losses are the larger (uk.md §14.1, §8 S13).
+    pub gains: f64,
+    /// Net losses of earlier years not yet used (uk.md §14.1, §8 S13).
+    pub losses_brought_forward: f64,
 }
 
 /// One person's tax before any Marriage Allowance reduction, and what the household rules need.
@@ -279,6 +292,17 @@ pub struct PersonTax {
     /// The Marriage Allowance the person transfers to their partner (uk.md §16.3): nil unless
     /// they are the giver and the election applies.
     pub marriage_transferred: f64,
+    /// Step 3 income: taxable income after the allowance, nil-rate income included (uk.md §14.1).
+    pub taxable: Lin,
+    /// The basic rate limit extended by relief-at-source contributions, which sets how many gains
+    /// are at the lower rate (uk.md §14.1, §9 Q5).
+    pub gains_band_top: f64,
+    /// Capital gains tax (uk.md §14.1), after income tax.
+    pub cgt: Lin,
+    /// Net losses of the year, to carry forward (uk.md §14.1, §8 S13).
+    pub loss_added: f64,
+    /// Losses brought forward that this year's gains used.
+    pub loss_used: f64,
     /// The lines.
     pub lines: Vec<Line>,
 }
@@ -468,7 +492,58 @@ fn person(
         savings_allowance_lost: sa_lost,
         over_savings_limit: over_sa.max(0.0),
         marriage_transferred: transferred.v,
+        taxable: total,
+        gains_band_top: brl.v,
+        cgt: ZERO,
+        loss_added: 0.0,
+        loss_used: 0.0,
         lines: lines.0.unwrap_or_default(),
+    }
+}
+
+/// Capital gains tax for one person, after income tax (uk.md §14.1, §14.4), on their Step 3 income
+/// (`p.taxable`) and extended UK basic rate limit (`p.gains_band_top`). Gains are the year's
+/// gains net of its losses; a net loss pays nothing and is carried forward. Gains up to the unused
+/// part of the band are at the lower rate and the rest at the higher; the exempt amount, then
+/// losses brought forward, are set against the higher-rate gains first, where they save most
+/// [S102 s.1K(5)]. The exempt amount never makes a loss [S102 s.1K(1)]. With `p.taxable` carrying
+/// its rate of change, a pound of pension income that reaches the band's top moves a pound of
+/// gains from the lower rate to the higher, which the margin shows (§14.4).
+fn capital_gains(t: &mut Trace, f: &YearFigures, income: &PersonIncome, p: &mut PersonTax, want_lines: bool) {
+    let net = if income.gains.is_finite() { income.gains } else { 0.0 };
+    if net <= 0.0 {
+        p.loss_added = -net;
+        return;
+    }
+    let all = Lin::fixed(net);
+    // The unused part of the extended basic rate limit holds the lower-rate gains.
+    let band = t.pos(Lin::fixed(p.gains_band_top) - p.taxable);
+    let lower = t.min(all, band);
+    let higher = all - lower;
+    // The exempt amount (s.1K(4)-(5)), against the higher-rate gains first.
+    let exempt = Lin::fixed(f.cgt_exempt.max(0.0));
+    let exempt_higher = t.min(exempt, higher);
+    let exempt_lower = t.min(exempt - exempt_higher, lower);
+    let (lower, higher) = (lower - exempt_lower, higher - exempt_higher);
+    // Losses brought forward, after the exempt amount, the same way.
+    let losses = Lin::fixed(income.losses_brought_forward.max(0.0));
+    let used_higher = t.min(losses, higher);
+    let used_lower = t.min(losses - used_higher, lower);
+    let (lower, higher) = (lower - used_lower, higher - used_higher);
+    let [lower_rate, higher_rate] = f.cgt_rates;
+    p.cgt = lower * lower_rate + higher * higher_rate;
+    p.loss_used = (used_higher + used_lower).v;
+    if want_lines {
+        let used = exempt_higher + exempt_lower;
+        let push = |lines: &mut Vec<Line>, label, base: f64, amount| {
+            if base != 0.0 {
+                lines.push(Line { label, base, amount });
+            }
+        };
+        push(&mut p.lines, "Capital gains annual exempt amount", used.v, 0.0);
+        push(&mut p.lines, "Capital losses brought forward used", p.loss_used, 0.0);
+        push(&mut p.lines, "Capital gains tax at the lower rate", lower.v, (lower * lower_rate).v);
+        push(&mut p.lines, "Capital gains tax at the higher rate", higher.v, (higher * higher_rate).v);
     }
 }
 
@@ -593,7 +668,12 @@ fn household_with(
             }
         });
     }
-    let total = people.iter().fold(ZERO, |acc, p| acc + p.tax);
+    // Capital gains tax comes last, on each person's Step 3 income after any Marriage Allowance
+    // (uk.md §14.4).
+    for (income, p) in incomes.iter().zip(people.iter_mut()) {
+        capital_gains(t, f, income, p, mode.lines);
+    }
+    let total = people.iter().fold(ZERO, |acc, p| acc + p.tax + p.cgt);
     Household { total, people, marriage: outcome }
 }
 
