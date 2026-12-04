@@ -17,51 +17,17 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The id of the UK household the tests open.
-pub const UK: &str = "uk-test";
+/// The id of the UK household the tests open: the England sample (#163).
+pub const UK: &str = sample::UK_ENGLAND_COUPLE;
 
 /// What a helper of these tests gives, or why it could not.
 pub type Got<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The flat sample moved to Scotland under the UK pack, as JSON: a workplace pension, an ISA, cash savings and a
-/// State Pension forecast. Every figure is the sample's, invented.
+/// The England sample, as JSON: two people with a workplace pension, a SIPP, an ISA, general investments, cash
+/// savings, a home and State Pension forecasts. Every figure is the sample's, invented.
 pub fn uk_household() -> Got<Value> {
-    let mut h = sample::household()?;
-    h.id = UK.to_owned();
-    h.jurisdiction.pack = "uk".to_owned();
-    h.jurisdiction.region = Some("sct".to_owned());
-    h.currency = "GBP".to_owned();
-    let mut pensions = Vec::new();
-    for account in &mut h.accounts {
-        let role = serde_json::to_value(account.role).unwrap_or_default();
-        let (kind, pack) = match role.as_str() {
-            Some("PreTaxPension") => {
-                pensions.push(account.id.clone());
-                ("uk.dc_workplace", json!({ "relief": "relief_at_source" }))
-            }
-            Some("TaxFreeWrapper") => ("uk.isa", json!({})),
-            _ => ("uk.cash", json!({})),
-        };
-        account.kind = kind.to_owned();
-        account.pack.0 = pack;
-    }
-    for entitlement in &mut h.entitlements {
-        entitlement.name = "State Pension".to_owned();
-        entitlement.kind = "uk.state_pension".to_owned();
-        entitlement.pack.0 = json!({ "basis": "forecast", "weekly_forecast": 200.0 });
-    }
-    for scenario in &mut h.scenarios {
-        scenario.pack = Default::default();
-        for policy in scenario.entitlements.values_mut() {
-            policy.pack.0 = json!({ "uprating": "prices" });
-        }
-        for (id, policy) in &mut scenario.accounts {
-            if pensions.contains(id) {
-                policy.pack.0 = json!({ "access_method": "drawdown" });
-            }
-        }
-    }
-    Ok(serde_json::to_value(&h)?)
+    let found = sample::SAMPLES.iter().find(|s| s.id == UK).ok_or("the England sample is built in")?;
+    Ok(serde_json::to_value(found.household()?)?)
 }
 
 /// A data folder holding the UK household, and a shell over it with the household open.

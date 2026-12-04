@@ -54,13 +54,16 @@ fn net_worth_is_accounts_plus_property_minus_debts() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
     let before = model.net_worth();
-    assert!(before.accounts > 0.0 && before.property == 0.0 && before.debts == 0.0, "{before:?}");
+    assert!(before.accounts > 0.0 && before.property > 0.0 && before.debts == 0.0, "{before:?}");
     add_home(&mut model, &mut shell, 300_000.0).expect("the property is added");
     add_mortgage(&mut model, &mut shell, 120_000.0).expect("the debt is added");
     let worth = model.net_worth();
-    assert!(worth.property > 0.0 && worth.debts > 0.0, "{worth:?}");
+    assert!(worth.property > before.property && worth.debts > 0.0, "{worth:?}");
     assert!((worth.net - (worth.accounts + worth.property - worth.debts)).abs() < 1e-6, "{worth:?}");
-    assert!(worth.net > before.net && worth.net < before.net + worth.property, "the debt is taken off: {worth:?}");
+    assert!(
+        worth.net > before.net && worth.net < before.net + (worth.property - before.property),
+        "the debt is taken off: {worth:?}"
+    );
 }
 
 #[test]
