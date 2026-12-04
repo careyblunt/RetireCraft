@@ -80,11 +80,13 @@ pub fn deferral_increment(weeks: u32) -> f64 {
 }
 
 /// The largest tax-free lump sum from a DB pension of `pension` a year before commutation, at a
-/// commutation factor of `factor` pounds of lump sum for each £1 a year given up (uk.md §12.4
-/// [S49]): 20 f g / (20 + 3 f). Nil without a factor.
-pub fn commutation_maximum(factor: f64, pension: f64) -> f64 {
+/// commutation factor of `factor` pounds of lump sum for each £1 a year given up, with `bridging`
+/// a year of bridging pension that is not commuted and is in C (uk.md §12.4 [S49]): 20 f (g + b)
+/// / (20 + 3 f). Never more than giving up the whole pension, f g. Nil without a factor.
+pub fn commutation_maximum(factor: f64, pension: f64, bridging: f64) -> f64 {
     if factor > 0.0 && pension > 0.0 {
-        VALUATION_FACTOR * factor * pension / (VALUATION_FACTOR + 3.0 * factor)
+        let in_c = pension + bridging.max(0.0);
+        (VALUATION_FACTOR * factor * in_c / (VALUATION_FACTOR + 3.0 * factor)).min(factor * pension)
     } else {
         0.0
     }
@@ -297,8 +299,12 @@ fn defined_benefit(plan: &Plan, curve: &PriceCurve, e: &PlanEntitlement, out: &m
         ));
     }
 
-    // §12.4: the lump sum, never above the permitted maximum's applicable amount.
-    let maximum = commutation_maximum(factor, pension);
+    let bridging = number(facts, "bridging_pension").unwrap_or(0.0).max(0.0) * revalued;
+    // §12.4: the lump sum, never above the permitted maximum's applicable amount. A bridging
+    // pension is in C only when it is payable from the day the pension starts, which is before
+    // State Pension age, when it stops (§12.5).
+    let bridging_from_start = state_pension_age(birth).is_some_and(|spa| start < spa.year_month());
+    let maximum = commutation_maximum(factor, pension, if bridging_from_start { bridging } else { 0.0 });
     let asked = match text(policy, "lump_sum") {
         Some("maximum") => maximum,
         Some("chosen") => number(policy, "lump_sum_amount").unwrap_or(0.0).max(0.0) * revalued,
@@ -344,7 +350,6 @@ fn defined_benefit(plan: &Plan, curve: &PriceCurve, e: &PlanEntitlement, out: &m
         StreamBoundary::AtDeath(owner.clone()),
         survivor,
     ));
-    let bridging = number(facts, "bridging_pension").unwrap_or(0.0).max(0.0) * revalued;
     if bridging > 0.0 {
         out.streams.push(stream(
             format!("{}.bridging", ent.id),
