@@ -5,13 +5,13 @@
 //! Every control here takes its visible label as its accessible name, so a screen reader hears what is shown. Later
 //! screens are meant to reuse these rather than write their own.
 
-use super::common::{PendingRemoval, Reading, Replayed};
+use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::money;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::results::Month;
-use craft::egui::Ui;
+use craft::egui::{Id, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
@@ -27,7 +27,8 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::Label;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{ChartStyle, Line, PlotLayout, Series, StackedBar};
+use retirecraft_charts::timeline::{Entry as TimelineEntry, Item as TimelineItem, Row as TimelineRow};
+use retirecraft_charts::{ChartStyle, Line, PlotLayout, Series, StackedBar, Timeline};
 use retirecraft_money::Style;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -88,10 +89,25 @@ fn labelled(label: &str, alert: Option<&String>, help: Option<&str>) -> Field {
 
 /// A text field labelled `label`, showing `current` until typed in; the text when an edit commits.
 pub fn text_field(ui: &mut Ui, label: &str, buffers: &mut Buffers, key: &str, current: &str) -> Option<String> {
+    text_field_at(ui, label, buffers, key, current).0
+}
+
+/// [`text_field`], with the id of the field drawn, so that the focus can be put on it: the first field of a form that
+/// has just opened, for one (C9).
+pub fn text_field_at(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: &str,
+) -> (Option<String>, Option<Id>) {
     let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| current.to_owned());
     let out =
         Field::new(label.to_owned()).show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
-    out.inner.and_then(|o| o.events.committed().cloned())
+    match out.inner {
+        Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
+        None => (None, None),
+    }
 }
 
 /// A text field that must not be left empty, such as an item's name: the trimmed text when an edit commits. Emptied,
@@ -261,6 +277,21 @@ pub fn month_field(
     Some(Month { year: picked.0, month: picked.1 })
 }
 
+/// A date field labelled `label`, showing `current` (year, month, day) until picked; the date when an edit commits.
+pub fn day_field(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: Option<(i32, u32, u32)>,
+) -> Option<(i32, u32, u32)> {
+    let current = current.map(|(year, month, day)| (year, month, Some(day)));
+    match date_field(ui, label, buffers, key, current, DAY)? {
+        (year, month, Some(day)) => Some((year, month, day)),
+        _ => None,
+    }
+}
+
 /// A date field over `precisions`; the year, month and day when an edit commits.
 fn date_field(
     ui: &mut Ui,
@@ -292,10 +323,23 @@ pub fn choice<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
     current: T,
     entries: &[Entry<T>],
 ) -> Option<T> {
+    choice_at(ui, label, current, entries).0
+}
+
+/// [`choice`], with the id of the select drawn, so that the focus can be put on it.
+pub fn choice_at<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
+    ui: &mut Ui,
+    label: &str,
+    current: T,
+    entries: &[Entry<T>],
+) -> (Option<T>, Option<Id>) {
     let mut value = current;
     let out = Field::new(label.to_owned())
         .show(ui, |ui, _| Select::new(label.to_owned(), Bind::bound(&mut value), entries).show(ui));
-    out.inner.and_then(|o| o.events.committed().cloned())
+    match out.inner {
+        Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
+        None => (None, None),
+    }
 }
 
 /// The value a pack field has in `values`.
@@ -628,6 +672,95 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
         table(ui, &TableData { label: chart.heading.to_owned(), headers, rows }, &TableOptions::amounts());
     }
     pick
+}
+
+/// A year on a timeline's axis, in words.
+fn year_text(time: f64) -> String {
+    (time.floor() as i64).to_string()
+}
+
+/// Draws a timeline of `rows` under `heading`: the picture named by a summary in words, a line on how to read it (each
+/// row is named at its left, and bars and markers are told apart by shape), a slider that reads out one item at a time
+/// in time order, and a toggle that shows the same items as a table (docs/07 §11.4, §11.5). The
+/// chart paints only; the slider and the table are what a keyboard and a screen reader reach.
+pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) {
+    Text::new(heading.to_owned()).role(TypeRole::Heading).show(ui);
+    let items: Vec<Vec<TimelineItem<'_>>> = rows
+        .iter()
+        .map(|r| r.items.iter().map(|i| TimelineItem { label: &i.label, start: i.start, end: i.end }).collect())
+        .collect();
+    let chart: Vec<TimelineRow<'_>> =
+        rows.iter().zip(&items).map(|(r, items)| TimelineRow { label: &r.label, items }).collect();
+    let timeline = Timeline::new(&chart);
+    let entries = timeline.entries();
+    if entries.is_empty() {
+        Text::new(tr("Nothing is dated yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
+        return;
+    }
+    // Each entry in words: its row, what it is and when, as the screen worked it out.
+    let said = |entry: &TimelineEntry<'_>| {
+        let when = rows
+            .get(entry.row)
+            .and_then(|r| r.items.iter().find(|i| i.label == entry.label))
+            .map(|i| i.when.clone())
+            .unwrap_or_default();
+        trf("{row}, {item}: {when}", &[("row", entry.row_label), ("item", entry.label), ("when", &when)])
+    };
+    let summary = timeline.summary();
+    let count = trn(u64::try_from(entries.len()).unwrap_or(u64::MAX), "{n} dated item", "{n} dated items");
+    let rows_count = trn(u64::try_from(summary.rows.len()).unwrap_or(u64::MAX), "{n} row", "{n} rows");
+    let name = trf(
+        "{heading}: {items} in {rows}, from {first} to {last}.",
+        &[
+            ("heading", heading),
+            ("items", &count),
+            ("rows", &rows_count),
+            ("first", &summary.earliest.map(year_text).unwrap_or_default()),
+            ("last", &summary.latest.map(year_text).unwrap_or_default()),
+        ],
+    );
+    let top = entries.len().saturating_sub(1) as f64;
+    let selected = buffers.points.entry(key.to_owned()).or_insert(0.0);
+    *selected = selected.clamp(0.0, top);
+    let index = (selected.round().max(0.0) as usize).min(entries.len().saturating_sub(1));
+    Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+        let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+        Timeline::new(&chart).paint(&cx.painter, rect, &style, &year_text, Some(index));
+    })
+    .extent(PictureSize::Fill)
+    .show(ui);
+    Text::new(tr("Each row is named at its left. A bar runs from when something starts to when it stops; a marker is a single month."))
+        .shade(Shade::Muted)
+        .show(ui);
+    let current = entries.get(index).map(&said).unwrap_or_default();
+    Field::new(tr("Item shown").to_owned()).show(ui, |ui, _| {
+        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+    });
+    Text::new(current).show(ui);
+    let as_table = buffers.tables.contains(key);
+    let toggle = trf("Show as table: {heading}", &[("heading", heading)]);
+    if ToggleButton::new(toggle, Bind::given(as_table)).show(ui).clicks > 0 {
+        if as_table {
+            buffers.tables.remove(key);
+        } else {
+            buffers.tables.insert(key.to_owned());
+        }
+    }
+    if as_table {
+        let headers = vec![tr("Item").to_owned(), tr("What").to_owned(), tr("When").to_owned()];
+        let table_rows: Vec<Vec<String>> = entries
+            .iter()
+            .map(|e| {
+                let when = rows
+                    .get(e.row)
+                    .and_then(|r| r.items.iter().find(|i| i.label == e.label))
+                    .map(|i| i.when.clone())
+                    .unwrap_or_default();
+                vec![e.row_label.to_owned(), e.label.to_owned(), when]
+            })
+            .collect();
+        table(ui, &TableData { label: heading.to_owned(), headers, rows: table_rows }, &TableOptions::full_height());
+    }
 }
 
 /// The removal question (C5): what the preview said the removal would change, with Remove and Keep it. Escape keeps

@@ -10,3 +10,5 @@ pub mod data;
 pub mod fields;
 pub mod home_debts;
 pub mod home_debts_view;
+pub mod income;
+pub mod income_view;
