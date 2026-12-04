@@ -275,3 +275,31 @@ fn an_edit_the_pack_refuses_is_announced_though_no_run_goes() {
     assert!(!screen.borrow().running(), "Monte Carlo is not started for values that cannot be projected");
     assert!(said.iter().any(|s| s.contains("could not run")), "{said:?}");
 }
+
+#[test]
+fn a_hosted_screen_hands_a_typed_rate_to_the_shell_and_shows_the_value_in_force_when_it_is_refused() {
+    set_lang(craft::i18n::Lang::EN);
+    let session = Session::without_store();
+    if let Ok(household) = sample::household() {
+        let _ = session.hold(household);
+    }
+    let mut hosted = ProjectionScreen::hosted(session, sample::ID, sample::SCENARIO, None);
+    hosted.wait();
+    let screen = Rc::new(RefCell::new(hosted));
+    let shown = screen.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.window(vec2(1000.0, 1400.0)).idle(4);
+    let before = rate(&screen);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE).idle(2);
+    let commits = screen.borrow_mut().take_commits();
+    assert_eq!(commits.len(), 1, "one command for the shell, not a draft run");
+    assert_eq!(rate(&screen), before, "the screen does not run it itself");
+    // The shell's session refused it: the field shows the value in force, not the refused one.
+    screen.borrow_mut().refused();
+    window.key(Key::Tab, Modifiers::NONE).idle(3);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
+    let value = window.tree().value_of(field.node).map(str::to_owned);
+    assert!(value.as_deref().is_some_and(|v| !v.contains("35")), "{value:?}");
+}

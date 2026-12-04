@@ -243,6 +243,13 @@ fn new_problems(before: &[Issue], after: Vec<Issue>) -> Vec<Issue> {
     after.into_iter().filter(|i| worse.contains(&i.code)).collect()
 }
 
+/// The first of `<base>-2`, `<base>-3`, … that is a household id and is `free`. `base` is cut so that the
+/// suffix fits the 64 characters an id may have.
+fn free_id(base: &str, free: impl Fn(&str) -> bool) -> Option<String> {
+    let stem = base.get(..base.len().min(56)).unwrap_or(base).trim_end_matches('-');
+    (2..10_000u32).map(|n| format!("{stem}-{n}")).find(|id| free(id) && retirecraft_store::check_id(id).is_ok())
+}
+
 impl Session {
     /// A session over the households in `store`.
     pub fn new(store: Store) -> Self {
@@ -433,8 +440,131 @@ impl Session {
     }
 
     fn load(&self, id: &str) -> Result<Loaded, OpError> {
-        let store = self.inner.store.as_ref().ok_or(OpError::NoDataRoot)?;
-        Ok(store.load(id)?)
+        Ok(self.store()?.load(id)?)
+    }
+
+    /// The hash of the household `id`'s file as its bytes are, whether or not they read as a household. A preview
+    /// token of a household whose file does not read is bound to this (§9.4).
+    ///
+    /// # Errors
+    /// No data root, a bad id, or no such file.
+    pub fn file_hash(&self, id: &str) -> Result<FileHash, OpError> {
+        Ok(self.store()?.file_hash(id)?)
+    }
+
+    /// The data root's store.
+    pub(crate) fn store(&self) -> Result<&Store, OpError> {
+        self.inner.store.as_ref().ok_or(OpError::NoDataRoot)
+    }
+
+    /// Whether the household `id` has changes in this session that are not saved, and whether it is held in memory
+    /// only.
+    pub(crate) fn standing(&self, id: &str) -> (bool, bool) {
+        self.lock().open.get(id).map_or((false, false), |open| (open.dirty() && !open.held, open.held))
+    }
+
+    /// Writes `household` as a new file in the data root (§9.2 Households: `create_household`, `create_sample`,
+    /// `duplicate_household`), after the checks an edit makes, all of them, since nothing was there before: the
+    /// country-free ones and the pack's checks of each scenario's plan (R2). A check that cannot run is a warning, as
+    /// for an edit. With `explicit`, an id already taken is refused with `household_exists`; without, the household gets
+    /// the first of `<id>`, `<id>-2`, `<id>-3`, … that is free and has no snapshots left under it; a given id that has
+    /// some gets a `history_inherited` warning. A household held in the session, or open with unsaved
+    /// changes, takes its id as a file does, and so does every sample's id, which is reserved (§9.2). Gives the id it
+    /// was written under. Not journalled: the file is written now.
+    pub(crate) fn create_file(
+        &self,
+        mut household: Household,
+        explicit: bool,
+    ) -> Result<(String, Vec<OpWarning>), OpError> {
+        let store = self.store()?;
+        retirecraft_store::check_id(&household.id)?;
+        let _writer = self.writer();
+        let mut taken: std::collections::BTreeSet<String> = store.list()?.into_iter().collect();
+        taken.extend(self.lock().open.iter().filter(|(_, o)| o.held || o.dirty()).map(|(id, _)| id.clone()));
+        // A sample's id is the window's while it holds that sample in memory, which would hide a file of that id.
+        taken.extend(crate::sample::SAMPLES.iter().map(|s| s.id.to_owned()));
+        // A made id also passes over snapshots left behind under it (a delete whose history move failed), which the
+        // new household would take as its own. A folder that can't be checked counts as there.
+        let free = |id: &str| !taken.contains(id) && !store.history_exists(id).unwrap_or(true);
+        let mut warnings = Vec::new();
+        if explicit {
+            if taken.contains(&household.id) {
+                return Err(OpError::Exists(household.id));
+            }
+            if store.history_exists(&household.id)? {
+                warnings.push(
+                    OpWarning::new(
+                        "history_inherited",
+                        format!(
+                            "Snapshots of an earlier household with the id \"{}\" are still in the data folder; `list_snapshots` shows them as this household's.",
+                            household.id
+                        ),
+                    )
+                    .with_data(serde_json::json!({ "household": household.id })),
+                );
+            }
+        } else if !free(&household.id) {
+            household.id = free_id(&household.id, free).ok_or_else(|| OpError::Exists(household.id.clone()))?;
+        }
+        let issues = validate_household(&household);
+        if !issues.is_empty() {
+            return Err(OpError::Invalid(issues));
+        }
+        // A household with no scenario has no plan for the pack to check, as for an edit (§9.2, "Pack fields").
+        if !household.scenarios.is_empty() {
+            let figures = Figures {
+                session: self,
+                pack: household.jurisdiction.pack.clone(),
+                loaded: std::cell::OnceCell::new(),
+            };
+            let mut nothing = household.clone();
+            nothing.scenarios.clear();
+            let pack = self.pack_problems(&nothing, &household, &figures, &mut warnings);
+            if !pack.is_empty() {
+                return Err(OpError::Invalid(pack));
+            }
+        }
+        store.save_checked(&household, None, &|h| validate_household(h))?;
+        // A household of this id that was deleted earlier in the session leaves nothing behind for the new one.
+        let mut state = self.lock();
+        state.open.remove(&household.id);
+        state.forget(&household.id);
+        Ok((household.id, warnings))
+    }
+
+    /// Runs `change` on the file of the household `id` (§9.2 Households: `delete_household`, `restore_snapshot`), given
+    /// the hash of the file as the session last saw it, so the store refuses with `changed_on_disk` if it has changed
+    /// since (R8). A household with unsaved changes is refused with `unsaved_changes` unless `discard_unsaved`, and one
+    /// held in memory only with `household_held`. Afterwards the session holds nothing of the household and its journal
+    /// entries are dropped: it is read from its file again, if there is one, and an `undo` cannot bring back what the
+    /// file no longer has.
+    pub(crate) fn replace_file<R>(
+        &self,
+        id: &str,
+        discard_unsaved: bool,
+        change: impl FnOnce(&Store, &FileHash) -> Result<R, OpError>,
+    ) -> Result<R, OpError> {
+        let store = self.store()?;
+        retirecraft_store::check_id(id)?;
+        let _writer = self.writer();
+        let open = self.lock().open.get(id).cloned();
+        let base = match open {
+            Some(open) if open.held => return Err(OpError::Held(id.to_owned())),
+            Some(open) if open.dirty() => {
+                if !discard_unsaved {
+                    return Err(OpError::Unsaved(id.to_owned()));
+                }
+                open.base.ok_or_else(|| OpError::Held(id.to_owned()))?
+            }
+            // The file as its bytes are, so a file that does not read as a household can still be trashed or
+            // restored over: restoring is how one is recovered.
+            _ => store.file_hash(id)?,
+        };
+        let result = change(store, &base)?;
+        let mut state = self.lock();
+        state.open.remove(id);
+        state.forget(id);
+        Ok(result)
     }
 
     /// Applies one change to the household `id` and journals it. `change` works on a copy and runs with the session's

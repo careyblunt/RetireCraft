@@ -212,25 +212,25 @@ pub fn share_before(months: (YearMonth, YearMonth), month: YearMonth) -> f64 {
 pub struct Relief {
     /// The part that gets relief.
     pub given: f64,
-    /// The part within relievable earnings taken as paid at 75 or over, so getting none.
+    /// The whole member amount, when no month of the period is before the 75th-birthday month, so
+    /// none of it gets relief. Nil otherwise.
     pub after_75: f64,
     /// The part above relievable earnings.
     pub over_limit: f64,
 }
 
 /// Splits `member` for relief, given the relief `room` for the tax year and the share of the
-/// period's months before 75 (uk.md §15.1). In the year of 75 the room is taken as spread evenly
-/// over the months, and a contribution as paid in the months before 75 first: relief goes on up
-/// to `room × before_75`.
+/// period's months before 75 (uk.md §15.1). The room is the whole year's limit under s.190, never
+/// prorated: only the payment date matters under s.188(3)(a). A contribution is taken as paid in
+/// the months before 75 first, so in the year of 75 all of it up to the room is relieved; when no
+/// month is before 75 none is.
 pub fn relief_before_75(member: f64, room: f64, before_75: f64) -> Relief {
     let member = member.max(0.0);
     if before_75 <= 0.0 {
         return Relief { given: 0.0, after_75: member, over_limit: 0.0 };
     }
-    let room = room.max(0.0);
-    let within = member.min(room);
-    let given = within.min(room * before_75.clamp(0.0, 1.0));
-    Relief { given, after_75: within - given, over_limit: member - within }
+    let given = member.min(room.max(0.0));
+    Relief { given, after_75: 0.0, over_limit: member - given }
 }
 
 /// The figures of the annual allowance test (uk.md §15.2), already scaled for a stub period.

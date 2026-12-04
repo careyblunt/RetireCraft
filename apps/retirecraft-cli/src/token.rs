@@ -61,7 +61,9 @@ pub fn issue(store: &Store, op: &str, args: &Value, preview: &Value) -> Result<S
     let mut state = String::new();
     if let Some(id) = args.get("household").and_then(Value::as_str) {
         state.push_str("household:");
-        state.push_str(store.load(id)?.hash.as_str());
+        // The bytes, not the household they decode to: a file that no longer reads can still be deleted or restored
+        // over. The hash is the same as a load's.
+        state.push_str(store.file_hash(id)?.as_str());
         state.push('\n');
     }
     if let Some(pack) = preview.get("pack").and_then(Value::as_str) {
@@ -81,11 +83,22 @@ pub fn issue(store: &Store, op: &str, args: &Value, preview: &Value) -> Result<S
 pub fn issue_in_session(session: &Session, op: &str, args: &Value, preview: &Value) -> Result<String, OpError> {
     let mut state = String::new();
     if let Some(id) = args.get("household").and_then(Value::as_str) {
-        state.push_str("household:");
-        // Through `serde_json::Value`, whose maps are sorted (no `preserve_order`), so the text is the same for the
-        // same household whatever map types it holds.
-        let canonical = serde_json::to_value(session.household(id)?).map_err(internal)?;
-        state.push_str(&serde_json::to_string(&canonical).map_err(internal)?);
+        match session.household(id) {
+            Ok(household) => {
+                state.push_str("household:");
+                // Through `serde_json::Value`, whose maps are sorted (no `preserve_order`), so the text is the same
+                // for the same household whatever map types it holds.
+                let canonical = serde_json::to_value(household).map_err(internal)?;
+                state.push_str(&serde_json::to_string(&canonical).map_err(internal)?);
+            }
+            // A file that does not read as a household, which a delete or a restore can still take: bound to its
+            // bytes. An id with no file at all gives the read's own error.
+            Err(read) => {
+                let hash = session.file_hash(id).map_err(|_| read)?;
+                state.push_str("household-file:");
+                state.push_str(hash.as_str());
+            }
+        }
         state.push('\n');
     }
     if let Some(pack) = preview.get("pack").and_then(Value::as_str) {

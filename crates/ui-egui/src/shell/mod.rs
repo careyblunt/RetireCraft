@@ -8,6 +8,6 @@ pub mod screens;
 pub mod view;
 pub mod warnings;
 
-pub use model::{Intent, OpenAnswer, ShellModel, Source};
+pub use model::{Committed, HeldEdit, Intent, OpenAnswer, ShellModel, Source};
 pub use screens::{Destination, View};
 pub use view::{Region, Shell, key_overrides};

@@ -106,7 +106,7 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
 }
 
 #[test]
-fn screens_that_are_not_built_and_what_if_say_they_do_not_work() {
+fn screens_that_are_not_built_say_so_and_what_if_says_it_is_not_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
     for screen in ["Cash flow", "Timeline", "Accounts", "Income", "Scenarios", "Spending", "Figures"] {
@@ -127,7 +127,12 @@ fn screens_that_are_not_built_and_what_if_say_they_do_not_work() {
     if let Some(what_if) = what_if {
         window.click(&what_if).idle(3);
     }
-    assert!(labels(&window).iter().any(|label| label.contains("not available yet")), "what-if says it does not work");
+    // The what-if mode works now (#152); its banner says in words that nothing in it is saved.
+    let tree = window.tree();
+    let named =
+        |text: &str| tree.update().nodes.iter().any(|(_, node)| node.label().is_some_and(|label| label.contains(text)));
+    assert!(named("What-if: not saved"), "the banner says nothing is saved");
+    assert!(!named("not available yet"), "and no longer that what-if does not work");
 }
 
 #[test]

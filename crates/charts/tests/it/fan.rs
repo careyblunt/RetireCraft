@@ -85,7 +85,7 @@ fn any_input_paints_without_panicking() {
         let fmt = |v: f64| format!("{v}");
         let _ = Fan::new(&[]).paint(painter, rect, &style, &colours, &fmt, Some(0));
         let _ = Fan::new(&one).line(&[5.0]).paint(painter, rect, &style, &colours, &fmt, Some(3));
-        let bands = [band.clone(), band.clone(), band.clone(), band];
+        let bands = [band.clone(), band.clone(), band.clone(), band.clone()];
         let _ =
             Fan::new(&many).bands(&bands).median(&odd).line(&odd).paint(painter, rect, &style, &colours, &fmt, Some(4));
         let (low, high) = Fan::new(&many).bands(&bands).median(&odd).line(&odd).range();
@@ -96,6 +96,10 @@ fn any_input_paints_without_panicking() {
         let tiny = Rect::from_min_max(pos2(0.0, 0.0), pos2(2.0, 2.0));
         let _ = Fan::new(&many).line(&odd).paint(painter, tiny, &style, &colours, &fmt, None);
     });
+    let hostile = [band];
+    for fan in [Fan::new(&[]), Fan::new(&one).line(&[5.0]), Fan::new(&many).bands(&hostile).median(&odd).line(&odd)] {
+        let _ = (fan.readout(0), fan.readout(9), fan.table(), fan.summary());
+    }
 }
 
 /// Every mark of the fan against every colour it is drawn over, as a list of what falls short of 3:1.
@@ -181,4 +185,86 @@ fn every_mark_holds_its_contrast_over_each_fill_it_crosses_in_every_built_in_the
 "
         )
     );
+}
+
+fn sample() -> (Vec<String>, Vec<Band>, Vec<f64>, Vec<f64>) {
+    let n = 6;
+    let at = |k: f64| -> Vec<f64> { (0..n).map(|i| 100.0 + k * f64::from(i)).collect() };
+    let bands = vec![Band { low: at(-20.0), high: at(40.0) }, Band { low: at(-8.0), high: at(15.0) }];
+    (labels(n as usize), bands, at(2.0), at(1.0))
+}
+
+#[test]
+fn a_readout_gives_the_inputs_values_at_its_period() {
+    let (names, bands, median, line) = sample();
+    let fan = Fan::new(&names).bands(&bands).median(&median).line(&line);
+    for (i, name) in names.iter().enumerate() {
+        let r = fan.readout(i).unwrap();
+        assert_eq!(r.period, name);
+        assert_eq!(r.bands.len(), bands.len());
+        for (got, band) in r.bands.iter().zip(&bands) {
+            assert_eq!((got.low, got.high), (Some(band.low[i]), Some(band.high[i])));
+        }
+        assert_eq!((r.median, r.line), (Some(median[i]), Some(line[i])));
+    }
+    assert!(fan.readout(fan.len()).is_none(), "nothing past the last period");
+}
+
+#[test]
+fn values_that_cannot_be_drawn_are_none_in_the_readout_and_the_table() {
+    let names = labels(5);
+    let odd = vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, 7.0];
+    let short = Band { low: vec![1.0, 2.0], high: vec![3.0] };
+    let bands = [short];
+    let fan = Fan::new(&names).bands(&bands).median(&odd).line(&odd);
+    let table = fan.table();
+    for (i, row) in table.rows.iter().enumerate() {
+        assert_eq!(fan.readout(i).as_ref(), Some(row), "the table is the readouts");
+    }
+    for i in 0..4 {
+        let r = fan.readout(i).unwrap();
+        assert_eq!((r.median, r.line), (None, None), "period {i}");
+    }
+    assert_eq!(fan.readout(4).unwrap().median, Some(7.0));
+    let edges = |i: usize| fan.readout(i).unwrap().bands[0];
+    assert_eq!((edges(0).low, edges(0).high), (Some(1.0), Some(3.0)));
+    assert_eq!((edges(1).low, edges(1).high), (Some(2.0), None), "the high edge ran out");
+    assert_eq!((edges(3).low, edges(3).high), (None, None), "a band shorter than the labels has no later values");
+}
+
+#[test]
+fn the_table_has_a_row_a_period_and_columns_in_band_order() {
+    let (names, bands, median, _) = sample();
+    let fan = Fan::new(&names).bands(&bands).median(&median);
+    let table = fan.table();
+    assert_eq!(table.rows.len(), names.len());
+    assert_eq!((table.bands, table.has_median, table.has_line), (2, true, false));
+    for (i, (row, name)) in table.rows.iter().zip(&names).enumerate() {
+        assert_eq!(row.period, name);
+        assert_eq!(row.bands.len(), 2, "a pair of columns for each band, the outermost first");
+        for (got, band) in row.bands.iter().zip(&bands) {
+            assert_eq!((got.low, got.high), (Some(band.low[i]), Some(band.high[i])));
+        }
+        assert_eq!(row.median, Some(median[i]));
+        assert!(row.line.is_none());
+    }
+}
+
+#[test]
+fn the_summary_follows_the_values_and_says_when_there_are_none() {
+    let (names, bands, median, _) = sample();
+    let s = Fan::new(&names).bands(&bands).median(&median).summary();
+    assert_eq!((s.first_period, s.last_period), (Some(names[0].as_str()), names.last().map(String::as_str)));
+    let m = s.median.unwrap();
+    assert!(m.first < m.last, "the median rises over these periods");
+    assert!(s.bands[0].low.lowest.unwrap().value <= s.bands[1].low.lowest.unwrap().value);
+
+    let empty = Fan::new(&[]).summary();
+    assert_eq!((empty.periods, empty.first_period, empty.bands.len()), (0, None, 0));
+    let nan = vec![f64::NAN; 3];
+    let names = labels(3);
+    let hostile = [Band { low: nan.clone(), high: nan.clone() }];
+    let s = Fan::new(&names).bands(&hostile).median(&nan).summary();
+    assert_eq!(s.periods, 3);
+    assert!(s.bands[0].low.first.is_none() && s.median.unwrap().highest.is_none(), "no numbers, said as none");
 }

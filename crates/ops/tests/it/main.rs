@@ -5,6 +5,8 @@ mod analysis;
 #[cfg(test)]
 mod figures;
 #[cfg(test)]
+mod households;
+#[cfg(test)]
 mod model;
 #[cfg(test)]
 mod project;

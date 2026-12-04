@@ -164,3 +164,70 @@ fn the_tax_year_is_labelled_with_a_slash() {
     assert_eq!(UkPack::new().tax_year_label(2026), "2026/27");
     assert_eq!(UkPack::new().tax_year_label(2099), "2099/00");
 }
+
+/// A book whose prices step by `growth(year)` from the year before.
+fn priced(growth: impl Fn(i32) -> f64) -> Book {
+    let built = Book::new(&figures(&UkPack::new()), growth, false, 2040);
+    assert!(built.is_ok(), "{built:?}");
+    built.unwrap_or_default()
+}
+
+const STATUTORY: [&str; 3] = ["personal_allowance", "basic_rate_limit", "savings_starting_rate_limit"];
+
+#[test]
+fn falling_prices_never_lower_the_allowance_or_the_basic_rate_limit() {
+    // Verifier finding D3 (docs/verifier/uk-2026.md, PR #170); ITA 2007 s.57(2) and s.21(1): indexed
+    // only "if the consumer prices index for the September before the start of a tax year is higher
+    // than it was for the previous September". Prices fall every year: nothing indexes.
+    let b = priced(|_| 0.98);
+    for id in STATUTORY {
+        for year in 2026..=2040 {
+            assert_eq!(b.get(year, id), b.get(2026, id), "{id} {year}");
+        }
+    }
+}
+
+#[test]
+fn after_a_fall_the_next_rise_steps_from_the_unchanged_amount() {
+    // The Verifier's arithmetic (D3, "a fall, then a rise"): prices -2% in 2031/32 then +3% in
+    // 2032/33. PA £12,570 + £377.10 rounded up to £380 = £12,950 (a clamp at the peak price level
+    // would give £12,690); basic rate limit £37,700 x 1.03 = £38,831 up to £38,900; starting rate
+    // limit £5,000 x 1.03 = £5,150.
+    let b = priced(|y| {
+        if y == 2031 {
+            0.98
+        } else if y == 2032 {
+            1.03
+        } else {
+            1.0
+        }
+    });
+    for id in STATUTORY {
+        assert_eq!(b.get(2031, id), b.get(2030, id), "{id}");
+    }
+    assert_eq!(b.get(2032, "personal_allowance"), Some(12_950.0));
+    assert_eq!(b.get(2032, "basic_rate_limit"), Some(38_900.0));
+    assert_eq!(b.get(2032, "savings_starting_rate_limit"), Some(5_150.0));
+}
+
+#[test]
+fn over_any_price_path_the_indexed_amounts_never_decrease() {
+    // Relation, not a value: a small deterministic generator walks 40 price paths of yearly steps
+    // between -5% and +8%.
+    let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+    for path in 0..40 {
+        let mut steps = Vec::new();
+        for _ in 0..15 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            let unit = f64::from(u32::try_from(state >> 40).unwrap_or(0)) / f64::from(1_u32 << 24);
+            steps.push(0.95 + 0.13 * unit);
+        }
+        let b = priced(|y| usize::try_from(y - 2031).ok().and_then(|i| steps.get(i).copied()).unwrap_or(1.0));
+        for id in STATUTORY {
+            for year in 2027..=2040 {
+                let (now, before) = (b.get(year, id).unwrap_or(0.0), b.get(year - 1, id).unwrap_or(f64::MAX));
+                assert!(now >= before, "path {path}: {id} fell in {year}: {before} to {now}");
+            }
+        }
+    }
+}

@@ -526,12 +526,13 @@ fn the_pack_maximum_is_relievable_earnings() {
 }
 
 #[test]
-fn in_the_year_of_75_the_pack_maximum_is_the_relief_room_before_75() {
-    // §15.1: no relief from 75 (§9 Q11: an age is reached in the birthday month). Born October
-    // 1951, so 75 in October 2026: April to September 2026 are before 75, 6 of 12 months. With
-    // £20,000 of earnings the maximum is £20,000 × 6/12 = £10,000, and paying it in is relieved in
-    // full with no warning: £10,000 gross costs £8,000 at relief at source. £12,000 would leave
-    // £2,000 without relief.
+fn in_the_year_of_75_relief_reaches_the_whole_year_s_earnings() {
+    // FA 2004 s.188(3)(a): no relief on contributions paid after reaching 75 (a test of the payment
+    // date). s.190(1): the limit is the year's relevant UK earnings, with no apportionment by age
+    // (PTM044100 has none). UK Verifier D1 (docs/verifier/uk-2026.md, #78, #172): born 15 October
+    // 1951, 75 in October 2026, £20,000 of earnings. £12,000 gross taken as paid in April to
+    // September is all within £20,000, so all is relieved and costs £12,000 × 80% = £9,600 at
+    // source, with no warning. The most offered is the whole £20,000, not £20,000 × 6/12.
     let born = date(1951, 10, 15);
     let r = rules_for(born, json!({}), vec![pension("dc", "uk.sipp", json!({}), "drawdown")]).unwrap();
     let alive = vec!["a".to_owned()];
@@ -540,14 +541,39 @@ fn in_the_year_of_75_the_pack_maximum_is_the_relief_room_before_75() {
     let pay = income(&[(Character::Earnings, 20_000.0)]);
     let most =
         r.contribution_maximum(&ctx(2026, &alive, &state), &pay, &sipp.view(), (ym(2026, 4), ym(2027, 3))).unwrap();
-    close(most, 10_000.0);
-    let paid = contribute(r.as_ref(), &mut state.clone(), 2026, &sipp, 20_000.0, most, 0.0);
-    close(paid.cost_to_member, 8_000.0);
+    close(most, 20_000.0);
+    let paid = contribute(r.as_ref(), &mut state.clone(), 2026, &sipp, 20_000.0, 12_000.0, 0.0);
+    close(paid.cost_to_member, 9_600.0);
     assert!(paid.warnings.is_empty(), "{:?}", codes(&paid.warnings));
-    let more = contribute(r.as_ref(), &mut state, 2026, &sipp, 20_000.0, 12_000.0, 0.0);
+    // Above the whole year's earnings the excess is over the limit, not after 75.
+    let more = contribute(r.as_ref(), &mut state, 2026, &sipp, 20_000.0, 25_000.0, 0.0);
+    assert!(codes(&more.warnings).contains(&"uk.relief_limit_exceeded"));
+    assert!(!codes(&more.warnings).contains(&"uk.no_relief_after_75"));
+}
+
+#[test]
+fn contributions_in_months_from_the_75th_birthday_month_get_no_relief() {
+    // s.188(3)(a), §9 Q11 (an age is reached in the birthday month): born October 1951, so October
+    // 2026 to March 2027 is after 75. £12,000 paid in those months gets none: it costs the full
+    // £12,000 and is named. The same £12,000 paid in April to September 2026 costs £9,600.
+    let born = date(1951, 10, 15);
+    let r = rules_for(born, json!({}), vec![pension("dc", "uk.sipp", json!({}), "drawdown")]).unwrap();
+    let alive = vec!["a".to_owned()];
+    let sipp = View::new("dc", "uk.sipp", 0.0, json!({}));
+    let state = r.initial_state();
+    let pay = income(&[(Character::Earnings, 20_000.0)]);
+    let pay_in = |months: (YearMonth, YearMonth)| {
+        let request = ContributionRequest { account: sipp.id.clone(), employee: 12_000.0, employer: 0.0, months };
+        r.contribute(&ctx(2026, &alive, &state), &pay, &[sipp.view()], &[request]).remove(0)
+    };
+    let after = pay_in((ym(2026, 10), ym(2027, 3)));
+    close(after.cost_to_member, 12_000.0);
     let unrelieved =
-        more.warnings.iter().find(|w| w.code == "uk.no_relief_after_75").map(|w| w.data["unrelieved"].as_f64());
-    close(unrelieved.flatten().unwrap(), 2_000.0);
+        after.warnings.iter().find(|w| w.code == "uk.no_relief_after_75").map(|w| w.data["unrelieved"].as_f64());
+    close(unrelieved.flatten().unwrap(), 12_000.0);
+    let before = pay_in((ym(2026, 4), ym(2026, 9)));
+    close(before.cost_to_member, 9_600.0);
+    assert!(before.warnings.is_empty(), "{:?}", codes(&before.warnings));
 }
 
 #[test]

@@ -82,7 +82,13 @@ impl Book {
                         let Some(v) = values.get_mut(f.id) else { continue };
                         match f.indexing {
                             Indexing::Statutory(_) if held => {}
-                            Indexing::Statutory(step) => *v = round_up(*v, factor, step),
+                            // ITA 2007 s.57(2) (personal allowance) and s.21(1) (basic rate limit,
+                            // s.21(3); starting rate limit for savings, s.21(3A)) apply only "if the
+                            // consumer prices index for the September before the start of a tax year
+                            // is higher than it was for the previous September". In a year of no rise
+                            // the amount stays; the next rise steps from that amount (uk.md §2.12).
+                            Indexing::Statutory(step) if factor > 1.0 => *v = round_up(*v, factor, step),
+                            Indexing::Statutory(_) => {}
                             Indexing::Pack => *v *= factor,
                             Indexing::Never | Indexing::HigherRateLimit => {}
                         }

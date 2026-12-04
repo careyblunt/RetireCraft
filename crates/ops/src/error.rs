@@ -91,6 +91,46 @@ pub enum OpError {
         /// Why, in English.
         why: &'static str,
     },
+    /// A household of that id is already in the data folder, or held in the session (`create_household`,
+    /// `create_sample`, `duplicate_household` with an `id`).
+    #[error("there is already a household with the id {0:?}")]
+    Exists(String),
+    /// The household has changes in this session that are not saved, and the operation would lose them: deleting it
+    /// or restoring a snapshot over it. Nothing was done.
+    #[error(
+        "the household {0:?} has changes in this session that are not saved; save them first, or pass `discard_unsaved: true` with `confirm: true` to lose them"
+    )]
+    Unsaved(String),
+    /// The household is held in memory only (the window's sample before a data folder is chosen), so it has no file
+    /// to delete or restore.
+    #[error("the household {0:?} is held in memory only and has no file")]
+    Held(String),
+    /// The pack has no region of that id, or needs one and none was given.
+    #[error("the pack {pack:?} has no region {region:?}; its regions are: {known}")]
+    UnknownRegion {
+        /// The pack.
+        pack: String,
+        /// The region asked for; empty when none was given.
+        region: String,
+        /// The ids it has, comma-separated; `none` for a pack with no regions.
+        known: String,
+    },
+    /// No sample household has that id in this build.
+    #[error("there is no sample household {sample:?}; the samples are: {known}")]
+    UnknownSample {
+        /// The id asked for.
+        sample: String,
+        /// The ids there are, comma-separated; `none` when the build has none.
+        known: String,
+    },
+    /// The household has no snapshot of that number.
+    #[error("the household {household:?} has no snapshot {snapshot}")]
+    NoSnapshot {
+        /// The household.
+        household: String,
+        /// The snapshot asked for.
+        snapshot: u64,
+    },
 }
 
 /// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
@@ -130,6 +170,12 @@ impl OpError {
             OpError::Internal(_) => "internal",
             OpError::InEdit { error, .. } => error.code(),
             OpError::NotAnEdit { .. } => "not_an_edit",
+            OpError::Exists(_) => "household_exists",
+            OpError::Unsaved(_) => "unsaved_changes",
+            OpError::Held(_) => "household_held",
+            OpError::UnknownRegion { .. } => "unknown_region",
+            OpError::UnknownSample { .. } => "unknown_sample",
+            OpError::NoSnapshot { .. } => "snapshot_not_found",
         }
     }
 

@@ -979,8 +979,9 @@ impl Rules for UkRules {
     }
 
     /// The most a member can pay into a workplace pension or SIPP this period with relief: their
-    /// relievable earnings left (uk.md §15.1), only their share for the months before 75 in the
-    /// year of 75 and nil after, and within the MPAA once it applies (§3.7). Employer money is
+    /// relievable earnings left (uk.md §15.1), the whole year's limit while any month of the period
+    /// is before the month of the 75th birthday and nil otherwise, and within the MPAA once it
+    /// applies (§3.7). Employer money is
     /// left to `contribute`. For an ISA, the overall limit left this tax year (§13.1); for a
     /// Lifetime ISA, the lower of that and its own limit left, and nil once the whole period is
     /// after the 50th birthday (§13.3). Cash and a general investment account have no maximum.
@@ -1012,7 +1013,7 @@ impl Rules for UkRules {
         }
         let earnings = of(income, owner, &Character::Earnings);
         let room = self.relief_room(ctx, owner, earnings, !relief_at_source(acct), 0.0);
-        let mut most = relief_before_75(room, room, before_75).given;
+        let mut most = room;
         if let Some(t) = ctx.state.get::<UkState>().and_then(|s| s.mpaa_triggered.get(owner)).copied() {
             let counts = share_after(months, t);
             if counts > 0.0 {

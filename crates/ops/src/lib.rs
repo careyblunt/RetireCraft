@@ -18,12 +18,12 @@ pub mod events;
 pub mod facts;
 pub mod figures;
 pub mod history;
+pub mod households;
 pub mod import;
 pub mod pack_lists;
 pub mod packs;
 pub mod project;
 pub mod queries;
-#[cfg(feature = "flat")]
 pub mod sample;
 pub mod scenarios;
 pub mod session;
@@ -56,8 +56,63 @@ impl std::fmt::Debug for Op {
     }
 }
 
-/// Every operation, in catalogue order (§9.2), then the session's own: `undo`, `redo` and `save`.
+/// Every operation, in catalogue order (§9.2), then the session's own: `undo`, `redo` and `save`. The Households group
+/// (#148) comes first, as in the catalogue.
 pub const OPERATIONS: &[Op] = &[
+    Op {
+        name: households::LIST_HOUSEHOLDS,
+        description: "List the households in the data folder, each with its pack, region, currency and whether it has unsaved changes in this session, and the sample households this build can create.",
+        schema: households::list_households_schema,
+        run: households::list_households,
+    },
+    Op {
+        name: households::GET_HOUSEHOLD,
+        description: "Give one household whole, as this session has it, unsaved changes included.",
+        schema: households::of_household_schema,
+        run: households::get_household,
+    },
+    Op {
+        name: households::CREATE_HOUSEHOLD,
+        description: "Create a household with its pack, region, currency, people and dependants, and no scenario yet. It is checked as an edit is, and written to the data folder at once. A pack or region this build does not have is refused.",
+        schema: households::create_household_schema,
+        run: households::create_household,
+    },
+    Op {
+        name: households::CREATE_SAMPLE,
+        description: "Create one of the sample households this build has (see `list_households`) as a household of its own in the data folder, written at once and still marked as a sample, under an id made from its name (a sample's own id is reserved). Sample households are invented, not anyone's real plan.",
+        schema: households::create_sample_schema,
+        run: households::create_sample,
+    },
+    Op {
+        name: households::RENAME_HOUSEHOLD,
+        description: "Give a household a new name; its id stays. Can be undone.",
+        schema: households::rename_household_schema,
+        run: households::rename_household,
+    },
+    Op {
+        name: households::DUPLICATE_HOUSEHOLD,
+        description: "Copy a household, as this session has it, under a new id and name. The copy is written to the data folder at once.",
+        schema: households::duplicate_household_schema,
+        run: households::duplicate_household,
+    },
+    Op {
+        name: households::DELETE_HOUSEHOLD,
+        description: "Move a household's file and its earlier copies to the trash folder; a file that no longer reads as a household can be deleted too. Preview first: without `confirm` nothing is changed. Destructive: ask the user, then call again with `confirm: true`. Written at once, and `undo` does not bring it back. Refused with `unsaved_changes` while the household has changes in this session that are not saved, unless `discard_unsaved: true` is given too.",
+        schema: households::delete_household_schema,
+        run: households::delete_household,
+    },
+    Op {
+        name: households::LIST_SNAPSHOTS,
+        description: "List the earlier copies of a household kept each time it was saved, oldest first.",
+        schema: households::of_household_schema,
+        run: households::list_snapshots,
+    },
+    Op {
+        name: households::RESTORE_SNAPSHOT,
+        description: "Replace a household's file with one of its earlier copies (see `list_snapshots`); the file it replaces is kept as the newest copy. This also recovers a file that no longer reads as a household. When two copies share a number, as in a folder synced from two machines, `saved_ms` says which. Preview first: without `confirm` nothing is changed and the result lists what would change. Destructive: ask the user, then call again with `confirm: true`. Written at once, and `undo` does not reach across it. Refused with `unsaved_changes` while the household has changes in this session that are not saved, unless `discard_unsaved: true` is given too.",
+        schema: households::restore_snapshot_schema,
+        run: households::restore_snapshot,
+    },
     Op { name: project::NAME, description: project::DESCRIPTION, schema: project::schema, run: project::run_json },
     Op {
         name: analysis::EXPLAIN_YEAR,
