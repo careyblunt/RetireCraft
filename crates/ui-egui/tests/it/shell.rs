@@ -360,8 +360,13 @@ fn f6_cycles_rail_top_bar_content_panel_and_status_bar_and_shift_f6_goes_back() 
 
 #[test]
 fn escape_closes_the_panel_and_gives_the_focus_back_to_the_warnings_button() {
-    let (mut window, shell) = window(View::Uncertainty);
-    let opener = window.by_label("Warnings: not run yet");
+    // Start starts no run, so the button does not change its label or move while the test clicks it.
+    let (mut window, shell) = window(View::Start);
+    // The warnings button, whatever its count says.
+    let opener = window
+        .by_role(Role::Node(AccessRole::Button))
+        .into_iter()
+        .find(|b| window.tree().name_of(b.node).is_some_and(|n| n.starts_with("Warnings")));
     assert!(opener.is_some());
     if let Some(opener) = opener {
         window.click(&opener).idle(3);
@@ -434,7 +439,8 @@ fn the_keyboard_reaches_keep_and_discard_and_discard_gives_the_focus_back_to_the
 
 #[test]
 fn before_a_run_the_warnings_say_not_run_yet_rather_than_none() {
-    let (mut window, shell) = window(View::Uncertainty);
+    // Start shows the open household but starts no run, so no run can land before the checks, however fast it is.
+    let (mut window, shell) = window(View::Start);
     assert!(window.by_label("Warnings: not run yet").is_some(), "the count does not claim zero");
     shell.borrow_mut().model.apply(Intent::SetPanel(true));
     window.idle(3);
