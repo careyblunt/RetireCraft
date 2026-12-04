@@ -1,7 +1,8 @@
 //! The Spending screen on the England UK sample: its view model run headless (docs/07 §11.7 C11), the typed results it
 //! reads (C2), its run in the shell (C3, C4, C8), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_shell};
+use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -13,6 +14,7 @@ use retirecraft_ops::scenarios::SET_SPENDING_RULE;
 use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
 use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
+use retirecraft_ui::screens::spending_view::SpendingScreen;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use retirecraft_ui::uncertainty::MonteCarloOut;
@@ -460,6 +462,16 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(focused_name(&window).starts_with("Add an expense"), "back to Add: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    // Nothing polls the shell here, so the quick run the screen starts is never taken: the page stays as it is.
+    let (_dir, shell) = quick_shell()?;
+    let mut screen = SpendingScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, "Add an expense", "Name");
     Ok(())
 }
 

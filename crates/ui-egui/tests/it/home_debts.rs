@@ -1,12 +1,14 @@
 //! The Home and debts screen: its view model run headless over a UK household built through ops (docs/07 §11.7 C11),
 //! the typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell, window};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_shell, window};
+use crate::uk::measured_window;
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::access::violations;
 use retirecraft_ui::screens::home_debts::{
     AmountDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, RepaymentKind, Schedule,
 };
+use retirecraft_ui::screens::home_debts_view::HomeDebtsScreen;
 use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Intent, ShellModel, View};
 
@@ -133,6 +135,15 @@ fn in_the_what_if_mode_a_new_debt_is_held_and_not_saved() {
     shell.apply(Intent::SetWhatIf(false));
     model.refresh(&mut shell);
     assert!(model.debts().is_empty() && !shell.unsaved(), "leaving the mode drops it");
+}
+
+#[test]
+fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut screen = HomeDebtsScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, "Add a debt", "Name");
+    Ok(())
 }
 
 #[test]

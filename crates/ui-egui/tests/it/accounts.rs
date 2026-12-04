@@ -1,6 +1,7 @@
 //! The Accounts screen: its view model run headless over a UK household built through ops (docs/07 §11.7 C11), the
 //! typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
+use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -10,6 +11,7 @@ use retirecraft_ops::{Session, call, edit, households, sample};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
+use retirecraft_ui::screens::accounts_view::AccountsScreen;
 use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
@@ -254,6 +256,24 @@ fn the_keyboard_opens_the_add_form_and_cancel_gives_the_focus_back() {
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the account").is_none(), "Cancel closes the form");
     assert!(focused_name(&window).starts_with("Add an account"), "the focus goes back: {}", focused_name(&window));
+}
+
+/// Tabs to `add`, presses Enter and checks the form it opens has the focus on `first`. In a window from
+/// [`measured_window`] every pass measures first, so the focus must wait for the real run (#212).
+pub fn add_form_takes_the_focus(window: &mut Fixture, add: &str, first: &str) {
+    let reached = tab_to(window, add);
+    assert!(focused_name(window).starts_with(add), "Tab reaches {add}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(window).starts_with(first), "{add} puts the focus on {first}: {}", focused_name(window));
+}
+
+#[test]
+fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut screen = AccountsScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, "Add an account", "Name");
+    Ok(())
 }
 
 #[test]

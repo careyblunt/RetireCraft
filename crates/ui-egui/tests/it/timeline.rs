@@ -1,7 +1,8 @@
 //! The Timeline and the event editor: their view models run headless over the England sample (docs/07 §11.7 C11), the
 //! typed results they read (C2), and what a keyboard and a screen reader reach in them (C9, rule 21).
 
-use crate::accounts::{Got, UK, focused_name, tab_to, uk_household, uk_shell};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -14,6 +15,7 @@ use retirecraft_ui::screens::data::{
     Who,
 };
 use retirecraft_ui::screens::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect};
+use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
@@ -377,6 +379,15 @@ fn the_event_editor_asks_the_removal_question_twice_and_gives_the_focus_back() {
     let events = call(shell.borrow().model.session(), events::LIST_EVENTS, json!({ "household": UK }));
     let left = events.ok().and_then(|e| e.get("events").and_then(Value::as_array).map(Vec::len));
     assert_eq!(left, Some(1), "nothing was removed");
+}
+
+#[test]
+fn the_new_event_form_takes_the_focus_when_the_editor_is_measured_before_it_is_drawn() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut screen = EventsScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, "Add a shared event", "Name");
+    Ok(())
 }
 
 #[test]

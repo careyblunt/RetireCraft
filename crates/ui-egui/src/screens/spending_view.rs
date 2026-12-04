@@ -21,6 +21,7 @@ use super::spending_run::{
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf};
+use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
@@ -31,9 +32,7 @@ use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, 
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
-use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::runtime::measure;
 use retirecraft_money::Style;
 use std::collections::BTreeMap;
 
@@ -124,15 +123,11 @@ impl SpendingScreen {
         // it, or to the add button when the expense it was on is gone. A form opened last pass: the focus goes to its
         // first field, since the add button that opened it is no longer drawn (C9). A measuring pass skips focus
         // requests, so the focus waits for a pass that makes them, as the announcements do.
-        let back = if measure::active(&ctx) {
-            None
-        } else {
-            self.focus_back.take().and_then(|back| match back {
-                Back::Remove => drawn.remove_button.or(drawn.add),
-                Back::Add => drawn.add,
-                Back::Form => drawn.first_field,
-            })
-        };
+        let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
+            Back::Remove => drawn.remove_button.or(drawn.add),
+            Back::Add => drawn.add,
+            Back::Form => drawn.first_field,
+        });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
@@ -171,11 +166,7 @@ impl SpendingScreen {
             self.focus_back = Some(Back::Add);
         }
         // A measuring pass drops what is announced in it, so the words wait for a pass that says them.
-        if !measure::active(&ctx) {
-            for text in self.model.take_said() {
-                announce(&ctx, &text, Politeness::Polite);
-            }
-        }
+        pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
