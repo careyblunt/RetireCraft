@@ -11,6 +11,11 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# The window offers every pack ops has. Without it, the tester build, it offers only the UK and flat packs (#164,
+# `src/packs.rs`). The CLI and the MCP server offer every pack either way.
+all-packs = []
+
 # Core and the packs only through ops (docs/07 §4.2, R1).
 [dependencies]
 # The shell's unsaved-changes question names its answers through craft-quit, and its key overrides through craft-keymap.

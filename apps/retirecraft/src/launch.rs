@@ -3,6 +3,7 @@
 use crate::i18n::{language_named, region_is_readable, trf};
 use craft::theme::ModeChoice;
 use retirecraft_ops::sample::{SAMPLES, sample};
+use retirecraft_ui::packs::offered;
 use std::path::{Path, PathBuf};
 
 /// A view of the app: the shell's, whose keys `RETIRECRAFT_START_VIEW` takes (docs/07 §11.6).
@@ -36,7 +37,8 @@ pub enum LaunchError {
     UnknownTheme(String),
     /// A `RETIRECRAFT_START_VIEW` that names no screen.
     UnknownView(String),
-    /// A `RETIRECRAFT_SAMPLE` that is not the id of a sample in this build.
+    /// A `RETIRECRAFT_SAMPLE` that is not the id of a sample this build's window offers: one of its registry, of a
+    /// pack the window offers (#164).
     UnknownSample(String),
     /// A `RETIRECRAFT_LANG` that no catalogue offers.
     UnknownLanguage(String),
@@ -70,7 +72,8 @@ impl LaunchError {
                 trf("The picture must be saved as a .png file, but the file is {path}.", &[("path", path)])
             }
             LaunchError::UnknownSample(value) => {
-                let known: Vec<&str> = SAMPLES.iter().map(|sample| sample.id).collect();
+                let known: Vec<&str> =
+                    SAMPLES.iter().filter(|sample| offered(sample.pack)).map(|sample| sample.id).collect();
                 trf(
                     "RETIRECRAFT_SAMPLE is {value}, but the samples are: {known}.",
                     &[("value", value), ("known", &known.join(", "))],
@@ -111,7 +114,7 @@ pub fn parse(
         launch.view = View::from_key(&view).ok_or(LaunchError::UnknownView(view))?;
     }
     if let Some(id) = var("RETIRECRAFT_SAMPLE") {
-        sample(&id).ok_or_else(|| LaunchError::UnknownSample(id.clone()))?;
+        sample(&id).filter(|found| offered(found.pack)).ok_or_else(|| LaunchError::UnknownSample(id.clone()))?;
         launch.sample = Some(id);
     }
     let mut args = args.into_iter();

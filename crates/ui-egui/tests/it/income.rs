@@ -225,8 +225,12 @@ fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them(
     for label in ["Add an entitlement", "Add an income", "Add an annuity purchase"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    // Not this screen's: the rail entry and the shell's tab both name the view, and craft's date picker names its
-    // calendar button "Pick a date" whatever its field is (reported upstream, not this screen's to fix).
+    // Two names are exempt, and only these, because neither is this screen's own. "Income" is the view's name, given
+    // once by the shell's rail entry and once by its tab: exactly that pair. "Pick a date" is the name craft's date
+    // picker gives its calendar button whatever its field is; that is held for the project lead as a craft-libs
+    // finding, not fixed here.
+    let views = names.iter().filter(|n| *n == "Income").count();
+    assert_eq!(views, 2, "the view is named once by the rail and once by its tab, and no control here is: {names:?}");
     names.retain(|n| n != "Income" && n != "Pick a date");
     names.sort();
     let twice: Vec<&String> = names.windows(2).filter(|w| w[0] == w[1]).map(|w| &w[0]).collect();

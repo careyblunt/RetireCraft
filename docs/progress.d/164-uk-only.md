@@ -1,0 +1,1 @@
+- **Tester build: the window offers only the UK and flat packs (#164).** A build feature, `all-packs`, off by default, lifts the limit. Without it, Start lists only samples of an offered pack, and opening a household of another pack, such as a US file, is refused with an error that names the pack and says the CLI and MCP server open it. The CLI and the MCP server keep every pack.
