@@ -784,6 +784,24 @@ impl ShellModel {
                 return;
             }
         };
+        // A household of a pack this build does not offer is refused, and said (#164).
+        let pack = retirecraft_ops::call(&session, edit::LIST_KINDS, json!({ "household": id }))
+            .map(|kinds| kinds.get("pack").and_then(Value::as_str).unwrap_or_default().to_owned());
+        match pack {
+            Ok(pack) if crate::packs::offered(&pack) => {}
+            Ok(pack) => {
+                let text = trf(
+                    "This build of the app does not offer the {pack} pack, so the household {household} is not opened. The command-line tool and the MCP server open it.",
+                    &[("pack", &pack), ("household", &id)],
+                );
+                self.toast(text, ToastKind::Error);
+                return;
+            }
+            Err(error) => {
+                self.error(&error);
+                return;
+            }
+        }
         if let Some(old) = &mut self.cached {
             old.screen.cancel();
         }

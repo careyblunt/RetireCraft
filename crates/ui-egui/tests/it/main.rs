@@ -2,5 +2,8 @@
 
 mod accounts;
 mod home_debts;
+// The tester build's limit: a build with `all-packs` offers every pack.
+#[cfg(not(feature = "all-packs"))]
+mod packs;
 mod projection;
 mod shell;

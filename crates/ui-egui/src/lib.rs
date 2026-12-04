@@ -3,6 +3,7 @@
 //! `retirecraft-ops` (R1).
 
 pub mod i18n;
+pub mod packs;
 pub mod projection;
 pub mod screens;
 pub mod shell;
