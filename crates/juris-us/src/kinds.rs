@@ -59,6 +59,9 @@ pub const PRIOR_YEAR_END_BALANCE: &str = "prior_year_end_balance";
 pub const CONTRIBUTION_BASIS: &str = "contribution_basis";
 /// `higher_limit`: a SIMPLE IRA with the higher deferral limit (us.md §11.5).
 pub const HIGHER_LIMIT: &str = "higher_limit";
+/// `is_403b`: a traditional 401(k) account that is a 403(b) plan. New Jersey takes only 401(k)
+/// deferrals off wages (us.md §17.13).
+pub const IS_403B: &str = "is_403b";
 /// `coverage`: an HSA's HDHP coverage, self-only or family (us.md §11.6).
 pub const COVERAGE: &str = "coverage";
 /// `hdhp_coverage`: whether the owner has HDHP coverage (us.md §11.6).
@@ -89,6 +92,11 @@ pub const ACTIVE_PARTICIPANT: &str = "active_participant";
 /// and North Carolina's Bailey deduction can cover it (us.md §17.5, §17.11). A person with both a
 /// government and a private pension has all of it treated as government (us.md §10).
 pub const GOVERNMENT_PENSION: &str = "government_pension";
+/// Person fact: vested in a Bailey plan, so North Carolina leaves their government pension out of
+/// income (us.md §17.11, decided §9 Q46(a)). A person fact, as the government pension is, because a
+/// defined benefit pension is a stream, which carries no pack facts (Orchestrator's ruling on #83).
+/// It covers the `DefinedBenefit` income of a person who also receives a government pension.
+pub const BAILEY_VESTED: &str = "nc_bailey_vested";
 /// Scenario decision: the flat state income tax rate for a state outside the verified set (us.md
 /// §17.9).
 pub const STATE_INCOME_TAX_RATE: &str = "state_income_tax_rate";
@@ -189,7 +197,21 @@ pub fn kind_specs() -> Vec<KindSpec> {
         policy_fields: FieldSet::default(),
     };
     vec![
-        kind(TRAD_401K, Role::PreTaxPension, "Traditional 401(k) or 403(b)", vec![prior_year_end_balance()]),
+        kind(
+            TRAD_401K,
+            Role::PreTaxPension,
+            "Traditional 401(k) or 403(b)",
+            vec![
+                prior_year_end_balance(),
+                field(
+                    IS_403B,
+                    "This is a 403(b) plan",
+                    FieldType::Bool,
+                    "Whether this account is a 403(b) plan rather than a 401(k). New Jersey taxes 403(b) \
+                     deferrals when they are earned, and 401(k) deferrals only when they are paid out.",
+                ),
+            ],
+        ),
         kind(ROTH_401K, Role::TaxFreeWrapper, "Roth 401(k) or 403(b)", vec![contribution_basis()]),
         kind(GOV_457B, Role::PreTaxPension, "Governmental 457(b)", vec![prior_year_end_balance()]),
         kind(TRAD_IRA, Role::PreTaxPension, "Traditional IRA", vec![prior_year_end_balance()]),
@@ -347,6 +369,16 @@ pub fn person_fields() -> FieldSet {
                  government. Some states leave government pensions out of income. If you have both a government \
                  and a private pension, answer yes only if you accept that all of your defined benefit pension \
                  income is treated as government.",
+            ),
+            field(
+                BAILEY_VESTED,
+                "Vested in a North Carolina government pension by 12 August 1989",
+                FieldType::Bool,
+                "Whether you had five or more years of creditable service on 12 August 1989 in a defined \
+                 benefit plan of North Carolina, one of its local governments, or the federal government, \
+                 including the military. North Carolina then leaves that pension out of income. It applies only \
+                 if you also say you receive a government pension. Plans of other states and the State's 401(k) \
+                 and 457 plans are not covered here.",
             ),
             field(
                 BUYS_MARKETPLACE_COVERAGE,

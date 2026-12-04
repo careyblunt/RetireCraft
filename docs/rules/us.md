@@ -1239,7 +1239,7 @@ Researched in issue #73, sources read 2026-12-03. The 2026 IT-511 and Form 500 a
   - *RIE*ₚ = 0 for a person under 62.
   - GA taxable income = max(0, federal AGI − taxable Social Security − Σₚ *RIE*ₚ − standard deduction).
   - GA tax = rate × GA taxable income.
-  - **Built-in years.** 2026 once the lead accepts the sources. 2027: the $70,000 cap is certain and goes in. The rate and standard deduction carry 2026's figures into 2027, with the warning `us.ga_2027_step_undetermined`, until the 1 December 2026 determination is read (decided, §9 Q44).
+  - **Built-in years.** 2026 once the lead accepts the sources. 2027: the $70,000 cap is certain and goes in. The rate and standard deduction carry 2026's figures into 2027, with the warning `us.ga_2027_step_undetermined`, until the 1 December 2026 determination is read (decided, §9 Q44). The warning is raised once a run whenever Georgia is anywhere in the plan, at the start or after a move, and the run passes 2026, whether or not the household is in Georgia after 2026.
 
 ### 17.11 North Carolina (2026) †
 Researched in issue #73, sources read 2026-12-03. **No statute was read**: ncleg.gov refused every request (§0). Everything below is from Department of Revenue publications. The 2026 D-401 is due in January 2027 [S119 Q5].
@@ -1264,10 +1264,10 @@ Researched in issue #73, sources read 2026-12-03. **No statute was read**: ncleg
 - **Credits.** No retiree credit was found [S113 pp. 22–23]. Not modelled.
 - **Model.**
   - NC taxable income = max(0, federal AGI − taxable Social Security − Bailey amounts − standard deduction).
-  - Bailey amounts = the government `DefinedBenefit` of each person with the entitlement fact "Bailey-vested" (default no) (decided, §9 Q46(a)). The State 401(k) and 457 route is not modelled (§10).
+  - Bailey amounts = the government `DefinedBenefit` of each person with the person fact "Bailey-vested" (`nc_bailey_vested`, default no), which needs the person fact "Receives a government pension" too. **Decided (Orchestrator, 2026-12-04, PR #154):** a person fact, not an entitlement fact, as for the government pension (§17.5): defined benefit streams carry no pack facts, and giving them some is a contract change (R22). A person with both a Bailey-vested and a non-vested government pension is treated as if all of it were vested (§10). The fact set without "Receives a government pension" is a validation problem, `us.bailey_needs_government_pension`: the plan does not run until one of the two facts is changed. The State 401(k) and 457 route is not modelled (§10).
   - Uniformed services retired pay is left out and listed in §10 (decided, §9 Q46(b)).
   - NC tax = 3.99% × NC taxable income.
-  - **Built-in years.** 2026 once the lead accepts the Department sources. 2027 on carries 3.99% with the warning (decided, §9 Q45).
+  - **Built-in years.** 2026 once the lead accepts the Department sources. 2027 on carries 3.99% with the warning (decided, §9 Q45). The warning is raised once a run whenever North Carolina is anywhere in the plan, at the start or after a move, and the run passes 2026, whether or not the household is in North Carolina after 2026.
 
 ### 17.12 Michigan: not researched
 - **Nothing could be read.** On 2026-12-03 every michigan.gov page and PDF tried (the Treasury tax pages, the 2025 MI-1040 instruction book) returned 403, to curl and to the fetch tool, and legislature.mi.gov refused the connection. No other official copy of MCL 206.30 or 206.51 was found.
@@ -1328,7 +1328,7 @@ Researched in issue #73, sources read 2026-12-03. **No statute was read**: the l
 - **Credits and relief** not modelled: the property tax deduction or credit, the NJ earned income and child credits, and the Senior Freeze, ANCHOR and Stay NJ programmes [S121; S126].
 - **2026 change.** Gains on qualified small business stock are exempt from 2026 (P.L. 2025, c.67) [S126]. Not modelled.
 - **Model.** For a joint return, sum both people; for single, one person.
-  - *W* = `Earnings` less 401(k) deferrals only. *I* = `Interest`. *D* = `Dividends`. *G* = max(0, netted `RealisedGain` + taxable `PropertyGain`). *R* = max(0, `Rental`). *P* = `DefinedBenefit` + `Annuity` + `PensionTaxable`, including conversions, at the federal taxable amounts. NJ basis is not tracked: the pack uses federal amounts and raises the warning `us.nj_basis_not_tracked` (decided, §9 Q50(b)). A conversion at 62 or over is excluded by the pension exclusion, as the forms' mechanics allow, with the warning `us.nj_conversion_excluded` (decided, §9 Q50(a)).
+  - *W* = `Earnings` less 401(k) deferrals only. A traditional 401(k) account with the account fact "This is a 403(b) plan" (`is_403b`, default no) keeps its deferrals in *W*; year-to-date deferrals stay in *W* when the person has such an account. **Decided (Orchestrator, 2026-12-04, PR #154).** *I* = `Interest`. *D* = `Dividends`. *G* = max(0, netted `RealisedGain` + taxable `PropertyGain`). *R* = max(0, `Rental`). *P* = `DefinedBenefit` + `Annuity` + `PensionTaxable`, including conversions, at the federal taxable amounts. NJ basis is not tracked: the pack uses federal amounts and raises the warning `us.nj_basis_not_tracked` (decided, §9 Q50(b)). A conversion at 62 or over is excluded by the pension exclusion, as the forms' mechanics allow, with the warning `us.nj_conversion_excluded` (decided, §9 Q50(a)).
   - `StatePension`, `TaxFree`, `PensionTaxFree` and `Windfall` are excluded.
   - Total income *TI* = *W* + *I* + *D* + *G* + *R* + *P* + `Other(..)`.
   - *P_Q* = the part of *P* belonging to people 62 or over on 31 December. Income of a joint account is split 50/50 between its owners (decided, §9 Q51(a)). Gains are netted per return, in one line (decided, §9 Q51(b)).
@@ -1678,6 +1678,7 @@ Checked against the traits and types as coded in `crates/core/src/juris.rs`, `in
   - **(b) Uniformed services retired pay.** Model it with a second fact, or leave it out (overstating tax for military retirees)?
   - **(c) Inferences.** The 2026 standard deduction (unchanged) and capital gains as ordinary income rest on Department publications and inference; no statute was read.
   - **Decided (lead, 2026-12-03):** (a) A per-person fact, "Bailey-vested" (default no), covering that person's government `DefinedBenefit` (§17.11). (b) Leave uniformed-services retired pay out; listed in §10. (c) Accepted, marked as inferred (§17.11).
+  - **Superseded in part (Orchestrator, 2026-12-04, PR #154).** (a) is settled as a person fact, `nc_bailey_vested`, which needs the government pension person fact; §17.11 no longer calls it an entitlement fact. The decided line above is kept as written.
 - **Q47. Michigan.** No Michigan source could be reached (§17.12). Keep Michigan under §17.9 until a Researcher can read it, or take the verified set without it? Either way, nothing about Michigan is stated in this spec.
   - **Decided (lead, 2026-12-03):** Michigan stays under §17.9 (the user-entered rate) until a Researcher can read it. It is not in the verified set (§17.1, §17.12).
 - **Q48. New Jersey sources.** No N.J.S.A. section was read; every NJ rule rests on Division publications, and 2026 on a schedule page dated 28 September 2026. Accept the Division's publications for 2026, or wait for the statutes? Also: the joint 3.5% band prints a subtraction of $1,154.50, where the bands give $1,155.00. Use the printed figure (tax jumps $0.50 at $70,000) or the arithmetic?
@@ -1816,6 +1817,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - States outside the verified set (a user rate). Ohio until its 2026 figures are published. Michigan, which could not be researched. New Hampshire, until a page is read: the user enters the rate (0) (§17.1, §17.3, §17.8, §17.9, §17.12, §9 Q47, Q54).
 - Georgia: the disability route to the retirement income exclusion, the military retirement exclusion, the overtime and tips subtractions, the dependant deduction and the low income credit (§17.10).
 - North Carolina: uniformed services retired pay, and the Bailey route for a State 401(k) or 457 (§17.11, §9 Q46).
+- North Carolina: a person with both a Bailey-vested and a non-vested government pension has all of it treated as vested, since Bailey is a person fact (§17.11).
 - New Jersey: NJ basis in IRAs and in 403(b), 457 and SEP plans; the disability route and the special exclusion; the blind, disabled and veteran exemptions; the property tax deduction or credit and other credits; the exemption for small business stock gains; the medical expenses deduction, the other deductions on lines 31 to 37c and the $1,500 exemption per other dependant; NJ's treatment of HSAs (§17.13, §9 Q51, Q59).
 - Virginia: the low-income and earned income credits, the subtraction for US obligation interest, other narrow subtractions, and how Virginia treats a federal qualifying surviving spouse (the pack files the survivor single) (§17.14, §9 Q53).
 - New York: the disability exclusion, the tips subtraction from 2026, and the periodic-payment test for employer-plan payments in the $20,000 exclusion (§17.5). The head of household supplemental tax tables (§601(d-5)(2), (d-6)(2), (d-7)(2)), the $3,100 standard deduction for a single person claimed as a dependant and the $11,200 for head of household: head of household and dependant filers are not offered at 1.0 (§17.5, §9 Q60).
@@ -1826,6 +1828,8 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - New York: the bases of the table tax for 2026 are built as the statute prints them for 2027 and 2033, each from the one before, rounded to the dollar (they reproduce the $1,174 joint and $4,191 single bases of §17.5); the Verifier reads the 2026 text of §601 to confirm them. Taxable income exactly at the first supplemental row's lower bound ($27,900 joint, $80,650 single) takes the "less than" rule (§9 Q55(b) is not decided).
 - Local income taxes (§17.2).
 - Pennsylvania tax forgiveness, and PA basis in plan contributions (§17.6).
+- New Jersey: which plan a stub year's year-to-date deferrals went to is not entered, so when the person has any account marked "This is a 403(b) plan" they all stay in NJ wages (§17.13; decided, Orchestrator, 2026-12-04, PR #154).
+- Pennsylvania: periods are yearly, so the year a person retires counts as a year at work. A payment from an employer plan, or an annuity's payment, in that year is taxed as if made before separation (§17.6).
 - California's treatment of HSAs (§17.4, §9 Q29).
 - New York's $20,000 pension and annuity exclusion is applied to all `PensionTaxable`, `Annuity` and non-government `DefinedBenefit` income, including lump-sum employer-plan distributions the law excludes (§17.5, §9 Q40).
 - State estate and inheritance taxes (§14).

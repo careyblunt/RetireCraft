@@ -1,9 +1,9 @@
 //! The state income tax figures of the US pack (us.md §17; docs/07 §6.4, R4): the names, how each
 //! carries into later years, the built-in 2026 values with their sources, and the scheduled changes
-//! in New York's tables (§17.5, §19). Part 1 of #83 holds California, New York and Washington's
-//! capital gains tax; the user-entered rate is a scenario decision, not a figure (§17.9).
+//! in New York's tables, Georgia's exclusion and Virginia's standard deduction (§17.5, §17.10,
+//! §17.14, §19). The user-entered rate is a scenario decision, not a figure (§17.9).
 //!
-//! A state's figures are named with its postal code (`ca_`, `ny_`, `wa_`). New York's schedule is
+//! A state's figures are named with its postal code (`ca_`, `ny_`, `pa_`, …). New York's schedule is
 //! held as one rate for each of its nine bands and the threshold each band starts at, because the
 //! rates change in 2027 and 2033 and a scheduled change can set a rate or an amount but not a whole
 //! schedule (§17.5, §19).
@@ -154,9 +154,126 @@ pub const WA_HIGH_THRESHOLD: &str = "wa_capital_gains_high_threshold";
 /// The standard deduction, one for spouses together (us.md §17.3.1 [S80 RCW 82.87.060; S81]).
 pub const WA_DEDUCTION: &str = "wa_capital_gains_deduction";
 
+/// Pennsylvania's flat rate (us.md §17.6 [S72 §302]).
+pub const PA_RATE: &str = "pa_rate";
+
+/// Illinois's flat rate (us.md §17.7 [S94; S76]).
+pub const IL_RATE: &str = "il_rate";
+/// Illinois's exemption for each person on the return (us.md §17.7 [S76; S95]).
+pub const IL_EXEMPTION: &str = "il_exemption";
+/// Illinois's further exemption for each person 65 or over (us.md §17.7 [S75 line 10; S95]).
+pub const IL_EXEMPTION_AGE: &str = "il_exemption_age";
+/// The federal AGI above which a single return has no Illinois exemption (us.md §17.7 [S75; S95]).
+pub const IL_EXEMPTION_LIMIT_SINGLE: &str = "il_exemption_agi_limit_single";
+/// The federal AGI above which a joint return has no Illinois exemption (us.md §17.7 [S75; S95]).
+pub const IL_EXEMPTION_LIMIT_JOINT: &str = "il_exemption_agi_limit_joint";
+
+/// Georgia's flat rate (us.md §17.10 [S101 §2-1]).
+pub const GA_RATE: &str = "ga_rate";
+/// Georgia's standard deduction, single (us.md §17.10 [S101 §2-3]).
+pub const GA_STANDARD_SINGLE: &str = "ga_standard_deduction_single";
+/// Georgia's standard deduction, joint (us.md §17.10 [S101 §2-3]).
+pub const GA_STANDARD_JOINT: &str = "ga_standard_deduction_joint";
+/// Georgia's retirement income exclusion for a person aged 62 to 64 (us.md §17.10 [S99 p. 24]).
+pub const GA_EXCLUSION_62: &str = "ga_retirement_exclusion_62";
+/// Georgia's retirement income exclusion for a person 65 or over (us.md §17.10 [S101 (xiii)–(xiv)]);
+/// $70,000 from 2027 by law.
+pub const GA_EXCLUSION_65: &str = "ga_retirement_exclusion_65";
+/// The most earned income that counts toward a person's exclusion (us.md §17.10 [S105 (E)(i)]).
+pub const GA_EARNED_CAP: &str = "ga_retirement_exclusion_earned_cap";
+
+/// North Carolina's flat rate (us.md §17.11 [S114; S117]).
+pub const NC_RATE: &str = "nc_rate";
+/// North Carolina's standard deduction, single (us.md §17.11 [S113 p. 14]).
+pub const NC_STANDARD_SINGLE: &str = "nc_standard_deduction_single";
+/// North Carolina's standard deduction, joint (us.md §17.11 [S113 p. 14]).
+pub const NC_STANDARD_JOINT: &str = "nc_standard_deduction_joint";
+
+/// New Jersey's rate schedule, single (us.md §17.13 [S123; S121 p. 63]).
+pub const NJ_BRACKETS_SINGLE: &str = "nj_brackets_single";
+/// New Jersey's rate schedule, joint (us.md §17.13 [S123; S121 p. 63]).
+pub const NJ_BRACKETS_JOINT: &str = "nj_brackets_joint";
+/// What each single band subtracts after multiplying, as the Division prints it (us.md §17.13
+/// [S121 p. 63]).
+pub const NJ_SINGLE_SUBTRACT: [&str; 7] = [
+    "nj_single_subtract_1",
+    "nj_single_subtract_2",
+    "nj_single_subtract_3",
+    "nj_single_subtract_4",
+    "nj_single_subtract_5",
+    "nj_single_subtract_6",
+    "nj_single_subtract_7",
+];
+/// What each joint band subtracts, as printed: the fourth is $1,154.50, not the bands' $1,155.00
+/// (us.md §17.13, decided §9 Q48).
+pub const NJ_JOINT_SUBTRACT: [&str; 8] = [
+    "nj_joint_subtract_1",
+    "nj_joint_subtract_2",
+    "nj_joint_subtract_3",
+    "nj_joint_subtract_4",
+    "nj_joint_subtract_5",
+    "nj_joint_subtract_6",
+    "nj_joint_subtract_7",
+    "nj_joint_subtract_8",
+];
+/// The NJ gross income at or below which a single filer owes nothing (us.md §17.13 [S121 pp. 3, 20]).
+pub const NJ_FILING_SINGLE: &str = "nj_filing_threshold_single";
+/// The NJ gross income at or below which a joint return owes nothing (us.md §17.13 [S121 pp. 3, 20]).
+pub const NJ_FILING_JOINT: &str = "nj_filing_threshold_joint";
+/// The exemption for each filer (us.md §17.13 [S121 lines 6–7]).
+pub const NJ_EXEMPTION: &str = "nj_exemption";
+/// The further exemption for each filer 65 or over (us.md §17.13 [S121 lines 6–7]).
+pub const NJ_EXEMPTION_AGE: &str = "nj_exemption_age";
+/// The most of the pension exclusion, single, up to the first tier (us.md §17.13 [S121 p. 20]).
+pub const NJ_EXCLUSION_SINGLE: &str = "nj_pension_exclusion_single";
+/// The most of the pension exclusion, joint, up to the first tier (us.md §17.13 [S121 p. 20]).
+pub const NJ_EXCLUSION_JOINT: &str = "nj_pension_exclusion_joint";
+/// The total income up to which the whole exclusion applies (us.md §17.13 [S121 p. 20]).
+pub const NJ_TIER_1: &str = "nj_exclusion_tier_1";
+/// The total income up to which the second tier's share applies (us.md §17.13 [S121 p. 20]).
+pub const NJ_TIER_2: &str = "nj_exclusion_tier_2";
+/// The total income above which there is no exclusion (us.md §17.13 [S121 p. 20]).
+pub const NJ_TIER_3: &str = "nj_exclusion_tier_3";
+/// The second tier's share, joint (us.md §17.13 [S121 p. 20; S124 p. 21]).
+pub const NJ_SHARE_2_JOINT: &str = "nj_exclusion_share_2_joint";
+/// The second tier's share, single.
+pub const NJ_SHARE_2_SINGLE: &str = "nj_exclusion_share_2_single";
+/// The third tier's share, joint.
+pub const NJ_SHARE_3_JOINT: &str = "nj_exclusion_share_3_joint";
+/// The third tier's share, single.
+pub const NJ_SHARE_3_SINGLE: &str = "nj_exclusion_share_3_single";
+/// The most earned income with which the other retirement income exclusion applies (us.md §17.13
+/// [S121 Worksheet D]).
+pub const NJ_EARNED_LIMIT: &str = "nj_other_exclusion_earned_limit";
+
+/// Virginia's rate schedule, one for every filing status (us.md §17.14 [S127; S137 §III]).
+pub const VA_BRACKETS: &str = "va_brackets";
+/// The Virginia figure below which a single filer owes nothing (us.md §17.14 [S128 (A)]).
+pub const VA_FILING_SINGLE: &str = "va_filing_threshold_single";
+/// The Virginia figure below which a joint return owes nothing (us.md §17.14 [S128 (A)]).
+pub const VA_FILING_JOINT: &str = "va_filing_threshold_joint";
+/// Virginia's standard deduction, single (us.md §17.14 [S132 (1)(b)(v)]).
+pub const VA_STANDARD_SINGLE: &str = "va_standard_deduction_single";
+/// Virginia's standard deduction, joint (us.md §17.14 [S132 (1)(b)(v)]).
+pub const VA_STANDARD_JOINT: &str = "va_standard_deduction_joint";
+/// The personal exemption, each person (us.md §17.14 [S132 (2)(a)]).
+pub const VA_EXEMPTION: &str = "va_exemption";
+/// The further exemption for each person 65 or over (us.md §17.14 [S132 (2)(b)]).
+pub const VA_EXEMPTION_AGE: &str = "va_exemption_age";
+/// The age deduction for each qualifying person (us.md §17.14 [S132 (5)]).
+pub const VA_AGE_DEDUCTION: &str = "va_age_deduction";
+/// Where the age deduction starts to fall, single (us.md §17.14 [S132 (5)]).
+pub const VA_AGE_DEDUCTION_START_SINGLE: &str = "va_age_deduction_start_single";
+/// Where the age deduction starts to fall, married (us.md §17.14 [S132 (5)]).
+pub const VA_AGE_DEDUCTION_START_JOINT: &str = "va_age_deduction_start_joint";
+
 /// Every state figure, with how it carries into later years (us.md §17). California's indexing
 /// rounding was not read (§17.4), so its figures are unrounded; New York's tables are not indexed
-/// (§17.5); Washington's deduction is indexed by a rule not read (§17.3.1, §9 Q28).
+/// (§17.5); Washington's deduction is indexed by a rule not read (§17.3.1, §9 Q28). Illinois's
+/// exemption is indexed by a rule not read, so later years follow the pack's rule, unrounded (§17.7,
+/// §9 Q29, Q31). No other figure of Pennsylvania, Illinois, Georgia, North Carolina, New Jersey or
+/// Virginia is indexed: each is fixed in law or by the Department, and changes only by a scheduled
+/// change (§17.6, §17.10, §17.11, §17.13, §17.14, §19).
 pub static STATE_FIGURES: LazyLock<Vec<FigureSpec>> = LazyLock::new(|| {
     let mut specs = vec![
         FigureSpec { name: CA_BRACKETS_SINGLE, kind: Kind::Brackets, indexing: Indexing::Unrounded },
@@ -192,7 +309,49 @@ pub static STATE_FIGURES: LazyLock<Vec<FigureSpec>> = LazyLock::new(|| {
         rate(WA_RATE_HIGH),
         amount(WA_HIGH_THRESHOLD, Indexing::Fixed),
         amount(WA_DEDUCTION, Indexing::Unrounded),
+        rate(PA_RATE),
+        rate(IL_RATE),
+        amount(IL_EXEMPTION, Indexing::Unrounded),
+        amount(IL_EXEMPTION_AGE, Indexing::Fixed),
+        amount(IL_EXEMPTION_LIMIT_SINGLE, Indexing::Fixed),
+        amount(IL_EXEMPTION_LIMIT_JOINT, Indexing::Fixed),
+        rate(GA_RATE),
+        amount(GA_STANDARD_SINGLE, Indexing::Fixed),
+        amount(GA_STANDARD_JOINT, Indexing::Fixed),
+        amount(GA_EXCLUSION_62, Indexing::Fixed),
+        amount(GA_EXCLUSION_65, Indexing::Fixed),
+        amount(GA_EARNED_CAP, Indexing::Fixed),
+        rate(NC_RATE),
+        amount(NC_STANDARD_SINGLE, Indexing::Fixed),
+        amount(NC_STANDARD_JOINT, Indexing::Fixed),
+        FigureSpec { name: NJ_BRACKETS_SINGLE, kind: Kind::Brackets, indexing: Indexing::Fixed },
+        FigureSpec { name: NJ_BRACKETS_JOINT, kind: Kind::Brackets, indexing: Indexing::Fixed },
+        amount(NJ_FILING_SINGLE, Indexing::Fixed),
+        amount(NJ_FILING_JOINT, Indexing::Fixed),
+        amount(NJ_EXEMPTION, Indexing::Fixed),
+        amount(NJ_EXEMPTION_AGE, Indexing::Fixed),
+        amount(NJ_EXCLUSION_SINGLE, Indexing::Fixed),
+        amount(NJ_EXCLUSION_JOINT, Indexing::Fixed),
+        amount(NJ_TIER_1, Indexing::Fixed),
+        amount(NJ_TIER_2, Indexing::Fixed),
+        amount(NJ_TIER_3, Indexing::Fixed),
+        rate(NJ_SHARE_2_JOINT),
+        rate(NJ_SHARE_2_SINGLE),
+        rate(NJ_SHARE_3_JOINT),
+        rate(NJ_SHARE_3_SINGLE),
+        amount(NJ_EARNED_LIMIT, Indexing::Fixed),
+        FigureSpec { name: VA_BRACKETS, kind: Kind::Brackets, indexing: Indexing::Fixed },
+        amount(VA_FILING_SINGLE, Indexing::Fixed),
+        amount(VA_FILING_JOINT, Indexing::Fixed),
+        amount(VA_STANDARD_SINGLE, Indexing::Fixed),
+        amount(VA_STANDARD_JOINT, Indexing::Fixed),
+        amount(VA_EXEMPTION, Indexing::Fixed),
+        amount(VA_EXEMPTION_AGE, Indexing::Fixed),
+        amount(VA_AGE_DEDUCTION, Indexing::Fixed),
+        amount(VA_AGE_DEDUCTION_START_SINGLE, Indexing::Fixed),
+        amount(VA_AGE_DEDUCTION_START_JOINT, Indexing::Fixed),
     ];
+    specs.extend(NJ_SINGLE_SUBTRACT.iter().chain(&NJ_JOINT_SUBTRACT).map(|name| amount(name, Indexing::Fixed)));
     specs.extend(NY_RATES.iter().map(|name| rate(name)));
     for name in NY_SINGLE_OVER.iter().chain(&NY_JOINT_OVER).chain(&NY_JOINT_BASE).chain(&NY_JOINT_BENEFIT) {
         specs.push(amount(name, Indexing::Fixed));
@@ -284,7 +443,93 @@ pub(crate) fn data_2026() -> Vec<(&'static str, Value)> {
         (WA_RATE_HIGH, json!(0.029)),
         (WA_HIGH_THRESHOLD, json!(1_000_000.0)),
         (WA_DEDUCTION, json!(290_000.0)),
+        // §17.6 [S72 §302; S73 p. 1]: 3.07%, with no end date in the statute.
+        (PA_RATE, json!(0.0307)),
+        // §17.7 [S94; S76 "Effective January 1, 2026"; S95]: 4.95%, $2,925 each, $1,000 more at 65,
+        // none above $250,000 ($500,000 joint) of federal AGI [S75 line 10].
+        (IL_RATE, json!(0.0495)),
+        (IL_EXEMPTION, json!(2_925.0)),
+        (IL_EXEMPTION_AGE, json!(1_000.0)),
+        (IL_EXEMPTION_LIMIT_SINGLE, json!(250_000.0)),
+        (IL_EXEMPTION_LIMIT_JOINT, json!(500_000.0)),
+        // §17.10 [S101 §§2-1, 2-3; S103 p. 3]: 4.99%, $15,000 and $30,000. The exclusion is $35,000 at
+        // 62–64 and $65,000 at 65 or over [S99 p. 24; S101 (xiii)], counting at most $5,000 of earned
+        // income [S105 (E)(i)].
+        (GA_RATE, json!(0.0499)),
+        (GA_STANDARD_SINGLE, json!(15_000.0)),
+        (GA_STANDARD_JOINT, json!(30_000.0)),
+        (GA_EXCLUSION_62, json!(35_000.0)),
+        (GA_EXCLUSION_65, json!(65_000.0)),
+        (GA_EARNED_CAP, json!(5_000.0)),
+        // §17.11 [S114; S116; S117 p. 1]: 3.99%. The standard deduction [S113 p. 14] is assumed
+        // unchanged for 2026 (inferred; §9 Q46(c)).
+        (NC_RATE, json!(0.0399)),
+        (NC_STANDARD_SINGLE, json!(12_750.0)),
+        (NC_STANDARD_JOINT, json!(25_500.0)),
+        // §17.13 [S123; S121 p. 63]: the "2020 and After" schedules.
+        (
+            NJ_BRACKETS_SINGLE,
+            rows(&[
+                (0.0, 0.014),
+                (20_000.0, 0.0175),
+                (35_000.0, 0.035),
+                (40_000.0, 0.05525),
+                (75_000.0, 0.0637),
+                (500_000.0, 0.0897),
+                (1_000_000.0, 0.1075),
+            ]),
+        ),
+        (
+            NJ_BRACKETS_JOINT,
+            rows(&[
+                (0.0, 0.014),
+                (20_000.0, 0.0175),
+                (50_000.0, 0.0245),
+                (70_000.0, 0.035),
+                (80_000.0, 0.05525),
+                (150_000.0, 0.0637),
+                (500_000.0, 0.0897),
+                (1_000_000.0, 0.1075),
+            ]),
+        ),
+        // §17.13 [S121 pp. 3, 20, lines 6–7, 28a, Worksheet D].
+        (NJ_FILING_SINGLE, json!(10_000.0)),
+        (NJ_FILING_JOINT, json!(20_000.0)),
+        (NJ_EXEMPTION, json!(1_000.0)),
+        (NJ_EXEMPTION_AGE, json!(1_000.0)),
+        (NJ_EXCLUSION_SINGLE, json!(75_000.0)),
+        (NJ_EXCLUSION_JOINT, json!(100_000.0)),
+        (NJ_TIER_1, json!(100_000.0)),
+        (NJ_TIER_2, json!(125_000.0)),
+        (NJ_TIER_3, json!(150_000.0)),
+        (NJ_SHARE_2_JOINT, json!(0.5)),
+        (NJ_SHARE_2_SINGLE, json!(0.375)),
+        (NJ_SHARE_3_JOINT, json!(0.25)),
+        (NJ_SHARE_3_SINGLE, json!(0.1875)),
+        (NJ_EARNED_LIMIT, json!(3_000.0)),
+        // §17.14 [S127; S135 p. 35; S137 §III]: one schedule for every status.
+        (VA_BRACKETS, rows(&[(0.0, 0.02), (3_000.0, 0.03), (5_000.0, 0.05), (17_000.0, 0.0575)])),
+        // §17.14 [S128 (A); S132 (1)(b)(v), (2), (5)].
+        (VA_FILING_SINGLE, json!(11_950.0)),
+        (VA_FILING_JOINT, json!(23_900.0)),
+        (VA_STANDARD_SINGLE, json!(8_750.0)),
+        (VA_STANDARD_JOINT, json!(17_500.0)),
+        (VA_EXEMPTION, json!(930.0)),
+        (VA_EXEMPTION_AGE, json!(800.0)),
+        (VA_AGE_DEDUCTION, json!(12_000.0)),
+        (VA_AGE_DEDUCTION_START_SINGLE, json!(50_000.0)),
+        (VA_AGE_DEDUCTION_START_JOINT, json!(75_000.0)),
     ];
+    // §17.13 [S121 p. 63]: "Multiply, then subtract"; the joint fourth band's $1,154.50 is printed
+    // (decided, §9 Q48).
+    let single = [0.0, 70.0, 682.50, 1_492.50, 2_126.25, 15_126.25, 32_926.25];
+    for (name, value) in NJ_SINGLE_SUBTRACT.iter().zip(single) {
+        out.push((name, json!(value)));
+    }
+    let joint = [0.0, 70.0, 420.0, 1_154.50, 2_775.0, 4_042.50, 17_042.50, 34_842.50];
+    for (name, value) in NJ_JOINT_SUBTRACT.iter().zip(joint) {
+        out.push((name, json!(value)));
+    }
     for (name, value) in NY_RATES.iter().zip(NY_RATES_2026) {
         out.push((name, json!(value)));
     }
@@ -324,6 +569,18 @@ pub(crate) fn sources_2026() -> Vec<Citation> {
         sources::s70("standard deduction table"),
         sources::s80("RCW 82.87.040, 82.87.060"),
         sources::s81("2026 standard deduction"),
+        sources::s72("§302: the rate"),
+        sources::s76("Effective January 1, 2026: rate and exemption"),
+        sources::s75("line 10: the exemption at 65 and the AGI limits"),
+        sources::s101("§§2-1, 2-3: the 2026 rate and standard deduction; (xiii)–(xiv): the exclusion"),
+        sources::s105("§48-7-27(a)(5)(E)(i): $5,000 of earned income"),
+        sources::s114("3.99% for tax years beginning after 2025"),
+        sources::s113("p. 14: the standard deduction, assumed unchanged for 2026 (inferred)"),
+        sources::s123("2020 and After"),
+        sources::s121("pp. 3, 20, 63, lines 6–7, 28a, Worksheet D; joint 3.5% band subtracts $1,154.50 as printed"),
+        sources::s127("§58.1-320: the rates"),
+        sources::s128("§58.1-321(A): the filing threshold"),
+        sources::s132("§58.1-322.03(1)(b)(v), (2), (5): standard deduction, exemptions, age deduction"),
     ]
 }
 
@@ -367,5 +624,18 @@ pub(crate) fn scheduled_changes() -> Vec<ScheduledChange> {
     out.push(change(2033, NY_SINGLE_BENEFIT_3, FigureValue::Amount(21_228.0), v2033()));
     out.push(change(2033, NY_SINGLE_BASE_4, FigureValue::Amount(2_829.0), v2033()));
     out.push(change(2033, NY_SINGLE_BENEFIT_4, FigureValue::Amount(21_228.0), v2033()));
+    // us.md §17.10, §19: Georgia's exclusion at 65 is $70,000 from 2027, with no condition. The rate
+    // and standard deduction steps are conditional and not known, so 2026's carry on (§9 Q44).
+    let ga = sources::s101("§48-7-27(a)(5)(A)(xiv): $70,000 from 2027");
+    out.push(change(2027, GA_EXCLUSION_65, FigureValue::Amount(70_000.0), ga));
+    // us.md §17.14, §19: Virginia's standard deduction by statute [S132 (1)(b)(i), (vi), (vii)].
+    for (from, single, joint, at) in [
+        (2027, 9_200.0, 18_400.0, "§58.1-322.03(1)(b)(vi): 2027"),
+        (2028, 9_300.0, 18_600.0, "§58.1-322.03(1)(b)(vii): 2028 and 2029"),
+        (2030, 3_000.0, 6_000.0, "§58.1-322.03(1)(b)(i): from 2030"),
+    ] {
+        out.push(change(from, VA_STANDARD_SINGLE, FigureValue::Amount(single), sources::s132(at)));
+        out.push(change(from, VA_STANDARD_JOINT, FigureValue::Amount(joint), sources::s132(at)));
+    }
     out
 }

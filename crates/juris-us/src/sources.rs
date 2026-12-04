@@ -203,12 +203,172 @@ pub fn s90(section: &str) -> Citation {
     )
 }
 
+/// S72: the Pennsylvania Tax Reform Code of 1971 (Act 2), §§301, 302.
+pub fn s72(section: &str) -> Citation {
+    cite(
+        "Pennsylvania Tax Reform Code of 1971, Act 2 (S72)",
+        section,
+        "https://www.palegis.us/statutes/unconsolidated/law-information/view-statute?txtType=PDF&SessYr=1971&ActNum=0002.&SessInd=0",
+        PART_2_READ,
+    )
+}
+
+/// S74: the Pennsylvania DOR's PA Personal Income Tax Guide.
+pub fn s74(section: &str) -> Citation {
+    cite(
+        "Pennsylvania DOR, PA Personal Income Tax Guide (S74)",
+        section,
+        "https://www.pa.gov/en/agencies/revenue/forms-and-publications/pa-personal-income-tax-guide/gross-compensation.html",
+        PART_2_READ,
+    )
+}
+
+/// S75: the Illinois 2025 IL-1040 instructions, read again by the state research (#73).
+pub fn s75(section: &str) -> Citation {
+    cite(
+        "Illinois 2025 IL-1040 instructions (S75)",
+        section,
+        "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/incometax/documents/currentyear/individual/il-1040-instr.pdf",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S76: Illinois Booklet IL-700-T, effective 1 January 2026.
+pub fn s76(section: &str) -> Citation {
+    cite(
+        "Illinois Booklet IL-700-T, 2026 (S76)",
+        section,
+        "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/withholding/documents/currentyear/il-700-t.pdf",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S77: Illinois Publication 120, Retirement Income.
+pub fn s77(section: &str) -> Citation {
+    cite(
+        "Illinois Publication 120 (S77)",
+        section,
+        "https://tax.illinois.gov/content/dam/soi/en/web/tax/research/publications/pubs/documents/pub-120.pdf",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S95: the Illinois DOR's answer 851 on the personal exemption.
+pub fn s95(section: &str) -> Citation {
+    cite(
+        "Illinois DOR, answer 851 (S95)",
+        section,
+        "https://tax.illinois.gov/questionsandanswers/answer.851.html",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S99: the Georgia DOR's 2025 IT-511 booklet.
+pub fn s99(section: &str) -> Citation {
+    cite(
+        "Georgia DOR, 2025 IT-511 booklet (S99)",
+        section,
+        "https://dor.georgia.gov/document/document/2025-it-511-individual-income-tax-booklet/download",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S101: Georgia HB 463 (2026), Act 465.
+pub fn s101(section: &str) -> Citation {
+    cite(
+        "Georgia HB 463 (2026), Act 465 (S101)",
+        section,
+        "https://www.legis.ga.gov/api/legislation/document/20252026/249080",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S105: Georgia HB 1437 (2022), the $5,000 of earned income.
+pub fn s105(section: &str) -> Citation {
+    cite(
+        "Georgia HB 1437 (2022) (S105)",
+        section,
+        "https://gov.georgia.gov/document/2022-signed-legislation/hb-1437/download",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S113: the North Carolina DOR's D-401 2025 instructions.
+pub fn s113(section: &str) -> Citation {
+    cite(
+        "North Carolina DOR, D-401 2025 instructions (S113)",
+        section,
+        "https://www.ncdor.gov/2025-d-401-individual-income-tax-instructions/open",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S114: the North Carolina DOR's "Tax Rate Schedules".
+pub fn s114(section: &str) -> Citation {
+    cite(
+        "North Carolina DOR, Tax Rate Schedules (S114)",
+        section,
+        "https://www.ncdor.gov/taxes-forms/tax-rate-schedules",
+        STATE_RESEARCH_READ,
+    )
+}
+
 /// S121: the New Jersey Division of Taxation's 2025 NJ-1040 instructions, read 2026-12-03 (#73).
 pub fn s121(section: &str) -> Citation {
     cite(
         "New Jersey Division of Taxation, 2025 NJ-1040 instructions (S121)",
         section,
         "https://www.nj.gov/treasury/taxation/pdf/current/1040i.pdf",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S123: the New Jersey Tax Rate Schedules, "2020 and After".
+pub fn s123(section: &str) -> Citation {
+    cite(
+        "New Jersey Tax Rate Schedules, 2020 and After (S123)",
+        section,
+        "https://www.nj.gov/treasury/taxation/pdf/current/njtaxratesch.pdf",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S124: the New Jersey Division of Taxation's GIT-1 & 2, Retirement Income.
+pub fn s124(section: &str) -> Citation {
+    cite(
+        "New Jersey Division of Taxation, GIT-1 & 2 (S124)",
+        section,
+        "https://www.nj.gov/treasury/taxation/pdf/pubs/tgi-ee/git1&2.pdf",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S127: Code of Virginia §58.1-320, the rates.
+pub fn s127(section: &str) -> Citation {
+    cite(
+        "Code of Virginia §58.1-320 (S127)",
+        section,
+        "https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-320/",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S128: Code of Virginia §58.1-321(A), the filing threshold.
+pub fn s128(section: &str) -> Citation {
+    cite(
+        "Code of Virginia §58.1-321 (S128)",
+        section,
+        "https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-321/",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S132: Code of Virginia §58.1-322.03, the deductions.
+pub fn s132(section: &str) -> Citation {
+    cite(
+        "Code of Virginia §58.1-322.03 (S132)",
+        section,
+        "https://law.lis.virginia.gov/vacode/title58.1/chapter3/section58.1-322.03/",
         STATE_RESEARCH_READ,
     )
 }

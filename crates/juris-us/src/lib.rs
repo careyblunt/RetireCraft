@@ -48,8 +48,8 @@ use retirecraft_core::{EventId, LiabilityId, YearMonth};
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
     ACTIVE_PARTICIPANT, CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE,
-    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, MARRIED_FILING_JOINTLY, PRIOR_WAGES_OVER_THRESHOLD, PRIOR_YEAR_END_BALANCE,
-    RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE, YEAR_TO_DATE,
+    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, IS_403B, MARRIED_FILING_JOINTLY, PRIOR_WAGES_OVER_THRESHOLD,
+    PRIOR_YEAR_END_BALANCE, RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE, TRAD_401K, YEAR_TO_DATE,
 };
 use crate::rules::{
     AccountFacts, Coverage, Ledger, PersonFacts, PlanFacts, Planned, PlannedAmount, RunNotes, UsState, YearToDate,
@@ -226,6 +226,19 @@ impl UsPack {
                 }
             }
             let birth = p.person.birth;
+            let government_pension = person.as_ref().and_then(|f| f.flag(kinds::GOVERNMENT_PENSION)) == Some(true);
+            let bailey_vested = person.as_ref().and_then(|f| f.flag(kinds::BAILEY_VESTED)) == Some(true);
+            // us.md §17.11, §9 Q46(a): the Bailey deduction covers a government pension, so the fact
+            // needs the person to receive one.
+            if bailey_vested && !government_pension {
+                problems.push(issue(
+                    "bailey_needs_government_pension",
+                    &format!("people[{i}].person.pack.{}", kinds::BAILEY_VESTED),
+                    "A Bailey-vested pension is a government pension: say the person receives a government \
+                     pension too"
+                        .to_owned(),
+                ));
+            }
             people.insert(
                 p.person.id.clone(),
                 PersonFacts {
@@ -233,7 +246,8 @@ impl UsPack {
                     retirement: p.policy.retirement,
                     age_59_half: milestones::age_59_half(birth),
                     death: birth.month_reaching_age(p.policy.life_expectancy_age),
-                    government_pension: person.as_ref().and_then(|f| f.flag(kinds::GOVERNMENT_PENSION)) == Some(true),
+                    government_pension,
+                    bailey_vested,
                 },
             );
         }
@@ -380,6 +394,7 @@ impl UsPack {
                             kind: account.kind.clone(),
                             employer: a.policy.employer.clone(),
                             higher_limit: found.as_ref().and_then(|f| f.flag(HIGHER_LIMIT)).unwrap_or(false),
+                            is_403b: found.as_ref().and_then(|f| f.flag(IS_403B)).unwrap_or(false),
                             coverage,
                             hdhp: found.as_ref().and_then(|f| f.flag(HDHP_COVERAGE)).unwrap_or(false),
                             dividend_yield,
@@ -487,7 +502,7 @@ impl UsPack {
             &regions
                 .iter()
                 .copied()
-                .filter(|r| state::Treatment::of(r) == state::Treatment::NotYet)
+                .filter(|r| state::Treatment::of(r) == state::Treatment::Unlisted)
                 .collect::<Vec<_>>(),
         );
         notes.user_rate_states = named(state::USER_RATE_STATES);
@@ -580,6 +595,9 @@ fn seed_ledger(y: &YearToDate, year: &YearFigures, facts: &PlanFacts, person: &s
     let family =
         facts.accounts.values().any(|a| a.owner == person && a.kind == HSA && a.coverage == Some(Coverage::Family));
     let hsa = y.hsa.max(0.0);
+    // us.md §17.13: the year to date's deferrals come off New Jersey wages unless the person has a
+    // 403(b), whose deferrals stay in; which plan they went to is not entered.
+    let has_403b = facts.accounts.values().any(|a| a.owner == person && a.kind == TRAD_401K && a.is_403b);
     Ledger {
         deferrals: base,
         catch_up: deferred - base,
@@ -591,6 +609,9 @@ fn seed_ledger(y: &YearToDate, year: &YearFigures, facts: &PlanFacts, person: &s
         hsa_family: if family { hsa } else { 0.0 },
         pre_tax: y.pre_tax_deferrals.max(0.0) + y.ira_deducted.max(0.0) + hsa,
         plan_active: deferred > 0.0,
+        // The fact is a 401(k) or 403(b)'s pre-tax deferrals (us.md §17.10, §17.13).
+        deferred_wages: y.pre_tax_deferrals.max(0.0),
+        deferred_401k: if has_403b { 0.0 } else { y.pre_tax_deferrals.max(0.0) },
         ..Ledger::default()
     }
 }

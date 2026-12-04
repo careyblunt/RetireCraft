@@ -1,0 +1,1 @@
+- US pack: state income tax, part 2 (#83): Pennsylvania, Illinois, Georgia, North Carolina, New Jersey and Virginia are computed, with their retirement exclusions, cliffs and margins, and the North Carolina Bailey person fact.
