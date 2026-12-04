@@ -68,6 +68,15 @@ pub struct OpWarningOut {
     pub code: String,
     /// What it says, in English.
     pub message: String,
+    /// The period it arose in, by its index.
+    #[serde(default)]
+    pub period: Option<usize>,
+    /// The person it concerns.
+    #[serde(default)]
+    pub person: Option<String>,
+    /// The account it concerns.
+    #[serde(default)]
+    pub account: Option<String>,
     /// Its data.
     #[serde(default)]
     pub data: Option<Value>,
