@@ -1,6 +1,7 @@
 //! The projection screen: the result it shows, the form that changes it, and what a keyboard and a screen reader reach
 //! (docs/07 §11.2, §11.4; rules 15, 21).
 
+use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -114,14 +115,15 @@ fn a_committed_edit_of_the_rate_projects_again_and_is_announced() {
     assert!(screen.borrow().running(), "the edit starts a run off the window's thread");
     // The window keeps drawing while the run goes, and the frame that takes its result announces it.
     let mut said = take_output(window.ctx()).announcements;
-    for _ in 0..600 {
+    let landed = wait_until(RUN_TIMEOUT, || {
         if !screen.borrow().running() {
-            break;
+            return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
         window.frame(vec![]);
         said.extend(take_output(window.ctx()).announcements);
-    }
+        false
+    });
+    assert!(landed, "the run lands within {RUN_TIMEOUT:?}");
     assert!(said.iter().any(|s| s.contains("Projection updated")), "the new result is announced: {said:?}");
     let after = total_tax(&screen);
     assert!(after > before, "a higher rate takes more tax: {before} then {after}");
@@ -146,15 +148,16 @@ fn rate(screen: &Rc<RefCell<ProjectionScreen>>) -> Option<serde_json::Value> {
 /// Draws frames until the screen's run lands, collecting what was announced and each scenario value the screen showed.
 fn until_landed(window: &mut Fixture, screen: &Rc<RefCell<ProjectionScreen>>) -> (Vec<String>, Vec<serde_json::Value>) {
     let (mut said, mut shown) = (take_output(window.ctx()).announcements, Vec::new());
-    for _ in 0..1000 {
+    let landed = wait_until(RUN_TIMEOUT, || {
         if !screen.borrow().running() {
-            break;
+            return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
         window.frame(vec![]);
         said.extend(take_output(window.ctx()).announcements);
         shown.extend(rate(screen));
-    }
+        false
+    });
+    assert!(landed, "the run lands within {RUN_TIMEOUT:?}");
     (said, shown)
 }
 

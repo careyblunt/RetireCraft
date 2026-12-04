@@ -2,6 +2,7 @@
 //! a screen reader reach in it (C9, rule 21).
 
 use crate::uk::{self, scrolled};
+use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -127,19 +128,25 @@ fn a_finished_run_is_announced() {
         s.set_paths(50);
         s
     }));
+    // The run finishes before the window's first frame, whose layout is still being measured: the frame that takes
+    // the run says it all the same (#205).
+    let finished = wait_until(RUN_TIMEOUT, || !screen.borrow().working());
+    assert!(finished, "the run finishes within {RUN_TIMEOUT:?}");
     let shown = screen.clone();
     let mut window = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
     window.window(vec2(1280.0, 1400.0));
     let mut said = Vec::new();
-    for _ in 0..1000 {
+    let landed = wait_until(RUN_TIMEOUT, || {
         window.frame(vec![]);
         said.extend(take_output(window.ctx()).announcements);
-        if !screen.borrow().running() && screen.borrow().runs() > 0 {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    assert!(said.iter().any(|s| s.starts_with("Simulated paths finished")), "{said:?}");
+        !screen.borrow().running() && screen.borrow().runs() > 0
+    });
+    assert!(landed, "the run is taken within {RUN_TIMEOUT:?}");
+    // A frame after the one that took the run says nothing more of it.
+    window.frame(vec![]);
+    said.extend(take_output(window.ctx()).announcements);
+    let announced = said.iter().filter(|s| s.starts_with("Simulated paths finished")).count();
+    assert_eq!(announced, 1, "the finished run is announced, once: {said:?}");
 }
 
 #[test]
@@ -165,12 +172,8 @@ fn shell() -> std::io::Result<(tempfile::TempDir, ShellModel)> {
 
 /// Waits until the shell's Uncertainty run has finished, without taking it.
 fn finish(model: &mut ShellModel) {
-    for _ in 0..6000 {
-        if model.uncertainty().is_some_and(|s| !s.working()) {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
+    let finished = wait_until(RUN_TIMEOUT, || model.uncertainty().is_some_and(|s| !s.working()));
+    assert!(finished, "the Uncertainty run finishes within {RUN_TIMEOUT:?}");
 }
 
 #[test]

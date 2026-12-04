@@ -1,6 +1,6 @@
 //! The window: what it says, what a keyboard reaches and what a screen reader hears (docs/07 §11.1, §11.5; rules 15, 21).
 
-use crate::region_guard;
+use crate::{RUN_TIMEOUT, region_guard, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -167,13 +167,13 @@ fn the_sample_opens_on_overview_with_the_projection() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
     // The projection runs on its own thread while the window keeps drawing.
-    for _ in 0..600 {
+    wait_until(RUN_TIMEOUT, || {
         if !window.tree().with_role(Role::Node(AccessRole::Image)).is_empty() {
-            break;
+            return true;
         }
-        std::thread::sleep(std::time::Duration::from_millis(10));
         window.idle(1);
-    }
+        false
+    });
     let images = window.tree().with_role(Role::Node(AccessRole::Image));
     assert!(!images.is_empty(), "Overview shows the projection's chart");
     assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");
