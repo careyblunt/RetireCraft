@@ -122,3 +122,59 @@ fn a_milestone_label_is_listed_as_key_arguments_and_english_text() {
     assert!(label["text"].as_str().unwrap().contains(&iso), "{label}");
     assert!(!label["text"].as_str().unwrap().contains('{'), "{label}");
 }
+
+fn england() -> Session {
+    let session = Session::without_store();
+    session.hold(sample::household_of(sample::UK_ENGLAND_COUPLE).unwrap()).unwrap();
+    session
+}
+
+fn new_entitlements() -> [serde_json::Value; 2] {
+    [
+        json!({"id": "sp-extra", "owner": "ellis", "name": "Extra State Pension", "kind": "uk.state_pension",
+               "pack": {"basis": "forecast", "weekly_forecast": 100.0}}),
+        json!({"id": "db-extra", "owner": "ellis", "name": "Scheme pension", "kind": "uk.defined_benefit",
+               "pack": {"annual_pension": 6000.0, "normal_pension_age": 65, "revaluation": "prices",
+                        "indexation": "prices"}}),
+    ]
+}
+
+#[test]
+fn adding_uk_entitlements_with_a_policy_gives_every_scenario_that_policy() {
+    let session = england();
+    let id = sample::UK_ENGLAND_COUPLE;
+    let [sp, db] = new_entitlements();
+    let policies = [json!({"pack": {"uprating": "prices"}}), json!({"pack": {"lump_sum": "none"}})];
+    for (entitlement, policy) in [sp, db].into_iter().zip(policies.clone()) {
+        let args = json!({"household": id, "entitlement": entitlement, "policy": policy});
+        call(&session, "add_entitlement", args).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let held = session.household(id).unwrap();
+    assert!(!held.scenarios.is_empty());
+    for scenario in &held.scenarios {
+        for (entitlement, policy) in ["sp-extra", "db-extra"].into_iter().zip(&policies) {
+            let given = scenario.entitlements.get(entitlement).unwrap();
+            assert_eq!(given.pack.0, policy["pack"], "{} {entitlement}", scenario.id);
+        }
+    }
+}
+
+#[test]
+fn adding_a_uk_entitlement_without_a_policy_is_refused_naming_the_missing_field() {
+    let session = england();
+    let [sp, db] = new_entitlements();
+    for (entitlement, field) in [(sp, "uprating"), (db, "lump_sum")] {
+        let args = json!({"household": sample::UK_ENGLAND_COUPLE, "entitlement": entitlement});
+        let error = call(&session, "add_entitlement", args).unwrap_err().to_string();
+        assert!(error.contains(field), "{error}");
+    }
+}
+
+#[test]
+fn an_entitlement_policy_with_an_unknown_field_is_refused() {
+    let session = england();
+    let [sp, _] = new_entitlements();
+    let policy = json!({"pack": {"uprating": "prices"}, "claim_age": 67});
+    let args = json!({"household": sample::UK_ENGLAND_COUPLE, "entitlement": sp, "policy": policy});
+    assert!(call(&session, "add_entitlement", args).is_err());
+}

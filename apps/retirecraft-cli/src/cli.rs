@@ -406,6 +406,9 @@ pub enum EntitlementCommand {
         /// The entitlement as stored: JSON, or `@file`.
         #[arg(value_name = "ENTITLEMENT", value_parser = json_parser())]
         entitlement: JsonArg,
+        /// The entitlement's policy in each scenario (`pack`: the kind's decision fields): JSON, or `@file`.
+        #[arg(long, value_name = "JSON", value_parser = json_parser())]
+        policy: Option<JsonArg>,
     },
     /// Replace the entitlement with the same id.
     Update {

@@ -1,0 +1,1 @@
+- **ops: `add_entitlement` takes an optional `policy` (#198).** The Orchestrator's ruling (R22) lets `add_entitlement` carry the entitlement's decision fields, as `add_person` carries its policy, and gives them to every scenario; without it the pack still refuses a missing required field. `retirecraft entitlement add` has `--policy`, and docs/07 §9.3 lists it.
