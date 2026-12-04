@@ -554,12 +554,19 @@ impl HomeDebtsModel {
         }
     }
 
+    /// Shows why a draft or a removal was not sent, and announces it, since nothing else does: the shell toasts only a
+    /// refusal of an operation it was sent (rule 21).
+    fn refuse(&mut self, why: String) {
+        self.said.push(why.clone());
+        self.problem = Some(why);
+    }
+
     fn add_property(&mut self, shell: &mut ShellModel) {
         let (Some(NewItem::Property(draft)), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else {
             return;
         };
         if draft.name.trim().is_empty() {
-            self.problem = Some(tr("Give the property a name.").to_owned());
+            self.refuse(tr("Give the property a name.").to_owned());
             return;
         }
         let (planned, _) = reading.household.planned_ids();
@@ -591,14 +598,14 @@ impl HomeDebtsModel {
     fn add_debt(&mut self, shell: &mut ShellModel) {
         let (Some(NewItem::Debt(draft)), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else { return };
         if draft.name.trim().is_empty() {
-            self.problem = Some(tr("Give the debt a name.").to_owned());
+            self.refuse(tr("Give the debt a name.").to_owned());
             return;
         }
         let repayment = match draft.repayment {
             RepaymentKind::Payment => match draft.monthly {
                 Some(monthly) => Repayment::Payment { monthly },
                 None => {
-                    self.problem = Some(tr("Type the monthly payment.").to_owned());
+                    self.refuse(tr("Type the monthly payment.").to_owned());
                     return;
                 }
             },
@@ -639,7 +646,7 @@ impl HomeDebtsModel {
         let household = self.household();
         let draft = self.amount_draft();
         let Some(amount) = draft.amount else {
-            self.problem = Some(tr("Type the amount to record.").to_owned());
+            self.refuse(tr("Type the amount to record.").to_owned());
             return;
         };
         let text = money(self.currency(), amount, Style::Full);
@@ -694,7 +701,7 @@ impl HomeDebtsModel {
                 self.problem = None;
             }
             Err(error) => {
-                self.problem = Some(trf(
+                self.refuse(trf(
                     "{name} can't be removed: {message} ({code})",
                     &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
                 ));

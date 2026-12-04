@@ -108,7 +108,7 @@ fn a_later_retirement_moves_the_end_of_pay_later() {
 }
 
 #[test]
-fn an_income_without_its_yearly_amount_is_not_added_and_the_screen_says_why() {
+fn an_income_without_its_yearly_amount_is_not_added_and_the_screen_says_and_announces_why() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
     let before = model.streams().len();
@@ -118,8 +118,12 @@ fn an_income_without_its_yearly_amount_is_not_added_and_the_screen_says_why() {
     draft.name = "Rent".to_owned();
     draft.amount = None;
     model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Stream(draft.clone())));
+    model.take_said();
     model.apply(&mut shell, IncomeIntent::Add);
-    assert!(model.problem().is_some(), "the screen says why");
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.is_some(), "the screen says why");
+    let said = model.take_said();
+    assert!(problem.is_some_and(|p| said.contains(&p)), "and announces it: {said:?}");
     assert_eq!(shell.generation(), generation, "nothing was committed");
     assert!(model.new_item().is_some(), "the form stays open");
 
@@ -447,8 +451,12 @@ fn an_income_that_ends_before_it_starts_draws_no_bar_and_the_screen_says_so() {
     let mut stream = model.streams().first().map(|s| (*s).clone()).expect("an income");
     stream.start = Boundary::PlanStart;
     stream.end = Boundary::Date(Month { year: 2001, month: 1 });
+    model.take_said();
     model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
-    assert!(model.problem().is_some_and(|p| p.contains(&stream.name)), "said after the change: {:?}", model.problem());
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.as_ref().is_some_and(|p| p.contains(&stream.name)), "said after the change: {problem:?}");
+    let said = model.take_said();
+    assert!(problem.is_some_and(|p| said.contains(&p)), "and announced: {said:?}");
     model.refresh(&mut shell);
     assert_eq!(find_span(&model.timeline_rows(), &stream.name, "Paid"), None, "no bar is drawn");
     let words = model.undated();

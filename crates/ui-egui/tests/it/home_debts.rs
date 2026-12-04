@@ -106,6 +106,27 @@ fn recording_a_value_changes_the_value_series() {
 }
 
 #[test]
+fn a_debt_paid_monthly_without_its_payment_is_not_added_and_the_screen_says_and_announces_why() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let generation = shell.generation();
+    model.apply(&mut shell, HomeDebtsIntent::OpenAddDebt);
+    let Some(NewItem::Debt(mut draft)) = model.new_item().cloned() else { panic!("the debt form opens") };
+    draft.name = "Car loan".to_owned();
+    draft.repayment = RepaymentKind::Payment;
+    draft.monthly = None;
+    model.apply(&mut shell, HomeDebtsIntent::EditNewDebt(draft));
+    model.take_said();
+    model.apply(&mut shell, HomeDebtsIntent::AddDebt);
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.is_some(), "the screen says why");
+    let said = model.take_said();
+    assert!(problem.is_some_and(|p| said.contains(&p)), "and announces it: {said:?}");
+    assert_eq!(shell.generation(), generation, "nothing was committed");
+    assert!(model.new_item().is_some(), "the form stays open");
+}
+
+#[test]
 fn removing_a_debt_previews_first_and_only_the_confirm_removes_it() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);

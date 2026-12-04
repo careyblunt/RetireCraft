@@ -104,16 +104,38 @@ fn adding_an_account_lists_it_and_it_is_unsaved() {
 }
 
 #[test]
-fn an_account_without_a_name_is_not_added_and_the_screen_says_why() {
+fn an_account_without_a_name_is_not_added_and_the_screen_says_and_announces_why() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&shell);
     let before = names(&model);
     model.apply(&mut shell, AccountsIntent::OpenAdd);
+    model.take_said();
     model.apply(&mut shell, AccountsIntent::Add);
-    assert!(model.problem().is_some());
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.is_some(), "the screen says why");
+    let said = model.take_said();
+    assert!(problem.is_some_and(|p| said.contains(&p)), "and announces it: {said:?}");
     model.refresh(&shell);
     assert_eq!(names(&model), before);
     assert!(!shell.unsaved());
+}
+
+#[test]
+fn an_edit_the_household_refuses_is_toasted_by_the_shell_and_not_announced_again_by_the_screen() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&shell);
+    let pension = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").cloned().expect("a workplace pension");
+    // An ISA has no relief method: the pension's pack facts don't fit the new kind, so the commit is refused.
+    let mut changed = pension;
+    changed.kind = "uk.isa".to_owned();
+    model.take_said();
+    shell.take_toasts();
+    model.apply(&mut shell, AccountsIntent::Update(changed));
+    let toasts = shell.take_toasts();
+    assert!(toasts.len() == 1 && toasts[0].kind == ToastKind::Error, "the shell toasts it once: {toasts:?}");
+    assert!(model.problem().is_some(), "the screen says why");
+    assert!(model.take_said().is_empty(), "and does not announce it a second time");
+    assert!(!shell.unsaved(), "nothing changed");
 }
 
 #[test]
