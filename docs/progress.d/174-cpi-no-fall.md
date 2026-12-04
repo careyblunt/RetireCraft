@@ -1,0 +1,1 @@
+- **UK pack: allowances and limits no longer fall when CPI falls (#174).** The personal allowance, basic rate limit and starting rate limit for savings are indexed only in a year when prices rose (ITA 2007 s.57(2), s.21(1)); after a fall they stay, and the next rise steps from the unchanged amount. uk.md §2.12 records the rule. No built-in figure changed, so no revision bump.
