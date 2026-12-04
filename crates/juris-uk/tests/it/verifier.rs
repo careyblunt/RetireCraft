@@ -47,8 +47,9 @@ fn gov_uk_starting_rate_example_leaves_two_hundred_pounds_of_interest_untaxed() 
 #[test]
 fn gov_uk_savings_allowance_example_taxes_three_hundred_pounds_at_twenty_percent() {
     // Same page [S69]: a basic-rate taxpayer with £1,300 of interest pays nothing on the first
-    // £1,000 and 20% on £300: £60. With £30,000 of wages the starting rate is used up (£17,430 of
-    // other taxable income is above £5,000) and taxable income £18,730 stays basic rate. Wages:
+    // £1,000 and 20% on £300: £60. The page gives no wages; £30,000 is chosen here. With it the
+    // starting rate is used up (£17,430 of other taxable income is above £5,000) and taxable
+    // income £18,730 stays basic rate. Wages:
     // £17,430 × 20% = £3,486; total £3,546.
     let wages = tax_one("eng", &[(Character::Earnings, 30_000.0)]).unwrap().total;
     let both = tax_one("eng", &[(Character::Earnings, 30_000.0), (Character::Interest, 1_300.0)]).unwrap().total;
@@ -68,8 +69,9 @@ fn gov_uk_dividend_example_for_2026_27() {
 
 #[test]
 fn a_scottish_taxpayer_s_savings_and_dividends_use_the_uk_bands_appendix_e_case_3() {
-    // docs/07 Appendix E case 3; uk.md §2.9 (ITA 2007 s.11A, s.12B(8)(a)(iv), s.16). £45,000 of
-    // earnings, £2,000 of interest, £3,000 of dividends, a Scottish taxpayer.
+    // A case chosen for docs/07 Appendix E case 3, which gives no figures: the inputs are ours and
+    // the expected value is the arithmetic shown. uk.md §2.9 (ITA 2007 s.11A, s.12B(8)(a)(iv),
+    // s.16). £45,000 of earnings, £2,000 of interest, £3,000 of dividends, a Scottish taxpayer.
     // Earnings: taxable £32,430 at Scottish rates. £3,967 × 19% = £753.73; £12,989 × 20% =
     // £2,597.80; £14,136 × 21% = £2,968.56; £1,338 × 42% = £561.96. £6,882.05.
     // Savings sit at £32,430–£34,430 of taxable income, past the £5,000 starting rate. Total taxable
