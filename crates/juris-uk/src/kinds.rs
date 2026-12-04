@@ -189,6 +189,32 @@ fn access_method_field() -> FieldSpec {
     }
 }
 
+/// `annuity_fall` on a workplace pension or SIPP: how far a price-linked annuity bought from it
+/// may fall, which decides whether buying it triggers the MPAA (uk.md §3.6).
+pub const ANNUITY_FALL: &str = "annuity_fall";
+
+/// How far the contract of a price-linked annuity lets its income fall (uk.md §3.6): a scenario
+/// fact, since the annuity is a scenario decision.
+fn annuity_fall_field() -> FieldSpec {
+    FieldSpec {
+        help_key: Some(
+            "For an annuity bought from this pension that rises with prices. One whose income can fall by more \
+             than the retail prices index starts the money purchase annual allowance. If you don't say, the plan \
+             assumes it can.",
+        ),
+        ..field(
+            ANNUITY_FALL,
+            "How far a price-linked annuity can fall",
+            choice(&[
+                ("never", "Never falls (a floor of 0%)"),
+                ("within_rpi", "Linked to the retail prices index, or never falling by more than it does"),
+                ("beyond_rpi", "By more than the retail prices index, such as CPI with no floor"),
+            ]),
+            false,
+        )
+    }
+}
+
 /// The account kinds (uk.md §16.1 table; docs/07 Appendix C "Kinds and their rules").
 pub fn kind_specs() -> Vec<KindSpec> {
     let kind = |id: &str, role, label_key, fields: Vec<FieldSpec>, policy: Vec<FieldSpec>| KindSpec {
@@ -204,11 +230,17 @@ pub fn kind_specs() -> Vec<KindSpec> {
             Role::PreTaxPension,
             "Workplace pension",
             vec![relief_field(), crystallised_field()],
-            vec![access_method_field()],
+            vec![access_method_field(), annuity_fall_field()],
         ),
         // uk.md §5.1: net pay is described only for an employer's occupational scheme, so a SIPP
         // takes relief at source and has no relief field.
-        kind(SIPP, Role::PreTaxPension, "SIPP", vec![crystallised_field()], vec![access_method_field()]),
+        kind(
+            SIPP,
+            Role::PreTaxPension,
+            "SIPP",
+            vec![crystallised_field()],
+            vec![access_method_field(), annuity_fall_field()],
+        ),
         kind(
             BENEFICIARY_DRAWDOWN,
             Role::PreTaxPension,

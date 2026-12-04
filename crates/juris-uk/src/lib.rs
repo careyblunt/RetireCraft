@@ -25,7 +25,7 @@ pub mod targets;
 use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule};
 use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::plan::{Plan, PlanAccount};
-use retirecraft_core::model::policy::ConversionRule;
+use retirecraft_core::model::policy::{ConversionRule, Escalation};
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
 use retirecraft_core::model::stream::{StreamBoundary, Who};
 use retirecraft_core::{Character, PropertyUse, YearMonth};
@@ -40,8 +40,8 @@ use crate::data::{check, issue};
 use crate::figures::BUILT_IN_YEAR;
 pub use crate::figures::{PACK_ID, UkFigures};
 use crate::kinds::{
-    DC_WORKPLACE, DEFINED_BENEFIT, DIVIDEND_YIELD, GIA, INTEREST_YIELD, LIFETIME_ALLOWANCE_USED, LIFETIME_ISA,
-    MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
+    ANNUITY_FALL, DC_WORKPLACE, DEFINED_BENEFIT, DIVIDEND_YIELD, GIA, INTEREST_YIELD, LIFETIME_ALLOWANCE_USED,
+    LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
 };
 use crate::milestones::{FISCAL, MIN_PENSION_AGE};
 use crate::pensions::Method;
@@ -173,12 +173,19 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
             let crystallised = number(&a.account.pack, "crystallised").unwrap_or(0.0).max(0.0);
             let drawdown_share =
                 if balance > 0.0 && balance.is_finite() { (crystallised / balance).clamp(0.0, 1.0) } else { 0.0 };
-            // uk.md §3.6, §3.7: an annuity that can fall in payment triggers the MPAA.
-            let annuity_can_decrease =
-                plan.annuities.iter().any(|e| e.from == a.account.id && pensions::can_decrease(e.escalation));
-            (a.account.id.clone(), PensionAccount { method, drawdown_share, annuity_can_decrease })
+            // uk.md §3.6, §3.7: an annuity that can fall beyond what SI 2006/568 reg 2 allows
+            // triggers the MPAA.
+            let fall = annuity_fall(a);
+            let annuity_triggers_mpaa =
+                plan.annuities.iter().any(|e| e.from == a.account.id && pensions::triggers_mpaa(e.escalation, fall));
+            (a.account.id.clone(), PensionAccount { method, drawdown_share, annuity_triggers_mpaa })
         })
         .collect()
+}
+
+/// How far a price-linked annuity bought from the pension can fall, where entered (uk.md §3.6).
+fn annuity_fall(a: &PlanAccount) -> Option<pensions::PriceFall> {
+    a.policy.pack.0.get(ANNUITY_FALL).and_then(Value::as_str).and_then(pensions::PriceFall::from_code)
 }
 
 /// What each general investment account pays out, from the scenario's yields; one not entered is
@@ -491,19 +498,23 @@ impl UkPack {
             out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
         }
         // uk.md §3.6: the purchase hook is not told which annuity it prices, so an account that funds
-        // several, some of which can fall in payment, treats every purchase from it as triggering
-        // the MPAA.
+        // several, some of which trigger the MPAA, treats every purchase from it as triggering it.
+        // A price-linked annuity whose fall isn't entered is taken to trigger it (AGENTS.md rule 15),
+        // and the pack says so.
         for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
-            let from: Vec<bool> = plan
-                .annuities
-                .iter()
-                .filter(|e| e.from == a.account.id)
-                .map(|e| pensions::can_decrease(e.escalation))
-                .collect();
+            let fall = annuity_fall(a);
+            let bought: Vec<_> = plan.annuities.iter().filter(|e| e.from == a.account.id).collect();
+            let from: Vec<bool> = bought.iter().map(|e| pensions::triggers_mpaa(e.escalation, fall)).collect();
             if from.contains(&true) && from.contains(&false) {
                 out.push(Warning {
                     account: Some(a.account.id.clone()),
                     ..warning("uk.annuity_mpaa_assumed", Some(a.account.owner.clone()), json!({}))
+                });
+            }
+            if fall.is_none() && bought.iter().any(|e| e.escalation == Escalation::Inflation) {
+                out.push(Warning {
+                    account: Some(a.account.id.clone()),
+                    ..warning("uk.annuity_fall_not_entered", Some(a.account.owner.clone()), json!({}))
                 });
             }
         }

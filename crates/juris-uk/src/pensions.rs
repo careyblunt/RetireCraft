@@ -175,14 +175,42 @@ pub fn buy_annuity(
     Purchase { tax_free, premium: a - tax_free }
 }
 
-/// Whether the annuity's income can fall in payment, which makes buying it a first flexible access
-/// (uk.md §3.6, §3.7). Level and rising payments cannot; so a fixed rate of 0 or more does not
-/// trigger. A negative fixed rate falls. A price-linked annuity does not trigger (§9 Q10, decided;
-/// the Verifier confirms it against SI 2006/568).
-pub fn can_decrease(escalation: Escalation) -> bool {
+/// How far the contract of a price-linked annuity lets its income fall (uk.md §3.6): the account's
+/// `annuity_fall` fact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PriceFall {
+    /// Never falls: a floor of 0%.
+    Never,
+    /// Falls only in line with the retail prices index, or by no more than it falls.
+    WithinRpi,
+    /// Can fall by more than the retail prices index, such as CPI with no floor.
+    BeyondRpi,
+}
+
+impl PriceFall {
+    /// The fact's code, as entered; `None` for a code the schema doesn't have.
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "never" => Some(Self::Never),
+            "within_rpi" => Some(Self::WithinRpi),
+            "beyond_rpi" => Some(Self::BeyondRpi),
+            _ => None,
+        }
+    }
+}
+
+/// Whether buying the annuity is a first flexible access (uk.md §3.6, §3.7): FA 2004 s.227G(7)–(8)
+/// makes it one when the contract lets the income decrease other than as SI 2006/568 reg 2 allows,
+/// which is in line with the retail prices index or by no more than it. Level and rising payments
+/// cannot decrease, so a fixed rate of 0 or more does not trigger; a negative fixed rate falls
+/// whatever prices do, so it does. A price-linked annuity triggers unless `fall` says it never
+/// falls or falls no more than RPI; with `fall` not entered it is taken to trigger, as the
+/// projection moves it with prices with no floor (uk.md §3.6).
+pub fn triggers_mpaa(escalation: Escalation, fall: Option<PriceFall>) -> bool {
     match escalation {
-        Escalation::Level | Escalation::Inflation => false,
+        Escalation::Level => false,
         Escalation::Fixed(rate) => rate < 0.0,
+        Escalation::Inflation => !matches!(fall, Some(PriceFall::Never | PriceFall::WithinRpi)),
     }
 }
 

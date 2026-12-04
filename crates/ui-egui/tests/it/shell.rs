@@ -324,7 +324,8 @@ fn labels(fixture: &Fixture) -> Vec<String> {
 
 #[test]
 fn every_control_has_a_name_and_role_and_the_runtime_finds_nothing_wrong() {
-    let (mut window, shell) = window(View::Uncertainty);
+    // A view that is not built yet: Uncertainty, which this test used, is built now (#155).
+    let (mut window, shell) = window(View::CashFlow);
     shell.borrow_mut().model.apply(Intent::SetPanel(true));
     window.idle(3);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());

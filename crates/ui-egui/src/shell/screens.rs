@@ -9,7 +9,7 @@ pub enum View {
     /// The household list, the sample households and create.
     #[default]
     Start,
-    /// Overview: the projection screen until the Overview issue replaces it.
+    /// Overview: the success gauge, the net-worth fan, key dates, top warnings and the assumptions used.
     Overview,
     /// Uncertainty: Monte Carlo, back-tests and stress tests.
     Uncertainty,
@@ -191,9 +191,9 @@ impl View {
         Destination::ALL.into_iter().find(|destination| destination.views().contains(&self))
     }
 
-    /// Whether the view is built: Start; Overview, which shows the projection screen; Accounts; and Home and debts.
-    /// Every other view says that it is not built yet (AGENTS.md rule 15).
+    /// Whether the view is built: Start; Overview; Uncertainty; Accounts; and Home and debts. Every other view says that
+    /// it is not built yet (AGENTS.md rule 15).
     pub fn built(self) -> bool {
-        matches!(self, View::Start | View::Overview | View::Accounts | View::HomeAndDebts)
+        matches!(self, View::Start | View::Overview | View::Uncertainty | View::Accounts | View::HomeAndDebts)
     }
 }

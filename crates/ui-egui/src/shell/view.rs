@@ -516,7 +516,19 @@ impl Shell {
                 drawn.intents.extend(start.intents);
             }
             View::Overview => {
+                // "Show all warnings (n)" says the panel's count, which takes in the Uncertainty run too.
+                let count = self.model.warning_count();
                 if let Some(screen) = self.model.projection() {
+                    screen.set_panel_count(count);
+                    Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
+                    // "Show all warnings" on the Overview opens the panel.
+                    if screen.take_panel_request() {
+                        drawn.intents.push(Intent::SetPanel(true));
+                    }
+                }
+            }
+            View::Uncertainty => {
+                if let Some(screen) = self.model.uncertainty() {
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
                 }
             }
@@ -590,10 +602,7 @@ impl Shell {
     /// and data until gap 34's sentences exist.
     fn panel(&mut self, ui: &mut Ui) {
         let groups: Option<Vec<(String, Vec<String>)>> = self.model.current_warnings().map(|groups| {
-            groups
-                .into_iter()
-                .map(|(group, warnings)| (group.title(), warnings.iter().map(|w| w.text()).collect()))
-                .collect()
+            groups.into_iter().map(|(title, warnings)| (title, warnings.iter().map(|w| w.text()).collect())).collect()
         });
         // Kept until the panel's real run has drawn: a slot sized by its content is measured first.
         let take_focus = self.keep.focus_panel;
