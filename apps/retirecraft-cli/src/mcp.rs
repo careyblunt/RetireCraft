@@ -14,10 +14,10 @@
 //! - **Destructive tools** (§9.4, [`token::is_destructive`]) preview without `confirm: true` and add a
 //!   `preview_token`; a call with that token, or with `confirm: true`, applies the change. The token is unkeyed: it
 //!   checks that the change and what it read are what the preview showed, and is no proof the user saw the preview.
-//! - **Paths** (§9.4, AGENTS.md rule 18). The one agent path an operation takes, `import_history`'s `path`, is opened
-//!   here through [`Confined`] and its text handed to the operation as `csv`, so the operation never opens an agent's
-//!   path. The data folder is `--data-dir`, chosen by whoever starts the server. The server starts no child process
-//!   (RFC-0015 §3).
+//! - **Paths** (§9.4, AGENTS.md rule 18). The agent paths a tool takes, `import_history`'s `path` and
+//!   `check_figures`' `path` (#135), are opened here through [`Confined`] and their text handed to the operation, as
+//!   `csv` and as `file` with the file's name, so the operation never opens an agent's path. The data folder is
+//!   `--data-dir`, chosen by whoever starts the server. The server starts no child process (RFC-0015 §3).
 
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -110,6 +110,9 @@ const NO_CANCEL_NOTE: &str = "Over MCP a run can't be cancelled once it has star
 const IMPORT_NOTE: &str =
     "`path` is read only inside the automation roots; a relative path is taken from the first write root.";
 
+/// What `check_figures`' description adds: over MCP it also takes a confined `path`.
+const CHECK_NOTE: &str = "Over MCP a figures file can be given by `path` instead of `file`: it is read only inside the automation roots; a relative path is taken from the first write root.";
+
 /// The tools RetireCraft serves: one per operation, over one session.
 #[derive(Debug)]
 pub struct RetireTools {
@@ -188,6 +191,10 @@ impl RetireTools {
             let args = self.import_args(args)?;
             return Ok(retirecraft_ops::call(&session, name, args)?);
         }
+        if name == retirecraft_ops::figures::CHECK_FIGURES {
+            let args = self.check_args(args)?;
+            return Ok(retirecraft_ops::call(&session, name, args)?);
+        }
         if token::is_destructive(name) {
             return destructive(&session, name, args);
         }
@@ -214,13 +221,40 @@ impl RetireTools {
         Ok(Value::Object(map))
     }
 
-    /// The text of the file at `path`, opened through the confinement, with the household reader's cap (§9.2).
-    fn read_text(&self, path: &Path) -> Result<String, CliError> {
-        let file = self.confined.open_read(path).map_err(|refusal| self.unreadable(path, refusal))?;
+    /// `check_figures`' arguments with the figures file at `path` read through the confinement and given as `file`, its
+    /// name and text, so the operation never receives a path (#135). Arguments without `path` go to the operation as
+    /// they are; `path` with `file` is refused.
+    fn check_args(&self, args: &Value) -> Result<Value, CliError> {
+        let given = |key: &str| args.get(key).filter(|v| !v.is_null());
+        let Some(path) = given("path") else { return Ok(without(args, "path")) };
+        let Value::String(path) = path else {
+            return Err(CliError::Usage("`path` is the figures file's path, as text".to_owned()));
+        };
+        if given("file").is_some() {
+            return Err(CliError::Usage("give `path` or `file`, not both".to_owned()));
+        }
+        let path = Path::new(path);
+        let file = crate::request::figures_file(path, self.read_bytes(path, OpError::Store)?)?;
+        let mut map: Map<String, Value> = args.as_object().cloned().unwrap_or_default();
+        map.remove("path");
+        map.insert("file".to_owned(), file);
+        Ok(Value::Object(map))
+    }
+
+    /// The bytes of the file at `path`, opened through the confinement, at most one over the household reader's cap
+    /// (§9.2). A path that is not a file is refused as `not_a_file` makes it.
+    fn read_bytes(&self, path: &Path, not_a_file: fn(StoreError) -> OpError) -> Result<Vec<u8>, CliError> {
+        let file = self.confined.open_read(path).map_err(|refusal| self.unreadable(path, refusal, not_a_file))?;
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
             .map_err(|source| OpError::Store(StoreError::Io { path: path.to_path_buf(), source }))?;
+        Ok(bytes)
+    }
+
+    /// The text of the file at `path`, opened through the confinement, with the household reader's cap (§9.2).
+    fn read_text(&self, path: &Path) -> Result<String, CliError> {
+        let bytes = self.read_bytes(path, OpError::BadImport)?;
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_FILE_BYTES {
             let too_large = StoreError::TooLarge { path: path.to_path_buf(), limit: MAX_FILE_BYTES };
             return Err(OpError::BadImport(too_large).into());
@@ -237,14 +271,14 @@ impl RetireTools {
     }
 
     /// Why the file at `path` can't be read, with the code `retirecraft-cli call import_history` gives for the same
-    /// case: a path the roots refuse, or a hard link, is `path_refused` (§9.4); a folder or other non-file is
-    /// `import_invalid`, as the store's `NotRegular`; a missing file or another I/O failure is `store`. Each names the
-    /// agent's path.
-    fn unreadable(&self, path: &Path, refusal: Refusal) -> CliError {
+    /// case: a path the roots refuse, or a hard link, is `path_refused` (§9.4); a folder or other non-file is the
+    /// store's `NotRegular` as `not_a_file` gives it (`import_invalid` for an import); a missing file or another I/O
+    /// failure is `store`. Each names the agent's path.
+    fn unreadable(&self, path: &Path, refusal: Refusal, not_a_file: fn(StoreError) -> OpError) -> CliError {
         let path_buf = path.to_path_buf();
         match refusal {
             Refusal::Roots(_) | Refusal::HardLink { .. } => self.refused(path, Access::Read, &refusal),
-            Refusal::NotAFile { .. } => OpError::BadImport(StoreError::NotRegular { path: path_buf }).into(),
+            Refusal::NotAFile { .. } => not_a_file(StoreError::NotRegular { path: path_buf }).into(),
             Refusal::Io { source, .. } => OpError::Store(StoreError::Io { path: path_buf, source }).into(),
         }
     }
@@ -326,6 +360,9 @@ fn definition(op: &retirecraft_ops::Op) -> Value {
     if name == retirecraft_ops::import::IMPORT_HISTORY {
         add(IMPORT_NOTE);
     }
+    if name == retirecraft_ops::figures::CHECK_FIGURES {
+        add(CHECK_NOTE);
+    }
     // Each fact once: the registry's text for a removal already says it is destructive and to ask the user.
     if destructive {
         add(if op.description.contains("Destructive") { TOKEN_NOTE } else { DESTRUCTIVE_NOTE });
@@ -336,6 +373,17 @@ fn definition(op: &retirecraft_ops::Op) -> Value {
         add(UNSAVED_NOTE);
     }
     let mut schema = (op.schema)();
+    if name == retirecraft_ops::figures::CHECK_FIGURES
+        && let Some(Value::Object(properties)) = schema.get_mut("properties")
+    {
+        properties.insert(
+            "path".to_owned(),
+            json!({
+                "type": "string",
+                "description": "A figures file to check, by its path inside the automation roots: read here and given to the operation as `file`. Give this or `file`, not both."
+            }),
+        );
+    }
     if destructive && let Some(Value::Object(properties)) = schema.get_mut("properties") {
         properties.insert(
             token::TOKEN_KEY.to_owned(),

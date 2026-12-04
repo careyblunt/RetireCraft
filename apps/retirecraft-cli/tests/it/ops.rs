@@ -359,3 +359,34 @@ fn a_household_file_that_does_not_read_can_be_restored_with_a_token_from_another
     assert_ne!(restored, saved, "the snapshot from before the rename");
     assert!(String::from_utf8(restored).unwrap().contains("id: flat-sample"), "the file reads again");
 }
+
+/// A figures file under `fixtures/figures`.
+fn figures_fixture(name: &str) -> String {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/figures").join(name).to_str().unwrap().to_owned()
+}
+
+#[test]
+fn figures_check_reads_a_file_and_names_it_in_what_it_finds() {
+    let root = sample_root();
+    let before = tree(root.path());
+    // Named `<pack>-<year>.yaml`, so its name gives the pack.
+    let good = figures_fixture("flat-2026.yaml");
+    let checked = json(&run(&in_root(root.path(), &["figures", "check", &good]), b""));
+    assert_eq!(checked["pack"], "flat");
+    assert_eq!(checked["years"].as_array().unwrap().len(), 1, "{checked}");
+
+    // A value the pack refuses: the issue names the file, on stderr only.
+    let bad = figures_fixture("flat-out-of-range.yaml");
+    let refused = run(&in_root(root.path(), &["figures", "check", "--pack", "flat", &bad]), b"");
+    assert_eq!(refused.code, 1, "{}", refused.err);
+    assert!(refused.out.is_empty());
+    assert!(refused.err.starts_with("error: invalid_plan: "), "{}", refused.err);
+    assert!(refused.err.contains("flat-out-of-range.yaml"), "{}", refused.err);
+
+    // The pack the name gives is the file's: another is refused.
+    let other = run(&in_root(root.path(), &["figures", "check", "--pack", "uk", &good]), b"");
+    assert_eq!(other.code, 1, "{}", other.err);
+    assert!(other.out.is_empty());
+    assert!(other.err.starts_with("error: figures_pack_mismatch: "), "{}", other.err);
+    assert_eq!(tree(root.path()), before, "checking a file changes nothing");
+}

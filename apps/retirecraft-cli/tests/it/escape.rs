@@ -10,8 +10,8 @@
 //! to make one, a volume without short names) **fails**, with how to fix the machine: a skip is
 //! not a pass (RFC-0015 §5).
 //!
-//! Every row that reads also runs through the one MCP tool that takes a path, `import_history`
-//! (§9.4): the tool must refuse it with `path_refused` and leave the marker alone. No tool writes
+//! Every row that reads also runs through the MCP tools that take a path, `import_history` and
+//! `check_figures` (§9.4): each must refuse it with `path_refused` and leave the marker alone. No tool writes
 //! a file yet (the exports answer `not_yet`), so the write rows run against `Confined` only.
 //!
 //! Not in this table because nothing exists to run them against yet: the generic-tool, the
@@ -66,12 +66,19 @@ impl Fixture {
         Self { _base: tmp, base, read, write, outside, secret, confined, tools }
     }
 
-    /// `import_history` given `path`: refused with `path_refused`, and the marker file is unchanged.
+    /// Each tool that reads a path given `path` (`import_history`, and `check_figures`, #135): refused with
+    /// `path_refused`, and the marker file is unchanged.
     fn assert_tool_refuses(&self, path: &Path) {
-        let result = self.tools.borrow_mut().call("import_history", &json!({"path": path.to_str().unwrap()}));
-        assert_eq!(result["isError"], true, "import_history of {} was allowed: {result}", path.display());
-        assert_eq!(result["structuredContent"]["error"]["code"], "path_refused", "{result}");
-        assert_eq!(fs::read(&self.secret).unwrap(), MARKER, "the marker file changed");
+        let path_text = path.to_str().unwrap();
+        for (tool, arguments) in [
+            ("import_history", json!({"path": path_text})),
+            ("check_figures", json!({"path": path_text, "pack": "flat"})),
+        ] {
+            let result = self.tools.borrow_mut().call(tool, &arguments);
+            assert_eq!(result["isError"], true, "{tool} of {} was allowed: {result}", path.display());
+            assert_eq!(result["structuredContent"]["error"]["code"], "path_refused", "{tool}: {result}");
+            assert_eq!(fs::read(&self.secret).unwrap(), MARKER, "the marker file changed");
+        }
     }
 
     /// Each root with the access that root grants it, and the read of a write root.

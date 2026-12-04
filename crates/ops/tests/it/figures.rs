@@ -555,3 +555,91 @@ fn a_figures_file_that_cannot_be_read_is_an_error_on_undo_and_keeps_the_journal(
     assert_ne!(error.code(), "nothing_to_undo", "{error}");
     assert!(session.can_undo_redo().0, "the journal is kept");
 }
+
+/// The issues `check_figures` refuses with, or none when it accepts.
+fn check_issues(session: &Session, args: Value) -> (String, Vec<retirecraft_core::Issue>) {
+    match call(session, "check_figures", args) {
+        Ok(_) => ("ok".to_owned(), Vec::new()),
+        Err(error) => (error.code().to_owned(), error.issues().to_vec()),
+    }
+}
+
+#[test]
+fn a_figures_file_gives_the_issues_it_gives_stored_as_the_users_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let (year, id, _) = a_number(&Session::without_store(), "flat");
+    // A change the pack refuses twice over: a value out of range and a figure it does not have.
+    let bad = json!({"years": {year.to_string(): {"revisions": {id.clone(): 1}, id: -5.0, "not_a_figure": 1.0}}});
+    store.save_figures("flat", year as i32, Some(&bad)).unwrap();
+    let name = format!("flat-{year}.yaml");
+    let text = std::fs::read_to_string(dir.path().join("figures").join(&name)).unwrap();
+    let stored = check_issues(&Session::new(store), json!({"pack": "flat"}));
+    assert_eq!(stored.0, "invalid_plan");
+    assert!(stored.1.len() > 1, "{stored:?}");
+
+    // The same text as a file to check, from a session with no changes of its own, with and without `pack`.
+    let session = Session::without_store();
+    for args in
+        [json!({"file": {"name": name, "text": text}}), json!({"pack": "flat", "file": {"name": name, "text": text}})]
+    {
+        assert_eq!(check_issues(&session, args), stored);
+    }
+    // Under another name the issues are named by that name.
+    let (code, issues) = check_issues(&session, json!({"pack": "flat", "file": {"name": "mine.yaml", "text": text}}));
+    assert_eq!(code, "invalid_plan");
+    assert_eq!(issues.len(), stored.1.len());
+    assert!(issues.iter().all(|i| i.path.contains("mine.yaml")), "{issues:?}");
+}
+
+#[test]
+fn a_figures_file_that_does_not_read_is_reported_as_an_issue_naming_it() {
+    let session = Session::without_store();
+    for text in ["not: [a figures file", "years: {}\n", "schema_version: 999\nyears: {}\n"] {
+        let (code, issues) =
+            check_issues(&session, json!({"pack": "flat", "file": {"name": "broken.yaml", "text": text}}));
+        assert_eq!(code, "invalid_plan", "{text}");
+        assert!(!issues.is_empty(), "{text}");
+        assert!(issues.iter().all(|i| i.path.contains("broken.yaml")), "{text}: {issues:?}");
+    }
+}
+
+#[test]
+fn a_figures_file_is_checked_in_place_of_the_users_changes() {
+    let (year, id, _) = a_number(&Session::without_store(), "flat");
+    let built = pack("flat").unwrap().figures().built_in(year as i32).unwrap().revision;
+    let before = built - 1;
+    // The same change in a version 1 file (one revision for the year, read through the migration) and in a version 2
+    // file (a revision for each figure, #118).
+    let version_1 = format!("schema_version: 1\nyears:\n  '{year}':\n    revision: {before}\n    {id}: 1.0\n");
+    let version_2 =
+        format!("schema_version: 2\nyears:\n  '{year}':\n    revisions:\n      {id}: {before}\n    {id}: 1.0\n");
+    let session = Session::without_store();
+    let mut results = Vec::new();
+    for older in [version_1, version_2] {
+        let checked =
+            call(&session, "check_figures", json!({"pack": "flat", "file": {"name": "older.yaml", "text": older}}))
+                .unwrap();
+        assert_eq!(checked["years"][0]["tax_year"], year);
+        assert_eq!(checked["years"][0]["older"], true);
+        assert!(checked["warnings"].as_array().is_some_and(|w| !w.is_empty()), "the pack's revised warning: {checked}");
+        results.push(checked);
+    }
+    assert_eq!(results[0], results[1], "both versions say the same");
+    // The session has no changes: checking them finds none.
+    let own = call(&session, "check_figures", json!({"pack": "flat"})).unwrap();
+    assert_eq!(own["years"], json!([]));
+}
+
+#[test]
+fn a_figures_file_named_for_another_pack_or_with_no_pack_is_refused() {
+    let session = Session::without_store();
+    let file = json!({"name": "flat-2026.yaml", "text": "schema_version: 1\nyears: {}\n"});
+    let mismatch = call(&session, "check_figures", json!({"pack": "uk", "file": file})).unwrap_err();
+    assert_eq!(mismatch.code(), "figures_pack_mismatch");
+    let unnamed = json!({"name": "mine.yaml", "text": "schema_version: 1\nyears: {}\n"});
+    let no_pack = call(&session, "check_figures", json!({"file": unnamed})).unwrap_err();
+    assert_eq!(no_pack.code(), "bad_arguments");
+    let both = call(&session, "check_figures", json!({"household": sample::ID, "file": file})).unwrap_err();
+    assert_eq!(both.code(), "bad_arguments");
+}

@@ -40,6 +40,12 @@ fn seed() -> String {
         request(2, "tools/list", json!({})),
         request(3, "tools/call", json!({"name": "project", "arguments": {"path": "../../etc/passwd"}})),
         request(4, "resources/read", json!({"uri": "file:///etc/passwd"})),
+        request(
+            7,
+            "tools/call",
+            json!({"name": "check_figures", "arguments": {"file": {"name": "flat-2026.yaml", "text": "schema_version: 1\nyears:\n  '2026':\n    revision: 1\n    zero_rate_band: 5000.0\n"}}}),
+        ),
+        request(8, "tools/call", json!({"name": "check_figures", "arguments": {"pack": "flat", "path": "../flat-2026.yaml"}})),
         "[{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"prompts/list\"}]\n".to_owned(),
     ]
     .concat()

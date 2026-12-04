@@ -100,7 +100,7 @@ pub fn figures(pack: &dyn Jurisdiction, files: &[FiguresFile]) -> Result<(Figure
 }
 
 /// An issue's path inside the figures file `name`.
-fn located(name: &str, path: &str) -> String {
+pub(crate) fn located(name: &str, path: &str) -> String {
     if path.is_empty() { format!("figures/{name}") } else { format!("figures/{name}:{path}") }
 }
 

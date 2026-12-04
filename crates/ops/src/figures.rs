@@ -8,8 +8,11 @@
 //! from others.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use retirecraft_core::FigureInfo;
+use retirecraft_core::{FigureInfo, Issue, Jurisdiction};
+use retirecraft_store::format::decode_figures;
+use retirecraft_store::{FiguresFile, StoreError};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -264,13 +267,11 @@ pub fn reset_figures(session: &Session, args: Value, _: Option<&RunControl>) -> 
     Ok(with_warnings(json!({ "pack": pack_id, "tax_year": tax_year, "cleared": cleared.len() }), warnings))
 }
 
-/// What a pack's years and the user's files for it say: `(tax_year, built-in revision, the oldest revision among the
+/// What a pack's years and the figures files for it say: `(tax_year, built-in revision, the oldest revision among the
 /// year's changed figures if the year has changes)` (#118).
-fn year_rows(session: &Session, pack_id: &str) -> Result<Vec<(i32, u32, Option<u64>)>, OpError> {
-    let jurisdiction = pack(pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.to_owned()))?;
-    let files = session.figures_files(pack_id)?;
+fn year_rows(jurisdiction: &dyn Jurisdiction, files: &[FiguresFile]) -> Vec<(i32, u32, Option<u64>)> {
     let source = jurisdiction.figures();
-    Ok(source
+    source
         .built_in_years()
         .iter()
         .filter_map(|year| {
@@ -291,7 +292,7 @@ fn year_rows(session: &Session, pack_id: &str) -> Result<Vec<(i32, u32, Option<u
             let changed = files.iter().any(|f| f.tax_year == *year);
             Some((*year, built.revision, if changed { Some(stored.unwrap_or(0)) } else { None }))
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -309,7 +310,8 @@ pub fn list_figures(session: &Session, args: Value, _: Option<&RunControl>) -> R
     let OfPack { pack: pack_id, household } = parse(args)?;
     let pack_id = pack_of(session, pack_id, household)?;
     let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
-    let years: Vec<Value> = year_rows(session, &pack_id)?
+    let files = session.figures_files(&pack_id)?;
+    let years: Vec<Value> = year_rows(jurisdiction, &files)
         .into_iter()
         .map(|(year, revision, user)| {
             json!({
@@ -324,17 +326,118 @@ pub fn list_figures(session: &Session, args: Value, _: Option<&RunControl>) -> R
     Ok(json!({ "pack": pack_id, "years": years, "later_years": jurisdiction.figures().later_years() }))
 }
 
+/// A figures file to check (#135): its name, to name it by, and its text. The caller reads it; ops never opens a path.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileToCheck {
+    name: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckArgs {
+    #[serde(default)]
+    pack: Option<String>,
+    #[serde(default)]
+    household: Option<String>,
+    #[serde(default)]
+    file: Option<FileToCheck>,
+}
+
+/// The pack and tax year a figures file's name gives, when it is named as a user's figures file is
+/// (`<pack>-<year>.yaml`, the year in digits with no leading zero) for a pack this build has.
+fn named_by(name: &str) -> Option<(&str, i32)> {
+    let (pack_id, year) = name.strip_suffix(".yaml")?.rsplit_once('-')?;
+    if year.is_empty() || year.starts_with('0') || !year.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    pack(pack_id)?;
+    Some((pack_id, year.parse().ok()?))
+}
+
+/// The issue a figures file that does not read gives: a parse error is a problem in the file, reported as one, not as
+/// a failure of the operation (#135).
+fn unreadable(name: &str, error: &StoreError) -> Issue {
+    let at = match error {
+        StoreError::Parse { yaml_path, .. } if yaml_path != "." => yaml_path.as_str(),
+        _ => "",
+    };
+    Issue {
+        code: "figures_file_unreadable".to_owned(),
+        path: packs::located(name, at),
+        message: error.to_string(),
+        citation: None,
+    }
+}
+
+/// The pack a file to check is for, and the file as the figures files of the data folder are given to the pack. A
+/// file named `<pack>-<year>.yaml` is read as that year's file in the data folder would be, so it gives the same
+/// issues. A file with another name may change any years: each is read as its own year's file.
+fn file_to_check(given: Option<String>, file: FileToCheck) -> Result<(String, Vec<FiguresFile>), OpError> {
+    let FileToCheck { name, text } = file;
+    let base = Path::new(&name).file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let named = named_by(&base);
+    let pack_id = match (given, named) {
+        (Some(given), Some((named, _))) if given != named => {
+            return Err(OpError::PackMismatch { pack: given, named: named.to_owned(), file: base.clone() });
+        }
+        (Some(given), _) => given,
+        (None, Some((named, _))) => named.to_owned(),
+        (None, None) => {
+            return Err(OpError::BadArgs(format!(
+                "give `pack`: the file {base:?} is not named `<pack>-<year>.yaml`, so its name does not give its pack"
+            )));
+        }
+    };
+    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let path = PathBuf::from(&base);
+    let decoded = decode_figures(&text, &path).map_err(|e| OpError::Invalid(vec![unreadable(&base, &e)]))?;
+    if let Some((_, tax_year)) = named {
+        return Ok((pack_id, vec![FiguresFile { tax_year, path, text: decoded }]));
+    }
+    let parsed = jurisdiction.figures().parse_overrides(&decoded).map_err(|found| {
+        OpError::Invalid(
+            found.into_iter().map(|issue| Issue { path: packs::located(&base, &issue.path), ..issue }).collect(),
+        )
+    })?;
+    let files = parsed
+        .years
+        .into_iter()
+        .map(|(tax_year, changes)| FiguresFile {
+            tax_year,
+            path: path.clone(),
+            text: json!({ "years": { tax_year.to_string(): changes } }).to_string(),
+        })
+        .collect();
+    Ok((pack_id, files))
+}
+
 /// `check_figures`: for each tax year the user has changes for, the oldest revision among its changed figures
 /// (`changes_revision`) and whether any was changed against an older revision of the built-in year (`older`; §8.2,
 /// #118), with the pack's own warnings (`<pack>.figures_revised`, one per figure that now differs in both). Problems
-/// in the files come back as `invalid_plan`.
+/// in the files come back as `invalid_plan`. Given a `file` (its name and text, #135), the same for that file in place
+/// of the user's: its problems, a parse error among them, are issues named by the file's name.
 pub fn check_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let OfPack { pack: pack_id, household } = parse(args)?;
-    let pack_id = pack_of(session, pack_id, household)?;
+    let CheckArgs { pack: pack_id, household, file } = parse(args)?;
+    let (pack_id, files) = match file {
+        Some(_) if household.is_some() => {
+            return Err(OpError::BadArgs(
+                "give `file` or `household`, not both: a file is checked against `pack`, or the pack its name gives"
+                    .to_owned(),
+            ));
+        }
+        Some(file) => file_to_check(pack_id, file)?,
+        None => {
+            let pack_id = pack_of(session, pack_id, household)?;
+            pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+            let files = session.figures_files(&pack_id)?;
+            (pack_id, files)
+        }
+    };
     let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
-    let files = session.figures_files(&pack_id)?;
     let (_, found) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
-    let years: Vec<Value> = year_rows(session, &pack_id)?
+    let years: Vec<Value> = year_rows(jurisdiction, &files)
         .into_iter()
         .filter_map(|(year, revision, user)| {
             let user = user?;
@@ -375,13 +478,32 @@ pub fn set_figures_schema() -> Value {
     })
 }
 
-/// The schema of `list_figures` and `check_figures`.
+/// The schema of `list_figures`.
 pub fn of_pack_schema() -> Value {
     json!({
         "type": "object", "additionalProperties": false,
         "properties": {
             "pack": {"type": "string", "description": "The pack's id; give this or `household`."},
             "household": {"type": "string", "description": "A household's id: its pack's figures."}
+        }
+    })
+}
+
+/// The schema of `check_figures`.
+pub fn check_figures_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false,
+        "properties": {
+            "pack": {"type": "string", "description": "The pack's id; give this or `household`. With `file`, needed unless the file's name is `<pack>-<year>.yaml`; a pack other than the one the name gives is refused with `figures_pack_mismatch`."},
+            "household": {"type": "string", "description": "A household's id: its pack's figures. Not with `file`."},
+            "file": {
+                "type": "object", "additionalProperties": false, "required": ["name", "text"],
+                "description": "A figures file to check in place of the user's changes: its name and its text, as the figures files of the data folder hold. Its problems, a file that does not read among them, are `invalid_plan` issues named by `name`. A file named `<pack>-<year>.yaml` changes only that year, as in the data folder.",
+                "properties": {
+                    "name": {"type": "string", "description": "The file's name, which the issues give."},
+                    "text": {"type": "string", "description": "The file's text."}
+                }
+            }
         }
     })
 }

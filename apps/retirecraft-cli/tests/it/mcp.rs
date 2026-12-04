@@ -456,3 +456,38 @@ fn the_built_binary_serves_over_real_pipes_and_refuses_without_roots() {
     assert!(refused.stdout.is_empty());
     assert!(!refused.stderr.is_empty());
 }
+
+const FIGURES_FILE: &str = "schema_version: 1\nyears:\n  '2026':\n    revision: 1\n    zero_rate_band: 5000.0\n";
+
+#[test]
+fn a_figures_file_to_check_is_read_inside_the_roots_and_refused_outside_them() {
+    let mut client = Client::new();
+    let outside = TempDir::new("outside").unwrap();
+    let secret = outside.path().join("flat-2026.yaml");
+    std::fs::write(&secret, FIGURES_FILE).unwrap();
+    // Outside by absolute path, and by `..` out of each root.
+    let escapes = [
+        secret.clone(),
+        client.read.path().join("..").join(outside.path().file_name().unwrap()).join("flat-2026.yaml"),
+        Path::new("..").join(outside.path().file_name().unwrap()).join("flat-2026.yaml"),
+    ];
+    for path in escapes {
+        let (code, _) = client.call("check_figures", json!({"path": path.to_str().unwrap()})).unwrap_err();
+        assert_eq!(code, "path_refused", "{}", path.display());
+    }
+
+    // Inside a read root by absolute path, and inside the write root by relative path: what `file` gives.
+    std::fs::write(client.read.path().join("flat-2026.yaml"), FIGURES_FILE).unwrap();
+    std::fs::write(client.write.path().join("flat-2026.yaml"), FIGURES_FILE).unwrap();
+    let inside = client.read.path().join("flat-2026.yaml");
+    let read = client.ok("check_figures", json!({"path": inside.to_str().unwrap()}));
+    let relative = client.ok("check_figures", json!({"path": "flat-2026.yaml"}));
+    let given = client.ok("check_figures", json!({"file": {"name": "flat-2026.yaml", "text": FIGURES_FILE}}));
+    assert_eq!(read, given);
+    assert_eq!(relative, given);
+    assert!(!given["years"].as_array().unwrap().is_empty(), "{given}");
+    let (code, _) = client
+        .call("check_figures", json!({"path": "flat-2026.yaml", "file": {"name": "x.yaml", "text": ""}}))
+        .unwrap_err();
+    assert_eq!(code, "bad_arguments");
+}
