@@ -5,6 +5,7 @@ use crate::accounts::{Got, UK, focused_name, tab_to, uk_household, uk_shell};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, events, queries};
@@ -385,10 +386,49 @@ fn the_keyboard_opens_the_new_event_form_and_cancel_gives_the_focus_back() {
     assert!(focused_name(&window).starts_with("Add a shared event"), "Tab reaches the add button: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(3);
     assert!(window.by_label("Add the event").is_some(), "Enter opens the form");
+    assert!(focused_name(&window).starts_with("Name"), "the focus is on the form's name: {}", focused_name(&window));
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
     let reached = tab_to(&mut window, "Cancel");
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the event").is_none(), "Cancel closes the form");
     assert!(focused_name(&window).starts_with("Add a shared event"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn adding_an_event_with_no_name_is_announced_as_well_as_shown() {
+    let (_dir, mut window, _shell) = window(View::Events).expect("the window opens");
+    tab_to(&mut window, "Add a shared event");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let reached = tab_to(&mut window, "Add the event");
+    assert!(focused_name(&window).starts_with("Add the event"), "Tab reaches Add: {reached:?}");
+    take_output(window.ctx());
+    window.key(Key::Enter, Modifiers::NONE);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..4 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert!(window.by_label("Add the event").is_some(), "the form stays open");
+    assert!(said.iter().any(|s| s.contains("Give the event a name")), "the problem is announced: {said:?}");
+}
+
+#[test]
+fn an_event_that_lasts_36_months_from_2028_03_reads_as_ending_in_2031_02() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut events = events_model(&mut shell);
+    events.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
+    let mut draft = events.new_event().cloned().expect("a draft");
+    draft.name = "Part-time work".to_owned();
+    draft.start = Boundary::Date(Month { year: 2028, month: 3 });
+    draft.end = Some(EventEndData::For { months: 36 });
+    events.apply(&mut shell, EventsIntent::EditNew(draft));
+    events.apply(&mut shell, EventsIntent::Add);
+    assert!(events.problem().is_none(), "{:?}", events.problem());
+    let timeline = timeline_model(&mut shell);
+    let entries = timeline.entries();
+    let placed = entries.iter().find(|p| p.mark.label == "Part-time work").expect("on the timeline");
+    assert_eq!(placed.mark.last(), Some(Month { year: 2031, month: 2 }), "its last month");
+    let text = timeline.entry_text(placed);
+    assert!(text.starts_with("2028-03 to 2031-02"), "{text}");
 }

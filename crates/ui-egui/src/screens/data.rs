@@ -272,6 +272,7 @@ pub struct RateStep {
 
 /// How a debt is repaid (docs/07 §5.7).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Repayment {
     /// A fixed monthly payment.
     Payment {
@@ -323,6 +324,7 @@ impl DebtItem {
 
 /// What a property is used as (docs/07 §5.7).
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum PropertyUse {
     /// The main home.
     MainHome,
@@ -341,6 +343,7 @@ pub struct ValueObservation {
 
 /// How an amount grows over time: a property's value or a stream's amount (docs/07 §5.4 `GrowthRule`).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Growth {
     /// With the price level, held between a floor and a cap when they are given.
     Inflation {

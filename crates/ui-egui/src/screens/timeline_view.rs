@@ -70,14 +70,14 @@ impl TimelineScreen {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return None;
         }
-        let (start, end) = self.model.span()?;
+        let (start, last) = self.model.months()?;
         for warning in self.model.warnings() {
             Notice::new(Tone::Warn, warning.clone()).show(ui);
         }
         let scenario = self.model.scenario_name();
         let heading = trf(
-            "Timeline of {scenario}, from {start} to {end}",
-            &[("scenario", &scenario), ("start", &month_text(start)), ("end", &month_text(end))],
+            "Timeline of {scenario}, from {start} to {last}, the last month of the plan",
+            &[("scenario", &scenario), ("start", &month_text(start)), ("last", &month_text(last))],
         );
         Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
         Text::new(tr(
@@ -151,7 +151,7 @@ impl TimelineScreen {
         ))
         .shade(Shade::Muted)
         .show(ui);
-        let readout = entries.get(index).map(|placed| self.entry_text(placed)).unwrap_or_default();
+        let readout = entries.get(index).map(|placed| self.model.entry_text(placed)).unwrap_or_default();
         Field::new(tr("Entry shown")).show(ui, |ui, _| {
             Slider::new(Bind::bound(&mut self.selected), 0.0..=top).step(1.0).value_text(readout.clone()).show(ui);
         });
@@ -176,7 +176,7 @@ impl TimelineScreen {
         if self.as_table {
             let headers = vec![
                 tr("Month").to_owned(),
-                tr("Until").to_owned(),
+                tr("Last month").to_owned(),
                 tr("Lane").to_owned(),
                 tr("Age").to_owned(),
                 tr("Entry").to_owned(),
@@ -190,7 +190,7 @@ impl TimelineScreen {
                     let lane = self.model.lanes().get(placed.lane).map(|l| l.name.clone()).unwrap_or_default();
                     vec![
                         month_text(placed.mark.start),
-                        placed.mark.end.map(month_text).unwrap_or_default(),
+                        placed.mark.last().map(month_text).unwrap_or_default(),
                         lane,
                         self.model.age(placed.lane, placed.mark.start).map(|a| a.to_string()).unwrap_or_default(),
                         placed.mark.label.clone(),
@@ -201,24 +201,5 @@ impl TimelineScreen {
             table(ui, &TableData { label: heading, headers, rows }, &TableOptions::full_height());
         }
         open
-    }
-
-    /// An entry in words: when, whose lane with their age then, and what.
-    fn entry_text(&self, placed: &Placed<'_>) -> String {
-        let mark = placed.mark;
-        let when = match mark.end {
-            Some(end) => trf("{start} to {end}", &[("start", &month_text(mark.start)), ("end", &month_text(end))]),
-            None => month_text(mark.start),
-        };
-        let lane = self.model.lanes().get(placed.lane).map(|l| l.name.clone()).unwrap_or_default();
-        let who = match self.model.age(placed.lane, mark.start) {
-            Some(age) => trf("{name}, age {age}", &[("name", &lane), ("age", &age.to_string())]),
-            None => lane,
-        };
-        let text = trf("{when}, {who}: {entry}", &[("when", &when), ("who", &who), ("entry", &mark.label)]);
-        match &mark.source {
-            Some(source) => trf("{text} (set by {source})", &[("text", &text), ("source", source)]),
-            None => text,
-        }
     }
 }

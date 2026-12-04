@@ -15,7 +15,7 @@ use super::data::{
 use super::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect, category_name, new_effect_name};
 use super::fields::{
     Buffers, Number, NumberInput, choice, field_key, form, month_field, number_field, reading_notices,
-    removal_question, required_text_field, text_field,
+    removal_question, required_text_field, text_field, text_field_at,
 };
 use super::income::character_words;
 use crate::format::money;
@@ -622,7 +622,8 @@ pub fn event_fields(
     (next != *event).then_some(next)
 }
 
-/// The fields of a new event's draft; the draft as it is to be, when one changes.
+/// The fields of a new event's draft: the draft as it is to be, when one changes, and the id of its first field, the
+/// name, for the focus to go to when the form opens (C9).
 pub fn draft_fields(
     ui: &mut Ui,
     draft: &EventDraft,
@@ -630,9 +631,10 @@ pub fn draft_fields(
     anchors: &Anchors,
     currency: &str,
     state: &mut EditorState,
-) -> Option<EventDraft> {
+) -> (Option<EventDraft>, Option<Id>) {
     let mut next = draft.clone();
-    if let Some(name) = text_field(ui, tr("Name"), &mut state.buffers, &field_key(prefix, 1), &draft.name) {
+    let (name, first) = text_field_at(ui, tr("Name"), &mut state.buffers, &field_key(prefix, 1), &draft.name);
+    if let Some(name) = name {
         next.name = name;
     }
     if let Some(category) = choice(ui, tr("Group"), draft.category, &category_entries()) {
@@ -714,7 +716,22 @@ pub fn draft_fields(
     if let Some(note) = text_field(ui, tr("Note"), &mut state.buffers, &field_key(prefix, 6), &draft.note) {
         next.note = note;
     }
-    (next != *draft).then_some(next)
+    ((next != *draft).then_some(next), first)
+}
+
+/// A shared event as the current scenario has it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InScenario {
+    /// Whether it happens there.
+    pub enabled: bool,
+    /// Whether the scenario has made it its own: it holds a copy with the same id, so the shared event can't be
+    /// switched on there again.
+    pub detached: bool,
+}
+
+/// Whether the scenario holds its own copy of the shared event `id`, made by "Make this scenario's own".
+pub fn detached(rows: &[EventRow], id: &str) -> bool {
+    rows.iter().any(|r| r.scope == EventScope::Scenario && r.event.id == id)
 }
 
 /// The scenario's override of a shared event (§5.9): whether it happens, its start, its end and its amounts in this
@@ -723,14 +740,22 @@ pub fn override_fields(
     ui: &mut Ui,
     shared: &EventData,
     over: &EventOverrideData,
-    enabled: bool,
+    there: InScenario,
     prefix: &str,
     anchors: &Anchors,
     state: &mut EditorState,
 ) -> Option<EventOverrideData> {
     let mut next = over.clone();
-    let mut on = enabled;
-    let out = Checkbox::new(Bind::bound(&mut on)).label(tr("Happens in this scenario")).show(ui);
+    let mut on = there.enabled;
+    let out = Checkbox::new(Bind::bound(&mut on))
+        .label(tr("Happens in this scenario"))
+        .enabled(!there.detached)
+        .description(if there.detached {
+            tr("This scenario has its own copy of the event, so the shared one stays off here.")
+        } else {
+            tr("Clear it to switch the shared event off in this scenario.")
+        })
+        .show(ui);
     if let Some(on) = out.events.committed() {
         next.enabled = if *on { None } else { Some(false) };
     }
@@ -748,7 +773,7 @@ pub fn override_fields(
     }
     let scale_key = field_key(prefix, 3);
     let input = NumberInput::new(tr("Amounts in this scenario"), &scale_key, over.scale, Number::Percent)
-        .range(Some(0.0), Some(100.0))
+        .range(Some(0.0), Some(1.0))
         .help(tr("A share of the shared amounts. Empty: the shared amounts."));
     if let Some(scale) = number_field(ui, &mut state.buffers, input) {
         next.scale = scale;
@@ -775,6 +800,8 @@ enum Back {
     Remove,
     /// The add button of a form.
     Add(EventScope),
+    /// The first field of the new event form, just opened: the add button that opened it is no longer drawn.
+    Form,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes back to.
@@ -784,6 +811,8 @@ struct Drawn {
     add_shared: Option<Id>,
     add_own: Option<Id>,
     remove_button: Option<Id>,
+    /// The first field of the new event form.
+    first_field: Option<Id>,
 }
 
 /// The key prefix of the new event form's fields.
@@ -812,18 +841,22 @@ impl EventsScreen {
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
-        // it, or to an add button when the event it was on is gone (C9).
+        // it, or to an add button when the event it was on is gone. A form opened last pass: the focus goes to its
+        // first field, since the add buttons are no longer drawn (C9).
         let back = self.focus_back.take().and_then(|back| match back {
             Back::Remove => drawn.remove_button.or(drawn.add_shared),
             Back::Add(EventScope::Household) => drawn.add_shared,
             Back::Add(EventScope::Scenario) => drawn.add_own,
+            Back::Form => drawn.first_field,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
+        let mut opens_form = false;
         for intent in &drawn.intents {
             if let EventsIntent::OpenAdd(scope) = intent {
                 self.adding = Some(*scope);
+                opens_form = true;
             }
         }
         let closes_dialog =
@@ -834,6 +867,9 @@ impl EventsScreen {
         }
         if closes_dialog {
             self.focus_back = Some(Back::Remove);
+        }
+        if opens_form && self.model.new_event().is_some() {
+            self.focus_back = Some(Back::Form);
         }
         if closes_form
             && self.model.new_event().is_none()
@@ -942,9 +978,10 @@ impl EventsScreen {
             EventScope::Scenario => trf("New event for {scenario} only", &[("scenario", &self.model.scenario_name())]),
         };
         let state = &mut self.state;
-        let intents = form(ui, &heading, |ui| {
+        let (intents, first) = form(ui, &heading, |ui| {
             let mut intents = Vec::new();
-            if let Some(next) = draft_fields(ui, draft, NEW, anchors, &currency, state) {
+            let (next, first) = draft_fields(ui, draft, NEW, anchors, &currency, state);
+            if let Some(next) = next {
                 intents.push(EventsIntent::EditNew(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
@@ -955,9 +992,10 @@ impl EventsScreen {
                     intents.push(EventsIntent::CloseAdd);
                 }
             });
-            intents
+            (intents, first)
         });
         out.intents.extend(intents);
+        out.first_field = first;
     }
 
     fn detail(&mut self, ui: &mut Ui, anchors: &Anchors, out: &mut Drawn) {
@@ -1027,7 +1065,8 @@ impl EventsScreen {
         let state = &mut self.state;
         // Keyed apart from the event's own fields, which use numbers below 90.
         let key = field_key(prefix, 90);
-        let changed = form(ui, &heading, |ui| override_fields(ui, shared, &over, row.enabled, &key, anchors, state));
+        let there = InScenario { enabled: row.enabled, detached: detached(self.model.rows(), &shared.id) };
+        let changed = form(ui, &heading, |ui| override_fields(ui, shared, &over, there, &key, anchors, state));
         if let Some(next) = changed {
             out.intents.push(EventsIntent::SetOverride(next));
         }
@@ -1039,8 +1078,12 @@ impl EventsScreen {
         Text::new(state_text).show(ui);
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
             let reset = Button::new(tr("Reset"))
-                .description(tr("Drops this scenario's changes, so it has the shared event again."))
-                .enabled(row.overridden)
+                .description(if there.detached {
+                    tr("This scenario has its own copy of the event: remove that copy to have the shared event again.")
+                } else {
+                    tr("Drops this scenario's changes, so it has the shared event again.")
+                })
+                .enabled(row.overridden && !there.detached)
                 .show(ui);
             if reset.clicks > 0 {
                 out.intents.push(EventsIntent::ClearOverride);

@@ -52,6 +52,23 @@ pub struct Mark {
     pub source: Option<String>,
 }
 
+impl Mark {
+    /// The last month of a bar: the month before its end, which is exclusive (§5.9 `EventSpan`).
+    pub fn last(&self) -> Option<Month> {
+        self.end.and_then(Month::previous)
+    }
+
+    /// When, in words: a month, or the first and the last month of a bar.
+    pub fn when_text(&self) -> String {
+        match self.last() {
+            Some(last) if last > self.start => {
+                trf("{start} to {end}", &[("start", &month_text(self.start)), ("end", &month_text(last))])
+            }
+            _ => month_text(self.start),
+        }
+    }
+}
+
 /// One lane: a person, a dependant or the household, and its entries.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lane {
@@ -335,5 +352,26 @@ impl TimelineModel {
     /// The age of lane `lane`'s person or dependant in `month`; `None` for the household, or before a birth.
     pub fn age(&self, lane: usize, month: Month) -> Option<u32> {
         self.lanes.get(lane).and_then(|l| l.birth).and_then(|birth| age_at(birth, month))
+    }
+
+    /// The plan's first and last months: the timeline's end is the month after the last (§5.9 `Timeline`).
+    pub fn months(&self) -> Option<(Month, Month)> {
+        let (start, end) = self.span?;
+        Some((start, end.previous().unwrap_or(end)))
+    }
+
+    /// An entry in words: when, whose lane with their age then, and what.
+    pub fn entry_text(&self, placed: &Placed<'_>) -> String {
+        let mark = placed.mark;
+        let lane = self.lanes.get(placed.lane).map(|l| l.name.clone()).unwrap_or_default();
+        let who = match self.age(placed.lane, mark.start) {
+            Some(age) => trf("{name}, age {age}", &[("name", &lane), ("age", &age.to_string())]),
+            None => lane,
+        };
+        let text = trf("{when}, {who}: {entry}", &[("when", &mark.when_text()), ("who", &who), ("entry", &mark.label)]);
+        match &mark.source {
+            Some(source) => trf("{text} (set by {source})", &[("text", &text), ("source", source)]),
+            None => text,
+        }
     }
 }

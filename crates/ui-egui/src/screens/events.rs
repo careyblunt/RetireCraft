@@ -512,12 +512,19 @@ impl EventsModel {
         }
     }
 
+    /// Shows why a draft or an edit was not sent, and announces it, since nothing else does: the shell toasts only a
+    /// refusal of an operation it was sent (rule 21).
+    fn refuse(&mut self, why: String) {
+        self.said.push(why.clone());
+        self.problem = Some(why);
+    }
+
     fn add(&mut self, shell: &mut ShellModel) {
         let Some(draft) = self.new.clone() else { return };
         let scenario = match self.scope_scenario(draft.scope) {
             Ok(scenario) => scenario,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -527,7 +534,7 @@ impl EventsModel {
         let event = match draft.event(id) {
             Ok(event) => event,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -556,7 +563,7 @@ impl EventsModel {
         let scenario = match self.scope_scenario(key.scope) {
             Ok(scenario) => scenario,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -593,7 +600,7 @@ impl EventsModel {
         let (scenario, id, name) = match self.shared_in_scenario() {
             Ok(found) => found,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -611,7 +618,7 @@ impl EventsModel {
         let (scenario, id, name) = match self.shared_in_scenario() {
             Ok(found) => found,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -629,7 +636,7 @@ impl EventsModel {
         let (scenario, id, name) = match self.shared_in_scenario() {
             Ok(found) => found,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -653,7 +660,7 @@ impl EventsModel {
         let scenario = match self.scope_scenario(key.scope) {
             Ok(scenario) => scenario,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
@@ -678,7 +685,7 @@ impl EventsModel {
                 self.problem = None;
             }
             Err(error) => {
-                self.problem = Some(trf(
+                self.refuse(trf(
                     "{name} can't be removed: {message} ({code})",
                     &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
                 ));
@@ -691,7 +698,7 @@ impl EventsModel {
         let scenario = match self.scope_scenario(key.scope) {
             Ok(scenario) => scenario,
             Err(why) => {
-                self.problem = Some(why);
+                self.refuse(why);
                 return;
             }
         };
