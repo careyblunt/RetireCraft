@@ -6,7 +6,7 @@ use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, Repayment};
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field,
+    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
 };
 use super::home_debts::{
     AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RepaymentKind, Schedule,
@@ -50,13 +50,15 @@ enum Adding {
     Debt,
 }
 
-/// The control the focus goes back to when a question or a form closes (C9).
+/// The control the focus goes back to when a question or a form closes, or goes to when a form opens (C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Back {
     /// The remove button of the item shown, or the first add button when no item is left to show.
     Remove,
     /// The add button of a form.
     Add(Adding),
+    /// The first field of the add form that has just opened.
+    Form,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes back to.
@@ -66,6 +68,8 @@ struct Drawn {
     add_property: Option<Id>,
     add_debt: Option<Id>,
     remove_button: Option<Id>,
+    /// The first field of the add form drawn.
+    first_field: Option<Id>,
 }
 
 /// The owner choices of a new item: each person, and every person in equal shares.
@@ -162,15 +166,18 @@ impl HomeDebtsScreen {
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
-        // it, or to an add button when the item it was on is gone (C9).
+        // it, or to an add button when the item it was on is gone. A form opened last pass: the focus goes to its first
+        // field, since the add button that opened it is no longer drawn (C9).
         let back = self.focus_back.take().and_then(|back| match back {
             Back::Remove => drawn.remove_button.or(drawn.add_property),
             Back::Add(Adding::Property) => drawn.add_property,
             Back::Add(Adding::Debt) => drawn.add_debt,
+            Back::Form => drawn.first_field,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
+        let mut opens_form = false;
         for intent in &drawn.intents {
             match intent {
                 HomeDebtsIntent::OpenAddProperty => self.adding = Some(Adding::Property),
@@ -178,6 +185,7 @@ impl HomeDebtsScreen {
                 HomeDebtsIntent::Select(_) => self.to_payment = None,
                 _ => {}
             }
+            opens_form |= matches!(intent, HomeDebtsIntent::OpenAddProperty | HomeDebtsIntent::OpenAddDebt);
         }
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::CancelRemove | HomeDebtsIntent::ConfirmRemove));
@@ -190,6 +198,9 @@ impl HomeDebtsScreen {
         }
         if closes_dialog {
             self.focus_back = Some(Back::Remove);
+        }
+        if opens_form && self.model.new_item().is_some() {
+            self.focus_back = Some(Back::Form);
         }
         if closes_form
             && self.model.new_item().is_none()
@@ -371,10 +382,11 @@ impl HomeDebtsScreen {
     fn add_property(&mut self, ui: &mut Ui, draft: &PropertyDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let (model, buffers) = (&self.model, &mut self.buffers);
-        let intents = form(ui, tr("New property"), |ui| {
+        let (intents, first) = form(ui, tr("New property"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
-            if let Some(name) = text_field(ui, tr("Name"), buffers, &field_key(NEW, 1), &draft.name) {
+            let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(NEW, 1), &draft.name);
+            if let Some(name) = name {
                 next.name = name;
             }
             if let Some(usage) = choice(ui, tr("Used as"), draft.usage, &usage_entries()) {
@@ -417,18 +429,20 @@ impl HomeDebtsScreen {
                     intents.push(HomeDebtsIntent::CloseAdd);
                 }
             });
-            intents
+            (intents, first)
         });
         out.intents.extend(intents);
+        out.first_field = first;
     }
 
     fn add_debt(&mut self, ui: &mut Ui, draft: &DebtDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let (model, buffers) = (&self.model, &mut self.buffers);
-        let intents = form(ui, tr("New debt"), |ui| {
+        let (intents, first) = form(ui, tr("New debt"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
-            if let Some(name) = text_field(ui, tr("Name"), buffers, &field_key(NEW, 11), &draft.name) {
+            let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(NEW, 11), &draft.name);
+            if let Some(name) = name {
                 next.name = name;
             }
             if let Some(kind) = choice(ui, tr("Kind"), draft.kind, &kind_entries()) {
@@ -490,9 +504,10 @@ impl HomeDebtsScreen {
                     intents.push(HomeDebtsIntent::CloseAdd);
                 }
             });
-            intents
+            (intents, first)
         });
         out.intents.extend(intents);
+        out.first_field = first;
     }
 
     /// The form to record an amount on the item shown, and its button.

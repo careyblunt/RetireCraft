@@ -246,8 +246,9 @@ fn the_keyboard_opens_the_add_form_and_cancel_gives_the_focus_back() {
     let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
     let reached = tab_to(&mut window, "Add an account");
     assert!(focused_name(&window).starts_with("Add an account"), "Tab reaches the add button: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the account").is_some(), "Enter opens the form");
+    assert!(focused_name(&window).starts_with("Name"), "the focus goes to its first field: {}", focused_name(&window));
     let reached = tab_to(&mut window, "Cancel");
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);

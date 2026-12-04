@@ -141,9 +141,19 @@ fn the_home_and_debts_screen_is_reached_by_keyboard_and_the_runtime_finds_nothin
     assert_eq!(shell.borrow().model.household(), Some(UK));
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     assert!(window.by_label("Add a property").is_some() && window.by_label("Add a debt").is_some());
-    let reached = tab_to(&mut window, "Add a debt");
-    assert!(focused_name(&window).starts_with("Add a debt"), "Tab reaches Add a debt: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(3);
-    assert!(window.by_label("Add the debt").is_some(), "Enter opens the form");
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
+    // Each add form, opened by keyboard: the focus goes to its first field, and Cancel gives the focus back to the
+    // button that opened it.
+    for (add, button) in [("Add a property", "Add the property"), ("Add a debt", "Add the debt")] {
+        let reached = tab_to(&mut window, add);
+        assert!(focused_name(&window).starts_with(add), "Tab reaches {add}: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(window.by_label(button).is_some(), "Enter opens the form of {add}");
+        assert!(focused_name(&window).starts_with("Name"), "{add} puts the focus on Name: {}", focused_name(&window));
+        assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
+        let reached = tab_to(&mut window, "Cancel");
+        assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(window.by_label(button).is_none(), "Cancel closes the form of {add}");
+        assert!(focused_name(&window).starts_with(add), "the focus goes back to {add}: {}", focused_name(&window));
+    }
 }
