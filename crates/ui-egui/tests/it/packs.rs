@@ -98,3 +98,30 @@ fn a_us_household_file_is_refused_with_an_error_before_any_question_and_the_open
     assert_eq!((model.household(), model.unsaved()), (Some("uk-home"), true));
     Ok(())
 }
+
+#[test]
+fn a_household_of_a_pack_the_app_does_not_know_is_the_unknown_pack_error_not_a_refusal() -> Got<()> {
+    set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let store = Store::new(dir.path());
+    let found = sample::sample(sample::UK_ENGLAND_COUPLE).ok_or("the England sample is built in")?;
+    let mut household = found.household()?;
+    household.id = "uk-home".to_owned();
+    store.save(&household, None)?;
+    // A hand-edited copy whose pack no build has.
+    household.id = "edited".to_owned();
+    household.jurisdiction.pack = "ux".to_owned();
+    store.save(&household, None)?;
+    let root = dir.path().to_path_buf();
+    let mut model = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    model.apply(Intent::Open(Source::Stored("uk-home".to_owned())));
+    assert_eq!(model.household(), Some("uk-home"));
+    model.take_toasts();
+
+    model.apply(Intent::Open(Source::Stored("edited".to_owned())));
+    assert_eq!(model.household(), Some("uk-home"), "the open household is unchanged");
+    let toasts: Vec<String> = model.take_toasts().into_iter().map(|t| t.text).collect();
+    assert!(toasts.iter().any(|t| t.contains("unknown_pack")), "the unknown-pack error is said: {toasts:?}");
+    assert!(!toasts.iter().any(|t| t.contains("does not offer")), "not that the pack is merely not offered");
+    Ok(())
+}

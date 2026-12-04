@@ -934,6 +934,11 @@ impl ShellModel {
             }
         };
         if !crate::packs::offered(&household.jurisdiction.pack) {
+            // "Not offered" is said only of a pack ops has: `list_kinds` refuses one it doesn't, with its own error.
+            if let Err(error) = retirecraft_ops::call(&session, edit::LIST_KINDS, json!({ "household": id })) {
+                self.error(&error);
+                return None;
+            }
             // Ops has no display name for a pack: its id in capitals, as "UK" and "US" are written.
             let text = trf(
                 "This build of the app does not offer the {pack} pack, so {household} is not opened. The command-line tool and the MCP server open it.",
