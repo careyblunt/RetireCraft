@@ -266,3 +266,150 @@ fn nine_weeks_of_deferral_give_exactly_one_percent() {
     close(extra.annual_amount, 125.476);
     assert_eq!(extra.start, StreamBoundary::Date(YearMonth { year: 2028, month: 10 }));
 }
+
+/// Findings D1–D4 of part 1, resolved on `main` and checked again in part 2 (#78). Each test was
+/// written by the fix PR from the Verifier's arithmetic in `docs/verifier/uk-2026.md` and has moved
+/// here unchanged from its topic's module, whose helpers it still uses.
+mod resolved {
+    use retirecraft_core::model::account::Role;
+    use retirecraft_core::model::policy::Escalation;
+    use retirecraft_core::model::price_level::PriceLevel;
+    use retirecraft_core::{Character, Jurisdiction, YearMonth};
+    use retirecraft_juris_uk::UkPack;
+    use serde_json::json;
+
+    use crate::figures::{STATUTORY, priced};
+    use crate::fixture::{account, date, entitlement, figures, person, plan};
+    use crate::income_tax::close;
+    use crate::pensions::{View, buy, codes, contribute, ctx, income, pension, rules_buying_from, rules_for, uk, ym};
+    use crate::state_pension::{FULL, born_july_1961, output, stream, with_state_pension};
+
+    #[test]
+    fn in_the_year_of_75_relief_reaches_the_whole_year_s_earnings() {
+        // FA 2004 s.188(3)(a): no relief on contributions paid after reaching 75 (a test of the payment
+        // date). s.190(1): the limit is the year's relevant UK earnings, with no apportionment by age
+        // (PTM044100 has none). UK Verifier D1 (docs/verifier/uk-2026.md, #78, #172): born 15 October
+        // 1951, 75 in October 2026, £20,000 of earnings. £12,000 gross taken as paid in April to
+        // September is all within £20,000, so all is relieved and costs £12,000 × 80% = £9,600 at
+        // source, with no warning. The most offered is the whole £20,000, not £20,000 × 6/12.
+        let born = date(1951, 10, 15);
+        let r = rules_for(born, json!({}), vec![pension("dc", "uk.sipp", json!({}), "drawdown")]).unwrap();
+        let alive = vec!["a".to_owned()];
+        let sipp = View::new("dc", "uk.sipp", 0.0, json!({}));
+        let mut state = r.initial_state();
+        let pay = income(&[(Character::Earnings, 20_000.0)]);
+        let most =
+            r.contribution_maximum(&ctx(2026, &alive, &state), &pay, &sipp.view(), (ym(2026, 4), ym(2027, 3))).unwrap();
+        close(most, 20_000.0);
+        let paid = contribute(r.as_ref(), &mut state.clone(), 2026, &sipp, 20_000.0, 12_000.0, 0.0);
+        close(paid.cost_to_member, 9_600.0);
+        assert!(paid.warnings.is_empty(), "{:?}", codes(&paid.warnings));
+        // Above the whole year's earnings the excess is over the limit, not after 75.
+        let more = contribute(r.as_ref(), &mut state, 2026, &sipp, 20_000.0, 25_000.0, 0.0);
+        assert!(codes(&more.warnings).contains(&"uk.relief_limit_exceeded"));
+        assert!(!codes(&more.warnings).contains(&"uk.no_relief_after_75"));
+    }
+
+    #[test]
+    fn a_deferral_increment_is_worked_out_on_the_protected_payment_too() {
+        // The UK Verifier's D2 (docs/verifier/uk-2026.md, #173), whose arithmetic is the expected value
+        // (R21). Pensions Act 2014 s.17(4) [S78] takes the increment on "the weekly rate of the state
+        // pension", which for a pre-2016 record is the transitional rate, s.5(1) and Sch 2 para 4(4)
+        // [S130]: the full rate plus the excess, the protected payment. Full rate £241.30 plus £20:
+        // £261.30 a week, 52 weeks deferred (born 2 July 1961, claim July 2029): 52/900 × £261.30 × 52
+        // = £785.06 a year of increments, a year in all of £261.30 × 52 × (1 + 52/900) = £14,372.66,
+        // against £14,312.57 with the increment on the full rate alone.
+        let facts = json!({ "basis": "forecast", "weekly_forecast": FULL, "protected_payment": 20.0 });
+        let p =
+            with_state_pension(born_july_1961(), facts.clone(), json!({ "claim": ym(2029, 7), "uprating": "none" }));
+        let out = output(&p).unwrap();
+        // The pack always rises the protected payment by prices (Sch 2 para 4(3); uk.md §11.1), even with
+        // the full rate not uprated, so by the claim it is £20 × the growth to then. The increment is on
+        // that: 52/900 of £241.30 plus the protected payment so uprated, times 52.
+        let years = YearMonth { year: 2026, month: 4 }.months_until(ym(2029, 7)) as f64 / 12.0;
+        let at_claim = 1.02_f64.powf(years);
+        let increment = stream(&out, "sp.deferral").unwrap();
+        close(increment.annual_amount, 52.0 / 900.0 * (FULL + 20.0 * at_claim) * 52.0);
+
+        // s.17(4) takes the rate "immediately before the end of that period": with uprating on, the
+        // full rate and the protected payment (Sch 2 para 4(3)) each as they stand at the claim. Both
+        // rise by prices here, so the increments are 52/900 of the two together on the same growth.
+        let p = with_state_pension(born_july_1961(), facts, json!({ "claim": ym(2029, 7), "uprating": "prices" }));
+        let out = output(&p).unwrap();
+        let (base, protected) = (stream(&out, "sp").unwrap(), stream(&out, "sp.protected").unwrap());
+        assert_eq!(base.growth, protected.growth);
+        let increment = stream(&out, "sp.deferral").unwrap();
+        close(increment.annual_amount, 52.0 / 900.0 * (base.annual_amount + protected.annual_amount) * at_claim);
+    }
+
+    #[test]
+    fn d2_with_no_price_growth_the_year_is_fourteen_thousand_three_hundred_and_seventy_two_pounds_sixty_six() {
+        // Part 1's D2 figure, checked again at zero growth, where nothing is uprated between now and
+        // the claim. Pensions Act 2014 s.17(4) and Sch 2 para 4 [uk.md S78, S130]: the increment is on
+        // the full rate and the protected payment together. £261.30 a week, 52 weeks deferred (born 2
+        // July 1961, claim July 2029): £261.30 × 52 × (1 + 52/900) = £13,587.60 + £785.06 =
+        // £14,372.66 a year, against £14,312.57 with the increment on £241.30 alone.
+        let mut p = plan(Some("eng"), vec![person("a", born_july_1961())]);
+        p.entitlements.push(entitlement(
+            "sp",
+            "a",
+            "uk.state_pension",
+            json!({ "basis": "forecast", "weekly_forecast": FULL, "protected_payment": 20.0 }),
+            json!({ "claim": ym(2029, 7), "uprating": "none" }),
+        ));
+        let uk = UkPack::new();
+        let out = uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.0)).unwrap().entitlement_streams();
+        let year: f64 = out.streams.iter().map(|s| s.annual_amount).sum();
+        close(year, 261.30 * 52.0 * (1.0 + 52.0 / 900.0));
+        assert!((year - 14_372.66).abs() < 0.005, "{year}");
+    }
+
+    #[test]
+    fn after_a_fall_the_next_rise_steps_from_the_unchanged_amount() {
+        // The Verifier's arithmetic (D3, "a fall, then a rise"): prices -2% in 2031/32 then +3% in
+        // 2032/33. PA £12,570 + £377.10 rounded up to £380 = £12,950 (a clamp at the peak price level
+        // would give £12,690); basic rate limit £37,700 x 1.03 = £38,831 up to £38,900; starting rate
+        // limit £5,000 x 1.03 = £5,150.
+        let b = priced(|y| {
+            if y == 2031 {
+                0.98
+            } else if y == 2032 {
+                1.03
+            } else {
+                1.0
+            }
+        });
+        for id in STATUTORY {
+            assert_eq!(b.get(2031, id), b.get(2030, id), "{id}");
+        }
+        assert_eq!(b.get(2032, "personal_allowance"), Some(12_950.0));
+        assert_eq!(b.get(2032, "basic_rate_limit"), Some(38_900.0));
+        assert_eq!(b.get(2032, "savings_starting_rate_limit"), Some(5_150.0));
+    }
+
+    #[test]
+    fn a_price_linked_annuity_triggers_the_mpaa_only_if_it_can_fall_by_more_than_rpi() {
+        // §3.6 (#175): FA 2004 s.227G(7)–(8) makes buying a lifetime annuity within Sch 28 para 3(1A)
+        // a trigger when its contract allows decreases other than those allowed by regulations under
+        // para 3(1)(d). SI 2006/568 reg 2(2)(a) allows variation in line with, or by a percentage not
+        // exceeding, the change in the retail prices index; CPI is not named, and SI 2011/1751 reg 10
+        // amends only reg 2(4). So: an annuity linked to CPI with no floor can fall by more than RPI
+        // and triggers; one linked to RPI, or capped within its fall, does not; and one with a 0%
+        // floor never decreases (para 3(1)(d), "cannot decrease") and does not.
+        for (fall, triggers) in [("beyond_rpi", true), ("within_rpi", false), ("never", false)] {
+            let dc = account(
+                "dc",
+                "a",
+                "uk.sipp",
+                Role::PreTaxPension,
+                json!({}),
+                json!({ "access_method": "drawdown", "annuity_fall": fall }),
+            );
+            let r = rules_buying_from(json!({}), Escalation::Inflation, dc).unwrap();
+            let mut state = r.initial_state();
+            let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+            buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+            assert_eq!(uk(&state).unwrap().mpaa_triggered.contains_key("a"), triggers, "{fall}");
+        }
+    }
+}
