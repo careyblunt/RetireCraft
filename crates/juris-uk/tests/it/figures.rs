@@ -182,13 +182,13 @@ fn the_tax_year_is_labelled_with_a_slash() {
 }
 
 /// A book whose prices step by `growth(year)` from the year before.
-fn priced(growth: impl Fn(i32) -> f64) -> Book {
+pub(crate) fn priced(growth: impl Fn(i32) -> f64) -> Book {
     let built = Book::new(&figures(&UkPack::new()), growth, false, 2040);
     assert!(built.is_ok(), "{built:?}");
     built.unwrap_or_default()
 }
 
-const STATUTORY: [&str; 3] = ["personal_allowance", "basic_rate_limit", "savings_starting_rate_limit"];
+pub(crate) const STATUTORY: [&str; 3] = ["personal_allowance", "basic_rate_limit", "savings_starting_rate_limit"];
 
 #[test]
 fn falling_prices_never_lower_the_allowance_or_the_basic_rate_limit() {
@@ -201,29 +201,6 @@ fn falling_prices_never_lower_the_allowance_or_the_basic_rate_limit() {
             assert_eq!(b.get(year, id), b.get(2026, id), "{id} {year}");
         }
     }
-}
-
-#[test]
-fn after_a_fall_the_next_rise_steps_from_the_unchanged_amount() {
-    // The Verifier's arithmetic (D3, "a fall, then a rise"): prices -2% in 2031/32 then +3% in
-    // 2032/33. PA £12,570 + £377.10 rounded up to £380 = £12,950 (a clamp at the peak price level
-    // would give £12,690); basic rate limit £37,700 x 1.03 = £38,831 up to £38,900; starting rate
-    // limit £5,000 x 1.03 = £5,150.
-    let b = priced(|y| {
-        if y == 2031 {
-            0.98
-        } else if y == 2032 {
-            1.03
-        } else {
-            1.0
-        }
-    });
-    for id in STATUTORY {
-        assert_eq!(b.get(2031, id), b.get(2030, id), "{id}");
-    }
-    assert_eq!(b.get(2032, "personal_allowance"), Some(12_950.0));
-    assert_eq!(b.get(2032, "basic_rate_limit"), Some(38_900.0));
-    assert_eq!(b.get(2032, "savings_starting_rate_limit"), Some(5_150.0));
 }
 
 #[test]

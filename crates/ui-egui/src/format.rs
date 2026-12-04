@@ -3,10 +3,16 @@
 
 use crate::i18n::{region, tr, tr_text, trf};
 use crate::shell::results::Month;
-use craft::i18n::{Digits, Format};
+use craft::i18n::{CalendarDate, DateFormat, DateLength, DateStyle, DateTime, Digits, Format, Region};
 use retirecraft_money::{Currency, Money, Style};
 use serde::Deserialize;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+
+thread_local! {
+    /// The date format for the region dates were last written for on this thread, kept so its formatter is built once.
+    static DATES: RefCell<Option<(Region, DateFormat)>> = const { RefCell::new(None) };
+}
 
 /// Writes `amount` in the currency `code` for the region in use; the number and the code when the currency or the
 /// region can't be written.
@@ -20,6 +26,29 @@ pub fn money(code: &str, amount: f64, style: Style) -> String {
 /// A month as `YYYY-MM`, the ISO fallback of C6 until dates are formatted for the locale.
 pub fn month_text(month: Month) -> String {
     month.iso()
+}
+
+/// A calendar date in the region's short form, such as `21/09/1970` for en-GB, day first, and `9/21/70` for en-US,
+/// month first (docs/07 §12.1, C6). ISO `YYYY-MM-DD` when it is no calendar date or the region can't write it.
+pub fn date_text(year: i32, month: u32, day: u32) -> String {
+    let iso = || format!("{year:04}-{month:02}-{day:02}");
+    let date = u8::try_from(month)
+        .ok()
+        .zip(u8::try_from(day).ok())
+        .and_then(|(month, day)| CalendarDate::new(i64::from(year), month, day));
+    let Some(date) = date else { return iso() };
+    let at = DateTime { date, hour: 0, minute: 0, second: 0 };
+    let style = DateStyle { date: Some(DateLength::Short), time: None };
+    let region = region();
+    let text = DATES.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if cell.as_ref().is_none_or(|(of, _)| *of != region) {
+            let dates = DateFormat::new(&region).with_digits(Digits::Locale);
+            *cell = Some((region, dates));
+        }
+        cell.as_ref().map(|(_, dates)| dates.format(at, style))
+    });
+    text.filter(|t| !t.is_empty()).unwrap_or_else(iso)
 }
 
 /// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%; a share above none
@@ -87,7 +116,7 @@ pub struct LabelOut {
 }
 
 /// A label in the language in use: its key translated, with each argument written by the app (C6). A date is written
-/// as ISO `YYYY-MM-DD` until dates are formatted for the locale.
+/// in the region's short form ([`date_text`]).
 pub fn label_text(label: &LabelOut, currency: &str) -> String {
     if label.key.is_empty() {
         return tr_text(&label.text);
@@ -100,7 +129,7 @@ pub fn label_text(label: &LabelOut, currency: &str) -> String {
 
 fn arg_text(value: &ArgOut, currency: &str) -> String {
     match value {
-        ArgOut::Date(date) => format!("{:04}-{:02}-{:02}", date.year, date.month, date.day),
+        ArgOut::Date(date) => date_text(date.year, date.month, date.day),
         ArgOut::Money(amount) => money(currency, *amount, Style::NoMinor),
         ArgOut::Number(n) => decimal(*n, if n.fract() == 0.0 { 0 } else { 2 }),
         ArgOut::Text(text) => text.clone(),

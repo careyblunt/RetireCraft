@@ -14,7 +14,7 @@ use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, StreamDraft,
     character_words,
 };
-use crate::format::{money, month_text, rate};
+use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
 use crate::pass;
 use crate::shell::ShellModel;
@@ -929,6 +929,8 @@ impl IncomeScreen {
         // Keyed apart from the other items' fields, so a person, an entitlement and a stream of the same id never share
         // what is typed.
         let prefix = format!("@{}", person.id);
+        let currency = self.model.currency().to_owned();
+        let fields = self.model.person_fields().clone();
         let buffers = &mut self.buffers;
         let changed = form(ui, &person.name, |ui| {
             let mut next = person.clone();
@@ -942,17 +944,16 @@ impl IncomeScreen {
                 next.birth.month = month;
                 next.birth.day = day;
             }
+            // The pack's facts about them, from its person fields (§11.3).
+            let edits = pack_form(ui, &field_key(&prefix, 5), &fields, &person.pack, buffers, &currency);
+            if !edits.is_empty() {
+                next.pack = merged(&next.pack, edits);
+            }
             (next != *person).then_some(next)
         });
         if let Some(next) = changed {
             out.intents.push(IncomeIntent::UpdatePerson(next));
         }
-        Text::new(trf(
-            "The pack's own facts about {name}, such as allowances already used, can't be shown or changed on this screen yet.",
-            &[("name", &person.name)],
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
         let scenario = self.model.scenario_name();
         let heading = trf("{name} in {scenario}", &[("name", &person.name), ("scenario", &scenario)]);
         let Some(policy) = self.model.person_policy(&person.id) else {
@@ -1248,7 +1249,7 @@ fn annuity_amount(
     Some(if share { AnnuityAmount::Share(value) } else { AnnuityAmount::Fixed(value) })
 }
 
-/// A date of birth as `YYYY-MM-DD`, the ISO fallback of C6 until dates are formatted for the locale.
+/// A date of birth in the region's short form: day first in en-GB, month first in en-US.
 fn birth_text(person: &PersonRow) -> String {
-    format!("{:04}-{:02}-{:02}", person.birth.year, person.birth.month, person.birth.day)
+    date_text(person.birth.year, person.birth.month, person.birth.day)
 }
