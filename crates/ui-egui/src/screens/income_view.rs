@@ -771,6 +771,21 @@ impl IncomeScreen {
                     next.pack.insert(name, value);
                 }
             }
+            // The kind's decisions, given to every scenario. A required choice starts unmade: the add waits for it.
+            let decisions = model.kind(&draft.kind).map(|k| k.policy_fields.clone()).unwrap_or_default();
+            if model.has_scenarios() && !decisions.fields.is_empty() {
+                let policy = Value::Object(draft.policy.clone());
+                let key = field_key(&format!("{prefix}/{}", draft.kind), 3);
+                let edits = form(ui, tr("Decisions in every scenario"), |ui| {
+                    Text::new(tr("Each scenario is given these; change them for one scenario once it is added."))
+                        .shade(Shade::Muted)
+                        .show(ui);
+                    pack_form(ui, &key, &decisions, &policy, buffers, &currency)
+                });
+                if let Value::Object(policy) = merged(&policy, edits) {
+                    next.policy = policy;
+                }
+            }
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Entitlement(next)));
             }
