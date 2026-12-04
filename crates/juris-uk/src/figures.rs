@@ -589,8 +589,15 @@ impl FiguresSource for UkFigures {
         LaterYears::Indexed
     }
 
-    /// From [`FIGURES`]: each figure's [`Indexing`], as [`Indexing::info`] reads it (#117).
+    /// From [`FIGURES`]: each figure's [`Indexing`], as [`Indexing::info`] reads it (#117). A figure
+    /// that only scheduled changes set is held once set, and is not editable: no built-in year has
+    /// it for a user's file to change.
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
-        figure(id).map(|f| f.indexing.info())
+        figure(id).map(|f| f.indexing.info()).or_else(|| {
+            SCHEDULED_ONLY
+                .iter()
+                .any(|(s, _)| *s == id)
+                .then_some(FigureInfo { indexing: FigureIndexing::Held, editable: false })
+        })
     }
 }

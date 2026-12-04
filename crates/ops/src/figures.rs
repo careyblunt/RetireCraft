@@ -358,7 +358,7 @@ pub fn set_figures_schema() -> Value {
             "tax_year": {"type": "integer", "description": "The year the tax year starts in; it must have built-in figures."},
             "figures": {
                 "type": "object",
-                "description": "Each figure's id and the value to use for it, or null to go back to the built-in one. Only figures the pack has, and not those it derives from others."
+                "description": "Each figure's id and the value to use for it, or null to go back to the built-in one. Only figures the pack has, and not those whose `info` in get_figures is not editable, such as one the pack derives from others (refused with `figure_not_editable`)."
             }
         }
     })

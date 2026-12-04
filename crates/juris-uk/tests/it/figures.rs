@@ -4,7 +4,7 @@
 use retirecraft_core::{FigureIndexing, FigureOverrides, Jurisdiction, LaterYears, figures_timeline};
 use retirecraft_juris_uk::UkPack;
 use retirecraft_juris_uk::book::Book;
-use retirecraft_juris_uk::figures::{BUILT_IN_YEAR, FIGURES};
+use retirecraft_juris_uk::figures::{BUILT_IN_YEAR, FIGURES, REVISION};
 use serde_json::Value;
 
 use crate::fixture::figures;
@@ -232,10 +232,23 @@ fn over_any_price_path_the_indexed_amounts_never_decrease() {
     }
 }
 
-/// Every figure of every built-in year has its info, and the book moves it as the info says (#117):
-/// an indexed figure rises with prices, a held one stays, and a derived one, which the user may not
-/// change, moves exactly when a figure it is worked out from moves. The two years compared are past
-/// every scheduled change, so only indexing moves a figure.
+/// The built-in year's figure `id` in a book where the user changed only `input`, raised from its
+/// built-in value.
+fn with_one_raised(pack: &UkPack, input: &str, id: &str) -> Option<f64> {
+    let own = figures(pack).known.get(&BUILT_IN_YEAR)?.data.0.get(input)?.as_f64()?;
+    let text = format!(
+        r#"{{ "years": {{ "{BUILT_IN_YEAR}": {{ "revision": {REVISION}, "{input}": {} }} }} }}"#,
+        own + 1_000.0
+    );
+    let (timeline, _) = figures_timeline(pack.figures(), &overrides(pack, &text)).ok()?;
+    Book::new(&timeline, |_| 1.0, false, BUILT_IN_YEAR).ok()?.get(BUILT_IN_YEAR, id)
+}
+
+/// Every figure of every built-in year, and every figure a scheduled change sets, has its info, and
+/// the book moves it as the info says (#117): an indexed figure rises with prices, a held one stays,
+/// and a derived one moves when any figure it is worked out from moves alone. The two years compared
+/// are past every scheduled change, so only indexing moves a figure. Only a derived figure, or one
+/// no built-in year has, is not editable.
 #[test]
 fn each_figure_s_info_says_how_later_years_move_it() {
     let pack = UkPack::new();
@@ -243,23 +256,33 @@ fn each_figure_s_info_says_how_later_years_move_it() {
     let b = book(false);
     let last_change = source.scheduled().iter().map(|c| c.from_tax_year).max().unwrap_or(BUILT_IN_YEAR);
     let (from, to) = (last_change + 1, last_change + 2);
+    let mut built_in: Vec<String> = Vec::new();
     for year in source.built_in_years() {
-        let built = source.built_in(*year).unwrap();
-        for id in built.data.0.as_object().unwrap().keys() {
-            let Some(info) = source.figure_info(id) else { panic!("{id} has no info") };
-            let (before, after) = (b.get(from, id).unwrap(), b.get(to, id).unwrap());
-            match &info.indexing {
-                FigureIndexing::Indexed { .. } => assert!(after > before, "{id}: {before} to {after}"),
-                FigureIndexing::Held => assert_eq!(after, before, "{id}"),
-                FigureIndexing::Derived { from: inputs } => {
-                    assert!(!inputs.is_empty(), "{id}");
-                    let moved = inputs.iter().any(|input| b.get(from, input) != b.get(to, input));
-                    assert_eq!(after != before, moved, "{id} moves with {inputs:?}");
+        built_in.extend(source.built_in(*year).unwrap().data.0.as_object().unwrap().keys().cloned());
+    }
+    let scheduled = source.scheduled().iter().map(|c| c.figure.clone());
+    let mut ids: Vec<String> = built_in.iter().cloned().chain(scheduled).collect();
+    ids.sort();
+    ids.dedup();
+    assert!(ids.len() > built_in.len(), "some figures are set only by scheduled changes");
+    for id in &ids {
+        let Some(info) = source.figure_info(id) else { panic!("{id} has no info") };
+        let (before, after) = (b.get(from, id).unwrap(), b.get(to, id).unwrap());
+        match &info.indexing {
+            FigureIndexing::Indexed { .. } => assert!(after > before, "{id}: {before} to {after}"),
+            FigureIndexing::Held => assert_eq!(after, before, "{id}"),
+            FigureIndexing::Derived { from: inputs } => {
+                assert!(!inputs.is_empty(), "{id}");
+                let own = b.get(BUILT_IN_YEAR, id);
+                for input in inputs {
+                    let raised = with_one_raised(&pack, input, id);
+                    assert!(raised.is_some_and(|r| Some(r) != own), "{id} is worked out from {input}: {raised:?}");
                 }
-                other => panic!("{id}: the UK pack has no {other:?} figure"),
             }
-            let derived = matches!(info.indexing, FigureIndexing::Derived { .. });
-            assert_eq!(info.editable, !derived, "{id}: only a derived figure is not editable");
+            other => panic!("{id}: the UK pack has no {other:?} figure"),
         }
+        let derived = matches!(info.indexing, FigureIndexing::Derived { .. });
+        let locked = derived || !built_in.contains(id);
+        assert_eq!(info.editable, !locked, "{id}: only a derived or scheduled-only figure is not editable");
     }
 }
