@@ -451,8 +451,12 @@ fn an_income_that_ends_before_it_starts_draws_no_bar_and_the_screen_says_so() {
     let mut stream = model.streams().first().map(|s| (*s).clone()).expect("an income");
     stream.start = Boundary::PlanStart;
     stream.end = Boundary::Date(Month { year: 2001, month: 1 });
+    model.take_said();
     model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
-    assert!(model.problem().is_some_and(|p| p.contains(&stream.name)), "said after the change: {:?}", model.problem());
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.as_ref().is_some_and(|p| p.contains(&stream.name)), "said after the change: {problem:?}");
+    let said = model.take_said();
+    assert!(problem.is_some_and(|p| said.contains(&p)), "and announced: {said:?}");
     model.refresh(&mut shell);
     assert_eq!(find_span(&model.timeline_rows(), &stream.name, "Paid"), None, "no bar is drawn");
     let words = model.undated();
