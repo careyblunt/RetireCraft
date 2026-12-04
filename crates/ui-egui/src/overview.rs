@@ -692,8 +692,8 @@ pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
     }
 }
 
-/// The run's top warnings by code, until the catalogue's sentences exist (gap 34), and a button to the panel with them
-/// all. `total` is how many the panel lists: in the shell, the scenario's projection and Uncertainty runs together.
+/// The run's top warnings by code, each with its count, and a button to the panel with them all. A code's warnings
+/// differ in their amounts, so their sentences are in the panel. `total` is how many the panel lists: in the shell, the scenario's projection and Uncertainty runs together.
 /// Returns whether the button was pressed.
 pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bool {
     Text::new(tr("Top warnings")).role(TypeRole::Heading).show(ui);

@@ -12,7 +12,9 @@
 //! it ran (R15).
 
 use super::cash_flow::{CashFlowRun, Landed};
-use super::common::{Names, Outcome, Reading, Stamp, commit, new_id, read_household, stamp, warning_text};
+use super::common::{
+    Names, Outcome, Reading, Stamp, commit, new_id, read_household, stamp, warning_context, warning_text,
+};
 use super::data::{
     Boundary, ConversionData, ConversionPairData, ConversionRuleData, DrawdownData, Growth, KindSpec, Kinds,
     MilestoneData, MilestonesResult, OfHousehold, OfScenario, PackListsOf, PairsResult, PhaseData, PhaseRuleData,
@@ -445,7 +447,8 @@ impl WithdrawalsModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.reading.as_ref());
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 true

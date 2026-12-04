@@ -1,7 +1,7 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 
-use super::common::{Names, boundary_words, warning_text};
+use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
     AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, Growth, IncomeCharacter, PersonRow, StreamItem,
     StreamKind, Who,
@@ -556,7 +556,8 @@ impl IncomeScreen {
             }
             Some(Ok(timeline)) => {
                 // What working out the dates warned of: shown here, where the dates are (C8, rule 15).
-                let warnings: Vec<String> = timeline.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.model.reading());
+                let warnings: Vec<String> = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 let rows = self.model.timeline_rows();
                 timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
                 if !warnings.is_empty() {
