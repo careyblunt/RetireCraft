@@ -107,15 +107,9 @@ struct Deferral {
 }
 
 impl UsRules {
-    /// The share of a year the period's limits cover: below 1 only for a stub (us.md §11.8,
-    /// docs/07 §7.7).
-    fn share(ctx: &PeriodCtx) -> f64 {
-        if ctx.fraction.is_finite() && ctx.fraction > 0.0 { ctx.fraction.min(1.0) } else { 1.0 }
-    }
-
     /// A limit for the period: the tax year's figure, scaled for a stub.
     fn limit(&self, ctx: &PeriodCtx, name: &str) -> f64 {
-        self.year_figures(ctx.tax_year).map_or(0.0, |y| y.get(name)) * Self::share(ctx)
+        self.year_figures(ctx.tax_year).map_or(0.0, |y| y.get(name)) * self.share(ctx)
     }
 
     fn catch_up_of(&self, ctx: &PeriodCtx, person: &PersonId) -> CatchUp {
@@ -263,7 +257,11 @@ impl UsRules {
         if !facts.hdhp {
             return (0.0, 0.0);
         }
-        let covered = accounts::months_before(months.0, months.1, p.birth.month_reaching_age(65)) / 12.0;
+        // With year-to-date facts the year's limit is whole and the amounts already paid are counted,
+        // so the months of coverage run from January (us.md §11.6, §11.8).
+        let from =
+            if self.full_year(ctx) { YearMonth { year: ctx.tax_year, month: 1 }.min(months.0) } else { months.0 };
+        let covered = accounts::months_before(from, months.1, p.birth.month_reaching_age(65)) / 12.0;
         let used = |q: &PersonId| self.ledger(ctx, q).plus(&call.get(q).copied().unwrap_or_default());
         let year = self.year_figures(ctx.tax_year);
         let figure = |name: &str| year.map_or(0.0, |y| y.get(name));
@@ -292,6 +290,23 @@ impl UsRules {
         base + catch_up
     }
 
+    /// The person's pay for the limits that count it: the period's earnings and, in a stub first
+    /// year with year-to-date facts, the wages already earned that year (us.md §11.8; the deferrals
+    /// already made are in the ledger, so the pay they came from must be too).
+    fn pay_of(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, person: &PersonId) -> f64 {
+        earnings(income, person) + self.year_to_date(ctx, person).map_or(0.0, |y| y.earnings.max(0.0))
+    }
+
+    /// The pay a deferral may come from (us.md §11.1, §11.5): the period's earnings, and of the wages
+    /// already earned this year only what the deferrals already made came out of. A deferral comes
+    /// out of pay the period pays, so wages to date make no room for new ones.
+    fn deferral_pay(&self, ctx: &PeriodCtx, income: &IncomeBreakdown, person: &PersonId) -> f64 {
+        let before = self
+            .year_to_date(ctx, person)
+            .map_or(0.0, |y| y.earnings.max(0.0).min(y.pre_tax_deferrals.max(0.0) + y.roth_deferrals.max(0.0)));
+        earnings(income, person) + before
+    }
+
     /// The pay an IRA contribution may come from (us.md §11.4 [S42 §219(b)(1), (c)]): the person's
     /// earnings, or under joint filing the couple's, less the other spouse's IRA contributions.
     fn ira_pay(
@@ -301,11 +316,11 @@ impl UsRules {
         person: &PersonId,
         call: &BTreeMap<PersonId, Ledger>,
     ) -> f64 {
-        let own = earnings(income, person);
+        let own = self.pay_of(ctx, income, person);
         match self.spouse(ctx, person) {
             Some(spouse) => {
                 let theirs = self.ledger(ctx, spouse).plus(&call.get(spouse).copied().unwrap_or_default()).ira;
-                own + earnings(income, spouse) - theirs
+                own + self.pay_of(ctx, income, spouse) - theirs
             }
             None => own,
         }
@@ -359,7 +374,7 @@ impl UsRules {
         let kind = acct.kind.as_str();
         let asked = d.asked;
         let used = self.ledger(ctx, owner).plus(&call.get(owner).copied().unwrap_or_default());
-        let pay = earnings(income, owner);
+        let pay = self.deferral_pay(ctx, income, owner);
         let warn = |d: &mut Draft, code: &'static str, data: serde_json::Value| {
             d.warnings.push(about(ctx, code, owner, acct.id, data));
         };
@@ -487,7 +502,10 @@ impl UsRules {
     ) {
         let owner = acct.owner;
         let kind = acct.kind.as_str();
+        // The match is a share of the period's pay; the year's limits count the wages to date too
+        // (us.md §11.2, §11.3, §3.8 "Stub period").
         let pay = earnings(income, owner);
+        let year_pay = self.pay_of(ctx, income, owner);
         let warn = |d: &mut Draft, code: &'static str, data: serde_json::Value| {
             d.warnings.push(about(ctx, code, owner, acct.id, data));
         };
@@ -506,7 +524,7 @@ impl UsRules {
         // share of pay, so the share it reaches is scaled down. In a SIMPLE IRA the limit reaches
         // only the 2% non-elective contribution, not the match [S46 §408(p)(2)(B)(ii)].
         let counted = self.limit(ctx, "compensation_limit");
-        if plan && pay > counted && pay > 0.0 {
+        if plan && year_pay > counted && year_pay > 0.0 {
             let reached = if kind == SIMPLE_IRA {
                 let fixed =
                     self.facts.accounts.get(acct.id).and_then(|a| a.employer.as_ref()).map_or(0.0, |e| e.fixed_percent);
@@ -514,7 +532,7 @@ impl UsRules {
             } else {
                 employer
             };
-            let cut = reached * (1.0 - counted / pay);
+            let cut = reached * (1.0 - counted / year_pay);
             warn(d, "us.compensation_limit", json!({ "limit": counted, "refused": cut }));
             employer -= cut;
         }
@@ -527,7 +545,7 @@ impl UsRules {
             TRAD_401K | SEP_IRA => {
                 // §11.2: the employer fills what §415(c) leaves, the lesser of the dollar limit and
                 // pay [S41 §415(c)(1)], across the person's 401(k), 403(b) and SEP accounts (§8 U5).
-                let room = (self.limit(ctx, "annual_additions_limit").min(pay) - used.additions).max(0.0);
+                let room = (self.limit(ctx, "annual_additions_limit").min(year_pay) - used.additions).max(0.0);
                 let fit = employer.min(room);
                 if employer - fit > EPS {
                     warn(d, "us.annual_additions_limit", json!({ "room": room, "refused": employer - fit }));
@@ -537,7 +555,7 @@ impl UsRules {
                 if kind == SEP_IRA {
                     // §11.3 [S39 §402(h)(2)]: no more than 25% of pay, which us.md doesn't say to
                     // refuse.
-                    let sep_room = (SEP_SHARE_OF_PAY * pay.min(counted) - used.sep).max(0.0);
+                    let sep_room = (SEP_SHARE_OF_PAY * year_pay.min(counted) - used.sep).max(0.0);
                     let within = fit.min(sep_room);
                     d.employer = within;
                     d.employer_credited = fit - within;
@@ -803,7 +821,7 @@ impl UsRules {
             .collect();
         let (call, _) = self.member_pass(ctx, income, &views, &ahead);
         let used = self.ledger(ctx, owner).plus(&call.get(owner).copied().unwrap_or_default());
-        let pay = earnings(income, owner);
+        let pay = self.deferral_pay(ctx, income, owner);
         let most = match kind {
             TRAD_401K | ROTH_401K | GOV_457B => {
                 let x = self.deferral(ctx, owner, f64::INFINITY, pay, &used, kind);
@@ -935,8 +953,10 @@ impl UsRules {
         }
         let Some(owner) = self.facts.accounts.get(&p.account).map(|a| &a.owner) else { return 0.0 };
         let amount = match &p.amount {
+            // The core scales a flat amount by the period's fraction (docs/07 §5.3), not by the
+            // year-to-date mode's whole-year share.
             PlannedAmount::Flat(by_year) => {
-                by_year.get(&ctx.tax_year).copied().unwrap_or(0.0) * active * Self::share(ctx)
+                by_year.get(&ctx.tax_year).copied().unwrap_or(0.0) * active * Self::period_fraction(ctx)
             }
             PlannedAmount::Percent { percent, step_up, from } => {
                 let working = self.working_share(ctx, owner);

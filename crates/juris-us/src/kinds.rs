@@ -88,6 +88,52 @@ pub const ACTIVE_PARTICIPANT: &str = "active_participant";
 /// `buys_marketplace_coverage`: for the ACA ceiling warning (us.md §15.3).
 pub const BUYS_MARKETPLACE_COVERAGE: &str = "buys_marketplace_coverage";
 
+/// Property fact: every owner owned the home and lived in it as their main home for 2 of the 5 years
+/// before the sale, the §121 tests (us.md §13.2). Yes unless said otherwise.
+pub const MAIN_HOME_TESTS_MET: &str = "main_home_tests_met";
+/// Property fact: held for investment or rental, so a loss on its sale counts (us.md §13.3, §9 Q25).
+pub const INVESTMENT_OR_RENTAL: &str = "investment_or_rental";
+
+/// Person fact: a net capital loss carried in from before the plan starts (us.md §13.1).
+pub const CAPITAL_LOSS_CARRYFORWARD: &str = "capital_loss_carryforward";
+
+/// Person fact: what the year has already brought, for a plan that starts part way through it
+/// (docs/07 §7.7, us.md §3.8 "Stub period"). A group; each field in it is optional.
+pub const YEAR_TO_DATE: &str = "year_to_date";
+/// In `year_to_date`: wages so far this year, before pre-tax contributions.
+pub const YTD_EARNINGS: &str = "earnings";
+/// In `year_to_date`: interest so far this year.
+pub const YTD_INTEREST: &str = "interest";
+/// In `year_to_date`: dividends so far this year.
+pub const YTD_DIVIDENDS: &str = "dividends";
+/// In `year_to_date`: net capital gains so far this year (a loss is negative).
+pub const YTD_GAINS: &str = "capital_gains";
+/// In `year_to_date`: net rent so far this year.
+pub const YTD_RENTAL: &str = "rental_income";
+/// In `year_to_date`: taxable pensions, annuities and retirement-account withdrawals so far.
+pub const YTD_PENSIONS: &str = "pensions_and_withdrawals";
+/// In `year_to_date`: Social Security benefits received so far this year.
+pub const YTD_SOCIAL_SECURITY: &str = "social_security";
+/// In `year_to_date`: any other taxable income so far this year.
+pub const YTD_OTHER: &str = "other_income";
+/// In `year_to_date`: federal income tax already paid or withheld this year.
+pub const YTD_TAX_PAID: &str = "federal_tax_paid";
+/// In `year_to_date`: IRA distributions already taken this year, which count toward the IRA
+/// required distribution.
+pub const YTD_IRA_DISTRIBUTIONS: &str = "ira_distributions_taken";
+/// In `year_to_date`: distributions from 401(k), 403(b) and 457(b) plans already taken this year.
+pub const YTD_PLAN_DISTRIBUTIONS: &str = "plan_distributions_taken";
+/// In `year_to_date`: pre-tax 401(k) or 403(b) deferrals so far this year.
+pub const YTD_PRE_TAX_DEFERRALS: &str = "pre_tax_deferrals";
+/// In `year_to_date`: Roth 401(k) or 403(b) deferrals so far this year.
+pub const YTD_ROTH_DEFERRALS: &str = "roth_deferrals";
+/// In `year_to_date`: traditional IRA contributions so far this year, which are deducted.
+pub const YTD_IRA_DEDUCTIBLE: &str = "traditional_ira_contributions";
+/// In `year_to_date`: Roth IRA contributions so far this year.
+pub const YTD_ROTH_IRA: &str = "roth_ira_contributions";
+/// In `year_to_date`: HSA contributions so far this year.
+pub const YTD_HSA: &str = "hsa_contributions";
+
 /// `benefit_at_full_retirement_age`: the entered PIA, monthly, in today's money (us.md §12.1, §9 Q17).
 pub const BENEFIT_AT_FRA: &str = "benefit_at_full_retirement_age";
 /// `in_payment`: the monthly amount already being paid (us.md §12.1).
@@ -266,6 +312,27 @@ pub fn person_fields() -> FieldSet {
                  a 457(b) doesn't count.",
             ),
             field(
+                CAPITAL_LOSS_CARRYFORWARD,
+                "Capital loss carried forward to the plan's first year",
+                money(),
+                "A net capital loss from earlier years that your last tax return carries forward, as a positive \
+                amount. On a joint return, enter the couple's amount once, for either of you.",
+            ),
+            FieldSpec {
+                name: YEAR_TO_DATE,
+                label_key: "Already this year",
+                ty: FieldType::Group { fields: year_to_date_fields(), optional: true },
+                required: false,
+                shown_when: None,
+                help_key: Some(
+                    "For a plan that starts part way through the tax year: what the year has already brought. With \
+                     it for everyone in the household, the first year is taxed on the whole year's figures with \
+                     these amounts counted first, instead of scaling the year's figures to the months the plan \
+                     covers. Leave a field empty for nothing so far.",
+                ),
+                unit_key: None,
+            },
+            field(
                 BUYS_MARKETPLACE_COVERAGE,
                 "Buys health coverage on the Marketplace",
                 FieldType::Bool,
@@ -274,6 +341,136 @@ pub fn person_fields() -> FieldSet {
             ),
         ],
     }
+}
+
+/// What the tax year has already brought, before the plan starts (docs/07 §7.7, us.md §3.8, §5.3,
+/// §11.8). Income is counted in the year's tax; contributions use up the year's limits.
+fn year_to_date_fields() -> FieldSet {
+    let signed = FieldType::Money { min: None, max: None };
+    FieldSet {
+        fields: vec![
+            field(
+                YTD_EARNINGS,
+                "Wages so far this year",
+                money(),
+                "Wages and self-employment income so far this year, before any pre-tax contributions you list \
+                 below.",
+            ),
+            field(YTD_INTEREST, "Interest so far this year", money(), "Taxable interest so far this year."),
+            field(
+                YTD_DIVIDENDS,
+                "Dividends so far this year",
+                money(),
+                "Dividends so far this year, all taxed as qualified dividends.",
+            ),
+            field(
+                YTD_GAINS,
+                "Capital gains so far this year",
+                signed,
+                "Net gains from selling investments so far this year. A net loss is a negative amount.",
+            ),
+            field(
+                YTD_RENTAL,
+                "Net rental income so far this year",
+                money(),
+                "Rent received less expenses so far this year.",
+            ),
+            field(
+                YTD_PENSIONS,
+                "Pensions and withdrawals so far this year",
+                money(),
+                "The taxable part of pensions, annuities and withdrawals from retirement accounts so far this \
+                 year, required distributions included.",
+            ),
+            field(
+                YTD_SOCIAL_SECURITY,
+                "Social Security received so far this year",
+                money(),
+                "The benefits you received so far this year, before any is counted as taxable.",
+            ),
+            field(
+                YTD_OTHER,
+                "Other taxable income so far this year",
+                money(),
+                "Any other income that is taxed as ordinary income.",
+            ),
+            field(
+                YTD_TAX_PAID,
+                "Federal income tax paid so far this year",
+                money(),
+                "Federal income tax withheld or paid in estimated payments so far this year. It is taken off \
+                 the year's tax.",
+            ),
+            field(
+                YTD_IRA_DISTRIBUTIONS,
+                "IRA distributions taken so far this year",
+                money(),
+                "What you have already taken from your traditional, SEP and SIMPLE IRAs this year. It \
+                reduces the year's required \
+                distribution from them; list the taxable part again under pensions and withdrawals.",
+            ),
+            field(
+                YTD_PLAN_DISTRIBUTIONS,
+                "401(k), 403(b) and 457(b) distributions taken so far",
+                money(),
+                "What you have already taken from your workplace plans this year. It reduces the year's \
+                required distribution from them; list the taxable part again under pensions and withdrawals.",
+            ),
+            field(
+                YTD_PRE_TAX_DEFERRALS,
+                "Pre-tax 401(k) or 403(b) deferrals so far",
+                money(),
+                "What you have deferred this year to a traditional 401(k) or 403(b). It comes off taxable wages \
+                 and uses up the year's deferral limit.",
+            ),
+            field(
+                YTD_ROTH_DEFERRALS,
+                "Roth 401(k) or 403(b) deferrals so far",
+                money(),
+                "What you have deferred this year to a Roth 401(k) or 403(b). It uses up the year's deferral \
+                 limit but not taxable wages.",
+            ),
+            field(
+                YTD_IRA_DEDUCTIBLE,
+                "Traditional IRA contributions so far",
+                money(),
+                "What you have paid into a traditional IRA this year and deduct. It uses up the year's IRA limit.",
+            ),
+            field(
+                YTD_ROTH_IRA,
+                "Roth IRA contributions so far",
+                money(),
+                "What you have paid into a Roth IRA this year. It uses up the year's IRA limit.",
+            ),
+            field(
+                YTD_HSA,
+                "HSA contributions so far",
+                money(),
+                "What you and your employer have paid into your HSA this year. It uses up the year's HSA limit.",
+            ),
+        ],
+    }
+}
+
+/// A property's facts (us.md §13.2, §13.3): what the main-home exclusion and the loss rule need.
+pub fn property_fields() -> Vec<FieldSpec> {
+    vec![
+        field(
+            MAIN_HOME_TESTS_MET,
+            "Owners lived in it as their main home for 2 of the last 5 years",
+            FieldType::Bool,
+            "For a main home: whether the owners owned it and lived in it as their main home for at least 2 of \
+             the 5 years before the sale. Leave it empty for yes. With no, none of the gain is left out of \
+             income.",
+        ),
+        field(
+            INVESTMENT_OR_RENTAL,
+            "Held for investment or rent",
+            FieldType::Bool,
+            "For a property that is not your main home: whether it is held for investment or rent. A loss on \
+             selling it then counts against your other gains; a loss on a second home you use yourself does not.",
+        ),
+    ]
 }
 
 /// The scenario's decisions (us.md §2.1): the filing status. Married filing jointly needs two
