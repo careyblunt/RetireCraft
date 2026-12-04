@@ -326,6 +326,9 @@ const SAME_RATE: f64 = 1e-7;
 const NEAR: f64 = 1e-6;
 /// Past the last turning point the tax is a straight line; this far on stands for its end.
 const FAR: f64 = 1e9;
+/// How far past a step at the income itself the margin is taken: a cent's tenth, more than
+/// [`NEAR`] and far less than any amount the plan shows.
+pub const PAST_STEP: f64 = 1e-3;
 
 /// The extra ordinary income `d` at which `measure` reaches `target`. The measures used, taxable
 /// income before its floor (us.md §3.8 step 7) and AGI (step 4), rise by at least $1 for each $1
@@ -410,6 +413,17 @@ pub fn margin_with(
     extra_points: &[f64],
 ) -> (f64, Option<f64>) {
     let tax = |d: f64| compute(fig, income, d).total + extra_tax(d);
+    // A state's step that the income sits exactly on, such as New Jersey's exclusion at $100,000
+    // of total income or Illinois's exemption at its AGI limit, is a point at nil: the tax jumps on
+    // the next dollar. The rate is the one just past the jump, and the threshold is that jump, so
+    // the cliff shows (us.md §3.8 "Margins", §17.2).
+    if extra_points.iter().any(|d| d.is_finite() && d.abs() <= NEAR) {
+        let after = (tax(PAST_STEP + 1.0) - tax(PAST_STEP)) / 1.0;
+        let jump = tax(PAST_STEP) - tax(0.0) - after * PAST_STEP;
+        if jump.abs() > SAME_RATE {
+            return (after, Some(PAST_STEP));
+        }
+    }
     let mut points = turning_points(fig, income);
     points.extend(extra_points.iter().copied().filter(|d| d.is_finite() && *d > NEAR));
     points.sort_by(f64::total_cmp);

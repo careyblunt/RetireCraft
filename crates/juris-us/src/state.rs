@@ -584,6 +584,11 @@ fn band_turns(rows: &[(f64, f64)], measure: f64) -> impl Iterator<Item = Turn> +
 /// - Social Security is not taxable [S74].
 ///
 /// Tax forgiveness and PA basis in plan contributions are not modelled (§10).
+///
+/// The margin adds its dollar to `pension`, which PA leaves out, so it shows no PA tax on the next
+/// dollar: a withdrawal PA would tax (before separation from an employer plan, or penalised) is
+/// recorded as `pa_taxable` by the withdrawal hook, which the margin's extra dollar does not pass
+/// through, so its PA tax is not in the margin.
 fn pennsylvania(year: &YearFigures, w: &Whole) -> Outcome {
     let base: f64 = w
         .members
@@ -1037,6 +1042,11 @@ pub fn turning_points(year: &YearFigures, input: &Input, who: usize, at: &dyn Fn
     if let Some(now) = at(0.0) {
         for (i, turn) in now.turns.iter().enumerate() {
             let measure = |d: f64| at(d).and_then(|o| o.turns.get(i).map(|t| t.measure)).unwrap_or(0.0);
+            // A measure exactly on its point turns on the next dollar: a point at nil, which the
+            // margin reads as a step at the income itself.
+            if turn.at.is_finite() && (turn.measure - turn.at).abs() <= 1e-9 * turn.at.abs().max(1.0) {
+                points.push(0.0);
+            }
             points.extend(bracket(measure, turn.at).map(|(lo, _)| lo));
         }
     }

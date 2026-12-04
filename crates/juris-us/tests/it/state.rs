@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 
 use retirecraft_core::model::account::Role;
 use retirecraft_core::{
-    AccountView, Character, IncomeBreakdown, Jurisdiction, PackData, PackState, PeriodCtx, Rules, TaxResult,
+    AccountView, Character, ContributionRequest, IncomeBreakdown, Jurisdiction, PackData, PackState, PeriodCtx, Rules,
+    TaxResult, YearMonth,
 };
 use retirecraft_juris_us::UsRules;
 use retirecraft_juris_us::kinds::{ROTH_IRA, TRAD_401K, TRAD_IRA};
@@ -894,4 +895,84 @@ fn the_margin_in_each_new_state_is_the_slope_of_the_tax_either_side_of_its_retir
             }
         }
     }
+}
+
+/// New Jersey's tax on wages of 60,000 for Ann, 46, after she defers 10,000 to a traditional 401(k)
+/// account with `facts`, through the contribution hook.
+fn nj_tax_after_deferral(facts: serde_json::Value) -> f64 {
+    let plan_401k = crate::support::account("k", "ann", TRAD_401K, "PreTaxPension", 50_000.0, facts.clone());
+    let h = household(&[person("ann", (1980, 6, 15))], Some("nj"), vec![plan_401k], single());
+    let rules = rules_for_household(&h);
+    let (id, ann, kind, pack) = ("k".to_owned(), "ann".to_owned(), TRAD_401K.to_owned(), PackData(facts));
+    let alive = vec![ann.clone()];
+    let wages = income(&[("ann", Character::Earnings, 60_000.0)]);
+    let mut state = rules.initial_state();
+    let months = (YearMonth { year: 2026, month: 1 }, YearMonth { year: 2026, month: 12 });
+    let request = ContributionRequest { account: id.clone(), employee: 10_000.0, employer: 0.0, months };
+    let c = PeriodCtx { region: Some("nj"), ..ctx(2026, &alive, &state) };
+    for r in rules.contribute(&c, &wages, &[view(&id, &ann, &kind, &pack)], &[request]) {
+        rules.apply(&mut state, &r.effects);
+    }
+    let at = |region| rules.tax(&PeriodCtx { region: Some(region), ..ctx(2026, &alive, &state) }, &wages).total;
+    at("nj") - at("tx")
+}
+
+#[test]
+fn new_jersey_keeps_a_403b_deferral_in_wages_and_takes_a_401k_one_off() {
+    // §17.13 [S121 p. 8 line 15]: 401(k): 5.525% × (60,000 − 10,000 − 1,000) − 1,492.50 = 1,214.75.
+    // 403(b): 5.525% × (60,000 − 1,000) − 1,492.50 = 1,767.25.
+    assert!(near(nj_tax_after_deferral(json!({})), 1_214.75));
+    assert!(near(nj_tax_after_deferral(json!({ "is_403b": true })), 1_767.25));
+}
+
+/// On a state's cliff, where the income sits exactly on the threshold, the margin gives the rate just
+/// past the step and the step itself as the threshold, about nil away. `jump` is the state tax's rise
+/// over the next cent, worked from the figures.
+fn check_cliff(region: &str, rules: &UsRules, base: &[(&'static str, Character, f64)], jump: f64) {
+    let total = |extra: f64| {
+        let mut parts = base.to_vec();
+        parts.push(("ann", Character::PensionTaxable, extra));
+        tax_in(rules, region, 2026, 1.0, &income(&parts))
+    };
+    let Some(margin) = total(0.0).margins.get("ann").copied() else { panic!("no margin") };
+    let case = format!("{region} {base:?}: {margin:?}");
+    assert!(margin.next_threshold.is_some_and(|t| t > 0.0 && t < 0.01), "{case}");
+    let past = (total(0.02).total - total(0.01).total) / 0.01;
+    assert!((past - margin.marginal_rate).abs() < 1e-6, "{case}: rate past the step {past}");
+    let state = |extra: f64| {
+        let mut parts = base.to_vec();
+        parts.push(("ann", Character::PensionTaxable, extra));
+        state_tax(rules, region, &income(&parts))
+    };
+    assert!(near(state(0.01) - state(0.0), jump), "{case}: jump {}", state(0.01) - state(0.0));
+}
+
+#[test]
+fn on_a_states_cliff_the_margin_gives_the_rate_past_the_step_and_the_step_itself() {
+    let old = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    // §17.13: Ann, 66, pension 100,000. At 100,000 of total income the exclusion is whole (75,000):
+    // 1.75% × (25,000 − 2,000) − 70 = 332.50. Past it, 37.5% × pension: 5.525% × (62,500 − 2,000) −
+    // 1,492.50 = 1,850.125, a jump of 1,517.625.
+    check_cliff("nj", &old, &[("ann", Character::PensionTaxable, 100_000.0)], 1_517.625);
+    // At 150,000, 18.75%: 6.37% × (121,875 − 2,000) − 2,126.25 = 5,509.7875. Past it, none: 6.37% ×
+    // 148,000 − 2,126.25 = 7,301.35, a jump of 1,791.5625.
+    check_cliff("nj", &old, &[("ann", Character::PensionTaxable, 150_000.0)], 1_791.562_5);
+    // §17.13, §9 Q58: at the 10,000 filing threshold, nothing; past it 1.4% × 9,000 = 126.
+    check_cliff("nj", &single_ann(), &[("ann", Character::Interest, 10_000.0)], 126.0);
+    // §17.7 [S75 line 10]: at the 250,000 AGI limit the exemption stays; past it, it goes: 4.95% ×
+    // 2,925 = 144.7875.
+    check_cliff("il", &single_ann(), &[("ann", Character::Earnings, 250_000.0)], 144.787_5);
+}
+
+#[test]
+fn a_region_the_pack_does_not_compute_is_named_in_a_run_warning() {
+    use retirecraft_juris_us::rules::{PlanFacts, RunNotes};
+    // us.md §17.2, rule 15: `prepare` refuses an unlisted region, so a plan never reaches this; the
+    // rules still name such a region rather than charge nothing in silence.
+    let notes = RunNotes { state_not_computed: vec!["zz".to_owned()], ..RunNotes::default() };
+    let filing = retirecraft_juris_us::rules::FilingStatus::Single;
+    let rules = UsRules::new(filing, BTreeMap::new(), BTreeMap::new(), UsState::default(), notes, PlanFacts::default());
+    let warnings = rules.entitlement_streams().warnings;
+    let found = warnings.iter().find(|w| w.code == STATE_TAX_NOT_COMPUTED);
+    assert!(found.is_some_and(|w| w.data["states"] == json!(["zz"])), "{warnings:?}");
 }

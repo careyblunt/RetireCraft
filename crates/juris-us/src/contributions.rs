@@ -417,7 +417,8 @@ impl UsRules {
                 } else {
                     d.ledger.pre_tax += within;
                     d.ledger.deferred_wages += within;
-                    if kind == TRAD_401K {
+                    // us.md §17.13: New Jersey takes 401(k) deferrals off wages, not 403(b) ones.
+                    if kind == TRAD_401K && !self.facts.accounts.get(acct.id).is_some_and(|a| a.is_403b) {
                         d.ledger.deferred_401k += within;
                     }
                 }

@@ -59,6 +59,9 @@ pub const PRIOR_YEAR_END_BALANCE: &str = "prior_year_end_balance";
 pub const CONTRIBUTION_BASIS: &str = "contribution_basis";
 /// `higher_limit`: a SIMPLE IRA with the higher deferral limit (us.md §11.5).
 pub const HIGHER_LIMIT: &str = "higher_limit";
+/// `is_403b`: a traditional 401(k) account that is a 403(b) plan. New Jersey takes only 401(k)
+/// deferrals off wages (us.md §17.13).
+pub const IS_403B: &str = "is_403b";
 /// `coverage`: an HSA's HDHP coverage, self-only or family (us.md §11.6).
 pub const COVERAGE: &str = "coverage";
 /// `hdhp_coverage`: whether the owner has HDHP coverage (us.md §11.6).
@@ -194,7 +197,21 @@ pub fn kind_specs() -> Vec<KindSpec> {
         policy_fields: FieldSet::default(),
     };
     vec![
-        kind(TRAD_401K, Role::PreTaxPension, "Traditional 401(k) or 403(b)", vec![prior_year_end_balance()]),
+        kind(
+            TRAD_401K,
+            Role::PreTaxPension,
+            "Traditional 401(k) or 403(b)",
+            vec![
+                prior_year_end_balance(),
+                field(
+                    IS_403B,
+                    "This is a 403(b) plan",
+                    FieldType::Bool,
+                    "Whether this account is a 403(b) plan rather than a 401(k). New Jersey taxes 403(b) \
+                     deferrals when they are earned, and 401(k) deferrals only when they are paid out.",
+                ),
+            ],
+        ),
         kind(ROTH_401K, Role::TaxFreeWrapper, "Roth 401(k) or 403(b)", vec![contribution_basis()]),
         kind(GOV_457B, Role::PreTaxPension, "Governmental 457(b)", vec![prior_year_end_balance()]),
         kind(TRAD_IRA, Role::PreTaxPension, "Traditional IRA", vec![prior_year_end_balance()]),

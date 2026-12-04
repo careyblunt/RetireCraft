@@ -232,6 +232,9 @@ pub struct AccountFacts {
     pub employer: Option<EmployerRule>,
     /// A SIMPLE IRA with the higher deferral limit (us.md §11.5).
     pub higher_limit: bool,
+    /// A traditional 401(k) account that is a 403(b) plan: its deferrals stay in New Jersey wages
+    /// (us.md §17.13).
+    pub is_403b: bool,
     /// An HSA's coverage (us.md §11.6).
     pub coverage: Option<Coverage>,
     /// Whether the HSA's owner has HDHP coverage (us.md §11.6).

@@ -48,8 +48,8 @@ use retirecraft_core::{EventId, LiabilityId, YearMonth};
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
     ACTIVE_PARTICIPANT, CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE,
-    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, MARRIED_FILING_JOINTLY, PRIOR_WAGES_OVER_THRESHOLD, PRIOR_YEAR_END_BALANCE,
-    RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE, YEAR_TO_DATE,
+    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, IS_403B, MARRIED_FILING_JOINTLY, PRIOR_WAGES_OVER_THRESHOLD,
+    PRIOR_YEAR_END_BALANCE, RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE, TRAD_401K, YEAR_TO_DATE,
 };
 use crate::rules::{
     AccountFacts, Coverage, Ledger, PersonFacts, PlanFacts, Planned, PlannedAmount, RunNotes, UsState, YearToDate,
@@ -394,6 +394,7 @@ impl UsPack {
                             kind: account.kind.clone(),
                             employer: a.policy.employer.clone(),
                             higher_limit: found.as_ref().and_then(|f| f.flag(HIGHER_LIMIT)).unwrap_or(false),
+                            is_403b: found.as_ref().and_then(|f| f.flag(IS_403B)).unwrap_or(false),
                             coverage,
                             hdhp: found.as_ref().and_then(|f| f.flag(HDHP_COVERAGE)).unwrap_or(false),
                             dividend_yield,
@@ -594,6 +595,9 @@ fn seed_ledger(y: &YearToDate, year: &YearFigures, facts: &PlanFacts, person: &s
     let family =
         facts.accounts.values().any(|a| a.owner == person && a.kind == HSA && a.coverage == Some(Coverage::Family));
     let hsa = y.hsa.max(0.0);
+    // us.md §17.13: the year to date's deferrals come off New Jersey wages unless the person has a
+    // 403(b), whose deferrals stay in; which plan they went to is not entered.
+    let has_403b = facts.accounts.values().any(|a| a.owner == person && a.kind == TRAD_401K && a.is_403b);
     Ledger {
         deferrals: base,
         catch_up: deferred - base,
@@ -607,7 +611,7 @@ fn seed_ledger(y: &YearToDate, year: &YearFigures, facts: &PlanFacts, person: &s
         plan_active: deferred > 0.0,
         // The fact is a 401(k) or 403(b)'s pre-tax deferrals (us.md §17.10, §17.13).
         deferred_wages: y.pre_tax_deferrals.max(0.0),
-        deferred_401k: y.pre_tax_deferrals.max(0.0),
+        deferred_401k: if has_403b { 0.0 } else { y.pre_tax_deferrals.max(0.0) },
         ..Ledger::default()
     }
 }
