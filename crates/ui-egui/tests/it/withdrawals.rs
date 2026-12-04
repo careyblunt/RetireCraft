@@ -2,7 +2,7 @@
 //! reads (C2), what the Cash flow run says was drawn and converted, and what a keyboard and a screen reader reach in it
 //! (C9, rule 21).
 
-use crate::accounts::{Got, focused_name, tab_to, uk_household, uk_shell};
+use crate::accounts::{Got, UK, focused_name, tab_to, uk_household, uk_shell};
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -268,6 +268,37 @@ fn the_keyboard_opens_the_conversion_form_on_its_first_field() {
 }
 
 #[test]
+fn a_set_aside_note_is_not_shown_once_the_household_has_changed_since_the_run() {
+    let (_dir, mut window, shell) = window_after(|shell| {
+        let mut model = screen(shell);
+        let backwards = ConversionData {
+            from: "ellis-dc".to_owned(),
+            to: "ellis-cash".to_owned(),
+            rule: retirecraft_ui::screens::data::ConversionRuleData::Fixed {
+                amount: 5000.0,
+                growth: retirecraft_ui::screens::data::Growth::Inflation { floor: None, cap: None },
+            },
+            start: Boundary::PlanEnd,
+            end: Boundary::PlanStart,
+            pay_tax_from: None,
+        };
+        model.apply(shell, WithdrawalsIntent::SetConversions(vec![backwards]));
+    })
+    .expect("the window opens");
+    // Tall enough for the whole page, the conversions at its foot too.
+    window.window(vec2(1280.0, 6000.0)).idle(3);
+    let noted = |window: &Fixture| window.texts().iter().any(|t| t.text.contains("set conversion 1 aside"));
+    assert!(shell.borrow().model.cash_flow_current(), "the run landed is of the household as it is");
+    assert!(noted(&window), "the conversion is said to be set aside");
+    let rename = serde_json::json!({ "household": UK, "id": "retire-at-67", "name": "Retire later" });
+    shell.borrow_mut().model.command(retirecraft_ops::scenarios::RENAME_SCENARIO, rename).expect("the rename is taken");
+    assert!(!shell.borrow().model.cash_flow_current(), "the run is of the household before the rename");
+    // One pass: the run the edit calls for starts in it, and cannot have landed before the page is drawn.
+    window.frame(vec![]);
+    assert!(!noted(&window), "the note of the earlier run is not shown");
+}
+
+#[test]
 fn removing_a_conversion_while_the_conversion_form_is_open_gives_the_focus_to_the_form() {
     let (_dir, mut window, _shell) = window_after(|shell| {
         let mut model = screen(shell);
@@ -281,10 +312,23 @@ fn removing_a_conversion_while_the_conversion_form_is_open_gives_the_focus_to_th
         model.apply(shell, WithdrawalsIntent::AddConversion);
     })
     .expect("the window opens");
-    tab_to(&mut window, "Add a conversion");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    // A click opens the form, and Shift+Tab goes back up to the Remove button just above it: no long traversal. The
+    // window is tall enough for the whole page, so the button is on screen to be clicked.
+    window.window(vec2(1280.0, 6000.0)).idle(3);
+    let add = window.by_label("Add a conversion");
+    assert!(add.is_some(), "the add button is drawn");
+    if let Some(add) = add {
+        window.click(&add).idle(4);
+    }
     assert!(focused_name(&window).starts_with("Convert from"), "the form is open: {}", focused_name(&window));
-    let reached = tab_to(&mut window, "Remove conversion 1");
+    let mut reached = Vec::new();
+    for _ in 0..40 {
+        window.key(Key::Tab, Modifiers::SHIFT).idle(1);
+        reached.push(focused_name(&window));
+        if focused_name(&window).starts_with("Remove conversion 1") {
+            break;
+        }
+    }
     assert!(focused_name(&window).starts_with("Remove conversion 1"), "Tab reaches Remove: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     let names = control_names(&window);

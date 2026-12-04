@@ -11,8 +11,9 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{call, scenarios as ops_scenarios};
 use retirecraft_ui::screens::compare::CompareAsk;
-use retirecraft_ui::screens::data::Boundary;
+use retirecraft_ui::screens::data::{Boundary, ConversionData, ConversionRuleData, Growth};
 use retirecraft_ui::screens::scenarios::{Comparison, MoveDraft, ScenariosIntent, ScenariosModel};
+use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -198,6 +199,55 @@ fn cancel_stops_a_comparison_and_nothing_lands() {
     }));
     let run = shell.compare_run().expect("the run is kept");
     assert!(run.cancelled() && run.landed().is_none(), "Cancel stopped it before it landed");
+}
+
+/// The codes of the warnings the panel lists under the comparison's own heading.
+fn side_by_side(shell: &ShellModel) -> Vec<String> {
+    let groups = shell.current_warnings().unwrap_or_default();
+    groups
+        .iter()
+        .filter(|(title, _)| title.starts_with("Scenarios side by side"))
+        .flat_map(|(_, warnings)| warnings.iter().map(|w| w.code.clone()))
+        .collect()
+}
+
+#[test]
+fn a_comparisons_warnings_are_kept_said_and_counted_once() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    // A conversion that ends before it starts: the projection sets it aside, with a warning (R15).
+    let backwards = ConversionData {
+        from: "ellis-dc".to_owned(),
+        to: "ellis-cash".to_owned(),
+        rule: ConversionRuleData::Fixed { amount: 5000.0, growth: Growth::Inflation { floor: None, cap: None } },
+        start: Boundary::PlanEnd,
+        end: Boundary::PlanStart,
+        pay_tax_from: None,
+    };
+    let mut withdrawals = WithdrawalsModel::default();
+    withdrawals.refresh(&shell);
+    withdrawals.apply(&mut shell, WithdrawalsIntent::SetConversions(vec![backwards]));
+    assert_eq!(withdrawals.problem(), None);
+    let model = screen(&shell);
+    let ask = CompareAsk { paths: false, ..model.ask().expect("two scenarios are compared") };
+    let before = shell.warning_count().unwrap_or_default();
+    shell.take_announcements();
+    assert!(shell.compare(ask).is_some(), "the comparison starts");
+    // Polled as the window polls it, so the run is taken and said as it lands.
+    assert!(wait_until(RUN_TIMEOUT, || {
+        shell.poll();
+        shell.compare_run().is_some_and(|r| r.runs() > 0 && !r.working())
+    }));
+    let codes = side_by_side(&shell);
+    assert!(codes.iter().any(|c| c.starts_with("conversion_")), "the panel lists the comparison's: {codes:?}");
+    assert!(shell.warning_count().unwrap_or_default() > before, "and the count has them");
+    let said = shell.take_announcements();
+    assert!(said.iter().any(|s| s.contains("new warning")), "the update says they are new: {said:?}");
+
+    // The scenario's own run says the same: it is listed and counted under that run alone.
+    shell.cash_flow().expect("the Cash flow run starts").wait();
+    shell.poll();
+    let codes = side_by_side(&shell);
+    assert!(codes.iter().all(|c| !c.starts_with("conversion_")), "not again under the comparison: {codes:?}");
 }
 
 /// The shell over the England sample, showing the Scenarios screen, drawn until the comparison has landed.

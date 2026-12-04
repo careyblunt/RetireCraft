@@ -78,9 +78,6 @@ struct Drawn {
     add_move: Option<Id>,
 }
 
-/// How much a comparison shown while a new one runs is dimmed.
-const DIMMED: f32 = 0.6;
-
 /// The key prefix of the clone form's field.
 const CLONE: &str = "+1";
 /// The key prefix of the move form's fields.
@@ -377,12 +374,9 @@ impl ScenariosScreen {
             Text::new(text).show(ui);
             let share = if total > 0 { f64::from(done) / f64::from(total) } else { 0.0 };
             Progress::new(share as f32).label(tr("Comparison progress")).show(ui);
+            // The last comparison stays shown, at full contrast, under the words that say it is updating (C3).
             if run.landed().is_some() {
-                Text::new(tr(
-                    "Updating: both tables below, dimmed, are from the last run, until the new run finishes.",
-                ))
-                .shade(Shade::Muted)
-                .show(ui);
+                Notice::new(Tone::Info, tr("Updating: the figures below are from the last comparison.")).show(ui);
             }
         }
         if let Some(failure) = run.failure() {
@@ -412,14 +406,7 @@ impl ScenariosScreen {
         if let Some(replayed) = &landed.what_if {
             what_if_notice(ui, replayed);
         }
-        // While a new run goes, the last comparison stays shown, dimmed, under the line that says it is updating (C3).
-        let updating = run.running();
-        ui.scope(|ui| {
-            if updating {
-                ui.multiply_opacity(DIMMED);
-            }
-            self.landed_comparison(ui, landed);
-        });
+        self.landed_comparison(ui, landed);
     }
 
     /// A comparison that landed: its key results and the scenarios' assumptions and decisions, both as the run read the
