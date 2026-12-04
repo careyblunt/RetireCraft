@@ -10,7 +10,7 @@ use egui::epaint::{Mesh, PathStroke, Vertex, WHITE_UV};
 use egui::{Color32, FontFamily, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::frame::{PlotLayout, paint_labels, paint_value_axis, plan};
-use crate::style::ChartStyle;
+use crate::style::{ChartStyle, drawable};
 
 /// One band of the fan: the low and high value at each period, such as the 10th and 90th percentiles.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -223,14 +223,14 @@ impl<'a> Fan<'a> {
         self.labels.is_empty()
     }
 
-    /// Every finite value drawn.
+    /// Every value drawn: the [`drawable`] ones.
     fn values(&self) -> impl Iterator<Item = f64> + '_ {
         let bands = self.bands.iter().flat_map(|band| band.low.iter().chain(&band.high));
         bands
             .chain(self.median.into_iter().flatten())
             .chain(self.line.into_iter().flatten())
             .copied()
-            .filter(|v| v.is_finite())
+            .filter(|v| drawable(*v))
     }
 
     /// The range the value axis covers: every value drawn, and zero.
@@ -302,7 +302,7 @@ impl<'a> Fan<'a> {
             let marker = Stroke::new(style.marker_width, colours.marker);
             painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], marker);
             for series in [self.median, self.line].into_iter().flatten() {
-                if let Some(value) = series.get(index).filter(|v| v.is_finite()) {
+                if let Some(value) = series.get(index).filter(|v| drawable(**v)) {
                     painter.circle_stroke(pos2(x, layout.y(*value)), style.line_width * 2.0, marker);
                 }
             }
@@ -313,14 +313,14 @@ impl<'a> Fan<'a> {
 
 /// The points of `series`, skipping values that are not numbers.
 fn points(layout: &PlotLayout, series: &[f64]) -> Vec<Pos2> {
-    series.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| pos2(layout.x(i), layout.y(*v))).collect()
+    series.iter().enumerate().filter(|(_, v)| drawable(**v)).map(|(i, v)| pos2(layout.x(i), layout.y(*v))).collect()
 }
 
 /// A band as triangles between its edges, period by period: the area between two lines is not convex, so it can't be
 /// one polygon.
 fn band_mesh(layout: &PlotLayout, band: &Band, fill: Color32) -> Mesh {
     let mut mesh = Mesh::default();
-    let edges = band.low.iter().zip(&band.high).enumerate().filter(|(_, (l, h))| l.is_finite() && h.is_finite());
+    let edges = band.low.iter().zip(&band.high).enumerate().filter(|(_, (l, h))| drawable(**l) && drawable(**h));
     let mut previous: Option<u32> = None;
     for (i, (low, high)) in edges {
         let base = u32::try_from(mesh.vertices.len()).unwrap_or(u32::MAX);
