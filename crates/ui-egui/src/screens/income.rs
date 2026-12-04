@@ -18,7 +18,7 @@ use super::data::{
     SetPolicy, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
     empty_object,
 };
-use super::fields::{decision_defaults, missing_required, pack_defaults};
+use super::fields::{missing_required, pack_defaults};
 use crate::format::{money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf};
 use crate::shell::ShellModel;
@@ -650,8 +650,9 @@ impl IncomeModel {
             IncomeIntent::OpenAddEntitlement => {
                 let kind = self.kinds.first().map(|k| k.id.clone()).unwrap_or_default();
                 let pack = self.kind(&kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
-                let policy = self.kind(&kind).map(|k| decision_defaults(&k.policy_fields)).unwrap_or_default();
                 let owner = self.people().first().map(|p| p.id.clone()).unwrap_or_default();
+                // The decisions start unmade: none is chosen for the person.
+                let policy = Map::new();
                 self.new =
                     Some(NewItem::Entitlement(EntitlementDraft { name: String::new(), owner, kind, pack, policy }));
                 self.problem = None;
@@ -769,7 +770,7 @@ impl IncomeModel {
         let draft = match (draft, &self.new) {
             (NewItem::Entitlement(mut next), Some(NewItem::Entitlement(old))) if next.kind != old.kind => {
                 next.pack = self.kind(&next.kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
-                next.policy = self.kind(&next.kind).map(|k| decision_defaults(&k.policy_fields)).unwrap_or_default();
+                next.policy = Map::new();
                 NewItem::Entitlement(next)
             }
             (draft, _) => draft,
@@ -863,7 +864,7 @@ impl IncomeModel {
             let missing = self.kind(&draft.kind).map(|k| missing_required(&k.policy_fields, &policy.pack));
             if let Some(missing) = missing.filter(|m| !m.is_empty()) {
                 self.refuse(trf(
-                    "Fill in {fields} before adding the entitlement: each scenario is given these decisions.",
+                    "Answer {fields} before adding the entitlement: each scenario is given these decisions.",
                     &[("fields", &missing.join(", "))],
                 ));
                 return;

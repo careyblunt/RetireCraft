@@ -392,16 +392,6 @@ pub fn pack_defaults(fields: &FieldSet) -> Map<String, Value> {
     values
 }
 
-/// The values a new item's decisions start with: "no" for each required yes-or-no field, as its checkbox shows. No
-/// choice is made for the person: a required choice starts unmade, and [`missing_required`] names it until it is made.
-pub fn decision_defaults(fields: &FieldSet) -> Map<String, Value> {
-    let mut values = Map::new();
-    for field in fields.fields.iter().filter(|f| f.required && f.ty == FieldType::Bool) {
-        values.insert(field.name.clone(), json!(false));
-    }
-    values
-}
-
 /// The labels, through the translation catalogue and in form order, of the required fields `values` leaves empty among
 /// those its conditions show.
 pub fn missing_required(fields: &FieldSet, values: &Value) -> Vec<String> {
