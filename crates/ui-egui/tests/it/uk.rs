@@ -2,11 +2,14 @@
 //! sample read with `get_household`, moved under the UK pack, and held in a session or written to a data folder. Every
 //! figure is the sample's, invented.
 
-use craft::egui::Ui;
+use craft::egui::{Ui, UiBuilder, vec2};
 use craft::ui::contract::{Scroll, ShowContainer as _};
 use craft::ui::layout_components::Stack;
+use craft::ui::runtime::measure;
+use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, households, sample};
 use retirecraft_store::Store;
+use retirecraft_ui::shell::{ShellModel, key_overrides};
 use serde_json::{Value, json};
 
 /// The UK household's id.
@@ -101,4 +104,20 @@ pub fn stored(living: Option<f64>) -> std::io::Result<(tempfile::TempDir, impl F
 /// `show` inside a body that scrolls, as the shell shows a screen: a table on it must not scroll on its own (16.3).
 pub fn scrolled(ui: &mut Ui, mut show: impl FnMut(&mut Ui)) {
     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| show(ui));
+}
+
+/// Runs `show` in a measuring run, in an invisible sizing scope, and then for real: the two runs of a pass whose
+/// container measures its contents before it draws them.
+pub fn measured(ui: &mut Ui, mut show: impl FnMut(&mut Ui)) {
+    let ctx = ui.ctx().clone();
+    let sizing = UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible();
+    measure::run(&ctx, || ui.scope_builder(sizing, |ui| show(ui)));
+    show(ui);
+}
+
+/// A 1280×720 window that shows a screen over `shell`, measured and then drawn in every pass (#212).
+pub fn measured_window(mut shell: ShellModel, mut show: impl FnMut(&mut Ui, &mut ShellModel) + 'static) -> Fixture {
+    let mut fixture = Fixture::new(move |ui| measured(ui, |ui| show(ui, &mut shell)));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    fixture
 }

@@ -1,7 +1,8 @@
 //! The Income screen: its view model run headless over the England UK sample (docs/07 §11.7 C11), the typed results it
 //! reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{UK, focused_name, tab_to, uk_household, uk_shell, window};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell, window};
+use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
 use craft::ui::contract::Role;
@@ -12,6 +13,7 @@ use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{Boundary, Kinds, TimelineResult};
 use retirecraft_ui::screens::income::{EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem};
+use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, ShellModel, View};
@@ -397,6 +399,15 @@ fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them(
         window.key(Key::Enter, Modifiers::NONE).idle(4);
         assert!(focused_name(&window).starts_with(add), "the focus goes back to {add}: {}", focused_name(&window));
     }
+}
+
+#[test]
+fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut screen = IncomeScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, "Add an income", "Name");
+    Ok(())
 }
 
 #[test]

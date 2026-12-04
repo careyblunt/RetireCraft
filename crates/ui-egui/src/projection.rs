@@ -477,7 +477,8 @@ impl ProjectionScreen {
     /// goes. A measuring run takes nothing, so the real run of the same pass takes the result and says it (#212).
     fn poll(&mut self, ctx: &Context) {
         let finished = self.job.as_ref().is_some_and(|job| job.handle.is_finished());
-        if self.job.is_some() && !finished {
+        // Also for a run that has finished and not been taken: a pass that only measures leaves it for a later one.
+        if self.job.is_some() {
             ctx.request_repaint_after(PROGRESS_REPAINT);
         }
         if !pass::real(ctx) {
