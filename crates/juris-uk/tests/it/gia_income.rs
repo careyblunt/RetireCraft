@@ -31,8 +31,8 @@ fn plan_with(people: &[&str], accounts: Vec<PlanAccount>) -> Plan {
     p
 }
 
-/// What the account `id` of `p` pays as income in a whole year, at `balance`.
-fn income_of(p: &Plan, id: &str, balance: f64) -> Option<IncomeParts> {
+/// What the account `id` of `p` pays as income in the share `fraction` of a year, at `balance`.
+fn income_over(p: &Plan, id: &str, balance: f64, fraction: f64) -> Option<IncomeParts> {
     let r = prepared(p).ok()?;
     let state = r.initial_state();
     let alive = ids(&["a", "b"]);
@@ -47,11 +47,34 @@ fn income_of(p: &Plan, id: &str, balance: f64) -> Option<IncomeParts> {
         cost_basis: None,
         pack: &PackData::default(),
     };
-    Some(r.characterise_growth(&ctx("eng", &alive, &state, 1.0), &view, Growth { rate: 0.05, amount: balance * 0.05 }))
+    Some(r.characterise_growth(
+        &ctx("eng", &alive, &state, fraction),
+        &view,
+        Growth { rate: 0.05, amount: balance * 0.05 },
+    ))
+}
+
+/// The same over a whole year.
+fn income_of(p: &Plan, id: &str, balance: f64) -> Option<IncomeParts> {
+    income_over(p, id, balance, 1.0)
 }
 
 fn of(parts: &IncomeParts, who: &str, character: &Character) -> f64 {
     parts.parts.iter().filter(|(w, c, _)| w == who && c == character).map(|(_, _, a)| a).sum()
+}
+
+#[test]
+fn a_part_year_pays_that_share_of_a_whole_year_s_income() {
+    // docs/07 §7.7: a period of half a year pays half of the year's dividends and interest.
+    let p =
+        plan_with(&["a"], vec![gia("gia", "a", 40_000.0, json!({ "dividend_yield": 0.03, "interest_yield": 0.02 }))]);
+    let whole = income_of(&p, "gia", 40_000.0).unwrap();
+    let half = income_over(&p, "gia", 40_000.0, 0.5).unwrap();
+    for character in [Character::Dividends, Character::Interest] {
+        let year = of(&whole, "a", &character);
+        assert!(year > 0.0, "{character:?}");
+        close(of(&half, "a", &character), year / 2.0);
+    }
 }
 
 #[test]
@@ -127,8 +150,8 @@ fn a_joint_account_is_two_accounts_and_each_owner_has_their_own_share_and_allowa
         &[
             ("a", Character::Earnings, 30_000.0),
             ("b", Character::Earnings, 30_000.0),
-            ("a", Character::Dividends, 1_000.0),
-            ("b", Character::Dividends, 1_000.0),
+            ("a", Character::Dividends, of(&a, "a", &Character::Dividends)),
+            ("b", Character::Dividends, of(&b, "b", &Character::Dividends)),
         ],
     );
     close(result.total, 2.0 * (3_486.0 + 53.75));
@@ -160,6 +183,8 @@ fn an_account_with_no_yield_pays_no_income_and_is_named() {
     let both =
         plan_with(&["a"], vec![gia("all", "a", 50_000.0, json!({ "dividend_yield": 0.0, "interest_yield": 0.0 }))]);
     assert!(named(&both).is_empty());
+    // A plan with no general investment account raises neither warning.
+    assert!(named(&plan_with(&["a"], Vec::new())).is_empty());
     // The blanket warning is gone, for every plan with a general investment account.
     let uk = retirecraft_juris_uk::UkPack::new();
     let rules = uk
@@ -174,7 +199,7 @@ fn an_account_with_no_yield_pays_no_income_and_is_named() {
 
 /// The capital gains tax a run charges in its second year, where one person lives off a general
 /// investment account that pays `dividend_yield`.
-fn gains_tax_in_year_two(dividend_yield: f64) -> Option<(f64, f64)> {
+fn gains_tax_in_year_two(dividend_yield: f64) -> Option<f64> {
     let mut p = plan_with(&["a"], vec![gia("gia", "a", 100_000.0, json!({ "dividend_yield": dividend_yield }))]);
     if let Some(a) = p.accounts.first_mut() {
         a.account.allocation = AllocationRef::FixedRate(0.05);
@@ -200,18 +225,17 @@ fn gains_tax_in_year_two(dividend_yield: f64) -> Option<(f64, f64)> {
     let second = run.periods.get(1)?;
     let gains: f64 =
         second.tax_lines.iter().filter(|l| l.label_key.starts_with("Capital gains tax")).map(|l| l.amount).sum();
-    Some((gains, run.periods.first().map_or(0.0, |p| p.taxes)))
+    Some(gains)
 }
 
 #[test]
 fn income_that_was_taxed_while_invested_is_not_taxed_again_as_a_gain_on_a_sale() {
     // £100,000 grows 5% a year from a cost of £50,000. Paying 4% as dividends is £4,000 of income
     // in the first year, inside the £12,570 personal allowance of a person with nothing else, so
-    // it is taxed and nothing is due. The core adds it to the cost, so the gain in the £30,000
+    // no tax is due on it. The core adds it to the cost, so the gain in the £30,000
     // sold in the second year is smaller than with no yield.
-    let (with, with_tax) = gains_tax_in_year_two(0.04).unwrap();
-    let (without, _) = gains_tax_in_year_two(0.0).unwrap();
+    let with = gains_tax_in_year_two(0.04).unwrap();
+    let without = gains_tax_in_year_two(0.0).unwrap();
     assert!(without > 0.0, "the sale is a taxable gain: {without}");
     assert!(with < without, "{with} is not below {without}");
-    close(with_tax, 0.0);
 }

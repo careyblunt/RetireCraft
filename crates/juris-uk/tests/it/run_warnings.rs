@@ -59,16 +59,6 @@ fn a_plan_that_starts_mid_year_is_told_its_first_year_is_prorated() {
 }
 
 #[test]
-fn a_general_investment_account_no_longer_raises_the_blanket_not_computed_warning() {
-    // Its income is taxed from the yields (uk.md §14.2); an account with none entered is named in
-    // `uk.gia_yield_not_entered` instead (tests/it/gia_income.rs).
-    let mut p = one("eng");
-    p.accounts.push(account("gia", "a", "uk.gia", Role::Taxable, json!({}), json!({})));
-    assert!(!codes(&p).unwrap().contains(&"uk.tax_not_computed"));
-    assert!(codes(&p).unwrap().contains(&"uk.gia_yield_not_entered"));
-}
-
-#[test]
 fn scottish_plans_are_told_the_later_bands_and_rental_rates_are_unsettled() {
     // uk.md §2.7, §9 Q3, Q4.
     let bands = "uk.scottish_bands_not_published";
