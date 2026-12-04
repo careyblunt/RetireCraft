@@ -129,6 +129,16 @@ pub struct PensionAccount {
     pub annuity_can_decrease: bool,
 }
 
+/// What a general investment account pays out each year, as shares of its value: the scenario's
+/// assumption (uk.md §14.2). A yield not entered is nil.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GiaYields {
+    /// Paid as dividends.
+    pub dividend: f64,
+    /// Paid as interest.
+    pub interest: f64,
+}
+
 /// Facts about the household that the tax rules read, fixed for the run.
 #[derive(Clone, Debug, Default)]
 pub struct People {
@@ -161,6 +171,8 @@ pub struct UkRules {
     people: People,
     /// The defined contribution pensions by account.
     accounts: BTreeMap<AccountId, PensionAccount>,
+    /// The yields of the general investment accounts (uk.md §14.2).
+    gia_yields: BTreeMap<AccountId, GiaYields>,
     /// The entitlements' streams and lump sums (uk.md §11, §12), with the warnings raised once for
     /// the run: what the pack does not compute.
     entitlements: EntitlementOutput,
@@ -279,6 +291,7 @@ impl UkRules {
         book: Book,
         people: People,
         accounts: BTreeMap<AccountId, PensionAccount>,
+        gia_yields: BTreeMap<AccountId, GiaYields>,
         entitlements: EntitlementOutput,
         scottish_fills: Vec<ScottishFill>,
     ) -> Self {
@@ -286,6 +299,7 @@ impl UkRules {
             book,
             people,
             accounts,
+            gia_yields,
             entitlements,
             conversions: conversion_pairs(),
             annuity_sources: [DC_WORKPLACE, SIPP].into_iter().map(str::to_owned).collect(),
@@ -1113,11 +1127,23 @@ impl Rules for UkRules {
 
     /// A cash account's return is interest, savings income of its owner (uk.md §16.1). ISA and
     /// Lifetime ISA growth is free of tax (§13.1) and a pension's is not income while invested
-    /// (§16.1). A general investment account's interest and dividends are not split out yet: the
-    /// run-level warning `uk.tax_not_computed` names them.
-    fn characterise_growth(&self, _ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts {
+    /// (§16.1). A general investment account pays its value times the scenario's dividend yield
+    /// as dividend income and times its interest yield as savings income, each for the period's
+    /// share of the year, to its owner (§14.2; a joint account is two accounts, §6). A yield not
+    /// entered is nil, and `run_warnings` names the account. The core adds what is taxed now to
+    /// the cost basis, so it is not taxed again as a gain on a sale.
+    fn characterise_growth(&self, ctx: &PeriodCtx, acct: &AccountView, growth: Growth) -> IncomeParts {
         match acct.role {
             Role::Cash if growth.amount > 0.0 => parts_for(acct.owner, &[(Character::Interest, growth.amount)]),
+            Role::Taxable if acct.kind.as_str() == GIA => {
+                let yields = self.gia_yields.get(acct.id).copied().unwrap_or_default();
+                let share = if ctx.fraction.is_finite() && ctx.fraction > 0.0 { ctx.fraction.min(1.0) } else { 1.0 };
+                let value = acct.balance.max(0.0) * share;
+                parts_for(
+                    acct.owner,
+                    &[(Character::Dividends, value * yields.dividend), (Character::Interest, value * yields.interest)],
+                )
+            }
             _ => IncomeParts::default(),
         }
     }

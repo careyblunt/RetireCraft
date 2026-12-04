@@ -59,16 +59,6 @@ fn a_plan_that_starts_mid_year_is_told_its_first_year_is_prorated() {
 }
 
 #[test]
-fn a_general_investment_account_s_income_is_named_as_not_computed() {
-    let not_computed =
-        |p: &Plan| run_warnings(p).map(|ws| ws.into_iter().find(|w| w.code == "uk.tax_not_computed").map(|w| w.data));
-    let mut p = one("eng");
-    assert_eq!(not_computed(&p).unwrap(), None);
-    p.accounts.push(account("gia", "a", "uk.gia", Role::Taxable, json!({}), json!({})));
-    assert_eq!(not_computed(&p).unwrap(), Some(json!({ "not_computed": ["general_investment_account_income"] })));
-}
-
-#[test]
 fn scottish_plans_are_told_the_later_bands_and_rental_rates_are_unsettled() {
     // uk.md §2.7, §9 Q3, Q4.
     let bands = "uk.scottish_bands_not_published";
