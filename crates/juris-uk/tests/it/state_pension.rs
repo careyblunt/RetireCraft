@@ -238,8 +238,6 @@ fn a_deferral_increment_is_worked_out_on_the_protected_payment_too() {
     let at_claim = 1.02_f64.powf(years);
     let increment = stream(&out, "sp.deferral").unwrap();
     close(increment.annual_amount, 52.0 / 900.0 * (FULL + 20.0 * at_claim) * 52.0);
-    // Never below the Verifier's £785.06 on £261.30 with no growth at all (£14,372.66 in all).
-    assert!(increment.annual_amount > 52.0 / 900.0 * (FULL + 20.0) * 52.0 - 1e-9);
 
     // s.17(4) takes the rate "immediately before the end of that period": with uprating on, the
     // full rate and the protected payment (Sch 2 para 4(3)) each as they stand at the claim. Both
@@ -250,4 +248,16 @@ fn a_deferral_increment_is_worked_out_on_the_protected_payment_too() {
     assert_eq!(base.growth, protected.growth);
     let increment = stream(&out, "sp.deferral").unwrap();
     close(increment.annual_amount, 52.0 / 900.0 * (base.annual_amount + protected.annual_amount) * at_claim);
+}
+
+#[test]
+fn a_protected_payment_with_under_nine_weeks_of_deferral_gets_no_increment() {
+    // s.17(2) [S78]: an increase below 1% of the weekly rate is not given, protected payment or not.
+    // A claim in August 2028 is 4 weeks after State Pension age.
+    let p = with_state_pension(
+        born_july_1961(),
+        json!({ "basis": "forecast", "weekly_forecast": FULL, "protected_payment": 20.0 }),
+        json!({ "claim": ym(2028, 8), "uprating": "none" }),
+    );
+    assert!(stream(&output(&p).unwrap(), "sp.deferral").is_none());
 }
