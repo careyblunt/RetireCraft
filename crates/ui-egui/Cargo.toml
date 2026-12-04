@@ -1,6 +1,6 @@
 [package]
 name = "retirecraft-ui"
-description = "RetireCraft's screens in craft-ui (docs/07 §11): the projection screen, and the translation system the app's words go through."
+description = "RetireCraft's screens in craft-ui (docs/07 §11): the app shell, the projection screen, and the translation system the app's words go through."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -13,10 +13,14 @@ workspace = true
 
 # Core and the packs only through ops (docs/07 §4.2, R1).
 [dependencies]
-craft = { workspace = true, features = ["ui"] }
+# The shell's unsaved-changes question names its answers through craft-quit, and its key overrides through craft-keymap.
+craft = { workspace = true, features = ["ui", "quit", "keymap"] }
 retirecraft-charts = { workspace = true }
 retirecraft-money = { workspace = true }
-retirecraft-ops = { workspace = true }
+# With the flat test pack, whose sample Start offers until the US and UK samples exist.
+retirecraft-ops = { workspace = true, features = ["flat"] }
+# The typed results of the operations the screens call (docs/07 §11.7 C2).
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [build-dependencies]
@@ -25,10 +29,9 @@ craft = { workspace = true, features = ["i18n-build"] }
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
-# The tests show the flat pack's sample, so they turn the feature on for themselves.
-retirecraft-ops = { workspace = true, features = ["flat"] }
-# The what_if bench reads its household file as the store does.
+# The what_if bench reads its household file as the store does; the shell's tests write households to a data folder.
 retirecraft-store = { workspace = true }
+tempfile = { workspace = true }
 
 # The screen half of the `what_if` measurement (docs/07 §14.7). `cargo xtask bench` runs it; `cargo test` never does.
 [[bench]]

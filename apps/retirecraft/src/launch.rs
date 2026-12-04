@@ -1,44 +1,11 @@
 //! What the command line and the environment ask for (docs/07 §11.6).
 
-use crate::i18n::{language_named, region_is_readable, tr, trf};
+use crate::i18n::{language_named, region_is_readable, trf};
 use craft::theme::ModeChoice;
 use std::path::{Path, PathBuf};
 
-/// A screen of the app. Each screen adds a variant here, and `RETIRECRAFT_START_VIEW` accepts only the ones that exist.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum View {
-    /// Where the households will be listed.
-    #[default]
-    Start,
-    /// A scenario's projection: the sample household's until households can be chosen.
-    Projection,
-}
-
-impl View {
-    /// Every screen that exists.
-    pub const ALL: &'static [View] = &[View::Start, View::Projection];
-
-    /// The name `RETIRECRAFT_START_VIEW` takes.
-    pub fn key(self) -> &'static str {
-        match self {
-            View::Start => "start",
-            View::Projection => "projection",
-        }
-    }
-
-    /// The name the sidebar and the window's body show.
-    pub fn title(self) -> &'static str {
-        match self {
-            View::Start => tr("Start"),
-            View::Projection => tr("Projection"),
-        }
-    }
-
-    /// The screen a key names.
-    pub fn from_key(key: &str) -> Option<View> {
-        View::ALL.iter().copied().find(|view| view.key().eq_ignore_ascii_case(key.trim()))
-    }
-}
+/// A view of the app: the shell's, whose keys `RETIRECRAFT_START_VIEW` takes (docs/07 §11.6).
+pub use retirecraft_ui::shell::View;
 
 /// What this run was asked to do.
 #[derive(Clone, Debug, Default, PartialEq)]

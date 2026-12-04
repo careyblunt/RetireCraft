@@ -48,6 +48,8 @@ pub struct Failure {
     pub code: String,
     /// The path and the English message of each problem, for `invalid_plan`.
     pub issues: Vec<(String, String)>,
+    /// The stable code of each problem, in the order of `issues`.
+    pub issue_codes: Vec<String>,
 }
 
 impl Failure {
@@ -55,6 +57,7 @@ impl Failure {
         Failure {
             code: error.code().to_owned(),
             issues: error.issues().iter().map(|issue| (issue.path.clone(), issue.message.clone())).collect(),
+            issue_codes: error.issues().iter().map(|issue| issue.code.clone()).collect(),
         }
     }
 }
@@ -102,6 +105,8 @@ pub struct ProjectionScreen {
     job: Option<Job>,
     /// Whether the failure of an edit's single path is still to be announced, for no run is going to land it.
     announce_failure: bool,
+    /// How many results, good or failed, the screen has taken: the shell reads a new run's warnings when it moves.
+    runs: u64,
 }
 
 impl ProjectionScreen {
@@ -121,6 +126,7 @@ impl ProjectionScreen {
             selected: 0.0,
             job: None,
             announce_failure: false,
+            runs: 0,
         };
         screen.start(false);
         screen
@@ -139,6 +145,23 @@ impl ProjectionScreen {
     /// Whether a run is going.
     pub fn running(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// How many results, good or failed, the screen has taken since it was made.
+    pub fn runs(&self) -> u64 {
+        self.runs
+    }
+
+    /// The run going now: how many of its paths have finished, and how many it runs.
+    pub fn progress(&self) -> Option<(u32, u32)> {
+        self.job.as_ref().map(|job| (job.control.progress.load(Ordering::Relaxed).min(job.paths), job.paths))
+    }
+
+    /// Asks the run going now to stop. Its paths are dropped when it lands, and the result before it stays shown.
+    pub fn cancel(&mut self) {
+        if let Some(job) = &self.job {
+            job.control.cancel.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Sets the pack field `name` of the draft to `value` and starts the projection again: what a committed edit of
@@ -196,6 +219,8 @@ impl ProjectionScreen {
             Err(error) => {
                 self.failure = Some(Failure::of(&error));
                 self.announce_failure = announce;
+                // No run follows to land it, so this failure is the run's result.
+                self.runs += 1;
                 return;
             }
         }
@@ -210,12 +235,15 @@ impl ProjectionScreen {
     /// Takes a finished run's result. A failure keeps the last result on screen beside it.
     fn land(&mut self, joined: std::thread::Result<Result<Output, OpError>>) {
         // A run whose thread panicked is a bug; it is shown as a failure rather than taking the window down.
+        self.runs += 1;
         let Ok(result) = joined else {
-            self.failure = Some(Failure { code: STOPPED.to_owned(), issues: Vec::new() });
+            self.failure = Some(Failure { code: STOPPED.to_owned(), issues: Vec::new(), issue_codes: Vec::new() });
             return;
         };
         match result {
             Ok(output) => self.take(output),
+            // A run the user cancelled is no failure: the result before it stays, as it was.
+            Err(OpError::Cancelled) => {}
             Err(error) => self.failure = Some(Failure::of(&error)),
         }
     }

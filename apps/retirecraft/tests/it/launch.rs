@@ -22,10 +22,10 @@ fn every_screen_that_exists_opens_by_its_key() {
 
 #[test]
 fn a_screen_that_does_not_exist_is_refused_and_named() {
-    // The refusal is what keeps a future `overview` from silently showing the start view (rule 15).
-    let error = parse(args(&[]), env(&[("RETIRECRAFT_START_VIEW", "overview")])).err();
-    assert_eq!(error, Some(LaunchError::UnknownView("overview".to_owned())));
-    assert!(error.is_some_and(|e| e.message().contains("overview")));
+    // The refusal is what keeps a misspelt view from silently showing the start view (rule 15).
+    let error = parse(args(&[]), env(&[("RETIRECRAFT_START_VIEW", "overveiw")])).err();
+    assert_eq!(error, Some(LaunchError::UnknownView("overveiw".to_owned())));
+    assert!(error.is_some_and(|e| e.message().contains("overveiw") && e.message().contains("overview")));
 }
 
 #[test]
