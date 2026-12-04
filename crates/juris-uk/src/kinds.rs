@@ -207,7 +207,7 @@ fn annuity_fall_field() -> FieldSpec {
             "How far a price-linked annuity can fall",
             choice(&[
                 ("never", "Never falls (a floor of 0%)"),
-                ("within_rpi", "With the retail prices index, or never by more than it falls"),
+                ("within_rpi", "Linked to the retail prices index, or never falling by more than it does"),
                 ("beyond_rpi", "By more than the retail prices index, such as CPI with no floor"),
             ]),
             false,
