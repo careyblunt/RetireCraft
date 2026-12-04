@@ -483,6 +483,19 @@ fn the_new_warnings_toasts_show_warnings_opens_the_panel() {
     assert!(focused_name(&window).starts_with("Close warnings"), "with the focus in it");
 }
 
+#[test]
+fn a_sample_of_the_registry_opens_as_a_sample_with_its_own_scenarios() {
+    set_lang(craft::i18n::Lang::EN);
+    for id in [sample::UK_ENGLAND_COUPLE, sample::UK_SCOTLAND_SINGLE] {
+        let mut model = ShellModel::new(Session::without_store);
+        model.apply(Intent::Open(Source::Registry(id.to_owned())));
+        assert_eq!(model.household(), Some(id));
+        assert!(model.is_sample(), "{id} is labelled as a sample");
+        assert!(!model.scenarios().is_empty(), "{id} has scenarios");
+        assert_ne!(model.view(), View::Start, "opening a household leaves Start");
+    }
+}
+
 // The what-if mode (docs/07 §11.7 C4).
 
 /// The scenario's pack values, as its projection used them, with the flat pack's tax rate set to `rate`.

@@ -1,0 +1,210 @@
+# An invented household for the UK pack, in Scotland: no real person, and every figure made up for demo use (#163).
+# Written for this repository, not taken from a person's plan or any other product. Tax figures are not here: the
+# pack's built-in figures supply them, and the region `sct` makes the person a Scottish taxpayer.
+schema_version: 1
+id: uk-scotland-single
+name: 'Sample: Scotland single person'
+sample: true
+jurisdiction:
+  pack: uk
+  region: sct
+currency: GBP
+as_of:
+  year: 2026
+  month: 4
+people:
+- id: isla
+  name: Isla (sample)
+  birth:
+    year: 1967
+    month: 6
+    day: 18
+  pack: {}
+dependants: []
+accounts:
+- id: isla-dc
+  owner: isla
+  name: Isla workplace pension
+  kind: uk.dc_workplace
+  role: PreTaxPension
+  fee: 0.004
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 310000.0
+    cost_basis: null
+    source: Manual
+  pack:
+    relief: relief_at_source
+- id: isla-isa
+  owner: isla
+  name: Isla ISA
+  kind: uk.isa
+  role: TaxFreeWrapper
+  fee: 0.004
+  allocation: Aggressive
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 48000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: isla-cash
+  owner: isla
+  name: Savings
+  kind: uk.cash
+  role: Cash
+  fee: 0.0
+  allocation: VeryConservative
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 25000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+liabilities: []
+properties: []
+events: []
+entitlements:
+- id: isla-sp
+  owner: isla
+  name: Isla State Pension
+  kind: uk.state_pension
+  pack:
+    basis: forecast
+    weekly_forecast: 235.0
+sources: []
+scenarios:
+- id: retire-at-63
+  name: Retire at 63
+  people:
+    isla:
+      retirement:
+        year: 2030
+        month: 6
+      life_expectancy_age: 93
+  accounts:
+    isla-dc:
+      contributions:
+      - id: isla-saving
+        name: Isla contribution
+        rule:
+          PercentOfEarnings:
+            percent: 0.1
+            step_up: null
+        start: PlanStart
+        end:
+          AtRetirement: isla
+      one_time: []
+      employer:
+        fixed_percent: 0.05
+        tiers: []
+      pack:
+        access_method: drawdown
+    isla-isa:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    isla-cash:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+  entitlements:
+    isla-sp:
+      pack:
+        uprating: prices
+  streams:
+  - id: isla-pay
+    name: Isla pay
+    owner: isla
+    direction: Income
+    annual_amount: 45000.0
+    start: PlanStart
+    end:
+      AtRetirement: isla
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: living
+    name: Living costs
+    owner: null
+    direction: Expense
+    annual_amount: 25000.0
+    start: PlanStart
+    end: PlanEnd
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  events: []
+  event_overrides: {}
+  assumptions:
+    inflation: 0.025
+    returns:
+      very_aggressive: 0.08
+      aggressive: 0.07
+      moderate: 0.055
+      conservative: 0.04
+      very_conservative: 0.03
+    volatility:
+      very_aggressive: 0.2
+      aggressive: 0.16
+      moderate: 0.11
+      conservative: 0.07
+      very_conservative: 0.04
+    shape: LogNormal
+    deterministic_rate: Median
+    correlation:
+      Uniform: 1.0
+    sweep_surplus_from: null
+    reinvest_into: null
+    survivor_expense_factor: 0.7
+  drawdown:
+    Phased:
+    - id: cash-first
+      name: Cash first
+      start:
+        Boundary: PlanStart
+      rule: Stack
+      stack:
+      - source:
+          Account: isla-cash
+        floor: 8000.0
+    - id: pension-then-isa
+      name: Pension, then the ISA
+      start:
+        Boundary:
+          AtRetirement: isla
+      rule: Stack
+      stack:
+      - source:
+          Account: isla-dc
+        floor: 0.0
+      - source:
+          Account: isla-isa
+        floor: 0.0
+  moves: []
+  annuities: []
+  conversions: []
+  spending_rule: None
+  stress: []
+  pack: {}
+  display:
+    real: true

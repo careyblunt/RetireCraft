@@ -1251,6 +1251,7 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 ### 11.6 Screenshot mode
 - `cargo run -p retirecraft -- --screenshot out.png` renders a sample household (CashCraft pattern).
 - `RETIRECRAFT_START_VIEW=overview|cashflow|…`, `RETIRECRAFT_THEME=light|dark`, `RETIRECRAFT_LANG` and `RETIRECRAFT_PACK=us|uk` choose what is drawn.
+- `RETIRECRAFT_SAMPLE=<id>` chooses which built-in sample is drawn, by its id in the sample registry (`list_households` lists them): `uk-england-couple`, `uk-scotland-single` and, while the flat pack is built in, `flat-sample`. It opens that sample, on Overview when no view is chosen. Left out, the flat sample is drawn when a view is chosen. An id that is not a sample is refused with the list (rule 15). `RETIRECRAFT_PACK` is not read: a pack has more than one sample, so the sample is named.
 - Screenshots go in PR descriptions, not the repository.
 
 ### 11.7 View models
