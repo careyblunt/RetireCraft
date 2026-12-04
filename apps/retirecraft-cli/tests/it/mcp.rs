@@ -154,7 +154,15 @@ fn tools_list_names_every_operation() {
     let outcome = run(&with_roots(&read, &write), session().as_bytes());
     assert_eq!(outcome.code, 0, "{}", outcome.err);
     let replies = json_lines(&outcome.out);
+    assert!(outcome.err.is_empty(), "{}", outcome.err);
     assert_eq!(replies.len(), 2, "the notification gets no reply");
+    assert_eq!(replies[0]["id"], 1);
+    let instructions = replies[0]["result"]["instructions"].as_str().unwrap();
+    for named in [display_path(read.path()), display_path(write.path())] {
+        assert!(instructions.contains(&named.display().to_string()), "{instructions}");
+    }
+    assert!(instructions.contains(ADVICE_GUARD), "{instructions}");
+    assert_eq!(replies[1]["id"], 2);
     let listed: Vec<&str> =
         replies[1]["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     let operations: Vec<&str> = retirecraft_ops::OPERATIONS.iter().map(|op| op.name).collect();
@@ -177,6 +185,8 @@ fn descriptions_carry_the_advice_guard_and_say_to_ask_before_a_destructive_chang
             assert_eq!(tool["annotations"]["destructiveHint"], true, "{name}");
         }
     }
+    let monte_carlo = client.tools().into_iter().find(|t| t["name"] == "monte_carlo").unwrap();
+    assert_eq!(monte_carlo["title"], "Monte Carlo");
     let compare = client.tools().into_iter().find(|t| t["name"] == "compare").unwrap();
     assert!(!compare["description"].as_str().unwrap().to_lowercase().contains("best"));
 }
@@ -320,6 +330,69 @@ fn an_import_refusal_names_the_file_it_read() {
     let (code, message) = client.call("import_history", json!({"path": "broken.csv"})).unwrap_err();
     assert_eq!(code, "import_invalid");
     assert!(message.contains("broken.csv"), "{message}");
+}
+
+#[test]
+fn an_import_of_a_missing_file_or_a_folder_gives_what_call_gives() {
+    let mut client = Client::new();
+    std::fs::create_dir(client.read.path().join("folder.csv")).unwrap();
+    let root = client.data.path().to_path_buf();
+    for name in ["missing.csv", "folder.csv"] {
+        let path = client.read.path().join(name);
+        let arguments = json!({"path": path.to_str().unwrap()});
+        let (code, message) = client.call("import_history", arguments.clone()).unwrap_err();
+        let line = cli_call(&root, "import_history", &arguments).unwrap_err();
+        assert!(line.starts_with(&format!("error: {code}: ")), "{name}: MCP {code}, CLI {line}");
+        assert_ne!(code, "path_refused", "{name}");
+        assert!(message.contains(name), "{name}: {message}");
+    }
+}
+
+/// Takes `replies` reply lines, then fails as a pipe whose reader has gone.
+struct ClosesAfter {
+    replies: usize,
+}
+
+impl std::io::Write for ClosesAfter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.replies == 0 {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        self.replies -= buf.iter().filter(|b| **b == b'\n').count().min(self.replies);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn the_unsaved_notice_is_written_when_the_client_goes_away() {
+    let (read, write) = roots();
+    let data = sample_root();
+    let roots = Roots::required(&[read.path().to_path_buf()], &[write.path().to_path_buf()]).unwrap();
+    let clone = json!({"name": "clone_scenario", "arguments": {"household": "flat-sample", "from": "base", "id": "alt", "name": "alt"}});
+    let figures = json!({"name": "set_figures", "arguments": {"pack": "flat", "tax_year": 2026, "figures": {"zero_rate_band": 12000.0}}});
+    let input = [
+        initialize(),
+        request(2, "tools/call", clone),
+        request(3, "tools/call", figures),
+        request(4, "tools/list", json!({})),
+    ]
+    .concat();
+    let (mut out, mut err) = (ClosesAfter { replies: 3 }, Vec::new());
+    let served = retirecraft_cli::mcp::serve(
+        Confined::new(roots).unwrap(),
+        Some(data.path().to_path_buf()),
+        &mut std::io::Cursor::new(input.into_bytes()),
+        &mut out,
+        &mut err,
+    );
+    assert!(served.is_err(), "the pipe closed before the last reply");
+    let err = String::from_utf8(err).unwrap();
+    // A household and the figures are both unsaved, and both are named.
+    assert!(err.contains("not saved") && err.contains("flat-sample") && err.contains("figures"), "{err}");
 }
 
 #[test]

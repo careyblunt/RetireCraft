@@ -124,9 +124,10 @@ fn a_valid_request_after_hostile_ones_is_still_answered() {
     let mut input = b"\xff\xff\n{\"broken\n[[[[\n".to_vec();
     input.extend_from_slice(request(7, "tools/list", json!({})).as_bytes());
     let out = serve(dir.path(), &input);
-    let answered = String::from_utf8_lossy(&out)
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .any(|v| v["id"] == 7 && v["result"]["tools"].is_array());
+    let answered =
+        String::from_utf8_lossy(&out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|v| {
+            v["id"] == 7
+                && v["result"]["tools"].as_array().is_some_and(|t| t.len() == retirecraft_ops::OPERATIONS.len())
+        });
     assert!(answered, "{}", String::from_utf8_lossy(&out));
 }

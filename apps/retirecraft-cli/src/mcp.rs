@@ -65,10 +65,21 @@ const READ_ONLY: &[&str] = &[
     "check_figures",
     "import_history",
     "about",
+    // These answer `not_yet` and change nothing today.
+    "export_csv",
+    "export_report",
+    "export_household",
+    "updates",
 ];
 
-/// What a destructive tool's description adds (§9.4).
+/// What a destructive tool's description adds when its own text does not already say it is destructive (§9.4).
 const DESTRUCTIVE_NOTE: &str = "Destructive: ask the user first. Without `confirm: true` nothing is changed and the result is a preview with a `preview_token`; call again with that `preview_token` to apply exactly the previewed change, or with `confirm: true`.";
+
+/// What a destructive tool's description adds when its own text already says to ask the user and confirm: the token.
+const TOKEN_NOTE: &str = "The preview also carries a `preview_token`: calling again with it instead of `confirm` applies exactly the previewed change.";
+
+/// The tools that change figures, so a change to figures can be named when the server stops with it unsaved.
+const FIGURES_TOOLS: &[&str] = &["set_figures", "reset_figures"];
 
 /// What every tool that changes the session adds: the server saves only when asked.
 const UNSAVED_NOTE: &str = "The change is kept in this server's session until the `save` tool is called.";
@@ -87,6 +98,9 @@ pub struct RetireTools {
     data_dir: Option<PathBuf>,
     session: Option<Session>,
     tools: Vec<Value>,
+    /// A figures change succeeded since the last `save` that wrote figures. Set by a figures tool, and by an `undo` or
+    /// `redo` of one; an undo back to the saved figures leaves it set, so it can over-report, never under-report.
+    figures_touched: bool,
 }
 
 impl RetireTools {
@@ -94,7 +108,7 @@ impl RetireTools {
     /// confined by `confined`.
     pub fn new(confined: Confined, data_dir: Option<PathBuf>) -> Self {
         let tools = retirecraft_ops::OPERATIONS.iter().map(definition).collect();
-        Self { confined, data_dir, session: None, tools }
+        Self { confined, data_dir, session: None, tools, figures_touched: false }
     }
 
     /// The confinement every agent path goes through.
@@ -102,14 +116,34 @@ impl RetireTools {
         &self.confined
     }
 
-    /// What the session holds unsaved, or `None` when nothing is: the households by id, and `figures` for figures.
+    /// What the session holds unsaved, or `None` when nothing is: the households by id, and `figures` when a figures
+    /// change is unsaved (or, after an undo of one, may be).
     pub fn unsaved(&self) -> Option<Vec<String>> {
         let session = self.session.as_ref().filter(|s| s.is_dirty())?;
         let mut what = session.dirty_households();
-        if what.is_empty() {
+        // Dirty with no household dirty can only be figures.
+        if what.is_empty() || self.figures_touched {
             what.push("figures".to_owned());
         }
         Some(what)
+    }
+
+    /// Notes what a successful call did to the figures the session holds unsaved.
+    fn track_figures(&mut self, name: &str, args: &Value, result: &Value) {
+        let applied = !token::is_preview(result);
+        let replayed = matches!(name, "undo" | "redo") && result.get("figures").is_some();
+        if (FIGURES_TOOLS.contains(&name) && applied) || replayed {
+            self.figures_touched = true;
+        }
+        // `save` with no `household` writes the figures too; a figures file it could not write is a warning.
+        let figures_failed = result
+            .get("warnings")
+            .and_then(Value::as_array)
+            .is_some_and(|w| w.iter().any(|w| w.get("code").and_then(Value::as_str) == Some("figures_not_saved")));
+        if name == retirecraft_ops::history::SAVE && args.get("household").is_none_or(Value::is_null) && !figures_failed
+        {
+            self.figures_touched = false;
+        }
     }
 
     /// The session, opened at the first call, so a server with no data folder still starts and each call says why it
@@ -124,6 +158,12 @@ impl RetireTools {
     }
 
     fn run(&mut self, name: &str, args: &Value) -> Result<Value, CliError> {
+        let result = self.dispatch(name, args)?;
+        self.track_figures(name, args, &result);
+        Ok(result)
+    }
+
+    fn dispatch(&mut self, name: &str, args: &Value) -> Result<Value, CliError> {
         let session = self.session()?;
         if name == retirecraft_ops::import::IMPORT_HISTORY {
             let args = self.import_args(args)?;
@@ -157,7 +197,7 @@ impl RetireTools {
 
     /// The text of the file at `path`, opened through the confinement, with the household reader's cap (§9.2).
     fn read_text(&self, path: &Path) -> Result<String, CliError> {
-        let file = self.confined.open_read(path).map_err(|refusal| self.refused(path, Access::Read, &refusal))?;
+        let file = self.confined.open_read(path).map_err(|refusal| self.unreadable(path, refusal))?;
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES.saturating_add(1))
             .read_to_end(&mut bytes)
@@ -175,6 +215,19 @@ impl RetireTools {
                 message: "the file is not UTF-8 text".to_owned(),
             }))
         })
+    }
+
+    /// Why the file at `path` can't be read, with the code `retirecraft-cli call import_history` gives for the same
+    /// case: a path the roots refuse, or a hard link, is `path_refused` (§9.4); a folder or other non-file is
+    /// `import_invalid`, as the store's `NotRegular`; a missing file or another I/O failure is `store`. Each names the
+    /// agent's path.
+    fn unreadable(&self, path: &Path, refusal: Refusal) -> CliError {
+        let path_buf = path.to_path_buf();
+        match refusal {
+            Refusal::Roots(_) | Refusal::HardLink { .. } => self.refused(path, Access::Read, &refusal),
+            Refusal::NotAFile { .. } => OpError::BadImport(StoreError::NotRegular { path: path_buf }).into(),
+            Refusal::Io { source, .. } => OpError::Store(StoreError::Io { path: path_buf, source }).into(),
+        }
     }
 
     /// A refusal that names the path, the access and the roots (§9.4).
@@ -254,13 +307,13 @@ fn definition(op: &retirecraft_ops::Op) -> Value {
     if name == retirecraft_ops::import::IMPORT_HISTORY {
         add(IMPORT_NOTE);
     }
+    // Each fact once: the registry's text for a removal already says it is destructive and to ask the user.
     if destructive {
-        add(DESTRUCTIVE_NOTE);
+        add(if op.description.contains("Destructive") { TOKEN_NOTE } else { DESTRUCTIVE_NOTE });
     }
-    // `save` writes, and `export_*` and `updates` answer `not_yet` and change nothing.
-    let saves_later =
-        !read_only && name != retirecraft_ops::history::SAVE && !name.starts_with("export_") && name != "updates";
-    if saves_later {
+    // `save` writes; `set_figures`' own text already says it is kept until saved.
+    let saves_later = !read_only && name != retirecraft_ops::history::SAVE;
+    if saves_later && !op.description.to_lowercase().contains("until saved") {
         add(UNSAVED_NOTE);
     }
     let mut schema = (op.schema)();
@@ -289,8 +342,11 @@ fn definition(op: &retirecraft_ops::Op) -> Value {
     })
 }
 
-/// `remove_person` as "Remove person".
+/// `remove_person` as "Remove person"; `monte_carlo` as "Monte Carlo".
 fn title(name: &str) -> String {
+    if name == "monte_carlo" {
+        return "Monte Carlo".to_owned();
+    }
     let spaced = name.replace('_', " ");
     let mut chars = spaced.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
@@ -365,13 +421,15 @@ pub fn serve(
     err: &mut dyn Write,
 ) -> Result<(), CliError> {
     let mut server = server(confined, data_dir);
-    server.serve(input, output)?;
+    // The notice is written even when the client went away mid-stream, which ends `serve` with an error.
+    let served = server.serve(input, output);
     if let Some(unsaved) = server.tools().unsaved() {
-        writeln!(
+        // Best effort: stderr failing too must not hide why `serve` ended.
+        let _ = writeln!(
             err,
             "warning: the server stopped with changes that were not saved ({}); they are lost",
             unsaved.join(", ")
-        )?;
+        );
     }
-    Ok(())
+    Ok(served?)
 }
