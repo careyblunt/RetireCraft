@@ -2,14 +2,19 @@
 //! what-if mode, the warnings store, and the toasts and announcements the view is to give. Plain Rust: no egui. The view
 //! turns what the user does into an [`Intent`], and [`ShellModel::apply`] carries it out, through the operations for
 //! anything that changes the household (rule 14).
+//!
+//! Every edit a screen commits goes through [`ShellModel::command`]. Outside the what-if mode it runs in the session
+//! and enters the ops journal. In the mode it is held in the shell's edit list instead, and the results screens project
+//! through `what_if` with that list; nothing reaches the session, its journal or a file until the edits are kept as a
+//! new scenario (C4).
 
 use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, read};
 use super::screens::View;
 use super::warnings::{Group, ShellWarning, WarningStore};
 use crate::i18n::{tr, tr_text, trf, trn};
-use crate::projection::ProjectionScreen;
+use crate::projection::{ProjectionScreen, what_if_refusal};
 use retirecraft_ops::project::Method;
-use retirecraft_ops::{OpError, Session, edit, figures, history, sample, scenarios};
+use retirecraft_ops::{OpError, Session, edit, figures, history, sample, scenarios, what_if};
 use serde_json::{Value, json};
 
 /// Where a household to open comes from.
@@ -49,8 +54,13 @@ pub enum Intent {
     Undo,
     /// Redo the change last undone.
     Redo,
-    /// Turn the what-if mode on or off.
+    /// Turn the what-if mode on or off. Turning it off discards the edits it holds.
     SetWhatIf(bool),
+    /// Keep the what-if edits as a new scenario: a clone of the current one with the edits applied, through the
+    /// operations. The mode ends.
+    KeepWhatIf,
+    /// Discard the what-if edits and end the mode.
+    DiscardWhatIf,
     /// Show or hide the warnings panel.
     SetPanel(bool),
     /// Stop the run going now.
@@ -86,6 +96,54 @@ pub struct PendingOpen {
     pub name: String,
 }
 
+/// An edit the what-if mode holds instead of sending it to the session: an edit operation and its arguments, as
+/// `what_if` takes them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldEdit {
+    /// The edit operation.
+    pub op: String,
+    /// Its arguments.
+    pub args: Value,
+}
+
+impl HeldEdit {
+    /// The entry of `what_if`'s `edits`.
+    fn json(&self) -> Value {
+        json!({ "op": self.op, "args": self.args })
+    }
+
+    /// The edit made to the clone `to` of scenario `from` in its place: an argument that names `from` as the scenario
+    /// it changes names `to`. An edit of the household itself, or of another scenario, is unchanged.
+    fn retarget(&self, from: &str, to: &str) -> HeldEdit {
+        let mut args = self.args.clone();
+        let keys: &[&str] = if self.op == scenarios::RENAME_SCENARIO { &["scenario", "id"] } else { &["scenario"] };
+        if let Value::Object(fields) = &mut args {
+            for key in keys {
+                if fields.get(*key).and_then(Value::as_str) == Some(from) {
+                    fields.insert((*key).to_owned(), Value::String(to.to_owned()));
+                }
+            }
+        }
+        HeldEdit { op: self.op.clone(), args }
+    }
+}
+
+/// What [`ShellModel::command`] did with an edit.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Committed {
+    /// It ran in the session: the operation's result.
+    Applied(Value),
+    /// The what-if mode holds it, unapplied: how many edits the mode holds now.
+    Held(usize),
+}
+
+/// The what-if mode's state: the edits it holds, and those Undo took back, for Redo.
+#[derive(Clone, Debug, Default)]
+struct WhatIf {
+    edits: Vec<HeldEdit>,
+    undone: Vec<HeldEdit>,
+}
+
 /// The household open now.
 #[derive(Clone, Debug)]
 struct Open {
@@ -104,6 +162,8 @@ struct Cached {
     household: String,
     scenario: String,
     generation: u64,
+    /// Whether it projects through `what_if`.
+    what_if: bool,
     screen: ProjectionScreen,
     /// The screen's run count when its warnings were last read.
     seen: u64,
@@ -134,7 +194,8 @@ pub struct ShellModel {
     open: Option<Open>,
     scenario: Option<String>,
     view: View,
-    what_if: bool,
+    /// The what-if mode, while it is on.
+    what_if: Option<WhatIf>,
     panel: bool,
     /// Moves on with every change that makes cached results stale: a scenario switch, an edit, an undo or redo.
     generation: u64,
@@ -145,9 +206,11 @@ pub struct ShellModel {
     cached: Option<Cached>,
 }
 
-/// The key the warnings of a household's scenario's projection are kept under.
-fn run_key(household: &str, scenario: &str) -> String {
-    format!("{}/{household}/{scenario}", retirecraft_ops::project::NAME)
+/// The key the warnings of a household's scenario's projection are kept under: its `project` run, or its `what_if`
+/// run in the what-if mode.
+fn run_key(household: &str, scenario: &str, what_if: bool) -> String {
+    let op = if what_if { what_if::NAME } else { retirecraft_ops::project::NAME };
+    format!("{op}/{household}/{scenario}")
 }
 
 /// An operation's refusal or failure in words: the translated text with the stable code (C2).
@@ -165,7 +228,7 @@ impl ShellModel {
             open: None,
             scenario: None,
             view: View::Start,
-            what_if: false,
+            what_if: None,
             panel: false,
             generation: 0,
             warnings: WarningStore::default(),
@@ -213,7 +276,12 @@ impl ShellModel {
 
     /// Whether the what-if mode is on.
     pub fn what_if(&self) -> bool {
-        self.what_if
+        self.what_if.is_some()
+    }
+
+    /// The edits the what-if mode holds, in order; none outside the mode.
+    pub fn what_if_edits(&self) -> &[HeldEdit] {
+        self.what_if.as_ref().map_or(&[], |w| w.edits.as_slice())
     }
 
     /// Whether the warnings panel is open.
@@ -226,9 +294,9 @@ impl ShellModel {
         &self.warnings
     }
 
-    /// The key of the current scenario's runs; `None` with no household or scenario.
+    /// The key of the current scenario's runs in the current mode; `None` with no household or scenario.
     fn current_run(&self) -> Option<String> {
-        Some(run_key(self.household()?, self.scenario.as_deref()?))
+        Some(run_key(self.household()?, self.scenario.as_deref()?, self.what_if()))
     }
 
     /// The warnings and Issues of the current scenario's latest run, under their headings; `None` when it has not run
@@ -256,9 +324,12 @@ impl ShellModel {
         self.open.is_some() && self.session.is_dirty()
     }
 
-    /// Whether there is a change to undo, and one to redo.
+    /// Whether there is a change to undo, and one to redo: in the what-if mode, a held edit.
     pub fn can_undo_redo(&self) -> (bool, bool) {
-        self.session.can_undo_redo()
+        match &self.what_if {
+            Some(what_if) => (!what_if.edits.is_empty(), !what_if.undone.is_empty()),
+            None => self.session.can_undo_redo(),
+        }
     }
 
     /// The name of household `id`, as the session holds it.
@@ -288,26 +359,45 @@ impl ShellModel {
 
     /// The projection screen of the current scenario, made when it is first asked for after a change made the cached
     /// one stale (C4: screens re-request lazily, when next shown). `None` with no household or scenario.
+    ///
+    /// In the what-if mode the screen projects through `what_if` with the held edits. A change to the household or to
+    /// the edits runs the same scenario's screen again, keeping what it shows until the new result lands.
     pub fn projection(&mut self) -> Option<&mut ProjectionScreen> {
         let (household, scenario) = (self.household()?.to_owned(), self.scenario.clone()?);
-        let fresh = self
-            .cached
-            .as_ref()
-            .is_some_and(|c| c.household == household && c.scenario == scenario && c.generation == self.generation);
-        if !fresh {
-            // A screen that is still running for an old key is cancelled: its result would be for what is no longer shown.
-            if let Some(old) = &mut self.cached {
-                old.screen.cancel();
+        let edits: Option<Vec<Value>> = self.what_if.as_ref().map(|w| w.edits.iter().map(HeldEdit::json).collect());
+        let generation = self.generation;
+        match &mut self.cached {
+            Some(c) if c.household == household && c.scenario == scenario => {
+                if c.generation != generation {
+                    c.what_if = edits.is_some();
+                    c.generation = generation;
+                    c.screen.rerun(edits);
+                }
             }
-            let screen = ProjectionScreen::new(self.session.clone(), household.clone(), scenario.clone());
-            self.cached = Some(Cached { household, scenario, generation: self.generation, screen, seen: 0 });
+            cached => {
+                // A screen that is still running for another scenario is cancelled: its result would be for what is no
+                // longer shown.
+                if let Some(old) = cached {
+                    old.screen.cancel();
+                }
+                let what_if = edits.is_some();
+                let screen = ProjectionScreen::hosted(self.session.clone(), household.clone(), scenario.clone(), edits);
+                *cached = Some(Cached { household, scenario, generation, what_if, screen, seen: 0 });
+            }
         }
         self.cached.as_mut().map(|c| &mut c.screen)
     }
 
     /// Takes what the projection screen has finished since the last call: its warnings into the store, a "N new
     /// warnings" toast when some are new, and the household's name. Call once a frame, and after waiting on a run.
+    ///
+    /// The edits the screen's form committed are sent on first, through [`ShellModel::command`].
     pub fn poll(&mut self) {
+        let commits = self.cached.as_mut().map(|c| c.screen.take_commits()).unwrap_or_default();
+        for (op, args) in commits {
+            // A refusal is toasted by `command` itself.
+            let _ = self.command(op, args);
+        }
         let Some(cached) = &mut self.cached else { return };
         if cached.screen.running() || cached.screen.runs() == cached.seen {
             return;
@@ -316,6 +406,11 @@ impl ShellModel {
         let first = cached.seen == 0 && !cached.screen.cancelled();
         cached.seen = cached.screen.runs();
         let mut found: Vec<ShellWarning> = Vec::new();
+        // A what-if edit that refused the run is an error toast that names it; the mode stays on (C4).
+        let refused = cached
+            .screen
+            .failure()
+            .and_then(|failure| failure.edit.as_ref().map(|(index, op)| what_if_refusal(*index, op, failure)));
         if let Some(failure) = cached.screen.failure() {
             for ((path, message), code) in failure.issues.iter().zip(&failure.issue_codes) {
                 found.push(ShellWarning::issue(code, path, message));
@@ -327,12 +422,15 @@ impl ShellModel {
             found.extend(output.warnings.iter().map(ShellWarning::of_run));
         }
         let name = cached.screen.output().map(|output| output.household.name.clone());
-        let key = run_key(&cached.household, &cached.scenario);
+        let key = run_key(&cached.household, &cached.scenario, cached.what_if);
         let scenario = cached.scenario.clone();
         if let (Some(open), Some(name)) = (&mut self.open, name) {
             open.name = name;
         }
         let new = self.warnings.put(&key, found);
+        if let Some(text) = refused {
+            self.toast(text, ToastKind::Error);
+        }
         if first {
             let scenario = self.scenario_name(&scenario);
             self.announcements.push(trf("The projection of {scenario} has finished.", &[("scenario", &scenario)]));
@@ -360,6 +458,7 @@ impl ShellModel {
             None => tr("No balances recorded").to_owned(),
         });
         let output = self.cached.as_ref().and_then(|c| c.screen.output());
+        let shown_what_if = self.cached.as_ref().is_some_and(|c| c.screen.shows_what_if());
         // The figures in force: the first tax year the last run used, else the pack's newest built-in year.
         let figures = open.figures.as_ref().and_then(|list| {
             let (label, revision) = match output.and_then(|o| o.figures.years.first()) {
@@ -373,13 +472,15 @@ impl ShellModel {
         });
         let run_mode = output.map(|o| {
             let basis = if o.real { tr("in today's money") } else { tr("in the money of each year") };
-            match (&o.method, &o.monte_carlo) {
+            let mode = match (&o.method, &o.monte_carlo) {
                 (Method::MonteCarlo, Some(mc)) => trf(
                     "Last run: Monte Carlo, {paths} paths, {basis}",
                     &[("paths", &mc.paths.to_string()), ("basis", basis)],
                 ),
                 _ => trf("Last run: one path, {basis}", &[("basis", basis)]),
-            }
+            };
+            // A what-if run says so in words: its result is of a copy, not of the household (C4).
+            if shown_what_if { trf("{mode} (what-if, not saved)", &[("mode", &mode)]) } else { mode }
         });
         let progress = self.cached.as_ref().and_then(|c| c.screen.progress());
         Status { household: Some(household), balances, figures, run_mode, progress, hint }
@@ -398,19 +499,44 @@ impl ShellModel {
         self.toast(error_text(error), ToastKind::Error);
     }
 
-    /// Runs a command, an operation that changes the open household, in its session, as a screen's edit does (C2,
-    /// rule 14). It enters the ops journal, so Undo and Redo reach it. Cached results become stale and the scenario list
-    /// is read again; a refusal becomes an error toast and is returned.
+    /// Commits a screen's edit: the one path every screen's edits take (C2, C4, rule 14).
+    ///
+    /// Outside the what-if mode it runs the operation in the session. It enters the ops journal, so Undo and Redo reach
+    /// it; cached results become stale and the scenario list is read again.
+    ///
+    /// In the what-if mode an edit of the household is held in the mode's edit list instead, unapplied, and the results
+    /// screens project through `what_if` with it. A removal without `confirm: true` only previews, so it still runs in
+    /// the session, which it does not change. Anything else is refused: the mode holds edits alone.
+    ///
+    /// A refusal becomes an error toast and is returned.
     ///
     /// # Errors
-    /// The operation's own refusal or failure.
-    pub fn command(&mut self, op: &str, args: Value) -> Result<Value, OpError> {
+    /// The operation's own refusal or failure; in the what-if mode, `not_an_edit` for an operation that is not an edit.
+    pub fn command(&mut self, op: &str, args: Value) -> Result<Committed, OpError> {
+        if let Some(what_if) = &mut self.what_if
+            && !previews(op, &args)
+        {
+            if !what_if::EDITS.contains(&op) {
+                let error = OpError::NotAnEdit {
+                    index: what_if.edits.len(),
+                    op: op.to_owned(),
+                    why: tr("is not an edit of the household, so the what-if mode can't hold it"),
+                };
+                self.error(&error);
+                return Err(error);
+            }
+            what_if.edits.push(HeldEdit { op: op.to_owned(), args });
+            what_if.undone.clear();
+            let held = what_if.edits.len();
+            self.generation += 1;
+            return Ok(Committed::Held(held));
+        }
         let result = retirecraft_ops::call(&self.session, op, args);
         match &result {
             Ok(_) => self.changed(),
             Err(error) => self.error(error),
         }
-        result
+        result.map(Committed::Applied)
     }
 
     /// The household changed: cached results are stale and the scenario list is read again.
@@ -469,16 +595,9 @@ impl ShellModel {
             Intent::Save => self.save(),
             Intent::Undo => self.replay(history::UNDO),
             Intent::Redo => self.replay(history::REDO),
-            Intent::SetWhatIf(on) => {
-                if on != self.what_if {
-                    self.what_if = on;
-                    self.announcements.push(if on {
-                        tr("What-if mode is on. It is not available yet: edits still change the scenario.").to_owned()
-                    } else {
-                        tr("What-if mode is off.").to_owned()
-                    });
-                }
-            }
+            Intent::SetWhatIf(true) => self.start_what_if(),
+            Intent::SetWhatIf(false) | Intent::DiscardWhatIf => self.discard_what_if(),
+            Intent::KeepWhatIf => self.keep_what_if(),
             Intent::SetPanel(open) => self.panel = open,
             Intent::CancelRun => {
                 if let Some(cached) = &mut self.cached
@@ -554,7 +673,10 @@ impl ShellModel {
         self.cached = None;
         self.warnings.clear();
         self.panel = false;
-        self.what_if = false;
+        if self.what_if.take().is_some() {
+            // The edits it held were never saved, and belong to the household that closed.
+            self.announcements.push(tr("What-if mode is off. Its edits were discarded.").to_owned());
+        }
         self.generation += 1;
         self.scenario = list.scenarios.first().map(|s| s.id.clone());
         self.open =
@@ -580,6 +702,12 @@ impl ShellModel {
 
     fn save(&mut self) {
         let Some(id) = self.household().map(str::to_owned) else { return };
+        if self.what_if.is_some() {
+            // Nothing of the mode is saved; the view disables Save and says so, and a script that asks is told.
+            let text = tr("Nothing is saved in what-if mode. Keep the edits as a new scenario, or discard them.");
+            self.toast(text.to_owned(), ToastKind::Error);
+            return;
+        }
         let saved =
             retirecraft_ops::call(&self.session, history::SAVE, json!({ "household": id })).and_then(read::<Saved>);
         match saved {
@@ -606,8 +734,34 @@ impl ShellModel {
         }
     }
 
-    /// Undoes or redoes through the ops journal (C4).
+    /// Undoes or redoes through the ops journal (C4); in the what-if mode, takes back or makes again a held edit.
     fn replay(&mut self, op: &str) {
+        if let Some(what_if) = &mut self.what_if {
+            let undo = op == history::UNDO;
+            let (from, to) = if undo {
+                (&mut what_if.edits, &mut what_if.undone)
+            } else {
+                (&mut what_if.undone, &mut what_if.edits)
+            };
+            let Some(edit) = from.pop() else {
+                let text = if undo {
+                    tr("There is no what-if edit to undo.")
+                } else {
+                    tr("There is no what-if edit to redo.")
+                };
+                self.toast(text.to_owned(), ToastKind::Error);
+                return;
+            };
+            let text = if undo {
+                trf("Undone what-if edit: {operation}", &[("operation", &edit.op)])
+            } else {
+                trf("Redone what-if edit: {operation}", &[("operation", &edit.op)])
+            };
+            to.push(edit);
+            self.generation += 1;
+            self.toast(text, ToastKind::Done);
+            return;
+        }
         let replayed = retirecraft_ops::call(&self.session, op, Value::Null).and_then(read::<Replayed>);
         match replayed {
             Ok(replayed) => {
@@ -622,4 +776,165 @@ impl ShellModel {
             Err(error) => self.error(&error),
         }
     }
+
+    /// Turns the what-if mode on, with no edits held yet. The results screens run again, through `what_if`.
+    fn start_what_if(&mut self) {
+        if self.what_if.is_some() || self.open.is_none() {
+            return;
+        }
+        self.what_if = Some(WhatIf::default());
+        self.generation += 1;
+        self.announcements.push(
+            tr("What-if mode is on. Edits are held on a copy and not saved, until they are kept as a new scenario.")
+                .to_owned(),
+        );
+    }
+
+    /// Ends the what-if mode: the screens run on the household again, and the what-if runs' warnings are forgotten.
+    fn end_what_if(&mut self) {
+        self.what_if = None;
+        self.warnings.forget(&format!("{}/", what_if::NAME));
+        self.generation += 1;
+    }
+
+    /// Discards the held edits and ends the mode. Nothing of them reached the session.
+    fn discard_what_if(&mut self) {
+        let Some(what_if) = &self.what_if else { return };
+        let count = u64::try_from(what_if.edits.len()).unwrap_or(u64::MAX);
+        self.end_what_if();
+        self.announcements.push(trn(
+            count,
+            "What-if mode is off. {n} edit was discarded.",
+            "What-if mode is off. {n} edits were discarded.",
+        ));
+    }
+
+    /// Keeps the held edits as a new scenario: `clone_scenario` of the current one, then each edit through its own
+    /// operation, made to the clone, then the clone becomes the current scenario and the mode ends (C4).
+    ///
+    /// An edit that would be refused leaves nothing behind. The clone and the edits are first tried on a copy, through
+    /// `what_if`: a refusal there names the edit and nothing is made. Should a real step still be refused, the steps
+    /// already made are undone through the journal. Either way the mode stays on with its edits.
+    fn keep_what_if(&mut self) {
+        let (Some(what_if), Some(household), Some(base)) =
+            (&self.what_if, self.household().map(str::to_owned), self.scenario.clone())
+        else {
+            return;
+        };
+        let edits = what_if.edits.clone();
+        let (id, name) = self.new_scenario(&base);
+        let clone = HeldEdit {
+            op: scenarios::CLONE_SCENARIO.to_owned(),
+            args: json!({ "household": household, "from": base, "id": id, "name": name }),
+        };
+        let steps: Vec<HeldEdit> =
+            std::iter::once(clone).chain(edits.iter().map(|edit| edit.retarget(&base, &id))).collect();
+        let deterministic = serde_json::to_value(Method::Deterministic).unwrap_or(Value::Null);
+        let tried = retirecraft_ops::call(
+            &self.session,
+            what_if::NAME,
+            json!({
+                "household": household,
+                "scenario": id,
+                "edits": steps.iter().map(HeldEdit::json).collect::<Vec<_>>(),
+                "method": deterministic,
+            }),
+        );
+        // A run that fails after every edit applied, such as a plan the projection refuses, is no reason not to keep
+        // them: the new scenario shows the same failure.
+        if let Err(error) = &tried
+            && let Some(at) = error.edit_index()
+        {
+            self.keep_refused(at, &steps, error, 0);
+            return;
+        }
+        let mut made = 0;
+        for (at, step) in steps.iter().enumerate() {
+            match retirecraft_ops::call(&self.session, &step.op, step.args.clone()) {
+                Ok(_) => made += 1,
+                Err(error) => {
+                    self.keep_refused(at, &steps, &error, made);
+                    return;
+                }
+            }
+        }
+        self.end_what_if();
+        self.refresh();
+        self.scenario = Some(id);
+        self.announcements.push(trf(
+            "Kept the what-if edits as a new scenario, {scenario}, and switched to it. What-if mode is off.",
+            &[("scenario", &name)],
+        ));
+    }
+
+    /// Says that step `at` of a Keep was refused, and takes back the `made` steps before it, so no half-made scenario
+    /// is left. Step 0 is the clone; step `n` is the what-if edit `n`, counted from 1.
+    fn keep_refused(&mut self, at: usize, steps: &[HeldEdit], error: &OpError, made: usize) {
+        let mut undone = 0;
+        for _ in 0..made {
+            match retirecraft_ops::call(&self.session, history::UNDO, Value::Null) {
+                Ok(_) => undone += 1,
+                Err(error) => {
+                    self.error(&error);
+                    break;
+                }
+            }
+        }
+        if made > 0 {
+            self.changed();
+        }
+        let reason = match error {
+            OpError::InEdit { error, .. } => error_text(error),
+            other => error_text(other),
+        };
+        let op = steps.get(at).map(|step| step.op.as_str()).unwrap_or_default();
+        let mut text = if at == 0 {
+            trf("The new scenario could not be made, so nothing was kept: {reason}", &[("reason", &reason)])
+        } else {
+            trf(
+                "What-if edit {n} ({op}) could not be applied to a new scenario, so nothing was kept: {reason}",
+                &[("n", &at.to_string()), ("op", op), ("reason", &reason)],
+            )
+        };
+        if undone < made {
+            text.push(' ');
+            text.push_str(&trf(
+                "{n} of the changes made could not be taken back; Undo lists them.",
+                &[("n", &(made - undone).to_string())],
+            ));
+        } else {
+            text.push(' ');
+            text.push_str(tr("The what-if edits are still held."));
+        }
+        self.toast(text, ToastKind::Error);
+    }
+
+    /// An id and a name for the scenario a Keep makes from `base`, that no scenario of the household has.
+    fn new_scenario(&self, base: &str) -> (String, String) {
+        let name = self.scenario_name(base);
+        let taken = |id: &str, name: &str| self.scenarios().iter().any(|s| s.id == id || s.name == name);
+        (1..=u32::MAX)
+            .map(|n: u32| {
+                if n == 1 {
+                    (format!("{base}-{KEPT_ID}"), trf("{scenario} (what-if)", &[("scenario", &name)]))
+                } else {
+                    let count = n.to_string();
+                    (
+                        format!("{base}-{KEPT_ID}-{count}"),
+                        trf("{scenario} (what-if {n})", &[("scenario", &name), ("n", &count)]),
+                    )
+                }
+            })
+            .find(|(id, name)| !taken(id, name))
+            .unwrap_or_default()
+    }
+}
+
+/// The part of a kept scenario's id after its base scenario's id: an id, not text for people.
+const KEPT_ID: &str = "what-if";
+
+/// Whether `op` with `args` only previews, changing nothing: a removal without `confirm: true` (C5).
+fn previews(op: &str, args: &Value) -> bool {
+    let removal = op.starts_with("remove_") || op == scenarios::DELETE_SCENARIO;
+    removal && args.get("confirm").and_then(Value::as_bool) != Some(true)
 }

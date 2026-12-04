@@ -165,6 +165,11 @@ impl WarningStore {
         self.runs.clear();
     }
 
+    /// Forgets the warnings of every run whose key starts with `prefix`: the what-if runs, when the mode ends.
+    pub fn forget(&mut self, prefix: &str) {
+        self.runs.retain(|run, _| !run.starts_with(prefix));
+    }
+
     /// How many warnings and Issues there are, in every run.
     pub fn count(&self) -> usize {
         self.runs.values().map(Vec::len).sum()

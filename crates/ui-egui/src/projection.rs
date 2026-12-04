@@ -1,12 +1,16 @@
 //! The projection screen (docs/07 §11.2, §11.4): a scenario's assumptions as a form generated from the pack's fields,
 //! and the result as a chart, a year-by-year readout and the figures behind it, with the disclaimer (R18).
 //!
-//! The screen holds a draft of the scenario's pack values. A committed edit runs `project` again with the draft as
-//! its `scenario_pack`; nothing is saved (docs/07 §9.1). `project` runs Monte Carlo, which takes a moment, so it runs
-//! on a thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run
-//! that is still going (§7.5 `RunControl`).
+//! On its own, the screen holds a draft of the scenario's pack values. A committed edit runs `project` again with the
+//! draft as its `scenario_pack`; nothing is saved (docs/07 §9.1). In the shell it is hosted
+//! ([`ProjectionScreen::hosted`]): a committed edit is handed to the shell as a `set_scenario_pack` command, which the
+//! shell sends to the session, or holds in its what-if edit list (§11.7 C4, C5). With a what-if edit list the screen
+//! projects through `what_if` instead of `project`. Either runs Monte Carlo, which takes a moment, so it runs on a
+//! thread of its own: the window keeps drawing, shows how many paths have run, and a newer edit cancels a run that is
+//! still going (§7.5 `RunControl`).
 
 use crate::i18n::{region, tr, tr_text, trf};
+use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
@@ -25,8 +29,9 @@ use retirecraft_charts::{Band, Fan, FanStyle};
 use retirecraft_money::{Currency, Money, Style};
 use retirecraft_ops::project::{
     Args, BandOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, LaterYears, Method, MonteCarloOut, Output, PeriodOut,
-    RunControl, TextOut,
+    RunControl, TaxYear, TextOut, WarningOut,
 };
+use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -52,18 +57,34 @@ pub struct Failure {
     pub issue_codes: Vec<String>,
     /// The error's own English message.
     pub message: String,
+    /// The what-if edit that refused the run: its index in the edit list, from 0, and its operation.
+    pub edit: Option<(usize, String)>,
 }
 
 impl Failure {
     fn of(error: &OpError) -> Failure {
+        let edit = match error {
+            OpError::InEdit { index, op, .. } | OpError::NotAnEdit { index, op, .. } => Some((*index, op.clone())),
+            _ => None,
+        };
+        // A refused edit's own reason, without the `edits[i]` prefix: the screen and the shell name the edit in words.
+        let message = match error {
+            OpError::InEdit { error, .. } => error.to_string(),
+            other => other.to_string(),
+        };
         Failure {
             code: error.code().to_owned(),
             issues: error.issues().iter().map(|issue| (issue.path.clone(), issue.message.clone())).collect(),
             issue_codes: error.issues().iter().map(|issue| issue.code.clone()).collect(),
-            message: error.to_string(),
+            message,
+            edit,
         }
     }
 }
+
+/// What a run projects: the household as it is, through `project`, or a copy with the shell's what-if edits applied,
+/// through `what_if` (each edit `{op, args}`).
+type Edits = Option<Vec<Value>>;
 
 /// A run of `project` on its own thread.
 struct Job {
@@ -73,13 +94,55 @@ struct Job {
     paths: u32,
     /// Whether its result is announced when it lands: a run an edit started, not the first.
     announce: bool,
+    /// Whether it runs `what_if`.
+    what_if: bool,
 }
 
-/// The one request `project` takes from this screen, as the registry's JSON, as the CLI and MCP send it (P7).
-fn call(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Output, OpError> {
-    let request = serde_json::to_value(args).map_err(|e| OpError::Internal(e.to_string()))?;
-    let result = retirecraft_ops::call_with(session, retirecraft_ops::project::NAME, request, control)?;
-    serde_json::from_value(result).map_err(|e| OpError::Internal(e.to_string()))
+/// The one request `project`, or `what_if` with `edits`, takes from this screen, as the registry's JSON, as the CLI and
+/// MCP send it (P7).
+fn call(
+    session: &Session,
+    args: &Args,
+    edits: Option<&[Value]>,
+    control: Option<&RunControl>,
+) -> Result<Output, OpError> {
+    let mut request = serde_json::to_value(args).map_err(|e| OpError::Internal(e.to_string()))?;
+    let Some(edits) = edits else {
+        let result = retirecraft_ops::call_with(session, retirecraft_ops::project::NAME, request, control)?;
+        return read(result);
+    };
+    if let Value::Object(fields) = &mut request {
+        fields.remove("scenario_pack");
+        fields.insert("edits".to_owned(), Value::Array(edits.to_vec()));
+    }
+    read_what_if(retirecraft_ops::call_with(session, retirecraft_ops::what_if::NAME, request, control)?)
+}
+
+/// Reads a `what_if` result as `project`'s: its warnings, in the shape every ops result shares, become the run's
+/// warnings, each period by its tax year. An edit's warning, which has no period and no data, carries its message.
+///
+/// # Errors
+/// The result does not have the shape of `what_if`'s: a bug, reported as `internal`.
+pub fn read_what_if(result: Value) -> Result<Output, OpError> {
+    let mut fields: Map<String, Value> = read(result)?;
+    let warnings: Vec<OpWarningOut> = read(fields.remove("warnings").unwrap_or(Value::Array(Vec::new())))?;
+    fields.remove("changed");
+    fields.insert("warnings".to_owned(), Value::Array(Vec::new()));
+    let mut output: Output = read(Value::Object(fields))?;
+    output.warnings = warnings
+        .into_iter()
+        .map(|warning| WarningOut {
+            tax_year: warning
+                .period
+                .and_then(|period| output.periods.get(period))
+                .map(|p| TaxYear { tax_year: p.tax_year, label: p.label.clone() }),
+            person: warning.person,
+            account: warning.account,
+            data: warning.data.unwrap_or(Value::String(warning.message)),
+            code: warning.code,
+        })
+        .collect();
+    Ok(output)
 }
 
 /// The projection screen of one scenario of one household.
@@ -112,16 +175,40 @@ pub struct ProjectionScreen {
     runs: u64,
     /// Whether the latest run to land was cancelled.
     cancelled: bool,
+    /// The shell's what-if edits, when the screen projects through `what_if`.
+    edits: Edits,
+    /// Whether the result shown came from `what_if`.
+    shown_what_if: bool,
+    /// Whether the shell hosts the screen, so a committed edit goes to it as a command.
+    hosted: bool,
+    /// The commands committed edits made, for the shell to take.
+    commits: Vec<(&'static str, Value)>,
 }
 
 impl ProjectionScreen {
     /// The screen of `scenario` of `household`, which `session` holds or reads from its data folder. Its first run
     /// starts at once, off the calling thread.
     pub fn new(session: Session, household: impl Into<String>, scenario: impl Into<String>) -> Self {
+        Self::make(session, household.into(), scenario.into(), None, false)
+    }
+
+    /// The screen as the shell hosts it: a committed edit of the form becomes a `set_scenario_pack` command the shell
+    /// takes ([`ProjectionScreen::take_commits`]) instead of a draft, and with `edits` the screen projects through
+    /// `what_if` with them. Its first run starts at once, off the calling thread.
+    pub fn hosted(
+        session: Session,
+        household: impl Into<String>,
+        scenario: impl Into<String>,
+        edits: Option<Vec<Value>>,
+    ) -> Self {
+        Self::make(session, household.into(), scenario.into(), edits, true)
+    }
+
+    fn make(session: Session, household: String, scenario: String, edits: Edits, hosted: bool) -> Self {
         let mut screen = ProjectionScreen {
             session,
-            household: household.into(),
-            scenario: scenario.into(),
+            household,
+            scenario,
             draft: Map::new(),
             inputs: BTreeMap::new(),
             sent: BTreeMap::new(),
@@ -133,9 +220,31 @@ impl ProjectionScreen {
             announce_failure: false,
             runs: 0,
             cancelled: false,
+            edits,
+            shown_what_if: false,
+            hosted,
+            commits: Vec::new(),
         };
         screen.start(false);
         screen
+    }
+
+    /// Runs again, because what it projects changed: the household (an edit, an undo or a redo) or the what-if edits.
+    /// The result is announced when it lands, and the last result stays shown meanwhile.
+    pub fn rerun(&mut self, edits: Option<Vec<Value>>) {
+        self.edits = edits;
+        self.start(true);
+    }
+
+    /// Whether the result shown came from `what_if`: a copy with the what-if edits applied, not the household.
+    pub fn shows_what_if(&self) -> bool {
+        self.shown_what_if
+    }
+
+    /// The commands the form's committed edits made since the last call, each an operation and its arguments: for the
+    /// shell that hosts the screen to send to the session or hold as what-if edits.
+    pub fn take_commits(&mut self) -> Vec<(&'static str, Value)> {
+        std::mem::take(&mut self.commits)
     }
 
     /// The result shown, if a run succeeded.
@@ -196,7 +305,7 @@ impl ProjectionScreen {
     /// wait through.
     pub fn wait(&mut self) {
         if let Some(job) = self.job.take() {
-            self.land(job.handle.join());
+            self.land(job.handle.join(), job.what_if);
         }
     }
 
@@ -208,13 +317,16 @@ impl ProjectionScreen {
             old.control.cancel.store(true, Ordering::Relaxed);
         }
         self.announce_failure = false;
-        let scenario_pack = (!self.draft.is_empty()).then(|| {
-            let mut pack = self.output.as_ref().map(|o| o.scenario_pack.clone()).unwrap_or_else(|| json!({}));
-            if let Value::Object(fields) = &mut pack {
-                fields.extend(self.draft.clone());
+        let scenario_pack = (!self.draft.is_empty()).then(|| self.merged(self.draft.clone()));
+        // `what_if` takes a draft of the pack as a `set_scenario_pack` edit, after the shell's.
+        let edits: Option<Vec<Value>> = self.edits.clone().map(|mut edits| {
+            if let Some(pack) = &scenario_pack {
+                edits.push(json!({ "op": SET_SCENARIO_PACK, "args": { "scenario": self.scenario, "pack": pack } }));
             }
-            pack
+            edits
         });
+        let what_if = edits.is_some();
+        let scenario_pack = if what_if { None } else { scenario_pack };
         let args = Args {
             household: self.household.clone(),
             scenario: self.scenario.clone(),
@@ -225,8 +337,8 @@ impl ProjectionScreen {
             seed: None,
         };
         // The single path first. If it fails, so would Monte Carlo: the failure is shown, and the last result stays.
-        match call(&self.session, &args, None) {
-            Ok(single) => self.take(single),
+        match call(&self.session, &args, edits.as_deref(), None) {
+            Ok(single) => self.take(single, what_if),
             Err(error) => {
                 self.failure = Some(Failure::of(&error));
                 self.announce_failure = announce;
@@ -239,12 +351,22 @@ impl ProjectionScreen {
         let paths = args.paths.unwrap_or(DEFAULT_PATHS);
         let control = Arc::new(RunControl::default());
         let (session, shared) = (self.session.clone(), control.clone());
-        let handle = std::thread::spawn(move || call(&session, &args, Some(&shared)));
-        self.job = Some(Job { handle, control, paths, announce });
+        let handle = std::thread::spawn(move || call(&session, &args, edits.as_deref(), Some(&shared)));
+        self.job = Some(Job { handle, control, paths, announce, what_if });
+    }
+
+    /// The pack values of the result shown, with `changes` over them: the whole pack, as `set_scenario_pack` and
+    /// `scenario_pack` replace it.
+    fn merged(&self, changes: Map<String, Value>) -> Value {
+        let mut pack = self.output.as_ref().map(|o| o.scenario_pack.clone()).unwrap_or_else(|| json!({}));
+        if let Value::Object(fields) = &mut pack {
+            fields.extend(changes);
+        }
+        pack
     }
 
     /// Takes a finished run's result. A failure keeps the last result on screen beside it.
-    fn land(&mut self, joined: std::thread::Result<Result<Output, OpError>>) {
+    fn land(&mut self, joined: std::thread::Result<Result<Output, OpError>>, what_if: bool) {
         // A run whose thread panicked is a bug; it is shown as a failure rather than taking the window down.
         self.runs += 1;
         self.cancelled = false;
@@ -254,11 +376,12 @@ impl ProjectionScreen {
                 issues: Vec::new(),
                 issue_codes: Vec::new(),
                 message: tr("The run stopped before it finished.").to_owned(),
+                edit: None,
             });
             return;
         };
         match result {
-            Ok(output) => self.take(output),
+            Ok(output) => self.take(output, what_if),
             // A run the user cancelled is no failure: the result before it stays, as it was.
             Err(OpError::Cancelled) => self.cancelled = true,
             Err(error) => self.failure = Some(Failure::of(&error)),
@@ -266,10 +389,11 @@ impl ProjectionScreen {
     }
 
     /// Shows `output`: the single path of an edit, then the run that adds its fan.
-    fn take(&mut self, output: Output) {
+    fn take(&mut self, output: Output, what_if: bool) {
         let last = output.periods.len().saturating_sub(1) as f64;
         self.selected = self.selected.clamp(0.0, last);
         self.output = Some(output);
+        self.shown_what_if = what_if;
         self.failure = None;
         // The fields whose edits ran show the values the result ran with; one still being typed in is kept.
         for (name, at_commit) in std::mem::take(&mut self.sent) {
@@ -295,8 +419,8 @@ impl ProjectionScreen {
             return;
         }
         if let Some(job) = self.job.take() {
-            let announced = job.announce;
-            self.land(job.handle.join());
+            let (announced, what_if) = (job.announce, job.what_if);
+            self.land(job.handle.join(), what_if);
             if announced {
                 // The result changed away from the field that has the focus, so a screen reader is told (rule 21).
                 let text = if self.failure.is_some() {
@@ -317,7 +441,7 @@ impl ProjectionScreen {
             // The body may run twice in a pass, measuring and then real: the edits are each run's own.
             let mut edits: Vec<(String, Value)> = Vec::new();
             if let Some(output) = &self.output {
-                heading(ui, output);
+                heading(ui, output, self.shown_what_if);
                 form(ui, output, &self.draft, &mut self.inputs, &mut edits);
             }
             if let Some((done, paths)) = progress {
@@ -336,11 +460,20 @@ impl ProjectionScreen {
         if edits.is_empty() {
             return;
         }
+        let mut changes = Map::new();
         for (name, value) in edits {
-            self.draft.insert(name.clone(), value);
+            changes.insert(name.clone(), value);
             let shown = self.inputs.get(&name).copied().flatten();
             self.sent.insert(name, shown);
         }
+        if self.hosted {
+            // One command for the pass's edits: the shell sends it on, and the run that follows lands the values.
+            let pack = self.merged(changes);
+            let args = json!({ "household": self.household, "scenario": self.scenario, "pack": pack });
+            self.commits.push((SET_SCENARIO_PACK, args));
+            return;
+        }
+        self.draft.extend(changes);
         self.start(true);
     }
 }
@@ -364,7 +497,7 @@ fn percent(share: f64) -> String {
 }
 
 /// The household and the scenario, with what kind of result this is.
-fn heading(ui: &mut Ui, output: &Output) {
+fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
     Text::new(trf(
         "{household}: {scenario}",
         &[("household", &output.household.name), ("scenario", &output.scenario.name)],
@@ -373,6 +506,13 @@ fn heading(ui: &mut Ui, output: &Output) {
     .show(ui);
     if output.household.sample {
         Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
+    }
+    if what_if {
+        Notice::new(
+            Tone::Info,
+            tr("What-if result: the held edits are applied to a copy of the household. Nothing is saved."),
+        )
+        .show(ui);
     }
     match (&output.method, &output.monte_carlo) {
         (Method::MonteCarlo, Some(mc)) => monte_carlo_notice(ui, mc),
@@ -502,6 +642,10 @@ fn field_control(
 
 /// Why the last run failed, in words for the person, with each problem's path.
 fn failure_notice(ui: &mut Ui, failure: &Failure) {
+    if let Some((index, op)) = &failure.edit {
+        Notice::new(Tone::Warn, what_if_refusal(*index, op, failure)).show(ui);
+        return;
+    }
     let text = match failure.code.as_str() {
         "invalid_plan" => {
             let lines: Vec<String> = failure
@@ -525,6 +669,23 @@ fn failure_notice(ui: &mut Ui, failure: &Failure) {
         code => trf("The projection could not run ({code}).", &[("code", code)]),
     };
     Notice::new(Tone::Warn, text).show(ui);
+}
+
+/// A what-if edit's refusal in words: which edit, counted from 1, its operation, and why, with the stable code (C2).
+pub fn what_if_refusal(index: usize, op: &str, failure: &Failure) -> String {
+    let mut reason = tr_text(&failure.message);
+    let problems: Vec<String> = failure
+        .issues
+        .iter()
+        .map(|(path, message)| trf("{path}: {message}", &[("path", path), ("message", &tr_text(message))]))
+        .collect();
+    if !problems.is_empty() {
+        reason = problems.join(" ");
+    }
+    trf(
+        "What-if edit {n} ({op}) was refused: {reason} ({code})",
+        &[("n", &(index + 1).to_string()), ("op", op), ("reason", &reason), ("code", &failure.code)],
+    )
 }
 
 /// Writes money in the result's currency for the region in use.

@@ -7,13 +7,15 @@ use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{Session, edit, figures, history, sample, scenarios};
+use retirecraft_ops::project::Output;
+use retirecraft_ops::{Session, edit, figures, history, project, sample, scenarios, what_if};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::projection::read_what_if;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, read};
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
-use retirecraft_ui::shell::{Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides};
+use retirecraft_ui::shell::{Committed, Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -370,17 +372,57 @@ fn escape_closes_the_panel_and_gives_the_focus_back_to_the_warnings_button() {
 }
 
 #[test]
-fn the_what_if_mode_shows_a_banner_that_says_it_is_not_available_and_is_announced() {
-    let (mut window, _) = window(View::Uncertainty);
+fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_announced() {
+    let (mut window, shell) = window(View::Uncertainty);
     take_output(window.ctx());
     let toggle = window.by_label("What-if");
     assert!(toggle.is_some());
     if let Some(toggle) = toggle {
         window.click(&toggle).idle(2);
     }
-    assert!(labels(&window).iter().any(|l| l.contains("not available yet")), "the banner says so in words");
     let said = take_output(window.ctx()).announcements;
     assert!(said.iter().any(|s| s.contains("What-if mode is on")), "{said:?}");
+    let held = pack_edit(&mut shell.borrow_mut().model, 0.5);
+    assert!(matches!(held, Ok(Committed::Held(1))), "{held:?}");
+    window.idle(3);
+    // The banner says the mode in words, not colour alone, and how many edits it holds.
+    let names: Vec<String> =
+        window.tree().update().nodes.iter().filter_map(|(_, node)| node.label().map(|l| l.to_string())).collect();
+    assert!(names.iter().any(|n| n.contains("What-if: not saved")), "{names:?}");
+    assert!(names.iter().any(|n| n.contains("1 edit is held")), "{names:?}");
+    for action in ["Keep as new scenario", "Discard"] {
+        assert!(window.by_label(action).is_some(), "the banner offers {action}");
+    }
+    assert!(window.by_label("What-if warnings: not run yet").is_some(), "the count says it is the what-if run's");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+}
+
+#[test]
+fn the_keyboard_reaches_keep_and_discard_and_discard_gives_the_focus_back_to_the_switch() {
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Uncertainty));
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.5).expect("the edit is taken");
+    let (mut window, shell) = window_of(model);
+    // F6 to the rail, then the top bar; then Tab through it to the banner's actions.
+    window.key(Key::F6, Modifiers::NONE).idle(2);
+    window.key(Key::F6, Modifiers::NONE).idle(2);
+    assert!(focused_name(&window).starts_with("Scenario"), "{}", focused_name(&window));
+    let mut reached = Vec::new();
+    for _ in 0..12 {
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+        let name = focused_name(&window);
+        reached.push(name.clone());
+        if name.starts_with("Discard") {
+            break;
+        }
+    }
+    let at = |start: &str| reached.iter().position(|name| name.starts_with(start));
+    assert!(at("Keep as new scenario").is_some() && at("Keep as new scenario") < at("Discard"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    take_output(window.ctx());
+    assert!(!shell.borrow().model.what_if(), "Discard, taken from the keyboard, ends the mode");
+    assert!(focused_name(&window).starts_with("What-if"), "the focus goes to the switch: {}", focused_name(&window));
 }
 
 #[test]
@@ -438,4 +480,193 @@ fn the_new_warnings_toasts_show_warnings_opens_the_panel() {
     }
     assert!(shell.borrow().model.panel(), "the action opens the panel");
     assert!(focused_name(&window).starts_with("Close warnings"), "with the focus in it");
+}
+
+// The what-if mode (docs/07 §11.7 C4).
+
+/// The scenario's pack values, as its projection used them, with the flat pack's tax rate set to `rate`.
+fn pack_with_rate(session: &Session, household: &str, rate: f64) -> Result<Value, retirecraft_ops::OpError> {
+    let args = json!({ "household": household, "scenario": sample::SCENARIO, "method": "deterministic" });
+    let mut pack = call(session, project::NAME, args).and_then(read::<Output>)?.scenario_pack;
+    if let Some(fields) = pack.as_object_mut() {
+        fields.insert("rate".to_owned(), json!(rate));
+    }
+    Ok(pack)
+}
+
+/// Commits a change of the current scenario's tax rate, as the Overview's form does.
+fn pack_edit(model: &mut ShellModel, rate: f64) -> Result<Committed, retirecraft_ops::OpError> {
+    let household = model.household().unwrap_or_default().to_owned();
+    let pack = pack_with_rate(model.session(), &household, rate)?;
+    let args = json!({ "household": household, "scenario": sample::SCENARIO, "pack": pack });
+    model.command(scenarios::SET_SCENARIO_PACK, args)
+}
+
+/// The deterministic path of `scenario`: its net worth each year and its tax over the plan.
+fn path_of(output: &Output) -> (Vec<f64>, f64) {
+    (output.periods.iter().map(|p| p.net_worth).collect(), output.summary.total_tax)
+}
+
+fn projected(session: &Session, household: &str, scenario: &str) -> Option<(Vec<f64>, f64)> {
+    let args = json!({ "household": household, "scenario": scenario, "method": "deterministic" });
+    call(session, project::NAME, args).and_then(read::<Output>).ok().as_ref().map(path_of)
+}
+
+/// The `what_if` of `scenario` with the edits the mode holds, as the ops give it, on the deterministic path.
+fn what_if_of(model: &ShellModel, scenario: &str) -> Option<(Vec<f64>, f64)> {
+    let edits: Vec<Value> = model.what_if_edits().iter().map(|e| json!({ "op": e.op, "args": e.args })).collect();
+    let args = json!({
+        "household": model.household(),
+        "scenario": scenario,
+        "edits": edits,
+        "method": "deterministic",
+        "seed": 7,
+    });
+    call(model.session(), what_if::NAME, args).and_then(read_what_if).ok().as_ref().map(path_of)
+}
+
+/// A stored household open, run once, so the session's dirty state means something (a sample is never dirty).
+fn stored() -> Result<(tempfile::TempDir, ShellModel), Box<dyn std::error::Error>> {
+    let (dir, mut model) = two_households()?;
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    Ok((dir, model))
+}
+
+/// Runs the current scenario's screen to its end, with few Monte Carlo paths.
+fn run_quick(model: &mut ShellModel) {
+    if let Some(screen) = model.projection() {
+        screen.set_paths(40);
+        screen.wait();
+    }
+    model.poll();
+}
+
+#[test]
+fn in_the_what_if_mode_an_edit_is_held_and_the_screens_show_what_ifs_result_with_the_session_untouched() {
+    let (_dir, mut model) = stored().expect("a stored household open");
+    let household = "first";
+    let before = projected(model.session(), household, sample::SCENARIO);
+    assert!(before.is_some());
+    model.apply(Intent::SetWhatIf(true));
+    assert!(model.take_announcements().iter().any(|s| s.contains("What-if mode is on")));
+    assert!(matches!(pack_edit(&mut model, 0.45), Ok(Committed::Held(1))), "the edit is held, not applied");
+    run_quick(&mut model);
+
+    let shown = model.projection().and_then(|s| s.output().map(path_of));
+    assert!(shown.is_some());
+    assert_eq!(shown, what_if_of(&model, sample::SCENARIO), "the screen shows what_if's result");
+    assert_ne!(shown, before, "which is not project's");
+    assert!(model.projection().is_some_and(|s| s.shows_what_if()));
+    assert!(model.status().run_mode.is_some_and(|m| m.contains("what-if")), "the status bar says it was a what-if");
+    assert!(model.warning_count().is_some(), "the count is the what-if run's");
+
+    // The session never saw the edit: nothing to save, nothing in its journal, the household as it was.
+    assert!(!model.unsaved());
+    assert_eq!(model.session().can_undo_redo(), (false, false));
+    assert_eq!(projected(model.session(), household, sample::SCENARIO), before);
+
+    // Undo and Redo take back and make again the held edit, not a change of the session.
+    assert_eq!(model.can_undo_redo(), (true, false));
+    model.apply(Intent::Undo);
+    assert!(model.what_if_edits().is_empty());
+    assert_eq!(model.can_undo_redo(), (false, true));
+    model.apply(Intent::Redo);
+    assert_eq!(model.what_if_edits().len(), 1);
+    assert_eq!(model.session().can_undo_redo(), (false, false));
+
+    // Save is refused, and said.
+    model.take_toasts();
+    model.apply(Intent::Save);
+    assert!(model.take_toasts().iter().any(|t| t.kind == ToastKind::Error), "Save in the mode is refused aloud");
+    assert!(!model.unsaved());
+}
+
+#[test]
+fn keep_makes_a_new_scenario_whose_projection_is_the_what_if_result_and_switches_to_it() {
+    let (_dir, mut model) = stored().expect("a stored household open");
+    let before: Vec<String> = model.scenarios().iter().map(|s| s.id.clone()).collect();
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.45).expect("the edit is taken");
+    let expected = what_if_of(&model, sample::SCENARIO);
+    assert!(expected.is_some());
+    model.take_announcements();
+
+    model.apply(Intent::KeepWhatIf);
+    assert!(!model.what_if(), "Keep ends the mode");
+    let new: Vec<String> = model.scenarios().iter().map(|s| s.id.clone()).filter(|id| !before.contains(id)).collect();
+    assert_eq!(new.len(), 1, "one new scenario: {new:?}");
+    let kept = new.first().cloned().unwrap_or_default();
+    assert_eq!(model.scenario(), Some(kept.as_str()), "and it is the current one");
+    assert_eq!(projected(model.session(), "first", &kept), expected, "its projection is the what-if result");
+    assert_ne!(
+        projected(model.session(), "first", sample::SCENARIO),
+        expected,
+        "the scenario it came from is as it was"
+    );
+    assert!(model.unsaved(), "the new scenario is a real change, to be saved");
+    assert!(model.take_announcements().iter().any(|s| s.contains("Kept")), "Keep is announced");
+}
+
+#[test]
+fn discard_leaves_no_scenario_and_a_clean_session() {
+    let (_dir, mut model) = stored().expect("a stored household open");
+    let before = model.scenarios().to_vec();
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.45).expect("the edit is taken");
+    run_quick(&mut model);
+    model.take_announcements();
+
+    model.apply(Intent::DiscardWhatIf);
+    assert!(!model.what_if());
+    assert!(model.what_if_edits().is_empty());
+    assert_eq!(model.scenarios(), before.as_slice(), "no scenario is left behind");
+    assert!(!model.unsaved());
+    assert_eq!(model.can_undo_redo(), (false, false), "nothing to undo");
+    assert!(model.take_announcements().iter().any(|s| s.contains("discarded")), "Discard is announced");
+    assert_eq!(model.warning_count(), None, "the what-if run's warnings went with it");
+}
+
+#[test]
+fn a_refused_what_if_edit_is_an_error_toast_that_names_it_and_keep_then_leaves_nothing() {
+    let (_dir, mut model) = stored().expect("a stored household open");
+    let before = model.scenarios().to_vec();
+    model.apply(Intent::SetWhatIf(true));
+    pack_edit(&mut model, 0.45).expect("the edit is taken");
+    let refused = model.command(
+        scenarios::RENAME_SCENARIO,
+        json!({ "household": "first", "id": "no-such-scenario", "name": "Nowhere" }),
+    );
+    assert!(matches!(refused, Ok(Committed::Held(2))), "held like any edit, for what_if to judge: {refused:?}");
+    model.take_toasts();
+    run_quick(&mut model);
+    let errors: Vec<String> =
+        model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).map(|t| t.text).collect();
+    assert!(
+        errors.iter().any(|t| t.contains('2') && t.contains(scenarios::RENAME_SCENARIO)),
+        "the toast names the edit by its number and operation: {errors:?}"
+    );
+    assert!(model.what_if(), "the mode stays on");
+
+    model.apply(Intent::KeepWhatIf);
+    let errors: Vec<String> =
+        model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).map(|t| t.text).collect();
+    assert!(errors.iter().any(|t| t.contains('2') && t.contains(scenarios::RENAME_SCENARIO)), "{errors:?}");
+    assert!(model.what_if() && model.what_if_edits().len() == 2, "the mode and its edits stay");
+    assert_eq!(model.scenarios(), before.as_slice(), "no half-made scenario is left");
+    assert!(!model.unsaved());
+    assert_eq!(model.session().can_undo_redo(), (false, false));
+}
+
+#[test]
+fn what_if_reads_into_its_result() {
+    let session = sample_session();
+    let pack = pack_with_rate(&session, sample::ID, 0.45).expect("the sample projects");
+    let args = json!({
+        "household": sample::ID,
+        "scenario": sample::SCENARIO,
+        "edits": [{ "op": scenarios::SET_SCENARIO_PACK, "args": { "scenario": sample::SCENARIO, "pack": pack } }],
+        "method": "deterministic",
+    });
+    let read = call(&session, what_if::NAME, args).and_then(read_what_if);
+    assert!(read.is_ok_and(|o| !o.periods.is_empty()), "the result reads as project's");
 }
