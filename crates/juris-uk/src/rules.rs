@@ -123,10 +123,11 @@ pub struct PensionAccount {
     /// The share of the balance in drawdown at the start (§3.2): the amount entered over the
     /// balance observed.
     pub drawdown_share: f64,
-    /// Whether an annuity planned from this pension can fall in payment, so buying it is a first
-    /// flexible access (uk.md §3.6, §3.7). Read from `plan.annuities`: the hook is not told which
-    /// purchase it prices, so one that can fall counts for every purchase from the account.
-    pub annuity_can_decrease: bool,
+    /// Whether an annuity planned from this pension can fall by more than SI 2006/568 reg 2
+    /// allows, so buying it is a first flexible access (uk.md §3.6, §3.7). Read from
+    /// `plan.annuities` and the account's `annuity_fall`: the hook is not told which purchase it
+    /// prices, so one that triggers counts for every purchase from the account.
+    pub annuity_triggers_mpaa: bool,
 }
 
 /// Facts about the household that the tax rules read, fixed for the run.
@@ -1294,9 +1295,10 @@ impl Rules for UkRules {
 
     /// Buying a lifetime annuity (uk.md §3.6): tax-free cash first when asked, a quarter of the
     /// uncrystallised part within the allowances left, and the rest is the premium. The annuity's
-    /// income is pension income (`Character::Annuity`, §2.4). Buying one that can fall in payment
-    /// is a first flexible access and triggers the MPAA; a level, rising or price-linked one does
-    /// not (§3.7, §9 Q10). The split is by the crystallised share, so the share is unchanged.
+    /// income is pension income (`Character::Annuity`, §2.4). Buying one that can fall by more
+    /// than the retail prices index allows is a first flexible access and triggers the MPAA; a
+    /// level or rising one does not, nor a price-linked one that never falls or falls no more than
+    /// RPI (§3.6, §3.7, §9 Q10). The split is by the crystallised share, so the share is unchanged.
     fn annuity_purchase(
         &self,
         ctx: &PeriodCtx,
@@ -1334,9 +1336,9 @@ impl Rules for UkRules {
         if amount >= from.balance - 1e-9 {
             fx.drawdown_share.push((from.id.clone(), 0.0));
         }
-        let can_decrease = self.accounts.get(from.id).is_some_and(|a| a.annuity_can_decrease);
+        let triggers = self.accounts.get(from.id).is_some_and(|a| a.annuity_triggers_mpaa);
         let triggered = ctx.state.get::<UkState>().is_some_and(|s| s.mpaa_triggered.contains_key(owner));
-        if can_decrease && !triggered {
+        if triggers && !triggered {
             fx.mpaa_triggered.push((owner.clone(), self.trigger_month(ctx, owner)));
         }
         Ok(AnnuityFunding {

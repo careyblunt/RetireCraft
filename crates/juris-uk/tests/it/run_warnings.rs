@@ -185,3 +185,39 @@ fn an_account_funding_both_falling_and_level_annuities_is_named_as_assumed_to_tr
     let w = warnings.iter().find(|w| w.code == "uk.annuity_mpaa_assumed");
     assert_eq!(w.and_then(|w| w.account.as_deref()), Some("dc"));
 }
+
+/// uk.md §3.6 (#175): a price-linked annuity whose account doesn't say how far it can fall is
+/// taken to trigger the MPAA, and the account is named (AGENTS.md rule 15). Once the fact is
+/// entered, or the annuity is level, there is nothing to assume.
+#[test]
+fn a_price_linked_annuity_with_its_fall_not_entered_is_named() {
+    use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, Escalation};
+    let with = |escalation, policy| {
+        let mut p = plan(Some("eng"), vec![person("a", date(1960, 5, 15))]);
+        p.accounts.push(account("dc", "a", "uk.sipp", Role::PreTaxPension, json!({}), policy));
+        p.annuities = vec![AnnuityEvent {
+            from: "dc".to_owned(),
+            when: StreamBoundary::Date(YearMonth { year: 2027, month: 4 }),
+            amount: AnnuityAmount::Share(0.5),
+            tax_free_first: true,
+            rate: 0.06,
+            escalation,
+            survivor: None,
+            guarantee_years: None,
+        }];
+        p
+    };
+    let named = |p: &Plan| {
+        run_warnings(p)
+            .unwrap()
+            .iter()
+            .filter(|w| w.code == "uk.annuity_fall_not_entered")
+            .map(|w| w.account.clone())
+            .collect::<Vec<_>>()
+    };
+    let drawdown = json!({ "access_method": "drawdown" });
+    assert_eq!(named(&with(Escalation::Inflation, drawdown.clone())), vec![Some("dc".to_owned())]);
+    assert!(named(&with(Escalation::Level, drawdown)).is_empty());
+    let entered = json!({ "access_method": "drawdown", "annuity_fall": "within_rpi" });
+    assert!(named(&with(Escalation::Inflation, entered)).is_empty());
+}

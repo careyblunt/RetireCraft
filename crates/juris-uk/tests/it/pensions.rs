@@ -635,11 +635,16 @@ fn funds_in_drawdown_before_the_2028_rise_keep_paying_but_nothing_new_is_taken()
 
 /// Rules for "a" with one SIPP "dc" and one planned annuity from it with this escalation.
 fn rules_buying(facts: Value, escalation: Escalation, account_facts: Value) -> Result<Box<dyn Rules>, Vec<Issue>> {
+    rules_buying_from(facts, escalation, pension("dc", "uk.sipp", account_facts, "drawdown"))
+}
+
+/// As [`rules_buying`], from the SIPP given, whose id is "dc".
+fn rules_buying_from(facts: Value, escalation: Escalation, dc: PlanAccount) -> Result<Box<dyn Rules>, Vec<Issue>> {
     let uk = UkPack::new();
     let mut a = person("a", retired());
     a.person.pack = PackData(facts);
     let mut p: Plan = plan(Some("eng"), vec![a]);
-    p.accounts = vec![pension("dc", "uk.sipp", account_facts, "drawdown")];
+    p.accounts = vec![dc];
     p.annuities = vec![AnnuityEvent {
         from: "dc".to_owned(),
         when: retirecraft_core::model::stream::StreamBoundary::Date(ym(2026, 6)),
@@ -741,13 +746,14 @@ fn money_already_in_drawdown_buys_with_no_tax_free_cash() {
 #[test]
 fn only_an_annuity_that_can_fall_triggers_the_mpaa_and_a_later_contribution_over_it_warns() {
     // §3.6 [S55 item 6; S56 item 5]: an annuity that can decrease triggers the MPAA; one that
-    // cannot does not. A level, rising and (§9 Q10, decided) price-linked annuity cannot. A fixed
-    // rate of −2% a year falls. After the trigger £12,000 against £10,000 is credited in full,
-    // £2,000 over, with a warning (§3.7, §15.5).
+    // cannot does not. A level or rising annuity cannot. A fixed rate of −2% a year falls. A
+    // price-linked one whose account doesn't say how far it can fall is taken to fall by more than
+    // the retail prices index allows, so it triggers (§3.6, §9 Q10, #175). After the trigger
+    // £12,000 against £10,000 is credited in full, £2,000 over, with a warning (§3.7, §15.5).
     for (escalation, triggers) in [
         (Escalation::Level, false),
         (Escalation::Fixed(0.03), false),
-        (Escalation::Inflation, false),
+        (Escalation::Inflation, true),
         (Escalation::Fixed(-0.02), true),
     ] {
         let r = rules_buying(json!({}), escalation, json!({})).unwrap();
@@ -763,6 +769,32 @@ fn only_an_annuity_that_can_fall_triggers_the_mpaa_and_a_later_contribution_over
         } else {
             assert!(result.warnings.is_empty(), "{escalation:?}");
         }
+    }
+}
+
+#[test]
+fn a_price_linked_annuity_triggers_the_mpaa_only_if_it_can_fall_by_more_than_rpi() {
+    // §3.6 (#175): FA 2004 s.227G(7)–(8) makes buying a lifetime annuity within Sch 28 para 3(1A)
+    // a trigger when its contract allows decreases other than those allowed by regulations under
+    // para 3(1)(d). SI 2006/568 reg 2(2)(a) allows variation in line with, or by a percentage not
+    // exceeding, the change in the retail prices index; CPI is not named, and SI 2011/1751 reg 10
+    // amends only reg 2(4). So: an annuity linked to CPI with no floor can fall by more than RPI
+    // and triggers; one linked to RPI, or capped within its fall, does not; and one with a 0%
+    // floor never decreases (para 3(1)(d), "cannot decrease") and does not.
+    for (fall, triggers) in [("beyond_rpi", true), ("within_rpi", false), ("never", false)] {
+        let dc = account(
+            "dc",
+            "a",
+            "uk.sipp",
+            Role::PreTaxPension,
+            json!({}),
+            json!({ "access_method": "drawdown", "annuity_fall": fall }),
+        );
+        let r = rules_buying_from(json!({}), Escalation::Inflation, dc).unwrap();
+        let mut state = r.initial_state();
+        let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+        buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+        assert_eq!(uk(&state).unwrap().mpaa_triggered.contains_key("a"), triggers, "{fall}");
     }
 }
 
