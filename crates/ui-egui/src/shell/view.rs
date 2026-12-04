@@ -10,6 +10,8 @@
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
+use crate::screens::accounts_view::AccountsScreen;
+use crate::screens::home_debts_view::HomeDebtsScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -121,12 +123,23 @@ pub struct Shell {
     intents: Vec<Intent>,
     /// What the window says above Start's content: the settings' problems, from the app.
     notes: Vec<String>,
+    /// The Accounts screen.
+    accounts: AccountsScreen,
+    /// The Home and debts screen.
+    home_debts: HomeDebtsScreen,
 }
 
 impl Shell {
     /// The shell over `model`.
     pub fn new(model: ShellModel) -> Self {
-        Shell { model, keep: Keep::default(), intents: Vec::new(), notes: Vec::new() }
+        Shell {
+            model,
+            keep: Keep::default(),
+            intents: Vec::new(),
+            notes: Vec::new(),
+            accounts: AccountsScreen::default(),
+            home_debts: HomeDebtsScreen::default(),
+        }
     }
 
     /// Sets what Start says above its content: problems the app met that the user is to know about (rule 15).
@@ -496,6 +509,14 @@ impl Shell {
                 if let Some(screen) = self.model.projection() {
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
                 }
+            }
+            View::Accounts => {
+                let Shell { model, accounts, .. } = self;
+                accounts.show(ui, model);
+            }
+            View::HomeAndDebts => {
+                let Shell { model, home_debts, .. } = self;
+                home_debts.show(ui, model);
             }
             other => placeholder(ui, other),
         }

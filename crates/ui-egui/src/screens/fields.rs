@@ -1,0 +1,619 @@
+//! Controls the screens share (docs/07 §11.3, §11.4, §11.7 C5, C6, C9): fields that commit on Enter or focus loss and
+//! keep what is typed between frames, a form built from a pack's field schema, a chart of series with its readout,
+//! summary and "show as table" view, and a read-only table.
+//!
+//! Every control here takes its visible label as its accessible name, so a screen reader hears what is shown. Later
+//! screens are meant to reuse these rather than write their own.
+
+use super::common::{PendingRemoval, Reading, money};
+use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
+use crate::i18n::{tr, tr_text, trf};
+use crate::shell::results::Month;
+use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
+use craft::egui::Ui;
+use craft::theme::TypeRole;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::ToggleButton;
+use craft::ui::choice::Checkbox;
+use craft::ui::contract::{Bind, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::dialog::{PromptChoice, StandardPrompt};
+use craft::ui::display::{Picture, PictureSize, Shade, Text};
+use craft::ui::form::{Field, Help};
+use craft::ui::list::{ListRow, ThumbAspect};
+use craft::ui::notices::Notice;
+use craft::ui::pickers::{DatePrecision, PickedDate, Select};
+use craft::ui::primitives::ContentPainterCx;
+use craft::ui::runtime::env::Label;
+use craft::ui::table::Table;
+use craft::ui::text::{NumberField, TextField};
+use craft::ui::value_drag::Slider;
+use retirecraft_charts::{ChartStyle, Line, Series, StackedBar};
+use retirecraft_money::Style;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The precision a month field offers.
+const MONTH: &[DatePrecision] = &[DatePrecision::Month];
+/// The precision a date field offers.
+const DAY: &[DatePrecision] = &[DatePrecision::Day];
+
+/// What the fields of a screen hold as typed, between frames, until the edit commits; and the chart state a screen's
+/// view keeps. Cleared whenever the view model reads the household again or an edit is refused, so every field shows
+/// the value in force.
+#[derive(Default)]
+pub struct Buffers {
+    numbers: BTreeMap<String, Option<f64>>,
+    texts: BTreeMap<String, String>,
+    dates: BTreeMap<String, Option<PickedDate>>,
+    /// The point each chart's readout is on.
+    points: BTreeMap<String, f64>,
+    /// The charts shown as tables.
+    tables: BTreeSet<String>,
+    /// The view model's revision the buffers were filled under.
+    seen: u64,
+}
+
+impl Buffers {
+    /// Clears what is typed when the view model's revision moved on: it read the household again, or refused an edit.
+    pub fn sync(&mut self, revision: u64) {
+        if revision != self.seen {
+            self.numbers.clear();
+            self.texts.clear();
+            self.dates.clear();
+            self.seen = revision;
+        }
+    }
+}
+
+/// A text field labelled `label`, showing `current` until typed in; the text when an edit commits.
+pub fn text_field(ui: &mut Ui, label: &str, buffers: &mut Buffers, key: &str, current: &str) -> Option<String> {
+    let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| current.to_owned());
+    let out =
+        Field::new(label.to_owned()).show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
+    out.inner.and_then(|o| o.events.committed().cloned())
+}
+
+/// How a number field shows its value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Number<'a> {
+    /// An amount of money in a currency.
+    Money(&'a str),
+    /// A share, kept as a fraction and shown as a percentage.
+    Percent,
+    /// A whole number, with a unit after it.
+    Whole(Option<&'a str>),
+}
+
+/// A number field: its label, which names it; the key its typing is kept under; the value in force; how it shows it;
+/// the range, in stored units; and its help line.
+#[derive(Clone, Copy, Debug)]
+pub struct NumberInput<'a> {
+    /// The label, which is also its accessible name.
+    pub label: &'a str,
+    /// The key what is typed is kept under.
+    pub key: &'a str,
+    /// The value in force.
+    pub current: Option<f64>,
+    /// How it shows the value.
+    pub kind: Number<'a>,
+    /// The lowest value allowed, in stored units.
+    pub min: Option<f64>,
+    /// The highest value allowed, in stored units.
+    pub max: Option<f64>,
+    /// A help line under it.
+    pub help: Option<&'a str>,
+}
+
+impl<'a> NumberInput<'a> {
+    /// A field labelled `label`, kept under `key`, showing `current` as `kind`, with no range or help.
+    pub fn new(label: &'a str, key: &'a str, current: Option<f64>, kind: Number<'a>) -> Self {
+        NumberInput { label, key, current, kind, min: None, max: None, help: None }
+    }
+
+    /// The range, in stored units.
+    #[must_use]
+    pub fn range(mut self, min: Option<f64>, max: Option<f64>) -> Self {
+        self.min = min;
+        self.max = max;
+        self
+    }
+
+    /// The help line.
+    #[must_use]
+    pub fn help(mut self, help: &'a str) -> Self {
+        self.help = Some(help);
+        self
+    }
+}
+
+/// A number field showing its value until typed in; the new value when an edit commits, `Some(None)` when the field
+/// was emptied.
+pub fn number_field(ui: &mut Ui, buffers: &mut Buffers, input: NumberInput<'_>) -> Option<Option<f64>> {
+    let NumberInput { label, key, current, kind, min, max, help } = input;
+    let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
+    let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
+    let low = min.map_or(f64::MIN, |v| v * scale);
+    let high = max.map_or(f64::MAX, |v| v * scale);
+    let mut field = Field::new(label.to_owned());
+    if let Some(help) = help {
+        field = field.help(Help::Text(help.to_owned().into()));
+    }
+    let out = field.show(ui, |ui, _| {
+        let mut number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high);
+        number = match kind {
+            Number::Money(currency) => number.unit(currency.to_owned()),
+            Number::Percent => number.unit(tr("%")),
+            Number::Whole(unit) => {
+                let number = number.whole_only(true);
+                match unit {
+                    Some(unit) => number.unit(unit.to_owned()),
+                    None => number,
+                }
+            }
+        };
+        number.show(ui)
+    });
+    let committed = out.inner.and_then(|o| o.edit.events.committed().copied())?;
+    Some(committed.map(|v| v / scale))
+}
+
+/// A month field labelled `label`, showing `current` until picked; the month when an edit commits.
+pub fn month_field(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: Option<Month>,
+) -> Option<Month> {
+    let picked = date_field(ui, label, buffers, key, current.map(|m| (m.year, m.month, None)), MONTH)?;
+    Some(Month { year: picked.0, month: picked.1 })
+}
+
+/// A date field over `precisions`; the year, month and day when an edit commits.
+fn date_field(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: Option<(i32, u32, Option<u32>)>,
+    precisions: &'static [DatePrecision],
+) -> Option<(i32, u32, Option<u32>)> {
+    let picked = |(year, month, day): (i32, u32, Option<u32>)| {
+        let month = u8::try_from(month).ok()?;
+        Some(match day.and_then(|d| u8::try_from(d).ok()) {
+            Some(day) => PickedDate::day(year, month, day),
+            None => PickedDate::month(year, month),
+        })
+    };
+    let value = buffers.dates.entry(key.to_owned()).or_insert_with(|| current.and_then(picked));
+    let out = Field::new(label.to_owned()).show(ui, |ui, _| {
+        craft::ui::pickers::DatePicker::new(label.to_owned(), Bind::bound(value)).precisions(precisions).show(ui)
+    });
+    let date = out.inner.and_then(|o| o.events.committed().copied()).flatten()?;
+    Some((date.year, u32::from(date.month?), date.day.map(u32::from)))
+}
+
+/// A choice labelled `label` among `entries`, showing `current`; the value picked.
+pub fn choice<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
+    ui: &mut Ui,
+    label: &str,
+    current: T,
+    entries: &[Entry<T>],
+) -> Option<T> {
+    let mut value = current;
+    let out = Field::new(label.to_owned())
+        .show(ui, |ui, _| Select::new(label.to_owned(), Bind::bound(&mut value), entries).show(ui));
+    out.inner.and_then(|o| o.events.committed().cloned())
+}
+
+/// The value a pack field has in `values`.
+fn value_of<'a>(values: &'a Value, name: &str) -> Option<&'a Value> {
+    values.get(name)
+}
+
+/// Whether a field's condition holds for `values`.
+fn shown(field: &FieldSpec, values: &Value) -> bool {
+    let Some(condition) = &field.shown_when else { return true };
+    let value = value_of(values, &condition.field);
+    let wanted = match &condition.value {
+        FieldValue::Number(n) => json!(n),
+        FieldValue::Bool(b) => json!(b),
+        FieldValue::Choice(c) => json!(c),
+    };
+    match condition.op {
+        CmpOp::Eq => value == Some(&wanted),
+        CmpOp::Ne => value != Some(&wanted),
+        op => match (value.and_then(Value::as_f64), wanted.as_f64()) {
+            (Some(a), Some(b)) => match op {
+                CmpOp::Lt => a < b,
+                CmpOp::Le => a <= b,
+                CmpOp::Gt => a > b,
+                CmpOp::Ge => a >= b,
+                CmpOp::Eq | CmpOp::Ne => true,
+            },
+            _ => true,
+        },
+    }
+}
+
+/// The values a new item's pack starts with: the first choice of each required choice field, and "no" for each
+/// required yes-or-no field. Other fields start empty, for the person to fill in.
+pub fn pack_defaults(fields: &FieldSet) -> Map<String, Value> {
+    let mut values = Map::new();
+    for field in fields.fields.iter().filter(|f| f.required) {
+        match &field.ty {
+            FieldType::Choice(choices) => {
+                if let Some(first) = choices.first() {
+                    values.insert(field.name.clone(), json!(first.code));
+                }
+            }
+            FieldType::Bool => {
+                values.insert(field.name.clone(), json!(false));
+            }
+            _ => {}
+        }
+    }
+    values
+}
+
+/// A form of a pack's fields over `values` (docs/07 §11.3): one control for each field its condition shows, with the
+/// pack's label, help and unit through the translation catalogue. Each field's committed edit comes back as its name
+/// and new value; an emptied optional field as `null`.
+pub fn pack_form(
+    ui: &mut Ui,
+    prefix: &str,
+    fields: &FieldSet,
+    values: &Value,
+    buffers: &mut Buffers,
+    currency: &str,
+) -> Vec<(String, Value)> {
+    let mut edits = Vec::new();
+    for field in fields.fields.iter().filter(|f| shown(f, values)) {
+        let label = tr_text(&field.label_key);
+        let help = field.help_key.as_deref().map(tr_text);
+        let key = format!("{prefix}/{}", field.name);
+        let current = value_of(values, &field.name);
+        let number = current.and_then(Value::as_f64);
+        let committed = |v: Option<f64>| v.map_or(Value::Null, |v| json!(v));
+        match &field.ty {
+            FieldType::Money { min, max } => {
+                let input = NumberInput {
+                    help: help.as_deref(),
+                    ..NumberInput::new(&label, &key, number, Number::Money(currency))
+                }
+                .range(*min, *max);
+                if let Some(v) = number_field(ui, buffers, input) {
+                    edits.push((field.name.clone(), committed(v)));
+                }
+            }
+            FieldType::Rate { min, max } => {
+                let input =
+                    NumberInput { help: help.as_deref(), ..NumberInput::new(&label, &key, number, Number::Percent) }
+                        .range(*min, *max);
+                if let Some(v) = number_field(ui, buffers, input) {
+                    edits.push((field.name.clone(), committed(v)));
+                }
+            }
+            FieldType::Integer { min, max } => {
+                let unit = field.unit_key.as_deref().map(tr_text);
+                let input = NumberInput {
+                    help: help.as_deref(),
+                    ..NumberInput::new(&label, &key, number, Number::Whole(unit.as_deref()))
+                }
+                .range(min.map(|v| v as f64), max.map(|v| v as f64));
+                if let Some(v) = number_field(ui, buffers, input) {
+                    edits.push((field.name.clone(), v.map_or(Value::Null, |v| json!(v.round() as i64))));
+                }
+            }
+            FieldType::Bool => {
+                let mut on = current.and_then(Value::as_bool).unwrap_or(false);
+                let out = Checkbox::new(Bind::bound(&mut on)).label(label.clone()).show(ui);
+                if let Some(v) = out.events.committed() {
+                    edits.push((field.name.clone(), json!(*v)));
+                }
+                if let Some(help) = &help {
+                    Text::new(help.clone()).shade(Shade::Muted).show(ui);
+                }
+            }
+            FieldType::Choice(choices) => {
+                let entries: Vec<Entry<String>> =
+                    choices.iter().map(|c| Entry::new(c.code.clone(), tr_text(&c.label_key))).collect();
+                let now = current.and_then(Value::as_str).unwrap_or_default().to_owned();
+                if let Some(code) = choice(ui, &label, now, &entries) {
+                    edits.push((field.name.clone(), json!(code)));
+                }
+                if let Some(help) = &help {
+                    Text::new(help.clone()).shade(Shade::Muted).show(ui);
+                }
+            }
+            FieldType::YearMonth => {
+                let now: Option<Month> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
+                if let Some(month) = month_field(ui, &label, buffers, &key, now) {
+                    edits.push((field.name.clone(), json!(month)));
+                }
+            }
+            FieldType::Date => {
+                let now: Option<CalendarDate> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
+                let now = now.map(|d| (d.year, d.month, Some(d.day)));
+                if let Some((year, month, Some(day))) = date_field(ui, &label, buffers, &key, now, DAY) {
+                    edits.push((field.name.clone(), json!(CalendarDate { year, month, day })));
+                }
+            }
+            FieldType::Text => {
+                let now = current.and_then(Value::as_str).unwrap_or_default();
+                if let Some(text) = text_field(ui, &label, buffers, &key, now) {
+                    edits.push((field.name.clone(), json!(text)));
+                }
+            }
+            FieldType::Group { .. } => {
+                // A nested group has no control here yet: say so rather than hide it (rule 15).
+                Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+        }
+    }
+    edits
+}
+
+/// A calendar date in a pack's data, as the core writes one.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+struct CalendarDate {
+    year: i32,
+    month: u32,
+    day: u32,
+}
+
+/// How a chart piles its series.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartKind {
+    /// Bars, the series piled in each: parts of one total.
+    Stacked,
+    /// Lines, one a series.
+    Lines,
+}
+
+/// A chart of amounts over periods, with what the screen says about it.
+pub struct SeriesChart<'a> {
+    /// The heading, which names the chart and whether its amounts are real or nominal (C6).
+    pub heading: &'a str,
+    /// The label of each period.
+    pub labels: &'a [String],
+    /// Each series: its name and a value per period.
+    pub series: &'a [(String, Vec<f64>)],
+    /// How the series are drawn.
+    pub kind: ChartKind,
+    /// The currency of the amounts.
+    pub currency: &'a str,
+    /// What the readout's slider is named.
+    pub point: &'a str,
+}
+
+/// Draws `chart`: its heading, the picture named by a summary in words, a key, a slider that reads out one period, and
+/// a toggle that shows the same data as a table (docs/07 §11.4, §11.5).
+pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) {
+    Text::new(chart.heading.to_owned()).role(TypeRole::Heading).show(ui);
+    let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
+    if chart.labels.is_empty() || series.is_empty() {
+        Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
+        return;
+    }
+    let amount = |v: f64| money(chart.currency, v, Style::NoMinor);
+    let summary = match chart.kind {
+        ChartKind::Stacked => StackedBar::new(chart.labels, &series).summary(),
+        ChartKind::Lines => Line::new(chart.labels, &series).summary(),
+    };
+    let mut parts: Vec<String> = summary
+        .series
+        .iter()
+        .filter_map(|s| {
+            let (first, last) = (s.stats.first?, s.stats.last?);
+            Some(trf(
+                "{series} from {first} to {last}",
+                &[("series", s.label), ("first", &amount(first)), ("last", &amount(last))],
+            ))
+        })
+        .collect();
+    if let Some(total) = summary.total.and_then(|t| Some((t.first?, t.last?))) {
+        parts.push(trf("in all from {first} to {last}", &[("first", &amount(total.0)), ("last", &amount(total.1))]));
+    }
+    let name = trf(
+        "{heading}: {periods} points from {first} to {last}. {series}.",
+        &[
+            ("heading", chart.heading),
+            ("periods", &summary.periods.to_string()),
+            ("first", summary.first_period.unwrap_or_default()),
+            ("last", summary.last_period.unwrap_or_default()),
+            ("series", &parts.join("; ")),
+        ],
+    );
+    let top = chart.labels.len().saturating_sub(1) as f64;
+    let selected = buffers.points.entry(key.to_owned()).or_insert(top);
+    *selected = selected.clamp(0.0, top);
+    let index = (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1));
+    let axis = |v: f64| money(chart.currency, v, Style::Compact);
+    let kind = chart.kind;
+    Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+        let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+        match kind {
+            ChartKind::Stacked => {
+                StackedBar::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index));
+            }
+            ChartKind::Lines => {
+                Line::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index));
+            }
+        }
+    })
+    .extent(PictureSize::Fill)
+    .show(ui);
+    let key_text = match chart.kind {
+        ChartKind::Stacked => {
+            tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
+        }
+        ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
+    };
+    Text::new(key_text).shade(Shade::Muted).show(ui);
+    let readout = match chart.kind {
+        ChartKind::Stacked => StackedBar::new(chart.labels, &series).readout(index),
+        ChartKind::Lines => Line::new(chart.labels, &series).readout(index),
+    };
+    let current = readout
+        .map(|r| {
+            let mut values: Vec<String> = r
+                .values
+                .iter()
+                .map(|v| match v.value {
+                    Some(value) => trf("{series} {amount}", &[("series", v.label), ("amount", &amount(value))]),
+                    None => trf("{series} nothing recorded", &[("series", v.label)]),
+                })
+                .collect();
+            if let Some(total) = r.total {
+                values.push(trf("in all {amount}", &[("amount", &amount(total))]));
+            }
+            trf("{period}: {values}", &[("period", r.period), ("values", &values.join(", "))])
+        })
+        .unwrap_or_default();
+    Field::new(chart.point.to_owned()).show(ui, |ui, _| {
+        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+    });
+    Text::new(current).show(ui);
+    let as_table = buffers.tables.contains(key);
+    if ToggleButton::new(tr("Show as table"), Bind::given(as_table)).show(ui).clicks > 0 {
+        if as_table {
+            buffers.tables.remove(key);
+        } else {
+            buffers.tables.insert(key.to_owned());
+        }
+    }
+    if as_table {
+        let mut headers = vec![tr("Period").to_owned()];
+        headers.extend(chart.series.iter().map(|(label, _)| label.clone()));
+        let rows: Vec<Vec<String>> = chart
+            .labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| {
+                let mut row = vec![label.clone()];
+                row.extend(chart.series.iter().map(|(_, values)| {
+                    values.get(i).copied().filter(|v| v.is_finite()).map_or_else(|| tr("none").to_owned(), amount)
+                }));
+                row
+            })
+            .collect();
+        data_table(ui, chart.heading, &headers, &rows);
+    }
+}
+
+/// A table's rows as a collection: each row's first cell names it.
+struct Rows<'a>(&'a [Vec<String>]);
+
+impl DisplayOrder<usize> for Rows<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> usize {
+        at
+    }
+
+    fn index_of(&self, key: &usize) -> Option<usize> {
+        (*key < self.0.len()).then_some(*key)
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.0.get(at).and_then(|row| row.first()).map(|t| Cow::Borrowed(t.as_str()))
+    }
+}
+
+impl ItemSource<usize> for Rows<'_> {}
+
+/// A read-only table named `label`: a column for each of `headers`, a row for each of `rows`, the first cell naming the
+/// row. One Tab stop; the arrow keys move along the rows.
+pub fn data_table(ui: &mut Ui, label: &str, headers: &[String], rows: &[Vec<String>]) {
+    let columns: Vec<ColumnSpec> = headers
+        .iter()
+        .enumerate()
+        .map(|(i, header)| {
+            if i == 0 {
+                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Content)
+            } else {
+                // An amount column is wide enough for a full amount with its sign, so none is cut short.
+                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Controls(AMOUNT_CONTROLS)).numeric()
+            }
+        })
+        .collect();
+    Table::<usize>::new(label.to_owned(), columns).empty(tr("Nothing yet")).max_rows(TABLE_ROWS).show_items(
+        ui,
+        &Rows(rows),
+        &mut |key, icx| {
+            let cells = rows.get(*key).cloned().unwrap_or_default();
+            let mut row =
+                ListRow::new(cells.first().cloned().unwrap_or_default()).cells(icx.cells()).striped(icx.row.striped);
+            for (i, cell) in cells.into_iter().enumerate().skip(1) {
+                row = row.cell(column(i), cell);
+            }
+            row
+        },
+    );
+}
+
+/// How many control heights wide an amount column is.
+const AMOUNT_CONTROLS: f32 = 6.0;
+
+/// The most rows a table shows at once; it scrolls the rest, so a long schedule keeps the page's own scroll short.
+const TABLE_ROWS: u16 = 10;
+
+/// The key of a table's column `i`.
+fn column(i: usize) -> ColumnKey {
+    ColumnKey::index(u32::try_from(i).unwrap_or(u32::MAX))
+}
+
+/// The removal question (C5): what the preview said the removal would change, with Remove and Keep it. Escape keeps
+/// it. `Some(true)` when Remove is chosen, `Some(false)` when it is kept, `None` while it waits.
+pub fn removal_question(ui: &mut Ui, removal: &PendingRemoval, title: &str) -> Option<bool> {
+    let mut lines: Vec<Label> = Vec::new();
+    if removal.changes.is_empty() {
+        lines.push(tr("Nothing else changes.").into());
+    }
+    lines.extend(removal.changes.iter().map(|c| Label::from(c.clone())));
+    lines.extend(removal.warnings.iter().map(|w| Label::from(w.clone())));
+    let shown = StandardPrompt::custom(trf(
+        "Remove {name}? This also makes the changes listed. Undo takes it all back.",
+        &[("name", &removal.name)],
+    ))
+    .title(title.to_owned())
+    .lines(lines)
+    .button(PromptChoice::Proceed, tr("Remove"))
+    .button(PromptChoice::Cancel, tr("Keep it"))
+    .show(ui);
+    shown.answer.map(|answer| answer.choice == PromptChoice::Proceed)
+}
+
+/// The notes above a screen that reads the household: that it is a sample, and in the what-if mode how many held edits
+/// the screen shows applied, and the first the copy refused.
+pub fn reading_notices(ui: &mut Ui, reading: &Reading) {
+    if reading.household.sample {
+        Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
+    }
+    if let Some(replayed) = &reading.what_if {
+        let mut notice = Notice::new(
+            Tone::Info,
+            trf(
+                "What-if: this screen shows the household with {n} held edits applied. Nothing is saved.",
+                &[("n", &replayed.applied.to_string())],
+            ),
+        );
+        if let Some(refused) = &replayed.refused {
+            notice = notice.lines([refused.clone()]);
+        }
+        notice.show(ui);
+    }
+}
+
+/// The key a form's field `n` keeps what is typed under: the form's prefix and the field's number. A form's prefix is
+/// the item's id, or a mark of its own for a new item, so two forms never share a field.
+pub fn field_key(prefix: &str, n: u8) -> String {
+    format!("{prefix}/{n}")
+}

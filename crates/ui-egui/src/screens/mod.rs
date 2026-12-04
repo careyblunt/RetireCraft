@@ -1,0 +1,10 @@
+//! The screens of docs/07 §11.2 built so far, each a view model (plain Rust, tested headless) and a view (egui), with
+//! the helpers they share (§11.7 C1).
+
+pub mod accounts;
+pub mod accounts_view;
+pub mod common;
+pub mod data;
+pub mod fields;
+pub mod home_debts;
+pub mod home_debts_view;
