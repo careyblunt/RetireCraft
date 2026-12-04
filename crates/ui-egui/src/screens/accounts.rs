@@ -4,7 +4,7 @@
 //! [`AccountsIntent`], and [`AccountsModel::apply`] carries it out through the shell's one command path (C4, C5).
 
 use super::common::{
-    Group, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_text, commit, money, new_id, people_names,
+    Group, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_text, commit, new_id, people_names,
     read_household, scenario_names, stamp,
 };
 use super::data::{
@@ -12,6 +12,7 @@ use super::data::{
     PutAccount, RecordBalance, RemovalPreview, Remove, Role, args, empty_object,
 };
 use super::fields::pack_defaults;
+use crate::format::{money, month_text};
 use crate::i18n::{tr, tr_text, trf};
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
@@ -516,7 +517,7 @@ impl AccountsModel {
             "Recorded a balance of {amount} for {month} on {account}.",
             &[
                 ("amount", &money(self.currency(), balance, Style::Full)),
-                ("month", &draft.as_of.iso()),
+                ("month", &month_text(draft.as_of)),
                 ("account", &account.name),
             ],
         );

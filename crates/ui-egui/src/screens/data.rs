@@ -1,6 +1,6 @@
-//! The typed results and arguments of the operations the Accounts and Home and debts screens call (docs/07 §11.7 C2):
-//! `get_household`, `list_kinds`, `debt_schedule` and a removal's preview, and the household's accounts, debts and
-//! property as the `add_*` and `update_*` operations take them back.
+//! The typed results and arguments of the household operations the screens call (docs/07 §11.7 C2): `get_household`,
+//! which the Overview reads too, `list_kinds`, `debt_schedule` and a removal's preview, and the household's accounts,
+//! debts and property as the `add_*` and `update_*` operations take them back.
 //!
 //! An item a screen sends back whole (an account, a debt, a property) keeps every field it does not name in `rest`, so
 //! an update never drops what the screen does not show. A result that no longer matches is a test failure in
@@ -36,6 +36,9 @@ pub struct HouseholdData {
     pub people: Vec<PersonRow>,
     /// Its accounts.
     pub accounts: Vec<AccountItem>,
+    /// Its entitlements, by id and name.
+    #[serde(default)]
+    pub entitlements: Vec<EntitlementRow>,
     /// Its debts.
     pub liabilities: Vec<DebtItem>,
     /// Its property.
@@ -84,12 +87,32 @@ struct Planned {
     id: String,
 }
 
-/// A person, by id and name.
+/// A person, by id and name, with their date of birth.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct PersonRow {
     /// Their id.
     pub id: String,
     /// Their name.
+    pub name: String,
+    /// Their date of birth.
+    pub birth: Birth,
+}
+
+/// A date of birth, as the household holds it.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct Birth {
+    /// The year.
+    pub year: i32,
+    /// The month, 1 to 12.
+    pub month: u32,
+}
+
+/// An entitlement, by id and name.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EntitlementRow {
+    /// Its id.
+    pub id: String,
+    /// Its name.
     pub name: String,
 }
 
@@ -337,19 +360,80 @@ impl PropertyItem {
     }
 }
 
-/// A scenario: its id, name and the decisions it makes about each account.
+/// A scenario: its id, name, assumptions and the decisions it makes about each account.
 #[derive(Clone, Debug, Deserialize)]
 pub struct ScenarioItem {
     /// Its id.
     pub id: String,
     /// Its name.
     pub name: String,
+    /// Its assumptions.
+    pub assumptions: Assumptions,
     /// Its policy for each account, by account id.
     #[serde(default)]
     pub accounts: BTreeMap<String, AccountPolicyItem>,
     /// Its own events: read only for the ids of the items they plan.
     #[serde(default)]
     pub events: Vec<EventItem>,
+}
+
+/// A scenario's assumptions (docs/07 §5.3, §7.5), as `get_household` gives them.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Assumptions {
+    /// Yearly inflation.
+    pub inflation: f64,
+    /// The mean yearly return of each allocation.
+    pub returns: Rates,
+    /// The spread of each allocation's yearly return.
+    pub volatility: Rates,
+    /// The shape of the yearly returns.
+    pub shape: Shape,
+    /// The rate the single path grows at.
+    pub deterministic_rate: DeterministicRate,
+    /// The correlation between the allocations.
+    pub correlation: Correlation,
+}
+
+/// A rate for each allocation.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct Rates {
+    /// The very aggressive allocation's.
+    pub very_aggressive: f64,
+    /// The aggressive allocation's.
+    pub aggressive: f64,
+    /// The moderate allocation's.
+    pub moderate: f64,
+    /// The conservative allocation's.
+    pub conservative: f64,
+    /// The very conservative allocation's.
+    pub very_conservative: f64,
+}
+
+/// The shape of the yearly returns' distribution.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum Shape {
+    /// Normal.
+    Normal,
+    /// Log-normal, matched to the same mean and spread.
+    LogNormal,
+}
+
+/// The rate the single path grows at.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum DeterministicRate {
+    /// The compound (geometric) average.
+    Median,
+    /// The simple (arithmetic) average.
+    Arithmetic,
+}
+
+/// The correlation between the allocations' yearly returns.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub enum Correlation {
+    /// One value for every pair.
+    Uniform(f64),
+    /// A value for each pair.
+    Matrix(Vec<Vec<f64>>),
 }
 
 /// The contributions a scenario makes to one account.

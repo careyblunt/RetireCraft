@@ -10,7 +10,7 @@
 //! Back-test cohorts need the user's own history file, which the app can't open yet, and the stress-test editor is not
 //! built: both say so (rule 15). Everything here is outcomes in numbers; nothing ranks or recommends (R17).
 
-use crate::chart::{TableData, table, table_toggle};
+use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::format::{basis, integer, money, percent};
 use crate::i18n::{tr, trf, trn};
 use crate::overview::{self, Gauge};
@@ -733,7 +733,7 @@ fn show_depletion(ui: &mut Ui, model: &UncertaintyModel, bin: &mut f64, as_table
             ],
             rows,
         };
-        table(ui, &data);
+        table(ui, &data, &TableOptions::full_height());
     } else {
         let (summary, labels) = (histogram_summary(heading, depletion), ages.clone());
         Picture::painter(summary, ThumbAspect::new(3, 1), move |cx: &ContentPainterCx<'_>, rect| {
@@ -838,7 +838,7 @@ fn show_spread(ui: &mut Ui, model: &UncertaintyModel) {
             cells
         })
         .collect();
-    table(ui, &TableData { label: heading, headers, rows });
+    table(ui, &TableData { label: heading, headers, rows }, &TableOptions::full_height());
 }
 
 /// What the screen is to hold and does not yet (rule 15).

@@ -2,12 +2,13 @@
 //! user does into [`AccountsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 
 use super::accounts::{AccountDraft, AccountsIntent, AccountsModel, BalanceDraft, Grouping};
-use super::common::money;
 use super::data::{AccountItem, Allocation, Role};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, data_table, field_key, form, month_field,
-    number_field, pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field,
+    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
+    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field,
 };
+use crate::chart::{TableData, TableOptions, table};
+use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
@@ -310,7 +311,7 @@ impl AccountsScreen {
             let balance = match account.latest() {
                 Some(o) => trf(
                     "{amount} at {month}",
-                    &[("amount", &money(&currency, o.balance, Style::NoMinor)), ("month", &o.as_of.iso())],
+                    &[("amount", &money(&currency, o.balance, Style::NoMinor)), ("month", &month_text(o.as_of))],
                 ),
                 None => tr("no balance recorded").to_owned(),
             };
@@ -430,14 +431,15 @@ impl AccountsScreen {
         let rows: Vec<Vec<String>> = observations
             .iter()
             .map(|o| {
-                let mut row = vec![o.as_of.iso(), money(&currency, o.balance, Style::Full)];
+                let mut row = vec![month_text(o.as_of), money(&currency, o.balance, Style::Full)];
                 if taxable {
                     row.push(o.cost_basis.map_or_else(|| tr("none").to_owned(), |b| money(&currency, b, Style::Full)));
                 }
                 row
             })
             .collect();
-        data_table(ui, &trf("Recorded balances of {account}", &[("account", &account.name)]), &headers, &rows);
+        let label = trf("Recorded balances of {account}", &[("account", &account.name)]);
+        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
 
         let draft = self.model.balance_draft();
         let buffers = &mut self.buffers;

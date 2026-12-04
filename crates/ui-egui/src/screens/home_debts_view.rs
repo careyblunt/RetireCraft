@@ -2,15 +2,17 @@
 //! the user does into [`HomeDebtsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing
 //! itself.
 
-use super::common::{money, owners_text, people_names};
+use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, Repayment};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, data_table, field_key, form, month_field,
-    number_field, pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field,
+    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
+    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field,
 };
 use super::home_debts::{
     AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RepaymentKind, Schedule,
 };
+use crate::chart::{TableData, TableOptions, table};
+use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
@@ -254,7 +256,8 @@ impl HomeDebtsScreen {
             vec![tr("Net worth").to_owned(), amount(worth.net)],
         ];
         let headers = vec![tr("Part").to_owned(), tr("Amount, in the money of the month recorded").to_owned()];
-        data_table(ui, tr("Net worth: accounts plus property minus debts"), &headers, &rows);
+        let label = tr("Net worth: accounts plus property minus debts").to_owned();
+        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
         Text::new(trf(
             "Net worth is accounts plus property minus debts: {net}. Each is its latest recorded amount, in the money of the month it was recorded.",
             &[("net", &amount(worth.net))],
@@ -285,7 +288,7 @@ impl HomeDebtsScreen {
             let value = match property.latest() {
                 Some(o) => trf(
                     "{amount} at {month}",
-                    &[("amount", &money(&currency, o.value, Style::NoMinor)), ("month", &o.as_of.iso())],
+                    &[("amount", &money(&currency, o.value, Style::NoMinor)), ("month", &month_text(o.as_of))],
                 ),
                 None => tr("no value recorded").to_owned(),
             };
@@ -324,13 +327,13 @@ impl HomeDebtsScreen {
             let balance = match debt.latest() {
                 Some(o) => trf(
                     "{amount} owed at {month}",
-                    &[("amount", &money(&currency, o.balance, Style::NoMinor)), ("month", &o.as_of.iso())],
+                    &[("amount", &money(&currency, o.balance, Style::NoMinor)), ("month", &month_text(o.as_of))],
                 ),
                 None => tr("no balance recorded").to_owned(),
             };
             let cleared = match model.schedule(&debt.id) {
                 Some(Schedule::Ready(s)) => match s.cleared {
-                    Some(month) => trf("cleared in {month}", &[("month", &month.iso())]),
+                    Some(month) => trf("cleared in {month}", &[("month", &month_text(month))]),
                     None => tr("not cleared within the plan").to_owned(),
                 },
                 Some(Schedule::Failed(_)) => tr("no schedule").to_owned(),
@@ -570,9 +573,10 @@ impl HomeDebtsScreen {
         let mut observations = property.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let rows: Vec<Vec<String>> =
-            observations.iter().map(|o| vec![o.as_of.iso(), money(&currency, o.value, Style::Full)]).collect();
+            observations.iter().map(|o| vec![month_text(o.as_of), money(&currency, o.value, Style::Full)]).collect();
         let headers = vec![tr("Month").to_owned(), tr("Value").to_owned()];
-        data_table(ui, &trf("Recorded values of {property}", &[("property", &property.name)]), &headers, &rows);
+        let label = trf("Recorded values of {property}", &[("property", &property.name)]);
+        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
         let record = Record {
             heading: tr("Record a value"),
             prefix: &prefix,
@@ -635,7 +639,7 @@ impl HomeDebtsScreen {
                                 "{rate}% from {month}",
                                 &[
                                     ("rate", &((s.annual_rate * 10000.0).round() / 100.0).to_string()),
-                                    ("month", &s.from.iso()),
+                                    ("month", &month_text(s.from)),
                                 ],
                             )
                         })
@@ -708,9 +712,10 @@ impl HomeDebtsScreen {
         let mut observations = debt.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let rows: Vec<Vec<String>> =
-            observations.iter().map(|o| vec![o.as_of.iso(), money(&currency, o.balance, Style::Full)]).collect();
+            observations.iter().map(|o| vec![month_text(o.as_of), money(&currency, o.balance, Style::Full)]).collect();
         let headers = vec![tr("Month").to_owned(), tr("Balance").to_owned()];
-        data_table(ui, &trf("Recorded balances of {debt}", &[("debt", &debt.name)]), &headers, &rows);
+        let label = trf("Recorded balances of {debt}", &[("debt", &debt.name)]);
+        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
         let record = Record {
             heading: tr("Record a balance"),
             prefix: &prefix,
@@ -747,7 +752,7 @@ impl HomeDebtsScreen {
         let payments: f64 = years.iter().map(|y| y.payments).sum();
         let interest: f64 = years.iter().map(|y| y.interest).sum();
         let cleared = match schedule.cleared {
-            Some(month) => trf("It is cleared in {month}.", &[("month", &month.iso())]),
+            Some(month) => trf("It is cleared in {month}.", &[("month", &month_text(month))]),
             None => tr("It is not cleared within the plan.").to_owned(),
         };
         Text::new(trf(
@@ -790,6 +795,7 @@ impl HomeDebtsScreen {
             .iter()
             .map(|y| vec![y.year.to_string(), amount(y.payments), amount(y.interest), amount(y.balance)])
             .collect();
-        data_table(ui, &trf("Schedule of {debt} by year", &[("debt", &debt.name)]), &headers, &rows);
+        let label = trf("Schedule of {debt} by year", &[("debt", &debt.name)]);
+        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
     }
 }

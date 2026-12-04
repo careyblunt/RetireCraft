@@ -1,7 +1,8 @@
-//! Formatting the results screens share (docs/07 §11.7 C6): money through `retirecraft-money` in the region in use, a
-//! share of paths as a percentage, whether amounts are in today's money, and a pack's label with its arguments.
+//! Formatting every screen shares (docs/07 §11.7 C6): money through `retirecraft-money` in the region in use, a month,
+//! a share of paths as a percentage, whether amounts are in today's money, and a pack's label with its arguments.
 
 use crate::i18n::{region, tr, tr_text, trf};
+use crate::shell::results::Month;
 use craft::i18n::{Digits, Format};
 use retirecraft_money::{Currency, Money, Style};
 use serde::Deserialize;
@@ -14,6 +15,11 @@ pub fn money(code: &str, amount: f64, style: Style) -> String {
         Some(text) => text,
         None => format!("{amount:.0} {code}"),
     }
+}
+
+/// A month as `YYYY-MM`, the ISO fallback of C6 until dates are formatted for the locale.
+pub fn month_text(month: Month) -> String {
+    month.iso()
 }
 
 /// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%; a share above none

@@ -5,8 +5,8 @@
 //! carries it out through the shell's one command path (C4, C5).
 
 use super::common::{
-    Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, money, new_id, owners_of, read_household,
-    scenario_names, stamp, warning_text,
+    Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, new_id, owners_of, read_household, scenario_names,
+    stamp, warning_text,
 };
 use super::data::{
     DebtItem, DebtKind, DebtObservation, DebtSchedule, FieldSet, Growth, Kinds, OfDebt, OfHousehold, PropertyItem,
@@ -14,6 +14,7 @@ use super::data::{
     ValueObservation, args, empty_object,
 };
 use super::fields::pack_defaults;
+use crate::format::{money, month_text};
 use crate::i18n::{tr, tr_text, trf};
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
@@ -416,9 +417,9 @@ impl HomeDebtsModel {
                 "{amount} a month until it is cleared",
                 &[("amount", &money(self.currency(), *monthly, Style::Full))],
             ),
-            Repayment::Term { ends } => trf("repaid in full by {month}", &[("month", &ends.iso())]),
+            Repayment::Term { ends } => trf("repaid in full by {month}", &[("month", &month_text(*ends))]),
             Repayment::InterestOnly { ends } => {
-                trf("interest only, the balance due in {month}", &[("month", &ends.iso())])
+                trf("interest only, the balance due in {month}", &[("month", &month_text(*ends))])
             }
         }
     }
@@ -645,7 +646,7 @@ impl HomeDebtsModel {
         let outcome = if let Some(property) = self.selected_property().cloned() {
             let done = trf(
                 "Recorded a value of {amount} for {month} on {name}.",
-                &[("amount", &text), ("month", &draft.as_of.iso()), ("name", &property.name)],
+                &[("amount", &text), ("month", &month_text(draft.as_of)), ("name", &property.name)],
             );
             let request =
                 RecordValue { household: &household, property: &property.id, as_of: draft.as_of, value: amount };
@@ -653,7 +654,7 @@ impl HomeDebtsModel {
         } else if let Some(debt) = self.selected_debt().cloned() {
             let done = trf(
                 "Recorded a balance of {amount} for {month} on {name}.",
-                &[("amount", &text), ("month", &draft.as_of.iso()), ("name", &debt.name)],
+                &[("amount", &text), ("month", &month_text(draft.as_of)), ("name", &debt.name)],
             );
             let request =
                 RecordDebt { household: &household, liability: &debt.id, as_of: draft.as_of, balance: amount };
