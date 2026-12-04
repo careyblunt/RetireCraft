@@ -1,0 +1,1 @@
+- UK pack: relief in the year a member reaches 75 now uses the whole year's relevant UK earnings, not a limit prorated by months, and the Marriage Allowance reduction cites ITA 2007 s.29(2) (#172).
