@@ -20,8 +20,9 @@ use crate::support::{ctx, household, person, plan, single};
 fn rules_with(changes: &[(&str, f64)]) -> UsRules {
     let pack = UsPack::new();
     let figures: BTreeMap<&str, f64> = changes.iter().copied().collect();
-    let flat = figures.iter().fold(json!({ "revision": REVISION_2026 }), |mut year, (name, value)| {
+    let flat = figures.iter().fold(json!({ "revisions": {} }), |mut year, (name, value)| {
         year[*name] = json!(value);
+        year["revisions"][*name] = json!(REVISION_2026);
         year
     });
     let overrides = pack.figures().parse_overrides(&json!({ "years": { "2026": flat } }).to_string()).unwrap();

@@ -439,28 +439,49 @@ pub fn read_year(data: &PackData, path: &str) -> Result<BTreeMap<&'static str, f
     if issues.is_empty() { Ok(out) } else { Err(issues) }
 }
 
-/// One year's changes: the revision they were made against and each figure changed.
-fn read_changes(data: &PackData, path: &str) -> Result<(u32, BTreeMap<String, f64>), Vec<Issue>> {
+/// The built-in revision each figure of a year was changed against (§8.2, #118): `revisions` names
+/// every figure the year changes, and no other.
+fn read_revisions(map: &Map<String, Value>, path: &str, issues: &mut Vec<Issue>) -> BTreeMap<String, u32> {
+    let at = child(path, "revisions");
+    let mut out = BTreeMap::new();
+    let entries = match map.get("revisions") {
+        None => {
+            issues.push(issue("missing_field", &at, "Missing field `revisions`".to_owned()));
+            return out;
+        }
+        Some(Value::Object(entries)) => entries,
+        Some(_) => {
+            issues.push(issue("wrong_type", &at, "`revisions` must be a set of named figures".to_owned()));
+            return out;
+        }
+    };
+    for (id, revision) in entries {
+        let here = child(&at, id);
+        if id == "revisions" || !map.contains_key(id) {
+            let message = format!("`revisions` names `{id}`, which this year does not change");
+            issues.push(issue("unknown_field", &here, message));
+        } else if let Some(r) = revision.as_u64().and_then(|r| u32::try_from(r).ok()) {
+            out.insert(id.clone(), r);
+        } else {
+            issues.push(issue("wrong_type", &here, format!("The revision of `{id}` must be a whole number")));
+        }
+    }
+    for id in map.keys().filter(|k| k.as_str() != "revisions" && !entries.contains_key(k.as_str())) {
+        issues.push(issue("missing_field", &child(&at, id), format!("Missing the revision of `{id}`")));
+    }
+    out
+}
+
+/// One year's changes: each figure changed, with its value and the built-in revision it was
+/// changed against.
+fn read_changes(data: &PackData, path: &str) -> Result<BTreeMap<String, (f64, u32)>, Vec<Issue>> {
     let Some(map) = data.0.as_object() else {
         return Err(vec![issue("not_an_object", path, "Expected a set of named fields".to_owned())]);
     };
     let mut issues = Vec::new();
-    let revision = match map.get("revision") {
-        None => {
-            issues.push(issue("missing_field", &child(path, "revision"), "Missing field `revision`".to_owned()));
-            None
-        }
-        Some(v) => match v.as_u64().and_then(|r| u32::try_from(r).ok()) {
-            Some(r) => Some(r),
-            None => {
-                let message = "`revision` must be a whole number".to_owned();
-                issues.push(issue("wrong_type", &child(path, "revision"), message));
-                None
-            }
-        },
-    };
+    let revisions = read_revisions(map, path, &mut issues);
     let mut changes = BTreeMap::new();
-    for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "revision") {
+    for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "revisions") {
         // ITA 2007 s.10(5A) sets the higher rate limit from the personal allowance and the taper
         // threshold (uk.md §2.6): an edit to it would be overwritten, so it is refused.
         if figure(key).is_some_and(|f| f.indexing == HigherRateLimit) {
@@ -468,17 +489,16 @@ fn read_changes(data: &PackData, path: &str) -> Result<(u32, BTreeMap<String, f6
             issues.push(issue("derived_figure", &child(path, key), message));
             continue;
         }
-        match check_value(key, value, &child(path, key)) {
-            Ok(n) => {
-                changes.insert(key.clone(), n);
+        match (check_value(key, value, &child(path, key)), revisions.get(key)) {
+            (Ok(n), Some(r)) => {
+                changes.insert(key.clone(), (n, *r));
             }
-            Err(found) => issues.push(found),
+            // A missing or malformed revision is already an issue.
+            (Ok(_), None) => {}
+            (Err(found), _) => issues.push(found),
         }
     }
-    match revision {
-        Some(r) if issues.is_empty() => Ok((r, changes)),
-        _ => Err(issues),
-    }
+    if issues.is_empty() { Ok(changes) } else { Err(issues) }
 }
 
 impl FiguresSource for UkFigures {
@@ -501,8 +521,9 @@ impl FiguresSource for UkFigures {
         &self.scheduled
     }
 
-    /// Reads `{"years": {"2026": {"revision": 1, "personal_allowance": 13000}}}`: each year names
-    /// the built-in revision it was changed from and the figures changed (§8.2).
+    /// Reads `{"years": {"2026": {"revisions": {"personal_allowance": 1}, "personal_allowance":
+    /// 13000}}}`: each year names the figures changed and, in `revisions`, the built-in revision
+    /// each was changed from (§8.2, #118).
     fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>> {
         let root: Value = serde_json::from_str(text)
             .map_err(|e| vec![issue("figures_syntax", "", format!("The figures file is not valid JSON: {e}"))])?;
@@ -540,15 +561,15 @@ impl FiguresSource for UkFigures {
         if issues.is_empty() { Ok(FigureOverrides { years }) } else { Err(issues) }
     }
 
-    /// The built-in year with the user's values in place of its own. A change made against another
-    /// revision keeps the user's value, with a `uk.figures_revised` warning per figure that carries
-    /// both values, unless the user's value is the built-in one (§8.2, #55). Figures not changed
-    /// keep the built-in JSON.
+    /// The built-in year with the user's values in place of its own. A figure changed against
+    /// another revision keeps the user's value, with a `uk.figures_revised` warning for that figure
+    /// that carries both values, unless the user's value is the built-in one (§8.2, #55, #118).
+    /// Figures not changed keep the built-in JSON.
     fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>> {
         let path = format!("years.{}", built.tax_year);
         let own = read_year(&built.data, "figures");
         let change = read_changes(changes, &path);
-        let (own, (revision, change)) = match (own, change) {
+        let (own, change) = match (own, change) {
             (Ok(own), Ok(change)) => (own, change),
             (own, change) => {
                 return Err(own.err().into_iter().flatten().chain(change.err().into_iter().flatten()).collect());
@@ -556,9 +577,9 @@ impl FiguresSource for UkFigures {
         };
         let mut data = built.data.clone();
         let mut warnings = Vec::new();
-        for (id, value) in &change {
+        for (id, (value, revision)) in &change {
             let built_in = own.get(id.as_str()).copied();
-            if revision != built.revision && built_in != Some(*value) {
+            if *revision != built.revision && built_in != Some(*value) {
                 warnings.push(Warning {
                     code: "uk.figures_revised",
                     period: None,

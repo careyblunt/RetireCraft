@@ -64,8 +64,9 @@ impl FiguresSource for FlatFigures {
         &self.scheduled
     }
 
-    /// Reads `{"years": {"2026": {"revision": 1, "zero_rate_band": 5000}}}`: each year names the
-    /// built-in revision it was changed from and the figures changed (§8.2).
+    /// Reads `{"years": {"2026": {"revisions": {"zero_rate_band": 1}, "zero_rate_band": 5000}}}`:
+    /// each year names the figures changed and, in `revisions`, the built-in revision each was
+    /// changed from (§8.2, #118).
     fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>> {
         let root: Value = serde_json::from_str(text)
             .map_err(|e| vec![issue("figures_syntax", "", format!("The figures file is not valid JSON: {e}"))])?;
@@ -104,8 +105,8 @@ impl FiguresSource for FlatFigures {
         if issues.is_empty() { Ok(FigureOverrides { years }) } else { Err(issues) }
     }
 
-    /// The built-in year with the user's zero-rate band in place of its own. Changes made against
-    /// another revision keep the user's value, with a `flat.figures_revised` warning that carries
+    /// The built-in year with the user's zero-rate band in place of its own. A band changed against
+    /// another revision keeps the user's value, with a `flat.figures_revised` warning that carries
     /// both values, unless the user's value is the built-in one. A year with no change to its band
     /// comes back with the built-in data as it is.
     fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>> {
@@ -118,9 +119,9 @@ impl FiguresSource for FlatFigures {
                 return Err(own.err().into_iter().flatten().chain(change.err().into_iter().flatten()).collect());
             }
         };
-        let Some(band) = change.zero_rate_band else { return Ok((built.clone(), Vec::new())) };
+        let Some((band, revision)) = change.zero_rate_band else { return Ok((built.clone(), Vec::new())) };
         let mut warnings = Vec::new();
-        if change.revision != built.revision && band != own.zero_rate_band {
+        if revision != built.revision && band != own.zero_rate_band {
             warnings.push(Warning {
                 code: "flat.figures_revised",
                 period: None,
@@ -131,7 +132,7 @@ impl FiguresSource for FlatFigures {
                     "figure": "zero_rate_band",
                     "built_in": own.zero_rate_band,
                     "yours": band,
-                    "changed_from_revision": change.revision,
+                    "changed_from_revision": revision,
                     "revision": built.revision,
                 }),
             });

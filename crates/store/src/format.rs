@@ -16,8 +16,9 @@ use crate::error::StoreError;
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// The schema version of figures files this build writes, and the newest it reads (docs/07 §8.2). It is kept apart
-/// from [`CURRENT_SCHEMA_VERSION`], so a household migration never refuses a figures file.
-pub const FIGURES_SCHEMA_VERSION: u32 = 1;
+/// from [`CURRENT_SCHEMA_VERSION`], so a household migration never refuses a figures file. Version 2 records the
+/// built-in revision each figure was changed against (#118); version 1, one per year, is migrated as it is read.
+pub const FIGURES_SCHEMA_VERSION: u32 = 2;
 
 /// The largest household file read, in bytes. A household with years of scenarios is far smaller.
 pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
@@ -119,8 +120,9 @@ pub fn decode_with(text: &str, file: &Path, current: u32, chain: &[Migration]) -
 
 /// Reads a user's figures file (docs/07 §8.1, §8.2) with the household reader's guards: the size cap, the refusal of
 /// anchors and aliases, one document, and a `schema_version` that must be there and must not be newer than
-/// [`FIGURES_SCHEMA_VERSION`]. Figures files have had one version so far, so an older one is refused too. Returns the rest of the file as
-/// JSON text, `schema_version` left out, for the pack's `parse_overrides`: the store knows no pack's figures.
+/// [`FIGURES_SCHEMA_VERSION`]. A version 1 file is migrated as it is read ([`figures_v1_to_v2`]) and is not written
+/// back: it becomes version 2 on the next write (#118). Returns the rest of the file as JSON text, `schema_version`
+/// left out, for the pack's `parse_overrides`: the store knows no pack's figures.
 pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
     if text.len() as u64 > MAX_FILE_BYTES {
         return Err(StoreError::TooLarge { path: file.to_path_buf(), limit: MAX_FILE_BYTES });
@@ -130,7 +132,7 @@ pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
     if found > FIGURES_SCHEMA_VERSION {
         return Err(StoreError::NewerSchema { path: file.to_path_buf(), found, supported: FIGURES_SCHEMA_VERSION });
     }
-    if found < FIGURES_SCHEMA_VERSION {
+    if found < 1 {
         return Err(StoreError::Migration {
             path: file.to_path_buf(),
             from: found,
@@ -142,10 +144,42 @@ pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
     let mut json = serde_json::to_value(&value).map_err(|_| {
         parse_error(file, ".", None, "the file holds a key or value JSON cannot hold, such as a decimal key".to_owned())
     })?;
+    if found == 1 {
+        figures_v1_to_v2(&mut json);
+    }
     if let Some(map) = json.as_object_mut() {
         map.remove("schema_version");
     }
     serde_json::to_string(&json).map_err(|_| parse_error(file, ".", None, "the file cannot be read".to_owned()))
+}
+
+/// Brings a version 1 figures file to version 2 (#118). Version 1 gave each year one `revision`, the built-in revision
+/// all of its changes were made against; version 2 gives each changed figure its own, in `revisions`. Every figure of a
+/// version 1 year gets the year's revision. It knows no pack's figures: every key of a year but `revision` is a
+/// figure.
+///
+/// Only a number is copied to each figure, so the output stays within a small multiple of the input: a long string
+/// `revision` copied once per key could grow an 8 MiB file to far more memory than there is. A year whose `revision`
+/// is not a number, that already has `revisions`, or that is not a set of named fields is left as it is for the pack
+/// to refuse. A year with no `revision` gets an empty `revisions`, so the pack names each figure that lacks one.
+fn figures_v1_to_v2(json: &mut serde_json::Value) {
+    let Some(years) = json.get_mut("years").and_then(serde_json::Value::as_object_mut) else { return };
+    for year in years.values_mut() {
+        let Some(year) = year.as_object_mut() else { continue };
+        if year.contains_key("revisions") {
+            continue;
+        }
+        let revisions: serde_json::Map<String, serde_json::Value> = match year.get("revision") {
+            None => serde_json::Map::new(),
+            Some(revision) if revision.is_number() => {
+                let revision = revision.clone();
+                year.remove("revision");
+                year.keys().map(|id| (id.clone(), revision.clone())).collect()
+            }
+            Some(_) => continue,
+        };
+        year.insert("revisions".to_owned(), serde_json::Value::Object(revisions));
+    }
 }
 
 /// A figures file's text: `schema_version` and then `changes`, the JSON the pack reads (`{"years": {...}}`). The text

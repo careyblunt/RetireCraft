@@ -906,7 +906,7 @@ pub enum FiguresCommand {
         #[command(flatten)]
         of: Pk,
     },
-    /// For each tax year the user has changed, whether the changes were made against an older revision.
+    /// For each tax year the user has changed, whether any changed figure was made against an older revision.
     Check {
         #[command(flatten)]
         of: Pk,

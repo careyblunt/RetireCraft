@@ -42,9 +42,10 @@ fn damaged_pack_data_is_read_or_refused_never_a_panic() {
 #[test]
 fn damaged_figures_files_are_read_or_refused_never_a_panic() {
     let seeds = [
-        r#"{ "years": { "2026": { "revision": 1, "standard_deduction_single": 16100,
+        r#"{ "years": { "2026": { "revisions": { "standard_deduction_single": 4, "brackets_joint": 1 },
+            "standard_deduction_single": 16100,
             "brackets_joint": [ { "over": 0, "rate": 0.1 }, { "over": 24800, "rate": 0.12 } ] } } }"#,
-        r#"{ "years": { "2026": { "standard_deduction_joint": -1, "bogus": true }, "2027": { "revision": 4 } } }"#,
+        r#"{ "years": { "2026": { "standard_deduction_joint": -1, "bogus": true }, "2027": { "revisions": { "x": 4 } } } }"#,
     ];
     let pack = std::sync::Arc::new(UsPack::new());
     for seed in seeds {

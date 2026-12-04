@@ -42,7 +42,7 @@ fn damaged_pack_data_is_read_or_refused_never_a_panic() {
 #[test]
 fn damaged_figures_files_are_read_or_refused_never_a_panic() {
     let seeds = [
-        r#"{ "years": { "2026": { "revision": 1, "zero_rate_band": 5000 }, "2027": { "revision": 4 } } }"#,
+        r#"{ "years": { "2026": { "revisions": { "zero_rate_band": 1 }, "zero_rate_band": 5000 }, "2027": { "revisions": {} } } }"#,
         r#"{ "years": { "2026": { "zero_rate_band": 5000, "bogus": true } } }"#,
     ];
     let pack = std::sync::Arc::new(FlatPack::new());

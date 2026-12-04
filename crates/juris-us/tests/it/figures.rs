@@ -39,7 +39,8 @@ fn a_change_round_trips_and_a_change_to_the_built_in_value_is_no_edit() {
     let own = built_in().get(STANDARD_DEDUCTION_SINGLE);
     // The built-in value written as a whole number is the same figure: nothing is edited.
     let same = format!(
-        r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{STANDARD_DEDUCTION_SINGLE}": {} }} }} }}"#,
+        r#"{{ "years": {{ "2026": {{ "revisions": {{ "{STANDARD_DEDUCTION_SINGLE}": {REVISION_2026} }},
+            "{STANDARD_DEDUCTION_SINGLE}": {} }} }} }}"#,
         own as i64
     );
     let (figs, warnings) = timeline(&same).unwrap();
@@ -47,7 +48,8 @@ fn a_change_round_trips_and_a_change_to_the_built_in_value_is_no_edit() {
 
     let raised = own + 500.0;
     let text = format!(
-        r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{STANDARD_DEDUCTION_SINGLE}": {raised} }} }} }}"#
+        r#"{{ "years": {{ "2026": {{ "revisions": {{ "{STANDARD_DEDUCTION_SINGLE}": {REVISION_2026} }},
+            "{STANDARD_DEDUCTION_SINGLE}": {raised} }} }} }}"#
     );
     let (figs, warnings) = timeline(&text).unwrap();
     assert!(figs.edited && warnings.is_empty());
@@ -62,7 +64,7 @@ fn a_change_round_trips_and_a_change_to_the_built_in_value_is_no_edit() {
 fn a_change_made_against_an_older_revision_keeps_the_user_s_value_and_warns_with_both() {
     let own = built_in().get(NIIT_THRESHOLD_JOINT);
     let text = format!(
-        r#"{{ "years": {{ "2026": {{ "revision": {}, "{NIIT_THRESHOLD_JOINT}": {} }} }} }}"#,
+        r#"{{ "years": {{ "2026": {{ "revisions": {{ "{NIIT_THRESHOLD_JOINT}": {} }}, "{NIIT_THRESHOLD_JOINT}": {} }} }} }}"#,
         REVISION_2026 + 1,
         own + 1.0
     );
@@ -74,13 +76,30 @@ fn a_change_made_against_an_older_revision_keeps_the_user_s_value_and_warns_with
 }
 
 #[test]
+fn only_a_figure_changed_against_an_older_revision_is_warned_about() {
+    // Two figures of one year, one changed against an older revision and one against the current (#118).
+    let text = format!(
+        r#"{{ "years": {{ "2026": {{
+            "revisions": {{ "{NIIT_THRESHOLD_JOINT}": {}, "{STANDARD_DEDUCTION_SINGLE}": {REVISION_2026} }},
+            "{NIIT_THRESHOLD_JOINT}": {}, "{STANDARD_DEDUCTION_SINGLE}": {} }} }} }}"#,
+        REVISION_2026.checked_sub(1).expect("the built-in year has a revision before it"),
+        built_in().get(NIIT_THRESHOLD_JOINT) + 1.0,
+        built_in().get(STANDARD_DEDUCTION_SINGLE) + 1.0
+    );
+    let (_, warnings) = timeline(&text).unwrap();
+    let named: Vec<&str> =
+        warnings.iter().filter(|w| w.code == "us.figures_revised").filter_map(|w| w.data["figure"].as_str()).collect();
+    assert_eq!(named, [NIIT_THRESHOLD_JOINT], "{warnings:?}");
+}
+
+#[test]
 fn a_rate_schedule_can_be_changed_whole_but_not_out_of_order() {
-    let text = r#"{ "years": { "2026": { "revision": 1, "brackets_single": [
+    let text = r#"{ "years": { "2026": { "revisions": { "brackets_single": 1 }, "brackets_single": [
         { "over": 0, "rate": 0.1 }, { "over": 20000, "rate": 0.2 } ] } } }"#;
     let (figs, _) = timeline(text).unwrap();
     assert_eq!(year(&figs, 2026, 0.0).brackets(BRACKETS_SINGLE), &[(0.0, 0.1), (20_000.0, 0.2)]);
 
-    let falling = r#"{ "years": { "2026": { "revision": 1, "brackets_single": [
+    let falling = r#"{ "years": { "2026": { "revisions": { "brackets_single": 1 }, "brackets_single": [
         { "over": 0, "rate": 0.1 }, { "over": 20000, "rate": 0.2 }, { "over": 10000, "rate": 0.3 } ] } } }"#;
     let issues = timeline(falling).unwrap_err();
     assert!(issues.iter().any(|i| i.code == "us.bad_schedule" && i.path.ends_with("brackets_single")), "{issues:?}");
@@ -88,12 +107,18 @@ fn a_rate_schedule_can_be_changed_whole_but_not_out_of_order() {
 
 #[test]
 fn an_unknown_figure_or_a_year_with_no_built_in_figures_is_refused_with_its_path() {
-    let issues = timeline(r#"{ "years": { "2026": { "revision": 1, "standard_deduction_singel": 1 } } }"#).unwrap_err();
+    let issues = timeline(
+        r#"{ "years": { "2026": { "revisions": { "standard_deduction_singel": 1 }, "standard_deduction_singel": 1 } } }"#,
+    )
+    .unwrap_err();
     assert!(issues.iter().any(|i| i.path == "years.2026.standard_deduction_singel"), "{issues:?}");
-    let issues = timeline(r#"{ "years": { "2027": { "revision": 1, "standard_deduction_single": 1 } } }"#).unwrap_err();
+    let issues = timeline(
+        r#"{ "years": { "2027": { "revisions": { "standard_deduction_single": 1 }, "standard_deduction_single": 1 } } }"#,
+    )
+    .unwrap_err();
     assert!(issues.iter().any(|i| i.path.starts_with("years.2027")), "{issues:?}");
     let issues = timeline(r#"{ "years": { "2026": { "standard_deduction_single": -5 } } }"#).unwrap_err();
-    assert!(issues.iter().any(|i| i.path == "years.2026.revision"), "{issues:?}");
+    assert!(issues.iter().any(|i| i.path == "years.2026.revisions"), "{issues:?}");
     assert!(issues.iter().any(|i| i.path == "years.2026.standard_deduction_single"), "{issues:?}");
 }
 
@@ -176,7 +201,8 @@ fn a_phase_out_start_the_user_enters_for_2026_is_used_as_it_is_even_at_the_publi
     let published = built_in().get(CA_PHASEOUT_PUBLISHED_SINGLE);
     for entered in [published, 300_000.0] {
         let text = format!(
-            r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{CA_PHASEOUT_SINGLE}": {entered} }} }} }}"#
+            r#"{{ "years": {{ "2026": {{ "revisions": {{ "{CA_PHASEOUT_SINGLE}": {REVISION_2026} }},
+                "{CA_PHASEOUT_SINGLE}": {entered} }} }} }}"#
         );
         let (figs, _) = timeline(&text).unwrap();
         assert_eq!(year(&figs, 2026, 0.025).get(CA_PHASEOUT_SINGLE), entered);
@@ -209,7 +235,8 @@ fn the_run_says_when_it_uses_a_phase_out_start_derived_from_the_published_one() 
     // A start the user enters for 2026 is not derived, so nothing is said; and a plan outside
     // California has no use for it.
     let entered = format!(
-        r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{CA_PHASEOUT_SINGLE}": 300000, "ca_credit_phaseout_joint": 600000 }} }} }}"#
+        r#"{{ "years": {{ "2026": {{ "revisions": {{ "{CA_PHASEOUT_SINGLE}": {REVISION_2026}, "ca_credit_phaseout_joint": {REVISION_2026} }},
+            "{CA_PHASEOUT_SINGLE}": 300000, "ca_credit_phaseout_joint": 600000 }} }} }}"#
     );
     assert!(warnings_for(&entered, Some("ca")).is_empty());
     assert!(warnings_for(r#"{ "years": {} }"#, Some("tx")).is_empty());
