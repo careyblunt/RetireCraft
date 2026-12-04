@@ -12,6 +12,7 @@ use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
 use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
+use crate::screens::timeline_view::TimelineScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -128,6 +129,8 @@ pub struct Shell {
     accounts: AccountsScreen,
     /// The Home and debts screen.
     home_debts: HomeDebtsScreen,
+    /// The Timeline and the event editor.
+    timeline: TimelineScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
     /// the window offers (#164).
     samples: Vec<(String, String)>,
@@ -148,6 +151,7 @@ impl Shell {
             notes: Vec::new(),
             accounts: AccountsScreen::default(),
             home_debts: HomeDebtsScreen::default(),
+            timeline: TimelineScreen::default(),
             samples,
         }
     }
@@ -539,6 +543,17 @@ impl Shell {
             View::HomeAndDebts => {
                 let Shell { model, home_debts, .. } = self;
                 home_debts.show(ui, model);
+            }
+            View::Timeline => {
+                let Shell { model, timeline, .. } = self;
+                // An event opened from the timeline shows in the event editor.
+                if timeline.show(ui, model) {
+                    drawn.intents.push(Intent::Show(View::Events));
+                }
+            }
+            View::Events => {
+                let Shell { model, timeline, .. } = self;
+                timeline.show_events(ui, model);
             }
             other => placeholder(ui, other),
         }

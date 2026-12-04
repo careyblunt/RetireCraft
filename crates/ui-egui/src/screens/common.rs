@@ -8,16 +8,17 @@
 //! Nothing that copy does reaches the session, its journal or a file. A held edit the copy refuses is named, and the
 //! edits before it stay applied.
 
-use super::data::{ChangeRow, HouseholdData, HouseholdResult, OfHousehold, WarningItem, args};
+use super::data::{
+    BoundaryData, ChangeRow, EdgeData, HouseholdData, HouseholdResult, OfHousehold, WarningItem, WhoData, args,
+};
 use crate::format::month_text;
-use crate::i18n::{tr, tr_text, trf};
+use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::model::HeldEdit;
 use crate::shell::results::{Month, read};
 use crate::shell::warnings::ShellWarning;
 use crate::shell::{Committed, ShellModel};
 use retirecraft_ops::households::GET_HOUSEHOLD;
 use retirecraft_ops::{OpError, Session};
-use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -294,52 +295,75 @@ pub fn new_id(name: &str, taken: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// A point in a scenario's plan, as stored (docs/07 §5.4 `StreamBoundary`).
-#[derive(Clone, Debug, Deserialize)]
-enum Boundary {
-    PlanStart,
-    PlanEnd,
-    Date(Month),
-    AtRetirement(String),
-    AtDeath(String),
-    AtAge(AgeOf, u8),
-    BeforeDeath { who: String, months: u32 },
-    Milestone { who: String, code: String },
-    DebtCleared(String),
-    Event { id: String, offset_months: i32 },
-}
-
-/// Whose age a boundary counts (docs/07 §5.4 `Who`).
-#[derive(Clone, Debug, Deserialize)]
-enum AgeOf {
-    Person(String),
-    Dependant(String),
-}
-
 /// A point in a scenario's plan in words, people named by `people`; one this build cannot read is said to be set in the
 /// scenario.
 pub fn boundary_text(boundary: &Value, people: &BTreeMap<String, String>) -> String {
-    let name = |id: &str| people.get(id).cloned().unwrap_or_else(|| id.to_owned());
-    match serde_json::from_value::<Boundary>(boundary.clone()) {
-        Ok(Boundary::PlanStart) => tr("the start of the plan").to_owned(),
-        Ok(Boundary::PlanEnd) => tr("the end of the plan").to_owned(),
-        Ok(Boundary::Date(month)) => month_text(month),
-        Ok(Boundary::AtRetirement(who)) => trf("{person}'s retirement", &[("person", &name(&who))]),
-        Ok(Boundary::AtDeath(who)) => trf("{person}'s death", &[("person", &name(&who))]),
-        Ok(Boundary::AtAge(AgeOf::Person(who) | AgeOf::Dependant(who), age)) => {
-            trf("{person} at age {age}", &[("person", &name(&who)), ("age", &age.to_string())])
-        }
-        Ok(Boundary::BeforeDeath { who, months }) => {
-            trf("{months} months before {person}'s death", &[("months", &months.to_string()), ("person", &name(&who))])
-        }
-        Ok(Boundary::Milestone { who, code }) => {
-            trf("{person}'s milestone {code}", &[("person", &name(&who)), ("code", &code)])
-        }
-        Ok(Boundary::DebtCleared(debt)) => trf("when the debt {debt} is cleared", &[("debt", &debt)]),
-        Ok(Boundary::Event { id, offset_months }) => {
-            trf("the event {event}, {months} months from it", &[("event", &id), ("months", &offset_months.to_string())])
-        }
+    match serde_json::from_value::<BoundaryData>(boundary.clone()) {
+        Ok(boundary) => boundary_words(&boundary, &Names { people: people.clone(), ..Names::default() }),
         Err(_) => tr("a point set in the scenario").to_owned(),
+    }
+}
+
+/// The names a point in a plan is written with, by id: people and dependants, debts, events and the pack's milestones
+/// (by person and code). An id with no name is written as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Names {
+    /// People and dependants.
+    pub people: BTreeMap<String, String>,
+    /// Debts.
+    pub debts: BTreeMap<String, String>,
+    /// Events.
+    pub events: BTreeMap<String, String>,
+    /// The pack's milestones, by person and code, in words.
+    pub milestones: BTreeMap<(String, String), String>,
+}
+
+impl Names {
+    fn of(map: &BTreeMap<String, String>, id: &str) -> String {
+        map.get(id).cloned().unwrap_or_else(|| id.to_owned())
+    }
+
+    /// A person's or dependant's name.
+    pub fn person(&self, id: &str) -> String {
+        Names::of(&self.people, id)
+    }
+}
+
+/// A point in a scenario's plan in words, with the names in `names`.
+pub fn boundary_words(boundary: &BoundaryData, names: &Names) -> String {
+    let name = |id: &str| names.person(id);
+    match boundary {
+        BoundaryData::PlanStart => tr("the start of the plan").to_owned(),
+        BoundaryData::PlanEnd => tr("the end of the plan").to_owned(),
+        BoundaryData::Date(month) => month_text(*month),
+        BoundaryData::AtRetirement(who) => trf("{person}'s retirement", &[("person", &name(who))]),
+        BoundaryData::AtDeath(who) => trf("{person}'s death", &[("person", &name(who))]),
+        BoundaryData::AtAge(WhoData::Person(who) | WhoData::Dependant(who), age) => {
+            trf("{person} at age {age}", &[("person", &name(who)), ("age", &age.to_string())])
+        }
+        BoundaryData::BeforeDeath { who, months } => {
+            trf("{months} months before {person}'s death", &[("months", &months.to_string()), ("person", &name(who))])
+        }
+        BoundaryData::Milestone { who, code } => match names.milestones.get(&(who.clone(), code.clone())) {
+            Some(label) => trf("{person}: {milestone}", &[("person", &name(who)), ("milestone", label)]),
+            None => trf("{person}'s milestone {code}", &[("person", &name(who)), ("code", code)]),
+        },
+        BoundaryData::DebtCleared(debt) => {
+            trf("when the debt {debt} is cleared", &[("debt", &Names::of(&names.debts, debt))])
+        }
+        BoundaryData::Event { id, edge, offset_months } => {
+            let event = Names::of(&names.events, id);
+            let edge = match edge {
+                EdgeData::Start => trf("the start of {event}", &[("event", &event)]),
+                EdgeData::End => trf("the end of {event}", &[("event", &event)]),
+            };
+            let months = trn(u64::from(offset_months.unsigned_abs()), "{n} month", "{n} months");
+            match offset_months.cmp(&0) {
+                std::cmp::Ordering::Equal => edge,
+                std::cmp::Ordering::Greater => trf("{months} after {edge}", &[("months", &months), ("edge", &edge)]),
+                std::cmp::Ordering::Less => trf("{months} before {edge}", &[("months", &months), ("edge", &edge)]),
+            }
+        }
     }
 }
 
