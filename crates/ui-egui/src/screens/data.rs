@@ -31,6 +31,9 @@ pub struct HouseholdData {
     pub sample: bool,
     /// The ISO 4217 code of its money.
     pub currency: String,
+    /// The pack it plans under, and its region.
+    #[serde(default)]
+    pub jurisdiction: JurisdictionData,
     /// The month its facts describe.
     pub as_of: Month,
     /// Its people.
@@ -52,6 +55,16 @@ pub struct HouseholdData {
     /// Its shared events: read only for the ids of the items they plan.
     #[serde(default)]
     pub events: Vec<EventItem>,
+}
+
+/// The pack a household plans under, and its region within the pack.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct JurisdictionData {
+    /// The pack's id.
+    pub pack: String,
+    /// The region's code, for a pack with regions.
+    #[serde(default)]
+    pub region: Option<String>,
 }
 
 impl HouseholdData {
@@ -417,6 +430,21 @@ pub struct ScenarioItem {
     /// Its annuity purchases, in order.
     #[serde(default)]
     pub annuities: Vec<AnnuityItem>,
+    /// Its drawdown policy (docs/07 §7.4).
+    #[serde(default)]
+    pub drawdown: DrawdownData,
+    /// Its conversion policies (docs/07 §7.8).
+    #[serde(default)]
+    pub conversions: Vec<ConversionData>,
+    /// Its moves between regions (docs/07 §7.7).
+    #[serde(default)]
+    pub moves: Vec<RegionMoveData>,
+    /// Its spending rule, as stored: read only to say whether two scenarios' differ.
+    #[serde(default)]
+    pub spending_rule: Value,
+    /// Its overrides of shared events, as stored: read only to count them.
+    #[serde(default)]
+    pub event_overrides: BTreeMap<String, Value>,
 }
 
 /// A person's retirement month and life expectancy in a scenario (docs/07 §5.3 `PersonPolicy`).
@@ -608,8 +636,10 @@ pub struct AnnuityItem {
     pub guarantee_years: Option<u8>,
 }
 
-/// A scenario's assumptions (docs/07 §5.3, §7.5), as `get_household` gives them.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// A scenario's assumptions (docs/07 §5.3, §7.5), as `get_household` gives them and `set_assumptions` takes them back
+/// whole.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Assumptions {
     /// Yearly inflation.
     pub inflation: f64,
@@ -623,10 +653,17 @@ pub struct Assumptions {
     pub deterministic_rate: DeterministicRate,
     /// The correlation between the allocations.
     pub correlation: Correlation,
+    /// From when leftover income is reinvested; before it, it counts as spent.
+    pub sweep_surplus_from: Option<Boundary>,
+    /// The account leftover income is reinvested in.
+    pub reinvest_into: Option<String>,
+    /// The share of expenses that continues after the first death.
+    pub survivor_expense_factor: f64,
 }
 
 /// A rate for each allocation.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Rates {
     /// The very aggressive allocation's.
     pub very_aggressive: f64,
@@ -640,8 +677,22 @@ pub struct Rates {
     pub very_conservative: f64,
 }
 
+impl Rates {
+    /// Each allocation's rate moved by `by`.
+    pub fn shifted(self, by: f64) -> Rates {
+        Rates {
+            very_aggressive: self.very_aggressive + by,
+            aggressive: self.aggressive + by,
+            moderate: self.moderate + by,
+            conservative: self.conservative + by,
+            very_conservative: self.very_conservative + by,
+        }
+    }
+}
+
 /// The shape of the yearly returns' distribution.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum Shape {
     /// Normal.
     Normal,
@@ -650,7 +701,8 @@ pub enum Shape {
 }
 
 /// The rate the single path grows at.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub enum DeterministicRate {
     /// The compound (geometric) average.
     Median,
@@ -659,7 +711,8 @@ pub enum DeterministicRate {
 }
 
 /// The correlation between the allocations' yearly returns.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum Correlation {
     /// One value for every pair.
     Uniform(f64),
@@ -1672,4 +1725,263 @@ pub struct OfEvent<'a> {
     pub scenario: &'a str,
     /// The shared event's id.
     pub event: &'a str,
+}
+
+// ---- a scenario's drawdown, conversions and moves (docs/07 §7.4, §7.7, §7.8) ----
+//
+// Mirrors of the core's types, as the point types above are: `deny_unknown_fields` where the core has it, so a policy the
+// Withdrawals screen sends back whole loses nothing.
+
+/// A scenario's drawdown policy (§7.4 `DrawdownPolicy`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum DrawdownData {
+    /// In proportion to balances, in the role order.
+    #[default]
+    Proportional,
+    /// A list of phases, each with its own order.
+    Phased(Vec<PhaseData>),
+}
+
+/// One phase of a phased policy (§7.4 `DrawdownPhase`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PhaseData {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// When it starts; it runs until the next phase starts.
+    pub start: PhaseStartData,
+    /// How it draws.
+    pub rule: PhaseRuleData,
+    /// The order it draws in.
+    pub stack: Vec<StackEntryData>,
+}
+
+/// When a phase starts (§7.4 `PhaseStart`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum PhaseStartData {
+    /// At a point in the plan.
+    Boundary(Boundary),
+    /// When the pack's rules first open accounts of this kind.
+    AccessOpens(String),
+}
+
+/// How a phase draws (§7.4 `PhaseRule`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum PhaseRuleData {
+    /// Down the stack until the period's need is met.
+    #[default]
+    Stack,
+    /// Pension income until a pack target is reached.
+    FillTarget {
+        /// The pack's target.
+        target: String,
+        /// Whose target; `None` for one that belongs to the household.
+        person: Option<String>,
+    },
+}
+
+/// One entry in a phase's order (§7.4 `StackEntry`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StackEntryData {
+    /// Where the money comes from.
+    pub source: StackSourceData,
+    /// A balance the phase leaves in the source.
+    pub floor: f64,
+}
+
+/// The account or kind a stack entry draws from (§7.4 `StackSource`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum StackSourceData {
+    /// One account.
+    Account(String),
+    /// Every account of a pack kind.
+    Kind(String),
+}
+
+/// How much a conversion moves (§7.8 `ConversionRule`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub enum ConversionRuleData {
+    /// Until taxable income reaches a pack target.
+    FillTarget {
+        /// The pack's target.
+        target: String,
+        /// Whose target; `None` for the household's.
+        person: Option<String>,
+    },
+    /// A yearly amount.
+    Fixed {
+        /// The amount, in plan-start money.
+        amount: f64,
+        /// How it grows.
+        growth: Growth,
+    },
+    /// A total spread evenly over a number of years.
+    Spread {
+        /// The total.
+        total: f64,
+        /// The years.
+        years: u32,
+    },
+}
+
+/// A yearly policy for moving money between wrappers, with tax paid on the move (§7.8 `ConversionPolicy`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ConversionData {
+    /// The account the money leaves.
+    pub from: String,
+    /// The account it enters.
+    pub to: String,
+    /// How much moves.
+    pub rule: ConversionRuleData,
+    /// When it starts.
+    pub start: Boundary,
+    /// When it ends, inclusive.
+    pub end: Boundary,
+    /// An account the tax on the move is paid from; `None` for the drawdown order.
+    pub pay_tax_from: Option<String>,
+}
+
+/// A dated change of region (§7.7 `RegionMove`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RegionMoveData {
+    /// When the move happens.
+    pub from: Boundary,
+    /// The pack region moved to.
+    pub region: String,
+}
+
+/// Whether a target belongs to a person or the household (§7.4 `TargetScope`).
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub enum TargetScopeData {
+    /// Each person has their own.
+    Person,
+    /// One for the household.
+    Household,
+}
+
+/// A band or allowance a phase or a conversion may fill (§7.4 `TargetSpec`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TargetData {
+    /// The pack-namespaced id.
+    pub id: String,
+    /// Whose it is.
+    pub scope: TargetScopeData,
+    /// The English label, the catalogue key.
+    pub label_key: String,
+}
+
+/// `list_targets`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TargetsResult {
+    /// The pack's id.
+    pub pack: String,
+    /// The targets.
+    pub targets: Vec<TargetData>,
+}
+
+/// A conversion a pack allows, from one account kind to another (§7.8 `ConversionSpec`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ConversionPairData {
+    /// The kind the money leaves.
+    pub from: String,
+    /// The kind it enters.
+    pub to: String,
+    /// The English name of the panel for it, the catalogue key.
+    pub label_key: String,
+}
+
+/// `list_conversion_pairs`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct PairsResult {
+    /// The pack's id.
+    pub pack: String,
+    /// The pairs.
+    pub conversion_pairs: Vec<ConversionPairData>,
+}
+
+/// `set_drawdown`.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetDrawdown<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The whole policy.
+    pub drawdown: &'a DrawdownData,
+}
+
+/// `set_conversions`.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetConversions<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The whole list.
+    pub conversions: &'a [ConversionData],
+}
+
+/// `set_moves`.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetMoves<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The whole list.
+    pub moves: &'a [RegionMoveData],
+}
+
+/// `set_assumptions`.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetAssumptions<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The whole assumptions.
+    pub assumptions: &'a Assumptions,
+}
+
+/// `clone_scenario`.
+#[derive(Clone, Debug, Serialize)]
+pub struct CloneScenario<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario copied.
+    pub from: &'a str,
+    /// The copy's id.
+    pub id: &'a str,
+    /// The copy's name.
+    pub name: &'a str,
+}
+
+/// `rename_scenario`.
+#[derive(Clone, Debug, Serialize)]
+pub struct RenameScenario<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub id: &'a str,
+    /// The new name.
+    pub name: &'a str,
+}
+
+/// `list_targets` and `list_conversion_pairs` of one scenario's plan.
+#[derive(Clone, Debug, Serialize)]
+pub struct PackListsOf<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
 }

@@ -14,7 +14,9 @@ use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
+use crate::screens::scenarios_view::ScenariosScreen;
 use crate::screens::timeline_view::TimelineScreen;
+use crate::screens::withdrawals_view::WithdrawalsScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -137,6 +139,10 @@ pub struct Shell {
     cash_flow: CashFlowScreen,
     /// The Timeline and the event editor.
     timeline: TimelineScreen,
+    /// The Scenarios screen.
+    scenarios: ScenariosScreen,
+    /// The Withdrawals screen.
+    withdrawals: WithdrawalsScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
     /// the window offers (#164).
     samples: Vec<(String, String)>,
@@ -160,6 +166,8 @@ impl Shell {
             income: IncomeScreen::default(),
             cash_flow: CashFlowScreen::default(),
             timeline: TimelineScreen::default(),
+            scenarios: ScenariosScreen::default(),
+            withdrawals: WithdrawalsScreen::default(),
             samples,
         }
     }
@@ -571,6 +579,17 @@ impl Shell {
                 let Shell { model, cash_flow, .. } = self;
                 // Picking a year on Cash flow opens the inspector on it; "Run again" runs both again.
                 if let Some(intent) = cash_flow.show(ui, model, view) {
+                    drawn.intents.push(intent);
+                }
+            }
+            View::Scenarios => {
+                let Shell { model, scenarios, .. } = self;
+                scenarios.show(ui, model);
+            }
+            View::Withdrawals => {
+                let Shell { model, withdrawals, .. } = self;
+                // "Run again" runs the Cash flow run again, which the screen reads.
+                if let Some(intent) = withdrawals.show(ui, model) {
                     drawn.intents.push(intent);
                 }
             }

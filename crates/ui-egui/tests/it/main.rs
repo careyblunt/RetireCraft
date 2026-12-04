@@ -9,10 +9,12 @@ mod overview;
 #[cfg(not(feature = "all-packs"))]
 mod packs;
 mod projection;
+mod scenarios;
 mod shell;
 mod timeline;
 mod uk;
 mod uncertainty;
+mod withdrawals;
 
 use std::time::{Duration, Instant};
 

@@ -10,7 +10,7 @@
 use super::common::{Names, boundary_words, owners_text, people_names};
 use super::data::{
     Boundary, EffectData, EventCategory, EventData, EventEdge, EventEndData, EventOverrideData, EventRow, EventScope,
-    IncomeCharacter, OverpaymentData, Role, Who,
+    HouseholdData, IncomeCharacter, MilestoneData, OverpaymentData, Role, Who,
 };
 use super::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect, category_name, new_effect_name};
 use super::fields::{
@@ -18,7 +18,7 @@ use super::fields::{
     removal_question, required_text_field, text_field, text_field_at,
 };
 use super::income::character_words;
-use crate::format::money;
+use crate::format::{label_text, money};
 use crate::i18n::{tr, trf};
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
@@ -261,6 +261,41 @@ impl Anchors {
         anchors.events = events.into_iter().collect();
         anchors.names = names;
         anchors
+    }
+
+    /// What `household` offers a point that is not an event's: its people and dependants, the pack's `milestones` in
+    /// the scenario, its debts and its accounts. No other event is offered.
+    pub fn of_household(household: &HouseholdData, milestones: &[MilestoneData]) -> Anchors {
+        let h = household;
+        let mut names = Names::default();
+        names.people.extend(h.people.iter().map(|p| (p.id.clone(), p.name.clone())));
+        names.people.extend(h.dependants.iter().map(|d| (d.id.clone(), d.name.clone())));
+        names.debts.extend(h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())));
+        names
+            .milestones
+            .extend(milestones.iter().map(|m| ((m.who.clone(), m.code.clone()), label_text(&m.label, &h.currency))));
+        let milestones = names
+            .milestones
+            .iter()
+            .map(|((who, code), label)| {
+                (
+                    (who.clone(), code.clone()),
+                    trf("{person}: {milestone}", &[("person", &names.person(who)), ("milestone", label)]),
+                )
+            })
+            .collect();
+        let mut whos: Vec<(Who, String)> =
+            h.people.iter().map(|p| (Who::Person(p.id.clone()), p.name.clone())).collect();
+        whos.extend(h.dependants.iter().map(|d| (Who::Dependant(d.id.clone()), d.name.clone())));
+        Anchors {
+            people: h.people.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
+            whos,
+            milestones,
+            debts: h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())).collect(),
+            events: Vec::new(),
+            accounts: h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect(),
+            names,
+        }
     }
 }
 
