@@ -27,6 +27,7 @@ const ALLOWED: &[Allowed] = &[
     ),
     ("apps/retirecraft-cli/src/table.rs", "Amounts:   {} in {basis}", "the preview's labels are padded to one column"),
     ("apps/retirecraft-cli/src/table.rs", "  ", "the two-space gap between table columns"),
+    ("apps/retirecraft-cli/src/lib.rs", "{:<width$}  {}", "deliberate two-space column gap in the CLI tools table"),
     ("apps/retirecraft/src/screenshot.rs", "  ", "two spaces of indent per level of the accessibility tree dump"),
 ];
 
