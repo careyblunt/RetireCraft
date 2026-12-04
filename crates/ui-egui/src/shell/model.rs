@@ -1464,6 +1464,8 @@ impl ShellModel {
         // A household opened starts from the default share and scope, not the last household's.
         self.spending_settings = SpendingSettings::default();
         self.warnings.clear();
+        // The names, currency and tax-year labels belong to the household that closed.
+        self.warning_context = Context::default();
         self.panel = false;
         if self.what_if.take().is_some() {
             // The edits it held were never saved, and belong to the household that closed.

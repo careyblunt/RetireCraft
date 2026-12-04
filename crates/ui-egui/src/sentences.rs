@@ -177,8 +177,8 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "surplus_ignores_payroll_tax",
-        "Surplus income is reinvested from before the first retirement, but taxes taken from pay that the run does \
-         not work out are not allowed for.",
+        "Surplus income is reinvested from before the first retirement, but the run does not work out taxes taken \
+         from pay, so they are not allowed for.",
         &[],
     ),
     warning_sentence("surplus_unallocated", "Surplus income had no account to go into, so it was not reinvested.", &[]),
