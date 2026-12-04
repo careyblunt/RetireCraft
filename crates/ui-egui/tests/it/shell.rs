@@ -226,15 +226,7 @@ fn save_in_the_question_that_fails_keeps_the_household_open_and_says_why() {
     // The file changes on disk behind the session's back, so the save is refused (R8).
     let file = Store::new(dir.path()).household_path("first").expect("a household path");
     let text = std::fs::read_to_string(&file).expect("the household's file");
-    std::fs::write(
-        &file,
-        format!(
-            "{text}
-# changed elsewhere
-"
-        ),
-    )
-    .expect("the file is written");
+    std::fs::write(&file, format!("{text}\n# changed elsewhere\n")).expect("the file is written");
     model.take_toasts();
 
     model.apply(Intent::Open(Source::Stored("second".to_owned())));
@@ -437,12 +429,13 @@ fn the_new_warnings_toasts_show_warnings_opens_the_panel() {
     }
     assert!(action.is_some(), "the run's warnings are toasted with an action");
     assert!(!shell.borrow().model.panel());
+    // The card slides in: it is clicked where it rests, found again by its accessibility node.
     window.settle();
-    let at = window.texts().iter().find(|painted| painted.text == "Show warnings").map(|painted| painted.rect.center());
-    assert!(at.is_some(), "the action is drawn");
-    if let Some(at) = at {
-        window.click_at(at);
+    let action = window.by_label("Show warnings");
+    assert!(action.is_some(), "the action is exposed to assistive technology");
+    if let Some(action) = action {
+        window.click(&action).idle(3);
     }
-    window.settle();
     assert!(shell.borrow().model.panel(), "the action opens the panel");
+    assert!(focused_name(&window).starts_with("Close warnings"), "with the focus in it");
 }
