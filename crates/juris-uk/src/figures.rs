@@ -134,7 +134,11 @@ pub enum Indexing {
     /// only by new law (uk.md §20 "frozen or fixed figures").
     Never,
     /// Indexed by prices and rounded **up** to a multiple of this many pounds, as the statute says
-    /// once a freeze ends (uk.md §2.12).
+    /// once a freeze ends (uk.md §2.12). Only in a year when prices rose on the year before: ITA
+    /// 2007 s.57(2) and s.21(1) apply "if the consumer prices index for the September before the
+    /// start of a tax year is higher than it was for the previous September", and say nothing of a
+    /// fall, so in a year of no rise the amount is unchanged. Used for the personal allowance
+    /// (s.57), the basic rate limit (s.21(3)) and the starting rate limit for savings (s.21(3A)).
     Statutory(f64),
     /// Indexed by prices with no statutory rounding: a Scottish limit, set each year by resolution,
     /// indexed by the pack rule (uk.md §2.7, §9 Q4).
