@@ -1,0 +1,1 @@
+- UK pack: the state pension deferral increment now applies to the protected payment as well as the full rate, each uprated to the claim (#173).

@@ -218,3 +218,36 @@ fn deferral_counts_calendar_days_across_a_leap_february_and_never_runs_backwards
     assert_eq!(deferral_weeks(date(2028, 7, 2), ym(2028, 7)), 0);
     assert_eq!(deferral_weeks(date(2028, 7, 2), ym(2027, 1)), 0);
 }
+
+#[test]
+fn a_deferral_increment_is_worked_out_on_the_protected_payment_too() {
+    // The UK Verifier's D2 (docs/verifier/uk-2026.md, #173), whose arithmetic is the expected value
+    // (R21). Pensions Act 2014 s.17(4) [S78] takes the increment on "the weekly rate of the state
+    // pension", which for a pre-2016 record is the transitional rate, s.5(1) and Sch 2 para 4(4)
+    // [S130]: the full rate plus the excess, the protected payment. Full rate £241.30 plus £20:
+    // £261.30 a week, 52 weeks deferred (born 2 July 1961, claim July 2029): 52/900 × £261.30 × 52
+    // = £785.06 a year of increments, a year in all of £261.30 × 52 × (1 + 52/900) = £14,372.66,
+    // against £14,312.57 with the increment on the full rate alone.
+    let facts = json!({ "basis": "forecast", "weekly_forecast": FULL, "protected_payment": 20.0 });
+    let p = with_state_pension(born_july_1961(), facts.clone(), json!({ "claim": ym(2029, 7), "uprating": "none" }));
+    let out = output(&p).unwrap();
+    // The pack always rises the protected payment by prices (Sch 2 para 4(3); uk.md §11.1), even with
+    // the full rate not uprated, so by the claim it is £20 × the growth to then. The increment is on
+    // that: 52/900 of £241.30 plus the protected payment so uprated, times 52.
+    let years = YearMonth { year: 2026, month: 4 }.months_until(ym(2029, 7)) as f64 / 12.0;
+    let at_claim = 1.02_f64.powf(years);
+    let increment = stream(&out, "sp.deferral").unwrap();
+    close(increment.annual_amount, 52.0 / 900.0 * (FULL + 20.0 * at_claim) * 52.0);
+    // Never below the Verifier's £785.06 on £261.30 with no growth at all (£14,372.66 in all).
+    assert!(increment.annual_amount > 52.0 / 900.0 * (FULL + 20.0) * 52.0 - 1e-9);
+
+    // s.17(4) takes the rate "immediately before the end of that period": with uprating on, the
+    // full rate and the protected payment (Sch 2 para 4(3)) each as they stand at the claim. Both
+    // rise by prices here, so the increments are 52/900 of the two together on the same growth.
+    let p = with_state_pension(born_july_1961(), facts, json!({ "claim": ym(2029, 7), "uprating": "prices" }));
+    let out = output(&p).unwrap();
+    let (base, protected) = (stream(&out, "sp").unwrap(), stream(&out, "sp.protected").unwrap());
+    assert_eq!(base.growth, protected.growth);
+    let increment = stream(&out, "sp.deferral").unwrap();
+    close(increment.annual_amount, 52.0 / 900.0 * (base.annual_amount + protected.annual_amount) * at_claim);
+}
