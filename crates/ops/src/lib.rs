@@ -56,8 +56,8 @@ impl std::fmt::Debug for Op {
     }
 }
 
-/// Every operation, in catalogue order (§9.2), then the session's own: `undo`, `redo` and `save`. The Households group
-/// (#148) comes first, as in the catalogue.
+/// Every operation, in catalogue order (§9.2), then the session's own: `undo`, `redo`, `save` and `session_status`.
+/// The Households group (#148) comes first, as in the catalogue.
 pub const OPERATIONS: &[Op] = &[
     Op {
         name: households::LIST_HOUSEHOLDS,
@@ -540,6 +540,12 @@ pub const OPERATIONS: &[Op] = &[
         description: "Write the household, or every household with unsaved changes, to the data folder.",
         schema: history::save_schema,
         run: history::save,
+    },
+    Op {
+        name: history::SESSION_STATUS,
+        description: "Say what this session holds unsaved and what can be undone and redone: `dirty.households` (ids) and `dirty.figures` (`{pack, tax_year}`), `can_undo` and `can_redo`, and, only when each is true, `undo_label` or `redo_label`, naming the change as `undo` or `redo` would: `{operation, household}`, or `{operation, figures: {pack, tax_year}}` for a change to figures. Changes nothing.",
+        schema: history::empty_schema,
+        run: history::session_status,
     },
 ];
 

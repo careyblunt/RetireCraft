@@ -335,6 +335,58 @@ fn undoing_back_to_the_saved_state_leaves_the_session_clean() {
     assert!(session.is_dirty());
 }
 
+fn status(session: &Session) -> Value {
+    call(session, "session_status", json!({})).unwrap()
+}
+
+/// A session over a data root that holds the sample.
+fn stored() -> (tempfile::TempDir, Session) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    (dir, Session::new(store))
+}
+
+#[test]
+fn session_status_of_a_fresh_session_is_clean_with_nothing_to_undo_or_redo() {
+    let (_dir, session) = stored();
+    let fresh = status(&session);
+    assert_eq!(fresh["dirty"], json!({"households": [], "figures": []}));
+    assert_eq!((&fresh["can_undo"], &fresh["can_redo"]), (&json!(false), &json!(false)));
+    assert!(fresh.get("undo_label").is_none() && fresh.get("redo_label").is_none(), "{fresh}");
+}
+
+#[test]
+fn session_status_follows_an_edit_its_undo_and_its_redo() {
+    let (_dir, session) = stored();
+    add_account(&session, "extra").unwrap();
+    let edited = status(&session);
+    assert_eq!(edited["dirty"]["households"], json!([sample::ID]));
+    assert_eq!((&edited["can_undo"], &edited["can_redo"]), (&json!(true), &json!(false)));
+    // The label is what `undo` itself would give back.
+    let label = edited["undo_label"].clone();
+    assert_eq!(label["operation"], "add_account");
+    assert!(edited.get("redo_label").is_none(), "{edited}");
+
+    assert_eq!(call(&session, "undo", json!({})).unwrap(), label);
+    let undone = status(&session);
+    assert_eq!((&undone["can_undo"], &undone["can_redo"]), (&json!(false), &json!(true)));
+    assert_eq!(undone["redo_label"], label);
+    assert!(undone.get("undo_label").is_none(), "{undone}");
+    assert_eq!(undone["dirty"]["households"], json!([]), "undone back to the saved state");
+}
+
+#[test]
+fn session_status_is_clean_after_a_save() {
+    let (_dir, session) = stored();
+    add_account(&session, "extra").unwrap();
+    assert_ne!(status(&session)["dirty"]["households"], json!([]));
+    call(&session, "save", json!({})).unwrap();
+    let saved = status(&session);
+    assert_eq!(saved["dirty"], json!({"households": [], "figures": []}));
+    assert_eq!(saved["can_undo"], true, "a save keeps the journal");
+}
+
 #[test]
 fn a_clean_household_is_read_from_the_file_each_time_so_it_is_never_stale() {
     let dir = tempfile::tempdir().unwrap();
