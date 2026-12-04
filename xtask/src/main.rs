@@ -1,8 +1,8 @@
 //! RetireCraft development tasks.
 //!
 //! `cargo xtask ci` runs every check a pull request must pass: rustfmt, clippy with
-//! `-D warnings`, the tests, `cargo deny check` and the `strings` scan for stray spaces in string literals. Later M0 and M1 issues add the attribution
-//! check, the i18n scan and the neutrality scan to it (docs/07 §14.1).
+//! `-D warnings`, the tests, `cargo deny check` and the `strings` scan for stray spaces in string literals.
+//! Later M0 and M1 issues add the attribution check, the i18n scan and the neutrality scan to it (docs/07 §14.1).
 //!
 //! Adapted from CashCraft's `xtask/src/main.rs` (MIT OR Apache-2.0, used under MIT; ATTRIBUTION.md).
 
