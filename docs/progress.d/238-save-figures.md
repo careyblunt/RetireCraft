@@ -1,0 +1,1 @@
+- **Save saves changed figures (#238).** The shell's Save calls `save` with no household, so it writes everything `session_status` reports unsaved: the open household and every figures year changed. Before, it saved only the household, and a figures-only change stayed unsaved with "Save changes" still offered. What fails is said in an error toast and stays unsaved.

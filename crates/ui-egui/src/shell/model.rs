@@ -74,7 +74,7 @@ pub enum Intent {
     AnswerOpen(OpenAnswer),
     /// Make a scenario of the open household the current one.
     SelectScenario(String),
-    /// Save the open household.
+    /// Save what the session holds unsaved: the open household and any figures changed.
     Save,
     /// Undo the latest change.
     Undo,
@@ -1485,11 +1485,14 @@ impl ShellModel {
         self.save_now();
     }
 
-    /// Saves the open household as the session holds it: never the what-if mode's edits, which are not in it.
+    /// Saves everything `session_status` reports unsaved, as the session holds it: the open household and every
+    /// figures year changed (#238). Never the what-if mode's edits, which are not in it. What fails is named in an
+    /// error toast and stays unsaved; the rest is written.
     fn save_now(&mut self) {
         let Some(id) = self.household().map(str::to_owned) else { return };
-        let saved =
-            retirecraft_ops::call(&self.session, history::SAVE, json!({ "household": id })).and_then(read::<Saved>);
+        // `save` with no household saves every household and figures year the session holds unsaved. The session
+        // holds only the open household, and a sample in it is never saved.
+        let saved = retirecraft_ops::call(&self.session, history::SAVE, Value::Null).and_then(read::<Saved>);
         match saved {
             Ok(saved) => {
                 for warning in &saved.warnings {
@@ -1502,7 +1505,8 @@ impl ShellModel {
                     self.toast(text, ToastKind::Error);
                 }
                 if saved.warnings.is_empty() {
-                    let text = if saved.saved.iter().any(|row| row.household == id && row.written) {
+                    let wrote = saved.saved.iter().any(|row| row.household == id && row.written);
+                    let text = if wrote || !saved.figures.is_empty() {
                         tr("Saved.")
                     } else {
                         tr("Nothing to save: the file already holds these changes.")

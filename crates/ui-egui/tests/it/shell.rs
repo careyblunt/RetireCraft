@@ -166,6 +166,38 @@ fn save_and_undo_redo_follow_session_status_a_figures_change_included() {
     assert_eq!(shell(&model), (true, true, false));
 }
 
+#[test]
+fn save_after_a_figures_only_change_writes_the_figures_and_leaves_the_session_clean() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    let listed =
+        call(model.session(), figures::LIST_FIGURES, json!({"household": "first"})).and_then(read::<FiguresList>);
+    let (pack, year) =
+        listed.ok().and_then(|l| l.years.first().map(|y| (l.pack.clone(), y.tax_year))).expect("the pack has a year");
+    let on_disk = || {
+        let files = Store::new(dir.path()).figures_files(&pack).expect("the figures files read");
+        files.into_iter().find(|f| f.tax_year == year).map(|f| f.text)
+    };
+    let before = on_disk();
+    let set = model.command(
+        figures::SET_FIGURES,
+        json!({"household": "first", "tax_year": year, "figures": {"zero_rate_band": 0.0}}),
+    );
+    assert!(set.is_ok(), "{set:?}");
+    assert!(op_status(&model).0, "the figures are unsaved");
+    model.take_toasts();
+
+    model.apply(Intent::Save);
+    assert!(!op_status(&model).0, "Save saved what session_status reported");
+    assert!(!model.unsaved());
+    let after = on_disk();
+    assert_ne!(after, before, "the figures file changed on disk");
+    assert!(after.is_some_and(|text| text.contains("zero_rate_band")), "and holds the change");
+    let toasts = model.take_toasts();
+    assert!(toasts.iter().all(|t| t.kind == ToastKind::Done), "no error is said: {toasts:?}");
+    assert!(toasts.iter().any(|t| t.text == "Saved."), "the save is said: {toasts:?}");
+}
+
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {
     ShellWarning {
         code: code.to_owned(),
