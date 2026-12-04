@@ -15,8 +15,26 @@ use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::uncertainty::UncertaintyScreen;
 use retirecraft_ops::project::Method;
-use retirecraft_ops::{OpError, Session, analysis, edit, figures, history, sample, scenarios, what_if};
+use retirecraft_ops::{OpError, Session, analysis, edit, figures, history, households, sample, scenarios, what_if};
+use serde::Deserialize;
 use serde_json::{Value, json};
+
+/// `get_household`, read for the household's name and pack only (#164).
+#[derive(Deserialize)]
+struct PackOf {
+    household: NamedHousehold,
+}
+
+#[derive(Deserialize)]
+struct NamedHousehold {
+    name: String,
+    jurisdiction: PackRef,
+}
+
+#[derive(Deserialize)]
+struct PackRef {
+    pack: String,
+}
 
 /// Where a household to open comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -844,6 +862,10 @@ impl ShellModel {
     /// Opens `source`, or first asks about the open household's unsaved changes.
     fn ask_open(&mut self, source: Source) {
         if self.unsaved() {
+            // A household that will not open is said now, not after the question (#164).
+            if self.load(&source).is_none() {
+                return;
+            }
             let name = self.household_name().unwrap_or_default().to_owned();
             self.pending = Some(PendingOpen { source, name });
         } else {
@@ -869,16 +891,16 @@ impl ShellModel {
         }
     }
 
-    /// Closes the open household and opens `source` in a new session, so nothing of the closed one stays: not its
-    /// unsaved changes, nor its undo journal.
-    fn open_now(&mut self, source: Source) {
+    /// Reads `source` into a new session, without touching the open household: the session, the household's id,
+    /// whether it is a sample, and its scenarios. `None` when it does not read or its pack is not offered, each said.
+    fn load(&mut self, source: &Source) -> Option<(Session, String, bool, Scenarios)> {
         let session = (self.new_session)();
-        let (id, sample) = match &source {
+        let (id, sample) = match source {
             Source::Sample => {
                 let held = sample::household().and_then(|household| session.hold(household));
                 if let Err(error) = held {
                     self.error(&error);
-                    return;
+                    return None;
                 }
                 (sample::ID.to_owned(), true)
             }
@@ -886,40 +908,47 @@ impl ShellModel {
                 let held = sample::household_of(sample_id).and_then(|household| session.hold(household));
                 if let Err(error) = held {
                     self.error(&error);
-                    return;
+                    return None;
                 }
                 (sample_id.clone(), true)
             }
             Source::Stored(id) => (id.clone(), false),
         };
-        // The household must read before the open one is closed.
         let listed = retirecraft_ops::call(&session, scenarios::LIST_SCENARIOS, json!({ "household": id }))
             .and_then(read::<Scenarios>);
         let list = match listed {
             Ok(list) => list,
             Err(error) => {
                 self.error(&error);
-                return;
+                return None;
             }
         };
         // A household of a pack this build does not offer is refused, and said (#164).
-        let pack = retirecraft_ops::call(&session, edit::LIST_KINDS, json!({ "household": id }))
-            .map(|kinds| kinds.get("pack").and_then(Value::as_str).unwrap_or_default().to_owned());
-        match pack {
-            Ok(pack) if crate::packs::offered(&pack) => {}
-            Ok(pack) => {
-                let text = trf(
-                    "This build of the app does not offer the {pack} pack, so the household {household} is not opened. The command-line tool and the MCP server open it.",
-                    &[("pack", &pack), ("household", &id)],
-                );
-                self.toast(text, ToastKind::Error);
-                return;
-            }
+        let read_pack = retirecraft_ops::call(&session, households::GET_HOUSEHOLD, json!({ "household": id }))
+            .and_then(read::<PackOf>);
+        let household = match read_pack {
+            Ok(found) => found.household,
             Err(error) => {
                 self.error(&error);
-                return;
+                return None;
             }
+        };
+        if !crate::packs::offered(&household.jurisdiction.pack) {
+            // Ops has no display name for a pack: its id in capitals, as "UK" and "US" are written.
+            let text = trf(
+                "This build of the app does not offer the {pack} pack, so {household} is not opened. The command-line tool and the MCP server open it.",
+                &[("pack", &household.jurisdiction.pack.to_uppercase()), ("household", &household.name)],
+            );
+            self.toast(text, ToastKind::Error);
+            return None;
         }
+        Some((session, id, sample, list))
+    }
+
+    /// Closes the open household and opens `source` in a new session, so nothing of the closed one stays: not its
+    /// unsaved changes, nor its undo journal. The household must read before the open one is closed.
+    fn open_now(&mut self, source: Source) {
+        let Some((session, id, sample, list)) = self.load(&source) else { return };
         if let Some(old) = &mut self.cached {
             old.screen.cancel();
         }
