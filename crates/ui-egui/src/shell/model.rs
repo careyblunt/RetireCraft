@@ -10,9 +10,11 @@
 
 use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, read};
 use super::screens::View;
-use super::warnings::{ShellWarning, WarningStore};
+use super::warnings::{ShellWarning, WarningStore, grouped};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
+use crate::screens::cash_flow::CashFlowRun;
+use crate::screens::common::read_household;
 use crate::uncertainty::UncertaintyScreen;
 use retirecraft_ops::project::Method;
 use retirecraft_ops::{OpError, Session, analysis, edit, figures, history, households, sample, scenarios, what_if};
@@ -87,6 +89,8 @@ pub enum Intent {
     SetPanel(bool),
     /// Stop the run going now.
     CancelRun,
+    /// Run the Cash flow screen's projection and tax years again: after a run was cancelled or failed.
+    RerunCashFlow,
 }
 
 /// What kind of toast a message is.
@@ -240,6 +244,18 @@ struct CachedUncertainty {
     seen: u64,
 }
 
+/// The run of the Cash flow screen and the Tax year inspector, cached as the projection's is.
+struct CachedCashFlow {
+    household: String,
+    scenario: String,
+    generation: u64,
+    /// Whether it reads a what-if copy.
+    what_if: bool,
+    run: CashFlowRun,
+    /// The run's count when its warnings were last read.
+    seen: u64,
+}
+
 /// What the status bar shows (docs/07 §11.1), in words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -277,6 +293,8 @@ pub struct ShellModel {
     cached: Option<Cached>,
     /// The Uncertainty screen, made when it is first shown.
     uncertainty: Option<CachedUncertainty>,
+    /// The Cash flow screen's run, made when Cash flow or the Tax year inspector is first shown.
+    cash_flow: Option<CachedCashFlow>,
 }
 
 /// The key the warnings of a household's scenario's projection are kept under: its `project` run, or its `what_if`
@@ -291,6 +309,14 @@ fn run_key(household: &str, scenario: &str, what_if: bool) -> String {
 fn uncertainty_key(household: &str, scenario: &str, what_if: bool) -> String {
     let op = if what_if { what_if::NAME } else { analysis::MONTE_CARLO };
     format!("{op}/{UNCERTAINTY_RUN}/{household}/{scenario}")
+}
+
+/// The key the warnings of a household's scenario's Cash flow run are kept under: its `explain_year` run, or in the
+/// what-if mode its run on the what-if copy, under `what_if`'s name so that ending the mode forgets them.
+fn cash_flow_key(household: &str, scenario: &str, what_if: bool) -> String {
+    let op = if what_if { what_if::NAME } else { analysis::EXPLAIN_YEAR };
+    let run = View::CashFlow.key();
+    format!("{op}/{run}/{household}/{scenario}")
 }
 
 /// An operation's refusal or failure in words: the translated text with the stable code (C2).
@@ -317,6 +343,7 @@ impl ShellModel {
             pending: None,
             cached: None,
             uncertainty: None,
+            cash_flow: None,
         }
     }
 
@@ -408,7 +435,8 @@ impl ShellModel {
     pub fn current_warnings(&self) -> Option<Vec<(String, Vec<&ShellWarning>)>> {
         let projection = self.current_run().and_then(|run| self.warnings.groups_of(&run));
         let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.groups_of(&run));
-        if projection.is_none() && uncertainty.is_none() {
+        let cash_flow = self.cash_flow_extra();
+        if projection.is_none() && uncertainty.is_none() && cash_flow.is_none() {
             return None;
         }
         let mut groups: Vec<(String, Vec<&ShellWarning>)> =
@@ -416,18 +444,34 @@ impl ShellModel {
         groups.extend(uncertainty.unwrap_or_default().into_iter().map(|(group, warnings)| {
             (trf("Simulated paths on Uncertainty: {group}", &[("group", &group.title())]), warnings)
         }));
+        groups.extend(
+            grouped(cash_flow.unwrap_or_default())
+                .into_iter()
+                .map(|(group, warnings)| (trf("Cash flow: {group}", &[("group", &group.title())]), warnings)),
+        );
         Some(groups)
     }
 
-    /// How many warnings and Issues the current scenario's latest runs have, the projection's and the Uncertainty
-    /// run's; `None` when neither has run yet.
+    /// How many warnings and Issues the current scenario's latest runs have, the projection's, the Uncertainty run's and
+    /// those of the Cash flow run that the projection's do not have; `None` when none has run yet.
     pub fn warning_count(&self) -> Option<usize> {
         let projection = self.current_run().and_then(|run| self.warnings.count_of(&run));
         let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.count_of(&run));
-        match (projection, uncertainty) {
-            (None, None) => None,
-            (p, u) => Some(p.unwrap_or_default() + u.unwrap_or_default()),
+        let cash_flow = self.cash_flow_extra().map(|extra| extra.len());
+        match (projection, uncertainty, cash_flow) {
+            (None, None, None) => None,
+            (p, u, c) => Some(p.unwrap_or_default() + u.unwrap_or_default() + c.unwrap_or_default()),
         }
+    }
+
+    /// The warnings of the current scenario's Cash flow run in the current mode that its projection's run does not
+    /// have: the Cash flow run projects the same single path, so most of its warnings are the projection's, and those
+    /// are listed and counted once. `None` when the Cash flow run has not run.
+    fn cash_flow_extra(&self) -> Option<Vec<&ShellWarning>> {
+        let (household, scenario) = (self.household()?, self.scenario.as_deref()?);
+        let found = self.warnings.of(&cash_flow_key(household, scenario, self.what_if()))?;
+        let projection = self.current_run().and_then(|run| self.warnings.of(&run)).unwrap_or_default();
+        Some(found.iter().filter(|w| !projection.contains(w)).collect())
     }
 
     /// The unsaved-changes question waiting for an answer.
@@ -544,6 +588,71 @@ impl ShellModel {
         self.uncertainty.as_mut().map(|c| &mut c.screen)
     }
 
+    /// The run of the Cash flow screen and the Tax year inspector for the current scenario, made, or run again, as
+    /// [`ShellModel::projection`] makes its screen. In the what-if mode it reads a copy of the household with the held
+    /// edits applied ([`read_household`]), for `what_if` gives no `explain_year`. `None` with no household or scenario.
+    pub fn cash_flow(&mut self) -> Option<&mut CashFlowRun> {
+        let (household, scenario) = (self.household()?.to_owned(), self.scenario.clone()?);
+        let (generation, what_if) = (self.generation, self.what_if());
+        let same = self.cash_flow.as_ref().is_some_and(|c| c.household == household && c.scenario == scenario);
+        let stale = !same || self.cash_flow.as_ref().is_some_and(|c| c.generation != generation);
+        if stale {
+            let reading = read_household(self);
+            match &mut self.cash_flow {
+                Some(c) if same => {
+                    c.what_if = what_if;
+                    c.generation = generation;
+                    c.run.rerun(reading);
+                }
+                cached => {
+                    if let Some(old) = cached {
+                        old.run.cancel();
+                    }
+                    let run = CashFlowRun::new(reading, household.clone(), scenario.clone());
+                    *cached = Some(CachedCashFlow { household, scenario, generation, what_if, run, seen: 0 });
+                }
+            }
+        }
+        self.cash_flow.as_mut().map(|c| &mut c.run)
+    }
+
+    /// Takes a Cash flow run that has finished, whatever view is shown, as [`ShellModel::poll_uncertainty`] does: its
+    /// warnings into the store under its own key (C8), a "N new warnings" toast for those the projection's run has not
+    /// already said, and its announcement.
+    fn poll_cash_flow(&mut self) {
+        let Some(cached) = &mut self.cash_flow else { return };
+        // After an edit, an undo, a scenario switch or a change of mode, a run started before it is dropped unseen and
+        // unsaid (it may have read part of its years before the change), and the last run's warnings are not counted
+        // as the current scenario's. The screen runs again when it is next shown.
+        if cached.generation != self.generation {
+            cached.run.discard();
+            for what_if in [false, true] {
+                self.warnings.remove(&cash_flow_key(&cached.household, &cached.scenario, what_if));
+            }
+            return;
+        }
+        cached.run.poll_job();
+        if let Some(text) = cached.run.take_announcement() {
+            self.announcements.push(text);
+        }
+        if cached.run.running() || cached.run.runs() == cached.seen {
+            return;
+        }
+        cached.seen = cached.run.runs();
+        let Some(what_if) = cached.run.landed().map(|landed| landed.what_if.is_some()) else { return };
+        let found: Vec<ShellWarning> = cached.run.warnings().iter().map(ShellWarning::of_run).collect();
+        let key = cash_flow_key(&cached.household, &cached.scenario, what_if);
+        let projection = run_key(&cached.household, &cached.scenario, what_if);
+        let before = self.warnings.of(&key).map(<[ShellWarning]>::to_vec).unwrap_or_default();
+        let said = self.warnings.of(&projection).unwrap_or_default();
+        let new = found.iter().filter(|w| !before.contains(w) && !said.contains(w)).count();
+        self.warnings.put(&key, found);
+        if new > 0 {
+            let count = u64::try_from(new).unwrap_or(u64::MAX);
+            self.toast(trn(count, "{n} new warning", "{n} new warnings"), ToastKind::Warnings);
+        }
+    }
+
     /// Takes an Uncertainty run that has finished, whatever view is shown: its warnings into the store, under the key of
     /// the mode it ran in (C8), a "N new warnings" toast when some are new, and its announcement.
     fn poll_uncertainty(&mut self) {
@@ -580,6 +689,7 @@ impl ShellModel {
     /// The edits the screen's form committed are sent on first, through [`ShellModel::command`].
     pub fn poll(&mut self) {
         self.poll_uncertainty();
+        self.poll_cash_flow();
         let commits = self.cached.as_mut().map(|c| c.screen.take_commits()).unwrap_or_default();
         for (op, args) in commits {
             // A refusal is toasted by `command` itself; the form shows the values in force again.
@@ -682,7 +792,8 @@ impl ShellModel {
             .cached
             .as_ref()
             .and_then(|c| c.screen.progress())
-            .or_else(|| self.uncertainty.as_ref().and_then(|c| c.screen.progress()));
+            .or_else(|| self.uncertainty.as_ref().and_then(|c| c.screen.progress()))
+            .or_else(|| self.cash_flow.as_ref().and_then(|c| c.run.progress()));
         Status { household: Some(household), balances, figures, run_mode, progress, hint }
     }
 
@@ -847,6 +958,12 @@ impl ShellModel {
                     cached.screen.cancel();
                     stopped.push(cached.screen.output().is_some());
                 }
+                if let Some(cached) = &mut self.cash_flow
+                    && cached.run.working()
+                {
+                    cached.run.cancel();
+                    stopped.push(cached.run.landed().is_some());
+                }
                 if !stopped.is_empty() {
                     let text = if stopped.iter().all(|shown| *shown) {
                         tr("The run was cancelled. The last result stays shown.")
@@ -856,6 +973,19 @@ impl ShellModel {
                     self.toast(text.to_owned(), ToastKind::Done);
                 }
             }
+            Intent::RerunCashFlow => self.rerun_cash_flow(),
+        }
+    }
+
+    /// Runs the Cash flow screen again over the household as it is now, unless a run is going already: one that a
+    /// change since the last run started, through [`ShellModel::cash_flow`], is as good.
+    fn rerun_cash_flow(&mut self) {
+        if self.cash_flow().is_none_or(|run| run.running()) {
+            return;
+        }
+        let reading = read_household(self);
+        if let Some(cached) = &mut self.cash_flow {
+            cached.run.rerun(reading);
         }
     }
 
@@ -960,9 +1090,13 @@ impl ShellModel {
         if let Some(old) = &mut self.uncertainty {
             old.screen.cancel();
         }
+        if let Some(old) = &mut self.cash_flow {
+            old.run.cancel();
+        }
         self.session = session;
         self.cached = None;
         self.uncertainty = None;
+        self.cash_flow = None;
         self.warnings.clear();
         self.panel = false;
         if self.what_if.take().is_some() {
@@ -1111,6 +1245,11 @@ impl ShellModel {
             && let Some(mut old) = self.uncertainty.take()
         {
             old.screen.cancel();
+        }
+        if self.cash_flow.as_ref().is_some_and(|c| c.what_if)
+            && let Some(mut old) = self.cash_flow.take()
+        {
+            old.run.cancel();
         }
         self.warnings.forget(&format!("{}/", what_if::NAME));
         self.generation += 1;
