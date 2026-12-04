@@ -671,7 +671,7 @@ Part 1 §6.3. The surviving spouse's additional permitted subscription may go in
 ### 14.2 General investment accounts (cost basis)
 - Shares and units of the same class held by one person in the same capacity are pooled as one asset (a "section 104 holding") [S106 s.104(1), (3)], and a disposal of part is a part disposal [S106 s.104(6)]. The part-disposal formula itself (TCGA s.42) and the same-day and 30-day matching rules were not read.
 - **Model at 1.0:** average cost. A withdrawal of *X* from an account with value *V* and pooled cost *B* realises a gain of *X* × (1 − *B*/*V*) as `Character::RealisedGain`, and reduces the cost to *B* × (1 − *X*/*V*). A loss is a negative gain (§8 S13). Each person's gains and losses for the year are netted, then the exempt amount, then §14.1. Accepted as the 1.0 simplification, and listed (§9 Q26).
-- **Income while invested.** Interest is savings income and dividends are dividend income of the owner, each year, through `characterise_growth` (§2.8, §16.1). Accumulation units and notional distributions are not modelled.
+- **Income while invested.** Interest is savings income and dividends are dividend income of the owner, each year, through `characterise_growth` (§2.8, §16.1). **Model (#184):** the account takes two optional pack fields on the scenario, as the US pack's `dividend_yield` (us.md §4.1): `dividend_yield` and `interest_yield`, each a share of the account's value paid out each year (0 to 1). `characterise_growth` returns the balance × `dividend_yield` × the period's share of the year as `Character::Dividends` and the balance × `interest_yield` × that share as `Character::Interest`, to the owner; a joint account is two accounts, so each owner has their own share and their own allowances (§6, §16.2). A yield not entered is nil, and the run raises `uk.gia_yield_not_entered` for the account, with `not_entered` naming the missing fields (`dividend_yield`, `interest_yield`); entering 0 is an answer and raises nothing. The yields are assumptions, not law, so no figure changes. The income is paid out of the total return, which the core keeps in the account, and the core adds what is taxed now to the cost basis (docs/07 §7.1 step 5), up to the balance the growth leaves: income taxed each year is not taxed again as a gain on a sale. Accumulation units and notional distributions are not modelled (§10): the user enters the yield the account pays or reports.
 - **Death and spouses.** On death the deceased is not treated as disposing of anything; whoever receives the assets acquires them at their market value at death [S107 s.62(1)]. Between spouses or civil partners living together, a transfer is at no gain and no loss [S107 s.58(1A)–(1B)]. **Model:** when an account passes to the survivor (§6.4), its cost basis becomes its value at death: the account is retitled with `Succession::Retitle { cost_basis: Some(value), .. }` (§8 S12, C8), not moved into one of the survivor's, which would add the bases. For a property that is not the main home, the single `cost_basis` can't hold the survivor's inherited share at market value and their own share at cost; the pack keeps the original basis and raises `uk.property_basis_at_death_not_split` for a household of two with such a property (§10).
 
 ### 14.3 Property sales †
@@ -745,6 +745,8 @@ Figures and the order of the bands are in §2.6 and §2.8: the starting rate for
 | `uk.dc_workplace`, `uk.sipp` | not income while invested | not income while invested | — | §3, §4 |
 
 A joint account is two accounts, one per owner (docs/07 §5.2).
+
+A `uk.gia`'s interest and dividends are its value times the scenario's `interest_yield` and `dividend_yield` for the period (§14.2); a yield not entered is nil and says so (`uk.gia_yield_not_entered`). They are the owner's income in the year paid, so they use the starting rate for savings, the savings allowance and the dividend allowance with the owner's other income (§2.8). The run no longer raises `uk.tax_not_computed` for them.
 
 ### 16.2 Interest and dividends: who pays tax on what
 Each person on their own savings and dividends, with their own allowances (§2.1, §2.8).
@@ -967,7 +969,7 @@ The pack lists these on the Figures screen and in reports (docs/07 §15.3). Each
 - Gift Aid (it would extend the bands and reduce adjusted net income like relief at source).
 - Blind Person's Allowance, and Married Couple's Allowance for those born before 6 April 1935 [S33].
 - The property allowance, the finance-cost reduction on residential lets, property losses and Rent a Room (§16.4).
-- Accumulation units and notional distributions in a general investment account (§14.2).
+- Accumulation units and notional distributions in a general investment account: the user enters the yield the account pays or reports (§14.2).
 - The Pension Tax Allowance, unless enacted (§2.10, §9 Q13).
 - The allocation of the personal allowance and other allowances that gives the least tax in 2026/27 (ITA 2007 s.25(2)): the pack uses a fixed order, non-savings and non-dividend income, then savings, then dividends (§2.8, §9 Q12).
 - From 2027/28, the least-tax allocation among property, savings and dividends once non-property NSND has taken what it can (s.25(3A); §2.11 step 5): the pack keeps the fixed order, property, then savings, then dividends (§9 Q12; Orchestrator ruling on #107).

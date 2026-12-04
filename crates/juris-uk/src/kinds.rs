@@ -146,6 +146,33 @@ fn crystallised_field() -> FieldSpec {
     }
 }
 
+/// `dividend_yield` on a general investment account: the share of its value paid as dividends each
+/// year, an assumption on the scenario, not law (uk.md §14.2).
+pub const DIVIDEND_YIELD: &str = "dividend_yield";
+/// `interest_yield` on a general investment account: the share of its value paid as interest each
+/// year (uk.md §14.2).
+pub const INTEREST_YIELD: &str = "interest_yield";
+
+fn dividend_yield_field() -> FieldSpec {
+    FieldSpec {
+        help_key: Some(
+            "The share of the account's value paid out as dividends each year. Dividends are taxed in the year \
+             they are paid, as dividend income.",
+        ),
+        ..field(DIVIDEND_YIELD, "Dividend yield", rate(), false)
+    }
+}
+
+fn interest_yield_field() -> FieldSpec {
+    FieldSpec {
+        help_key: Some(
+            "The share of the account's value paid out as interest each year, from bonds or cash held in it. \
+             Interest is taxed in the year it is paid, as savings income.",
+        ),
+        ..field(INTEREST_YIELD, "Interest yield", rate(), false)
+    }
+}
+
 /// How money comes out of a defined contribution pension (uk.md §3.5): a scenario decision.
 fn access_method_field() -> FieldSpec {
     FieldSpec {
@@ -229,7 +256,13 @@ pub fn kind_specs() -> Vec<KindSpec> {
         ),
         kind(ISA, Role::TaxFreeWrapper, "ISA", Vec::new(), Vec::new()),
         kind(LIFETIME_ISA, Role::TaxFreeWrapper, "Lifetime ISA", Vec::new(), Vec::new()),
-        kind(GIA, Role::Taxable, "General investment account", Vec::new(), Vec::new()),
+        kind(
+            GIA,
+            Role::Taxable,
+            "General investment account",
+            Vec::new(),
+            vec![dividend_yield_field(), interest_yield_field()],
+        ),
         kind(CASH, Role::Cash, "Cash savings", Vec::new(), Vec::new()),
     ]
 }

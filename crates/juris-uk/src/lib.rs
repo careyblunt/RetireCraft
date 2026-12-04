@@ -40,12 +40,12 @@ use crate::data::{check, issue};
 use crate::figures::BUILT_IN_YEAR;
 pub use crate::figures::{PACK_ID, UkFigures};
 use crate::kinds::{
-    ANNUITY_FALL, DC_WORKPLACE, DEFINED_BENEFIT, GIA, LIFETIME_ALLOWANCE_USED, LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM,
-    SCOTLAND, SIPP,
+    ANNUITY_FALL, DC_WORKPLACE, DEFINED_BENEFIT, DIVIDEND_YIELD, GIA, INTEREST_YIELD, LIFETIME_ALLOWANCE_USED,
+    LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
 };
 use crate::milestones::{FISCAL, MIN_PENSION_AGE};
 use crate::pensions::Method;
-use crate::rules::{PensionAccount, People, UkRules};
+use crate::rules::{GiaYields, PensionAccount, People, UkRules};
 use std::collections::BTreeMap;
 
 /// The UK pack.
@@ -186,6 +186,19 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
 /// How far a price-linked annuity bought from the pension can fall, where entered (uk.md §3.6).
 fn annuity_fall(a: &PlanAccount) -> Option<pensions::PriceFall> {
     a.policy.pack.0.get(ANNUITY_FALL).and_then(Value::as_str).and_then(pensions::PriceFall::from_code)
+}
+
+/// What each general investment account pays out, from the scenario's yields; one not entered is
+/// nil (uk.md §14.2).
+fn gia_yields(plan: &Plan) -> BTreeMap<String, GiaYields> {
+    plan.accounts
+        .iter()
+        .filter(|a| a.account.kind == GIA)
+        .map(|a| {
+            let read = |field| number(&a.policy.pack, field).unwrap_or(0.0).clamp(0.0, 1.0);
+            (a.account.id.clone(), GiaYields { dividend: read(DIVIDEND_YIELD), interest: read(INTEREST_YIELD) })
+        })
+        .collect()
 }
 
 /// When a Lifetime ISA that holds nothing at the plan's start first takes a payment, against its
@@ -441,13 +454,20 @@ impl UkPack {
         let warning = |code, person, data| Warning { code, period: None, person, account: None, data };
         // The data holds codes, not English, so a catalogue can name each part (R14).
         let mut out = Vec::new();
-        // A general investment account's interest and dividends while invested (uk.md §14.2).
-        if plan.accounts.iter().any(|a| a.account.kind == GIA) {
-            out.push(warning(
-                "uk.tax_not_computed",
-                None,
-                json!({ "not_computed": ["general_investment_account_income"] }),
-            ));
+        // A general investment account's interest and dividends while invested are taxed from the
+        // yields the scenario enters; a yield not entered is nil, and each account says which
+        // (uk.md §14.2).
+        for a in plan.accounts.iter().filter(|a| a.account.kind == GIA) {
+            let missing: Vec<&str> = [DIVIDEND_YIELD, INTEREST_YIELD]
+                .into_iter()
+                .filter(|field| number(&a.policy.pack, field).is_none())
+                .collect();
+            if !missing.is_empty() {
+                out.push(Warning {
+                    account: Some(a.account.id.clone()),
+                    ..warning("uk.gia_yield_not_entered", None, json!({ "not_entered": missing }))
+                });
+            }
         }
         // uk.md §14.2, §8 S12: after a death the survivor's inherited share of a property that is
         // not the main home is at market value and their own share at cost, but the plan holds
@@ -650,6 +670,13 @@ impl Jurisdiction for UkPack {
         let mut warnings = Self::run_warnings(plan, figs, &milestones::milestones(plan, &book));
         warnings.append(&mut entitlements.warnings);
         entitlements.warnings = warnings;
-        Ok(Box::new(UkRules::new(book, people, pension_accounts(plan), entitlements, targets::scottish_fills(plan))))
+        Ok(Box::new(UkRules::new(
+            book,
+            people,
+            pension_accounts(plan),
+            gia_yields(plan),
+            entitlements,
+            targets::scottish_fills(plan),
+        )))
     }
 }
