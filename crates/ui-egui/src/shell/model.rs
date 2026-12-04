@@ -8,7 +8,7 @@
 //! through `what_if` with that list; nothing reaches the session, its journal or a file until the edits are kept as a
 //! new scenario (C4).
 
-use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, read};
+use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
 use super::screens::View;
 use super::warnings::{ShellWarning, WarningStore, grouped};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -600,22 +600,28 @@ impl ShellModel {
         self.pending.as_ref()
     }
 
-    // The shell's only reads of the session itself, not through an operation: no operation reports these yet (#149;
-    // the name, #148). Keep every such read here.
+    /// What the session holds unsaved and can undo and redo, through `session_status`.
+    fn session_status(&self) -> Result<SessionStatus, OpError> {
+        retirecraft_ops::call(&self.session, history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>)
+    }
 
     /// Whether the open household has changes that are not saved, its figures' included. A sample is never saved, so
-    /// it never has. The session holds only the open household, so its changes are the household's.
+    /// it never has. The session holds only the open household, so its changes are the household's. A status that
+    /// does not read (a bug) counts as unsaved, so nothing is dropped without asking.
     pub fn unsaved(&self) -> bool {
-        self.open.is_some() && self.session.is_dirty()
+        self.open.is_some() && self.session_status().map_or(true, |status| status.dirty())
     }
 
     /// Whether there is a change to undo, and one to redo: in the what-if mode, a held edit.
     pub fn can_undo_redo(&self) -> (bool, bool) {
         match &self.what_if {
             Some(what_if) => (!what_if.edits.is_empty(), !what_if.undone.is_empty()),
-            None => self.session.can_undo_redo(),
+            None => self.session_status().map_or((false, false), |status| (status.can_undo, status.can_redo)),
         }
     }
+
+    // The shell's only reads of the session itself, not through an operation: no operation reports these yet (the
+    // name, #148). Keep every such read here.
 
     /// The name of household `id`, as the session holds it.
     fn stored_name(&self, id: &str) -> Option<String> {

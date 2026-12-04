@@ -79,6 +79,7 @@ const READ_ONLY: &[&str] = &[
     "check_figures",
     "import_history",
     "about",
+    "session_status",
     // These answer `not_yet` and change nothing today.
     "export_csv",
     "export_report",
@@ -91,9 +92,6 @@ const DESTRUCTIVE_NOTE: &str = "Destructive: ask the user first. Without `confir
 
 /// What a destructive tool's description adds when its own text already says to ask the user and confirm: the token.
 const TOKEN_NOTE: &str = "The preview also carries a `preview_token`: calling again with it instead of `confirm` applies exactly the previewed change.";
-
-/// The tools that change figures, so a change to figures can be named when the server stops with it unsaved.
-const FIGURES_TOOLS: &[&str] = &["set_figures", "reset_figures"];
 
 /// The tools that write the data folder at once rather than change the session (§9.2 Households): they do not wait for
 /// `save`, so they don't carry [`UNSAVED_NOTE`].
@@ -120,9 +118,6 @@ pub struct RetireTools {
     data_dir: Option<PathBuf>,
     session: Option<Session>,
     tools: Vec<Value>,
-    /// A figures change succeeded since the last `save` that wrote figures. Set by a figures tool, and by an `undo` or
-    /// `redo` of one; an undo back to the saved figures leaves it set, so it can over-report, never under-report.
-    figures_touched: bool,
 }
 
 impl RetireTools {
@@ -130,7 +125,7 @@ impl RetireTools {
     /// confined by `confined`.
     pub fn new(confined: Confined, data_dir: Option<PathBuf>) -> Self {
         let tools = retirecraft_ops::OPERATIONS.iter().map(definition).collect();
-        Self { confined, data_dir, session: None, tools, figures_touched: false }
+        Self { confined, data_dir, session: None, tools }
     }
 
     /// The confinement every agent path goes through.
@@ -138,34 +133,21 @@ impl RetireTools {
         &self.confined
     }
 
-    /// What the session holds unsaved, or `None` when nothing is: the households by id, and `figures` when a figures
-    /// change is unsaved (or, after an undo of one, may be).
+    /// What the session holds unsaved, as `session_status` reports it, or `None` when nothing is: the households by id,
+    /// and `figures` when a figures file is unsaved. A status that does not read (a bug) is said, not taken as clean.
     pub fn unsaved(&self) -> Option<Vec<String>> {
-        let session = self.session.as_ref().filter(|s| s.is_dirty())?;
-        let mut what = session.dirty_households();
-        // Dirty with no household dirty can only be figures.
-        if what.is_empty() || self.figures_touched {
+        let session = self.session.as_ref()?;
+        let Ok(status) = retirecraft_ops::call(session, retirecraft_ops::history::SESSION_STATUS, Value::Null) else {
+            return Some(vec!["the session's status could not be read".to_owned()]);
+        };
+        let listed = |key: &str| {
+            status.get("dirty").and_then(|d| d.get(key)).and_then(Value::as_array).cloned().unwrap_or_default()
+        };
+        let mut what: Vec<String> = listed("households").iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        if !listed("figures").is_empty() {
             what.push("figures".to_owned());
         }
-        Some(what)
-    }
-
-    /// Notes what a successful call did to the figures the session holds unsaved.
-    fn track_figures(&mut self, name: &str, args: &Value, result: &Value) {
-        let applied = !token::is_preview(result);
-        let replayed = matches!(name, "undo" | "redo") && result.get("figures").is_some();
-        if (FIGURES_TOOLS.contains(&name) && applied) || replayed {
-            self.figures_touched = true;
-        }
-        // `save` with no `household` writes the figures too; a figures file it could not write is a warning.
-        let figures_failed = result
-            .get("warnings")
-            .and_then(Value::as_array)
-            .is_some_and(|w| w.iter().any(|w| w.get("code").and_then(Value::as_str) == Some("figures_not_saved")));
-        if name == retirecraft_ops::history::SAVE && args.get("household").is_none_or(Value::is_null) && !figures_failed
-        {
-            self.figures_touched = false;
-        }
+        (!what.is_empty()).then_some(what)
     }
 
     /// The session, opened at the first call, so a server with no data folder still starts and each call says why it
@@ -180,12 +162,6 @@ impl RetireTools {
     }
 
     fn run(&mut self, name: &str, args: &Value) -> Result<Value, CliError> {
-        let result = self.dispatch(name, args)?;
-        self.track_figures(name, args, &result);
-        Ok(result)
-    }
-
-    fn dispatch(&mut self, name: &str, args: &Value) -> Result<Value, CliError> {
         let session = self.session()?;
         if name == retirecraft_ops::import::IMPORT_HISTORY {
             let args = self.import_args(args)?;

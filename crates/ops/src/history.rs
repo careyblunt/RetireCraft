@@ -1,4 +1,5 @@
-//! `undo`, `redo` and `save` (docs/07 §9.1): the journal's two replays and the write to the data root.
+//! `undo`, `redo` and `save` (docs/07 §9.1): the journal's two replays and the write to the data root; and
+//! `session_status`, which reads what is unsaved and what the journal can replay.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,6 +15,8 @@ pub const UNDO: &str = "undo";
 pub const REDO: &str = "redo";
 /// `save`.
 pub const SAVE: &str = "save";
+/// `session_status`.
+pub const SESSION_STATUS: &str = "session_status";
 
 fn none(args: &Value) -> Result<(), OpError> {
     match args {
@@ -40,6 +43,26 @@ pub fn undo(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
 pub fn redo(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     none(&args)?;
     session.redo().map(replayed)
+}
+
+/// `session_status`: the households and figures years with unsaved changes, and whether there is a change to undo and
+/// one to redo, each with the label `undo` or `redo` would give it.
+pub fn session_status(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    none(&args)?;
+    let status = session.status();
+    let figures: Vec<Value> =
+        status.figures.into_iter().map(|(pack, tax_year)| json!({"pack": pack, "tax_year": tax_year})).collect();
+    let mut result = serde_json::Map::new();
+    result.insert("dirty".to_owned(), json!({"households": status.households, "figures": figures}));
+    result.insert("can_undo".to_owned(), Value::Bool(status.undo.is_some()));
+    result.insert("can_redo".to_owned(), Value::Bool(status.redo.is_some()));
+    if let Some(undo) = status.undo {
+        result.insert("undo_label".to_owned(), replayed(undo));
+    }
+    if let Some(redo) = status.redo {
+        result.insert("redo_label".to_owned(), replayed(redo));
+    }
+    Ok(Value::Object(result))
 }
 
 #[derive(Deserialize)]
@@ -108,7 +131,7 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
     Ok(with_warnings(result, warnings))
 }
 
-/// The schema of `undo` and `redo`.
+/// The schema of `undo`, `redo` and `session_status`.
 pub fn empty_schema() -> Value {
     json!({"type": "object", "additionalProperties": false, "properties": {}})
 }

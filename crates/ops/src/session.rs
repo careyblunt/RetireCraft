@@ -63,6 +63,20 @@ struct Entry {
     change: Change,
 }
 
+impl Entry {
+    /// What an undo or a redo of it names: its operation and the household or figures year it changed.
+    fn label(&self) -> Replayed {
+        match &self.change {
+            Change::Household { .. } => {
+                Replayed { op: self.op, household: Some(self.household.clone()), figures: None }
+            }
+            Change::Figures { pack, tax_year, .. } => {
+                Replayed { op: self.op, household: None, figures: Some((pack.clone(), *tax_year)) }
+            }
+        }
+    }
+}
+
 /// One figures file the session has changed (§8.1): what it holds now, and what the disk held when the session first
 /// changed it, so that undoing back to that is clean, and a save can tell that the file changed meanwhile (R8).
 #[derive(Debug, Clone)]
@@ -188,6 +202,19 @@ pub struct Replayed {
     pub household: Option<String>,
     /// The pack and tax year of the figures file it changed; `None` for a change to a household.
     pub figures: Option<(String, i32)>,
+}
+
+/// What the session holds unsaved and what it can undo and redo, read at one moment (`session_status`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    /// The ids of the households with unsaved changes; a household held in memory only is never among them.
+    pub households: Vec<String>,
+    /// The pack and tax year of each figures file with unsaved changes.
+    pub figures: Vec<(String, i32)>,
+    /// What an undo would undo; `None` when there is nothing to undo.
+    pub undo: Option<Replayed>,
+    /// What a redo would redo; `None` when there is nothing to redo.
+    pub redo: Option<Replayed>,
 }
 
 /// What a save did to one figures file.
@@ -318,6 +345,22 @@ impl Session {
     pub fn can_undo_redo(&self) -> (bool, bool) {
         let state = self.lock();
         (!state.undo.is_empty(), !state.redo.is_empty())
+    }
+
+    /// What is unsaved and what can be undone and redone, under one lock so the parts agree.
+    pub fn status(&self) -> Status {
+        let state = self.lock();
+        Status {
+            households: state
+                .open
+                .iter()
+                .filter(|(_, open)| open.dirty() && !open.held)
+                .map(|(id, _)| id.clone())
+                .collect(),
+            figures: state.figures.iter().filter(|(_, e)| e.dirty()).map(|(key, _)| key.clone()).collect(),
+            undo: state.undo.last().map(Entry::label),
+            redo: state.redo.last().map(Entry::label),
+        }
     }
 
     /// The user's figures files for the pack `pack` (§8.1). A session with no data root has none, so a run uses the
@@ -785,15 +828,14 @@ impl Session {
                     open.household = household.clone();
                     open.version = *version;
                 }
-                Replayed { op: entry.op, household: Some(entry.household.clone()), figures: None }
             }
             Change::Figures { pack, tax_year, before, after } => {
                 if let Some(edit) = state.figures.get_mut(&(pack.clone(), *tax_year)) {
                     edit.now = if undo { before.clone() } else { after.clone() };
                 }
-                Replayed { op: entry.op, household: None, figures: Some((pack.clone(), *tax_year)) }
             }
         }
+        entry.label()
     }
 
     /// Before an undo or redo of a household, or a figures year, that has no unsaved changes: if its file is not the one

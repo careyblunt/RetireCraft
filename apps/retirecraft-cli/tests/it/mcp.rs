@@ -237,6 +237,20 @@ fn the_server_says_on_stderr_when_it_stops_with_changes_not_saved() {
 }
 
 #[test]
+fn the_unsaved_notice_names_the_figures_only_while_session_status_has_them_unsaved() {
+    let mut client = Client::new();
+    let unsaved = |client: &mut Client| client.server.tools().unsaved();
+    client.clone_base("alt");
+    client.ok("set_figures", json!({"pack": "flat", "tax_year": 2026, "figures": {"zero_rate_band": 12000.0}}));
+    assert_eq!(unsaved(&mut client), Some(vec!["flat-sample".to_owned(), "figures".to_owned()]));
+    // Undone back to the figures on disk: only the household is left unsaved.
+    client.ok("undo", json!({}));
+    assert_eq!(unsaved(&mut client), Some(vec!["flat-sample".to_owned()]));
+    client.ok("save", json!({}));
+    assert_eq!(unsaved(&mut client), None);
+}
+
+#[test]
 fn two_previews_of_an_unchanged_session_give_the_same_token() {
     let mut client = Client::new();
     // Once with the household as the file holds it, once as the session holds it with an unsaved change.

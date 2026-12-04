@@ -13,7 +13,7 @@ use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::projection::read_what_if;
 use retirecraft_ui::shell::model::ToastKind;
-use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, read};
+use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, SessionStatus, read};
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
 use retirecraft_ui::shell::{Committed, Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides};
 use serde_json::{Value, json};
@@ -125,6 +125,45 @@ fn opening_another_household_with_unsaved_changes_asks_first() {
     assert_eq!(model.household(), Some("second"));
     model.apply(Intent::Open(Source::Stored("first".to_owned())));
     assert_eq!(scenario_name(&model, sample::SCENARIO).as_deref(), Some("Changed"), "Don't Save lost the change");
+}
+
+/// What `session_status` says: whether anything is unsaved, and whether there is something to undo and to redo.
+fn op_status(model: &ShellModel) -> (bool, bool, bool) {
+    let status = call(model.session(), history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>);
+    assert!(status.is_ok(), "{status:?}");
+    status.map_or((false, false, false), |s| (s.dirty(), s.can_undo, s.can_redo))
+}
+
+#[test]
+fn save_and_undo_redo_follow_session_status_a_figures_change_included() {
+    let (_dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    let shell = |model: &ShellModel| {
+        let (undo, redo) = model.can_undo_redo();
+        (model.unsaved(), undo, redo)
+    };
+    assert_eq!(shell(&model), op_status(&model));
+    assert_eq!(shell(&model), (false, false, false), "a household just opened");
+
+    // A change to figures alone: no household is dirty, and Save is still offered.
+    let years =
+        call(model.session(), figures::LIST_FIGURES, json!({"household": "first"})).and_then(read::<FiguresList>);
+    let year = years.ok().and_then(|l| l.years.first().map(|y| y.tax_year)).expect("the pack has a year");
+    let set = model.command(
+        figures::SET_FIGURES,
+        json!({"household": "first", "tax_year": year, "figures": {"zero_rate_band": 0.0}}),
+    );
+    assert!(set.is_ok(), "{set:?}");
+    assert_eq!(shell(&model), op_status(&model));
+    assert_eq!(shell(&model), (true, true, false));
+
+    model.apply(Intent::Undo);
+    assert_eq!(shell(&model), op_status(&model));
+    assert_eq!(shell(&model), (false, false, true));
+
+    model.apply(Intent::Redo);
+    assert_eq!(shell(&model), op_status(&model));
+    assert_eq!(shell(&model), (true, true, false));
 }
 
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {

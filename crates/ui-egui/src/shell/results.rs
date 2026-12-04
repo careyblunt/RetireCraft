@@ -52,6 +52,39 @@ pub struct Replayed {
     pub figures: Option<FiguresRef>,
 }
 
+/// What `session_status` reports unsaved.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Dirty {
+    /// The households with unsaved changes, by id.
+    pub households: Vec<String>,
+    /// The figures files with unsaved changes.
+    pub figures: Vec<FiguresRef>,
+}
+
+/// `session_status`: what is unsaved, and whether there is a change to undo and one to redo.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct SessionStatus {
+    /// What is unsaved.
+    pub dirty: Dirty,
+    /// Whether there is a change to undo.
+    pub can_undo: bool,
+    /// Whether there is a change to redo.
+    pub can_redo: bool,
+    /// What an undo would undo, when there is one.
+    #[serde(default)]
+    pub undo_label: Option<Replayed>,
+    /// What a redo would redo, when there is one.
+    #[serde(default)]
+    pub redo_label: Option<Replayed>,
+}
+
+impl SessionStatus {
+    /// Whether anything is unsaved: a household or a figures file.
+    pub fn dirty(&self) -> bool {
+        !self.dirty.households.is_empty() || !self.dirty.figures.is_empty()
+    }
+}
+
 /// One household `save` wrote, or found already written.
 #[derive(Clone, Debug, Deserialize)]
 pub struct SavedRow {

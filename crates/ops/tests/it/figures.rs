@@ -188,6 +188,23 @@ fn a_changed_figure_is_written_by_save_and_read_by_the_next_session_and_undo_mak
     assert!(!session.is_dirty());
 }
 
+#[test]
+fn session_status_names_the_figures_year_a_change_left_unsaved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    store.save(&sample::household().unwrap(), None).unwrap();
+    let session = Session::new(store);
+    let year = first_year(&figures(&session));
+    set_band(&session, json!(0.0)).unwrap();
+    let status = call(&session, "session_status", json!({})).unwrap();
+    let changed = json!({"pack": "flat", "tax_year": year});
+    assert_eq!(status["dirty"], json!({"households": [], "figures": [changed]}), "figures belong to a pack");
+    assert_eq!(status["undo_label"], json!({"operation": "set_figures", "figures": changed}));
+
+    call(&session, "save", json!({})).unwrap();
+    assert_eq!(call(&session, "session_status", json!({})).unwrap()["dirty"]["figures"], json!([]));
+}
+
 /// A store holding the sample household, and a session over it.
 fn on_disk() -> (tempfile::TempDir, Store, Session) {
     let dir = tempfile::tempdir().unwrap();
