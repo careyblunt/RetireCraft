@@ -21,7 +21,7 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::text::NumberField;
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{Band, Fan, FanStyle};
+use retirecraft_charts::{Band, ChartStyle, Fan, FanColours};
 use retirecraft_money::{Currency, Money, Style};
 use retirecraft_ops::project::{
     Args, BandOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, LaterYears, Method, MonteCarloOut, Output, PeriodOut,
@@ -644,12 +644,13 @@ fn result(ui: &mut Ui, output: &Output, selected: &mut f64) {
         ThumbAspect::new(3, 1),
         |cx: &ContentPainterCx<'_>, rect| {
             // The shell body draws on the window's background, so the lines are picked to hold 3:1 there.
-            let style = FanStyle::from_tokens(cx.style_cx().tokens);
+            let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+            let colours = FanColours::from_tokens(cx.style_cx().tokens);
             let mut fan = Fan::new(&labels).line(&path);
             if !bands.is_empty() {
                 fan = fan.bands(&bands).median(&median);
             }
-            fan.paint(&cx.painter, rect, &style, &axis, Some(index));
+            fan.paint(&cx.painter, rect, &style, &colours, &axis, Some(index));
         },
     )
     .extent(PictureSize::Fill)

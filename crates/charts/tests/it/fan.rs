@@ -3,7 +3,7 @@
 
 use craft_theme::{Appearance, Contrast, Mode, Rgba, Size, TextSize, builtins, contrast_ratio, resolve};
 use egui::{Context, LayerId, Painter, RawInput, Rect, pos2};
-use retirecraft_charts::{Band, Fan, FanStyle, LINE_CONTRAST, TEXT_CONTRAST, backdrops, least_contrast};
+use retirecraft_charts::{Band, ChartStyle, Fan, FanColours, LINE_CONTRAST, TEXT_CONTRAST, backdrops, least_contrast};
 
 fn tokens(mode: Mode) -> craft_theme::Tokens {
     let appearance = Appearance {
@@ -37,7 +37,7 @@ fn labels(n: usize) -> Vec<String> {
 
 #[test]
 fn every_period_and_value_lands_inside_the_plot_in_order() {
-    let style = FanStyle::from_tokens(&tokens(Mode::Light));
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
     let names = labels(33);
     let line: Vec<f64> = (0..33).map(|i| 400_000.0 - 15_000.0 * f64::from(i)).collect();
     let fan = Fan::new(&names).line(&line);
@@ -62,7 +62,8 @@ fn every_period_and_value_lands_inside_the_plot_in_order() {
 
 #[test]
 fn any_input_paints_without_panicking() {
-    let style = FanStyle::from_tokens(&tokens(Mode::Dark));
+    let style = ChartStyle::from_tokens(&tokens(Mode::Dark));
+    let colours = FanColours::from_tokens(&tokens(Mode::Dark));
     let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 200.0));
     let one = labels(1);
     let many = labels(5);
@@ -70,29 +71,31 @@ fn any_input_paints_without_panicking() {
     let band = Band { low: vec![1.0, f64::NAN, 0.0], high: vec![2.0, 3.0] };
     with_painter(|painter| {
         let fmt = |v: f64| format!("{v}");
-        let _ = Fan::new(&[]).paint(painter, rect, &style, &fmt, Some(0));
-        let _ = Fan::new(&one).line(&[5.0]).paint(painter, rect, &style, &fmt, Some(3));
+        let _ = Fan::new(&[]).paint(painter, rect, &style, &colours, &fmt, Some(0));
+        let _ = Fan::new(&one).line(&[5.0]).paint(painter, rect, &style, &colours, &fmt, Some(3));
         let bands = [band.clone(), band.clone(), band.clone(), band];
-        let _ = Fan::new(&many).bands(&bands).median(&odd).line(&odd).paint(painter, rect, &style, &fmt, Some(4));
+        let _ =
+            Fan::new(&many).bands(&bands).median(&odd).line(&odd).paint(painter, rect, &style, &colours, &fmt, Some(4));
         let tiny = Rect::from_min_max(pos2(0.0, 0.0), pos2(2.0, 2.0));
-        let _ = Fan::new(&many).line(&odd).paint(painter, tiny, &style, &fmt, None);
+        let _ = Fan::new(&many).line(&odd).paint(painter, tiny, &style, &colours, &fmt, None);
     });
 }
 
 /// Every mark of the fan against every colour it is drawn over, as a list of what falls short of 3:1.
 fn shortfalls(t: &craft_theme::Tokens, surface: Rgba) -> Vec<String> {
-    let style = FanStyle::on_surface(t, surface);
+    let style = ChartStyle::on_surface(t, surface);
+    let colours = FanColours::on_surface(t, surface);
     let rgba = |c: egui::Color32| Rgba(c.to_srgba_unmultiplied());
-    let fills: Vec<Rgba> = style.bands.iter().copied().map(rgba).collect();
+    let fills: Vec<Rgba> = colours.bands.iter().copied().map(rgba).collect();
     let all = backdrops(surface, &fills);
     // The outer edge lies between the surface and the outer fill; the inner edge between the two fills. The lines
     // and the marker cross all three.
     let marks = [
-        ("outer band edge", rgba(style.band_edge), all.get(..2).unwrap_or(&all)),
-        ("inner band edge", rgba(style.band_edge), all.get(1..).unwrap_or(&all)),
-        ("median", rgba(style.median), &all[..]),
-        ("single line", rgba(style.line), &all[..]),
-        ("year marker", rgba(style.marker), &all[..]),
+        ("outer band edge", rgba(colours.band_edge), all.get(..2).unwrap_or(&all)),
+        ("inner band edge", rgba(colours.band_edge), all.get(1..).unwrap_or(&all)),
+        ("median", rgba(colours.median), &all[..]),
+        ("single line", rgba(colours.line), &all[..]),
+        ("year marker", rgba(colours.marker), &all[..]),
     ];
     let mut out: Vec<String> = marks
         .iter()

@@ -7,9 +7,10 @@
 
 use craft_theme::{FontSlot, Rgba, Tokens, contrast_ratio, over};
 use egui::epaint::{Mesh, PathStroke, Vertex, WHITE_UV};
-use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
+use egui::{Color32, FontFamily, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
-use crate::ticks::nice_ticks;
+use crate::frame::{PlotLayout, paint_labels, paint_value_axis, plan};
+use crate::style::ChartStyle;
 
 /// One band of the fan: the low and high value at each period, such as the 10th and 90th percentiles.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -29,9 +30,11 @@ pub struct Fan<'a> {
     line: Option<&'a [f64]>,
 }
 
-/// The colours, widths and font of a fan, from theme tokens.
+/// The colours only a fan has, from theme tokens: its nested bands, their edge, the median, the single line and the
+/// selected period's marker. Each is checked against the colours the nested bands put under it, which a [`ChartStyle`]
+/// never has. The widths, grid, text, dash, font and gap are the [`ChartStyle`]'s.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FanStyle {
+pub struct FanColours {
     /// The bands' fills, the outer first; a band past the last takes the last. A fill is faint, so it is not what
     /// shows where a band ends: its edges are.
     pub bands: Vec<Color32>,
@@ -41,24 +44,8 @@ pub struct FanStyle {
     pub median: Color32,
     /// The single line.
     pub line: Color32,
-    /// The grid lines across the plot.
-    pub grid: Color32,
-    /// The axes' text.
-    pub text: Color32,
     /// The marker of the selected period.
     pub marker: Color32,
-    /// The width of the median and the single line.
-    pub line_width: f32,
-    /// The width of a grid line and of a band's edge.
-    pub grid_width: f32,
-    /// The width of the selected period's marker.
-    pub marker_width: f32,
-    /// The length of a dash and of the gap after it, for the single line drawn over bands.
-    pub dash: (f32, f32),
-    /// The axes' font.
-    pub font: FontId,
-    /// Half the room between the axes' text and the plot.
-    pub gap: f32,
 }
 
 pub(crate) fn color(rgba: Rgba) -> Color32 {
@@ -160,10 +147,10 @@ pub(crate) fn readable(candidates: &[Rgba], surface: Rgba) -> Rgba {
     })
 }
 
-impl FanStyle {
-    /// [`FanStyle::on_surface`] on the window's background, where craft-ui's shell body draws.
-    pub fn from_tokens(tokens: &Tokens) -> FanStyle {
-        FanStyle::on_surface(tokens, tokens.color.surface.background)
+impl FanColours {
+    /// [`FanColours::on_surface`] on the window's background, where craft-ui's shell body draws.
+    pub fn from_tokens(tokens: &Tokens) -> FanColours {
+        FanColours::on_surface(tokens, tokens.color.surface.background)
     }
 
     /// The style a theme's resolved tokens give on `surface`. Every mark is checked against each colour it is drawn
@@ -176,13 +163,11 @@ impl FanStyle {
     /// - the selected period's marker: muted text, else normal text, else another data series. Not the focus ring's
     ///   colour, which would read as keyboard focus.
     ///
-    /// The grid is the divider and the axes are in the caption role, muted text else normal text, whichever first holds
-    /// [`TEXT_CONTRAST`] on the surface.
-    pub fn on_surface(tokens: &Tokens, surface: Rgba) -> FanStyle {
+    /// The grid, text, widths, dash, font and gap are [`ChartStyle::on_surface`]'s.
+    pub fn on_surface(tokens: &Tokens, surface: Rgba) -> FanColours {
         let (series, fills) = band_colours(tokens, surface);
         let under = backdrops(surface, &fills);
         let text = &tokens.color.text;
-        let caption = tokens.typography.caption;
         // A text colour first, then normal text, then the data series other than the bands'.
         let others = |first: Rgba| -> Vec<Rgba> {
             [first, text.normal]
@@ -190,61 +175,13 @@ impl FanStyle {
                 .chain(tokens.color.data.series.iter().copied().filter(|c| *c != series))
                 .collect()
         };
-        FanStyle {
+        FanColours {
             bands: fills.iter().copied().map(color).collect(),
             band_edge: color(series),
             median: color(pick(&[series, text.normal], &under)),
             line: color(pick(&others(text.normal), &under)),
-            grid: color(tokens.color.line.divider),
-            text: color(readable(&[text.muted, text.normal], surface)),
             marker: color(pick(&others(text.muted), &under)),
-            line_width: tokens.stroke.thick,
-            grid_width: tokens.stroke.thin,
-            marker_width: tokens.stroke.thick,
-            dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
-            font: FontId::new(caption.size, family(caption.font)),
-            gap: tokens.space.gap.tight,
         }
-    }
-}
-
-/// Where a fan's parts fall in a rect: the plot, the value range and the grid values.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FanLayout {
-    /// The plot area, inside the axes' text.
-    pub plot: Rect,
-    /// The value at the plot's bottom.
-    pub low: f64,
-    /// The value at the plot's top.
-    pub high: f64,
-    /// The values of the grid lines, rising.
-    pub ticks: Vec<f64>,
-    /// The number of periods.
-    pub periods: usize,
-}
-
-impl FanLayout {
-    /// The x of period `index`: the plot's left for the first, its right for the last.
-    pub fn x(&self, index: usize) -> f32 {
-        let last = self.periods.saturating_sub(1).max(1) as f32;
-        self.plot.left() + self.plot.width() * (index as f32 / last)
-    }
-
-    /// The y of `value`: the plot's bottom for `low`, its top for `high`.
-    pub fn y(&self, value: f64) -> f32 {
-        let span = (self.high - self.low).max(f64::MIN_POSITIVE);
-        let share = ((value - self.low) / span) as f32;
-        self.plot.bottom() - self.plot.height() * share
-    }
-
-    /// The period nearest `x`, for a pointer over the plot.
-    pub fn index_at(&self, x: f32) -> Option<usize> {
-        if self.periods == 0 {
-            return None;
-        }
-        let last = self.periods - 1;
-        let share = ((x - self.plot.left()) / self.plot.width().max(f32::MIN_POSITIVE)).clamp(0.0, 1.0);
-        Some(((share * last as f32).round() as usize).min(last))
     }
 }
 
@@ -306,24 +243,18 @@ impl<'a> Fan<'a> {
         &self,
         painter: &Painter,
         rect: Rect,
-        style: &FanStyle,
+        style: &ChartStyle,
         value_label: &dyn Fn(f64) -> String,
-    ) -> FanLayout {
-        let (low, high) = self.range();
-        let ticks = nice_ticks(low, high, 5);
-        let (low, high) = match (ticks.first(), ticks.last()) {
-            (Some(first), Some(last)) if last > first => (first.min(low), last.max(high)),
-            _ => (low, high.max(low + 1.0)),
-        };
-        let measure = |text: String| painter.layout_no_wrap(text, style.font.clone(), style.text).size();
-        let clear = clearance(style);
-        let gutter = ticks.iter().map(|v| measure(value_label(*v)).x).fold(0.0, f32::max) + clear;
-        let line_height = measure("0".to_owned()).y;
-        let plot = Rect::from_min_max(
-            pos2(rect.left() + gutter, rect.top() + (line_height / 2.0).max(marker_radius(style))),
-            pos2(rect.right() - marker_radius(style).max(style.gap), rect.bottom() - line_height - clear),
-        );
-        FanLayout { plot, low, high, ticks, periods: self.len() }
+    ) -> PlotLayout {
+        let plan = plan(painter, rect, style, self.range(), value_label, &[]);
+        PlotLayout {
+            plot: plan.plot,
+            low: plan.low,
+            high: plan.high,
+            ticks: plan.ticks,
+            periods: self.len(),
+            slots: false,
+        }
     }
 
     /// Paints the fan into `rect`, with the value axis's text written by `value_label`, and a marker on period
@@ -332,43 +263,34 @@ impl<'a> Fan<'a> {
         &self,
         painter: &Painter,
         rect: Rect,
-        style: &FanStyle,
+        style: &ChartStyle,
+        colours: &FanColours,
         value_label: &dyn Fn(f64) -> String,
         selected: Option<usize>,
-    ) -> FanLayout {
+    ) -> PlotLayout {
         let layout = self.layout(painter, rect, style, value_label);
         let plot = layout.plot;
         if plot.width() <= 0.0 || plot.height() <= 0.0 {
             return layout;
         }
-        let grid = Stroke::new(style.grid_width, style.grid);
-        for tick in &layout.ticks {
-            let y = layout.y(*tick);
-            painter.line_segment([pos2(plot.left(), y), pos2(plot.right(), y)], grid);
-            painter.text(
-                pos2(plot.left() - clearance(style), y),
-                Align2::RIGHT_CENTER,
-                value_label(*tick),
-                style.font.clone(),
-                style.text,
-            );
-        }
-        self.paint_labels(painter, &layout, style);
+        paint_value_axis(painter, &layout, style, value_label);
+        let labels: Vec<(f32, &str)> = self.labels.iter().enumerate().map(|(i, l)| (layout.x(i), l.as_str())).collect();
+        paint_labels(painter, plot, style, &labels);
 
-        let edge = PathStroke::new(style.grid_width, style.band_edge);
+        let edge = PathStroke::new(style.grid_width, colours.band_edge);
         for (i, band) in self.bands.iter().enumerate() {
-            let fill = style.bands.get(i).or(style.bands.last()).copied().unwrap_or(style.median);
+            let fill = colours.bands.get(i).or(colours.bands.last()).copied().unwrap_or(colours.median);
             painter.add(band_mesh(&layout, band, fill));
             for side in [&band.low, &band.high] {
                 painter.add(Shape::line(points(&layout, side), edge.clone()));
             }
         }
         if let Some(median) = self.median {
-            painter.add(Shape::line(points(&layout, median), PathStroke::new(style.line_width, style.median)));
+            painter.add(Shape::line(points(&layout, median), PathStroke::new(style.line_width, colours.median)));
         }
         if let Some(line) = self.line {
             let pts = points(&layout, line);
-            let stroke = Stroke::new(style.line_width, style.line);
+            let stroke = Stroke::new(style.line_width, colours.line);
             if self.bands.is_empty() {
                 painter.add(Shape::line(pts, PathStroke::from(stroke)));
             } else {
@@ -377,7 +299,7 @@ impl<'a> Fan<'a> {
         }
         if let Some(index) = selected.filter(|i| *i < self.len()) {
             let x = layout.x(index);
-            let marker = Stroke::new(style.marker_width, style.marker);
+            let marker = Stroke::new(style.marker_width, colours.marker);
             painter.line_segment([pos2(x, plot.top()), pos2(x, plot.bottom())], marker);
             for series in [self.median, self.line].into_iter().flatten() {
                 if let Some(value) = series.get(index).filter(|v| v.is_finite()) {
@@ -387,51 +309,16 @@ impl<'a> Fan<'a> {
         }
         layout
     }
-
-    /// The period labels under the plot, as many as fit without touching, always including the first. Each is centred
-    /// on its period and kept within the plot's width, so the first and the last are not cut off; one that the
-    /// keeping-in would push against the label before it is left out.
-    fn paint_labels(&self, painter: &Painter, layout: &FanLayout, style: &FanStyle) {
-        let galleys: Vec<_> = self
-            .labels
-            .iter()
-            .map(|label| painter.layout_no_wrap(label.clone(), style.font.clone(), style.text))
-            .collect();
-        let widest = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
-        let step = if self.len() > 1 { layout.plot.width() / (self.len() - 1) as f32 } else { layout.plot.width() };
-        let every = ((widest + style.gap * 2.0) / step.max(f32::MIN_POSITIVE)).ceil().max(1.0) as usize;
-        let y = layout.plot.bottom() + clearance(style);
-        let mut taken = f32::NEG_INFINITY;
-        for (i, galley) in galleys.into_iter().enumerate().step_by(every) {
-            let width = galley.size().x;
-            let left = (layout.x(i) - width / 2.0).min(layout.plot.right() - width).max(layout.plot.left());
-            if left < taken + style.gap * 2.0 {
-                continue;
-            }
-            taken = left + width;
-            painter.galley(pos2(left, y), galley, style.text);
-        }
-    }
-}
-
-/// How far the selected period's circle reaches from its centre, stroke included.
-fn marker_radius(style: &FanStyle) -> f32 {
-    style.line_width * 2.0 + style.marker_width / 2.0
-}
-
-/// The room between the plot and the axes' text: enough for the marker's circle on the plot's edge, and a gap.
-fn clearance(style: &FanStyle) -> f32 {
-    (marker_radius(style) + style.gap).max(style.gap * 2.0)
 }
 
 /// The points of `series`, skipping values that are not numbers.
-fn points(layout: &FanLayout, series: &[f64]) -> Vec<Pos2> {
+fn points(layout: &PlotLayout, series: &[f64]) -> Vec<Pos2> {
     series.iter().enumerate().filter(|(_, v)| v.is_finite()).map(|(i, v)| pos2(layout.x(i), layout.y(*v))).collect()
 }
 
 /// A band as triangles between its edges, period by period: the area between two lines is not convex, so it can't be
 /// one polygon.
-fn band_mesh(layout: &FanLayout, band: &Band, fill: Color32) -> Mesh {
+fn band_mesh(layout: &PlotLayout, band: &Band, fill: Color32) -> Mesh {
     let mut mesh = Mesh::default();
     let edges = band.low.iter().zip(&band.high).enumerate().filter(|(_, (l, h))| l.is_finite() && h.is_finite());
     let mut previous: Option<u32> = None;
