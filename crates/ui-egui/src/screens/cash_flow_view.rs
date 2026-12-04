@@ -11,6 +11,7 @@ use super::fields::{Buffers, ChartKind, SeriesChart, series_chart, what_if_notic
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, integer, money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
+use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel, View};
 use craft::egui::{Id, Ui};
@@ -23,7 +24,6 @@ use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
 
@@ -78,16 +78,15 @@ impl CashFlowScreen {
             return Some(Intent::RerunCashFlow);
         }
         if view == View::TaxYear
-            && let Some(id) = drawn.picker.filter(|_| std::mem::take(&mut self.focus_picker))
+            && let Some(id) = drawn.picker.filter(|_| pass::take_flag(&ctx, &mut self.focus_picker))
         {
             focus::request(&ctx, FocusTarget::Id(id));
         }
         if drawn.inspect && view != View::TaxYear {
             self.focus_picker = true;
-            if let Some(model) = run.inspector() {
-                let said = trf("Tax year inspector: tax year {year}.", &[("year", &model.label)]);
-                announce(&ctx, &said, Politeness::Polite);
-            }
+            pass::announce(&ctx, || {
+                run.inspector().map(|model| trf("Tax year inspector: tax year {year}.", &[("year", &model.label)]))
+            });
             ctx.request_repaint();
             return Some(Intent::Show(View::TaxYear));
         }

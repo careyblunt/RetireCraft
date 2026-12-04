@@ -2,14 +2,16 @@
 //! typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Key, Modifiers, Ui, UiBuilder, vec2};
 use craft::ui::contract::Role;
+use craft::ui::runtime::measure;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, households, sample};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
+use retirecraft_ui::screens::accounts_view::AccountsScreen;
 use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
@@ -254,6 +256,33 @@ fn the_keyboard_opens_the_add_form_and_cancel_gives_the_focus_back() {
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the account").is_none(), "Cancel closes the form");
     assert!(focused_name(&window).starts_with("Add an account"), "the focus goes back: {}", focused_name(&window));
+}
+
+/// Runs `show` in a measuring run, in an invisible sizing scope, and then for real: the two runs of a pass whose
+/// container measures its contents before it draws them.
+fn measured(ui: &mut Ui, mut show: impl FnMut(&mut Ui)) {
+    let ctx = ui.ctx().clone();
+    let sizing = UiBuilder::new().max_rect(ui.available_rect_before_wrap()).sizing_pass().invisible();
+    measure::run(&ctx, || ui.scope_builder(sizing, |ui| show(ui)));
+    show(ui);
+}
+
+#[test]
+fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    // Every pass shows the screen in a measuring run and then for real, as a container that sizes by its content does:
+    // the measuring run of the pass after the form opens leaves the focus for the real run, which moves it (#212).
+    let (_dir, model) = uk_shell()?;
+    let model = Rc::new(RefCell::new(model));
+    let screen = Rc::new(RefCell::new(AccountsScreen::default()));
+    let (shell, shown) = (model.clone(), screen.clone());
+    let mut window = Fixture::new(move |ui| measured(ui, |ui| shown.borrow_mut().show(ui, &mut shell.borrow_mut())));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let reached = tab_to(&mut window, "Add an account");
+    assert!(focused_name(&window).starts_with("Add an account"), "Tab reaches the add button: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add the account").is_some(), "Enter opens the form");
+    assert!(focused_name(&window).starts_with("Name"), "the focus goes to its first field: {}", focused_name(&window));
+    Ok(())
 }
 
 #[test]

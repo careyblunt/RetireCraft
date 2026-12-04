@@ -1,6 +1,7 @@
 //! The projection screen: the result it shows, the form that changes it, and what a keyboard and a screen reader reach
 //! (docs/07 §11.2, §11.4; rules 15, 21).
 
+use crate::uk::scrolled;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -176,6 +177,29 @@ fn of_two_edits_in_a_row_only_the_second_lands_and_is_announced_once() {
     assert!(shown.iter().all(|v| Some(v) == before.as_ref() || *v == json!(0.37)), "the first never landed: {shown:?}");
     let updates = said.iter().filter(|s| s.contains("Projection updated")).count();
     assert_eq!(updates, 1, "one announcement for the result that landed: {said:?}");
+}
+
+#[test]
+fn a_run_that_lands_while_the_layout_is_measured_is_announced_once() {
+    let mut screen = screen();
+    screen.set_paths(50);
+    screen.set_field("rate", json!(0.31));
+    // The edit's run finishes before the window's first frame, whose scrolled layout is still being measured: the frame
+    // that takes the run says it all the same (#212).
+    let finished = wait_until(RUN_TIMEOUT, || !screen.working());
+    assert!(finished, "the run finishes within {RUN_TIMEOUT:?}");
+    let screen = Rc::new(RefCell::new(screen));
+    let shown = screen.clone();
+    let mut window = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    window.window(vec2(1000.0, 1400.0));
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..2 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert!(!screen.borrow().running(), "the first frames take the run");
+    let updates = said.iter().filter(|s| s.contains("Projection updated")).count();
+    assert_eq!(updates, 1, "the run is announced, once: {said:?}");
 }
 
 #[test]

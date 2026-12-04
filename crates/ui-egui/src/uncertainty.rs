@@ -14,6 +14,7 @@ use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::format::{basis, integer, money, percent};
 use crate::i18n::{tr, trf, trn};
 use crate::overview::{self, Gauge};
+use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
@@ -26,8 +27,6 @@ use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
 use craft::ui::primitives::ContentPainterCx;
-use craft::ui::runtime::access::{Politeness, announce};
-use craft::ui::runtime::measure;
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{ChartStyle, Histogram};
 use retirecraft_money::Style;
@@ -598,19 +597,16 @@ impl UncertaintyScreen {
     }
 
     /// Takes the run's result if it has finished, and says so unless the shell already has (C3). Asks for frames while
-    /// it goes.
+    /// it goes. A measuring run takes neither the run nor what it says, so the real run of the same pass takes and says
+    /// them, as craft-ui's container contract asks (#205, #212).
     fn poll(&mut self, ctx: &Context) {
-        self.poll_job();
+        if pass::real(ctx) {
+            self.poll_job();
+        }
         if self.job.is_some() {
             ctx.request_repaint_after(PROGRESS_REPAINT);
         }
-        // A measuring run skips the announcement, so it is taken only in a pass that makes it: a run that lands while
-        // the layout is measured is still said.
-        if !measure::active(ctx)
-            && let Some(text) = self.take_announcement()
-        {
-            announce(ctx, &text, Politeness::Polite);
-        }
+        pass::announce(ctx, || self.take_announcement());
     }
 
     /// Shows the screen.

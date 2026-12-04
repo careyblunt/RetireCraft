@@ -12,6 +12,7 @@
 
 use crate::i18n::{tr, tr_text, trf};
 use crate::overview::{self, Facts, OverviewModel};
+use crate::pass;
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
 use craft::theme::TypeRole;
@@ -473,16 +474,19 @@ impl ProjectionScreen {
     /// Takes the run's result if it has finished, and announces it if an edit started it. The edit's single path is
     /// not announced on its own: it lands in the same moment as the edit, so one "Projection updated." when the fan
     /// lands says it once, with the chart's name and the slider's readout already changed. Asks for frames while it
-    /// goes.
+    /// goes. A measuring run takes nothing, so the real run of the same pass takes the result and says it (#212).
     fn poll(&mut self, ctx: &Context) {
+        let finished = self.job.as_ref().is_some_and(|job| job.handle.is_finished());
+        if self.job.is_some() && !finished {
+            ctx.request_repaint_after(PROGRESS_REPAINT);
+        }
+        if !pass::real(ctx) {
+            return;
+        }
         if std::mem::take(&mut self.announce_failure) {
             announce(ctx, tr("The projection could not run with these values."), Politeness::Polite);
         }
-        let finished = self.job.as_ref().is_some_and(|job| job.handle.is_finished());
         if !finished {
-            if self.job.is_some() {
-                ctx.request_repaint_after(PROGRESS_REPAINT);
-            }
             return;
         }
         if let Some(job) = self.job.take() {

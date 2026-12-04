@@ -14,6 +14,7 @@ use super::home_debts::{
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
+use crate::pass;
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
@@ -24,7 +25,6 @@ use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, 
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
-use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
 use serde_json::Value;
@@ -167,8 +167,9 @@ impl HomeDebtsScreen {
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to an add button when the item it was on is gone. A form opened last pass: the focus goes to its first
-        // field, since the add button that opened it is no longer drawn (C9).
-        let back = self.focus_back.take().and_then(|back| match back {
+        // field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it for the real run,
+        // which makes the request (#212).
+        let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
             Back::Remove => drawn.remove_button.or(drawn.add_property),
             Back::Add(Adding::Property) => drawn.add_property,
             Back::Add(Adding::Debt) => drawn.add_debt,
@@ -208,9 +209,7 @@ impl HomeDebtsScreen {
         {
             self.focus_back = Some(Back::Add(adding));
         }
-        for text in self.model.take_said() {
-            announce(&ctx, &text, Politeness::Polite);
-        }
+        pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
