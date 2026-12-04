@@ -19,6 +19,7 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_REGION",
     "RETIRECRAFT_THEME",
     "RETIRECRAFT_START_VIEW",
+    "RETIRECRAFT_SAMPLE",
     // The values those variables and `config.toml` take: the views' keys, the themes, a setting that follows the system.
     "start",
     "overview",

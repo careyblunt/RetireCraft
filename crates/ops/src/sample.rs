@@ -4,6 +4,11 @@
 //!
 //! The flat pack's sample (`fixtures/households/flat-sample.yaml`) is in the registry while the flat pack is built in.
 //! Screenshot mode draws it (§11.6), and the window shows it until a household is chosen.
+//!
+//! The two UK samples (#163) are always in the registry, because the UK pack is always built in. They are
+//! `fixtures/households/uk-england-couple.yaml` and `uk-scotland-single.yaml`: invented demo households, written for
+//! this repository (AGENTS.md rule 24; `ATTRIBUTION.md` has their rows). Every person, balance and forecast in them is
+//! made up. No tax figure is in them: the UK pack's built-in figures supply every rate, band and allowance.
 
 use std::path::Path;
 
@@ -37,11 +42,36 @@ impl Sample {
 pub const SAMPLES: &[Sample] = &[
     #[cfg(feature = "flat")]
     Sample { id: ID, pack: "flat", text: include_str!("../../../fixtures/households/flat-sample.yaml") },
+    Sample {
+        id: UK_ENGLAND_COUPLE,
+        pack: "uk",
+        text: include_str!("../../../fixtures/households/uk-england-couple.yaml"),
+    },
+    Sample {
+        id: UK_SCOTLAND_SINGLE,
+        pack: "uk",
+        text: include_str!("../../../fixtures/households/uk-scotland-single.yaml"),
+    },
 ];
+
+/// The England sample's id: a couple near retirement, with a scenario that retires at 60 and one at 67.
+pub const UK_ENGLAND_COUPLE: &str = "uk-england-couple";
+
+/// The Scotland sample's id: one Scottish taxpayer.
+pub const UK_SCOTLAND_SINGLE: &str = "uk-scotland-single";
 
 /// The sample with id `id`.
 pub fn sample(id: &str) -> Option<&'static Sample> {
     SAMPLES.iter().find(|s| s.id == id)
+}
+
+/// The household of the sample with id `id`, read as the store reads a file.
+///
+/// # Errors
+/// No sample has that id in this build, or its built-in file does not read as a household.
+pub fn household_of(id: &str) -> Result<Household, OpError> {
+    let known = || SAMPLES.iter().map(|s| s.id).collect::<Vec<_>>().join(", ");
+    sample(id).ok_or_else(|| OpError::UnknownSample { sample: id.to_owned(), known: known() })?.household()
 }
 
 /// The flat sample household's id.
