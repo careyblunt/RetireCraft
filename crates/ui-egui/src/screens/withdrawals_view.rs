@@ -17,6 +17,7 @@ use super::fields::{
     reading_notices, required_text_field, series_chart, text_field_at,
 };
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
+use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, money};
 use crate::i18n::{tr, trf};
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
@@ -31,6 +32,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::measure;
 use retirecraft_money::Style;
 
 /// The key the chart's readout is kept under.
@@ -53,7 +55,7 @@ pub struct WithdrawalsScreen {
 }
 
 /// The control the focus goes to when a form opens or closes, or an item is removed (C9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Back {
     /// The first field of the phase form, just opened.
     PhaseForm,
@@ -65,6 +67,11 @@ enum Back {
     AddConversion,
     /// The policy's choice, once a phase is gone.
     Policy,
+    /// The choice that adds to the order of the phase with this id, once an entry of its order is gone.
+    Stack(String),
+    /// Once a conversion is gone: the add-a-conversion button, else the conversion form's first field, else the first
+    /// conversion's remove button, else the policy's choice.
+    Conversions,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes to.
@@ -79,6 +86,10 @@ struct Drawn {
     add_phase: Option<Id>,
     conversion_field: Option<Id>,
     add_conversion: Option<Id>,
+    /// Each phase's choice that adds to its order, by the phase's id.
+    stack_adds: Vec<(String, Id)>,
+    /// Each conversion's remove button, in order.
+    conversion_removes: Vec<Id>,
 }
 
 impl WithdrawalsScreen {
@@ -88,6 +99,7 @@ impl WithdrawalsScreen {
         self.model.refresh(shell);
         self.state.sync(self.model.revision());
         let ctx = ui.ctx().clone();
+        let current = shell.cash_flow_current();
         let mut shown = {
             let run = shell.cash_flow();
             if run.as_ref().is_some_and(|r| r.running()) {
@@ -96,19 +108,33 @@ impl WithdrawalsScreen {
             let run = run.map(|r| &*r);
             Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
                 let mut out = Drawn::default();
-                self.page(ui, run, &mut out);
+                self.page(ui, run, current, &mut out);
                 out
             })
         };
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // Taken after the real pass, never in a measuring run (#211, #212).
-        let back = self.focus_back.take().and_then(|back| match back {
-            Back::PhaseForm => drawn.phase_field,
-            Back::AddPhase => drawn.add_phase.or(drawn.policy),
-            Back::ConversionForm => drawn.conversion_field,
-            Back::AddConversion => drawn.add_conversion,
-            Back::Policy => drawn.policy,
-        });
+        // A measuring pass makes no focus requests and says nothing, so the focus to give and what to announce wait for
+        // a pass that does (#211, #212).
+        let measuring = measure::active(&ctx);
+        let back = if measuring {
+            None
+        } else {
+            self.focus_back.take().and_then(|back| match back {
+                Back::PhaseForm => drawn.phase_field,
+                Back::AddPhase => drawn.add_phase.or(drawn.policy),
+                Back::ConversionForm => drawn.conversion_field,
+                Back::AddConversion => drawn.add_conversion.or(drawn.conversion_field),
+                Back::Policy => drawn.policy,
+                Back::Stack(phase) => {
+                    drawn.stack_adds.iter().find(|(p, _)| *p == phase).map(|(_, id)| *id).or(drawn.policy)
+                }
+                Back::Conversions => drawn
+                    .add_conversion
+                    .or(drawn.conversion_field)
+                    .or(drawn.conversion_removes.first().copied())
+                    .or(drawn.policy),
+            })
+        };
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
@@ -119,7 +145,7 @@ impl WithdrawalsScreen {
                 WithdrawalsIntent::ClosePhase | WithdrawalsIntent::AddPhase => Some(Back::AddPhase),
                 WithdrawalsIntent::OpenConversion => Some(Back::ConversionForm),
                 WithdrawalsIntent::CloseConversion | WithdrawalsIntent::AddConversion => Some(Back::AddConversion),
-                WithdrawalsIntent::SetDrawdown(_) | WithdrawalsIntent::SetConversions(_) => removed,
+                WithdrawalsIntent::SetDrawdown(_) | WithdrawalsIntent::SetConversions(_) => removed.clone(),
                 _ => None,
             };
             self.model.apply(shell, intent);
@@ -131,14 +157,16 @@ impl WithdrawalsScreen {
                 Back::AddPhase => !phase_open,
                 Back::ConversionForm => conversion_open,
                 Back::AddConversion => !conversion_open,
-                Back::Policy => true,
+                Back::Policy | Back::Stack(_) | Back::Conversions => true,
             });
             if focus.is_some() {
                 self.focus_back = focus;
             }
         }
-        for text in self.model.take_said() {
-            announce(&ctx, &text, Politeness::Polite);
+        if !measuring {
+            for text in self.model.take_said() {
+                announce(&ctx, &text, Politeness::Polite);
+            }
         }
         if self.focus_back.is_some() {
             ctx.request_repaint();
@@ -146,7 +174,8 @@ impl WithdrawalsScreen {
         drawn.run_again.then_some(Intent::RerunCashFlow)
     }
 
-    fn page(&mut self, ui: &mut Ui, run: Option<&CashFlowRun>, out: &mut Drawn) {
+    /// The page. `current`: whether the run's result is of the household as it is now.
+    fn page(&mut self, ui: &mut Ui, run: Option<&CashFlowRun>, current: bool, out: &mut Drawn) {
         if let Some(reading) = self.model.reading() {
             reading_notices(ui, reading);
         }
@@ -172,7 +201,10 @@ impl WithdrawalsScreen {
         };
         let drawn = run.and_then(|run| run.landed().map(|landed| DrawnModel::of(landed, run)));
         self.policy(ui, &scenario.name, &scenario.drawdown, out);
-        self.conversions(ui, &scenario.name, &scenario.conversions, drawn.as_ref(), out);
+        // The run names a conversion it sets aside by its place in the list it read, so that is matched against the
+        // list shown only when the run is of the household as it is now (R15).
+        let numbered = drawn.as_ref().filter(|_| current);
+        self.conversions(ui, &scenario.name, &scenario.conversions, numbered, out);
         if let Some(run) = run {
             Text::new(tr("What the plan draws")).role(TypeRole::Heading).show(ui);
             out.run_again = run_status(ui, run);
@@ -209,7 +241,8 @@ impl WithdrawalsScreen {
             let next = if picked {
                 // A phased policy needs a phase from the plan's start: it starts with one that has no order yet.
                 DrawdownData::Phased(vec![PhaseData {
-                    id: new_id(tr("From the start of the plan"), &[]),
+                    // An id of its own, the same in every language: none is taken in a list of none.
+                    id: new_id("", &[]),
                     name: tr("From the start of the plan").to_owned(),
                     start: PhaseStartData::Boundary(Boundary::PlanStart),
                     rule: PhaseRuleData::Stack,
@@ -406,7 +439,9 @@ impl WithdrawalsScreen {
                         let mut next = phase.stack.clone();
                         next.remove(j);
                         out.intents.push(with(&next));
-                        out.removed = Some(Back::Policy);
+                        // The choice that adds to this phase's order is drawn below its entries, so the focus stays
+                        // in the phase.
+                        out.removed = Some(Back::Stack(phase.id.clone()));
                     }
                 });
             });
@@ -424,7 +459,6 @@ impl WithdrawalsScreen {
             .reading()
             .map(|r| r.household.accounts.iter().map(|a| a.kind.clone()).collect())
             .unwrap_or_default();
-        kinds.dedup();
         kinds.sort();
         kinds.dedup();
         sources.extend(kinds.into_iter().map(|kind| {
@@ -434,7 +468,11 @@ impl WithdrawalsScreen {
         sources.retain(|e| !matches!(e.value(), Some(Some(s)) if phase.stack.iter().any(|x| x.source == *s)));
         if sources.len() > 1 {
             let label = trf("Phase {n}: add to the order", &[("n", n)]);
-            if let Some(Some(source)) = choice(ui, &label, None, &sources) {
+            let (picked, id) = choice_at(ui, &label, None, &sources);
+            if let Some(id) = id {
+                out.stack_adds.push((phase.id.clone(), id));
+            }
+            if let Some(Some(source)) = picked {
                 let mut next = phase.stack.clone();
                 next.push(StackEntryData { source, floor: 0.0 });
                 out.intents.push(with(&next));
@@ -598,11 +636,12 @@ impl WithdrawalsScreen {
                 ))
                 .description(tr("Removes the conversion from this scenario. Undo puts it back."))
                 .show(ui);
+                out.conversion_removes.push(remove.response.id);
                 if remove.clicks > 0 {
                     let mut next = list.to_vec();
                     next.remove(i);
                     out.intents.push(WithdrawalsIntent::SetConversions(next));
-                    out.removed = Some(Back::AddConversion);
+                    out.removed = Some(Back::Conversions);
                 }
             });
         }
@@ -753,6 +792,21 @@ impl WithdrawalsScreen {
                 text.push_str(&trf("Converted in tax years {first} to {last}.", &[("first", first), ("last", last)]));
             }
             Text::new(text).show(ui);
+            // Each year's conversion and the tax it caused (§11.2), for the years that have one.
+            let rows: Vec<Vec<String>> = drawn
+                .years
+                .iter()
+                .filter(|y| y.converted != 0.0 || y.conversion_tax != 0.0)
+                .map(|y| vec![y.label.clone(), amount(y.converted), amount(y.conversion_tax)])
+                .collect();
+            if !rows.is_empty() {
+                let heading = trf("Conversions by tax year, {basis}", &[("basis", basis(drawn.real))]);
+                Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+                let headers =
+                    vec![tr("Tax year").to_owned(), tr("Converted").to_owned(), tr("Extra tax it caused").to_owned()];
+                let options = TableOptions { widths: Widths::Amounts, ..TableOptions::full_height() };
+                table(ui, &TableData { label: heading, headers, rows }, &options);
+            }
         }
     }
 }

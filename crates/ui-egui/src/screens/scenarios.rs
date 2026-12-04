@@ -208,11 +208,14 @@ pub struct ScenariosModel {
     said: Vec<String>,
     revision: u64,
     asked: u64,
+    /// In the what-if mode: the scenario the mode works on, the only one it lets be renamed or copied.
+    what_if_base: Option<String>,
 }
 
 impl ScenariosModel {
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
+        self.what_if_base = shell.what_if_base().map(str::to_owned);
         let now = stamp(shell);
         if now.is_none() || now == self.stamp {
             return;
@@ -364,6 +367,26 @@ impl ScenariosModel {
         self.reading.as_ref().and_then(|r| r.household.jurisdiction.region.as_deref())
     }
 
+    /// Whether scenario `id` can be renamed or copied now: in the what-if mode only the scenario the mode works on can,
+    /// since the mode holds edits of that scenario and the household alone.
+    pub fn can_rename_or_copy(&self, id: &str) -> bool {
+        self.what_if_base.as_deref().is_none_or(|base| base == id)
+    }
+
+    /// Whether a scenario can be deleted now: not in the what-if mode, which never holds a deletion.
+    pub fn can_delete(&self) -> bool {
+        self.what_if_base.is_none()
+    }
+
+    /// In the what-if mode, what the scenario actions it does not allow are, in words; `None` outside it.
+    pub fn what_if_limits(&self) -> Option<String> {
+        let base = self.what_if_base.as_deref()?;
+        Some(trf(
+            "What-if mode is on, so only {scenario} can be renamed or copied, and no scenario can be deleted. Keep or discard the what-if edits to do the rest.",
+            &[("scenario", &self.name_of(base))],
+        ))
+    }
+
     /// What the comparison is to ask for: every scenario, the current one first and the rest in the household's order;
     /// `None` with fewer than two.
     pub fn ask(&self) -> Option<CompareAsk> {
@@ -455,13 +478,11 @@ impl ScenariosModel {
                 CompareLine { label: result_name(key), cells, values, differs }
             })
             .collect();
-        let household = self.reading.as_ref().map(|r| &r.household);
-        let items: Vec<Option<&ScenarioItem>> = result
-            .scenarios
-            .iter()
-            .map(|r| household.and_then(|h| h.scenarios.iter().find(|s| s.id == r.scenario.id)))
-            .collect();
-        let assumptions = household.map(|h| assumption_lines(h, &items, &first)).unwrap_or_default();
+        // The assumptions are read from the household as the run read it, so both tables are of the same moment (R15).
+        let household = &landed.household;
+        let items: Vec<Option<&ScenarioItem>> =
+            result.scenarios.iter().map(|r| household.scenarios.iter().find(|s| s.id == r.scenario.id)).collect();
+        let assumptions = assumption_lines(household, &items, &first);
         let warnings = result
             .warnings
             .iter()
@@ -471,10 +492,10 @@ impl ScenariosModel {
                     .as_ref()
                     .and_then(|d| d.get("scenario"))
                     .and_then(serde_json::Value::as_str)
-                    .map(|id| self.name_of(id));
+                    .map(|id| household.scenarios.iter().find(|s| s.id == id).map_or(id, |s| s.name.as_str()));
                 let text = trf("{message} ({code})", &[("message", &tr_text(&w.message)), ("code", &w.code)]);
                 match scenario {
-                    Some(scenario) => trf("{scenario}: {text}", &[("scenario", &scenario), ("text", &text)]),
+                    Some(scenario) => trf("{scenario}: {text}", &[("scenario", scenario), ("text", &text)]),
                     None => text,
                 }
             })
@@ -492,6 +513,12 @@ impl ScenariosModel {
 
     fn act(&mut self, shell: &mut ShellModel, intent: ScenariosIntent) {
         match intent {
+            ScenariosIntent::OpenClone(from) if !self.can_rename_or_copy(&from) => {
+                self.refuse(self.what_if_limits().unwrap_or_default());
+            }
+            ScenariosIntent::Rename { id, .. } if !self.can_rename_or_copy(&id) => {
+                self.refuse(self.what_if_limits().unwrap_or_default());
+            }
             ScenariosIntent::OpenClone(from) => {
                 let name = trf("{scenario} (copy)", &[("scenario", &self.name_of(&from))]);
                 self.clone = Some(CloneDraft { from, name });
@@ -602,6 +629,10 @@ impl ScenariosModel {
     /// Previews the deletion of scenario `id` in the session the screen reads (the copy, in the what-if mode), so nothing
     /// changes until it is confirmed (C5).
     fn ask_delete(&mut self, id: &str) {
+        if let Some(limits) = self.what_if_limits() {
+            self.refuse(limits);
+            return;
+        }
         let Some(reading) = &self.reading else { return };
         let name = self.name_of(id);
         let request = Remove { household: &reading.household.id, id, confirm: false };
@@ -634,7 +665,7 @@ impl ScenariosModel {
     }
 
     /// Turns the shell's what-if mode on, if it is off, and reads the copy it shows: a slider's edit is held there.
-    /// Whether the mode is on.
+    /// Whether the mode is on. The shell announces the mode starting, so the screen does not say it again.
     fn turn_on_what_if(&mut self, shell: &mut ShellModel) -> bool {
         if !shell.what_if() {
             shell.apply(Intent::SetWhatIf(true));
@@ -642,7 +673,6 @@ impl ScenariosModel {
                 self.refuse(tr("The sliders need a scenario to work on: add one first.").to_owned());
                 return false;
             }
-            self.said.push(tr("What-if mode is on: the slider's change is held on a copy and not saved.").to_owned());
         }
         self.refresh(shell);
         true

@@ -10,9 +10,11 @@
 //! the held edits applied, as Cash flow does ([`super::common::read_household`]); the screen says so (C4).
 
 use super::common::{Reading, Replayed};
+use super::data::HouseholdData;
 use crate::i18n::{tr, trf, trn};
 use crate::projection::Failure;
 use crate::shell::results::{OpWarningOut, read};
+use crate::shell::warnings::ShellWarning;
 use retirecraft_ops::analysis::COMPARE;
 use retirecraft_ops::project::{FiguresOut, Method, Named, RunControl, TextOut};
 use retirecraft_ops::{OpError, Session};
@@ -137,6 +139,9 @@ pub struct Landed {
     pub result: CompareResult,
     /// In the what-if mode: how the copy took the held edits.
     pub what_if: Option<Replayed>,
+    /// The household as the run read it: the scenarios' assumptions and decisions are shown from it, so that they are
+    /// of the same moment as the results (R15).
+    pub household: HouseholdData,
 }
 
 /// A run on its own thread.
@@ -186,7 +191,7 @@ impl CompareRun {
         let total = if ask.paths { count.saturating_mul(retirecraft_ops::project::DEFAULT_PATHS) } else { 0 };
         let handle = std::thread::spawn(move || {
             let result = run(&reading.session, &household, &ask, &shared)?;
-            Ok(Landed { ask, result, what_if: reading.what_if })
+            Ok(Landed { ask, result, what_if: reading.what_if, household: reading.household })
         });
         self.job = Some(Job { handle, control, total });
     }
@@ -295,6 +300,26 @@ impl CompareRun {
         if let Some(job) = &self.job {
             job.control.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// The warnings of the last run that landed, for the shell's store (C8), each with the scenario it is from in its
+    /// data.
+    pub fn warnings(&self) -> Vec<ShellWarning> {
+        let Some(landed) = &self.landed else { return Vec::new() };
+        landed
+            .result
+            .warnings
+            .iter()
+            .map(|w| ShellWarning {
+                code: w.code.clone(),
+                issue: false,
+                tax_year: None,
+                person: w.person.clone(),
+                account: w.account.clone(),
+                path: None,
+                data: w.data.clone().unwrap_or_else(|| Value::String(w.message.clone())),
+            })
+            .collect()
     }
 }
 

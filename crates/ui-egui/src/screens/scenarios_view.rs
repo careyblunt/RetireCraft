@@ -4,10 +4,10 @@
 //! what the user does into [`ScenariosIntent`]s, which it hands to the model once the pass has drawn. It changes nothing
 //! itself.
 
-use super::compare::CompareRun;
+use super::compare::{CompareRun, Landed};
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, field_key, form, reading_notices, removal_question, required_text_field, text_field_at, what_if_notice,
+    Buffers, deletion_question, field_key, form, reading_notices, required_text_field, text_field_at, what_if_notice,
 };
 use super::scenarios::{
     Comparison, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent, ScenariosModel,
@@ -30,6 +30,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::measure;
 use craft::ui::value_drag::Slider;
 use retirecraft_money::Style;
 
@@ -61,6 +62,8 @@ enum Back {
     MoveForm,
     /// The add-a-move button.
     AddMove,
+    /// After a move is removed: the add-a-move button, or the move form's first field while the form is open.
+    Moves,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes to.
@@ -74,6 +77,9 @@ struct Drawn {
     move_field: Option<Id>,
     add_move: Option<Id>,
 }
+
+/// How much a comparison shown while a new one runs is dimmed.
+const DIMMED: f32 = 0.6;
 
 /// The key prefix of the clone form's field.
 const CLONE: &str = "+1";
@@ -102,20 +108,27 @@ impl ScenariosScreen {
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // Taken after the real pass, never in a measuring run (#211, #212).
+        // A measuring pass makes no focus requests and says nothing, so the focus to give and what to announce wait for
+        // a pass that does (#211, #212).
+        let measuring = measure::active(&ctx);
         let find = |list: &[(String, Id)], id: Option<&String>| {
             id.and_then(|id| list.iter().find(|(s, _)| s == id)).map(|(_, b)| *b)
         };
-        let back = self.focus_back.take().and_then(|back| match back {
-            Back::CloneForm => drawn.clone_field,
-            Back::Clone => find(&drawn.clone_buttons, self.opener.as_ref()),
-            Back::Delete => {
-                find(&drawn.delete_buttons, self.opener.as_ref()).or(drawn.clone_buttons.first().map(|(_, id)| *id))
-            }
-            Back::Neutral => drawn.clone_buttons.first().map(|(_, id)| *id),
-            Back::MoveForm => drawn.move_field,
-            Back::AddMove => drawn.add_move,
-        });
+        let first_clone = drawn.clone_buttons.first().map(|(_, id)| *id);
+        let back = if measuring {
+            None
+        } else {
+            self.focus_back.take().and_then(|back| match back {
+                Back::CloneForm => drawn.clone_field,
+                Back::Clone => find(&drawn.clone_buttons, self.opener.as_ref()),
+                Back::Delete => find(&drawn.delete_buttons, self.opener.as_ref()).or(first_clone),
+                Back::Neutral => first_clone,
+                Back::MoveForm => drawn.move_field,
+                Back::AddMove => drawn.add_move,
+                // A move removed: the add button, or while the form is open in its place, the form's first field.
+                Back::Moves => drawn.add_move.or(drawn.move_field),
+            })
+        };
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
@@ -129,9 +142,8 @@ impl ScenariosScreen {
                 ScenariosIntent::CancelDelete => Some(Back::Delete),
                 ScenariosIntent::ConfirmDelete => Some(Back::Neutral),
                 ScenariosIntent::OpenMove => Some(Back::MoveForm),
-                ScenariosIntent::CloseMove | ScenariosIntent::AddMove | ScenariosIntent::RemoveMove(_) => {
-                    Some(Back::AddMove)
-                }
+                ScenariosIntent::CloseMove | ScenariosIntent::AddMove => Some(Back::AddMove),
+                ScenariosIntent::RemoveMove(_) => Some(Back::Moves),
                 _ => None,
             };
             self.model.apply(shell, intent);
@@ -142,14 +154,16 @@ impl ScenariosScreen {
                 Back::Clone => !clone_open,
                 Back::MoveForm => move_open,
                 Back::AddMove => !move_open,
-                Back::Delete | Back::Neutral => true,
+                Back::Delete | Back::Neutral | Back::Moves => true,
             });
             if focus.is_some() {
                 self.focus_back = focus;
             }
         }
-        for text in self.model.take_said() {
-            announce(&ctx, &text, Politeness::Polite);
+        if !measuring {
+            for text in self.model.take_said() {
+                announce(&ctx, &text, Politeness::Polite);
+            }
         }
         if self.focus_back.is_some() {
             ctx.request_repaint();
@@ -175,7 +189,7 @@ impl ScenariosScreen {
         }
         self.list(ui, out);
         if let Some(removal) = self.model.removal().cloned() {
-            match removal_question(ui, &removal, tr("Delete the scenario")) {
+            match deletion_question(ui, &removal, tr("Delete the scenario")) {
                 Some(true) => out.intents.push(ScenariosIntent::ConfirmDelete),
                 Some(false) => out.intents.push(ScenariosIntent::CancelDelete),
                 None => {}
@@ -200,7 +214,13 @@ impl ScenariosScreen {
         if scenarios.is_empty() {
             Text::new(tr("The household has no scenarios.")).show(ui);
         }
+        // In the what-if mode the actions it would always refuse are turned off, and the screen says why (R15).
+        if let Some(limits) = self.model.what_if_limits() {
+            Notice::new(Tone::Info, limits).show(ui);
+        }
+        let can_delete = self.model.can_delete();
         for (id, name) in &scenarios {
+            let can_change = self.model.can_rename_or_copy(id);
             let buffers = &mut self.buffers;
             // Each scenario's controls are kept apart by its id, so two never share a widget.
             ui.push_id(id, |ui| {
@@ -211,12 +231,16 @@ impl ScenariosScreen {
                 };
                 Text::new(heading).role(TypeRole::BodyStrong).show(ui);
                 let label = trf("Name of {scenario}", &[("scenario", name)]);
-                if let Some(next) = required_text_field(ui, &label, buffers, &field_key(id, 1), name) {
+                let renamed = ui
+                    .add_enabled_ui(can_change, |ui| required_text_field(ui, &label, buffers, &field_key(id, 1), name))
+                    .inner;
+                if let Some(next) = renamed {
                     out.intents.push(ScenariosIntent::Rename { id: id.clone(), name: next });
                 }
                 Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                     let clone = Button::new(trf("Copy {scenario}…", &[("scenario", name)]))
                         .description(tr("Makes a new scenario with every decision of this one, under a name you give."))
+                        .enabled(can_change)
                         .show(ui);
                     out.clone_buttons.push((id.clone(), clone.response.id));
                     if clone.clicks > 0 {
@@ -224,6 +248,7 @@ impl ScenariosScreen {
                     }
                     let delete = Button::new(trf("Delete {scenario}…", &[("scenario", name)]))
                         .description(tr("Shows what deleting it would change, and asks before anything is deleted."))
+                        .enabled(can_delete)
                         .show(ui);
                     out.delete_buttons.push((id.clone(), delete.response.id));
                     if delete.clicks > 0 {
@@ -353,9 +378,11 @@ impl ScenariosScreen {
             let share = if total > 0 { f64::from(done) / f64::from(total) } else { 0.0 };
             Progress::new(share as f32).label(tr("Comparison progress")).show(ui);
             if run.landed().is_some() {
-                Text::new(tr("Updating: the comparison below is the last one, until the new run finishes."))
-                    .shade(Shade::Muted)
-                    .show(ui);
+                Text::new(tr(
+                    "Updating: both tables below, dimmed, are from the last run, until the new run finishes.",
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
             }
         }
         if let Some(failure) = run.failure() {
@@ -366,7 +393,7 @@ impl ScenariosScreen {
             if run.landed().is_some() {
                 text.push(' ');
                 text.push_str(tr(
-                    "The comparison below is from an earlier run, so it may not show the latest changes.",
+                    "Both tables below, the key results and the assumptions, are from an earlier run, so they may not show the latest changes.",
                 ));
             }
             Notice::new(Tone::Warn, text).show(ui);
@@ -374,7 +401,7 @@ impl ScenariosScreen {
         if run.cancelled() && !run.running() {
             let text = if run.landed().is_some() {
                 tr(
-                    "The run was cancelled. The comparison below is from an earlier run, so it may not show the latest changes.",
+                    "The run was cancelled. Both tables below, the key results and the assumptions, are from an earlier run, so they may not show the latest changes.",
                 )
             } else {
                 tr("The run was cancelled, so there is no comparison to show.")
@@ -385,6 +412,19 @@ impl ScenariosScreen {
         if let Some(replayed) = &landed.what_if {
             what_if_notice(ui, replayed);
         }
+        // While a new run goes, the last comparison stays shown, dimmed, under the line that says it is updating (C3).
+        let updating = run.running();
+        ui.scope(|ui| {
+            if updating {
+                ui.multiply_opacity(DIMMED);
+            }
+            self.landed_comparison(ui, landed);
+        });
+    }
+
+    /// A comparison that landed: its key results and the scenarios' assumptions and decisions, both as the run read the
+    /// household, so the two tables are of the same moment.
+    fn landed_comparison(&self, ui: &mut Ui, landed: &Landed) {
         let comparison = self.model.comparison(landed);
         let first = comparison.columns.first().cloned().unwrap_or_default();
         Text::new(trf(

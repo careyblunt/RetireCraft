@@ -255,6 +255,8 @@ struct CachedCashFlow {
     run: CashFlowRun,
     /// The run's count when its warnings were last read.
     seen: u64,
+    /// The generation the result shown is of; `None` before a result lands.
+    landed: Option<u64>,
 }
 
 /// The Scenarios screen's comparison, cached as the projection's run is: for one household, generation and ask.
@@ -266,6 +268,8 @@ struct CachedCompare {
     /// Whether it reads a what-if copy.
     what_if: bool,
     run: CompareRun,
+    /// The run's count when its warnings were last read.
+    seen: u64,
 }
 
 /// What the status bar shows (docs/07 §11.1), in words.
@@ -331,6 +335,22 @@ fn cash_flow_key(household: &str, scenario: &str, what_if: bool) -> String {
     let op = if what_if { what_if::NAME } else { analysis::EXPLAIN_YEAR };
     let run = View::CashFlow.key();
     format!("{op}/{run}/{household}/{scenario}")
+}
+
+/// The key the warnings of a household's comparison are kept under: its `compare` run, or in the what-if mode its run
+/// on the what-if copy, under `what_if`'s name so that ending the mode forgets them. One key for every scenario it
+/// compares: each warning says in its data which scenario it is from.
+fn compare_key(household: &str, what_if: bool) -> String {
+    let op = if what_if { what_if::NAME } else { analysis::COMPARE };
+    let run = View::Scenarios.key();
+    format!("{op}/{run}/{household}")
+}
+
+/// Whether a comparison's warning says what a run of its scenario already said: the same code, about the same person
+/// and account. The comparison's warnings carry no tax year and add the scenario to their data, so they are matched
+/// on what they share.
+fn said_before(warning: &ShellWarning, said: &[ShellWarning]) -> bool {
+    said.iter().any(|w| w.code == warning.code && w.person == warning.person && w.account == warning.account)
 }
 
 /// An operation's refusal or failure in words: the translated text with the stable code (C2).
@@ -451,7 +471,8 @@ impl ShellModel {
         let projection = self.current_run().and_then(|run| self.warnings.groups_of(&run));
         let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.groups_of(&run));
         let cash_flow = self.cash_flow_extra();
-        if projection.is_none() && uncertainty.is_none() && cash_flow.is_none() {
+        let compare = self.compare_extra();
+        if projection.is_none() && uncertainty.is_none() && cash_flow.is_none() && compare.is_none() {
             return None;
         }
         let mut groups: Vec<(String, Vec<&ShellWarning>)> =
@@ -464,19 +485,50 @@ impl ShellModel {
                 .into_iter()
                 .map(|(group, warnings)| (trf("Cash flow: {group}", &[("group", &group.title())]), warnings)),
         );
+        groups.extend(
+            grouped(compare.unwrap_or_default()).into_iter().map(|(group, warnings)| {
+                (trf("Scenarios side by side: {group}", &[("group", &group.title())]), warnings)
+            }),
+        );
         Some(groups)
     }
 
-    /// How many warnings and Issues the current scenario's latest runs have, the projection's, the Uncertainty run's and
-    /// those of the Cash flow run that the projection's do not have; `None` when none has run yet.
+    /// How many warnings and Issues the current scenario's latest runs have, the projection's, the Uncertainty run's,
+    /// those of the Cash flow run that the projection's do not have, and those of the comparison that no run of their
+    /// scenario has said; `None` when none has run yet.
     pub fn warning_count(&self) -> Option<usize> {
         let projection = self.current_run().and_then(|run| self.warnings.count_of(&run));
         let uncertainty = self.current_uncertainty_run().and_then(|run| self.warnings.count_of(&run));
         let cash_flow = self.cash_flow_extra().map(|extra| extra.len());
-        match (projection, uncertainty, cash_flow) {
-            (None, None, None) => None,
-            (p, u, c) => Some(p.unwrap_or_default() + u.unwrap_or_default() + c.unwrap_or_default()),
+        let compare = self.compare_extra().map(|extra| extra.len());
+        match (projection, uncertainty, cash_flow, compare) {
+            (None, None, None, None) => None,
+            (p, u, c, s) => {
+                Some(p.unwrap_or_default() + u.unwrap_or_default() + c.unwrap_or_default() + s.unwrap_or_default())
+            }
         }
+    }
+
+    /// The warnings of the open household's comparison in the current mode that no projection or Cash flow run of
+    /// their scenario has said: those are listed and counted once. `None` when the comparison has not run.
+    fn compare_extra(&self) -> Option<Vec<&ShellWarning>> {
+        let household = self.household()?;
+        let found = self.warnings.of(&compare_key(household, self.what_if()))?;
+        Some(found.iter().filter(|w| !self.said_by_runs(household, w, self.what_if())).collect())
+    }
+
+    /// Whether a run of the comparison warning's scenario, its projection or its Cash flow run, said it already.
+    fn said_by_runs(&self, household: &str, warning: &ShellWarning, what_if: bool) -> bool {
+        let Some(scenario) = warning.data.get("scenario").and_then(Value::as_str) else { return false };
+        [run_key(household, scenario, what_if), cash_flow_key(household, scenario, what_if)]
+            .iter()
+            .any(|key| said_before(warning, self.warnings.of(key).unwrap_or_default()))
+    }
+
+    /// Whether the Cash flow run's result is of the household as it is now: it landed, and nothing changed since its
+    /// run started. What the run numbers by its place in a list (a conversion set aside) matches that list only then.
+    pub fn cash_flow_current(&self) -> bool {
+        self.cash_flow.as_ref().is_some_and(|c| c.landed == Some(self.generation) && c.generation == self.generation)
     }
 
     /// The warnings of the current scenario's Cash flow run in the current mode that its projection's run does not
@@ -624,7 +676,8 @@ impl ShellModel {
                         old.run.cancel();
                     }
                     let run = CashFlowRun::new(reading, household.clone(), scenario.clone());
-                    *cached = Some(CachedCashFlow { household, scenario, generation, what_if, run, seen: 0 });
+                    *cached =
+                        Some(CachedCashFlow { household, scenario, generation, what_if, run, seen: 0, landed: None });
                 }
             }
         }
@@ -657,6 +710,7 @@ impl ShellModel {
                         ask: ask.clone(),
                         what_if,
                         run: CompareRun::new(household),
+                        seen: 0,
                     })
                 }
             };
@@ -673,17 +727,52 @@ impl ShellModel {
         self.compare.as_ref().map(|c| &c.run)
     }
 
-    /// Takes a comparison that has finished, whatever view is shown, and its announcement. A run started before a change
-    /// of the household, the edits or the mode is dropped unseen and unsaid; the screen asks again when next shown.
+    /// Takes a comparison that has finished, whatever view is shown, as [`ShellModel::poll_cash_flow`] does: its warnings
+    /// into the store under its own key (C8), a "N new warnings" toast for those no run of their scenario has said, and
+    /// its announcement, which says how many are new. A run started before a change of the household, the edits or the
+    /// mode is dropped unseen and unsaid, and its warnings are not counted; the screen asks again when next shown.
     fn poll_compare(&mut self) {
         let Some(cached) = &mut self.compare else { return };
         if cached.generation != self.generation {
             cached.run.discard();
+            for what_if in [false, true] {
+                self.warnings.remove(&compare_key(&cached.household, what_if));
+            }
             return;
         }
         cached.run.poll_job();
+        let mut new = 0;
+        if !cached.run.running() && cached.run.runs() != cached.seen {
+            cached.seen = cached.run.runs();
+            if let Some(what_if) = cached.run.landed().map(|landed| landed.what_if.is_some())
+                && cached.run.failure().is_none()
+                && !cached.run.cancelled()
+            {
+                let household = cached.household.clone();
+                let found = cached.run.warnings();
+                let key = compare_key(&household, what_if);
+                let before = self.warnings.of(&key).map(<[ShellWarning]>::to_vec).unwrap_or_default();
+                new =
+                    found.iter().filter(|w| !before.contains(w) && !self.said_by_runs(&household, w, what_if)).count();
+                self.warnings.put(&key, found);
+            }
+        }
+        let Some(cached) = &mut self.compare else { return };
         if let Some(text) = cached.run.take_announcement() {
+            let count = u64::try_from(new).unwrap_or(u64::MAX);
+            let text = if new > 0 {
+                trf(
+                    "{updated} {warnings}.",
+                    &[("updated", &text), ("warnings", &trn(count, "{n} new warning", "{n} new warnings"))],
+                )
+            } else {
+                text
+            };
             self.announcements.push(text);
+        }
+        if new > 0 {
+            let count = u64::try_from(new).unwrap_or(u64::MAX);
+            self.toast(trn(count, "{n} new warning", "{n} new warnings"), ToastKind::Warnings);
         }
     }
 
@@ -710,6 +799,10 @@ impl ShellModel {
             return;
         }
         cached.seen = cached.run.runs();
+        // A failed or cancelled run leaves the last result shown, which is of an earlier generation.
+        if cached.run.failure().is_none() && !cached.run.cancelled() && cached.run.landed().is_some() {
+            cached.landed = Some(cached.generation);
+        }
         let Some(what_if) = cached.run.landed().map(|landed| landed.what_if.is_some()) else { return };
         let found: Vec<ShellWarning> = cached.run.warnings().iter().map(ShellWarning::of_run).collect();
         let key = cash_flow_key(&cached.household, &cached.scenario, what_if);
