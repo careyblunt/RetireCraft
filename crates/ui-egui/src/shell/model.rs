@@ -310,6 +310,9 @@ pub struct ShellModel {
     cash_flow: Option<CachedCashFlow>,
     /// The Spending screen's run, made when Spending is first shown.
     spending: Option<CachedSpending>,
+    /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across
+    /// scenarios and never saved.
+    spending_settings: SpendingSettings,
 }
 
 /// The key the warnings of a household's scenario's projection are kept under: its `project` run, or its `what_if`
@@ -368,6 +371,7 @@ impl ShellModel {
             uncertainty: None,
             cash_flow: None,
             spending: None,
+            spending_settings: SpendingSettings::default(),
         }
     }
 
@@ -678,11 +682,10 @@ impl ShellModel {
                     c.run.rerun(reading);
                 }
                 cached => {
-                    let settings = cached.as_ref().map(|c| c.run.settings()).unwrap_or_default();
                     if let Some(old) = cached {
                         old.run.cancel();
                     }
-                    let run = SpendingRun::new(reading, household.clone(), scenario.clone(), settings);
+                    let run = SpendingRun::new(reading, household.clone(), scenario.clone(), self.spending_settings);
                     *cached = Some(CachedSpending { household, scenario, generation, what_if, run, seen: 0 });
                 }
             }
@@ -692,8 +695,11 @@ impl ShellModel {
 
     /// Runs the Spending screen's run again at `settings`, over the household as it is now: they are the run's
     /// settings, not the household's, so nothing is saved or journalled. Settings equal to those in use change nothing.
+    /// Set before the screen is first shown, they are the first run's: no run starts at other settings first.
     pub fn set_spending_settings(&mut self, settings: SpendingSettings) {
-        if self.spending().is_none_or(|run| run.settings() == settings) {
+        self.spending_settings = settings;
+        // No run yet: the first, when the screen asks for it, runs at these.
+        if self.spending.is_none() || self.spending().is_none_or(|run| run.settings() == settings) {
             return;
         }
         let reading = read_household(self);

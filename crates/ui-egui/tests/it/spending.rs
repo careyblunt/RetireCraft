@@ -1,10 +1,10 @@
 //! The Spending screen on the England UK sample: its view model run headless (docs/07 §11.7 C11), the typed results it
 //! reads (C2), its run in the shell (C3, C4, C8), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell, window};
+use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell};
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers};
+use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
@@ -14,7 +14,7 @@ use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, SpendingClas
 use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
 use retirecraft_ui::shell::results::read;
-use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use retirecraft_ui::uncertainty::MonteCarloOut;
 use serde_json::json;
 use std::cell::RefCell;
@@ -51,6 +51,23 @@ fn quick_shell() -> Got<(tempfile::TempDir, ShellModel)> {
     let (dir, mut shell) = uk_shell()?;
     shell.set_spending_settings(Settings { paths: Some(PATHS), ..Settings::default() });
     Ok((dir, shell))
+}
+
+/// The UK shell showing Spending in a 1280×720 window, its run asking for few paths from the first: no run at the
+/// default settings starts and competes with the tests' runs for the machine.
+fn spending_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut model) = quick_shell()?;
+    model.apply(Intent::Show(View::Spending));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    Ok((dir, fixture, shell))
+}
+
+/// Whether the shell's Spending run has landed and none is going.
+fn landed(model: &mut ShellModel) -> bool {
+    model.spending().is_some_and(|r| r.landed().is_some() && !r.running())
 }
 
 /// The shell's Spending run, finished.
@@ -371,9 +388,16 @@ fn a_finished_run_is_taken_without_the_screen_and_one_started_before_an_edit_is_
 
 #[test]
 fn a_cancelled_first_run_says_so_and_run_again_brings_the_results() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Spending)?;
-    shell.borrow_mut().model.set_spending_settings(Settings { paths: Some(PATHS), ..Settings::default() });
-    shell.borrow_mut().model.apply(Intent::CancelRun);
+    // The first run is cancelled as soon as it starts, before any frame is drawn.
+    let (dir, mut model) = quick_shell()?;
+    model.apply(Intent::Show(View::Spending));
+    assert!(model.spending().is_some_and(|r| r.running()), "the first run starts");
+    model.apply(Intent::CancelRun);
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let _dir = dir;
     let settled = drawn_until(&mut window, &shell, |m| m.spending().is_some_and(|r| !r.running()));
     assert!(settled, "the cancelled run settles");
     let cancelled = shell.borrow_mut().model.spending().is_some_and(|r| r.cancelled() && r.landed().is_none());
@@ -385,9 +409,7 @@ fn a_cancelled_first_run_says_so_and_run_again_brings_the_results() -> Got<()> {
     let reached = tab_to(&mut window, "Run again");
     assert!(focused_name(&window).starts_with("Run again"), "Tab reaches Run again: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(2);
-    let landed =
-        drawn_until(&mut window, &shell, |m| m.spending().is_some_and(|r| r.landed().is_some() && !r.running()));
-    assert!(landed, "Run again starts a run that lands");
+    assert!(drawn_until(&mut window, &shell, landed), "Run again starts a run that lands");
     window.idle(2);
     assert!(!window.texts().iter().any(|t| t.text == notice), "the notice goes once the run lands");
     Ok(())
@@ -416,11 +438,8 @@ fn shared_names(mut names: Vec<String>) -> Vec<String> {
 
 #[test]
 fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_them() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Spending)?;
-    shell.borrow_mut().model.set_spending_settings(Settings { paths: Some(PATHS), ..Settings::default() });
-    let landed =
-        drawn_until(&mut window, &shell, |m| m.spending().is_some_and(|r| r.landed().is_some() && !r.running()));
-    assert!(landed, "the run lands");
+    let (_dir, mut window, shell) = spending_window()?;
+    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
     window.idle(4);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
@@ -446,27 +465,35 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
 
 #[test]
 fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Spending)?;
+    let (_dir, mut window, shell) = spending_window()?;
     // A second expense, so one is left after the removal.
     {
         let mut shell = shell.borrow_mut();
         let mut model = screen(&mut shell.model);
         add_discretionary(&mut model, &mut shell.model, "Hobbies", 2_000.0);
     }
+    // The run the expense started lands first, so the page no longer changes under the keyboard.
+    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
     window.idle(4);
     let reached = tab_to(&mut window, "Living costs");
     assert!(focused_name(&window).starts_with("Living costs"), "Tab reaches the expense: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(3);
     let reached = tab_to(&mut window, "Remove the expense");
     assert!(focused_name(&window).starts_with("Remove the expense"), "Tab reaches Remove: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    window.key(Key::Enter, Modifiers::NONE).idle(1);
+    let asked = wait_until(RUN_TIMEOUT, || window.idle(1).by_label("Keep it").is_some());
+    assert!(asked, "the question is asked");
     let remove = window.by_label("Remove");
-    assert!(remove.is_some(), "the question is asked");
     if let Some(remove) = remove {
-        window.click(&remove).idle(4);
+        window.click(&remove).idle(1);
     }
-    let gone = shell.borrow_mut().model.household().is_some() && window.by_label("Living costs").is_none();
+    // The removal is taken, the page drawn without it and the run it started landed, before the focus is read.
+    let gone = wait_until(RUN_TIMEOUT, || {
+        window.idle(1);
+        landed(&mut shell.borrow_mut().model) && window.by_label("Living costs").is_none()
+    });
     assert!(gone, "the expense is removed");
+    window.idle(4);
     assert!(focused_name(&window).starts_with("Add an expense"), "after Remove: {}", focused_name(&window));
     Ok(())
 }
