@@ -1,10 +1,12 @@
 //! RetireCraft development tasks.
 //!
 //! `cargo xtask ci` runs every check a pull request must pass: rustfmt, clippy with
-//! `-D warnings`, the tests and `cargo deny check`. Later M0 and M1 issues add the attribution
-//! check, the i18n scan and the neutrality scan to it (docs/07 §14.1).
+//! `-D warnings`, the tests, `cargo deny check` and the `strings` scan for stray spaces in string literals.
+//! Later M0 and M1 issues add the attribution check, the i18n scan and the neutrality scan to it (docs/07 §14.1).
 //!
 //! Adapted from CashCraft's `xtask/src/main.rs` (MIT OR Apache-2.0, used under MIT; ATTRIBUTION.md).
+
+mod strings;
 
 use std::error::Error;
 use std::path::Path;
@@ -49,9 +51,12 @@ fn run(step: &Step) -> bool {
 
 /// Runs every step, even after a failure, so one run reports every broken check.
 fn ci() -> bool {
-    let failed: Vec<&str> = CI.iter().filter(|step| !run(step)).map(|step| step.name).collect();
+    let mut failed: Vec<&str> = CI.iter().filter(|step| !run(step)).map(|step| step.name).collect();
+    if !strings::run(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..")) {
+        failed.push("strings");
+    }
     if failed.is_empty() {
-        println!("ci: all {} checks passed", CI.len());
+        println!("ci: all {} checks passed", CI.len() + 1);
         true
     } else {
         eprintln!("ci: failed: {}", failed.join(", "));
@@ -255,6 +260,7 @@ fn main() -> ExitCode {
     let task = words.next().unwrap_or_default();
     let ok = match task.as_str() {
         "ci" => ci(),
+        "strings" => strings::run(&Path::new(env!("CARGO_MANIFEST_DIR")).join("..")),
         "icons" => match icons() {
             Ok(()) => true,
             Err(e) => {
@@ -270,7 +276,7 @@ fn main() -> ExitCode {
             }
         },
         _ => {
-            eprintln!("usage: cargo xtask ci | icons | bench [--json] [--quick] [--threads N]");
+            eprintln!("usage: cargo xtask ci | strings | icons | bench [--json] [--quick] [--threads N]");
             false
         }
     };
