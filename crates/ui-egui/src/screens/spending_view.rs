@@ -4,7 +4,7 @@
 //!
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
-use super::common::boundary_words;
+use super::common::{Names, boundary_words};
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, number_field, reading_notices,
@@ -445,7 +445,7 @@ impl SpendingScreen {
         .show(ui);
         if draft.kind == RuleKind::Guardrail && draft.measure == MeasureKind::WithdrawalRate {
             let stops = match &draft.until {
-                Some(until) => boundary_words(until, &self.model.names()),
+                Some(until) => boundary_words(until, &Names::with_people(self.model.names())),
                 None => tr("never: it applies to the end of the plan").to_owned(),
             };
             Text::new(trf("The rule stops applying: {when}.", &[("when", &stops)])).show(ui);

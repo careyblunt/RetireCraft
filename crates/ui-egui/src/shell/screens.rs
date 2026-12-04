@@ -191,8 +191,9 @@ impl View {
         Destination::ALL.into_iter().find(|destination| destination.views().contains(&self))
     }
 
-    /// Whether the view is built: Start; Overview; Uncertainty; Cash flow; the Tax year inspector; Accounts; Home and
-    /// debts; Income; and Spending. Every other view says that it is not built yet (AGENTS.md rule 15).
+    /// Whether the view is built: Start; Overview; Uncertainty; Cash flow; the Tax year inspector; Timeline; Events;
+    /// Accounts; Home and debts; Income; and Spending. Every other view says that it is not built yet (AGENTS.md rule
+    /// 15).
     pub fn built(self) -> bool {
         matches!(
             self,
@@ -201,6 +202,8 @@ impl View {
                 | View::Uncertainty
                 | View::CashFlow
                 | View::TaxYear
+                | View::Timeline
+                | View::Events
                 | View::Accounts
                 | View::HomeAndDebts
                 | View::Income

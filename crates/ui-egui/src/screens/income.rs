@@ -8,7 +8,7 @@
 //! names no country's benefit.
 
 use super::common::{
-    Dated, DatedRow, Outcome, PendingRemoval, Reading, Stamp, boundary_words, commit, new_id, people_names,
+    Dated, DatedRow, Names, Outcome, PendingRemoval, Reading, Stamp, boundary_words, commit, new_id, people_names,
     read_household, scenario_names, stamp, warning_text,
 };
 use super::data::{
@@ -491,7 +491,7 @@ impl IncomeModel {
     /// timeline gives one.
     fn anchor(&self, boundary: &Boundary) -> Option<Anchor> {
         let Some(Ok(timeline)) = &self.timeline else { return None };
-        let words = boundary_words(boundary, &self.names());
+        let words = boundary_words(boundary, &Names::with_people(self.names()));
         let entry = |wanted: &TimelineItem| timeline.entries.iter().find(|e| &e.item == wanted).map(|e| e.when);
         let at = |month: Month| Anchor {
             time: time(month),
