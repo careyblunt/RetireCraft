@@ -32,7 +32,7 @@ fn every_built_in_figure_carries_its_own_citation() {
 #[test]
 fn a_changed_figure_round_trips_and_marks_the_timeline_edited() {
     let pack = UkPack::new();
-    let text = r#"{ "years": { "2026": { "revision": 1, "personal_allowance": 13000 } } }"#;
+    let text = r#"{ "years": { "2026": { "revisions": { "personal_allowance": 1 }, "personal_allowance": 13000 } } }"#;
     let (timeline, warnings) = figures_timeline(pack.figures(), &overrides(&pack, text)).unwrap();
     assert!(timeline.edited);
     assert!(warnings.is_empty(), "made against the current revision: {warnings:?}");
@@ -49,7 +49,9 @@ fn a_changed_figure_round_trips_and_marks_the_timeline_edited() {
 fn a_change_to_the_built_in_value_is_no_edit() {
     let pack = UkPack::new();
     let built = figures(&pack).known[&BUILT_IN_YEAR].data.0["basic_rate_limit"].clone();
-    let text = format!(r#"{{ "years": {{ "2026": {{ "revision": 1, "basic_rate_limit": {built} }} }} }}"#);
+    let text = format!(
+        r#"{{ "years": {{ "2026": {{ "revisions": {{ "basic_rate_limit": 1 }}, "basic_rate_limit": {built} }} }} }}"#
+    );
     let (timeline, _) = figures_timeline(pack.figures(), &overrides(&pack, &text)).unwrap();
     assert!(!timeline.edited);
 }
@@ -57,7 +59,8 @@ fn a_change_to_the_built_in_value_is_no_edit() {
 #[test]
 fn a_change_against_another_revision_keeps_the_user_s_value_with_both_in_a_warning() {
     let pack = UkPack::new();
-    let text = r#"{ "years": { "2026": { "revision": 0, "isa_subscription_limit": 25000 } } }"#;
+    let text =
+        r#"{ "years": { "2026": { "revisions": { "isa_subscription_limit": 0 }, "isa_subscription_limit": 25000 } } }"#;
     let (timeline, warnings) = figures_timeline(pack.figures(), &overrides(&pack, text)).unwrap();
     assert_eq!(
         timeline.known[&BUILT_IN_YEAR].data.0.get("isa_subscription_limit").and_then(Value::as_f64),
@@ -72,10 +75,23 @@ fn a_change_against_another_revision_keeps_the_user_s_value_with_both_in_a_warni
 fn a_bad_figures_file_is_refused_with_paths() {
     let pack = UkPack::new();
     let cases = [
-        (r#"{ "years": { "2026": { "revision": 1, "no_such_figure": 1 } } }"#, "years.2026.no_such_figure"),
-        (r#"{ "years": { "2026": { "revision": 1, "basic_rate": 1.5 } } }"#, "years.2026.basic_rate"),
-        (r#"{ "years": { "2026": { "personal_allowance": 1 } } }"#, "years.2026.revision"),
-        (r#"{ "years": { "x": { "revision": 1 } } }"#, "years.x"),
+        (
+            r#"{ "years": { "2026": { "revisions": { "no_such_figure": 1 }, "no_such_figure": 1 } } }"#,
+            "years.2026.no_such_figure",
+        ),
+        (
+            r#"{ "years": { "2026": { "revisions": { "basic_rate": 1 }, "basic_rate": 1.5 } } }"#,
+            "years.2026.basic_rate",
+        ),
+        (r#"{ "years": { "2026": { "personal_allowance": 1 } } }"#, "years.2026.revisions"),
+        // Every changed figure has a whole-number revision, and no other figure has one (#118).
+        (r#"{ "years": { "2026": { "revisions": {}, "basic_rate": 0.2 } } }"#, "years.2026.revisions.basic_rate"),
+        (r#"{ "years": { "2026": { "revisions": { "basic_rate": 1 } } } }"#, "years.2026.revisions.basic_rate"),
+        (
+            r#"{ "years": { "2026": { "revisions": { "basic_rate": 1.5 }, "basic_rate": 0.2 } } }"#,
+            "years.2026.revisions.basic_rate",
+        ),
+        (r#"{ "years": { "x": { "revisions": {} } } }"#, "years.x"),
         (r#"{ "years": {}, "extra": 1 }"#, "extra"),
     ];
     for (text, path) in cases {
@@ -83,7 +99,7 @@ fn a_bad_figures_file_is_refused_with_paths() {
         assert!(issues.iter().any(|i| i.path == path && i.code.starts_with("uk.")), "{text}: {issues:?}");
     }
     // A year with no built-in figures is never invented (docs/07 §6.4).
-    let later = overrides(&pack, r#"{ "years": { "2027": { "revision": 1, "basic_rate": 0.2 } } }"#);
+    let later = overrides(&pack, r#"{ "years": { "2027": { "revisions": { "basic_rate": 1 }, "basic_rate": 0.2 } } }"#);
     let issues = figures_timeline(pack.figures(), &later).unwrap_err();
     assert!(issues.iter().any(|i| i.code == "figures_year_unknown"));
 }
@@ -127,12 +143,12 @@ fn a_scenario_that_holds_the_freeze_holds_only_what_the_law_indexes() {
 #[test]
 fn the_higher_rate_limit_follows_an_edited_personal_allowance_and_is_not_edited_itself() {
     let pack = UkPack::new();
-    let text = r#"{ "years": { "2026": { "revision": 1, "personal_allowance": 13000 } } }"#;
+    let text = r#"{ "years": { "2026": { "revisions": { "personal_allowance": 1 }, "personal_allowance": 13000 } } }"#;
     let (timeline, _) = figures_timeline(pack.figures(), &overrides(&pack, text)).unwrap();
     let edited = Book::new(&timeline, |_| 1.0, false, 2026).unwrap();
     let built = book(false);
     assert!(edited.get(2026, "higher_rate_limit") > built.get(2026, "higher_rate_limit"));
-    let text = r#"{ "years": { "2026": { "revision": 1, "higher_rate_limit": 130000 } } }"#;
+    let text = r#"{ "years": { "2026": { "revisions": { "higher_rate_limit": 1 }, "higher_rate_limit": 130000 } } }"#;
     let issues = pack.figures().parse_overrides(text).unwrap_err();
     assert!(issues.iter().any(|i| i.code == "uk.derived_figure"), "{issues:?}");
 }
@@ -237,7 +253,7 @@ fn over_any_price_path_the_indexed_amounts_never_decrease() {
 fn with_one_raised(pack: &UkPack, input: &str, id: &str) -> Option<f64> {
     let own = figures(pack).known.get(&BUILT_IN_YEAR)?.data.0.get(input)?.as_f64()?;
     let text = format!(
-        r#"{{ "years": {{ "{BUILT_IN_YEAR}": {{ "revision": {REVISION}, "{input}": {} }} }} }}"#,
+        r#"{{ "years": {{ "{BUILT_IN_YEAR}": {{ "revisions": {{ "{input}": {REVISION} }}, "{input}": {} }} }} }}"#,
         own + 1_000.0
     );
     let (timeline, _) = figures_timeline(pack.figures(), &overrides(pack, &text)).ok()?;

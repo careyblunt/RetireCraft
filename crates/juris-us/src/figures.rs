@@ -677,8 +677,42 @@ impl UsFigures {
     }
 }
 
-/// One year's changes in a user's file: the revision they were made against and each figure changed.
-type Changes = (u32, Vec<(&'static FigureSpec, FigureVal)>);
+/// One year's changes in a user's file: each figure changed, with its value and the built-in
+/// revision it was changed against (#118).
+type Changes = Vec<(&'static FigureSpec, FigureVal, u32)>;
+
+/// The built-in revision each figure of a year was changed against (§8.2, #118): `revisions` names
+/// every figure the year changes, and no other.
+fn read_revisions(map: &Map<String, Value>, path: &str, issues: &mut Vec<Issue>) -> BTreeMap<String, u32> {
+    let at = child(path, "revisions");
+    let mut out = BTreeMap::new();
+    let entries = match map.get("revisions") {
+        None => {
+            issues.push(issue("missing_field", &at, "Missing field `revisions`".to_owned()));
+            return out;
+        }
+        Some(Value::Object(entries)) => entries,
+        Some(_) => {
+            issues.push(issue("wrong_type", &at, "`revisions` must be a set of named figures".to_owned()));
+            return out;
+        }
+    };
+    for (id, revision) in entries {
+        let here = child(&at, id);
+        if id == "revisions" || !map.contains_key(id) {
+            let message = format!("`revisions` names `{id}`, which this year does not change");
+            issues.push(issue("unknown_field", &here, message));
+        } else if let Some(r) = revision.as_u64().and_then(|r| u32::try_from(r).ok()) {
+            out.insert(id.clone(), r);
+        } else {
+            issues.push(issue("wrong_type", &here, format!("The revision of `{id}` must be a whole number")));
+        }
+    }
+    for id in map.keys().filter(|k| k.as_str() != "revisions" && !entries.contains_key(k.as_str())) {
+        issues.push(issue("missing_field", &child(&at, id), format!("Missing the revision of `{id}`")));
+    }
+    out
+}
 
 /// Reads one year's changes from a user's file, found at `path`.
 fn read_changes(data: &PackData, path: &str) -> Result<Changes, Vec<Issue>> {
@@ -686,36 +720,23 @@ fn read_changes(data: &PackData, path: &str) -> Result<Changes, Vec<Issue>> {
     let Some(map) = data.0.as_object() else {
         return Err(vec![issue("not_an_object", path, "Expected a set of named figures".to_owned())]);
     };
-    let revision = match map.get("revision") {
-        None => {
-            issues.push(issue("missing_field", &child(path, "revision"), "Missing field `revision`".to_owned()));
-            None
-        }
-        Some(v) => match v.as_u64().and_then(|n| u32::try_from(n).ok()) {
-            Some(r) => Some(r),
-            None => {
-                let at = child(path, "revision");
-                issues.push(issue("wrong_type", &at, "`revision` must be a whole number".to_owned()));
-                None
-            }
-        },
-    };
+    let revisions = read_revisions(map, path, &mut issues);
     let mut changes = Vec::new();
-    for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "revision") {
+    for (key, value) in map.iter().filter(|(k, _)| k.as_str() != "revisions") {
         let at = child(path, key);
         match spec(key) {
             None => issues.push(issue("unknown_figure", &at, format!("Unknown figure `{key}`"))),
             Some(spec) => {
-                if let Some(v) = read_figure(spec, value, &at, &mut issues) {
-                    changes.push((spec, v));
+                // A missing or malformed revision is already an issue.
+                if let Some(v) = read_figure(spec, value, &at, &mut issues)
+                    && let Some(r) = revisions.get(key)
+                {
+                    changes.push((spec, v, *r));
                 }
             }
         }
     }
-    match revision {
-        Some(r) if issues.is_empty() => Ok((r, changes)),
-        _ => Err(issues),
-    }
+    if issues.is_empty() { Ok(changes) } else { Err(issues) }
 }
 
 /// A figure's value as it is written in the figures.
@@ -747,9 +768,10 @@ impl FiguresSource for UsFigures {
         &self.scheduled
     }
 
-    /// Reads `{"years": {"2026": {"revision": 1, "standard_deduction_single": 16500}}}`: each year
-    /// names the built-in revision it was changed from and the figures changed, by the names in
-    /// [`FIGURES`] (docs/07 §8.2).
+    /// Reads `{"years": {"2026": {"revisions": {"standard_deduction_single": 4},
+    /// "standard_deduction_single": 16500}}}`: each year names the figures changed, by the names in
+    /// [`FIGURES`], and in `revisions` the built-in revision each was changed from (docs/07 §8.2,
+    /// #118).
     fn parse_overrides(&self, text: &str) -> Result<FigureOverrides, Vec<Issue>> {
         let root: Value = serde_json::from_str(text)
             .map_err(|e| vec![issue("figures_syntax", "", format!("The figures file is not valid JSON: {e}"))])?;
@@ -785,14 +807,14 @@ impl FiguresSource for UsFigures {
     }
 
     /// The built-in year with the user's figures in place of its own. A figure the user set to its
-    /// built-in value keeps the built-in JSON, so `edited` stays false for it. A change made
-    /// against another revision keeps the user's value with a `us.figures_revised` warning that
-    /// carries both values (docs/07 §8.2).
+    /// built-in value keeps the built-in JSON, so `edited` stays false for it. A figure changed
+    /// against another revision keeps the user's value with a `us.figures_revised` warning for that
+    /// figure that carries both values (docs/07 §8.2, #118).
     fn apply_overrides(&self, built: &Figures, changes: &PackData) -> Result<(Figures, Vec<Warning>), Vec<Issue>> {
         let path = format!("years.{}", built.tax_year);
         let own = YearFigures::parse(&built.data, "figures");
         let change = read_changes(changes, &path);
-        let (own, (revision, changes)) = match (own, change) {
+        let (own, changes) = match (own, change) {
             (Ok(own), Ok(change)) => (own, change),
             (own, change) => {
                 return Err(own.err().into_iter().flatten().chain(change.err().into_iter().flatten()).collect());
@@ -800,7 +822,7 @@ impl FiguresSource for UsFigures {
         };
         let mut data = built.data.0.as_object().cloned().unwrap_or_else(Map::new);
         let mut warnings = Vec::new();
-        for (spec, value) in changes {
+        for (spec, value, revision) in changes {
             if own.values.get(spec.name) == Some(&value) {
                 continue;
             }

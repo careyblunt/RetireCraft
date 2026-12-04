@@ -42,8 +42,9 @@ fn damaged_pack_data_is_read_or_refused_never_a_panic() {
 #[test]
 fn damaged_figures_files_are_read_or_refused_never_a_panic() {
     let seeds = [
-        r#"{ "years": { "2026": { "revision": 1, "personal_allowance": 13000, "basic_rate": 0.2 } } }"#,
-        r#"{ "years": { "2026": { "revision": 0, "normal_minimum_pension_age": 57.5, "bogus": true } } }"#,
+        r#"{ "years": { "2026": { "revisions": { "personal_allowance": 1, "basic_rate": 0 },
+            "personal_allowance": 13000, "basic_rate": 0.2 } } }"#,
+        r#"{ "years": { "2026": { "revisions": { "bogus": 0.5 }, "normal_minimum_pension_age": 57.5, "bogus": true } } }"#,
     ];
     let pack = std::sync::Arc::new(UkPack::new());
     for seed in seeds {
