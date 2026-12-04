@@ -88,6 +88,21 @@ pub fn s44(section: &str) -> Citation {
     cite("26 U.S.C. §223 (S44)", section, "https://www.law.cornell.edu/uscode/text/26/223", PART_2_READ)
 }
 
+/// S47: 26 U.S.C. §86, taxation of Social Security benefits.
+pub fn s47(section: &str) -> Citation {
+    cite("26 U.S.C. §86 (S47)", section, "https://www.law.cornell.edu/uscode/text/26/86", PART_2_READ)
+}
+
+/// S48: 26 U.S.C. §121, the exclusion of gain on selling a main home.
+pub fn s48(section: &str) -> Citation {
+    cite("26 U.S.C. §121 (S48)", section, "https://www.law.cornell.edu/uscode/text/26/121", PART_2_READ)
+}
+
+/// S49: 26 U.S.C. §1211(b), the limit on capital losses.
+pub fn s49(section: &str) -> Citation {
+    cite("26 U.S.C. §1211 (S49)", section, "https://www.law.cornell.edu/uscode/text/26/1211", PART_2_READ)
+}
+
 /// S56: 42 U.S.C. §416(l), retirement age.
 pub fn s56(section: &str) -> Citation {
     cite("42 U.S.C. §416 (S56)", section, "https://www.law.cornell.edu/uscode/text/42/416", PART_2_READ)

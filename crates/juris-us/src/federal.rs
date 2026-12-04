@@ -21,10 +21,10 @@
 //! where the worksheet and the schedule cross), checked against the tax at each candidate.
 
 use crate::figures::{
-    AGE_ADDITION_MARRIED, AGE_ADDITION_UNMARRIED, BRACKETS_JOINT, BRACKETS_SINGLE, GAINS_FIFTEEN_TOP_JOINT,
-    GAINS_FIFTEEN_TOP_SINGLE, GAINS_ZERO_TOP_JOINT, GAINS_ZERO_TOP_SINGLE, NIIT_RATE, NIIT_THRESHOLD_JOINT,
-    NIIT_THRESHOLD_SINGLE, SENIOR_DEDUCTION, SENIOR_PHASEOUT_JOINT, SENIOR_PHASEOUT_RATE, SENIOR_PHASEOUT_SINGLE,
-    STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE, YearFigures,
+    AGE_ADDITION_MARRIED, AGE_ADDITION_UNMARRIED, BRACKETS_JOINT, BRACKETS_SINGLE, CAPITAL_LOSS_LIMIT,
+    GAINS_FIFTEEN_TOP_JOINT, GAINS_FIFTEEN_TOP_SINGLE, GAINS_ZERO_TOP_JOINT, GAINS_ZERO_TOP_SINGLE, NIIT_RATE,
+    NIIT_THRESHOLD_JOINT, NIIT_THRESHOLD_SINGLE, SENIOR_DEDUCTION, SENIOR_PHASEOUT_JOINT, SENIOR_PHASEOUT_RATE,
+    SENIOR_PHASEOUT_SINGLE, STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE, YearFigures,
 };
 use crate::rules::FilingStatus;
 use crate::social_security::{self, FIRST_TIER_RATE, SECOND_TIER_RATE};
@@ -37,16 +37,6 @@ pub const GAINS_RATE_TOP: f64 = 0.20;
 /// The §72(t) additional tax: 10% of the part of an early distribution included in income (us.md
 /// §4.3 [S12 §72(t)(1)]). A rate the statute fixes, so it is not a figure that indexes.
 pub const EARLY_DISTRIBUTION_RATE: f64 = 0.10;
-/// The most of a net capital loss allowed against other income in a year (us.md §3.8 step 4,
-/// §13.1 [S49 §1211(b)]); fixed in the statute.
-pub const CAPITAL_LOSS_LIMIT: f64 = 3_000.0;
-/// The most gain on selling a main home that is left out of income, for one person (us.md §13.2
-/// [S48 §121(b)(1)]); fixed in the statute.
-pub const HOME_EXCLUSION_SINGLE: f64 = 250_000.0;
-/// The most on a joint return, or for a surviving spouse who sells within 2 years of the death
-/// (us.md §13.2 [S48 §121(b)(2), (b)(4)]); fixed in the statute.
-pub const HOME_EXCLUSION_JOINT: f64 = 500_000.0;
-
 /// One year's figures for one return: the status's own, scaled by the period's share of the year
 /// for a stub (us.md §3.8 "Stub period", docs/07 §7.7). Rates are never scaled.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +61,9 @@ pub struct ReturnFigures {
     pub niit_rate: f64,
     /// The NIIT threshold (§3.7).
     pub niit_threshold: f64,
+    /// The most of a net capital loss that counts against other income (§13.1 [S49 §1211(b)]); fixed
+    /// in the statute, so a stub year does not scale it.
+    pub loss_limit: f64,
     /// The base amount for Social Security (§12.7), fixed in the statute; scaled for a stub year
     /// like the brackets and the standard deduction (§3.8 "Stub period").
     pub benefits_base: f64,
@@ -105,7 +98,7 @@ impl ReturnFigures {
                 NIIT_THRESHOLD_SINGLE,
             ),
         };
-        let (benefits_base, benefits_adjusted_base) = social_security::base_amounts(status);
+        let (benefits_base, benefits_adjusted_base) = social_security::base_amounts(year, status);
         Self {
             brackets: year.brackets(brackets).iter().map(|(over, rate)| (over * share, *rate)).collect(),
             standard: year.get(standard) * share,
@@ -117,6 +110,7 @@ impl ReturnFigures {
             fifteen_top: year.get(fifteen) * share,
             niit_rate: year.get(NIIT_RATE),
             niit_threshold: year.get(niit) * share,
+            loss_limit: year.get(CAPITAL_LOSS_LIMIT),
             benefits_base: benefits_base * share,
             benefits_adjusted_base: benefits_adjusted_base * share,
         }
@@ -213,15 +207,15 @@ pub struct Computed {
 /// AGI without Social Security, *M* (us.md §3.8 step 3, §12.7 [S47 §86(b)(2)]), with `extra` more
 /// ordinary income: a net capital loss counts only to $3,000 (§13.1 [S49 §1211(b)]). The model has
 /// no tax-exempt interest to add (§12.7, §10).
-fn modified_agi(income: &ReturnIncome, extra: f64) -> f64 {
-    income.ordinary + extra + income.dividends + income.gains.max(-CAPITAL_LOSS_LIMIT)
+fn modified_agi(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
+    income.ordinary + extra + income.dividends + income.gains.max(-fig.loss_limit)
 }
 
 /// The taxable part of the benefits (us.md §3.8 step 3, §12.7).
 fn taxable_benefits(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
     social_security::taxable_benefits(
         income.benefits,
-        modified_agi(income, extra),
+        modified_agi(fig, income, extra),
         fig.benefits_base,
         fig.benefits_adjusted_base,
     )
@@ -229,7 +223,7 @@ fn taxable_benefits(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f
 
 /// The adjusted gross income (us.md §3.8 step 4) with `extra` more ordinary income.
 fn agi(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> f64 {
-    modified_agi(income, extra) + taxable_benefits(fig, income, extra)
+    modified_agi(fig, income, extra) + taxable_benefits(fig, income, extra)
 }
 
 /// The deduction for seniors at `magi` (us.md §3.6 [S8 §151(d)(5)(C)(iii)(I); S29 lines 37–43]):
@@ -250,7 +244,7 @@ pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Comput
     // Steps 1–4, with step 3's taxable Social Security. MAGI is AGI: the model has none of the
     // exclusions either MAGI adds back (§3.6, §3.7, §9 Q35).
     let taxable_benefits = taxable_benefits(fig, income, extra);
-    let agi = modified_agi(income, extra) + taxable_benefits;
+    let agi = modified_agi(fig, income, extra) + taxable_benefits;
     // Step 5 (§3.4 [S7 §63(c)(1), (f)]).
     let standard = fig.standard + f64::from(income.aged) * fig.age_addition;
     // Step 6 (§3.6).
@@ -313,11 +307,11 @@ pub fn compute(fig: &ReturnFigures, income: &ReturnIncome, extra: f64) -> Comput
 /// plus the loss allowed against other income plus the seniors deduction, a deduction under §151
 /// (§9 Q24). `income.gains` holds the year's gains netted with the loss brought in, so a year with
 /// a net gain carries nothing.
-pub fn carry_forward(computed: &Computed, income: &ReturnIncome) -> f64 {
+pub fn carry_forward(fig: &ReturnFigures, computed: &Computed, income: &ReturnIncome) -> f64 {
     let net_loss = (-income.gains).max(0.0);
-    let allowed = net_loss.min(CAPITAL_LOSS_LIMIT);
+    let allowed = net_loss.min(fig.loss_limit);
     let adjusted_taxable = computed.unfloored + allowed + computed.senior;
-    (net_loss - CAPITAL_LOSS_LIMIT.min(adjusted_taxable.max(0.0))).max(0.0)
+    (net_loss - fig.loss_limit.min(adjusted_taxable.max(0.0))).max(0.0)
 }
 
 /// Slopes closer than this are the same rate.
@@ -379,7 +373,7 @@ fn turning_points(fig: &ReturnFigures, income: &ReturnIncome) -> Vec<f64> {
     // and stops rising at base + *B*; the second starts at the adjusted base and stops at the cap,
     // 85% of *B*.
     if income.benefits > 0.0 {
-        let provisional = modified_agi(income, 0.0) + FIRST_TIER_RATE * income.benefits;
+        let provisional = modified_agi(fig, income, 0.0) + FIRST_TIER_RATE * income.benefits;
         let (base, adjusted) = (fig.benefits_base, fig.benefits_adjusted_base);
         let first_capped = (FIRST_TIER_RATE * income.benefits).min(FIRST_TIER_RATE * (adjusted - base));
         let cap = adjusted + (SECOND_TIER_RATE * income.benefits - first_capped) / SECOND_TIER_RATE;

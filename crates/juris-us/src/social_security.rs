@@ -21,6 +21,7 @@ use retirecraft_core::model::stream::{
 use retirecraft_core::{Character, Date, Issue, Warning, YearMonth};
 use serde_json::json;
 
+use crate::figures::{SS_ADJUSTED_BASE_JOINT, SS_ADJUSTED_BASE_SINGLE, SS_BASE_JOINT, SS_BASE_SINGLE, YearFigures};
 use crate::kinds::{self, BENEFIT_AT_FRA, CLAIM_MONTH, COLA_RATE, IN_PAYMENT, SOCIAL_SECURITY};
 use crate::milestones::{full_retirement_age, social_security_earliest};
 use crate::rules::{FilingStatus, warning};
@@ -76,15 +77,6 @@ pub const SURVIVOR_REDUCTION_AT_60: f64 = 0.285;
 /// benefit and 82½% of their PIA (us.md §12.6 [S54 §402(e)(2)(D)]).
 pub const WIDOW_LIMIT_SHARE: f64 = 0.825;
 
-/// The base amount for a single return (us.md §12.7 [S47 §86(c)(1)(A)]). Fixed in the statute,
-/// not indexed.
-pub const BASE_SINGLE: f64 = 25_000.0;
-/// The adjusted base amount for a single return (us.md §12.7 [S47 §86(c)(2)(A)]).
-pub const ADJUSTED_BASE_SINGLE: f64 = 34_000.0;
-/// The base amount for a joint return (us.md §12.7 [S47 §86(c)(1)(B)]).
-pub const BASE_JOINT: f64 = 32_000.0;
-/// The adjusted base amount for a joint return (us.md §12.7 [S47 §86(c)(2)(B)]).
-pub const ADJUSTED_BASE_JOINT: f64 = 44_000.0;
 /// The share of benefits, and of provisional income over the base, in the first tier (us.md §12.7
 /// [S47 §86(a)(1)]).
 pub const FIRST_TIER_RATE: f64 = 0.5;
@@ -93,10 +85,11 @@ pub const FIRST_TIER_RATE: f64 = 0.5;
 pub const SECOND_TIER_RATE: f64 = 0.85;
 
 /// The base and adjusted base amounts for a return (us.md §12.7).
-pub fn base_amounts(status: FilingStatus) -> (f64, f64) {
+/// Fixed in the statute [S47 §86(c)], so they are the year's figures, not indexed.
+pub fn base_amounts(year: &YearFigures, status: FilingStatus) -> (f64, f64) {
     match status {
-        FilingStatus::Single => (BASE_SINGLE, ADJUSTED_BASE_SINGLE),
-        FilingStatus::MarriedFilingJointly => (BASE_JOINT, ADJUSTED_BASE_JOINT),
+        FilingStatus::Single => (year.get(SS_BASE_SINGLE), year.get(SS_ADJUSTED_BASE_SINGLE)),
+        FilingStatus::MarriedFilingJointly => (year.get(SS_BASE_JOINT), year.get(SS_ADJUSTED_BASE_JOINT)),
     }
 }
 

@@ -35,8 +35,11 @@ pub const BUILT_IN_YEARS: [i32; 1] = [2026];
 
 /// The revision of the built-in 2026 year (R4). Raised to correct an error or to add figures, with a
 /// release note: 2 adds the state figures of #83 (us.md §17); 3 adds those of Pennsylvania, Illinois,
-/// Georgia, North Carolina, New Jersey and Virginia (§17.6, §17.7, §17.10, §17.11, §17.13, §17.14).
-pub const REVISION_2026: u32 = 3;
+/// Georgia, North Carolina, New Jersey and Virginia (§17.6, §17.7, §17.10, §17.11, §17.13, §17.14);
+/// 4 adds the amounts the statute fixes: the §121 exclusions, the §1211(b) capital-loss limit, the
+/// §86 base and adjusted base amounts and the §219(g)(2)(B) phase-out floor (§11.4, §12.7, §13.1,
+/// §13.2).
+pub const REVISION_2026: u32 = 4;
 
 /// How a figure is carried into a year past the last known one (§6.4).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +127,26 @@ pub const NIIT_THRESHOLD_JOINT: &str = "niit_threshold_joint";
 /// The NIIT threshold, single (us.md §3.7).
 pub const NIIT_THRESHOLD_SINGLE: &str = "niit_threshold_single";
 
+/// The most gain on selling a main home that is left out of income, for one person (us.md §13.2
+/// [S48 §121(b)(1)]).
+pub const HOME_EXCLUSION_SINGLE: &str = "home_exclusion_single";
+/// The most on a joint return, or for a surviving spouse who sells within 2 years of the death
+/// (us.md §13.2 [S48 §121(b)(2), (b)(4)]).
+pub const HOME_EXCLUSION_JOINT: &str = "home_exclusion_joint";
+/// The most of a net capital loss allowed against other income in a year (us.md §3.8 step 4, §13.1
+/// [S49 §1211(b)]).
+pub const CAPITAL_LOSS_LIMIT: &str = "capital_loss_limit";
+/// The Social Security base amount, single (us.md §12.7 [S47 §86(c)(1)(A)]).
+pub const SS_BASE_SINGLE: &str = "ss_base_single";
+/// The Social Security adjusted base amount, single (us.md §12.7 [S47 §86(c)(2)(A)]).
+pub const SS_ADJUSTED_BASE_SINGLE: &str = "ss_adjusted_base_single";
+/// The Social Security base amount, joint (us.md §12.7 [S47 §86(c)(1)(B)]).
+pub const SS_BASE_JOINT: &str = "ss_base_joint";
+/// The Social Security adjusted base amount, joint (us.md §12.7 [S47 §86(c)(2)(B)]).
+pub const SS_ADJUSTED_BASE_JOINT: &str = "ss_adjusted_base_joint";
+/// The least an IRA phase-out leaves unless it reaches zero (us.md §11.4 [S42 §219(g)(2)(B)]).
+pub const IRA_PHASEOUT_FLOOR: &str = "ira_phaseout_floor";
+
 /// Every figure, with how it carries into later years. Each row cites the us.md section that sets
 /// its step; where a step was not read, it is unrounded until the Verifier confirms it (§9 Q20).
 pub const FIGURES: &[FigureSpec] = &[
@@ -151,6 +174,16 @@ pub const FIGURES: &[FigureSpec] = &[
     rate(NIIT_RATE),
     amount(NIIT_THRESHOLD_JOINT, Indexing::Fixed),
     amount(NIIT_THRESHOLD_SINGLE, Indexing::Fixed),
+    // §12.7, §13.1, §13.2, §11.4: amounts the statute fixes, never indexed [S47 §86(c); S48 §121(b);
+    // S49 §1211(b); S42 §219(g)(2)(B)].
+    amount(HOME_EXCLUSION_SINGLE, Indexing::Fixed),
+    amount(HOME_EXCLUSION_JOINT, Indexing::Fixed),
+    amount(CAPITAL_LOSS_LIMIT, Indexing::Fixed),
+    amount(SS_BASE_SINGLE, Indexing::Fixed),
+    amount(SS_ADJUSTED_BASE_SINGLE, Indexing::Fixed),
+    amount(SS_BASE_JOINT, Indexing::Fixed),
+    amount(SS_ADJUSTED_BASE_JOINT, Indexing::Fixed),
+    amount(IRA_PHASEOUT_FLOOR, Indexing::Fixed),
     // §11.1: plan limits. Their rounding steps were not read (§19, §9 Q20).
     amount("elective_deferral_limit", Indexing::Unrounded),
     amount("deferral_limit_457b", Indexing::Unrounded),
@@ -252,6 +285,15 @@ fn data_2026() -> Value {
         (NIIT_RATE, json!(0.038)),
         (NIIT_THRESHOLD_JOINT, json!(250_000.0)),
         (NIIT_THRESHOLD_SINGLE, json!(200_000.0)),
+        // us.md §12.7 [S47 §86(c)], §13.2 [S48 §121(b)], §13.1 [S49 §1211(b)], §11.4 [S42 §219(g)(2)(B)].
+        (HOME_EXCLUSION_SINGLE, json!(250_000.0)),
+        (HOME_EXCLUSION_JOINT, json!(500_000.0)),
+        (CAPITAL_LOSS_LIMIT, json!(3_000.0)),
+        (SS_BASE_SINGLE, json!(25_000.0)),
+        (SS_ADJUSTED_BASE_SINGLE, json!(34_000.0)),
+        (SS_BASE_JOINT, json!(32_000.0)),
+        (SS_ADJUSTED_BASE_JOINT, json!(44_000.0)),
+        (IRA_PHASEOUT_FLOOR, json!(200.0)),
         // us.md §11.1 [S34].
         ("elective_deferral_limit", json!(24_500.0)),
         ("deferral_limit_457b", json!(24_500.0)),
@@ -304,7 +346,11 @@ fn sources_2026() -> Vec<Citation> {
         sources::s34("2026 limits"),
         sources::s36("§2.01"),
         sources::s40("§414(v)(7)(E)"),
+        sources::s42("§219(g)(2)(B)"),
         sources::s44("§223(b)(3)"),
+        sources::s47("§86(c)"),
+        sources::s48("§121(b)"),
+        sources::s49("§1211(b)"),
     ];
     sources.extend(state_figures::sources_2026());
     sources

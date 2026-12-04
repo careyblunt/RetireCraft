@@ -19,6 +19,8 @@ mod social_security;
 #[cfg(test)]
 mod state;
 #[cfg(test)]
+mod statutory_figures;
+#[cfg(test)]
 mod support;
 #[cfg(test)]
 mod tax;
