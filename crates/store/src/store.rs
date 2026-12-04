@@ -125,26 +125,87 @@ impl Store {
         let path = self.household_path(id)?;
         let bytes =
             read_capped(&path)?.ok_or_else(|| StoreError::NotFound { id: id.to_owned(), path: path.clone() })?;
-        let text = std::str::from_utf8(&bytes).map_err(|_| StoreError::Parse {
-            path: path.clone(),
-            yaml_path: ".".to_owned(),
-            line: None,
-            column: None,
-            message: "the file is not UTF-8 text".to_owned(),
-        })?;
-        let decoded = format::decode(text, &path)?;
-        if decoded.household.id != id {
-            return Err(StoreError::Invalid(vec![Issue {
-                code: "store.id_mismatch".to_owned(),
-                path: "id".to_owned(),
-                message: format!(
-                    "the household's id {:?} is not its file name {id:?}; rename the file or fix the id",
-                    decoded.household.id
-                ),
-                citation: None,
-            }]));
+        decode_household(&bytes, &path, id)
+    }
+
+    /// The hash of a household's file as its bytes are, without reading them as a household: what [`Store::trash`] and
+    /// [`Store::save_checked`] compare against, so a file that does not decode can still be moved to the trash or
+    /// written over. Read with the household reader's guards (a link, a device or a file over the cap is refused).
+    pub fn file_hash(&self, id: &str) -> Result<FileHash, StoreError> {
+        let path = self.household_path(id)?;
+        let bytes =
+            read_capped(&path)?.ok_or_else(|| StoreError::NotFound { id: id.to_owned(), path: path.clone() })?;
+        Ok(FileHash::of(&bytes))
+    }
+
+    /// The snapshots of a household, oldest first, each as its sequence number and the time it was taken in
+    /// milliseconds since 1970-01-01 UTC, as its file name gives them (`None` when the name has no time). Two can share
+    /// a number when the folder is synced from two machines; the time tells them apart for [`Store::load_snapshot`].
+    pub fn snapshot_list(&self, id: &str) -> Result<Vec<(u64, Option<u64>)>, StoreError> {
+        check_id(id)?;
+        Ok(self.snapshots(id)?.into_iter().map(|(sequence, path)| (sequence, snapshot_millis(&path))).collect())
+    }
+
+    /// Reads the snapshot `sequence` of household `id` as [`Store::load`] reads its file: migrated in memory when older,
+    /// refused when newer or when its `id` is not `id`. With `saved_ms`, only a snapshot of that number taken at that
+    /// time; without, the first of that number. `None` when there is no such snapshot. The hash is the snapshot's own.
+    pub fn load_snapshot(&self, id: &str, sequence: u64, saved_ms: Option<u64>) -> Result<Option<Loaded>, StoreError> {
+        check_id(id)?;
+        let found = self
+            .snapshots(id)?
+            .into_iter()
+            .find(|(s, path)| *s == sequence && (saved_ms.is_none() || snapshot_millis(path) == saved_ms));
+        let Some((_, path)) = found else { return Ok(None) };
+        // A snapshot removed since the folder was listed is no longer one.
+        let Some(bytes) = read_capped(&path)? else { return Ok(None) };
+        decode_household(&bytes, &path, id).map(Some)
+    }
+
+    /// Moves a household's snapshots, `.history/<id>/`, into `.trash/` beside its file, `trashed` (what
+    /// [`Store::trash`] gave): `<id>-<milliseconds>.yaml` gets `<id>-<milliseconds>.history/`, so the pair share one
+    /// time. A household made later under the same id starts with none. `None` when it has none. A link or a file in the
+    /// folder's place is refused and left where it is.
+    pub fn trash_history(&self, id: &str, trashed: &Path) -> Result<Option<PathBuf>, StoreError> {
+        check_id(id)?;
+        let dir = self.history_dir(id);
+        if !self.history_exists(id)? {
+            return Ok(None);
         }
-        Ok(Loaded { household: decoded.household, hash: FileHash::of(&bytes), migrated_from: decoded.migrated_from })
+        let trash = self.root.join(".trash");
+        ensure_dir(&trash)?;
+        let stem = trashed
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map_or_else(|| format!("{id}-{}", now_millis()), str::to_owned);
+        let target = trash.join(format!("{stem}.history"));
+        plain_file_or_absent(&target)?;
+        fs::rename(&dir, &target).map_err(|e| StoreError::io(&dir, e))?;
+        Ok(Some(target))
+    }
+
+    /// Whether `.history/<id>/` is there: snapshots left by a household of that id, which a household made under it
+    /// would take as its own. A link or a file in the folder's place is refused.
+    pub fn history_exists(&self, id: &str) -> Result<bool, StoreError> {
+        check_id(id)?;
+        let dir = self.history_dir(id);
+        match fs::symlink_metadata(&dir) {
+            Ok(meta) if guard::is_link(&meta) || !meta.is_dir() => Err(StoreError::NotRegular { path: dir }),
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StoreError::io(dir, e)),
+        }
+    }
+
+    /// Whether the household `id` has a file, from its metadata, without reading it. A link, a folder or a device in
+    /// its place is refused.
+    pub fn file_exists(&self, id: &str) -> Result<bool, StoreError> {
+        let path = self.household_path(id)?;
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if guard::is_link(&meta) || !meta.is_file() => Err(StoreError::NotRegular { path }),
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(StoreError::io(path, e)),
+        }
     }
 
     /// [`Store::save_checked`] with no checks.
@@ -216,7 +277,8 @@ impl Store {
         Ok(Saved { hash: new_hash, written: true, warnings })
     }
 
-    /// Moves a household to `.trash/`, with the same change detection as a save. Its history stays.
+    /// Moves a household to `.trash/`, with the same change detection as a save. Its history stays; [`Store::trash_history`]
+    /// moves it.
     pub fn trash(&self, id: &str, base: &FileHash) -> Result<PathBuf, StoreError> {
         let path = self.household_path(id)?;
         let households = self.households_dir();
@@ -423,6 +485,37 @@ pub fn check_id(id: &str) -> Result<(), StoreError> {
             && (id.starts_with("com") || id.starts_with("lpt"))
             && id.ends_with(|c: char| c.is_ascii_digit());
     if ok_first && ok_rest && id.len() <= 64 && !device { Ok(()) } else { Err(StoreError::BadId(id.to_owned())) }
+}
+
+/// The time in a snapshot's name, `<sequence>-<milliseconds>.yaml`, if it has one.
+fn snapshot_millis(path: &Path) -> Option<u64> {
+    path.file_name()?.to_str()?.strip_suffix(".yaml")?.split('-').nth(1)?.parse::<u64>().ok()
+}
+
+/// A household file's bytes, read from `path`, as the household `id`: refused when it is not UTF-8, does not decode, is
+/// newer than this build, or names another id (a copied file would otherwise be saved over the household it was copied
+/// from).
+fn decode_household(bytes: &[u8], path: &Path, id: &str) -> Result<Loaded, StoreError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| StoreError::Parse {
+        path: path.to_path_buf(),
+        yaml_path: ".".to_owned(),
+        line: None,
+        column: None,
+        message: "the file is not UTF-8 text".to_owned(),
+    })?;
+    let decoded = format::decode(text, path)?;
+    if decoded.household.id != id {
+        return Err(StoreError::Invalid(vec![Issue {
+            code: "store.id_mismatch".to_owned(),
+            path: "id".to_owned(),
+            message: format!(
+                "the household's id {:?} is not its file name {id:?}; rename the file or fix the id",
+                decoded.household.id
+            ),
+            citation: None,
+        }]));
+    }
+    Ok(Loaded { household: decoded.household, hash: FileHash::of(bytes), migrated_from: decoded.migrated_from })
 }
 
 /// Reads a regular file, at most [`MAX_FILE_BYTES`]; `None` if it does not exist. The file is opened once and the

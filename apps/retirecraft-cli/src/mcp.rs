@@ -5,7 +5,8 @@
 //!   result is the operation's JSON, and an error carries the stable code. Text is English whatever the app's language
 //!   (§9.4, R14): MCP is English by specification, so nothing here goes through the translation system.
 //! - **One session.** The server holds one ops `Session` for as long as it runs, as the desktop app does (§9.1), so
-//!   `undo` and `redo` work across calls, and a change reaches the data folder only through the `save` tool. The CLI
+//!   `undo` and `redo` work across calls, and a change reaches the data folder only through the `save` tool, except
+//!   for the household operations that write a file at once ([`WRITES_AT_ONCE`]). The CLI
 //!   saves at the end of each run because each run is its own session; a server that saved after every call would
 //!   leave nothing for `undo` to replay. Changes not saved when the server stops are lost, and it says so on stderr.
 //! - **Descriptions (R17).** The tools that return projected results carry the advice-guard sentence of §9.4, and
@@ -53,6 +54,9 @@ pub const PROJECTING: &[&str] = &[
 /// The tools that change nothing, neither the session nor a file, for the client's `readOnlyHint`. A tool not named
 /// here is reported as one that may change something.
 const READ_ONLY: &[&str] = &[
+    "list_households",
+    "get_household",
+    "list_snapshots",
     "project",
     "explain_year",
     "monte_carlo",
@@ -90,6 +94,11 @@ const TOKEN_NOTE: &str = "The preview also carries a `preview_token`: calling ag
 
 /// The tools that change figures, so a change to figures can be named when the server stops with it unsaved.
 const FIGURES_TOOLS: &[&str] = &["set_figures", "reset_figures"];
+
+/// The tools that write the data folder at once rather than change the session (§9.2 Households): they do not wait for
+/// `save`, so they don't carry [`UNSAVED_NOTE`].
+const WRITES_AT_ONCE: &[&str] =
+    &["create_household", "create_sample", "duplicate_household", "delete_household", "restore_snapshot"];
 
 /// What every tool that changes the session adds: the server saves only when asked.
 const UNSAVED_NOTE: &str = "The change is kept in this server's session until the `save` tool is called.";
@@ -322,7 +331,7 @@ fn definition(op: &retirecraft_ops::Op) -> Value {
         add(if op.description.contains("Destructive") { TOKEN_NOTE } else { DESTRUCTIVE_NOTE });
     }
     // `save` writes; `set_figures`' own text already says it is kept until saved.
-    let saves_later = !read_only && name != retirecraft_ops::history::SAVE;
+    let saves_later = !read_only && name != retirecraft_ops::history::SAVE && !WRITES_AT_ONCE.contains(&name);
     if saves_later && !op.description.to_lowercase().contains("until saved") {
         add(UNSAVED_NOTE);
     }
@@ -390,10 +399,12 @@ impl Tools for RetireTools {
             "RetireCraft's MCP server: every operation of the app is a tool, and its results and errors are what \
              `retirecraft-cli call` gives. {ADVICE_GUARD} The server keeps one session while it runs: a change stays \
              in memory, `undo` and `redo` work across calls, and nothing is written to the data folder until the \
-             `save` tool is called; changes not saved are lost when the server stops. Households are named by id, \
-             never by path. Destructive tools preview first and change nothing without `confirm: true` or the \
-             preview's `preview_token`: ask the user before applying one. File access is confined, and a write root \
-             can also be read: {}. A relative path is taken from the first write root. Text is in English.",
+             `save` tool is called, except by the tools that say they write at once (creating, duplicating and \
+             deleting a household, and restoring a snapshot); changes not saved are lost when the server stops. \
+             Households are named by id, never by path. Destructive tools preview first and change nothing without \
+             `confirm: true` or the preview's `preview_token`: ask the user before applying one. File access is \
+             confined, and a write root can also be read: {}. A relative path is taken from the first write root. \
+             Text is in English.",
             self.confined.describe()
         )
     }
