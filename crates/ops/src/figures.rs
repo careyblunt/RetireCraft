@@ -216,10 +216,11 @@ fn without(file: Option<&Value>, year_key: &str, ids: Option<&[String]>) -> (Opt
     };
     let doomed: Vec<String> =
         year.keys().filter(|k| *k != REVISIONS && ids.is_none_or(|ids| ids.contains(k))).cloned().collect();
-    // A figure cleared loses its revision too; the others keep theirs (#118).
+    // A figure cleared loses its revision too, as does a revision left for a named figure the year no longer changes;
+    // the others keep theirs (#118).
     let revisions = year.get_mut(REVISIONS).and_then(Value::as_object_mut);
     if let Some(revisions) = revisions {
-        doomed.iter().for_each(|k| {
+        doomed.iter().chain(ids.into_iter().flatten()).for_each(|k| {
             revisions.remove(k);
         });
     }

@@ -82,7 +82,7 @@ fn only_a_figure_changed_against_an_older_revision_is_warned_about() {
         r#"{{ "years": {{ "2026": {{
             "revisions": {{ "{NIIT_THRESHOLD_JOINT}": {}, "{STANDARD_DEDUCTION_SINGLE}": {REVISION_2026} }},
             "{NIIT_THRESHOLD_JOINT}": {}, "{STANDARD_DEDUCTION_SINGLE}": {} }} }} }}"#,
-        REVISION_2026 - 1,
+        REVISION_2026.checked_sub(1).expect("the built-in year has a revision before it"),
         built_in().get(NIIT_THRESHOLD_JOINT) + 1.0,
         built_in().get(STANDARD_DEDUCTION_SINGLE) + 1.0
     );

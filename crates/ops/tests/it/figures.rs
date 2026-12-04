@@ -457,7 +457,8 @@ fn an_edit_to_one_figure_keeps_the_revised_warning_on_another_changed_against_an
     let (year, [(a, a_built_in), (b, b_built_in)]) = two_uk_amounts();
     let built = pack("uk").unwrap().figures().built_in(year).unwrap().revision;
     // Figure A was changed against a revision before the built-in one.
-    let older = json!({"years": {year.to_string(): {"revisions": {a: built - 1}, a: a_built_in + 1.0}}});
+    let before = built.checked_sub(1).expect("the built-in year has a revision before it");
+    let older = json!({"years": {year.to_string(): {"revisions": {a: before}, a: a_built_in + 1.0}}});
     store.save_figures("uk", year, Some(&older)).unwrap();
     let session = Session::new(store);
     let check = |s: &Session| call(s, "check_figures", json!({"pack": "uk"})).unwrap();

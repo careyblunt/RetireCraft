@@ -156,14 +156,28 @@ pub fn decode_figures(text: &str, file: &Path) -> Result<String, StoreError> {
 /// Brings a version 1 figures file to version 2 (#118). Version 1 gave each year one `revision`, the built-in revision
 /// all of its changes were made against; version 2 gives each changed figure its own, in `revisions`. Every figure of a
 /// version 1 year gets the year's revision. It knows no pack's figures: every key of a year but `revision` is a
-/// figure. A year without a `revision`, or that is not a set of named fields, is left as it is for the pack to refuse.
+/// figure.
+///
+/// Only a number is copied to each figure, so the output stays within a small multiple of the input: a long string
+/// `revision` copied once per key could grow an 8 MiB file to far more memory than there is. A year whose `revision`
+/// is not a number, that already has `revisions`, or that is not a set of named fields is left as it is for the pack
+/// to refuse. A year with no `revision` gets an empty `revisions`, so the pack names each figure that lacks one.
 fn figures_v1_to_v2(json: &mut serde_json::Value) {
     let Some(years) = json.get_mut("years").and_then(serde_json::Value::as_object_mut) else { return };
     for year in years.values_mut() {
         let Some(year) = year.as_object_mut() else { continue };
-        let Some(revision) = year.remove("revision") else { continue };
-        let revisions: serde_json::Map<String, serde_json::Value> =
-            year.keys().map(|id| (id.clone(), revision.clone())).collect();
+        if year.contains_key("revisions") {
+            continue;
+        }
+        let revisions: serde_json::Map<String, serde_json::Value> = match year.get("revision") {
+            None => serde_json::Map::new(),
+            Some(revision) if revision.is_number() => {
+                let revision = revision.clone();
+                year.remove("revision");
+                year.keys().map(|id| (id.clone(), revision.clone())).collect()
+            }
+            Some(_) => continue,
+        };
         year.insert("revisions".to_owned(), serde_json::Value::Object(revisions));
     }
 }
