@@ -20,9 +20,10 @@
 //! Codes, all stable: `duplicate_id`, `unknown_reference`, `people_count`, `date_invalid`,
 //! `month_invalid`, `year_out_of_range`, `age_out_of_range`, `not_finite`, `out_of_range`,
 //! `shares_not_one`, `duplicate_observation`, `missing_policy`, `unknown_policy`,
-//! `unknown_override`, `flow_without_end`, `income_account_missing`, `income_account_role`,
-//! (a lump sum's account and a property sale's `proceeds_to`), `retirement_before_birth`, `one_time_date`, `survivor_without_owner`, `reinvest_account_role`,
-//! `no_phases`, `first_phase_start`.
+//! `unknown_override`, `flow_without_end`, `income_account_missing`, `income_account_role`
+//! (a lump sum's account or a property sale's `proceeds_to`), `retirement_before_birth`,
+//! `one_time_date`, `survivor_without_owner`, `reinvest_account_role`, `no_phases`,
+//! `first_phase_start`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -303,13 +304,14 @@ fn account_ref(out: &mut Out, ids: &Ids, path: &str, id: &str) {
 /// An account that money placed by an event enters: it must exist and be a cash or taxable
 /// account. Money placed this way skips the pack's `contribute`, so in a tax-advantaged account it
 /// would skip every limit and relief.
-fn deposit_account(out: &mut Out, ids: &Ids, path: &str, id: &str) {
+/// `what` says what is being placed, such as "Money coming in" or "Sale proceeds".
+fn deposit_account(out: &mut Out, ids: &Ids, path: &str, what: &str, id: &str) {
     match ids.accounts.get(id) {
         Some(Role::Cash | Role::Taxable) => {}
         Some(_) => out.add(
             "income_account_role",
             path,
-            format!("Money coming in can't go to `{id}`: it must go to a cash or taxable account."),
+            format!("{what} can't go to `{id}`: it must be a cash or taxable account."),
         ),
         None => out.unknown(path, "account", id),
     }
@@ -345,7 +347,9 @@ fn event(out: &mut Out, scope: &Scope<'_>, taken: &mut BTreeSet<String>, path: &
                     who_ref(out, ids, &format!("{at}.counterparty"), who);
                 }
                 match (account, direction) {
-                    (Some(id), StreamDirection::Income) => deposit_account(out, ids, &format!("{at}.account"), id),
+                    (Some(id), StreamDirection::Income) => {
+                        deposit_account(out, ids, &format!("{at}.account"), "Money coming in", id)
+                    }
                     (Some(id), StreamDirection::Expense) => account_ref(out, ids, &format!("{at}.account"), id),
                     (None, StreamDirection::Income) => out.add(
                         "income_account_missing",
@@ -382,7 +386,7 @@ fn event(out: &mut Out, scope: &Scope<'_>, taken: &mut BTreeSet<String>, path: &
                 }
                 out.fraction(&format!("{at}.share"), *share);
                 out.amount(&format!("{at}.costs"), *costs);
-                deposit_account(out, ids, &format!("{at}.proceeds_to"), proceeds_to);
+                deposit_account(out, ids, &format!("{at}.proceeds_to"), "Sale proceeds", proceeds_to);
             }
             Effect::BuyProperty { property, price, costs, from, loan } => {
                 let new_property = format!("property:{}", property.id);

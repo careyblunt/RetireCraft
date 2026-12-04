@@ -925,15 +925,35 @@ fn property_sale_proceeds_may_enter_only_cash_or_taxable_accounts() {
         loan: None,
     };
     let mut h = household();
+    for (id, role) in [("brokerage", Role::Taxable), ("wrapper", Role::TaxFreeWrapper), ("health", Role::HealthWrapper)]
+    {
+        h.accounts.push(account(id, role));
+        if let Some(s) = h.scenarios.first_mut() {
+            s.accounts.insert(id.into(), AccountPolicy::default());
+        }
+    }
     h.events.push(event("buy", StreamBoundary::Date(ym(2028, 1)), None, vec![buy]));
     h.events.push(sell("sell-cash", "cash"));
+    h.events.push(sell("sell-brokerage", "brokerage"));
     assert_eq!(validate_household(&h), vec![]);
 
-    // A pension account is not cash or taxable.
-    h.events.push(sell("sell-pot", "pot"));
-    let issues = validate_household(&h);
-    let refused: Vec<_> = issues.iter().filter(|i| i.code == "income_account_role").collect();
-    assert_eq!(refused.len(), 1, "{issues:?}");
-    assert!(refused.iter().all(|i| i.path.ends_with(".effects[0].proceeds_to") && i.message.contains("pot")));
-    assert!(refused.iter().all(|i| i.path.starts_with("events[")), "{refused:?}");
+    // A pension, a tax-free wrapper and a health wrapper are not cash or taxable.
+    for (to, named) in [("pot", "pot"), ("wrapper", "wrapper"), ("health", "health")] {
+        let mut refused = h.clone();
+        refused.events.push(sell(&format!("sell-{to}"), to));
+        let issues = validate_household(&refused);
+        let found: Vec<_> = issues.iter().filter(|i| i.code == "income_account_role").collect();
+        assert_eq!(found.len(), 1, "{issues:?}");
+        assert!(found.iter().all(|i| i.path == "events[5].effects[0].proceeds_to" && i.message.contains(named)));
+    }
+    // The refusal says what was refused: a sale's message differs from a lump sum's.
+    let mut both = h.clone();
+    both.events.push(sell("sell-pot", "pot"));
+    both.events.push(event("gift-pot", StreamBoundary::PlanStart, None, vec![lump(1.0, Some("pot"))]));
+    let issues = validate_household(&both);
+    let message_at = |path: &str| issues.iter().find(|i| i.code == "income_account_role" && i.path == path);
+    let sale = message_at("events[5].effects[0].proceeds_to").map(|i| i.message.clone());
+    let gift = message_at("events[6].effects[0].account").map(|i| i.message.clone());
+    assert!(sale.is_some() && gift.is_some(), "{issues:?}");
+    assert_ne!(sale, gift);
 }

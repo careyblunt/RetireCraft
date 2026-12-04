@@ -81,3 +81,43 @@ fn the_targets_and_conversion_pairs_without_a_plan_are_the_prepared_rules_own() 
     assert_eq!(pack.conversion_pairs(year), rules.conversions());
     assert!(!rules.targets().is_empty(), "the comparison is of something");
 }
+
+#[test]
+fn property_proceeds_into_an_ira_or_401k_are_refused_by_the_core() {
+    // The core refuses every account but cash and taxable for money it places, so the pack's
+    // `contribute` limits can't be skipped (us.md property sales).
+    use retirecraft_core::YearMonth;
+    use retirecraft_core::model::event::{Effect, Event, EventCategory};
+    use retirecraft_core::model::stream::StreamBoundary;
+    use retirecraft_core::validation::validate_household;
+    let mut h = household(
+        &[person("ann", (1965, 2, 14))],
+        Some("ca"),
+        vec![
+            account("ira", "ann", "us.trad_ira", "PreTaxPension", 1.0, json!({})),
+            account("k401", "ann", "us.k401", "PreTaxPension", 1.0, json!({})),
+            account("bank", "ann", "us.cash", "Cash", 1.0, json!({})),
+        ],
+        single(),
+    );
+    for to in ["bank", "ira", "k401"] {
+        h.events.push(Event {
+            id: format!("sell-{to}"),
+            name: "sell".to_owned(),
+            category: EventCategory::Other,
+            about: None,
+            start: StreamBoundary::Date(YearMonth { year: 2030, month: 6 }),
+            end: None,
+            effects: vec![Effect::SellProperty {
+                property: "house".to_owned(),
+                share: 1.0,
+                costs: 0.0,
+                proceeds_to: to.to_owned(),
+            }],
+            note: String::new(),
+        });
+    }
+    let refused: Vec<String> =
+        validate_household(&h).into_iter().filter(|i| i.code == "income_account_role").map(|i| i.path).collect();
+    assert_eq!(refused, ["events[1].effects[0].proceeds_to", "events[2].effects[0].proceeds_to"]);
+}
