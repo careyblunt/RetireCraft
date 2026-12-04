@@ -192,7 +192,8 @@ impl View {
     }
 
     /// Whether the view is built: Start; Overview; Uncertainty; Cash flow; the Tax year inspector; Timeline; Events;
-    /// Accounts; Home and debts; and Income. Every other view says that it is not built yet (AGENTS.md rule 15).
+    /// Accounts; Home and debts; Income; and Spending. Every other view says that it is not built yet (AGENTS.md rule
+    /// 15).
     pub fn built(self) -> bool {
         matches!(
             self,
@@ -208,6 +209,7 @@ impl View {
                 | View::Income
                 | View::Scenarios
                 | View::Withdrawals
+                | View::Spending
         )
     }
 }

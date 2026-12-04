@@ -109,19 +109,16 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
 fn screens_that_are_not_built_say_so_and_what_if_says_it_is_not_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
-    for screen in ["Spending", "Figures"] {
-        let entry = window.by_label(screen);
-        assert!(entry.is_some(), "the rail has {screen}");
-        if let Some(entry) = entry {
-            window.click(&entry).idle(3);
-        }
-        let shown = labels(&window);
-        assert!(
-            shown.iter().any(|label| label.contains("is not built yet")),
-            "{screen} says it is not built: {shown:?}"
-        );
-        assert!(shown.iter().any(|label| label.contains("Nothing here works yet")), "{shown:?}");
+    // Figures is the one screen still unbuilt.
+    let screen = "Figures";
+    let entry = window.by_label(screen);
+    assert!(entry.is_some(), "the rail has {screen}");
+    if let Some(entry) = entry {
+        window.click(&entry).idle(3);
     }
+    let shown = labels(&window);
+    assert!(shown.iter().any(|label| label.contains("is not built yet")), "{screen} says it is not built: {shown:?}");
+    assert!(shown.iter().any(|label| label.contains("Nothing here works yet")), "{shown:?}");
     let what_if = window.by_label("What-if");
     assert!(what_if.is_some(), "the top bar has the what-if switch");
     if let Some(what_if) = what_if {

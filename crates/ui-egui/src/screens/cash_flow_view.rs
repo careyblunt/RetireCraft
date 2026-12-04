@@ -184,6 +184,7 @@ fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, drawn: &mut 
         series: &series,
         kind: ChartKind::Stacked,
         currency: &model.currency,
+        shares: false,
         point: tr("Year on the chart"),
     };
     let pick = series_chart(ui, CHART, &chart, buffers);

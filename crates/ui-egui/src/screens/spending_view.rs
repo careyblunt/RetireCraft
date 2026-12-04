@@ -1,0 +1,746 @@
+//! The Spending screen's view (docs/07 §11.2 "Spending", §11.7 C1, C7, C9): it reads the [`SpendingModel`] and the
+//! shell's [`SpendingRun`], and turns what the user does into [`SpendingIntent`]s, which it hands to the model once the
+//! pass has drawn, and into the run's settings. It changes nothing itself.
+//!
+//! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
+
+use super::common::{Names, boundary_words};
+use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
+use super::fields::{
+    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, number_field, reading_notices,
+    removal_question, required_text_field, series_chart, text_field_at, what_if_notice,
+};
+use super::income::IncomeModel;
+use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries};
+use super::spending::{
+    ExpenseDraft, MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,
+};
+use super::spending_run::{
+    Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text, set_aside_text,
+};
+use crate::chart::{TableData, TableOptions, table};
+use crate::format::{decimal, integer, money, percent};
+use crate::i18n::{tr, tr_text, trf};
+use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
+use crate::shell::ShellModel;
+use craft::egui::{Id, Ui};
+use craft::theme::TypeRole;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::display::{Progress, Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::notices::Notice;
+use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::measure;
+use retirecraft_money::Style;
+use std::collections::BTreeMap;
+
+/// The Spending screen: its view model and what its view keeps between passes.
+#[derive(Default)]
+pub struct SpendingScreen {
+    /// The view model.
+    pub model: SpendingModel,
+    buffers: Buffers,
+    /// Whether the add form is open, so the focus goes back to its button when it closes.
+    adding: bool,
+    /// Where the focus goes once the next pass has drawn: a question or a form closed, or a form opened.
+    focus_back: Option<Back>,
+    /// Choices of an expense's fields that need a value, held by their field's key until it is typed.
+    held: BTreeMap<String, Held>,
+    /// The view model's revision the held choices were made under.
+    seen: u64,
+}
+
+/// The control the focus goes to when a question or a form closes, or a form opens (C9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Back {
+    /// The remove button of the expense shown, or the add button when that expense is gone.
+    Remove,
+    /// The add button.
+    Add,
+    /// The first field of the add form that has just opened.
+    Form,
+}
+
+/// What one pass drew: what the user asked, and the controls the focus goes to.
+#[derive(Default)]
+struct Drawn {
+    intents: Vec<SpendingIntent>,
+    add: Option<Id>,
+    remove_button: Option<Id>,
+    first_field: Option<Id>,
+    /// New settings for the run.
+    settings: Option<Settings>,
+    /// The run is to run again.
+    run_again: bool,
+}
+
+/// The key prefix of the new expense form's fields.
+const NEW: &str = "+";
+/// The key prefix of the rule editor's fields.
+const RULE: &str = "!";
+/// The key prefix of the run's settings.
+const SETTINGS: &str = "?";
+/// The key the cuts chart's readout is kept under.
+const CUTS: &str = "#";
+
+/// Whose numbers a part of the screen shows, in words: the what-if copy's, or the household's own (C4).
+fn source(what_if: bool) -> &'static str {
+    if what_if { tr("what-if copy, not saved") } else { tr("the household's own") }
+}
+
+fn class_entries() -> Vec<Entry<SpendingClass>> {
+    vec![
+        Entry::new(SpendingClass::Essential, tr("Essential: never cut")),
+        Entry::new(SpendingClass::Discretionary, tr("Discretionary: a guardrail may cut it")),
+    ]
+}
+
+impl SpendingScreen {
+    /// Shows the screen over the shell's household and run, and carries out what the user asked in it.
+    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        self.model.refresh(shell);
+        self.buffers.sync(self.model.revision());
+        if self.seen != self.model.revision() {
+            // The fields show the values in force again: nothing waits for a value.
+            self.held.clear();
+            self.seen = self.model.revision();
+        }
+        let ctx = ui.ctx().clone();
+        let run = shell.spending();
+        if run.as_ref().is_some_and(|r| r.running()) {
+            ctx.request_repaint_after(PROGRESS_REPAINT);
+        }
+        let run = run.map(|r| &*r);
+        let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
+            let mut out = Drawn::default();
+            self.page(ui, run, &mut out);
+            out
+        });
+        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
+        // it, or to the add button when the expense it was on is gone. A form opened last pass: the focus goes to its
+        // first field, since the add button that opened it is no longer drawn (C9). A measuring pass skips focus
+        // requests, so the focus waits for a pass that makes them, as the announcements do.
+        let back = if measure::active(&ctx) {
+            None
+        } else {
+            self.focus_back.take().and_then(|back| match back {
+                Back::Remove => drawn.remove_button.or(drawn.add),
+                Back::Add => drawn.add,
+                Back::Form => drawn.first_field,
+            })
+        };
+        if let Some(id) = back {
+            focus::request(&ctx, FocusTarget::Id(id));
+        }
+        let opens_form = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::OpenAdd));
+        if opens_form {
+            self.adding = true;
+        }
+        if drawn.intents.iter().any(|i| matches!(i, SpendingIntent::Select(_))) {
+            self.held.clear();
+        }
+        let keeps = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove));
+        let removes = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::ConfirmRemove));
+        let closes_form = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CloseAdd | SpendingIntent::Add));
+        for intent in drawn.intents {
+            self.model.apply(shell, intent);
+        }
+        if let Some(settings) = drawn.settings {
+            shell.set_spending_settings(settings);
+        }
+        if drawn.run_again {
+            shell.rerun_spending();
+        }
+        if keeps {
+            self.focus_back = Some(Back::Remove);
+        }
+        if removes {
+            // Not the next expense's Remove button, which Enter would press again: the add button, which is always
+            // drawn.
+            self.focus_back = Some(Back::Add);
+        }
+        if opens_form && self.model.new_item().is_some() {
+            self.focus_back = Some(Back::Form);
+        }
+        if closes_form && self.model.new_item().is_none() && std::mem::take(&mut self.adding) {
+            self.held.retain(|key, _| !key.starts_with(NEW));
+            self.focus_back = Some(Back::Add);
+        }
+        // A measuring pass drops what is announced in it, so the words wait for a pass that says them.
+        if !measure::active(&ctx) {
+            for text in self.model.take_said() {
+                announce(&ctx, &text, Politeness::Polite);
+            }
+        }
+        if self.focus_back.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, out: &mut Drawn) {
+        if let Some(error) = self.model.error() {
+            Notice::new(Tone::Bad, error.to_owned()).show(ui);
+            return;
+        }
+        let Some(reading) = self.model.reading() else { return };
+        reading_notices(ui, reading);
+        if self.model.scenario().is_none() {
+            Text::new(tr("The household has no scenario, so it has no spending to show.")).show(ui);
+            return;
+        }
+        if let Some(problem) = self.model.problem() {
+            Notice::new(Tone::Warn, problem.to_owned()).show(ui);
+        }
+        for warning in self.model.warnings() {
+            Notice::new(Tone::Warn, warning.clone()).show(ui);
+        }
+        // How far the run has gone, and a cancelled or failed run with the way to run again, at the top as on the Cash
+        // flow screen: the results it is about sit below the expenses and the rule, often past the window's foot.
+        if let Some(run) = run {
+            run_status(ui, run, out);
+        }
+        self.expense_lists(ui, out);
+        match self.model.new_item().cloned() {
+            Some(draft) => self.add_form(ui, &draft, out),
+            None => {
+                if let Some(stream) = self.model.selected().cloned() {
+                    self.expense_detail(ui, &stream, out);
+                }
+            }
+        }
+        if let Some(removal) = self.model.removal().cloned() {
+            match removal_question(ui, &removal, tr("Remove the expense")) {
+                Some(true) => out.intents.push(SpendingIntent::ConfirmRemove),
+                Some(false) => out.intents.push(SpendingIntent::CancelRemove),
+                None => {}
+            }
+        }
+        self.rule_editor(ui, out);
+        let Some(run) = run else { return };
+        let Some(results) = run.model() else { return };
+        if let Some(replayed) = &results.what_if
+            && !run.shows_other_mode()
+        {
+            what_if_notice(ui, replayed);
+        }
+        self.cuts(ui, &results);
+        self.sustainable(ui, run, &results, out);
+        figures_and_disclaimer(ui, &results.figures, &results.disclaimer);
+    }
+
+    /// The expenses, grouped as essential or discretionary, with the add button.
+    fn expense_lists(&mut self, ui: &mut Ui, out: &mut Drawn) {
+        let model = &self.model;
+        let what_if = model.reading().is_some_and(|r| r.what_if.is_some());
+        let heading = trf(
+            "Expenses in {scenario} ({source})",
+            &[("scenario", &model.scenario_name()), ("source", source(what_if))],
+        );
+        Text::new(heading).role(TypeRole::Heading).show(ui);
+        Text::new(tr("Amounts are yearly, in the money of the plan's start.")).shade(Shade::Muted).show(ui);
+        let currency = model.currency().to_owned();
+        for (class, title, empty) in [
+            (SpendingClass::Essential, tr("Essential: never cut"), tr("No essential expenses.")),
+            (
+                SpendingClass::Discretionary,
+                tr("Discretionary: a guardrail may cut these"),
+                tr("No discretionary expenses."),
+            ),
+        ] {
+            Text::new(title).role(TypeRole::Heading).show(ui);
+            let expenses = model.expenses_of(class);
+            if expenses.is_empty() {
+                Text::new(empty).shade(Shade::Muted).show(ui);
+            }
+            for stream in expenses {
+                let label = trf(
+                    "{name}: {amount} a year, {growth}, paid by {owner}",
+                    &[
+                        ("name", &stream.name),
+                        ("amount", &money(&currency, stream.annual_amount, Style::NoMinor)),
+                        ("growth", &IncomeModel::growth_text(&stream.growth)),
+                        ("owner", &model.owner_name(stream.owner.as_deref())),
+                    ],
+                );
+                let on = model.selected_id() == Some(stream.id.as_str());
+                if ToggleButton::new(label, Bind::given(on))
+                    .description(tr("Shows this expense's amount, dates, how it rises and whether it may be cut."))
+                    .show(ui)
+                    .clicks
+                    > 0
+                {
+                    out.intents.push(SpendingIntent::Select(stream.id.clone()));
+                }
+            }
+        }
+        if model.new_item().is_none() {
+            let add = Button::new(tr("Add an expense")).show(ui);
+            out.add = Some(add.response.id);
+            if add.clicks > 0 {
+                out.intents.push(SpendingIntent::OpenAdd);
+            }
+        }
+    }
+
+    fn add_form(&mut self, ui: &mut Ui, draft: &ExpenseDraft, out: &mut Drawn) {
+        let currency = self.model.currency().to_owned();
+        let names = self.model.names();
+        let people = self.model.people().to_vec();
+        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let prefix = field_key(NEW, 1);
+        let (intents, first) = form(ui, tr("New expense"), |ui| {
+            let mut intents = Vec::new();
+            let mut next = draft.clone();
+            let (name, first) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name);
+            if let Some(name) = name {
+                next.name = name;
+            }
+            if let Some(owner) = choice(ui, tr("Paid by"), draft.owner.clone(), &owner_entries(cx.people)) {
+                next.owner = owner;
+            }
+            let amount_key = field_key(&prefix, 2);
+            let input = NumberInput::new(tr("Yearly amount"), &amount_key, draft.amount, Number::Money(&currency))
+                .range(Some(0.0), None)
+                .help(tr("In the money of the plan's start."));
+            if let Some(amount) = number_field(ui, cx.buffers, input) {
+                next.amount = amount;
+            }
+            if let Some(start) = boundary_field(ui, &mut cx, tr("Starts"), &field_key(&prefix, 3), &draft.start) {
+                next.start = start;
+            }
+            if let Some(end) = boundary_field(ui, &mut cx, tr("Ends"), &field_key(&prefix, 4), &draft.end) {
+                next.end = end;
+            }
+            if let Some(growth) = growth_field(ui, &mut cx, &field_key(&prefix, 5), &draft.growth) {
+                next.growth = growth;
+            }
+            if let Some(class) = choice(ui, tr("Kind of spending"), draft.class, &class_entries()) {
+                next.class = class;
+            }
+            if next != *draft {
+                intents.push(SpendingIntent::EditNew(next));
+            }
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                if Button::new(tr("Add the expense")).show(ui).clicks > 0 {
+                    intents.push(SpendingIntent::Add);
+                }
+                if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                    intents.push(SpendingIntent::CloseAdd);
+                }
+            });
+            (intents, first)
+        });
+        out.intents.extend(intents);
+        out.first_field = first;
+    }
+
+    fn expense_detail(&mut self, ui: &mut Ui, stream: &StreamItem, out: &mut Drawn) {
+        let currency = self.model.currency().to_owned();
+        let names = self.model.names();
+        let people = self.model.people().to_vec();
+        // Keyed by the expense's id, so two expenses never share what is typed.
+        let prefix = format!("${}", stream.id);
+        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let changed = form(ui, &stream.name, |ui| {
+            let mut next = stream.clone();
+            if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
+                next.name = name;
+            }
+            if let Some(owner) = choice(ui, tr("Paid by"), stream.owner.clone(), &owner_entries(cx.people)) {
+                next.owner = owner;
+            }
+            let amount_key = field_key(&prefix, 2);
+            let input = NumberInput::new(
+                tr("Yearly amount"),
+                &amount_key,
+                Some(stream.annual_amount),
+                Number::Money(&currency),
+            )
+            .range(Some(0.0), None)
+            .help(tr("In the money of the plan's start."))
+            .required();
+            if let Some(Some(amount)) = number_field(ui, cx.buffers, input) {
+                next.annual_amount = amount;
+            }
+            if let Some(start) = boundary_field(ui, &mut cx, tr("Starts"), &field_key(&prefix, 3), &stream.start) {
+                next.start = start;
+            }
+            if let Some(end) = boundary_field(ui, &mut cx, tr("Ends"), &field_key(&prefix, 4), &stream.end) {
+                next.end = end;
+            }
+            if let Some(growth) = growth_field(ui, &mut cx, &field_key(&prefix, 5), &stream.growth) {
+                next.growth = growth;
+            }
+            if let Some(class) = choice(ui, tr("Kind of spending"), stream.class, &class_entries()) {
+                next.class = class;
+            }
+            (next != *stream).then_some(next)
+        });
+        if let Some(next) = changed {
+            out.intents.push(SpendingIntent::UpdateStream(next));
+        }
+        // Each expense's button is its own control, so nothing that returns the focus to the one that asked lands on
+        // the next expense's button once this one is removed.
+        let remove = ui
+            .push_id(&stream.id, |ui| {
+                Button::new(tr("Remove the expense…"))
+                    .description(tr("Shows what removing it would change, and asks before anything is removed."))
+                    .show(ui)
+            })
+            .inner;
+        out.remove_button = Some(remove.response.id);
+        if remove.clicks > 0 {
+            out.intents.push(SpendingIntent::AskRemove(stream.id.clone()));
+        }
+    }
+
+    /// The spending rule's editor: none, or a guardrail with its measure, trigger, release, cut and restore.
+    fn rule_editor(&mut self, ui: &mut Ui, out: &mut Drawn) {
+        let draft = self.model.rule_draft();
+        let heading = trf("Spending rule in {scenario}", &[("scenario", &self.model.scenario_name())]);
+        let buffers = &mut self.buffers;
+        let next = form(ui, &heading, |ui| {
+            let mut next = draft.clone();
+            let kinds = vec![
+                Entry::new(RuleKind::None, tr("No rule: nothing is cut")),
+                Entry::new(RuleKind::Guardrail, tr("A guardrail on discretionary spending")),
+            ];
+            if let Some(kind) = choice(ui, tr("Spending rule"), draft.kind, &kinds) {
+                next.kind = kind;
+            }
+            if draft.kind == RuleKind::None {
+                return (next != draft).then_some(next);
+            }
+            let measures = vec![
+                Entry::new(MeasureKind::PlannedPath, tr("The portfolio against the plan's single path")),
+                Entry::new(
+                    MeasureKind::WithdrawalRate,
+                    tr("The withdrawal rate against its rate at the first retirement"),
+                ),
+            ];
+            if let Some(measure) = choice(ui, tr("What the rule measures"), draft.measure, &measures) {
+                next.measure = measure;
+            }
+            let share = |ui: &mut Ui, buffers: &mut Buffers, label: &str, n: u8, now: Option<f64>, max: Option<f64>| {
+                let key = field_key(RULE, n);
+                let input = NumberInput::new(label, &key, now, Number::Percent).range(Some(0.0), max).required();
+                number_field(ui, buffers, input).flatten()
+            };
+            if let Some(v) = share(ui, buffers, trigger_label(draft.measure), 1, draft.trigger, None) {
+                next.trigger = Some(v);
+            }
+            if let Some(v) = share(ui, buffers, release_label(draft.measure), 2, draft.release, None) {
+                next.release = Some(v);
+            }
+            if let Some(v) = share(ui, buffers, tr("Cut to discretionary spending"), 3, draft.cut, Some(1.0)) {
+                next.cut = Some(v);
+            }
+            let restores = vec![
+                Entry::new(RestoreKind::AtOnce, tr("At once, in full")),
+                Entry::new(RestoreKind::InSteps, tr("In steps, a share of the cut each tax year")),
+            ];
+            if let Some(restore) = choice(ui, tr("How spending is restored"), draft.restore, &restores) {
+                next.restore = restore;
+            }
+            if draft.restore == RestoreKind::InSteps
+                && let Some(v) = share(ui, buffers, tr("Given back each tax year"), 4, draft.step, Some(1.0))
+            {
+                next.step = Some(v);
+            }
+            (next != draft).then_some(next)
+        });
+        if let Some(next) = next {
+            out.intents.push(SpendingIntent::EditRule(next));
+        }
+        Text::new(tr(
+            "A rule you set: while the measure is past the trigger, discretionary spending is cut by the share you chose, until the measure passes the release. Essential spending is never cut.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        if draft.kind == RuleKind::Guardrail && draft.measure == MeasureKind::WithdrawalRate {
+            let stops = match &draft.until {
+                Some(until) => boundary_words(until, &Names::with_people(self.model.names())),
+                None => tr("never: it applies to the end of the plan").to_owned(),
+            };
+            Text::new(trf("The rule stops applying: {when}.", &[("when", &stops)])).show(ui);
+            Text::new(tr("Changing when the rule stops applying is not built on this screen yet."))
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+        if self.model.rule_held()
+            && let Some(text) = draft.held_text()
+        {
+            Notice::new(Tone::Info, text).show(ui);
+        }
+    }
+
+    /// The cuts the rule made: on the single path by tax year, and how often across the simulated paths.
+    fn cuts(&mut self, ui: &mut Ui, results: &SpendingResults) {
+        let what_if = results.what_if.is_some();
+        let Some(years) = &results.cuts else {
+            Text::new(trf("Spending cuts ({source})", &[("source", source(what_if))])).role(TypeRole::Heading).show(ui);
+            Text::new(tr("No spending rule is set in this result, so nothing is cut.")).show(ui);
+            return;
+        };
+        if let Some(why) = &results.rule_set_aside {
+            // The run went on without the rule: no chart of cuts it never made, and no "nothing cut" read as its verdict
+            // (rule 15).
+            Text::new(trf("Spending cuts ({source})", &[("source", source(what_if))])).role(TypeRole::Heading).show(ui);
+            Notice::new(Tone::Warn, set_aside_text(why)).show(ui);
+            return;
+        }
+        let labels: Vec<String> = years.iter().map(|y| y.label.clone()).collect();
+        let series = vec![(tr("Cut on the single path").to_owned(), years.iter().map(|y| y.cut).collect())];
+        let heading = trf(
+            "Share of discretionary spending cut on the single path, by tax year ({source})",
+            &[("source", source(what_if))],
+        );
+        let chart = SeriesChart {
+            heading: &heading,
+            labels: &labels,
+            series: &series,
+            kind: ChartKind::Lines,
+            currency: &results.currency,
+            shares: true,
+            point: tr("Tax year on the cuts chart"),
+        };
+        series_chart(ui, CUTS, &chart, &mut self.buffers);
+        Text::new(tr("Each tax year's cut is a share of that year's own discretionary spending, so it is the same in today's money and in the money of each year."))
+            .shade(Shade::Muted)
+            .show(ui);
+        let cut = results.years_cut();
+        if cut == 0 {
+            Text::new(tr("On the single path the rule cuts nothing in any tax year.")).show(ui);
+            if matches!(
+                self.model.rule(),
+                SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. }
+            ) {
+                Text::new(tr(
+                    "The portfolio measure compares each path with the scenario's single path without its stress tests, so the single path itself is cut only when a stress test is set.",
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
+            }
+        } else {
+            Text::new(trf(
+                "On the single path the rule cuts spending in {n} of {total} tax years.",
+                &[
+                    ("n", &integer(u64::try_from(cut).unwrap_or(u64::MAX))),
+                    ("total", &integer(u64::try_from(years.len()).unwrap_or(u64::MAX))),
+                ],
+            ))
+            .show(ui);
+        }
+        if let Some(paths) = &results.paths {
+            paths_text(ui, paths, what_if);
+        }
+    }
+
+    /// The sustainable spending: the settings it runs at, the level at each share, and the plan's own.
+    fn sustainable(&mut self, ui: &mut Ui, run: &SpendingRun, results: &SpendingResults, out: &mut Drawn) {
+        let what_if = results.what_if.is_some();
+        Text::new(trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]))
+            .role(TypeRole::Heading)
+            .show(ui);
+        let settings = run.settings();
+        let buffers = &mut self.buffers;
+        let chosen = results.chosen();
+        let next = form(ui, tr("Settings of the search"), |ui| {
+            let mut next = settings;
+            let key = field_key(SETTINGS, 1);
+            let input = NumberInput::new(
+                tr("Share of simulated paths the level is to reach"),
+                &key,
+                Some(settings.rate.unwrap_or(chosen.target)),
+                Number::Percent,
+            )
+            .range(Some(0.01), Some(1.0))
+            .required();
+            if let Some(Some(rate)) = number_field(ui, buffers, input) {
+                next.rate = Some(rate);
+            }
+            let scopes = vec![
+                Entry::new(Scope::All, tr("All expenses")),
+                Entry::new(Scope::DiscretionaryOnly, tr("Discretionary expenses only")),
+            ];
+            if let Some(scope) = choice(ui, tr("Spending the search scales"), settings.scope, &scopes) {
+                next.scope = scope;
+            }
+            (next != settings).then_some(next)
+        });
+        out.settings = next;
+        Text::new(tr(
+            "The share, the band beside it and the spending scaled are settings you can change, not recommendations. The band's shares are the defaults; changing them on this screen is not built yet.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        Text::new(level_text(&chosen, &results.currency)).show(ui);
+        let rows = results
+            .levels
+            .iter()
+            .map(|level| {
+                let asked = if level.chosen {
+                    trf("{share} (the share chosen)", &[("share", &percent(level.target))])
+                } else {
+                    percent(level.target)
+                };
+                let amount = match (level.outcome, level.annual_spending) {
+                    (Outcome::Found, Some(amount)) => money(&results.currency, amount, Style::NoMinor),
+                    (Outcome::AboveSearchRange, _) => tr("Above the largest level tried").to_owned(),
+                    _ => tr("Not reached even with none").to_owned(),
+                };
+                vec![asked, amount, percent(level.success_rate)]
+            })
+            .collect();
+        let data = TableData {
+            label: trf("Spending at each share of paths, in today's money ({source})", &[("source", source(what_if))]),
+            headers: vec![
+                tr("Share of paths asked for").to_owned(),
+                tr("Yearly spending, in today's money").to_owned(),
+                tr("Share of paths that last at it").to_owned(),
+            ],
+            rows,
+        };
+        table(ui, &data, &TableOptions::full_height());
+        let counted = results.counted_in.clone().unwrap_or_else(|| tr("the plan's first month").to_owned());
+        Text::new(trf(
+            "The plan's own spending, counted in {month}: {amount} a year in today's money. With it, {share} of simulated paths last to the end of the plan.",
+            &[
+                ("month", &counted),
+                ("amount", &money(&results.currency, results.current_spending, Style::NoMinor)),
+                ("share", &percent(results.current_success_rate)),
+            ],
+        ))
+        .show(ui);
+        let scaled = match results.scope {
+            Scope::All => tr("every expense stream"),
+            Scope::DiscretionaryOnly => tr("the discretionary expense streams"),
+        };
+        Text::new(trf(
+            "The search scaled {scaled} by one factor, in {runs} runs of {paths} simulated paths each, drawn the same way every time, so the same plan gives the same answer. Debt payments and one-time items are not scaled.",
+            &[
+                ("scaled", scaled),
+                ("runs", &integer(u64::from(results.search_runs))),
+                ("paths", &integer(u64::from(results.search_paths))),
+            ],
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+    }
+}
+
+/// How often the rule cut across the simulated paths, in words.
+fn paths_text(ui: &mut Ui, paths: &PathsCut, what_if: bool) {
+    Text::new(trf("How often the rule cut across the simulated paths ({source})", &[("source", source(what_if))]))
+        .role(TypeRole::Heading)
+        .show(ui);
+    let lasted = trf(
+        "Of {paths} simulated paths, {lasted} last to the end of the plan.",
+        &[("paths", &integer(u64::from(paths.paths))), ("lasted", &integer(u64::from(paths.succeeded)))],
+    );
+    Text::new(lasted).show(ui);
+    match paths.cut_share {
+        Some(share) => {
+            Text::new(trf(
+                "In {share} of the paths that last, the rule cut spending at least once. A cut is not a failure.",
+                &[("share", &percent(share))],
+            ))
+            .show(ui);
+        }
+        None => {
+            Text::new(tr("No simulated path lasts, so there is no share of lasting paths with a cut.")).show(ui);
+        }
+    }
+    if let Some(spread) = &paths.periods_cut {
+        Text::new(trf(
+            "In the lasting paths with a cut, spending was cut in {p50} tax years at the median, {p10} at the 10th percentile and {p90} at the 90th.",
+            &[("p50", &decimal(spread.p50, 0)), ("p10", &decimal(spread.p10, 0)), ("p90", &decimal(spread.p90, 0))],
+        ))
+        .show(ui);
+    }
+    Text::new(tr(
+        "Which tax years the simulated paths were cut in is not reported yet, so the chart above is of the single path alone.",
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+}
+
+/// How far the run has gone, why the last one failed or that it was cancelled, with the way to run again.
+fn run_status(ui: &mut Ui, run: &SpendingRun, out: &mut Drawn) {
+    if run.shows_other_mode()
+        && let Some(landed) = run.landed()
+    {
+        let text = if landed.what_if.is_some() {
+            tr(
+                "The results below are of the what-if copy, not of the household: the household's own run has given no result yet.",
+            )
+        } else {
+            tr(
+                "The results below are of the household, not of the what-if copy: the what-if run has given no result yet.",
+            )
+        };
+        Notice::new(Tone::Warn, text).show(ui);
+    }
+    if let Some(progress) = run.progress() {
+        let (done, total) = (u64::from(progress.done), u64::from(progress.total));
+        let text = match progress.step {
+            Step::Cuts if total == 0 => tr("Projecting the single path.").to_owned(),
+            Step::Cuts => trf(
+                "Reading the cuts on the single path: {done} of {total} tax years.",
+                &[("done", &integer(done)), ("total", &integer(total))],
+            ),
+            Step::Paths => trf(
+                "Running the simulated paths: {done} of {total}.",
+                &[("done", &integer(done)), ("total", &integer(total))],
+            ),
+            Step::Search => trf(
+                "Searching for the sustainable spending: {done} simulated paths run so far.",
+                &[("done", &integer(done))],
+            ),
+        };
+        Text::new(text).show(ui);
+        let share = if total > 0 { done as f64 / total as f64 } else { 0.0 };
+        if total > 0 {
+            Progress::new(share as f32).label(tr("Spending results progress")).show(ui);
+        }
+        if run.landed().is_some() {
+            Text::new(tr("Updating: the results below are the last ones, until the new run finishes."))
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+    }
+    if let Some(failure) = run.failure() {
+        let text = trf(
+            "The spending results could not be worked out: {message} ({code})",
+            &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
+        );
+        Notice::new(Tone::Warn, text).show(ui);
+        if run.landed().is_some() {
+            Notice::new(
+                Tone::Warn,
+                tr("The results below are from the run before the one that failed, so they may not show the latest changes."),
+            )
+            .show(ui);
+        }
+    }
+    if run.cancelled() && !run.running() {
+        let text = if run.landed().is_some() {
+            tr(
+                "The run was cancelled. The results below are from the run before it, so they may not show the latest changes.",
+            )
+        } else {
+            tr("The run was cancelled, so there are no spending results to show.")
+        };
+        Notice::new(Tone::Warn, text).show(ui);
+    }
+    if (run.cancelled() || run.failure().is_some()) && !run.running() {
+        let again = Button::new(tr("Run again"))
+            .description(tr("Works out the cuts and the sustainable spending again."))
+            .show(ui);
+        out.run_again = again.clicks > 0;
+    }
+}

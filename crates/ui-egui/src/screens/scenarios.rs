@@ -982,9 +982,9 @@ fn assumption_lines(household: &HouseholdData, items: &[Option<&ScenarioItem>], 
     ));
     lines.push(line(
         tr("Spending rule").to_owned(),
-        each(&|s: &ScenarioItem| {
-            // The rule is no rule (a plain tag) or a guardrail (a tag with its settings).
-            if s.spending_rule.is_object() { tr("a guardrail").to_owned() } else { tr("none").to_owned() }
+        each(&|s: &ScenarioItem| match s.spending_rule {
+            super::data::SpendingRuleItem::None => tr("none").to_owned(),
+            super::data::SpendingRuleItem::Guardrail { .. } => tr("a guardrail").to_owned(),
         }),
     ));
     lines.push(line(

@@ -761,6 +761,7 @@ impl WithdrawalsScreen {
             series: &series,
             kind: ChartKind::Stacked,
             currency: &drawn.currency,
+            shares: false,
             point: tr("Year on the withdrawals chart"),
         };
         series_chart(ui, CHART, &chart, &mut self.chart);

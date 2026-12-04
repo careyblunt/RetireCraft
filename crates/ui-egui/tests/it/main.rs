@@ -11,6 +11,7 @@ mod packs;
 mod projection;
 mod scenarios;
 mod shell;
+mod spending;
 mod timeline;
 mod uk;
 mod uncertainty;
