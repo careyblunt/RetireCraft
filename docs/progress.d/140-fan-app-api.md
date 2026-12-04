@@ -1,0 +1,1 @@
+- **Fan app API (#140, part 2).** The fan now has `readout`, `table` and a numbers-only `summary`, shaped like the other chart widgets', for the Overview screen (#155) to put into its accessibility node; no UI caller changed.
