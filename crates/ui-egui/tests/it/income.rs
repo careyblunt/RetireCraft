@@ -5,12 +5,13 @@ use crate::accounts::{UK, focused_name, tab_to, uk_household, uk_shell, window};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
 use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{Boundary, Kinds, TimelineResult};
-use retirecraft_ui::screens::income::{EscalationKind, IncomeIntent, IncomeModel, Item, NewItem};
+use retirecraft_ui::screens::income::{EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, ShellModel, View};
@@ -126,6 +127,136 @@ fn an_income_without_its_yearly_amount_is_not_added_and_the_screen_says_why() {
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&mut shell);
     assert!(model.streams().len() > before && model.selected_stream().is_some_and(|s| s.name == "Rent"));
+}
+
+/// The entitlement form's draft, while it is open.
+fn open_draft(model: &IncomeModel) -> Option<EntitlementDraft> {
+    match model.new_item() {
+        Some(NewItem::Entitlement(draft)) => Some(draft.clone()),
+        _ => None,
+    }
+}
+
+/// Opens the entitlement form on `kind`, as the screen starts a draft of that kind; `None` if the form doesn't open.
+fn entitlement_draft(model: &mut IncomeModel, shell: &mut ShellModel, kind: &str) -> Option<EntitlementDraft> {
+    model.apply(shell, IncomeIntent::OpenAddEntitlement);
+    let mut draft = open_draft(model)?;
+    draft.kind = kind.to_owned();
+    model.apply(shell, IncomeIntent::EditNew(NewItem::Entitlement(draft)));
+    open_draft(model)
+}
+
+/// A JSON object's fields.
+fn object(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+#[test]
+fn uk_entitlements_added_with_their_decisions_give_every_scenario_those_decisions() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let added = [
+        (
+            "uk.state_pension",
+            "Extra State Pension",
+            json!({"basis": "forecast", "weekly_forecast": 100.0}),
+            json!({"uprating": "prices"}),
+        ),
+        (
+            "uk.defined_benefit",
+            "Scheme pension",
+            json!({"annual_pension": 6000.0, "normal_pension_age": 65, "revaluation": "prices", "indexation": "prices",
+                   "commutation_factor": 12.0}),
+            json!({"lump_sum": "chosen", "lump_sum_amount": 20000.0}),
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (kind, name, facts, decisions) in &added {
+        let mut draft = entitlement_draft(&mut model, &mut shell, kind).expect("the entitlement form opens");
+        draft.name = (*name).to_owned();
+        draft.pack.extend(object(facts.clone()));
+        draft.policy.extend(object(decisions.clone()));
+        model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Entitlement(draft)));
+        model.apply(&mut shell, IncomeIntent::Add);
+        assert!(model.problem().is_none(), "{name} is added: {:?}", model.problem());
+        model.refresh(&mut shell);
+        let shown = model.selected_entitlement().expect("the new entitlement is shown");
+        assert_eq!(shown.name, *name);
+        ids.push(shown.id.clone());
+    }
+    let scenarios = &model.reading().expect("read").household.scenarios;
+    assert!(scenarios.len() > 1, "the sample has more than one scenario");
+    for scenario in scenarios {
+        for (id, (_, _, _, decisions)) in ids.iter().zip(&added) {
+            let given = scenario.entitlements.get(id).map(|p| &p.pack);
+            assert_eq!(given, Some(decisions), "{} holds the decisions about {id}", scenario.id);
+        }
+    }
+}
+
+#[test]
+fn an_entitlement_whose_required_decision_is_unmade_is_held_and_the_screen_says_which() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let before = model.entitlements().len();
+    let generation = shell.generation();
+    let mut draft =
+        entitlement_draft(&mut model, &mut shell, "uk.defined_benefit").expect("the entitlement form opens");
+    assert!(draft.policy.get("lump_sum").is_none(), "no lump sum is chosen for the person");
+    draft.name = "Scheme pension".to_owned();
+    draft.pack.extend(object(json!({"annual_pension": 6000.0, "normal_pension_age": 65})));
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Entitlement(draft.clone())));
+    model.take_said();
+    model.apply(&mut shell, IncomeIntent::Add);
+    assert_eq!(shell.generation(), generation, "nothing was committed");
+    assert!(model.new_item().is_some(), "the form stays open");
+    let problem = model.problem().unwrap_or_default().to_owned();
+    assert!(problem.contains("Tax-free lump sum"), "the screen names the decision: {problem}");
+    assert!(model.take_said().contains(&problem), "and announces it");
+
+    // A choice that shows a required field of its own waits for that one too.
+    draft.policy.insert("lump_sum".to_owned(), json!("chosen"));
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Entitlement(draft.clone())));
+    model.apply(&mut shell, IncomeIntent::Add);
+    assert_eq!(shell.generation(), generation, "still nothing was committed");
+    assert!(
+        model.problem().is_some_and(|p| p.contains("Lump sum") && !p.contains("Tax-free")),
+        "{:?}",
+        model.problem()
+    );
+
+    draft.policy.insert("lump_sum".to_owned(), json!("none"));
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Entitlement(draft)));
+    model.apply(&mut shell, IncomeIntent::Add);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&mut shell);
+    assert!(model.entitlements().len() > before);
+}
+
+#[test]
+fn an_add_held_for_a_decision_is_announced_as_well_as_shown() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let generation = shell.borrow().model.generation();
+    tab_to(&mut window, "Add an entitlement");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Name"), "the form opens on its name: {}", focused_name(&window));
+    window.type_text("Extra State Pension").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Add the entitlement");
+    assert!(focused_name(&window).starts_with("Add the entitlement"), "Tab reaches Add: {reached:?}");
+    // The decisions are on the form, each named by its label.
+    for label in ["Month you claim", "How it rises each year"] {
+        assert!(reached.iter().any(|n| n.starts_with(label)), "Tab passes {label}: {reached:?}");
+    }
+    take_output(window.ctx());
+    window.key(Key::Enter, Modifiers::NONE);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..4 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was committed");
+    assert!(window.by_label("Add the entitlement").is_some(), "the form stays open");
+    assert!(said.iter().any(|s| s.contains("How it rises each year")), "the problem is announced: {said:?}");
 }
 
 #[test]

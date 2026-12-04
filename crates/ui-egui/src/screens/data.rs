@@ -1201,6 +1201,9 @@ pub struct PutEntitlement<'a> {
     pub household: &'a str,
     /// The whole entitlement.
     pub entitlement: &'a EntitlementItem,
+    /// The decisions every scenario is given about it (`add_entitlement` only; `update_entitlement` refuses it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<&'a EntitlementPolicyItem>,
 }
 
 /// `add_stream`, `update_stream`.

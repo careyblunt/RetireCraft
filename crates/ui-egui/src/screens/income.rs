@@ -18,7 +18,7 @@ use super::data::{
     SetPolicy, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
     empty_object,
 };
-use super::fields::pack_defaults;
+use super::fields::{missing_required, pack_defaults};
 use crate::format::{money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf};
 use crate::shell::ShellModel;
@@ -54,6 +54,8 @@ pub struct EntitlementDraft {
     pub kind: String,
     /// The kind's facts.
     pub pack: Map<String, Value>,
+    /// The kind's decisions, given to every scenario: its policy's `pack`.
+    pub policy: Map<String, Value>,
 }
 
 /// A new income stream, as its form holds it.
@@ -326,6 +328,11 @@ impl IncomeModel {
     pub fn scenario(&self) -> Option<&ScenarioItem> {
         let id = self.stamp.as_ref().and_then(|(_, _, scenario)| scenario.as_deref())?;
         self.reading.as_ref()?.household.scenarios.iter().find(|s| s.id == id)
+    }
+
+    /// Whether the household has a scenario: a new entitlement's decisions are given to each.
+    pub fn has_scenarios(&self) -> bool {
+        self.reading.as_ref().is_some_and(|r| !r.household.scenarios.is_empty())
     }
 
     /// The current scenario's name.
@@ -644,7 +651,10 @@ impl IncomeModel {
                 let kind = self.kinds.first().map(|k| k.id.clone()).unwrap_or_default();
                 let pack = self.kind(&kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
                 let owner = self.people().first().map(|p| p.id.clone()).unwrap_or_default();
-                self.new = Some(NewItem::Entitlement(EntitlementDraft { name: String::new(), owner, kind, pack }));
+                // The decisions start unmade: none is chosen for the person.
+                let policy = Map::new();
+                self.new =
+                    Some(NewItem::Entitlement(EntitlementDraft { name: String::new(), owner, kind, pack, policy }));
                 self.problem = None;
             }
             IncomeIntent::OpenAddStream => {
@@ -706,7 +716,8 @@ impl IncomeModel {
                 if !self.entitlements().contains(&entitlement) {
                     let done = trf("Changed {name}.", &[("name", &entitlement.name)]);
                     let household = self.household();
-                    let request = args(&PutEntitlement { household: &household, entitlement: &entitlement });
+                    let request =
+                        args(&PutEntitlement { household: &household, entitlement: &entitlement, policy: None });
                     let outcome = commit(shell, self.reading.as_ref(), UPDATE_ENTITLEMENT, request, &done);
                     self.took(outcome);
                 }
@@ -753,11 +764,13 @@ impl IncomeModel {
         }
     }
 
-    /// Takes the open form's new draft. A new entitlement kind starts its facts afresh: the old kind's don't fit it.
+    /// Takes the open form's new draft. A new entitlement kind starts its facts and decisions afresh: the old kind's
+    /// don't fit it.
     fn edit_new(&mut self, draft: NewItem) {
         let draft = match (draft, &self.new) {
             (NewItem::Entitlement(mut next), Some(NewItem::Entitlement(old))) if next.kind != old.kind => {
                 next.pack = self.kind(&next.kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
+                next.policy = Map::new();
                 NewItem::Entitlement(next)
             }
             (draft, _) => draft,
@@ -830,12 +843,34 @@ impl IncomeModel {
         }
     }
 
+    /// Shows why a draft was not sent, and announces it, since nothing else does: the shell toasts only a refusal of an
+    /// operation it was sent (rule 21).
+    fn refuse(&mut self, why: String) {
+        self.said.push(why.clone());
+        self.problem = Some(why);
+    }
+
     fn add_entitlement(&mut self, shell: &mut ShellModel, draft: EntitlementDraft) {
-        let Some(reading) = self.reading.as_ref() else { return };
-        if draft.name.trim().is_empty() {
-            self.problem = Some(tr("Give the entitlement a name.").to_owned());
+        if self.reading.is_none() {
             return;
         }
+        if draft.name.trim().is_empty() {
+            self.refuse(tr("Give the entitlement a name.").to_owned());
+            return;
+        }
+        // Each scenario is given the kind's decisions, and none is made up: the add waits for every required one.
+        let policy = self.has_scenarios().then(|| EntitlementPolicyItem { pack: Value::Object(draft.policy.clone()) });
+        if let Some(policy) = &policy {
+            let missing = self.kind(&draft.kind).map(|k| missing_required(&k.policy_fields, &policy.pack));
+            if let Some(missing) = missing.filter(|m| !m.is_empty()) {
+                self.refuse(trf(
+                    "Answer {fields} before adding the entitlement: each scenario is given these decisions.",
+                    &[("fields", &missing.join(", "))],
+                ));
+                return;
+            }
+        }
+        let Some(reading) = self.reading.as_ref() else { return };
         let taken: Vec<&str> = reading.household.entitlements.iter().map(|e| e.id.as_str()).collect();
         let id = new_id(&draft.name, &taken);
         let entitlement = EntitlementItem {
@@ -847,7 +882,8 @@ impl IncomeModel {
         };
         let household = reading.household.id.clone();
         let done = trf("Added {name}.", &[("name", &entitlement.name)]);
-        let request = args(&PutEntitlement { household: &household, entitlement: &entitlement });
+        let request =
+            args(&PutEntitlement { household: &household, entitlement: &entitlement, policy: policy.as_ref() });
         let outcome = commit(shell, Some(reading), ADD_ENTITLEMENT, request, &done);
         if self.took(outcome) {
             self.new = None;
