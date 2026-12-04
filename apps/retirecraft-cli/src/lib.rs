@@ -74,7 +74,7 @@ where
 /// 128 plus the signal, which the system gives it: nothing here catches one.
 fn exit_code(e: &CliError) -> u8 {
     match e.code() {
-        Some("bad_household_id" | "bad_arguments" | "unknown_operation") => EXIT_USAGE,
+        Some("bad_household_id" | "bad_arguments" | "unknown_operation" | "not_an_edit") => EXIT_USAGE,
         _ => EXIT_FAILED,
     }
 }

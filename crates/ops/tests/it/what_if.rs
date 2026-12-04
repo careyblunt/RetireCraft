@@ -163,3 +163,13 @@ fn with_the_same_seed_and_no_edits_monte_carlo_is_project_s() {
     assert!(plain["monte_carlo"].is_object());
     assert_eq!(out["monte_carlo"], plain["monte_carlo"]);
 }
+
+#[test]
+fn a_draft_pack_is_an_edit_not_an_argument() {
+    let session = held();
+    let mut args = json!({"household": sample::ID, "scenario": sample::SCENARIO, "edits": []});
+    args["scenario_pack"] = json!({"rate": 0.3});
+    let error = call(&session, "what_if", args).unwrap_err();
+    assert_eq!(error.code(), "bad_arguments", "{error}");
+    assert!(error.to_string().contains("set_scenario_pack"), "{error}");
+}

@@ -29,8 +29,8 @@ pub const DESCRIPTION: &str = "Project one scenario of one household as `project
      order to a copy of the household. Each edit is `{op, args}`: an edit operation and its own arguments (`household` \
      may be left out). Nothing is saved, journalled or kept, and the household is unchanged afterwards. A refused \
      edit refuses the whole call, with its code and its index in `edits`. A removal in `edits` needs `confirm: \
-     true`. It takes `project`'s run arguments too (`real`, `scenario_pack`, `method`, `paths`, `seed`). The result \
-     is `project`'s, with `warnings` (the edits', then the run's) and `changed` (the paths in the household the edits \
+     true`. It takes `project`'s run arguments `real`, `method`, `paths` and `seed`; a draft of the scenario's pack \
+     decisions is a `set_scenario_pack` edit. The result is `project`'s, with `warnings` (the edits', then the run's) and `changed` (the paths in the household the edits \
      changed). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
      them as such and do not recommend products or actions.";
 
@@ -83,7 +83,7 @@ pub const EDITS: &[&str] = &[
     scenarios::SET_SCENARIO_PACK,
 ];
 
-/// The arguments: `project`'s, with `edits`.
+/// The arguments: `project`'s, with `edits`. `scenario_pack` is read only to refuse it.
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 struct Args {
@@ -111,8 +111,8 @@ struct EditIn {
     args: Value,
 }
 
-/// The arguments' JSON schema: `project`'s, with `edits`. The run arguments are `project`'s own, so the two cannot
-/// drift apart.
+/// The arguments' JSON schema: `project`'s, without `scenario_pack` (a draft is a `set_scenario_pack` edit), with
+/// `edits`. The run arguments are `project`'s own, so the two cannot drift apart.
 pub fn schema() -> Value {
     let mut schema = project::schema();
     let edits = json!({
@@ -121,17 +121,18 @@ pub fn schema() -> Value {
         "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["op", "args"],
+            "required": ["op"],
             "properties": {
                 "op": {"type": "string", "enum": EDITS, "description": "An edit operation."},
                 "args": {
                     "type": "object",
-                    "description": "Its arguments, as the operation takes them. `household` may be left out; if given it must be this household. A removal needs `confirm: true`."
+                    "description": "Its arguments, as the operation takes them; `{}` when left out. `household` may be left out; if given it must be this household. A removal needs `confirm: true`."
                 }
             }
         }
     });
     if let Some(Value::Object(properties)) = schema.get_mut("properties") {
+        properties.remove("scenario_pack");
         properties.insert("edits".to_owned(), edits);
     }
     if let Some(Value::Array(required)) = schema.get_mut("required") {
@@ -170,8 +171,16 @@ fn checked(index: usize, entry: EditIn, household: &str) -> Result<(&'static str
             return Err(bad(format!("it names the household {other}, and `what_if` is of {household:?}")));
         }
     }
-    if is_removal(op) && args.get("confirm").and_then(Value::as_bool) != Some(true) {
-        return Err(not_an_edit("without `confirm: true` only previews; give `confirm: true` to apply it to the copy"));
+    if is_removal(op) {
+        match args.get("confirm") {
+            Some(Value::Bool(true)) => {}
+            None | Some(Value::Bool(false)) => {
+                return Err(not_an_edit(
+                    "without `confirm: true` only previews; give `confirm: true` to apply it to the copy",
+                ));
+            }
+            Some(_) => return Err(bad("`confirm` must be a boolean".to_owned())),
+        }
     }
     Ok((op, Value::Object(args)))
 }
@@ -179,6 +188,11 @@ fn checked(index: usize, entry: EditIn, household: &str) -> Result<(&'static str
 /// Runs the operation from JSON, as the registry does.
 pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let args: Args = parse(args)?;
+    if args.scenario_pack.is_some() {
+        return Err(OpError::BadArgs(
+            "`what_if` takes no `scenario_pack`: put the draft in `edits` as a `set_scenario_pack` edit".to_owned(),
+        ));
+    }
     let edits = args
         .edits
         .into_iter()
@@ -207,7 +221,7 @@ pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Resu
         household: args.household,
         scenario: args.scenario,
         real: args.real,
-        scenario_pack: args.scenario_pack,
+        scenario_pack: None,
         method: args.method,
         paths: args.paths,
         seed: args.seed,
