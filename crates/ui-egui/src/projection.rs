@@ -284,14 +284,36 @@ impl ProjectionScreen {
         }
     }
 
-    /// Sets the pack field `name` of the draft to `value` and starts the projection again: what a committed edit of
-    /// the form does, and what an automation script calls in its place. The result lands in a later frame, or at
-    /// [`ProjectionScreen::wait`].
+    /// Sets the pack field `name` to `value`: what a committed edit of the form does, and what an automation script
+    /// calls in its place. On its own the screen puts it in the draft and starts the projection again; the result lands
+    /// in a later frame, or at [`ProjectionScreen::wait`]. A hosted screen makes the `set_scenario_pack` command the
+    /// form would, for the shell to take ([`ProjectionScreen::take_commits`]), and runs again when the shell says so.
     pub fn set_field(&mut self, name: &str, value: Value) {
-        self.draft.insert(name.to_owned(), value);
         // The field shows the value set, not what it held before.
         self.inputs.remove(name);
+        if self.hosted {
+            let mut changes = Map::new();
+            changes.insert(name.to_owned(), value);
+            self.commit(changes);
+            return;
+        }
+        self.draft.insert(name.to_owned(), value);
         self.start(true);
+    }
+
+    /// The shell refused the commands the form's last edits made: each field shows the value in force again, not the
+    /// one refused.
+    pub fn refused(&mut self) {
+        for (name, _) in std::mem::take(&mut self.sent) {
+            self.inputs.remove(&name);
+        }
+    }
+
+    /// One `set_scenario_pack` command for `changes` over the pack of the result shown, for the shell to take.
+    fn commit(&mut self, changes: Map<String, Value>) {
+        let pack = self.merged(changes);
+        let args = json!({ "household": self.household, "scenario": self.scenario, "pack": pack });
+        self.commits.push((SET_SCENARIO_PACK, args));
     }
 
     /// Asks for `paths` Monte Carlo paths from the next run on, and starts one: for scripts and tests that want a
@@ -468,9 +490,7 @@ impl ProjectionScreen {
         }
         if self.hosted {
             // One command for the pass's edits: the shell sends it on, and the run that follows lands the values.
-            let pack = self.merged(changes);
-            let args = json!({ "household": self.household, "scenario": self.scenario, "pack": pack });
-            self.commits.push((SET_SCENARIO_PACK, args));
+            self.commit(changes);
             return;
         }
         self.draft.extend(changes);

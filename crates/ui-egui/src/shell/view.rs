@@ -370,8 +370,18 @@ impl Shell {
                 });
                 Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                     if open {
-                        let picked = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries).show(ui);
-                        drawn.first = Some(picked.response.id);
+                        // The what-if mode works on one scenario, so the selector waits until it ends, and says why.
+                        let mut select = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries);
+                        if what_if {
+                            select = select
+                                .enabled(false)
+                                .description(tr("Finish or discard the what-if edits to change scenario."));
+                        }
+                        let picked = select.show(ui);
+                        // F6 lands on a control it can focus: the What-if switch while the selector is disabled.
+                        if !what_if {
+                            drawn.first = Some(picked.response.id);
+                        }
                         if let Some(id) = picked.events.committed() {
                             drawn.intents.push(Intent::SelectScenario(id.clone()));
                         }
@@ -383,6 +393,7 @@ impl Shell {
                             })
                             .show(ui);
                         drawn.what_if = Some(mode.edit.response.id);
+                        drawn.first = drawn.first.or(Some(mode.edit.response.id));
                         if mode.clicks > 0 {
                             drawn.intents.push(Intent::SetWhatIf(!what_if));
                         }
