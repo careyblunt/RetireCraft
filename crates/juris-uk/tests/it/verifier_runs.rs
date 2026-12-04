@@ -123,7 +123,7 @@ fn codes(run: &Projection) -> Vec<&'static str> {
 #[test]
 fn case_1_two_pots_at_the_allowance_cap_share_what_is_left_of_it() {
     // Appendix E case 1; uk.md §3.3, §3.5. ITEPA 2003 s.637Q(3)–(5) [uk.md S45]: the lump sum
-    // allowance belongs to the individual and each lump sum uses what earlier ones left. PTM063220
+    // allowance belongs to the individual and each lump sum uses what earlier ones left. PTM063300
     // [S50]: a UFPLS is 25% tax-free, capped by the available allowance, and the rest is pension
     // income. Born 15 May 1960, no other income; £260,000 of the £268,275 already used, so £8,275 is
     // left. Two pots, both taken as UFPLS, drawn in proportion in the same year: the cap is per
@@ -347,10 +347,16 @@ fn case_8_the_2028_minimum_pension_age_closes_new_access_but_designated_funds_ke
     // (HMRC consultation, 6 August 2026, not yet made) art 43A: for a member aged 55 or 56 on
     // 5 April 2028, funds designated for drawdown on or before that date keep paying; nothing
     // protects a UFPLS.
-    // Born 1 March 1972: 55 on 1 March 2027, so open for 2027/28; 56 on 6 April 2028, so closed for
-    // new access in 2028/29; 57 on 1 March 2029, so open again for 2029/30. The UFPLS pot pays in
-    // 2027/28 and 2029/30 and nothing in 2028/29. The pot entered with £40,000 already in drawdown
-    // pays in 2028/29, all of it taxable pension income: 20% above £12,570.
+    // The expected years come from uk.md §3.1's model, not the statute alone: access is decided
+    // for the whole period, `Open` only for a period that starts on or after the day the owner
+    // reaches the age in force for it (§1, whole-period access). s.165(1) tests each payment, so
+    // by statute access would open on the birthdays themselves, within a tax year.
+    // Born 1 March 1972: 55 on 1 March 2027, inside 2026/27, so under §3.1 open from 2027/28, the
+    // first period that starts after it; 56 on 6 April 2028, so closed for new access in 2028/29;
+    // 57 on 1 March 2029, inside 2028/29, so under §3.1 open again from 2029/30 (by statute, a
+    // UFPLS could be paid from 1 March 2029). The UFPLS pot pays in 2027/28 and 2029/30 and
+    // nothing in 2028/29. The pot entered with £40,000 already in drawdown pays in 2028/29, all of
+    // it taxable pension income: 20% above £12,570.
     let mut p = flat_plan("eng", vec![person("a", date(1972, 3, 1))]);
     p.accounts.push(pension("uf", "a", json!({}), "ufpls", 100_000.0));
     p.accounts.push(pension("dd", "a", json!({ "crystallised": 40_000.0 }), "drawdown", 100_000.0));
