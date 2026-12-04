@@ -98,7 +98,6 @@ pub struct MonteCarloResultOut {
     /// Of the paths that lasted, the share with a spending cut; `None` when none lasted.
     pub cut_share: Option<f64>,
     /// Of the paths that lasted with a cut, how many tax years spending was cut in; `None` when there were none.
-    #[serde(default)]
     pub periods_cut: Option<SpreadOut>,
     /// Whether the bands are in today's money.
     pub real: bool,

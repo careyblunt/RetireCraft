@@ -424,6 +424,7 @@ pub struct ScenarioItem {
 
 /// What a guardrail measures (docs/07 §7.9 `GuardrailMeasure`).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum GuardrailMeasureItem {
     /// The portfolio at a period's start over the same period's portfolio in the scenario's single path.
     #[default]
@@ -438,6 +439,7 @@ pub enum GuardrailMeasureItem {
 
 /// How cut spending returns (docs/07 §7.9 `Restore`).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum RestoreItem {
     /// At once.
     #[default]
@@ -448,6 +450,7 @@ pub enum RestoreItem {
 
 /// A scenario's spending rule (docs/07 §7.9 `SpendingRule`). Essential expenses are never cut.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum SpendingRuleItem {
     /// No rule.
     #[default]

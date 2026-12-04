@@ -2,53 +2,41 @@
 //! reads (C2), its run in the shell (C3, C4, C8), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell, window};
+use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::analysis::{MONTE_CARLO, SUSTAINABLE_SPENDING};
-use retirecraft_ui::screens::data::{SpendingClass, SpendingRuleItem};
+use retirecraft_ops::scenarios::SET_SPENDING_RULE;
+use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
 use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel};
-use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut};
+use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use retirecraft_ui::uncertainty::MonteCarloOut;
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
-
-/// How long a run may take before a test gives up on it: wall-clock, never a count of frames.
-const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Few simulated paths, so the runs are quick.
 const PATHS: u32 = 40;
 
-/// Draws `window` until `done` holds, or the time is up; whether it held.
-fn wait_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&mut ShellModel) -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < RUN_TIMEOUT {
+/// Draws `window` until `done` holds of the shell, within the shared bound.
+fn drawn_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&mut ShellModel) -> bool) -> bool {
+    wait_until(RUN_TIMEOUT, || {
         window.idle(1);
-        if done(&mut shell.borrow_mut().model) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
+        done(&mut shell.borrow_mut().model)
+    })
 }
 
-/// Polls the shell, drawing nothing, until `done` holds or the time is up; whether it held.
-fn poll_until(shell: &mut ShellModel, done: impl Fn(&mut ShellModel) -> bool) -> bool {
-    let start = Instant::now();
-    while start.elapsed() < RUN_TIMEOUT {
+/// Polls the shell, drawing nothing, until `done` holds, within the shared bound.
+fn polled_until(shell: &mut ShellModel, done: impl Fn(&mut ShellModel) -> bool) -> bool {
+    wait_until(RUN_TIMEOUT, || {
         shell.poll();
-        if done(shell) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    false
+        done(shell)
+    })
 }
 
 fn screen(shell: &mut ShellModel) -> SpendingModel {
@@ -75,7 +63,7 @@ fn finished(shell: &mut ShellModel) -> Got<&mut SpendingRun> {
     Ok(run)
 }
 
-/// Turns on a guardrail that measures the withdrawal rate, with every value typed.
+/// Turns on a guardrail that measures the withdrawal rate, with every value typed and the release below the trigger.
 fn turn_on_guardrail(model: &mut SpendingModel, shell: &mut ShellModel) {
     let mut draft = model.rule_draft();
     draft.kind = RuleKind::Guardrail;
@@ -131,7 +119,7 @@ fn expenses_are_grouped_by_class_and_a_change_of_class_moves_one() {
 }
 
 #[test]
-fn an_expense_without_its_yearly_amount_is_not_added_and_the_screen_says_why() {
+fn an_expense_without_its_yearly_amount_is_not_added_and_the_screen_says_and_announces_why() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
     let before = model.expenses().len();
@@ -140,8 +128,12 @@ fn an_expense_without_its_yearly_amount_is_not_added_and_the_screen_says_why() {
     let mut draft = model.new_item().cloned().expect("the form opens");
     draft.name = "Travel".to_owned();
     model.apply(&mut shell, SpendingIntent::EditNew(draft.clone()));
+    model.take_said();
     model.apply(&mut shell, SpendingIntent::Add);
-    assert!(model.problem().is_some(), "the screen says why");
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.is_some(), "the screen says why");
+    let said = model.take_said();
+    assert!(problem.is_some_and(|p| said.contains(&p)), "and announces it: {said:?}");
     assert_eq!(shell.generation(), generation, "nothing was committed");
     assert!(model.new_item().is_some(), "the form stays open");
 
@@ -161,16 +153,20 @@ fn a_rule_is_held_until_its_values_are_typed_and_a_switch_of_measure_asks_for_th
     assert_eq!(model.rule(), SpendingRuleItem::None);
     let generation = shell.generation();
 
-    // Turned on with nothing typed: held, nothing made up.
+    // Turned on with nothing typed: held, nothing made up, and what is to type is said.
     let mut draft = model.rule_draft();
     draft.kind = RuleKind::Guardrail;
+    model.take_said();
     model.apply(&mut shell, SpendingIntent::EditRule(draft));
     assert!(model.rule_held() && !model.rule_draft().missing().is_empty(), "the switch waits for its values");
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.starts_with("Type ")), "what is to type is announced: {said:?}");
     assert_eq!(shell.generation(), generation, "nothing was committed");
 
+    // The portfolio against the plan: released at or above the trigger, so a rule the core would act on.
     let mut draft = model.rule_draft();
-    draft.trigger = Some(1.2);
-    draft.release = Some(0.8);
+    draft.trigger = Some(0.8);
+    draft.release = Some(0.9);
     draft.cut = Some(0.1);
     model.apply(&mut shell, SpendingIntent::EditRule(draft));
     assert!(!model.rule_held() && shell.generation() > generation, "complete, it is committed");
@@ -198,6 +194,63 @@ fn a_rule_is_held_until_its_values_are_typed_and_a_switch_of_measure_asks_for_th
     draft.step = Some(0.25);
     model.apply(&mut shell, SpendingIntent::EditRule(draft));
     assert!(!model.rule_held() && shell.generation() > generation, "{:?}", model.problem());
+}
+
+#[test]
+fn a_release_on_the_wrong_side_of_the_trigger_is_held_and_said_not_sent() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let generation = shell.generation();
+    let mut draft = model.rule_draft();
+    draft.kind = RuleKind::Guardrail;
+    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    // The portfolio against the plan falls when things go badly: a release below the trigger never comes.
+    let mut draft = model.rule_draft();
+    draft.trigger = Some(1.2);
+    draft.release = Some(0.8);
+    draft.cut = Some(0.1);
+    model.take_said();
+    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    assert_eq!(shell.generation(), generation, "nothing was committed");
+    assert!(model.rule_held(), "the draft waits");
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.as_deref().is_some_and(|p| p.contains("release")), "the screen says why: {problem:?}");
+    assert!(problem.is_some_and(|p| model.take_said().contains(&p)), "and announces it");
+}
+
+#[test]
+fn a_switch_of_measure_keeps_when_the_rule_stops_applying() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    // Set from outside the screen, as the command line would.
+    let rule = SpendingRuleItem::Guardrail {
+        measure: GuardrailMeasureItem::WithdrawalRate { until: Some(Boundary::PlanEnd) },
+        trigger: 1.2,
+        release: 1.0,
+        cut: 0.1,
+        restore: Default::default(),
+    };
+    let args = json!({ "household": UK, "scenario": scenario, "spending_rule": rule });
+    shell.command(SET_SPENDING_RULE, args)?;
+    let mut model = screen(&mut shell);
+    let mut draft = model.rule_draft();
+    draft.measure = MeasureKind::PlannedPath;
+    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    let mut draft = model.rule_draft();
+    draft.measure = MeasureKind::WithdrawalRate;
+    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    let mut draft = model.rule_draft();
+    draft.trigger = Some(1.3);
+    draft.release = Some(1.1);
+    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    assert!(!model.rule_held(), "{:?}", model.problem());
+    model.refresh(&shell);
+    let kept = matches!(
+        model.rule(),
+        SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::WithdrawalRate { until: Some(_) }, .. }
+    );
+    assert!(kept, "the end set from outside survives the switch away and back: {:?}", model.rule());
+    Ok(())
 }
 
 #[test]
@@ -249,11 +302,27 @@ fn a_guardrail_shows_its_cuts_on_the_planned_path_and_how_often_paths_were_cut()
     turn_on_guardrail(&mut model, &mut shell);
     assert!(!model.rule_held(), "{:?}", model.problem());
     let results = finished(&mut shell)?.model().ok_or("a result")?;
+    assert_eq!(results.rule_set_aside, None, "the rule acted");
     let cuts = results.cuts.as_ref().ok_or("the planned path's cuts")?;
     assert!(!cuts.is_empty() && cuts.iter().all(|c| (0.0..=1.0).contains(&c.cut)), "{cuts:?}");
     let paths = results.paths.as_ref().ok_or("how often paths were cut")?;
     assert_eq!(paths.paths, PATHS);
     assert!(paths.cut_share.is_some_and(|share| (0.0..=1.0).contains(&share)), "{paths:?}");
+    Ok(())
+}
+
+#[test]
+fn a_guardrail_with_no_discretionary_spending_to_cut_says_it_did_not_act() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    let mut model = screen(&mut shell);
+    assert!(model.expenses_of(SpendingClass::Discretionary).is_empty(), "the sample has none");
+    turn_on_guardrail(&mut model, &mut shell);
+    assert!(!model.rule_held(), "{:?}", model.problem());
+    let results = finished(&mut shell)?.model().ok_or("a result")?;
+    let why = results.rule_set_aside.as_ref().ok_or("the rule was set aside, and the results say so")?;
+    assert_eq!(why.code, "spending_rule_nothing_to_cut");
+    let text = set_aside_text(why);
+    assert!(text.contains("did not act") && text.contains("discretionary"), "{text}");
     Ok(())
 }
 
@@ -278,7 +347,7 @@ fn in_the_what_if_mode_the_results_are_of_the_copy_and_say_so() -> Got<()> {
 fn a_finished_run_is_taken_without_the_screen_and_one_started_before_an_edit_is_dropped_unsaid() -> Got<()> {
     let (_dir, mut shell) = quick_shell()?;
     shell.take_announcements();
-    assert!(poll_until(&mut shell, |s| s.spending().is_some_and(|r| !r.running())), "the run lands");
+    assert!(polled_until(&mut shell, |s| s.spending().is_some_and(|r| !r.running())), "the run lands");
     let said = shell.take_announcements();
     assert!(said.iter().any(|s| s.starts_with("Spending results updated")), "said once it landed: {said:?}");
 
@@ -286,17 +355,15 @@ fn a_finished_run_is_taken_without_the_screen_and_one_started_before_an_edit_is_
     // time of the edit, so the shell's poll, not a new run, is what drops it.
     shell.rerun_spending();
     let runs = shell.spending().map(|run| run.runs()).unwrap_or_default();
-    let start = Instant::now();
-    while shell.spending().is_some_and(|run| run.working()) && start.elapsed() < RUN_TIMEOUT {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    let done = wait_until(RUN_TIMEOUT, || shell.spending().is_none_or(|run| !run.working()));
+    assert!(done, "the run finishes");
     let mut model = screen(&mut shell);
     add_discretionary(&mut model, &mut shell, "Garden", 1_000.0);
     shell.take_announcements();
     shell.poll();
     assert!(shell.spending().is_some_and(|r| r.runs() == runs), "the earlier run was dropped, not taken");
     assert!(shell.take_announcements().is_empty(), "and not said");
-    assert!(poll_until(&mut shell, |s| s.spending().is_some_and(|r| !r.running())), "the new run lands");
+    assert!(polled_until(&mut shell, |s| s.spending().is_some_and(|r| !r.running())), "the new run lands");
     let said = shell.take_announcements();
     assert_eq!(said.iter().filter(|s| s.starts_with("Spending results updated")).count(), 1, "{said:?}");
     Ok(())
@@ -307,7 +374,7 @@ fn a_cancelled_first_run_says_so_and_run_again_brings_the_results() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Spending)?;
     shell.borrow_mut().model.set_spending_settings(Settings { paths: Some(PATHS), ..Settings::default() });
     shell.borrow_mut().model.apply(Intent::CancelRun);
-    let settled = wait_until(&mut window, &shell, |m| m.spending().is_some_and(|r| !r.running()));
+    let settled = drawn_until(&mut window, &shell, |m| m.spending().is_some_and(|r| !r.running()));
     assert!(settled, "the cancelled run settles");
     let cancelled = shell.borrow_mut().model.spending().is_some_and(|r| r.cancelled() && r.landed().is_none());
     assert!(cancelled, "the first run was cancelled before it landed");
@@ -319,7 +386,7 @@ fn a_cancelled_first_run_says_so_and_run_again_brings_the_results() -> Got<()> {
     assert!(focused_name(&window).starts_with("Run again"), "Tab reaches Run again: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(2);
     let landed =
-        wait_until(&mut window, &shell, |m| m.spending().is_some_and(|r| r.landed().is_some() && !r.running()));
+        drawn_until(&mut window, &shell, |m| m.spending().is_some_and(|r| r.landed().is_some() && !r.running()));
     assert!(landed, "Run again starts a run that lands");
     window.idle(2);
     assert!(!window.texts().iter().any(|t| t.text == notice), "the notice goes once the run lands");
@@ -352,7 +419,7 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     let (_dir, mut window, shell) = window(View::Spending)?;
     shell.borrow_mut().model.set_spending_settings(Settings { paths: Some(PATHS), ..Settings::default() });
     let landed =
-        wait_until(&mut window, &shell, |m| m.spending().is_some_and(|r| r.landed().is_some() && !r.running()));
+        drawn_until(&mut window, &shell, |m| m.spending().is_some_and(|r| r.landed().is_some() && !r.running()));
     assert!(landed, "the run lands");
     window.idle(4);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
@@ -374,5 +441,32 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(focused_name(&window).starts_with("Add an expense"), "back to Add: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Spending)?;
+    // A second expense, so one is left after the removal.
+    {
+        let mut shell = shell.borrow_mut();
+        let mut model = screen(&mut shell.model);
+        add_discretionary(&mut model, &mut shell.model, "Hobbies", 2_000.0);
+    }
+    window.idle(4);
+    let reached = tab_to(&mut window, "Living costs");
+    assert!(focused_name(&window).starts_with("Living costs"), "Tab reaches the expense: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let reached = tab_to(&mut window, "Remove the expense");
+    assert!(focused_name(&window).starts_with("Remove the expense"), "Tab reaches Remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let remove = window.by_label("Remove");
+    assert!(remove.is_some(), "the question is asked");
+    if let Some(remove) = remove {
+        window.click(&remove).idle(4);
+    }
+    let gone = shell.borrow_mut().model.household().is_some() && window.by_label("Living costs").is_none();
+    assert!(gone, "the expense is removed");
+    assert!(focused_name(&window).starts_with("Add an expense"), "after Remove: {}", focused_name(&window));
     Ok(())
 }

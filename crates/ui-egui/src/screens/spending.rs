@@ -168,6 +168,35 @@ impl RuleDraft {
         }
         missing
     }
+
+    /// Why the core would set the rule aside, when its release is on the wrong side of its trigger for what it
+    /// measures: the portfolio against the plan falls when things go badly, so it is released at or above the
+    /// trigger; the withdrawal rate rises, so it is released at or below it.
+    pub fn wrong_side(&self) -> Option<&'static str> {
+        let (RuleKind::Guardrail, Some(trigger), Some(release)) = (self.kind, self.trigger, self.release) else {
+            return None;
+        };
+        match self.measure {
+            MeasureKind::PlannedPath if release < trigger => Some(tr(
+                "The release has to be at or above the trigger when the rule measures the portfolio against the plan, or the rule would not act. Nothing was changed.",
+            )),
+            MeasureKind::WithdrawalRate if release > trigger => Some(tr(
+                "The release has to be at or below the trigger when the rule measures the withdrawal rate, or the rule would not act. Nothing was changed.",
+            )),
+            _ => None,
+        }
+    }
+
+    /// What the held notice says: the values still to type.
+    pub fn held_text(&self) -> Option<String> {
+        let missing = self.missing();
+        (!missing.is_empty()).then(|| {
+            trf(
+                "Type {fields}: the rule changes once each is typed. Until then the rule in force stays as it was.",
+                &[("fields", &missing.join(", "))],
+            )
+        })
+    }
 }
 
 /// The trigger's label under `measure`: what passing it means.
@@ -433,11 +462,11 @@ impl SpendingModel {
 
     /// Takes the editor's new draft: committed when it is complete and differs from the rule in force, held while it
     /// waits for a value. A switch of what the rule measures asks for its trigger and release again: the old values
-    /// mean something else under the other measure.
+    /// mean something else under the other measure. When the rule stops applying (`until`) is kept: the core reads it
+    /// only under the withdrawal rate, so a switch away and back loses nothing set from the command line.
     fn edit_rule(&mut self, shell: &mut ShellModel, mut draft: RuleDraft) {
         let before = self.rule_draft();
         if draft.kind == RuleKind::Guardrail && draft.measure != before.measure {
-            draft.until = None;
             if draft.trigger == before.trigger {
                 draft.trigger = None;
             }
@@ -453,10 +482,24 @@ impl SpendingModel {
             draft.step = None;
         }
         let Some(rule) = draft.rule() else {
+            // Said when what is still to type changes, not at each keystroke.
+            let said = self.rule.as_ref().and_then(RuleDraft::held_text);
+            let now = draft.held_text();
+            if now != said
+                && let Some(text) = now
+            {
+                self.said.push(text);
+            }
             self.rule = Some(draft);
             self.problem = None;
             return;
         };
+        if let Some(why) = draft.wrong_side() {
+            // The core would set the rule aside and run without it: held, and said, rather than sent (rule 15).
+            self.rule = Some(draft);
+            self.refuse(why.to_owned());
+            return;
+        }
         if rule == self.rule() {
             // Back to the rule in force: nothing waits, and nothing changes.
             self.rule = None;
@@ -510,19 +553,26 @@ impl SpendingModel {
         }
     }
 
+    /// Shows why a draft or an edit was not sent, and announces it, since nothing else does: the shell toasts only a
+    /// refusal of an operation it was sent (rule 21).
+    fn refuse(&mut self, why: String) {
+        self.said.push(why.clone());
+        self.problem = Some(why);
+    }
+
     fn add(&mut self, shell: &mut ShellModel) {
         let Some(draft) = self.new.clone() else { return };
         if draft.name.trim().is_empty() {
-            self.problem = Some(tr("Give the expense a name.").to_owned());
+            self.refuse(tr("Give the expense a name.").to_owned());
             return;
         }
         // The yearly amount needs a value: none is made up (rule 15).
         let Some(amount) = draft.amount else {
-            self.problem = Some(tr("Type the yearly amount.").to_owned());
+            self.refuse(tr("Type the yearly amount.").to_owned());
             return;
         };
         let Some(scenario) = self.scenario() else {
-            self.problem = Some(tr("The household has no scenario to add the expense to.").to_owned());
+            self.refuse(tr("The household has no scenario to add the expense to.").to_owned());
             return;
         };
         let taken: Vec<&str> = scenario.streams.iter().map(|s| s.id.as_str()).collect();
@@ -577,7 +627,7 @@ impl SpendingModel {
                 self.problem = None;
             }
             Err(error) => {
-                self.problem = Some(trf(
+                self.refuse(trf(
                     "{name} can't be removed: {message} ({code})",
                     &[("name", &name), ("message", &tr_text(&error.to_string())), ("code", error.code())],
                 ));

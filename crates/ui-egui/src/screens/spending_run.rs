@@ -550,6 +550,37 @@ pub struct PathsCut {
     pub periods_cut: Option<SpreadOut>,
 }
 
+/// The warning codes with which the core sets aside a rule that cannot act and runs without it (docs/07 §7.9).
+const SET_ASIDE: [&str; 3] = ["spending_rule_nothing_to_cut", "spending_rule_invalid", "spending_rule_not_reached"];
+
+/// A rule the core set aside: its warning's code and the reason it gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuleSetAside {
+    /// The warning's code.
+    pub code: String,
+    /// The `reason` of its data.
+    pub reason: String,
+}
+
+/// Why the rule did not act, in words, with no judgement of it (R17).
+pub fn set_aside_text(why: &RuleSetAside) -> String {
+    let because = match (why.code.as_str(), why.reason.as_str()) {
+        ("spending_rule_nothing_to_cut", _) => tr("the scenario has no discretionary expenses for it to cut"),
+        (_, "release_on_the_wrong_side") => tr("its release is on the wrong side of its trigger for what it measures"),
+        (_, "restore") => tr("the share given back each tax year is not above 0% and at most 100%"),
+        (_, "values") => tr("the trigger and release are not above 0, or the cut is not between 0% and 100%"),
+        (_, "no_planned_withdrawal_at_reference") => tr(
+            "the single path draws nothing from savings at the first retirement, so there is no withdrawal rate to measure",
+        ),
+        ("spending_rule_not_reached", _) => tr("the first retirement comes after the plan ends"),
+        _ => tr("of a problem with its settings"),
+    };
+    trf(
+        "The spending rule did not act in this run, because {because} ({code}). The results are without the rule, so nothing was cut.",
+        &[("because", because), ("code", &why.code)],
+    )
+}
+
 /// The sustainable level at one share of paths.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelRow {
@@ -578,6 +609,8 @@ pub struct SpendingResults {
     pub cuts: Option<Vec<CutYear>>,
     /// How often the rule cut across the simulated paths; `None` when the scenario has no guardrail.
     pub paths: Option<PathsCut>,
+    /// Why the core set the scenario's rule aside and ran without it, if it did.
+    pub rule_set_aside: Option<RuleSetAside>,
     /// The sustainable levels, the chosen one among them, by share from lowest to highest.
     pub levels: Vec<LevelRow>,
     /// The plan's own yearly spending, in today's money.
@@ -622,12 +655,23 @@ impl SpendingResults {
             cut_share: mc.result.cut_share,
             periods_cut: mc.result.periods_cut,
         });
+        // The core sets aside a rule that cannot act, warns, and runs without it: either step says so.
+        let single =
+            landed.cuts.iter().flat_map(|(output, _)| output.warnings.iter().map(|w| (w.code.as_str(), Some(&w.data))));
+        let simulated =
+            landed.monte_carlo.iter().flat_map(|mc| mc.warnings.iter().map(|w| (w.code.as_str(), w.data.as_ref())));
+        let rule_set_aside =
+            single.chain(simulated).find(|(code, _)| SET_ASIDE.contains(code)).map(|(code, data)| RuleSetAside {
+                code: code.to_owned(),
+                reason: data.and_then(|d| d.get("reason")).and_then(|r| r.as_str()).unwrap_or_default().to_owned(),
+            });
         SpendingResults {
             what_if: landed.what_if.clone(),
             currency: s.currency.clone(),
             real: s.real,
             cuts,
             paths,
+            rule_set_aside,
             levels,
             current_spending: s.current.annual_spending,
             current_success_rate: s.current.success_rate,

@@ -15,7 +15,9 @@ use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries}
 use super::spending::{
     ExpenseDraft, MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,
 };
-use super::spending_run::{Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text};
+use super::spending_run::{
+    Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text, set_aside_text,
+};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf};
@@ -136,8 +138,8 @@ impl SpendingScreen {
         if drawn.intents.iter().any(|i| matches!(i, SpendingIntent::Select(_))) {
             self.held.clear();
         }
-        let closes_dialog =
-            drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove | SpendingIntent::ConfirmRemove));
+        let keeps = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove));
+        let removes = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::ConfirmRemove));
         let closes_form = drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CloseAdd | SpendingIntent::Add));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
@@ -148,8 +150,13 @@ impl SpendingScreen {
         if drawn.run_again {
             shell.rerun_spending();
         }
-        if closes_dialog {
+        if keeps {
             self.focus_back = Some(Back::Remove);
+        }
+        if removes {
+            // Not the next expense's Remove button, which Enter would press again: the add button, which is always
+            // drawn.
+            self.focus_back = Some(Back::Add);
         }
         if opens_form && self.model.new_item().is_some() {
             self.focus_back = Some(Back::Form);
@@ -371,9 +378,15 @@ impl SpendingScreen {
         if let Some(next) = changed {
             out.intents.push(SpendingIntent::UpdateStream(next));
         }
-        let remove = Button::new(tr("Remove the expense…"))
-            .description(tr("Shows what removing it would change, and asks before anything is removed."))
-            .show(ui);
+        // Each expense's button is its own control, so nothing that returns the focus to the one that asked lands on
+        // the next expense's button once this one is removed.
+        let remove = ui
+            .push_id(&stream.id, |ui| {
+                Button::new(tr("Remove the expense…"))
+                    .description(tr("Shows what removing it would change, and asks before anything is removed."))
+                    .show(ui)
+            })
+            .inner;
         out.remove_button = Some(remove.response.id);
         if remove.clicks > 0 {
             out.intents.push(SpendingIntent::AskRemove(stream.id.clone()));
@@ -453,16 +466,10 @@ impl SpendingScreen {
                 .shade(Shade::Muted)
                 .show(ui);
         }
-        let missing = draft.missing();
-        if self.model.rule_held() && !missing.is_empty() {
-            Notice::new(
-                Tone::Info,
-                trf(
-                    "Type {fields}: the rule changes once each is typed. Until then the rule in force stays as it was.",
-                    &[("fields", &missing.join(", "))],
-                ),
-            )
-            .show(ui);
+        if self.model.rule_held()
+            && let Some(text) = draft.held_text()
+        {
+            Notice::new(Tone::Info, text).show(ui);
         }
     }
 
@@ -474,6 +481,13 @@ impl SpendingScreen {
             Text::new(tr("No spending rule is set in this result, so nothing is cut.")).show(ui);
             return;
         };
+        if let Some(why) = &results.rule_set_aside {
+            // The run went on without the rule: no chart of cuts it never made, and no "nothing cut" read as its verdict
+            // (rule 15).
+            Text::new(trf("Spending cuts ({source})", &[("source", source(what_if))])).role(TypeRole::Heading).show(ui);
+            Notice::new(Tone::Warn, set_aside_text(why)).show(ui);
+            return;
+        }
         let labels: Vec<String> = years.iter().map(|y| y.label.clone()).collect();
         let series = vec![(tr("Cut on the single path").to_owned(), years.iter().map(|y| y.cut).collect())];
         let heading = trf(
@@ -700,6 +714,13 @@ fn run_status(ui: &mut Ui, run: &SpendingRun, out: &mut Drawn) {
             &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
         );
         Notice::new(Tone::Warn, text).show(ui);
+        if run.landed().is_some() {
+            Notice::new(
+                Tone::Warn,
+                tr("The results below are from the run before the one that failed, so they may not show the latest changes."),
+            )
+            .show(ui);
+        }
     }
     if run.cancelled() && !run.running() {
         let text = if run.landed().is_some() {
