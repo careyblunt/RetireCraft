@@ -1,0 +1,1 @@
+- `retirecraft-cli mcp` serves every operation as a tool over one long-lived session (undo and redo across calls, explicit `save`), with the §9.4 advice guard, preview tokens for destructive tools bound to the session's state, `--data-dir`, and `import_history`'s `path` read through the automation roots (#90).

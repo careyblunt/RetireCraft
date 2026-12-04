@@ -14,7 +14,7 @@ use clap::{ArgAction, CommandFactory, Parser, Subcommand};
 /// Every operation of the registry can be run: `call <op>` runs any of them with JSON arguments, `tools` lists them,
 /// and most have a subcommand of their own, grouped as in the design (`scenario clone`, `figures check`). A change is
 /// saved to the household's file when the command ends. A destructive operation shows what it would change, with a
-/// token, until it is given `--confirm` or that `--token`. `mcp` serves MCP, which has no tools yet. Results are
+/// token, until it is given `--confirm` or that `--token`. `mcp` serves every operation as an MCP tool. Results are
 /// projections of your own assumptions, not advice.
 #[derive(Debug, Parser)]
 #[command(name = "retirecraft-cli", version, propagate_version = true, arg_required_else_help = true)]
@@ -189,7 +189,8 @@ pub enum Command {
     /// Serve MCP (JSON-RPC over stdio), confined to the given folders (RFC-0015).
     ///
     /// The server refuses to start unless at least one read root and one write root are given. A relative path is taken from the first write root.
-    /// It starts no other program. No operations exist yet, so `tools/list` is empty.
+    /// It starts no other program. Every operation is a tool. The server keeps one session while it runs, so `undo` and
+    /// `redo` work across calls, and nothing is written to the data folder until the `save` tool is called.
     Mcp(McpArgs),
 }
 
@@ -1037,9 +1038,13 @@ pub struct ToolsArgs {
     pub json: bool,
 }
 
-/// The folders an agent may read from and write to.
+/// The folders an agent may read from and write to, and the data folder.
 #[derive(Debug, clap::Args)]
 pub struct McpArgs {
+    /// The data folder that holds the households. Without it, the Documents folder's `RetireCraft`. It is chosen by
+    /// whoever starts the server and is not an agent path (docs/07 §9.4): household tools work by id.
+    #[arg(long, value_name = "DIR", env = "RETIRECRAFT_DATA_DIR")]
+    pub data_dir: Option<PathBuf>,
     /// A folder the agent may read from. Repeatable. A write root can also be read.
     #[arg(long, value_name = "DIR", action = ArgAction::Append, required = true)]
     pub automation_read_root: Vec<PathBuf>,

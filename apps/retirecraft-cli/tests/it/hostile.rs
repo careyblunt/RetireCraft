@@ -14,8 +14,10 @@ use crate::support::request;
 
 fn serve(dir: &std::path::Path, input: &[u8]) -> Vec<u8> {
     let roots = Roots::required(&[dir.to_path_buf()], &[dir.to_path_buf()]).unwrap();
-    let mut out = Vec::new();
-    retirecraft_cli::mcp::serve(Confined::new(roots).unwrap(), &mut Cursor::new(input.to_vec()), &mut out).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let confined = Confined::new(roots).unwrap();
+    let data = Some(dir.join("data"));
+    retirecraft_cli::mcp::serve(confined, data, &mut Cursor::new(input.to_vec()), &mut out, &mut err).unwrap();
     out
 }
 
@@ -122,9 +124,10 @@ fn a_valid_request_after_hostile_ones_is_still_answered() {
     let mut input = b"\xff\xff\n{\"broken\n[[[[\n".to_vec();
     input.extend_from_slice(request(7, "tools/list", json!({})).as_bytes());
     let out = serve(dir.path(), &input);
-    let answered = String::from_utf8_lossy(&out)
-        .lines()
-        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        .any(|v| v["id"] == 7 && v["result"]["tools"] == json!([]));
+    let answered =
+        String::from_utf8_lossy(&out).lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).any(|v| {
+            v["id"] == 7
+                && v["result"]["tools"].as_array().is_some_and(|t| t.len() == retirecraft_ops::OPERATIONS.len())
+        });
     assert!(answered, "{}", String::from_utf8_lossy(&out));
 }

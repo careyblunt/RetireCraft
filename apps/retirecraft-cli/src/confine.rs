@@ -75,6 +75,11 @@ impl Confined {
     /// write root.
     pub fn open_read(&self, path: &Path) -> Result<File, Refusal> {
         let resolved = self.resolve(path, Access::Read)?;
+        // A folder can't be opened as a file on Windows, which would read as an I/O failure: say what it is. The
+        // check on the opened handle below still decides for anything that is opened.
+        if fs::metadata(&resolved).is_ok_and(|meta| meta.is_dir()) {
+            return Err(Refusal::NotAFile { path: resolved });
+        }
         let file = File::open(&resolved).map_err(|source| Refusal::Io { path: resolved.clone(), source })?;
         verify_one_name(&file, &resolved)?;
         Ok(file)
