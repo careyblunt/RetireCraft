@@ -46,23 +46,10 @@ pub struct FanReadout<'a> {
     pub line: Option<f64>,
 }
 
-/// One row of a [`FanTable`]: a period.
-#[derive(Clone, Debug, PartialEq)]
-pub struct FanTableRow {
-    /// The period's label.
-    pub label: String,
-    /// Each band's edges, in band order (the outermost first).
-    pub bands: Vec<BandValues>,
-    /// The median.
-    pub median: Option<f64>,
-    /// The single line.
-    pub line: Option<f64>,
-}
-
-/// The fan's data as a table, for the "show as table" view: a row for each period. The columns are the bands' low and
+/// The fan's data as a table, for the "show as table" view: a row (a [`FanReadout`]) for each period. The columns are the bands' low and
 /// high edges in band order, then the median and the line, for those the fan has.
 #[derive(Clone, Debug, PartialEq)]
-pub struct FanTable {
+pub struct FanTable<'a> {
     /// The number of bands, so a band's two columns.
     pub bands: usize,
     /// Whether the fan has a median.
@@ -70,7 +57,7 @@ pub struct FanTable {
     /// Whether the fan has a single line.
     pub has_line: bool,
     /// The periods.
-    pub rows: Vec<FanTableRow>,
+    pub rows: Vec<FanReadout<'a>>,
 }
 
 /// One band's edges over the periods, in numbers.
@@ -323,11 +310,8 @@ impl<'a> Fan<'a> {
     }
 
     /// Every value as a table, for the "show as table" view: a row for each period.
-    pub fn table(&self) -> FanTable {
-        let rows = (0..self.len())
-            .filter_map(|i| self.readout(i))
-            .map(|r| FanTableRow { label: r.period.to_owned(), bands: r.bands, median: r.median, line: r.line })
-            .collect();
+    pub fn table(&self) -> FanTable<'a> {
+        let rows = (0..self.len()).filter_map(|i| self.readout(i)).collect();
         FanTable { bands: self.bands.len(), has_median: self.median.is_some(), has_line: self.line.is_some(), rows }
     }
 

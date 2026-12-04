@@ -178,19 +178,41 @@ fn sample() -> (Vec<String>, Vec<Band>, Vec<f64>, Vec<f64>) {
 }
 
 #[test]
-fn a_readout_lies_between_its_band_bounds_and_nested_bands_nest() {
+fn a_readout_gives_the_inputs_values_at_its_period() {
     let (names, bands, median, line) = sample();
     let fan = Fan::new(&names).bands(&bands).median(&median).line(&line);
     for (i, name) in names.iter().enumerate() {
         let r = fan.readout(i).unwrap();
         assert_eq!(r.period, name);
-        let (outer, inner) = (r.bands[0], r.bands[1]);
-        let (lo, hi) = (outer.low.unwrap(), outer.high.unwrap());
-        assert!(lo <= inner.low.unwrap() && inner.high.unwrap() <= hi, "inner band lies in the outer");
-        assert!(lo <= r.median.unwrap() && r.median.unwrap() <= hi, "median between p10 and p90");
-        assert!(lo <= r.line.unwrap() && r.line.unwrap() <= hi);
+        assert_eq!(r.bands.len(), bands.len());
+        for (got, band) in r.bands.iter().zip(&bands) {
+            assert_eq!((got.low, got.high), (Some(band.low[i]), Some(band.high[i])));
+        }
+        assert_eq!((r.median, r.line), (Some(median[i]), Some(line[i])));
     }
     assert!(fan.readout(fan.len()).is_none(), "nothing past the last period");
+}
+
+#[test]
+fn values_that_cannot_be_drawn_are_none_in_the_readout_and_the_table() {
+    let names = labels(5);
+    let odd = vec![f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, 7.0];
+    let short = Band { low: vec![1.0, 2.0], high: vec![3.0] };
+    let bands = [short];
+    let fan = Fan::new(&names).bands(&bands).median(&odd).line(&odd);
+    let table = fan.table();
+    for (i, row) in table.rows.iter().enumerate() {
+        assert_eq!(fan.readout(i).as_ref(), Some(row), "the table is the readouts");
+    }
+    for i in 0..4 {
+        let r = fan.readout(i).unwrap();
+        assert_eq!((r.median, r.line), (None, None), "period {i}");
+    }
+    assert_eq!(fan.readout(4).unwrap().median, Some(7.0));
+    let edges = |i: usize| fan.readout(i).unwrap().bands[0];
+    assert_eq!((edges(0).low, edges(0).high), (Some(1.0), Some(3.0)));
+    assert_eq!((edges(1).low, edges(1).high), (Some(2.0), None), "the high edge ran out");
+    assert_eq!((edges(3).low, edges(3).high), (None, None), "a band shorter than the labels has no later values");
 }
 
 #[test]
@@ -200,10 +222,13 @@ fn the_table_has_a_row_a_period_and_columns_in_band_order() {
     let table = fan.table();
     assert_eq!(table.rows.len(), names.len());
     assert_eq!((table.bands, table.has_median, table.has_line), (2, true, false));
-    for (row, name) in table.rows.iter().zip(&names) {
-        assert_eq!(&row.label, name);
+    for (i, (row, name)) in table.rows.iter().zip(&names).enumerate() {
+        assert_eq!(row.period, name);
         assert_eq!(row.bands.len(), 2, "a pair of columns for each band, the outermost first");
-        assert!(row.bands[0].low <= row.bands[1].low && row.bands[1].high <= row.bands[0].high);
+        for (got, band) in row.bands.iter().zip(&bands) {
+            assert_eq!((got.low, got.high), (Some(band.low[i]), Some(band.high[i])));
+        }
+        assert_eq!(row.median, Some(median[i]));
         assert!(row.line.is_none());
     }
 }

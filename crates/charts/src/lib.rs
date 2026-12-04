@@ -31,8 +31,8 @@ pub mod timeline;
 pub use band_bar::{BandBar, BandBarLayout, BandBarSummary, Tier, TierReading};
 pub use data::{DataTable, Extreme, Readout, Series, SeriesSummary, SeriesValue, Stats, Summary, TableRow};
 pub use fan::{
-    Band, BandSummary, BandValues, Fan, FanColours, FanReadout, FanSummary, FanTable, FanTableRow, LINE_CONTRAST,
-    TEXT_CONTRAST, backdrops, least_contrast,
+    Band, BandSummary, BandValues, Fan, FanColours, FanReadout, FanSummary, FanTable, LINE_CONTRAST, TEXT_CONTRAST,
+    backdrops, least_contrast,
 };
 pub use frame::PlotLayout;
 pub use histogram::{Bin, Binned, Histogram, HistogramSummary, bin_values};
