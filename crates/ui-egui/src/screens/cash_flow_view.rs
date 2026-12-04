@@ -1,0 +1,358 @@
+//! The view of the Cash flow screen and the Tax year inspector (docs/07 §11.2, §11.7 C1, C7, C9). It reads the run the
+//! shell keeps ([`CashFlowRun`]) and its view models, and turns what the user does into a year to inspect and a view
+//! to show. It changes nothing in the household: both screens only read.
+//!
+//! **Opening a year.** A click on a bar of the chart, or the "Inspect tax year" button for the year the chart's slider
+//! is on, opens the inspector on that year; the focus moves to the inspector's year picker (`focus::request`), and the
+//! change is announced. The picker changes the year there.
+
+use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
+use super::fields::{Buffers, ChartKind, SeriesChart, series_chart, what_if_notice};
+use crate::chart::{TableData, TableOptions, Widths, table};
+use crate::format::{basis, integer, money, rate};
+use crate::i18n::{tr, tr_text, trf, trn};
+use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
+use crate::shell::{ShellModel, View};
+use craft::egui::{Id, Ui};
+use craft::theme::TypeRole;
+use craft::theme::variant::Tone;
+use craft::ui::buttons::Button;
+use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::display::{Progress, Shade, Text};
+use craft::ui::form::Field;
+use craft::ui::layout_components::Stack;
+use craft::ui::notices::Notice;
+use craft::ui::pickers::Select;
+use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::runtime::focus::{self, FocusTarget};
+use retirecraft_money::Style;
+
+/// The key the chart's readout is kept under.
+const CHART: &str = "cashflow";
+
+/// What the Cash flow screen and the inspector keep between passes.
+#[derive(Default)]
+pub struct CashFlowScreen {
+    buffers: Buffers,
+    /// The inspector was opened and its year picker is to take the focus once it has drawn.
+    focus_picker: bool,
+}
+
+/// What one pass drew: the year picked, whether the inspector was asked for, and the picker to focus.
+#[derive(Default)]
+struct Drawn {
+    select: Option<usize>,
+    inspect: bool,
+    picker: Option<Id>,
+}
+
+impl CashFlowScreen {
+    /// Shows `view`, the Cash flow screen or the Tax year inspector, over the shell's run. The view to show next when
+    /// the user asked for the inspector.
+    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel, view: View) -> Option<View> {
+        let ctx = ui.ctx().clone();
+        let run = shell.cash_flow()?;
+        if run.running() {
+            ctx.request_repaint_after(PROGRESS_REPAINT);
+        }
+        let buffers = &mut self.buffers;
+        let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
+            let mut drawn = Drawn::default();
+            status(ui, run);
+            match view {
+                View::TaxYear => inspector(ui, run, &mut drawn),
+                _ => cash_flow(ui, run, buffers, &mut drawn),
+            }
+            if let Some(landed) = run.landed() {
+                figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
+            }
+            drawn
+        });
+        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        if let Some(index) = drawn.select {
+            run.select(index);
+        }
+        if view == View::TaxYear
+            && let Some(id) = drawn.picker.filter(|_| std::mem::take(&mut self.focus_picker))
+        {
+            focus::request(&ctx, FocusTarget::Id(id));
+        }
+        if drawn.inspect && view != View::TaxYear {
+            self.focus_picker = true;
+            if let Some(model) = run.inspector() {
+                let said = trf("Tax year inspector: tax year {year}.", &[("year", &model.label)]);
+                announce(&ctx, &said, Politeness::Polite);
+            }
+            ctx.request_repaint();
+            return Some(View::TaxYear);
+        }
+        None
+    }
+}
+
+/// The household and the scenario, what the result is of, how far a run has gone and why the last one failed.
+fn status(ui: &mut Ui, run: &CashFlowRun) {
+    if let Some(landed) = run.landed() {
+        let output = &landed.output;
+        Text::new(trf(
+            "{household}: {scenario}",
+            &[("household", &output.household.name), ("scenario", &output.scenario.name)],
+        ))
+        .role(TypeRole::Title)
+        .show(ui);
+        if output.household.sample {
+            Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
+        }
+        if run.shows_other_mode() {
+            // A result of the other mode stays only until the run going now lands; it says whose it is.
+            let text = if landed.what_if.is_some() {
+                tr(
+                    "This result is of the what-if copy, not of the household as saved: the household's own run has given no result yet.",
+                )
+            } else {
+                tr(
+                    "This result is of the household as saved, not of the what-if copy: the what-if run has given no result yet.",
+                )
+            };
+            Notice::new(Tone::Warn, text).show(ui);
+        } else if let Some(replayed) = &landed.what_if {
+            what_if_notice(ui, replayed);
+        }
+        Text::new(tr("One path at the scenario's own assumptions: it shows no spread and no chance of any outcome."))
+            .shade(Shade::Muted)
+            .show(ui);
+    }
+    if let Some((done, total)) = run.progress() {
+        let text = if total == 0 {
+            tr("Projecting the tax years.").to_owned()
+        } else {
+            trf(
+                "Reading the tax years: {done} of {total}.",
+                &[("done", &integer(u64::from(done))), ("total", &integer(u64::from(total)))],
+            )
+        };
+        Text::new(text).show(ui);
+        let share = if total > 0 { f64::from(done) / f64::from(total) } else { 0.0 };
+        Progress::new(share as f32).label(tr("Cash flow progress")).show(ui);
+        if run.landed().is_some() {
+            Text::new(tr("Updating: the result below is the last one, until the new run finishes."))
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+    }
+    if let Some(failure) = run.failure() {
+        let text = trf(
+            "The cash flow could not be read: {message} ({code})",
+            &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
+        );
+        Notice::new(Tone::Warn, text).show(ui);
+    }
+}
+
+/// The Cash flow screen: money in and out by tax year, as stacked bars or a table, and the way into the inspector.
+fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, drawn: &mut Drawn) {
+    let Some(model) = run.model() else { return };
+    let labels: Vec<String> = model.years.iter().map(|y| y.label.clone()).collect();
+    let series: Vec<(String, Vec<f64>)> = model.series.iter().map(|s| (s.name.clone(), s.values.clone())).collect();
+    let heading = trf("Money in and out by tax year, {basis}", &[("basis", basis(model.real))]);
+    buffers.set_point(CHART, run.selected());
+    let chart = SeriesChart {
+        heading: &heading,
+        labels: &labels,
+        series: &series,
+        kind: ChartKind::Stacked,
+        currency: &model.currency,
+        point: tr("Year on the chart"),
+    };
+    let pick = series_chart(ui, CHART, &chart, buffers);
+    Text::new(tr("Above zero: income, stream by stream, and withdrawals from accounts. Below zero: spending and tax."))
+        .shade(Shade::Muted)
+        .show(ui);
+    drawn.select = Some(pick.clicked.unwrap_or(pick.index));
+    if pick.clicked.is_some() {
+        drawn.inspect = true;
+    }
+    let year = labels.get(pick.index).cloned().unwrap_or_default();
+    let inspect = Button::new(trf("Inspect tax year {year}", &[("year", &year)]))
+        .description(tr(
+            "Opens the Tax year inspector on the year the chart's slider is on. Selecting a bar of the chart does the same.",
+        ))
+        .show(ui);
+    if inspect.clicks > 0 {
+        drawn.inspect = true;
+    }
+    shortfalls(ui, &model);
+}
+
+/// How many tax years could not pay their spending in full, if any did not.
+fn shortfalls(ui: &mut Ui, model: &CashFlowModel) {
+    let short: Vec<&str> = model.years.iter().filter(|y| y.shortfall > 0.0).map(|y| y.label.as_str()).collect();
+    let text = match short.first() {
+        None => tr("Spending is paid in full in every tax year on this path.").to_owned(),
+        Some(first) => trf(
+            "{years}, the first in tax year {first}.",
+            &[
+                (
+                    "years",
+                    &trn(
+                        u64::try_from(short.len()).unwrap_or(u64::MAX),
+                        "Spending could not be paid in full in {n} tax year",
+                        "Spending could not be paid in full in {n} tax years",
+                    ),
+                ),
+                ("first", first),
+            ],
+        ),
+    };
+    Text::new(text).show(ui);
+}
+
+/// The Tax year inspector: one year's income, withdrawals and tax, line by line, with each person's marginal rate.
+fn inspector(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
+    let Some(landed) = run.landed() else { return };
+    let Some(model) = run.inspector() else {
+        Text::new(tr("The projection has no tax years.")).show(ui);
+        return;
+    };
+    let entries: Vec<Entry<usize>> =
+        landed.years.iter().enumerate().map(|(i, y)| Entry::new(i, y.tax_year.label.clone())).collect();
+    let mut index = model.index;
+    // The picker's label is shown beside it, so its name starts with what is seen.
+    let picker = Field::new(tr("Year inspected")).show(ui, |ui, _| {
+        Select::new(tr("Year inspected"), Bind::bound(&mut index), &entries)
+            .description(tr("The tax year the inspector shows."))
+            .show(ui)
+    });
+    if let Some(picker) = picker.inner {
+        drawn.picker = Some(picker.response.id);
+        if let Some(picked) = picker.events.committed() {
+            drawn.select = Some(*picked);
+        }
+    }
+    let title = if model.ages.is_empty() {
+        trf("Tax year {year}", &[("year", &model.label)])
+    } else {
+        trf("Tax year {year} ({ages})", &[("year", &model.label), ("ages", &model.ages)])
+    };
+    Text::new(title).role(TypeRole::Heading).show(ui);
+    income(ui, &model);
+    withdrawals(ui, &model);
+    tax_lines(ui, &model);
+    margins(ui, &model);
+    Text::new(tr("Bands used and remaining")).role(TypeRole::Heading).show(ui);
+    Text::new(tr(
+        "Not shown yet: the projection gives what each line is charged on, in the table above, but not the size of each band, so what is left in a band can't be shown. The next threshold above is how much more income fits before the rate changes.",
+    ))
+    .show(ui);
+}
+
+/// How the inspector's tables are shown: as a results screen's, with the first column as wide as its words, so a long
+/// line's label is not cut short, and the others wide enough for an amount.
+fn inspector_table() -> TableOptions {
+    TableOptions { widths: Widths::Amounts, ..TableOptions::full_height() }
+}
+
+/// The money of `model` in words.
+fn amount(model: &InspectorModel, value: f64) -> String {
+    money(&model.currency, value, Style::NoMinor)
+}
+
+/// The year's income, stream by stream.
+fn income(ui: &mut Ui, model: &InspectorModel) {
+    let heading = trf("Income in tax year {year}, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
+    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    let mut rows: Vec<Vec<String>> =
+        model.income.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
+    rows.push(vec![tr("All income").to_owned(), amount(model, model.income_total)]);
+    let headers = vec![tr("Stream").to_owned(), tr("Amount").to_owned()];
+    table(ui, &TableData { label: heading, headers, rows }, &inspector_table());
+    Text::new(tr(
+        "Income by character and by person is not shown yet: the projection gives each stream's amount, but not its character or whose it is.",
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+}
+
+/// What the year took out of accounts, account by account.
+fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
+    let heading = trf(
+        "Withdrawals from accounts in tax year {year}, {basis}",
+        &[("year", &model.label), ("basis", basis(model.real))],
+    );
+    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    if model.withdrawals.is_empty() {
+        Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
+        return;
+    }
+    let mut rows: Vec<Vec<String>> =
+        model.withdrawals.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
+    rows.push(vec![tr("All withdrawals").to_owned(), amount(model, model.withdrawals_total)]);
+    let headers = vec![tr("Account").to_owned(), tr("Amount").to_owned()];
+    table(ui, &TableData { label: heading, headers, rows }, &inspector_table());
+}
+
+/// The tax computation, line by line, with the year's tax beside what the lines add up to.
+fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
+    let heading =
+        trf("Tax in tax year {year}, line by line, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
+    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    if model.lines.is_empty() {
+        Text::new(tr("The tax computation has no lines for this tax year.")).show(ui);
+    } else {
+        let rows = model
+            .lines
+            .iter()
+            .map(|line| {
+                let person = if line.person.is_empty() { tr("Household").to_owned() } else { line.person.clone() };
+                vec![line.label.clone(), person, amount(model, line.base), amount(model, line.amount)]
+            })
+            .collect();
+        let headers =
+            vec![tr("Line").to_owned(), tr("Person").to_owned(), tr("Charged on").to_owned(), tr("Tax").to_owned()];
+        table(ui, &TableData { label: heading, headers, rows }, &inspector_table());
+        Text::new(tr("Lines that charge nothing and show nothing are left out.")).shade(Shade::Muted).show(ui);
+    }
+    let (tax, lines) = (amount(model, model.tax), amount(model, model.lines_total));
+    let mut said = vec![trf("Tax for the year: {tax}.", &[("tax", &tax)])];
+    // The lines and the total are each rounded to the minor unit, so they are compared as they are shown.
+    said.push(if tax == lines {
+        tr("The lines add up to it.").to_owned()
+    } else {
+        trf("The lines add up to {lines}, which is not the year's tax.", &[("lines", &lines)])
+    });
+    if model.on_withdrawals != 0.0 {
+        said.push(trf(
+            "Of it, {amount} is on the year's withdrawals.",
+            &[("amount", &amount(model, model.on_withdrawals))],
+        ));
+    }
+    if model.penalties != 0.0 {
+        said.push(trf(
+            "Penalties for taking money out of an account before it opens, besides the tax: {amount}.",
+            &[("amount", &amount(model, model.penalties))],
+        ));
+    }
+    Text::new(said.join(" ")).show(ui);
+}
+
+/// Each person's marginal rate and next threshold.
+fn margins(ui: &mut Ui, model: &InspectorModel) {
+    Text::new(tr("Marginal rate and next threshold")).role(TypeRole::Heading).show(ui);
+    if model.margins.is_empty() {
+        Text::new(tr("The pack gives no marginal rate for this tax year.")).show(ui);
+        return;
+    }
+    for margin in &model.margins {
+        let text = match margin.next_threshold {
+            Some(more) => trf(
+                "{person}: {rate} on the next amount of taxable pension income, until {more} more.",
+                &[("person", &margin.person), ("rate", &rate(margin.rate)), ("more", &amount(model, more))],
+            ),
+            None => trf(
+                "{person}: {rate} on the next amount of taxable pension income, however much more there is.",
+                &[("person", &margin.person), ("rate", &rate(margin.rate))],
+            ),
+        };
+        Text::new(text).show(ui);
+    }
+}

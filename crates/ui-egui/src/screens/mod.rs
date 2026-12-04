@@ -3,6 +3,8 @@
 
 pub mod accounts;
 pub mod accounts_view;
+pub mod cash_flow;
+pub mod cash_flow_view;
 pub mod common;
 pub mod data;
 pub mod fields;

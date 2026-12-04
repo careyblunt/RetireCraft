@@ -5,7 +5,7 @@
 //! Every control here takes its visible label as its accessible name, so a screen reader hears what is shown. Later
 //! screens are meant to reuse these rather than write their own.
 
-use super::common::{PendingRemoval, Reading};
+use super::common::{PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::money;
@@ -27,10 +27,11 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::Label;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{ChartStyle, Line, Series, StackedBar};
+use retirecraft_charts::{ChartStyle, Line, PlotLayout, Series, StackedBar};
 use retirecraft_money::Style;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The precision a month field offers.
@@ -66,6 +67,12 @@ impl Buffers {
             self.alerts.clear();
             self.seen = revision;
         }
+    }
+
+    /// Puts the readout of the chart under `key` on period `index`: for a screen whose own state picks the period, such
+    /// as the year the Tax year inspector shows.
+    pub fn set_point(&mut self, key: &str, index: usize) {
+        self.points.insert(key.to_owned(), index as f64);
     }
 }
 
@@ -474,14 +481,24 @@ pub struct SeriesChart<'a> {
     pub point: &'a str,
 }
 
+/// The period a chart's readout is on after a pass, and the period a pointer click on the picture picked, if one did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChartPick {
+    /// The period the slider is on.
+    pub index: usize,
+    /// The period whose bar or point was clicked this pass. The slider reaches the same periods by keyboard.
+    pub clicked: Option<usize>,
+}
+
 /// Draws `chart`: its heading, the picture named by a summary in words, a key, a slider that reads out one period, and
-/// a toggle that shows the same data as a table (docs/07 §11.4, §11.5).
-pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) {
+/// a toggle that shows the same data as a table (docs/07 §11.4, §11.5). A click on the picture puts the readout on the
+/// period under the pointer, and says which it was.
+pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) -> ChartPick {
     Text::new(chart.heading.to_owned()).role(TypeRole::Heading).show(ui);
     let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
     if chart.labels.is_empty() || series.is_empty() {
         Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
-        return;
+        return ChartPick::default();
     }
     let amount = |v: f64| money(chart.currency, v, Style::NoMinor);
     let summary = match chart.kind {
@@ -519,19 +536,37 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
     let index = (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1));
     let axis = |v: f64| money(chart.currency, v, Style::Compact);
     let kind = chart.kind;
-    Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+    // Where the periods fell, as the paint laid them out: a click is mapped back to a period through it.
+    let laid: RefCell<Option<PlotLayout>> = RefCell::new(None);
+    let picture = Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
         let style = ChartStyle::from_tokens(cx.style_cx().tokens);
-        match kind {
+        let layout = match kind {
             ChartKind::Stacked => {
-                StackedBar::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index));
+                StackedBar::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index))
             }
-            ChartKind::Lines => {
-                Line::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index));
-            }
-        }
+            ChartKind::Lines => Line::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index)),
+        };
+        *laid.borrow_mut() = Some(layout);
     })
     .extent(PictureSize::Fill)
     .show(ui);
+    // The picture only senses hover, and the scroll it sits in takes the press, so the click is read from the pointer:
+    // a primary click whose place is over the picture.
+    let clicked = ui
+        .input(|input| input.pointer.primary_clicked().then(|| input.pointer.interact_pos()).flatten())
+        .filter(|_| picture.contains_pointer())
+        .and_then(|at| {
+            let layout = laid.borrow();
+            let layout = layout.as_ref()?;
+            layout.plot.x_range().contains(at.x).then(|| layout.index_at(at.x)).flatten()
+        });
+    let index = match clicked {
+        Some(at) => {
+            *selected = at as f64;
+            at
+        }
+        None => index,
+    };
     let key_text = match chart.kind {
         ChartKind::Stacked => {
             tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
@@ -560,8 +595,10 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
         })
         .unwrap_or_default();
     Field::new(chart.point.to_owned()).show(ui, |ui, _| {
-        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        Slider::new(Bind::bound(&mut *selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
     });
+    let pick =
+        ChartPick { index: (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1)), clicked };
     Text::new(current).show(ui);
     let as_table = buffers.tables.contains(key);
     // Named with the chart's heading as well, so two charts' toggles are told apart by a screen reader.
@@ -590,6 +627,7 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
             .collect();
         table(ui, &TableData { label: chart.heading.to_owned(), headers, rows }, &TableOptions::amounts());
     }
+    pick
 }
 
 /// The removal question (C5): what the preview said the removal would change, with Remove and Keep it. Escape keeps
@@ -627,18 +665,25 @@ pub fn reading_notices(ui: &mut Ui, reading: &Reading) {
         Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
     }
     if let Some(replayed) = &reading.what_if {
-        let mut notice = Notice::new(
-            Tone::Info,
-            trf(
-                "What-if: this screen shows the household with {n} held edits applied. Nothing is saved.",
-                &[("n", &replayed.applied.to_string())],
-            ),
-        );
-        if let Some(refused) = &replayed.refused {
-            notice = notice.lines([refused.clone()]);
-        }
-        notice.show(ui);
+        what_if_notice(ui, replayed);
     }
+}
+
+/// The what-if mode's note above a screen that shows a copy of the household: how many held edits the copy has
+/// applied, and the first it refused.
+pub fn what_if_notice(ui: &mut Ui, replayed: &Replayed) {
+    let mut notice = Notice::new(
+        Tone::Info,
+        trn(
+            u64::try_from(replayed.applied).unwrap_or(u64::MAX),
+            "What-if: this screen shows the household with {n} held edit applied. Nothing is saved.",
+            "What-if: this screen shows the household with {n} held edits applied. Nothing is saved.",
+        ),
+    );
+    if let Some(refused) = &replayed.refused {
+        notice = notice.lines([refused.clone()]);
+    }
+    notice.show(ui);
 }
 
 /// A form under a heading that names it, as a group of that name, so two forms' fields of the same label (the add form's
