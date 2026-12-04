@@ -72,6 +72,17 @@ pub struct DiagnosticsOut {
     pub late_failures: u32,
 }
 
+/// A count's 10th percentile, median and 90th percentile across paths.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct SpreadOut {
+    /// The 10th percentile.
+    pub p10: f64,
+    /// The median.
+    pub p50: f64,
+    /// The 90th percentile.
+    pub p90: f64,
+}
+
 /// The result part of `monte_carlo`.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct MonteCarloResultOut {
@@ -85,6 +96,9 @@ pub struct MonteCarloResultOut {
     pub seed: u64,
     /// Of the paths that lasted, the share with a spending cut; `None` when none lasted.
     pub cut_share: Option<f64>,
+    /// Of the paths that lasted with a cut, how many tax years spending was cut in; `None` when there were none.
+    #[serde(default)]
+    pub periods_cut: Option<SpreadOut>,
     /// Whether the bands are in today's money.
     pub real: bool,
     /// Net-worth percentiles, one entry a period.

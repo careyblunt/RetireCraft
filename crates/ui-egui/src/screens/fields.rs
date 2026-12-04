@@ -8,7 +8,7 @@
 use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
-use crate::format::money;
+use crate::format::{money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
@@ -521,6 +521,8 @@ pub struct SeriesChart<'a> {
     pub kind: ChartKind,
     /// The currency of the amounts.
     pub currency: &'a str,
+    /// Whether the values are shares, 0 to 1, shown as percentages, rather than amounts in `currency`.
+    pub shares: bool,
     /// What the readout's slider is named.
     pub point: &'a str,
 }
@@ -544,7 +546,8 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
         Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
         return ChartPick::default();
     }
-    let amount = |v: f64| money(chart.currency, v, Style::NoMinor);
+    let shares = chart.shares;
+    let amount = |v: f64| if shares { rate(v) } else { money(chart.currency, v, Style::NoMinor) };
     let summary = match chart.kind {
         ChartKind::Stacked => StackedBar::new(chart.labels, &series).summary(),
         ChartKind::Lines => Line::new(chart.labels, &series).summary(),
@@ -578,7 +581,7 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
     let selected = buffers.points.entry(key.to_owned()).or_insert(top);
     *selected = selected.clamp(0.0, top);
     let index = (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1));
-    let axis = |v: f64| money(chart.currency, v, Style::Compact);
+    let axis = |v: f64| if shares { rate(v) } else { money(chart.currency, v, Style::Compact) };
     let kind = chart.kind;
     // Where the periods fell, as the paint laid them out: a click is mapped back to a period through it.
     let laid: RefCell<Option<PlotLayout>> = RefCell::new(None);

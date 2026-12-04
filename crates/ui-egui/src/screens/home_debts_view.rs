@@ -277,6 +277,7 @@ impl HomeDebtsScreen {
             series: &values.series,
             kind: ChartKind::Lines,
             currency: &currency,
+            shares: false,
             point: tr("Month shown"),
         };
         series_chart(ui, &field_key(NEW, 0), &chart, &mut self.buffers);
@@ -782,6 +783,7 @@ impl HomeDebtsScreen {
             series: &series,
             kind: ChartKind::Lines,
             currency: &currency,
+            shares: false,
             point: tr("Year shown"),
         };
         series_chart(ui, &field_key(&debt.id, 30), &chart, &mut self.buffers);

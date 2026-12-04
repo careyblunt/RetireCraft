@@ -89,9 +89,9 @@ enum Back {
     Form,
 }
 
-/// A choice made that waits for its value.
+/// A choice made that waits for its value. The Spending screen's expense fields share it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Held {
+pub(super) enum Held {
     /// A date switched to a month or to an age, waiting for it.
     Boundary(Pick),
     /// A rise switched to a fixed yearly rate, waiting for the rate.
@@ -102,7 +102,7 @@ enum Held {
 
 /// What a date in a plan is, as its field offers it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Pick {
+pub(super) enum Pick {
     PlanStart,
     PlanEnd,
     Date,
@@ -185,17 +185,23 @@ const NEW: &str = "+";
 
 /// What the fields of a form need besides the item: the household's people and their names, the buffers and the
 /// choices held.
-struct Ctx<'a> {
-    people: &'a [PersonRow],
-    names: &'a BTreeMap<String, String>,
-    buffers: &'a mut Buffers,
-    held: &'a mut BTreeMap<String, Held>,
+pub(super) struct Ctx<'a> {
+    pub(super) people: &'a [PersonRow],
+    pub(super) names: &'a BTreeMap<String, String>,
+    pub(super) buffers: &'a mut Buffers,
+    pub(super) held: &'a mut BTreeMap<String, Held>,
 }
 
 /// A date in a plan, labelled `label`: the start or the end of the plan, a person's retirement or death, a month or a
 /// person's age. A switch to a month or an age is held until it is typed. A kind of date the field can't set is shown
 /// in words. The new date when one is complete.
-fn boundary_field(ui: &mut Ui, cx: &mut Ctx<'_>, label: &str, key: &str, current: &Boundary) -> Option<Boundary> {
+pub(super) fn boundary_field(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    label: &str,
+    key: &str,
+    current: &Boundary,
+) -> Option<Boundary> {
     let set = Pick::of(current);
     let held = |held: &BTreeMap<String, Held>| match held.get(key) {
         Some(Held::Boundary(pick)) => pick.clone(),
@@ -275,7 +281,7 @@ fn boundary_field(ui: &mut Ui, cx: &mut Ctx<'_>, label: &str, key: &str, current
 
 /// How a stream rises, labelled "Rises": with prices, by a fixed yearly rate, or not at all. A switch to a fixed rate
 /// is held until the rate is typed. The new growth when one is complete.
-fn growth_field(ui: &mut Ui, cx: &mut Ctx<'_>, key: &str, current: &Growth) -> Option<Growth> {
+pub(super) fn growth_field(ui: &mut Ui, cx: &mut Ctx<'_>, key: &str, current: &Growth) -> Option<Growth> {
     let set = Rise::of(current);
     let shown = if cx.held.get(key) == Some(&Held::FixedRate) { Rise::Fixed } else { set };
     let entries = vec![
@@ -382,7 +388,7 @@ fn character_entries(current: &str) -> Vec<Entry<String>> {
 }
 
 /// The owner choices of a stream: each person, and the household.
-fn owner_entries(people: &[PersonRow]) -> Vec<Entry<Option<String>>> {
+pub(super) fn owner_entries(people: &[PersonRow]) -> Vec<Entry<Option<String>>> {
     let mut entries: Vec<Entry<Option<String>>> =
         people.iter().map(|p| Entry::new(Some(p.id.clone()), p.name.clone())).collect();
     entries.push(Entry::new(None, tr("The household, shared")));
