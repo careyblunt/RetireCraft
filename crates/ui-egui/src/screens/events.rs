@@ -10,18 +10,17 @@
 //! scenario), which is what an edit of the shared event starts from, so an override is never written into it; and as
 //! the current scenario sees them, overrides applied, with its own events after them.
 //!
-//! Another screen that edits events (Income's annuity purchases) can hold an [`EventsModel`] of its own and show the
-//! editor of `events_view` over it.
+//! Another screen that edits events (an income that is an event's effect, say) can hold an [`EventsModel`] of its own
+//! and show the editor of `events_view` over it.
 
 use super::common::{
     Names, Outcome, PendingRemoval, Reading, Stamp, commit, new_id, read_household, scenario_names, stamp, warning_text,
 };
-use serde::Serialize;
 
 use super::data::{
-    BoundaryData, Direction, EffectData, EventCategory, EventData, EventEndData, EventOverrideData, EventRow,
-    EventScope, EventsResult, Growth, ListEvents, MilestoneData, MilestonesResult, OfEvent, OfScenario, PutEvent,
-    RemovalPreview, RemoveEvent, SetOverride, SpendingClass, WhoData, args,
+    Boundary, EffectData, EventCategory, EventData, EventEndData, EventOverrideData, EventRow, EventScope,
+    EventsResult, Growth, IncomeCharacter, ListEvents, MilestoneData, MilestonesResult, OfEvent, OfScenario, PutEvent,
+    RemovalPreview, RemoveEvent, SetOverride, SpendingClass, StreamDirection, Who, args,
 };
 use crate::format::label_text;
 use crate::i18n::{tr, tr_text, trf};
@@ -46,28 +45,6 @@ impl EventKey {
     /// The key of `row`.
     pub fn of(row: &EventRow) -> EventKey {
         EventKey { scope: row.scope, id: row.event.id.clone() }
-    }
-}
-
-/// The kinds of income a new event's form offers by name: a few of the core's characters (§6.1), each written as its
-/// name, which is how the core reads it. Not a mirror of the core's type: an event read back keeps its character as
-/// text ([`super::data::CharacterCode`]).
-#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
-pub enum Character {
-    /// Pay from work.
-    Earnings,
-    /// Rent, net of costs.
-    Rental,
-    /// An inheritance or gift received.
-    Windfall,
-    /// Income that is free of tax.
-    TaxFree,
-}
-
-impl Character {
-    /// The code the core reads.
-    pub fn code(self) -> super::data::CharacterCode {
-        serde_json::to_value(self).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
     }
 }
 
@@ -96,11 +73,12 @@ impl NewEffect {
         matches!(self, NewEffect::Spending | NewEffect::Income)
     }
 
-    /// The characters a form offers for it, the first the one it starts at; none when what it is plays no part.
-    pub fn characters(self) -> &'static [Character] {
+    /// The characters a form offers for it, a few of the core's (§6.1), the first the one it starts at; none when what
+    /// it is plays no part. An event read back keeps its character as text ([`super::data::CharacterCode`]).
+    pub fn characters(self) -> &'static [IncomeCharacter] {
         match self {
-            NewEffect::Income => &[Character::Earnings, Character::Rental, Character::TaxFree],
-            NewEffect::MoneyIn => &[Character::Windfall, Character::Earnings, Character::TaxFree],
+            NewEffect::Income => &[IncomeCharacter::Earnings, IncomeCharacter::Rental, IncomeCharacter::TaxFree],
+            NewEffect::MoneyIn => &[IncomeCharacter::Windfall, IncomeCharacter::Earnings, IncomeCharacter::TaxFree],
             NewEffect::Nothing | NewEffect::Spending | NewEffect::PaymentOut => &[],
         }
     }
@@ -116,9 +94,9 @@ pub struct EventDraft {
     /// Its group.
     pub category: EventCategory,
     /// The person or dependant it is about.
-    pub about: Option<WhoData>,
+    pub about: Option<Who>,
     /// When it starts.
-    pub start: BoundaryData,
+    pub start: Boundary,
     /// When it ends; `None` for a single moment.
     pub end: Option<EventEndData>,
     /// What it does.
@@ -126,7 +104,7 @@ pub struct EventDraft {
     /// The amount: yearly for spending or income, once for a payment or money in.
     pub amount: Option<f64>,
     /// What money in is, for tax.
-    pub character: Character,
+    pub character: IncomeCharacter,
     /// Whether a one-off amount is in today's money, raised with prices to its date.
     pub real: bool,
     /// The account money in goes to, or a payment comes from.
@@ -143,11 +121,11 @@ impl EventDraft {
             name: String::new(),
             category: EventCategory::Other,
             about: None,
-            start: BoundaryData::PlanStart,
+            start: Boundary::PlanStart,
             end: None,
             effect: NewEffect::Nothing,
             amount: None,
-            character: Character::Earnings,
+            character: IncomeCharacter::Earnings,
             real: true,
             account: None,
             note: String::new(),
@@ -173,7 +151,7 @@ impl EventDraft {
         let character = if self.effect.characters().contains(&self.character) {
             self.character
         } else {
-            self.effect.characters().first().copied().unwrap_or(Character::Earnings)
+            self.effect.characters().first().copied().unwrap_or(IncomeCharacter::Earnings)
         };
         let flow = |direction| EffectData::Flow {
             direction,
@@ -193,11 +171,11 @@ impl EventDraft {
         };
         let effects = match self.effect {
             NewEffect::Nothing => Vec::new(),
-            NewEffect::Spending => vec![flow(Direction::Expense)],
-            NewEffect::Income => vec![flow(Direction::Income)],
-            NewEffect::PaymentOut => vec![lump(Direction::Expense, self.account.clone())],
+            NewEffect::Spending => vec![flow(StreamDirection::Expense)],
+            NewEffect::Income => vec![flow(StreamDirection::Income)],
+            NewEffect::PaymentOut => vec![lump(StreamDirection::Expense, self.account.clone())],
             NewEffect::MoneyIn => match &self.account {
-                Some(account) => vec![lump(Direction::Income, Some(account.clone()))],
+                Some(account) => vec![lump(StreamDirection::Income, Some(account.clone()))],
                 None => return Err(tr("Choose the account the money goes to.").to_owned()),
             },
         };
@@ -755,16 +733,6 @@ pub fn new_effect_name(effect: NewEffect) -> &'static str {
         NewEffect::Income => tr("Income each year while it lasts"),
         NewEffect::PaymentOut => tr("One payment out at its start"),
         NewEffect::MoneyIn => tr("One amount in at its start"),
-    }
-}
-
-/// What income is, in words.
-pub fn character_name(character: Character) -> &'static str {
-    match character {
-        Character::Earnings => tr("Pay from work"),
-        Character::Rental => tr("Rent, net of costs"),
-        Character::Windfall => tr("An inheritance or gift"),
-        Character::TaxFree => tr("Income free of tax"),
     }
 }
 

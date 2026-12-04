@@ -5,13 +5,13 @@
 //! Every control here takes its visible label as its accessible name, so a screen reader hears what is shown. Later
 //! screens are meant to reuse these rather than write their own.
 
-use super::common::{PendingRemoval, Reading};
+use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::money;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::results::Month;
-use craft::egui::Ui;
+use craft::egui::{Id, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
@@ -27,10 +27,12 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::Label;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{ChartStyle, Line, Series, StackedBar};
+use retirecraft_charts::timeline::{Entry as TimelineEntry, Item as TimelineItem, Row as TimelineRow};
+use retirecraft_charts::{ChartStyle, Line, PlotLayout, Series, StackedBar, Timeline};
 use retirecraft_money::Style;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The precision a month field offers.
@@ -67,6 +69,12 @@ impl Buffers {
             self.seen = revision;
         }
     }
+
+    /// Puts the readout of the chart under `key` on period `index`: for a screen whose own state picks the period, such
+    /// as the year the Tax year inspector shows.
+    pub fn set_point(&mut self, key: &str, index: usize) {
+        self.points.insert(key.to_owned(), index as f64);
+    }
 }
 
 /// A field labelled `label` with its help line: why the last typed value was not taken, when it was not, else `help`.
@@ -81,10 +89,25 @@ fn labelled(label: &str, alert: Option<&String>, help: Option<&str>) -> Field {
 
 /// A text field labelled `label`, showing `current` until typed in; the text when an edit commits.
 pub fn text_field(ui: &mut Ui, label: &str, buffers: &mut Buffers, key: &str, current: &str) -> Option<String> {
+    text_field_at(ui, label, buffers, key, current).0
+}
+
+/// [`text_field`], with the id of the field drawn, so that the focus can be put on it: the first field of a form that
+/// has just opened, for one (C9).
+pub fn text_field_at(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: &str,
+) -> (Option<String>, Option<Id>) {
     let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| current.to_owned());
     let out =
         Field::new(label.to_owned()).show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
-    out.inner.and_then(|o| o.events.committed().cloned())
+    match out.inner {
+        Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
+        None => (None, None),
+    }
 }
 
 /// A text field that must not be left empty, such as an item's name: the trimmed text when an edit commits. Emptied,
@@ -254,6 +277,21 @@ pub fn month_field(
     Some(Month { year: picked.0, month: picked.1 })
 }
 
+/// A date field labelled `label`, showing `current` (year, month, day) until picked; the date when an edit commits.
+pub fn day_field(
+    ui: &mut Ui,
+    label: &str,
+    buffers: &mut Buffers,
+    key: &str,
+    current: Option<(i32, u32, u32)>,
+) -> Option<(i32, u32, u32)> {
+    let current = current.map(|(year, month, day)| (year, month, Some(day)));
+    match date_field(ui, label, buffers, key, current, DAY)? {
+        (year, month, Some(day)) => Some((year, month, day)),
+        _ => None,
+    }
+}
+
 /// A date field over `precisions`; the year, month and day when an edit commits.
 fn date_field(
     ui: &mut Ui,
@@ -285,10 +323,23 @@ pub fn choice<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
     current: T,
     entries: &[Entry<T>],
 ) -> Option<T> {
+    choice_at(ui, label, current, entries).0
+}
+
+/// [`choice`], with the id of the select drawn, so that the focus can be put on it.
+pub fn choice_at<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
+    ui: &mut Ui,
+    label: &str,
+    current: T,
+    entries: &[Entry<T>],
+) -> (Option<T>, Option<Id>) {
     let mut value = current;
     let out = Field::new(label.to_owned())
         .show(ui, |ui, _| Select::new(label.to_owned(), Bind::bound(&mut value), entries).show(ui));
-    out.inner.and_then(|o| o.events.committed().cloned())
+    match out.inner {
+        Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
+        None => (None, None),
+    }
 }
 
 /// The value a pack field has in `values`.
@@ -474,14 +525,24 @@ pub struct SeriesChart<'a> {
     pub point: &'a str,
 }
 
+/// The period a chart's readout is on after a pass, and the period a pointer click on the picture picked, if one did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ChartPick {
+    /// The period the slider is on.
+    pub index: usize,
+    /// The period whose bar or point was clicked this pass. The slider reaches the same periods by keyboard.
+    pub clicked: Option<usize>,
+}
+
 /// Draws `chart`: its heading, the picture named by a summary in words, a key, a slider that reads out one period, and
-/// a toggle that shows the same data as a table (docs/07 §11.4, §11.5).
-pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) {
+/// a toggle that shows the same data as a table (docs/07 §11.4, §11.5). A click on the picture puts the readout on the
+/// period under the pointer, and says which it was.
+pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) -> ChartPick {
     Text::new(chart.heading.to_owned()).role(TypeRole::Heading).show(ui);
     let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
     if chart.labels.is_empty() || series.is_empty() {
         Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
-        return;
+        return ChartPick::default();
     }
     let amount = |v: f64| money(chart.currency, v, Style::NoMinor);
     let summary = match chart.kind {
@@ -519,19 +580,37 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
     let index = (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1));
     let axis = |v: f64| money(chart.currency, v, Style::Compact);
     let kind = chart.kind;
-    Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+    // Where the periods fell, as the paint laid them out: a click is mapped back to a period through it.
+    let laid: RefCell<Option<PlotLayout>> = RefCell::new(None);
+    let picture = Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
         let style = ChartStyle::from_tokens(cx.style_cx().tokens);
-        match kind {
+        let layout = match kind {
             ChartKind::Stacked => {
-                StackedBar::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index));
+                StackedBar::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index))
             }
-            ChartKind::Lines => {
-                Line::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index));
-            }
-        }
+            ChartKind::Lines => Line::new(chart.labels, &series).paint(&cx.painter, rect, &style, &axis, Some(index)),
+        };
+        *laid.borrow_mut() = Some(layout);
     })
     .extent(PictureSize::Fill)
     .show(ui);
+    // The picture only senses hover, and the scroll it sits in takes the press, so the click is read from the pointer:
+    // a primary click whose place is over the picture.
+    let clicked = ui
+        .input(|input| input.pointer.primary_clicked().then(|| input.pointer.interact_pos()).flatten())
+        .filter(|_| picture.contains_pointer())
+        .and_then(|at| {
+            let layout = laid.borrow();
+            let layout = layout.as_ref()?;
+            layout.plot.x_range().contains(at.x).then(|| layout.index_at(at.x)).flatten()
+        });
+    let index = match clicked {
+        Some(at) => {
+            *selected = at as f64;
+            at
+        }
+        None => index,
+    };
     let key_text = match chart.kind {
         ChartKind::Stacked => {
             tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
@@ -560,8 +639,10 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
         })
         .unwrap_or_default();
     Field::new(chart.point.to_owned()).show(ui, |ui, _| {
-        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        Slider::new(Bind::bound(&mut *selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
     });
+    let pick =
+        ChartPick { index: (selected.round().max(0.0) as usize).min(chart.labels.len().saturating_sub(1)), clicked };
     Text::new(current).show(ui);
     let as_table = buffers.tables.contains(key);
     // Named with the chart's heading as well, so two charts' toggles are told apart by a screen reader.
@@ -589,6 +670,96 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
             })
             .collect();
         table(ui, &TableData { label: chart.heading.to_owned(), headers, rows }, &TableOptions::amounts());
+    }
+    pick
+}
+
+/// A year on a timeline's axis, in words.
+fn year_text(time: f64) -> String {
+    (time.floor() as i64).to_string()
+}
+
+/// Draws a timeline of `rows` under `heading`: the picture named by a summary in words, a line on how to read it (each
+/// row is named at its left, and bars and markers are told apart by shape), a slider that reads out one item at a time
+/// in time order, and a toggle that shows the same items as a table (docs/07 §11.4, §11.5). The
+/// chart paints only; the slider and the table are what a keyboard and a screen reader reach.
+pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) {
+    Text::new(heading.to_owned()).role(TypeRole::Heading).show(ui);
+    let items: Vec<Vec<TimelineItem<'_>>> = rows
+        .iter()
+        .map(|r| r.items.iter().map(|i| TimelineItem { label: &i.label, start: i.start, end: i.end }).collect())
+        .collect();
+    let chart: Vec<TimelineRow<'_>> =
+        rows.iter().zip(&items).map(|(r, items)| TimelineRow { label: &r.label, items }).collect();
+    let timeline = Timeline::new(&chart);
+    let entries = timeline.entries();
+    if entries.is_empty() {
+        Text::new(tr("Nothing is dated yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
+        return;
+    }
+    // Each entry in words: its row, what it is and when, as the screen worked it out.
+    let said = |entry: &TimelineEntry<'_>| {
+        let when = rows
+            .get(entry.row)
+            .and_then(|r| r.items.iter().find(|i| i.label == entry.label))
+            .map(|i| i.when.clone())
+            .unwrap_or_default();
+        trf("{row}, {item}: {when}", &[("row", entry.row_label), ("item", entry.label), ("when", &when)])
+    };
+    let summary = timeline.summary();
+    let count = trn(u64::try_from(entries.len()).unwrap_or(u64::MAX), "{n} dated item", "{n} dated items");
+    let rows_count = trn(u64::try_from(summary.rows.len()).unwrap_or(u64::MAX), "{n} row", "{n} rows");
+    let name = trf(
+        "{heading}: {items} in {rows}, from {first} to {last}.",
+        &[
+            ("heading", heading),
+            ("items", &count),
+            ("rows", &rows_count),
+            ("first", &summary.earliest.map(year_text).unwrap_or_default()),
+            ("last", &summary.latest.map(year_text).unwrap_or_default()),
+        ],
+    );
+    let top = entries.len().saturating_sub(1) as f64;
+    let selected = buffers.points.entry(key.to_owned()).or_insert(0.0);
+    *selected = selected.clamp(0.0, top);
+    let index = (selected.round().max(0.0) as usize).min(entries.len().saturating_sub(1));
+    Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+        let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+        Timeline::new(&chart).paint(&cx.painter, rect, &style, &year_text, Some(index));
+    })
+    .extent(PictureSize::Fill)
+    .show(ui);
+    Text::new(tr("Each row is named at its left. A bar runs from when something starts to when it stops; a marker is a single month."))
+        .shade(Shade::Muted)
+        .show(ui);
+    let current = entries.get(index).map(&said).unwrap_or_default();
+    Field::new(tr("Item shown").to_owned()).show(ui, |ui, _| {
+        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+    });
+    Text::new(current).show(ui);
+    let as_table = buffers.tables.contains(key);
+    let toggle = trf("Show as table: {heading}", &[("heading", heading)]);
+    if ToggleButton::new(toggle, Bind::given(as_table)).show(ui).clicks > 0 {
+        if as_table {
+            buffers.tables.remove(key);
+        } else {
+            buffers.tables.insert(key.to_owned());
+        }
+    }
+    if as_table {
+        let headers = vec![tr("Item").to_owned(), tr("What").to_owned(), tr("When").to_owned()];
+        let table_rows: Vec<Vec<String>> = entries
+            .iter()
+            .map(|e| {
+                let when = rows
+                    .get(e.row)
+                    .and_then(|r| r.items.iter().find(|i| i.label == e.label))
+                    .map(|i| i.when.clone())
+                    .unwrap_or_default();
+                vec![e.row_label.to_owned(), e.label.to_owned(), when]
+            })
+            .collect();
+        table(ui, &TableData { label: heading.to_owned(), headers, rows: table_rows }, &TableOptions::full_height());
     }
 }
 
@@ -627,18 +798,25 @@ pub fn reading_notices(ui: &mut Ui, reading: &Reading) {
         Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
     }
     if let Some(replayed) = &reading.what_if {
-        let mut notice = Notice::new(
-            Tone::Info,
-            trf(
-                "What-if: this screen shows the household with {n} held edits applied. Nothing is saved.",
-                &[("n", &replayed.applied.to_string())],
-            ),
-        );
-        if let Some(refused) = &replayed.refused {
-            notice = notice.lines([refused.clone()]);
-        }
-        notice.show(ui);
+        what_if_notice(ui, replayed);
     }
+}
+
+/// The what-if mode's note above a screen that shows a copy of the household: how many held edits the copy has
+/// applied, and the first it refused.
+pub fn what_if_notice(ui: &mut Ui, replayed: &Replayed) {
+    let mut notice = Notice::new(
+        Tone::Info,
+        trn(
+            u64::try_from(replayed.applied).unwrap_or(u64::MAX),
+            "What-if: this screen shows the household with {n} held edit applied. Nothing is saved.",
+            "What-if: this screen shows the household with {n} held edits applied. Nothing is saved.",
+        ),
+    );
+    if let Some(refused) = &replayed.refused {
+        notice = notice.lines([refused.clone()]);
+    }
+    notice.show(ui);
 }
 
 /// A form under a heading that names it, as a group of that name, so two forms' fields of the same label (the add form's

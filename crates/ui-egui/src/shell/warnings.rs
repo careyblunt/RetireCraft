@@ -185,6 +185,11 @@ impl WarningStore {
         self.runs.get(run).map(Vec::len)
     }
 
+    /// The warnings of `run`, as it put them; `None` when it has not run.
+    pub fn of(&self, run: &str) -> Option<&[ShellWarning]> {
+        self.runs.get(run).map(Vec::as_slice)
+    }
+
     /// The warnings of `run` under their headings, in the panel's order; `None` when it has not run.
     pub fn groups_of(&self, run: &str) -> Option<Vec<(Group, Vec<&ShellWarning>)>> {
         self.runs.get(run).map(grouped)
@@ -198,7 +203,7 @@ impl WarningStore {
 }
 
 /// `warnings` under their headings, in the panel's order.
-fn grouped<'a>(warnings: impl IntoIterator<Item = &'a ShellWarning>) -> Vec<(Group, Vec<&'a ShellWarning>)> {
+pub fn grouped<'a>(warnings: impl IntoIterator<Item = &'a ShellWarning>) -> Vec<(Group, Vec<&'a ShellWarning>)> {
     let mut groups: BTreeMap<Group, Vec<&ShellWarning>> = BTreeMap::new();
     for warning in warnings {
         groups.entry(warning.group()).or_default().push(warning);

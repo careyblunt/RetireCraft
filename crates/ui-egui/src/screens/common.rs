@@ -9,7 +9,7 @@
 //! edits before it stay applied.
 
 use super::data::{
-    BoundaryData, ChangeRow, EdgeData, HouseholdData, HouseholdResult, OfHousehold, WarningItem, WhoData, args,
+    Boundary, ChangeRow, EventEdge, HouseholdData, HouseholdResult, OfHousehold, WarningItem, Who, args,
 };
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -273,6 +273,35 @@ fn at_or_before(observations: &[(Month, f64)], month: Month) -> Option<f64> {
     observations.iter().filter(|(m, _)| *m <= month).max_by_key(|(m, _)| *m).map(|(_, v)| *v)
 }
 
+/// One dated item of a timeline chart: a point, or a bar when it has an end. Times are years on the chart's axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Dated {
+    /// What it is, in words.
+    pub label: String,
+    /// When it happens or starts.
+    pub start: f64,
+    /// When it ends; `None` for a point.
+    pub end: Option<f64>,
+    /// When, in words: what a readout and the table say.
+    pub when: String,
+}
+
+impl Dated {
+    /// A point named `label` at `start`, `when` in words.
+    pub fn point(label: &str, start: f64, when: String) -> Dated {
+        Dated { label: label.to_owned(), start, end: None, when }
+    }
+}
+
+/// One row of a timeline chart: its name and its items.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DatedRow {
+    /// The row's name.
+    pub label: String,
+    /// Its items.
+    pub items: Vec<Dated>,
+}
+
 /// An id for a new item from its name, that none of `taken` is: lower case letters, digits and dashes, with `-2`,
 /// `-3`, … added while it is taken. A name with none of those gets a number alone.
 pub fn new_id(name: &str, taken: &[&str]) -> String {
@@ -298,8 +327,8 @@ pub fn new_id(name: &str, taken: &[&str]) -> String {
 /// A point in a scenario's plan in words, people named by `people`; one this build cannot read is said to be set in the
 /// scenario.
 pub fn boundary_text(boundary: &Value, people: &BTreeMap<String, String>) -> String {
-    match serde_json::from_value::<BoundaryData>(boundary.clone()) {
-        Ok(boundary) => boundary_words(&boundary, &Names { people: people.clone(), ..Names::default() }),
+    match serde_json::from_value::<Boundary>(boundary.clone()) {
+        Ok(boundary) => boundary_words(&boundary, &Names::with_people(people.clone())),
         Err(_) => tr("a point set in the scenario").to_owned(),
     }
 }
@@ -323,6 +352,11 @@ impl Names {
         map.get(id).cloned().unwrap_or_else(|| id.to_owned())
     }
 
+    /// The names of `people` alone: a debt, an event or a milestone is written by its id.
+    pub fn with_people(people: BTreeMap<String, String>) -> Names {
+        Names { people, ..Names::default() }
+    }
+
     /// A person's or dependant's name.
     pub fn person(&self, id: &str) -> String {
         Names::of(&self.people, id)
@@ -330,32 +364,32 @@ impl Names {
 }
 
 /// A point in a scenario's plan in words, with the names in `names`.
-pub fn boundary_words(boundary: &BoundaryData, names: &Names) -> String {
+pub fn boundary_words(boundary: &Boundary, names: &Names) -> String {
     let name = |id: &str| names.person(id);
     match boundary {
-        BoundaryData::PlanStart => tr("the start of the plan").to_owned(),
-        BoundaryData::PlanEnd => tr("the end of the plan").to_owned(),
-        BoundaryData::Date(month) => month_text(*month),
-        BoundaryData::AtRetirement(who) => trf("{person}'s retirement", &[("person", &name(who))]),
-        BoundaryData::AtDeath(who) => trf("{person}'s death", &[("person", &name(who))]),
-        BoundaryData::AtAge(WhoData::Person(who) | WhoData::Dependant(who), age) => {
+        Boundary::PlanStart => tr("the start of the plan").to_owned(),
+        Boundary::PlanEnd => tr("the end of the plan").to_owned(),
+        Boundary::Date(month) => month_text(*month),
+        Boundary::AtRetirement(who) => trf("{person}'s retirement", &[("person", &name(who))]),
+        Boundary::AtDeath(who) => trf("{person}'s death", &[("person", &name(who))]),
+        Boundary::AtAge(Who::Person(who) | Who::Dependant(who), age) => {
             trf("{person} at age {age}", &[("person", &name(who)), ("age", &age.to_string())])
         }
-        BoundaryData::BeforeDeath { who, months } => {
+        Boundary::BeforeDeath { who, months } => {
             trf("{months} months before {person}'s death", &[("months", &months.to_string()), ("person", &name(who))])
         }
-        BoundaryData::Milestone { who, code } => match names.milestones.get(&(who.clone(), code.clone())) {
+        Boundary::Milestone { who, code } => match names.milestones.get(&(who.clone(), code.clone())) {
             Some(label) => trf("{person}: {milestone}", &[("person", &name(who)), ("milestone", label)]),
             None => trf("{person}'s milestone {code}", &[("person", &name(who)), ("code", code)]),
         },
-        BoundaryData::DebtCleared(debt) => {
+        Boundary::DebtCleared(debt) => {
             trf("when the debt {debt} is cleared", &[("debt", &Names::of(&names.debts, debt))])
         }
-        BoundaryData::Event { id, edge, offset_months } => {
+        Boundary::Event { id, edge, offset_months } => {
             let event = Names::of(&names.events, id);
             let edge = match edge {
-                EdgeData::Start => trf("the start of {event}", &[("event", &event)]),
-                EdgeData::End => trf("the end of {event}", &[("event", &event)]),
+                EventEdge::Start => trf("the start of {event}", &[("event", &event)]),
+                EventEdge::End => trf("the end of {event}", &[("event", &event)]),
             };
             let months = trn(u64::from(offset_months.unsigned_abs()), "{n} month", "{n} months");
             match offset_months.cmp(&0) {

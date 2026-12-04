@@ -9,8 +9,8 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, events, queries};
 use retirecraft_ui::screens::data::{
-    BoundaryData, EffectData, EventEndData, EventOverrideData, EventScope, EventsResult, MilestonesResult,
-    TimelineResult, WhoData,
+    Boundary, EffectData, EventEndData, EventOverrideData, EventScope, EventsResult, MilestonesResult, TimelineResult,
+    Who,
 };
 use retirecraft_ui::screens::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect};
 use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel};
@@ -56,8 +56,8 @@ fn add_shared(model: &mut EventsModel, shell: &mut ShellModel, name: &str, age: 
     model.apply(shell, EventsIntent::OpenAdd(EventScope::Household));
     let mut draft: EventDraft = model.new_event().cloned().ok_or("the form opens with a draft")?;
     draft.name = name.to_owned();
-    draft.about = Some(WhoData::Person(ELLIS.to_owned()));
-    draft.start = BoundaryData::AtAge(WhoData::Person(ELLIS.to_owned()), age);
+    draft.about = Some(Who::Person(ELLIS.to_owned()));
+    draft.start = Boundary::AtAge(Who::Person(ELLIS.to_owned()), age);
     draft.end = Some(EventEndData::For { months: 24 });
     draft.effect = NewEffect::Spending;
     draft.amount = Some(amount);
@@ -127,7 +127,7 @@ fn each_person_has_a_lane_from_the_plan_start_to_their_death_with_their_retireme
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let model = timeline_model(&mut shell);
     let (start, end) = model.span().expect("a span");
-    let people = model.lanes().iter().filter(|l| matches!(l.who, Some(WhoData::Person(_)))).count();
+    let people = model.lanes().iter().filter(|l| matches!(l.who, Some(Who::Person(_)))).count();
     assert_eq!(people, 2, "a lane for each of the sample's two people");
     for (i, lane) in model.lanes().iter().enumerate().take(people) {
         let first = |kind: MarkKind| lane.marks.iter().find(|m| m.kind == kind).map(|m| m.start);
@@ -151,7 +151,7 @@ fn an_event_added_in_the_editor_is_a_bar_in_its_persons_lane_at_the_age_it_start
     assert!(events.take_said().iter().any(|s| s.contains("Course fees")), "the addition is announced");
     assert!(shell.unsaved());
     let timeline = timeline_model(&mut shell);
-    let lane = timeline.lanes().iter().position(|l| l.who == Some(WhoData::Person(ELLIS.to_owned())));
+    let lane = timeline.lanes().iter().position(|l| l.who == Some(Who::Person(ELLIS.to_owned())));
     let lane = lane.expect("Ellis's lane");
     let mark = timeline.lanes()[lane].marks.iter().find(|m| m.kind == MarkKind::Event(id.clone()));
     let mark = mark.expect("the event is in Ellis's lane");
@@ -180,7 +180,7 @@ fn a_scenario_override_changes_only_that_scenario() {
     let id = add_shared(&mut model, &mut shell, "Course fees", 62, 6_000.0).expect("the event is added");
     let before = event_start(&timeline_model(&mut shell), &id).expect("on the timeline");
     let over = EventOverrideData {
-        start: Some(BoundaryData::AtAge(WhoData::Person(ELLIS.to_owned()), 64)),
+        start: Some(Boundary::AtAge(Who::Person(ELLIS.to_owned()), 64)),
         scale: Some(0.5),
         ..EventOverrideData::default()
     };
@@ -255,7 +255,7 @@ fn in_the_what_if_mode_an_event_edit_the_copy_refuses_is_not_held() {
     assert!(!model.shared().is_empty(), "the screen shows the held edit");
 
     let mut refused = model.editable().cloned().expect("the event shown");
-    refused.about = Some(WhoData::Person("nobody".to_owned()));
+    refused.about = Some(Who::Person("nobody".to_owned()));
     model.take_said();
     shell.take_toasts();
     model.apply(&mut shell, EventsIntent::Update(refused));

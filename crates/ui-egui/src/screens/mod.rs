@@ -3,6 +3,8 @@
 
 pub mod accounts;
 pub mod accounts_view;
+pub mod cash_flow;
+pub mod cash_flow_view;
 pub mod common;
 pub mod data;
 pub mod events;
@@ -10,5 +12,7 @@ pub mod events_view;
 pub mod fields;
 pub mod home_debts;
 pub mod home_debts_view;
+pub mod income;
+pub mod income_view;
 pub mod timeline;
 pub mod timeline_view;

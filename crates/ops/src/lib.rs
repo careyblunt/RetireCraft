@@ -219,7 +219,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::ADD_ENTITLEMENT,
-        description: "Add an entitlement (a right to future income, such as a state pension), owned by one person, of one of the pack's kinds. Can be undone.",
+        description: "Add an entitlement (a right to future income, such as a state pension), owned by one person, of one of the pack's kinds. Pass `policy` (the kind's decision fields, in `pack`) to give each scenario its decisions. Can be undone.",
         schema: edit::add_entitlement_schema,
         run: edit::add_entitlement,
     },

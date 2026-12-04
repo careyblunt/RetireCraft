@@ -6,8 +6,7 @@
 
 use super::common::{Reading, Stamp, read_household, scenario_names, shell_warning, stamp, warning_text};
 use super::data::{
-    Birth, EventScope, EventsResult, ListEvents, MilestonesResult, OfScenario, TimelineItemData, TimelineResult,
-    WhoData, args,
+    Birth, EventScope, EventsResult, ListEvents, MilestonesResult, OfScenario, TimelineItem, TimelineResult, Who, args,
 };
 use crate::format::{label_text, month_text};
 use crate::i18n::{tr, tr_text, trf};
@@ -57,7 +56,7 @@ pub struct Mark {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lane {
     /// Whose lane it is; `None` for the household's.
-    pub who: Option<WhoData>,
+    pub who: Option<Who>,
     /// The name.
     pub name: String,
     /// The date of birth, which ages are counted from.
@@ -170,28 +169,28 @@ impl TimelineModel {
             .people
             .iter()
             .map(|p| Lane {
-                who: Some(WhoData::Person(p.id.clone())),
+                who: Some(Who::Person(p.id.clone())),
                 name: p.name.clone(),
                 birth: Some(p.birth),
                 marks: Vec::new(),
             })
             .collect();
         lanes.extend(h.dependants.iter().map(|d| Lane {
-            who: Some(WhoData::Dependant(d.id.clone())),
+            who: Some(Who::Dependant(d.id.clone())),
             name: d.name.clone(),
             birth: Some(d.birth),
             marks: Vec::new(),
         }));
         lanes.push(Lane { who: None, name: tr("The household").to_owned(), birth: None, marks: Vec::new() });
         let household_lane = lanes.len() - 1;
-        let lane_of = |who: Option<&WhoData>| {
+        let lane_of = |who: Option<&Who>| {
             who.and_then(|w| lanes.iter().position(|l| l.who.as_ref() == Some(w))).unwrap_or(household_lane)
         };
-        let person = |id: &str| WhoData::Person(id.to_owned());
+        let person = |id: &str| Who::Person(id.to_owned());
         let mut placed: Vec<(usize, Mark)> = Vec::new();
 
         // Each event as the scenario has it: its own copy where it has one, else the shared one it does not switch off.
-        let mut events: BTreeMap<&str, (&str, Option<&WhoData>)> = BTreeMap::new();
+        let mut events: BTreeMap<&str, (&str, Option<&Who>)> = BTreeMap::new();
         for row in listed.iter().filter(|r| r.enabled) {
             let own = row.scope == EventScope::Scenario;
             if own || !events.contains_key(row.event.id.as_str()) {
@@ -224,36 +223,36 @@ impl TimelineModel {
             };
             match &entry.item {
                 // An event is its span, above.
-                TimelineItemData::EventStart(_) | TimelineItemData::EventEnd(_) => {}
-                TimelineItemData::Retirement(who) => placed
+                TimelineItem::EventStart(_) | TimelineItem::EventEnd(_) => {}
+                TimelineItem::Retirement(who) => placed
                     .push((lane_of(Some(&person(who))), point(tr("Retires").to_owned(), MarkKind::Retirement, None))),
-                TimelineItemData::Death(who) => placed.push((
+                TimelineItem::Death(who) => placed.push((
                     lane_of(Some(&person(who))),
                     point(tr("Death, at the life expectancy set").to_owned(), MarkKind::Death, None),
                 )),
-                TimelineItemData::EntitlementStart(id) => {
+                TimelineItem::EntitlementStart(id) => {
                     let (name, owner) = entitlements.get(id.as_str()).copied().unwrap_or((id.as_str(), ""));
                     placed.push((
                         lane_of(Some(&person(owner))),
                         point(trf("{entitlement} starts", &[("entitlement", name)]), MarkKind::Entitlement, None),
                     ));
                 }
-                TimelineItemData::Annuity(i) => placed.push((
+                TimelineItem::Annuity(i) => placed.push((
                     household_lane,
                     point(trf("Annuity purchase {n}", &[("n", &(i + 1).to_string())]), MarkKind::Annuity, None),
                 )),
-                TimelineItemData::Move(i) => placed.push((
+                TimelineItem::Move(i) => placed.push((
                     household_lane,
                     point(trf("Move {n}", &[("n", &(i + 1).to_string())]), MarkKind::Move, None),
                 )),
-                TimelineItemData::DebtCleared(id) => {
+                TimelineItem::DebtCleared(id) => {
                     let name = debts.get(id.as_str()).copied().unwrap_or(id.as_str());
                     placed.push((
                         household_lane,
                         point(trf("{debt} cleared", &[("debt", name)]), MarkKind::DebtCleared, None),
                     ));
                 }
-                TimelineItemData::Milestone { who, code } => {
+                TimelineItem::Milestone { who, code } => {
                     let found = milestones.iter().find(|m| &m.who == who && &m.code == code);
                     let label = found.map_or_else(|| code.clone(), |m| label_text(&m.label, &currency));
                     let source = found.map(|m| {

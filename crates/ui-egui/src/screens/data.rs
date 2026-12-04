@@ -40,9 +40,9 @@ pub struct HouseholdData {
     pub dependants: Vec<DependantRow>,
     /// Its accounts.
     pub accounts: Vec<AccountItem>,
-    /// Its entitlements, by id and name.
+    /// Its entitlements.
     #[serde(default)]
-    pub entitlements: Vec<EntitlementRow>,
+    pub entitlements: Vec<EntitlementItem>,
     /// Its debts.
     pub liabilities: Vec<DebtItem>,
     /// Its property.
@@ -91,8 +91,8 @@ struct Planned {
     id: String,
 }
 
-/// A person, by id and name, with their date of birth.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+/// A person as stored (docs/07 §5.2): what `update_person` takes back whole.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct PersonRow {
     /// Their id.
     pub id: String,
@@ -100,27 +100,36 @@ pub struct PersonRow {
     pub name: String,
     /// Their date of birth.
     pub birth: Birth,
+    /// The pack's facts about them: an empty object when the file has none.
+    #[serde(default = "empty_object")]
+    pub pack: Value,
 }
 
 /// A date of birth, as the household holds it.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Birth {
     /// The year.
     pub year: i32,
     /// The month, 1 to 12.
     pub month: u32,
+    /// The day of the month, 1 to 31.
+    pub day: u32,
 }
 
-/// An entitlement, by id and name, with the person entitled.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct EntitlementRow {
+/// An entitlement as stored (docs/07 §5.5): what `update_entitlement` takes back whole.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct EntitlementItem {
     /// Its id.
     pub id: String,
+    /// The person entitled.
+    pub owner: String,
     /// Its name.
     pub name: String,
-    /// The person entitled.
-    #[serde(default)]
-    pub owner: String,
+    /// The pack's entitlement kind.
+    pub kind: String,
+    /// The facts the pack needs, such as a forecast amount.
+    #[serde(default = "empty_object")]
+    pub pack: Value,
 }
 
 /// A dependant, by id and name, with their date of birth.
@@ -330,7 +339,7 @@ pub struct ValueObservation {
     pub value: f64,
 }
 
-/// How a property's value grows (docs/07 §5.4).
+/// How an amount grows over time: a property's value or a stream's amount (docs/07 §5.4 `GrowthRule`).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub enum Growth {
     /// With the price level, held between a floor and a cap when they are given.
@@ -393,6 +402,207 @@ pub struct ScenarioItem {
     /// Its own events: read only for the ids of the items they plan.
     #[serde(default)]
     pub events: Vec<EventItem>,
+    /// Each person's retirement month and life expectancy, by person id.
+    #[serde(default)]
+    pub people: BTreeMap<String, PersonPolicyItem>,
+    /// Its decisions about each entitlement, by entitlement id.
+    #[serde(default)]
+    pub entitlements: BTreeMap<String, EntitlementPolicyItem>,
+    /// Its earnings, spending and other streams.
+    #[serde(default)]
+    pub streams: Vec<StreamItem>,
+    /// Its annuity purchases, in order.
+    #[serde(default)]
+    pub annuities: Vec<AnnuityItem>,
+}
+
+/// A person's retirement month and life expectancy in a scenario (docs/07 §5.3 `PersonPolicy`).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PersonPolicyItem {
+    /// The month they retire.
+    pub retirement: Month,
+    /// The age they are assumed to die at.
+    pub life_expectancy_age: u8,
+}
+
+/// A scenario's decisions about one entitlement (docs/07 §5.3 `EntitlementPolicy`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct EntitlementPolicyItem {
+    /// The pack's decision fields for the entitlement's kind.
+    #[serde(default = "empty_object")]
+    pub pack: Value,
+}
+
+// The point types below, and those of events and the timeline further down (docs/07 §5.4, §5.9), mirror the core's
+// field for field and variant for variant, and refuse a field they do not know where the core does, so an item the
+// screens send back whole loses nothing, and a core type that grows is a test failure in `tests/it/timeline.rs`, not a
+// field dropped at run time.
+
+/// Whose age or life a boundary follows (docs/07 §5.4 `Who`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub enum Who {
+    /// One of the household's people.
+    Person(String),
+    /// A dependant.
+    Dependant(String),
+}
+
+/// Which end of an event a boundary is relative to (docs/07 §5.4 `EventEdge`).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum EventEdge {
+    /// The month the event starts.
+    Start,
+    /// The month the event ends.
+    End,
+}
+
+/// A point in a scenario's plan (docs/07 §5.4 `StreamBoundary`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum Boundary {
+    /// The plan's first month.
+    PlanStart,
+    /// The plan's last month.
+    PlanEnd,
+    /// A fixed month.
+    Date(Month),
+    /// The month a person retires.
+    AtRetirement(String),
+    /// The month a person dies.
+    AtDeath(String),
+    /// The month a person or dependant reaches a whole-year age.
+    AtAge(Who, u8),
+    /// A number of months before a person's death.
+    BeforeDeath {
+        /// The person.
+        who: String,
+        /// Months before the death.
+        months: u32,
+    },
+    /// A dated age the pack derives.
+    Milestone {
+        /// The person.
+        who: String,
+        /// The pack's milestone code.
+        code: String,
+    },
+    /// The month a debt's schedule ends.
+    DebtCleared(String),
+    /// A point relative to an event.
+    Event {
+        /// The event.
+        id: String,
+        /// Its start or its end.
+        edge: EventEdge,
+        /// Months after (positive) or before (negative) that edge.
+        offset_months: i32,
+    },
+}
+
+/// Whether a stream's or an event's money comes in or goes out (docs/07 §5.4 `StreamDirection`).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum StreamDirection {
+    /// Money in.
+    Income,
+    /// Money out.
+    Expense,
+}
+
+/// What a stream stands for, where that changes how its amount is read (docs/07 §5.4).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub enum StreamKind {
+    /// The amount is in plan-start money and grows from the plan start.
+    General,
+    /// A defined-benefit pension or an annuity: the amount is the first payment, and growth runs from the stream's
+    /// start.
+    DefinedBenefit,
+}
+
+/// Whether a guardrail may cut spending (docs/07 §5.4 `SpendingClass`).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum SpendingClass {
+    /// Never cut.
+    #[default]
+    Essential,
+    /// Cut by a guardrail spending rule.
+    Discretionary,
+}
+
+/// A dated cash flow as stored (docs/07 §5.4 `CashFlowStream`): what `update_stream` takes back whole.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct StreamItem {
+    /// Its id.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The person it belongs to; `None` for the household.
+    pub owner: Option<String>,
+    /// In or out.
+    pub direction: StreamDirection,
+    /// The yearly amount.
+    pub annual_amount: f64,
+    /// When it starts.
+    pub start: Boundary,
+    /// When it ends.
+    pub end: Boundary,
+    /// How it grows.
+    pub growth: Growth,
+    /// The share that continues to the household after the owner dies.
+    pub survivor_percentage: Option<f64>,
+    /// What the stream stands for.
+    pub kind: StreamKind,
+    /// For income, what it is, as the core writes it (`Earnings`, `other:<pack>.<code>`), so the pack can tax it.
+    pub character: String,
+    /// For spending, whether a guardrail may cut it.
+    pub class: SpendingClass,
+    /// Every field the screen does not name, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// How much of an account buys an annuity (docs/07 §7.11).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub enum AnnuityAmount {
+    /// A share of the balance, 0 to 1.
+    Share(f64),
+    /// A fixed amount.
+    Fixed(f64),
+}
+
+/// How an annuity's income rises (docs/07 §7.11).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub enum Escalation {
+    /// Flat.
+    Level,
+    /// A fixed yearly rate, as a fraction.
+    Fixed(f64),
+    /// With prices.
+    Inflation,
+}
+
+/// An annuity purchase as stored (docs/07 §7.11 `AnnuityEvent`).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct AnnuityItem {
+    /// The account the money comes from.
+    pub from: String,
+    /// When it is bought.
+    pub when: Boundary,
+    /// How much is used.
+    pub amount: AnnuityAmount,
+    /// Whether any tax-free share is taken first, as the pack allows.
+    pub tax_free_first: bool,
+    /// Yearly income per unit of premium, from a quote.
+    pub rate: f64,
+    /// How the income rises.
+    pub escalation: Escalation,
+    /// The person and share that continue after the owner's death.
+    pub survivor: Option<(String, f64)>,
+    /// Years the income is paid even if the owner dies first.
+    pub guarantee_years: Option<u8>,
 }
 
 /// A scenario's assumptions (docs/07 §5.3, §7.5), as `get_household` gives them.
@@ -647,17 +857,97 @@ pub struct KindSpec {
     pub label_key: String,
     /// The facts of an account of this kind.
     pub fields: FieldSet,
+    /// The decisions a scenario's policy for an account of this kind takes.
+    pub policy_fields: FieldSet,
 }
 
-/// `list_kinds`: the pack's account kinds and the fields of a property's `pack`.
+/// An entitlement kind the pack offers (docs/07 §5.6 `EntitlementSpec`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct EntitlementSpec {
+    /// The pack's kind id.
+    pub id: String,
+    /// The English label, the catalogue key.
+    pub label_key: String,
+    /// The facts of an entitlement of this kind.
+    pub fields: FieldSet,
+    /// The decisions a scenario's policy for it takes, such as when to claim.
+    pub policy_fields: FieldSet,
+}
+
+/// `list_kinds`: the pack's account and entitlement kinds and the fields of a property's `pack`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Kinds {
     /// The pack's id.
     pub pack: String,
     /// Its account kinds.
     pub account_kinds: Vec<KindSpec>,
+    /// Its entitlement kinds.
+    pub entitlement_kinds: Vec<EntitlementSpec>,
     /// The fields of a property's `pack`, in form order.
     pub property_fields: Vec<FieldSpec>,
+}
+
+/// What a timeline entry marks (docs/07 §5.9 `TimelineItem`).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub enum TimelineItem {
+    /// An event starts.
+    EventStart(String),
+    /// An event ends.
+    EventEnd(String),
+    /// A person retires.
+    Retirement(String),
+    /// A person dies.
+    Death(String),
+    /// An entitlement starts paying.
+    EntitlementStart(String),
+    /// An annuity is bought: its index in the scenario's annuity purchases.
+    Annuity(usize),
+    /// The household moves: the index in the scenario's moves.
+    Move(usize),
+    /// A debt is cleared.
+    DebtCleared(String),
+    /// A pack milestone.
+    Milestone {
+        /// The person.
+        who: String,
+        /// The pack's code.
+        code: String,
+    },
+}
+
+/// One dated entry of `list_timeline`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TimelineEntry {
+    /// The month.
+    pub when: Month,
+    /// What it marks.
+    pub item: TimelineItem,
+}
+
+/// An event's span, clipped to the plan: `[start, end)`, `end` none for a single moment.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+pub struct EventSpan {
+    /// The first month.
+    pub start: Month,
+    /// The month after the last.
+    pub end: Option<Month>,
+}
+
+/// `list_timeline`: every dated entry of a scenario, resolved to months.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct TimelineResult {
+    /// The plan's first month.
+    pub start: Month,
+    /// The first month after the last death.
+    pub end: Month,
+    /// Every entry, in date order.
+    pub entries: Vec<TimelineEntry>,
+    /// Each event's span, by id.
+    #[serde(default)]
+    pub events: BTreeMap<String, EventSpan>,
+    /// What resolving it warns of.
+    #[serde(default)]
+    pub warnings: Vec<WarningItem>,
 }
 
 /// One month of `debt_schedule`.
@@ -839,6 +1129,165 @@ pub struct Remove<'a> {
     pub confirm: bool,
 }
 
+/// `update_person`.
+#[derive(Clone, Debug, Serialize)]
+pub struct PutPerson<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The whole person.
+    pub person: &'a PersonRow,
+}
+
+/// `add_entitlement`, `update_entitlement`.
+#[derive(Clone, Debug, Serialize)]
+pub struct PutEntitlement<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The whole entitlement.
+    pub entitlement: &'a EntitlementItem,
+}
+
+/// `add_stream`, `update_stream`.
+#[derive(Clone, Debug, Serialize)]
+pub struct PutStream<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The whole stream.
+    pub stream: &'a StreamItem,
+}
+
+/// `remove_stream`: without `confirm` it only previews.
+#[derive(Clone, Debug, Serialize)]
+pub struct RemoveStream<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// The stream's id.
+    pub id: &'a str,
+    /// Whether to remove, rather than preview.
+    pub confirm: bool,
+}
+
+/// `set_policy`: a scenario's policy for one person, account or entitlement, replaced.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetPolicy<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// Whose policy it is.
+    pub kind: PolicyKind,
+    /// The person's, account's or entitlement's id.
+    pub id: &'a str,
+    /// The whole policy.
+    pub policy: Value,
+}
+
+/// Whose policy `set_policy` replaces.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PolicyKind {
+    /// A person's retirement and life expectancy.
+    Person,
+    /// An account's contributions.
+    Account,
+    /// An entitlement's decisions.
+    Entitlement,
+}
+
+/// What income a stream is, as the core names it (docs/07 §6.2 `Character`), but for a pack's own (`other:…`), which
+/// is written as its code. [`IncomeCharacter::ALL`] is what a screen offers for a new income; the rest (a state
+/// pension, a pension withdrawal's parts, gains) usually arise from entitlements, accounts and sales, but a stream read
+/// back may have one.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub enum IncomeCharacter {
+    /// Pay from work.
+    Earnings,
+    /// A state pension or similar public benefit.
+    StatePension,
+    /// A defined-benefit pension.
+    DefinedBenefit,
+    /// Annuity income.
+    Annuity,
+    /// The taxable part of a pension withdrawal.
+    PensionTaxable,
+    /// The tax-free part of a pension withdrawal.
+    PensionTaxFree,
+    /// Interest.
+    Interest,
+    /// Dividends.
+    Dividends,
+    /// A gain realised on investments.
+    RealisedGain,
+    /// A gain on a property sale.
+    PropertyGain,
+    /// Rent, net of costs.
+    Rental,
+    /// An inheritance or gift.
+    Windfall,
+    /// Income free of tax.
+    TaxFree,
+}
+
+impl IncomeCharacter {
+    /// Every character the core names, as a stream read back may have it.
+    pub const KNOWN: [IncomeCharacter; 13] = [
+        IncomeCharacter::Earnings,
+        IncomeCharacter::StatePension,
+        IncomeCharacter::DefinedBenefit,
+        IncomeCharacter::Annuity,
+        IncomeCharacter::PensionTaxable,
+        IncomeCharacter::PensionTaxFree,
+        IncomeCharacter::Interest,
+        IncomeCharacter::Dividends,
+        IncomeCharacter::RealisedGain,
+        IncomeCharacter::PropertyGain,
+        IncomeCharacter::Rental,
+        IncomeCharacter::Windfall,
+        IncomeCharacter::TaxFree,
+    ];
+
+    /// Every character offered for a new income, in the order a form lists them.
+    pub const ALL: [IncomeCharacter; 8] = [
+        IncomeCharacter::Earnings,
+        IncomeCharacter::DefinedBenefit,
+        IncomeCharacter::Annuity,
+        IncomeCharacter::Rental,
+        IncomeCharacter::Interest,
+        IncomeCharacter::Dividends,
+        IncomeCharacter::TaxFree,
+        IncomeCharacter::Windfall,
+    ];
+
+    /// The name the core writes for it in a stream's `character`.
+    pub fn code(self) -> String {
+        serde_json::to_value(self).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+    }
+}
+
+/// `set_annuity_purchases`: the scenario's whole list, replaced.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetAnnuities<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+    /// Every purchase.
+    pub annuities: &'a [AnnuityItem],
+}
+
+/// `list_timeline`, `list_milestones`.
+#[derive(Clone, Debug, Serialize)]
+pub struct OfScenario<'a> {
+    /// The household's id.
+    pub household: &'a str,
+    /// The scenario's id.
+    pub scenario: &'a str,
+}
+
 /// `debt_schedule`.
 #[derive(Clone, Debug, Serialize)]
 pub struct OfDebt<'a> {
@@ -860,81 +1309,16 @@ pub fn args(value: &impl Serialize) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
-// ---- events and the timeline (docs/07 §5.4, §5.9) ----
+// ---- events and the timeline (docs/07 §5.9) ----
 //
-// These mirror the core's types field for field and variant for variant, and refuse a field they do not know, so an
-// event the screens send back whole loses nothing, and a core type that grows is a test failure in
-// `tests/it/timeline.rs`, not a field dropped at run time.
-
-/// Whose age or life a point follows (docs/07 §5.4 `Who`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(deny_unknown_fields)]
-pub enum WhoData {
-    /// One of the household's people.
-    Person(String),
-    /// A dependant.
-    Dependant(String),
-}
-
-/// Which end of an event a point is relative to (§5.4 `EventEdge`).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub enum EdgeData {
-    /// The month the event starts.
-    Start,
-    /// The month the event ends.
-    End,
-}
-
-/// A point in a scenario's plan (§5.4 `StreamBoundary`).
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub enum BoundaryData {
-    /// The plan's first month.
-    PlanStart,
-    /// The plan's last month.
-    PlanEnd,
-    /// A fixed month.
-    Date(Month),
-    /// The month a person retires.
-    AtRetirement(String),
-    /// The month a person dies.
-    AtDeath(String),
-    /// The month a person or dependant reaches a whole-year age.
-    AtAge(WhoData, u8),
-    /// A number of months before a person's death.
-    BeforeDeath {
-        /// The person.
-        who: String,
-        /// Months before the death.
-        months: u32,
-    },
-    /// A dated age the pack derives.
-    Milestone {
-        /// The person.
-        who: String,
-        /// The pack's milestone code.
-        code: String,
-    },
-    /// The month a debt's schedule ends.
-    DebtCleared(String),
-    /// A point relative to another event.
-    Event {
-        /// The event.
-        id: String,
-        /// Its start or its end.
-        edge: EdgeData,
-        /// Months after (positive) or before (negative) that edge.
-        offset_months: i32,
-    },
-}
+// Mirrors of the core's types, as the point types above are: `deny_unknown_fields` where the core has it.
 
 /// How an event ends (§5.9 `EventEnd`).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub enum EventEndData {
     /// At a point.
-    Until(BoundaryData),
+    Until(Boundary),
     /// After a number of months.
     For {
         /// The months it lasts.
@@ -976,26 +1360,6 @@ impl EventCategory {
         EventCategory::Inheritance,
         EventCategory::Other,
     ];
-}
-
-/// Money in or out (§5.4 `StreamDirection`).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub enum Direction {
-    /// Money in.
-    Income,
-    /// Money out.
-    Expense,
-}
-
-/// Whether a guardrail may cut spending (§5.4 `SpendingClass`).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub enum SpendingClass {
-    /// Never cut.
-    Essential,
-    /// Cut by a guardrail spending rule.
-    Discretionary,
 }
 
 /// What income is, for tax (§6.1 `Character`), as the core writes it: its name, or `other:<pack>.<code>`. The screens
@@ -1053,7 +1417,7 @@ pub enum EffectData {
     /// Income or spending for the event's span.
     Flow {
         /// In or out.
-        direction: Direction,
+        direction: StreamDirection,
         /// The yearly amount, in plan-start money.
         annual_amount: f64,
         /// How it grows.
@@ -1063,12 +1427,12 @@ pub enum EffectData {
         /// For income: what it is.
         character: CharacterCode,
         /// Who pays or receives it outside the household.
-        counterparty: Option<WhoData>,
+        counterparty: Option<Who>,
     },
     /// One amount at the event's start.
     LumpSum {
         /// In or out.
-        direction: Direction,
+        direction: StreamDirection,
         /// The amount.
         amount: f64,
         /// In today's money, raised with prices to the date.
@@ -1078,7 +1442,7 @@ pub enum EffectData {
         /// The account it lands in or leaves.
         account: Option<String>,
         /// Who pays or receives it outside the household.
-        counterparty: Option<WhoData>,
+        counterparty: Option<Who>,
     },
     /// Multiplies a stream for the span; 0 stops it.
     ScaleStream {
@@ -1140,9 +1504,9 @@ pub struct EventData {
     /// Its group.
     pub category: EventCategory,
     /// The person or dependant it is about.
-    pub about: Option<WhoData>,
+    pub about: Option<Who>,
     /// When it starts.
-    pub start: BoundaryData,
+    pub start: Boundary,
     /// When it ends; `None` for a single moment.
     pub end: Option<EventEndData>,
     /// What it does.
@@ -1158,7 +1522,7 @@ pub struct EventOverrideData {
     /// Switches it on or off.
     pub enabled: Option<bool>,
     /// Moves its start.
-    pub start: Option<BoundaryData>,
+    pub start: Option<Boundary>,
     /// Changes its end.
     pub end: Option<EventEndData>,
     /// Multiplies the amounts of its `Flow` and `LumpSum` effects.
@@ -1197,71 +1561,6 @@ pub struct EventRow {
 pub struct EventsResult {
     /// The shared events, then the scenario's own.
     pub events: Vec<EventRow>,
-}
-
-/// What a timeline entry marks (§5.9 `TimelineItem`).
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub enum TimelineItemData {
-    /// An event starts.
-    EventStart(String),
-    /// An event ends.
-    EventEnd(String),
-    /// A person retires.
-    Retirement(String),
-    /// A person dies.
-    Death(String),
-    /// An entitlement starts paying.
-    EntitlementStart(String),
-    /// An annuity is bought: its place in the scenario's list.
-    Annuity(usize),
-    /// The household moves: its place in the scenario's list.
-    Move(usize),
-    /// A debt is cleared.
-    DebtCleared(String),
-    /// A pack milestone.
-    Milestone {
-        /// The person.
-        who: String,
-        /// The pack's code.
-        code: String,
-    },
-}
-
-/// One dated entry of `list_timeline`.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct TimelineEntryData {
-    /// The month.
-    pub when: Month,
-    /// What it marks.
-    pub item: TimelineItemData,
-}
-
-/// An event's span, clipped to the plan: `[start, end)`, with no end for a single moment.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct SpanData {
-    /// The first month.
-    pub start: Month,
-    /// The month after the last.
-    pub end: Option<Month>,
-}
-
-/// `list_timeline`: every dated entry of a scenario, and each event's span.
-#[derive(Clone, Debug, Deserialize)]
-pub struct TimelineResult {
-    /// The plan's first month.
-    pub start: Month,
-    /// The first month after the last death.
-    pub end: Month,
-    /// Every entry, in date order.
-    pub entries: Vec<TimelineEntryData>,
-    /// Each event's span, by id.
-    pub events: BTreeMap<String, SpanData>,
-    /// What resolving it warned of.
-    #[serde(default)]
-    pub warnings: Vec<WarningItem>,
 }
 
 /// The law that sets a milestone.
@@ -1305,15 +1604,6 @@ pub struct MilestoneData {
 pub struct MilestonesResult {
     /// Each person's milestones.
     pub milestones: Vec<MilestoneData>,
-}
-
-/// `list_timeline`, `list_milestones`: a household and one of its scenarios.
-#[derive(Clone, Debug, Serialize)]
-pub struct OfScenario<'a> {
-    /// The household's id.
-    pub household: &'a str,
-    /// The scenario's id.
-    pub scenario: &'a str,
 }
 
 /// `list_events`: the shared events, and with a scenario its own, overrides applied.

@@ -1,0 +1,334 @@
+//! The Cash flow screen and the Tax year inspector on the England sample: their view models run headless (docs/07
+//! §11.7 C11), the typed `explain_year` result (C2), the run in the shell (C3, C4, C8), and what a keyboard and a screen
+//! reader reach in them (C9, rule 21).
+
+use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell, window};
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers};
+use craft::ui::contract::Role;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::analysis::EXPLAIN_YEAR;
+use retirecraft_ops::project::{self, Output};
+use retirecraft_ops::{households, scenarios};
+use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow};
+use retirecraft_ui::shell::results::read;
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The shell's Cash flow run, finished.
+fn run_of(model: &mut ShellModel) -> Got<&mut CashFlowRun> {
+    let run = model.cash_flow().ok_or("a household and a scenario are open")?;
+    run.wait();
+    if let Some(failure) = run.failure() {
+        return Err(format!("the run lands: {failure:?}").into());
+    }
+    Ok(run)
+}
+
+/// The single path of the current scenario, as `project` gives it.
+fn projected(model: &ShellModel) -> Got<Output> {
+    let scenario = model.scenario().ok_or("a scenario")?;
+    let args = json!({ "household": UK, "scenario": scenario, "method": "deterministic" });
+    Ok(read(retirecraft_ops::call(model.session(), project::NAME, args)?)?)
+}
+
+/// Whether `a` and `b` agree once each of `n` amounts behind them has been rounded to the penny.
+fn agree(a: f64, b: f64, n: usize) -> bool {
+    (a - b).abs() <= 0.005 * (n as f64 + 1.0) + 1e-9
+}
+
+#[test]
+fn explain_year_reads_as_its_typed_result() -> Got<()> {
+    let (_dir, model) = uk_shell()?;
+    let scenario = model.scenario().ok_or("a scenario")?.to_owned();
+    let first = projected(&model)?.periods.first().map(|p| p.tax_year).ok_or("a tax year")?;
+    let args = json!({ "household": UK, "scenario": scenario, "tax_year": first });
+    let explained: ExplainOut = read(retirecraft_ops::call(model.session(), EXPLAIN_YEAR, args)?)?;
+    assert_eq!(explained.tax_year.tax_year, first);
+    assert!(!explained.tax.margins.is_empty(), "each person of the couple has a margin");
+    Ok(())
+}
+
+/// The inspector's model of a year whose tax is `tax`, with a line charging each of `amounts`.
+fn inspected(tax: f64, amounts: &[f64]) -> InspectorModel {
+    let line = |amount: &f64| LineRow { label: String::new(), person: String::new(), base: 1000.0, amount: *amount };
+    InspectorModel {
+        index: 0,
+        label: String::new(),
+        ages: String::new(),
+        currency: String::new(),
+        real: true,
+        what_if: None,
+        income: Vec::new(),
+        income_total: 0.0,
+        withdrawals: Vec::new(),
+        withdrawals_total: 0.0,
+        lines: amounts.iter().map(line).collect(),
+        tax,
+        on_withdrawals: 0.0,
+        penalties: 0.0,
+        margins: Vec::new(),
+    }
+}
+
+#[test]
+fn the_inspector_says_the_lines_add_up_only_when_they_do_to_within_their_rounding() {
+    // Three lines, one of them a reduction, each rounded on its own.
+    let lines = [5000.004, -1000.003, 300.004];
+    let sum: f64 = lines.iter().sum();
+    assert!(inspected(sum, &lines).lines_add_up());
+    assert!(inspected(sum + 0.012, &lines).lines_add_up(), "within half a penny a line");
+    assert!(inspected(100.4999, &[100.5001]).lines_add_up(), "a whole pound apart as shown, not in fact");
+    assert!(!inspected(sum - 0.02, &lines).lines_add_up(), "more than the lines' rounding apart");
+    assert!(!inspected(sum + 1.0, &lines).lines_add_up());
+    assert!(!inspected(sum, &[5000.004, 300.004]).lines_add_up(), "a dropped reduction shows");
+}
+
+#[test]
+fn a_cancelled_first_run_says_so_and_run_again_brings_the_cash_flow() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::CashFlow)?;
+    window.idle(1);
+    shell.borrow_mut().model.apply(Intent::CancelRun);
+    let settled = |shell: &Rc<RefCell<Shell>>| shell.borrow_mut().model.cash_flow().is_some_and(|r| !r.running());
+    for _ in 0..6000 {
+        window.idle(1);
+        if settled(&shell) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let cancelled = shell.borrow_mut().model.cash_flow().is_some_and(|r| r.cancelled() && r.landed().is_none());
+    assert!(cancelled, "the first run was cancelled before it landed");
+    window.idle(2);
+    let notice = "The run was cancelled, so there is no cash flow to show.";
+    assert!(window.texts().iter().any(|t| t.text == notice), "the screen says so");
+    let reached = tab_to(&mut window, "Run again");
+    assert!(focused_name(&window).starts_with("Run again"), "Tab reaches Run again: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    for _ in 0..6000 {
+        window.idle(1);
+        if shell.borrow_mut().model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.running()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let landed = shell.borrow_mut().model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.cancelled());
+    assert!(landed, "Run again starts a run that lands");
+    window.idle(2);
+    assert!(!window.texts().iter().any(|t| t.text == notice), "the notice goes once the run lands");
+    Ok(())
+}
+
+#[test]
+fn each_bar_stacks_the_year_s_income_above_zero_and_its_spending_and_tax_below() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    let output = projected(&model)?;
+    let flow = run_of(&mut model)?.model().ok_or("a result")?;
+    assert!(flow.series.iter().filter(|s| s.flow == Flow::Income).count() > 1, "income shows stream by stream");
+    let of = |flow_kind: Flow, index: usize| {
+        flow.series.iter().find(|s| s.flow == flow_kind).and_then(|s| s.values.get(index).copied())
+    };
+    for (index, period) in output.periods.iter().enumerate() {
+        let streams = flow.series.len();
+        assert!(agree(flow.stacked_income(index), period.income, streams), "{}: income", period.label);
+        assert!(of(Flow::Spending, index).is_some_and(|v| v <= 0.0 && agree(-v, period.expenses, 1)));
+        assert!(of(Flow::Tax, index).is_some_and(|v| v <= 0.0 && agree(-v, period.taxes, 1)));
+        assert!(of(Flow::Withdrawals, index).is_some_and(|v| v >= 0.0), "withdrawals are money in");
+    }
+    Ok(())
+}
+
+/// Holds, in the what-if mode, an edit that makes the current scenario's living costs half as much again.
+fn raise_living_costs(model: &mut ShellModel) -> Got<()> {
+    let scenario = model.scenario().ok_or("a scenario")?.to_owned();
+    let got = retirecraft_ops::call(model.session(), households::GET_HOUSEHOLD, json!({ "household": UK }))?;
+    let scenarios = got.pointer("/household/scenarios").and_then(Value::as_array).ok_or("scenarios")?;
+    let streams = scenarios
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(scenario.as_str()))
+        .and_then(|s| s.get("streams"))
+        .and_then(Value::as_array)
+        .ok_or("streams")?;
+    let mut living = streams
+        .iter()
+        .find(|s| s.get("direction").and_then(Value::as_str) == Some("Expense"))
+        .cloned()
+        .ok_or("an expense")?;
+    let amount = living.get("annual_amount").and_then(Value::as_f64).ok_or("its amount")?;
+    if let Some(fields) = living.as_object_mut() {
+        fields.insert("annual_amount".to_owned(), json!(amount * 1.5));
+    }
+    model.apply(Intent::SetWhatIf(true));
+    let args = json!({ "household": UK, "scenario": scenario, "stream": living });
+    model.command(scenarios::UPDATE_STREAM, args)?;
+    Ok(())
+}
+
+#[test]
+fn in_the_what_if_mode_the_cash_flow_shows_the_held_edit_and_says_so() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    let saved = run_of(&mut model)?.model().ok_or("a result")?;
+    raise_living_costs(&mut model)?;
+    let shown = run_of(&mut model)?.model().ok_or("a what-if result")?;
+    assert!(shown.what_if.as_ref().is_some_and(|r| r.applied == 1 && r.refused.is_none()), "it says it is a what-if");
+    let spending = |m: &retirecraft_ui::screens::cash_flow::CashFlowModel| m.years.first().map(|y| y.spending);
+    assert!(spending(&shown) > spending(&saved), "the held edit raises the first year's spending");
+    assert!(!model.unsaved(), "nothing reached the household");
+    let inspector = model.cash_flow().and_then(|r| r.inspector()).ok_or("the inspector")?;
+    assert!(inspector.what_if.is_some(), "the inspector shows the same copy, and says so");
+    model.apply(Intent::DiscardWhatIf);
+    let back = run_of(&mut model)?.model().ok_or("a result")?;
+    assert_eq!(spending(&back), spending(&saved), "discarding shows the household as saved again");
+    assert!(back.what_if.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_run_that_finishes_behind_another_view_is_taken_and_announced() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    model.apply(Intent::Show(View::CashFlow));
+    let _ = model.cash_flow();
+    model.apply(Intent::Show(View::Accounts));
+    let mut said = Vec::new();
+    for _ in 0..6000 {
+        model.poll();
+        said.extend(model.take_announcements());
+        if model.cash_flow().is_some_and(|r| !r.running()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(said.iter().any(|s| s.starts_with("Cash flow updated")), "{said:?}");
+    assert!(model.warning_count().is_some(), "its warnings are stored, on whatever view");
+    assert_eq!(model.status().progress, None, "the finished run no longer shows as going");
+    Ok(())
+}
+
+// The view: names, roles and the keyboard (C9).
+
+/// The shell on `view` over the England sample, drawn until the Cash flow run has landed.
+fn landed(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut window, shell) = window(view)?;
+    for _ in 0..6000 {
+        window.idle(1);
+        if shell.borrow_mut().model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.running()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    window.idle(3);
+    Ok((dir, window, shell))
+}
+
+/// The names of the nodes of `role`.
+fn names(window: &Fixture, role: AccessRole) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+}
+
+/// The names that more than one control of `roles` carries, besides the shell's own: a destination of the rail and its
+/// first view's tab share their view's title.
+fn duplicates(window: &Fixture, roles: &[AccessRole]) -> Vec<String> {
+    let shell = |name: &String| View::ALL.iter().any(|view| view.title() == name);
+    let mut all: Vec<String> = roles.iter().flat_map(|role| names(window, *role)).filter(|name| !shell(name)).collect();
+    all.sort();
+    let mut twice: Vec<String> =
+        all.iter().zip(all.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
+    twice.dedup();
+    twice
+}
+
+const CONTROLS: [AccessRole; 4] = [AccessRole::Button, AccessRole::Slider, AccessRole::ComboBox, AccessRole::Table];
+
+/// The names of the controls, pictures and texts that reach past the right edge of the 1280-wide window: none, when the
+/// view fits without a horizontal scroll (C7).
+fn past_the_edge(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    let roles = CONTROLS.iter().chain(&[AccessRole::Image, AccessRole::Label, AccessRole::Cell]);
+    let nodes: Vec<_> = roles.flat_map(|role| tree.with_role(Role::Node(*role))).collect();
+    let wide = nodes.iter().filter_map(|key| tree.bounds_of(*key)).any(|rect| rect.right() > 640.0);
+    assert!(wide, "the nodes have bounds, so the check is of something");
+    nodes
+        .into_iter()
+        .filter(|key| tree.bounds_of(*key).is_some_and(|rect| rect.right() > 1280.5))
+        .map(|key| tree.name_of(key).unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn cash_flow_names_its_chart_and_controls_by_their_labels() -> Got<()> {
+    let (_dir, window, _shell) = landed(View::CashFlow)?;
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let images = names(&window, AccessRole::Image);
+    assert!(images.iter().any(|n| n.starts_with("Money in and out by tax year, in")), "{images:?}");
+    let buttons = names(&window, AccessRole::Button);
+    assert!(buttons.iter().any(|n| n.starts_with("Inspect tax year ")), "{buttons:?}");
+    assert!(buttons.iter().any(|n| n.starts_with("Show as table: Money in and out")), "{buttons:?}");
+    assert_eq!(duplicates(&window, &CONTROLS), Vec::<String>::new(), "no two controls share a name");
+    assert_eq!(past_the_edge(&window), Vec::<String>::new(), "everything fits 1280 wide");
+    let labels = names(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l.contains("not advice")), "the not-advice line (R18)");
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_opens_the_year_on_the_slider_in_the_inspector_and_moves_the_focus_there() -> Got<()> {
+    let (_dir, mut window, shell) = landed(View::CashFlow)?;
+    let reached = tab_to(&mut window, "Year on the chart");
+    assert!(focused_name(&window).starts_with("Year on the chart"), "Tab reaches the slider: {reached:?}");
+    window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    let picked = shell.borrow_mut().model.cash_flow().map(|r| r.selected());
+    assert_eq!(picked, Some(2), "the slider picks the year");
+    let label = shell.borrow_mut().model.cash_flow().and_then(|r| r.inspector()).map(|m| m.label).unwrap_or_default();
+    let reached = tab_to(&mut window, "Inspect tax year");
+    assert_eq!(focused_name(&window), format!("Inspect tax year {label}"), "the button names the year: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(shell.borrow().model.view(), View::TaxYear, "Enter opens the inspector");
+    assert!(focused_name(&window).starts_with("Year inspected"), "the focus moved to the year picker");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.starts_with(&format!("Tax year {label}"))), "on that year: {texts:?}");
+    Ok(())
+}
+
+#[test]
+fn a_click_on_a_bar_opens_the_inspector_on_that_bar_s_year() -> Got<()> {
+    let (_dir, mut window, shell) = landed(View::CashFlow)?;
+    let chart = {
+        let tree = window.tree();
+        let images = tree.with_role(Role::Node(AccessRole::Image));
+        let chart =
+            images.into_iter().find(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("Money in and out")));
+        chart.and_then(|key| tree.bounds_of(key)).ok_or("the chart is drawn")?
+    };
+    let years = shell.borrow_mut().model.cash_flow().and_then(|r| r.landed()).map_or(0, |l| l.years.len());
+    window.click_at(chart.center()).idle(3);
+    assert_eq!(shell.borrow().model.view(), View::TaxYear, "the click opens the inspector: {chart:?}");
+    let picked = shell.borrow_mut().model.cash_flow().map_or(0, |r| r.selected());
+    assert!(
+        picked > 0 && picked + 1 < years,
+        "on a year from the middle of the chart, not an end: {picked} of {years}"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_inspector_names_its_tables_and_says_what_it_does_not_show() -> Got<()> {
+    let (_dir, window, _shell) = landed(View::TaxYear)?;
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let tables = names(&window, AccessRole::Table);
+    for start in ["Income in tax year", "Tax in tax year"] {
+        assert!(tables.iter().any(|n| n.starts_with(start) && n.contains(", in ")), "{start}: {tables:?}");
+    }
+    assert!(names(&window, AccessRole::ComboBox).iter().any(|n| n.starts_with("Year inspected")));
+    assert_eq!(duplicates(&window, &CONTROLS), Vec::<String>::new(), "no two controls share a name");
+    assert_eq!(past_the_edge(&window), Vec::<String>::new(), "everything fits 1280 wide");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains("taxable pension income")), "each person's margin: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Not shown yet")), "the bands say they are not shown");
+    assert!(texts.iter().any(|t| t.starts_with("Income by character and by person is not shown")));
+    Ok(())
+}

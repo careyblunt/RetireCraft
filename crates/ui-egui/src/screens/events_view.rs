@@ -9,17 +9,15 @@
 
 use super::common::{Names, boundary_words, owners_text, people_names};
 use super::data::{
-    BoundaryData, EdgeData, EffectData, EventCategory, EventData, EventEndData, EventOverrideData, EventRow,
-    EventScope, OverpaymentData, Role, WhoData,
+    Boundary, EffectData, EventCategory, EventData, EventEdge, EventEndData, EventOverrideData, EventRow, EventScope,
+    IncomeCharacter, OverpaymentData, Role, Who,
 };
-use super::events::{
-    Character, EventDraft, EventKey, EventsIntent, EventsModel, NewEffect, category_name, character_name,
-    new_effect_name,
-};
+use super::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect, category_name, new_effect_name};
 use super::fields::{
     Buffers, Number, NumberInput, choice, field_key, form, month_field, number_field, reading_notices,
     removal_question, required_text_field, text_field,
 };
+use super::income::character_words;
 use crate::format::money;
 use crate::i18n::{tr, trf};
 use crate::shell::ShellModel;
@@ -103,7 +101,7 @@ pub struct PointDraft {
     /// The person, for a retirement, a death or months before one.
     pub person: Option<String>,
     /// The person or dependant whose age it follows.
-    pub who: Option<WhoData>,
+    pub who: Option<Who>,
     /// The month.
     pub month: Option<Month>,
     /// The age.
@@ -117,7 +115,7 @@ pub struct PointDraft {
     /// The other event.
     pub event: Option<String>,
     /// The other event's start or end.
-    pub edge: EdgeData,
+    pub edge: EventEdge,
     /// Months after (positive) or before (negative) that edge.
     pub offset: Option<i32>,
 }
@@ -134,7 +132,7 @@ impl Default for PointDraft {
             milestone: None,
             debt: None,
             event: None,
-            edge: EdgeData::Start,
+            edge: EventEdge::Start,
             offset: None,
         }
     }
@@ -142,34 +140,32 @@ impl Default for PointDraft {
 
 impl PointDraft {
     /// The draft of a point already set: complete.
-    pub fn of(point: &BoundaryData) -> PointDraft {
+    pub fn of(point: &Boundary) -> PointDraft {
         let blank = PointDraft::default();
         match point {
-            BoundaryData::PlanStart => PointDraft { kind: Some(PointKind::PlanStart), ..blank },
-            BoundaryData::PlanEnd => PointDraft { kind: Some(PointKind::PlanEnd), ..blank },
-            BoundaryData::Date(month) => PointDraft { kind: Some(PointKind::Date), month: Some(*month), ..blank },
-            BoundaryData::AtRetirement(who) => {
+            Boundary::PlanStart => PointDraft { kind: Some(PointKind::PlanStart), ..blank },
+            Boundary::PlanEnd => PointDraft { kind: Some(PointKind::PlanEnd), ..blank },
+            Boundary::Date(month) => PointDraft { kind: Some(PointKind::Date), month: Some(*month), ..blank },
+            Boundary::AtRetirement(who) => {
                 PointDraft { kind: Some(PointKind::AtRetirement), person: Some(who.clone()), ..blank }
             }
-            BoundaryData::AtDeath(who) => {
-                PointDraft { kind: Some(PointKind::AtDeath), person: Some(who.clone()), ..blank }
-            }
-            BoundaryData::AtAge(who, age) => {
+            Boundary::AtDeath(who) => PointDraft { kind: Some(PointKind::AtDeath), person: Some(who.clone()), ..blank },
+            Boundary::AtAge(who, age) => {
                 PointDraft { kind: Some(PointKind::AtAge), who: Some(who.clone()), age: Some(*age), ..blank }
             }
-            BoundaryData::BeforeDeath { who, months } => PointDraft {
+            Boundary::BeforeDeath { who, months } => PointDraft {
                 kind: Some(PointKind::BeforeDeath),
                 person: Some(who.clone()),
                 months: Some(*months),
                 ..blank
             },
-            BoundaryData::Milestone { who, code } => {
+            Boundary::Milestone { who, code } => {
                 PointDraft { kind: Some(PointKind::Milestone), milestone: Some((who.clone(), code.clone())), ..blank }
             }
-            BoundaryData::DebtCleared(debt) => {
+            Boundary::DebtCleared(debt) => {
                 PointDraft { kind: Some(PointKind::DebtCleared), debt: Some(debt.clone()), ..blank }
             }
-            BoundaryData::Event { id, edge, offset_months } => PointDraft {
+            Boundary::Event { id, edge, offset_months } => PointDraft {
                 kind: Some(PointKind::Event),
                 event: Some(id.clone()),
                 edge: *edge,
@@ -180,22 +176,22 @@ impl PointDraft {
     }
 
     /// The point, once everything its kind needs is given.
-    pub fn build(&self) -> Option<BoundaryData> {
+    pub fn build(&self) -> Option<Boundary> {
         Some(match self.kind? {
-            PointKind::PlanStart => BoundaryData::PlanStart,
-            PointKind::PlanEnd => BoundaryData::PlanEnd,
-            PointKind::Date => BoundaryData::Date(self.month?),
-            PointKind::AtRetirement => BoundaryData::AtRetirement(self.person.clone()?),
-            PointKind::AtDeath => BoundaryData::AtDeath(self.person.clone()?),
-            PointKind::AtAge => BoundaryData::AtAge(self.who.clone()?, self.age?),
-            PointKind::BeforeDeath => BoundaryData::BeforeDeath { who: self.person.clone()?, months: self.months? },
+            PointKind::PlanStart => Boundary::PlanStart,
+            PointKind::PlanEnd => Boundary::PlanEnd,
+            PointKind::Date => Boundary::Date(self.month?),
+            PointKind::AtRetirement => Boundary::AtRetirement(self.person.clone()?),
+            PointKind::AtDeath => Boundary::AtDeath(self.person.clone()?),
+            PointKind::AtAge => Boundary::AtAge(self.who.clone()?, self.age?),
+            PointKind::BeforeDeath => Boundary::BeforeDeath { who: self.person.clone()?, months: self.months? },
             PointKind::Milestone => {
                 let (who, code) = self.milestone.clone()?;
-                BoundaryData::Milestone { who, code }
+                Boundary::Milestone { who, code }
             }
-            PointKind::DebtCleared => BoundaryData::DebtCleared(self.debt.clone()?),
+            PointKind::DebtCleared => Boundary::DebtCleared(self.debt.clone()?),
             PointKind::Event => {
-                BoundaryData::Event { id: self.event.clone()?, edge: self.edge, offset_months: self.offset? }
+                Boundary::Event { id: self.event.clone()?, edge: self.edge, offset_months: self.offset? }
             }
         })
     }
@@ -221,7 +217,7 @@ pub struct Anchors {
     /// The people, by id and name.
     pub people: Vec<(String, String)>,
     /// The people and dependants.
-    pub whos: Vec<(WhoData, String)>,
+    pub whos: Vec<(Who, String)>,
     /// The milestones, by person and code, in words with the person.
     pub milestones: Vec<((String, String), String)>,
     /// The debts.
@@ -240,8 +236,8 @@ impl Anchors {
         if let Some(reading) = model.reading() {
             let h = &reading.household;
             anchors.people = h.people.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
-            anchors.whos = h.people.iter().map(|p| (WhoData::Person(p.id.clone()), p.name.clone())).collect();
-            anchors.whos.extend(h.dependants.iter().map(|d| (WhoData::Dependant(d.id.clone()), d.name.clone())));
+            anchors.whos = h.people.iter().map(|p| (Who::Person(p.id.clone()), p.name.clone())).collect();
+            anchors.whos.extend(h.dependants.iter().map(|d| (Who::Dependant(d.id.clone()), d.name.clone())));
             anchors.debts = h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
             anchors.accounts = h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect();
         }
@@ -308,10 +304,10 @@ pub fn point_field(
     ui: &mut Ui,
     label: &str,
     key: &str,
-    current: Option<&BoundaryData>,
+    current: Option<&Boundary>,
     anchors: &Anchors,
     state: &mut EditorState,
-) -> Option<BoundaryData> {
+) -> Option<Boundary> {
     let draft =
         state.points.entry(key.to_owned()).or_insert_with(|| current.map(PointDraft::of).unwrap_or_default()).clone();
     let mut next = draft.clone();
@@ -388,7 +384,7 @@ pub fn point_field(
             if let Some(event) = choice(ui, &sub(tr("event")), next.event.clone(), &events) {
                 next.event = event;
             }
-            let edges = vec![Entry::new(EdgeData::Start, tr("Its start")), Entry::new(EdgeData::End, tr("Its end"))];
+            let edges = vec![Entry::new(EventEdge::Start, tr("Its start")), Entry::new(EventEdge::End, tr("Its end"))];
             if let Some(edge) = choice(ui, &sub(tr("from")), next.edge, &edges) {
                 next.edge = edge;
             }
@@ -486,28 +482,28 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
     };
     let debt = |id: &str| anchors.names.debts.get(id).cloned().unwrap_or_else(|| id.to_owned());
     match effect {
-        EffectData::Flow { direction: super::data::Direction::Income, annual_amount, .. } => {
+        EffectData::Flow { direction: super::data::StreamDirection::Income, annual_amount, .. } => {
             trf("Income of {amount} a year, in plan-start money", &[("amount", &amount(*annual_amount))])
         }
-        EffectData::Flow { direction: super::data::Direction::Expense, annual_amount, .. } => {
+        EffectData::Flow { direction: super::data::StreamDirection::Expense, annual_amount, .. } => {
             trf("Spending of {amount} a year, in plan-start money", &[("amount", &amount(*annual_amount))])
         }
         EffectData::LumpSum { direction, amount: value, real, account: to, .. } => {
             let basis = if *real { tr("in today's money") } else { tr("in the money of its date") };
             let place = to.as_deref().map(account);
             match (direction, place) {
-                (super::data::Direction::Income, Some(place)) => trf(
+                (super::data::StreamDirection::Income, Some(place)) => trf(
                     "{amount} in, {basis}, to {account}",
                     &[("amount", &amount(*value)), ("basis", basis), ("account", &place)],
                 ),
-                (super::data::Direction::Income, None) => {
+                (super::data::StreamDirection::Income, None) => {
                     trf("{amount} in, {basis}", &[("amount", &amount(*value)), ("basis", basis)])
                 }
-                (super::data::Direction::Expense, Some(place)) => trf(
+                (super::data::StreamDirection::Expense, Some(place)) => trf(
                     "{amount} out, {basis}, from {account}",
                     &[("amount", &amount(*value)), ("basis", basis), ("account", &place)],
                 ),
-                (super::data::Direction::Expense, None) => trf(
+                (super::data::StreamDirection::Expense, None) => trf(
                     "{amount} out, {basis}, by the usual order of withdrawals",
                     &[("amount", &amount(*value)), ("basis", basis)],
                 ),
@@ -544,7 +540,7 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
 }
 
 /// The choices of whom an event is about: no one in particular, or a person or dependant.
-fn about_entries(anchors: &Anchors) -> Vec<Entry<Option<WhoData>>> {
+fn about_entries(anchors: &Anchors) -> Vec<Entry<Option<Who>>> {
     optional(tr("No one in particular"), anchors.whos.iter().cloned())
 }
 
@@ -670,8 +666,8 @@ pub fn draft_fields(
             next.amount = amount;
         }
     }
-    let characters: Vec<Entry<Character>> =
-        next.effect.characters().iter().map(|c| Entry::new(*c, character_name(*c))).collect();
+    let characters: Vec<Entry<IncomeCharacter>> =
+        next.effect.characters().iter().map(|c| Entry::new(*c, character_words(*c))).collect();
     if !characters.is_empty()
         && let Some(character) = choice(ui, tr("What the income is"), next.character, &characters)
     {
