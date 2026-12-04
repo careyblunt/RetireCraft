@@ -89,6 +89,8 @@ pub enum Intent {
     SetPanel(bool),
     /// Stop the run going now.
     CancelRun,
+    /// Run the Cash flow screen's projection and tax years again: after a run was cancelled or failed.
+    RerunCashFlow,
 }
 
 /// What kind of toast a message is.
@@ -619,15 +621,19 @@ impl ShellModel {
     /// already said, and its announcement.
     fn poll_cash_flow(&mut self) {
         let Some(cached) = &mut self.cash_flow else { return };
-        cached.run.poll_job();
-        if let Some(text) = cached.run.take_announcement() {
-            self.announcements.push(text);
-        }
+        // After an edit, an undo, a scenario switch or a change of mode, a run started before it is dropped unseen and
+        // unsaid (it may have read part of its years before the change), and the last run's warnings are not counted
+        // as the current scenario's. The screen runs again when it is next shown.
         if cached.generation != self.generation {
+            cached.run.discard();
             for what_if in [false, true] {
                 self.warnings.remove(&cash_flow_key(&cached.household, &cached.scenario, what_if));
             }
             return;
+        }
+        cached.run.poll_job();
+        if let Some(text) = cached.run.take_announcement() {
+            self.announcements.push(text);
         }
         if cached.run.running() || cached.run.runs() == cached.seen {
             return;
@@ -967,6 +973,19 @@ impl ShellModel {
                     self.toast(text.to_owned(), ToastKind::Done);
                 }
             }
+            Intent::RerunCashFlow => self.rerun_cash_flow(),
+        }
+    }
+
+    /// Runs the Cash flow screen again over the household as it is now, unless a run is going already: one that a
+    /// change since the last run started, through [`ShellModel::cash_flow`], is as good.
+    fn rerun_cash_flow(&mut self) {
+        if self.cash_flow().is_none_or(|run| run.running()) {
+            return;
+        }
+        let reading = read_household(self);
+        if let Some(cached) = &mut self.cash_flow {
+            cached.run.rerun(reading);
         }
     }
 

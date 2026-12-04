@@ -17,8 +17,8 @@
 //! remaining, are said to be not shown (rule 15; gaps `157-income-by-character`, `157-tax-bands`).
 
 use super::common::{Reading, Replayed};
-use crate::i18n::{tr, tr_text, trf};
-use crate::projection::{self, Failure};
+use crate::i18n::{tr, tr_text, trf, trn};
+use crate::projection::{self, Failure, warning_out};
 use crate::shell::results::{OpWarningOut, read};
 use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{Args, FiguresOut, Method, Named, Output, RunControl, TaxYear, TextOut, WarningOut};
@@ -340,9 +340,16 @@ impl CashFlowRun {
         if !self.cancelled {
             self.said = Some(match (&self.failure, &self.landed) {
                 (None, Some(landed)) => trf(
-                    "Cash flow updated: {n} tax years, from {first} to {last}.",
+                    "Cash flow updated: {years}, from {first} to {last}.",
                     &[
-                        ("n", &landed.years.len().to_string()),
+                        (
+                            "years",
+                            &trn(
+                                u64::try_from(landed.years.len()).unwrap_or(u64::MAX),
+                                "{n} tax year",
+                                "{n} tax years",
+                            ),
+                        ),
                         ("first", landed.years.first().map(|y| y.tax_year.label.as_str()).unwrap_or_default()),
                         ("last", landed.years.last().map(|y| y.tax_year.label.as_str()).unwrap_or_default()),
                     ],
@@ -351,6 +358,15 @@ impl CashFlowRun {
             });
         }
         true
+    }
+
+    /// Drops the run going now, if any, without taking its result or saying anything: the shell calls it when the
+    /// household, the scenario or the mode has changed since the run started. Such a run read the household as it was,
+    /// and on the shell's own session it may have read part of its years before the change and part after, so its
+    /// result is never shown. The last result that landed stays, until the screen runs again.
+    pub fn discard(&mut self) {
+        self.cancel();
+        self.job = None;
     }
 
     /// Waits for the run going now, if any, and takes its result: for scripts and tests.
@@ -365,6 +381,7 @@ impl CashFlowRun {
         self.cancelled = false;
         match joined {
             Ok(Ok(landed)) => {
+                // A run after an edit can have fewer years than the one before it: the inspector then shows the last.
                 self.selected = self.selected.min(landed.years.len().saturating_sub(1));
                 self.landed = Some(landed);
                 self.failure = None;
@@ -437,9 +454,18 @@ impl CashFlowRun {
         }
     }
 
-    /// The warnings of the last run that landed, each by its tax year, for the shell's store (C8).
+    /// The warnings of the last run that landed, each by its tax year, for the shell's store (C8): the projection's, then
+    /// those each `explain_year` gave that are not already among them.
     pub fn warnings(&self) -> Vec<WarningOut> {
-        self.landed.as_ref().map(|l| l.output.warnings.clone()).unwrap_or_default()
+        let Some(landed) = &self.landed else { return Vec::new() };
+        let mut all = landed.output.warnings.clone();
+        for warning in landed.years.iter().flat_map(|y| &y.warnings) {
+            let warning = warning_out(warning.clone(), &landed.output.periods);
+            if !all.contains(&warning) {
+                all.push(warning);
+            }
+        }
+        all
     }
 
     /// The tax year the inspector shows, by its index in the run's years.
@@ -447,10 +473,14 @@ impl CashFlowRun {
         self.selected
     }
 
-    /// Shows tax year `index` in the inspector: what picking a bar or a year does, and what a script calls.
-    pub fn select(&mut self, index: usize) {
-        let last = self.landed.as_ref().map_or(0, |l| l.years.len().saturating_sub(1));
-        self.selected = index.min(last);
+    /// Shows tax year `index` in the inspector: what picking a bar or a year does, and what a script calls. Returns
+    /// whether the last run that landed has that year; when it has not, the year shown stays as it was.
+    pub fn select(&mut self, index: usize) -> bool {
+        let known = self.landed.as_ref().is_some_and(|l| index < l.years.len());
+        if known {
+            self.selected = index;
+        }
+        known
     }
 
     /// What the Cash flow screen shows, as plain data; `None` before a run has landed.
@@ -654,10 +684,9 @@ pub struct InspectorModel {
     pub withdrawals: Vec<(String, f64)>,
     /// All the withdrawals.
     pub withdrawals_total: f64,
-    /// The tax computation's lines that charge or show something, in the pack's order.
+    /// The tax computation's lines that charge or show something, in the pack's order. A line left out charges nothing,
+    /// so these add up to what every line does.
     pub lines: Vec<LineRow>,
-    /// Every line's tax, added up.
-    pub lines_total: f64,
     /// The year's tax.
     pub tax: f64,
     /// The part of it the year's withdrawals added.
@@ -700,7 +729,6 @@ impl InspectorModel {
             withdrawals: year.withdrawals.by_account.iter().map(|w| (account(&w.account), w.amount)).collect(),
             withdrawals_total: year.withdrawals.total,
             lines,
-            lines_total: year.tax.lines.iter().map(|l| l.amount).sum(),
             tax: year.tax.total,
             on_withdrawals: year.tax.on_withdrawals,
             penalties: year.tax.access_penalties,
@@ -715,5 +743,17 @@ impl InspectorModel {
                 })
                 .collect(),
         })
+    }
+
+    /// The lines' tax, added up; a reduction counts against it.
+    pub fn lines_total(&self) -> f64 {
+        self.lines.iter().map(|l| l.amount).sum()
+    }
+
+    /// Whether the lines add up to the year's tax, as the inspector says they do: within half a hundredth of the currency
+    /// (a penny or a cent) for each line, for the pack may round each line on its own.
+    pub fn lines_add_up(&self) -> bool {
+        let rounding = 0.005 * self.lines.len().max(1) as f64;
+        (self.lines_total() - self.tax).abs() <= rounding + 1e-9
     }
 }

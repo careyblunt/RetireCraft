@@ -12,7 +12,7 @@ use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, integer, money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::{ShellModel, View};
+use crate::shell::{Intent, ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
@@ -38,18 +38,19 @@ pub struct CashFlowScreen {
     focus_picker: bool,
 }
 
-/// What one pass drew: the year picked, whether the inspector was asked for, and the picker to focus.
+/// What one pass drew: the year picked, whether the inspector or another run was asked for, and the picker to focus.
 #[derive(Default)]
 struct Drawn {
     select: Option<usize>,
     inspect: bool,
+    run_again: bool,
     picker: Option<Id>,
 }
 
 impl CashFlowScreen {
-    /// Shows `view`, the Cash flow screen or the Tax year inspector, over the shell's run. The view to show next when
-    /// the user asked for the inspector.
-    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel, view: View) -> Option<View> {
+    /// Shows `view`, the Cash flow screen or the Tax year inspector, over the shell's run. What the user asked the shell
+    /// for: the inspector, or another run.
+    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel, view: View) -> Option<Intent> {
         let ctx = ui.ctx().clone();
         let run = shell.cash_flow()?;
         if run.running() {
@@ -58,7 +59,7 @@ impl CashFlowScreen {
         let buffers = &mut self.buffers;
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
-            status(ui, run);
+            status(ui, run, &mut drawn);
             match view {
                 View::TaxYear => inspector(ui, run, &mut drawn),
                 _ => cash_flow(ui, run, buffers, &mut drawn),
@@ -69,8 +70,12 @@ impl CashFlowScreen {
             drawn
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // The chart and the picker offer only the years of the run shown, so the year is one it has.
         if let Some(index) = drawn.select {
             run.select(index);
+        }
+        if drawn.run_again {
+            return Some(Intent::RerunCashFlow);
         }
         if view == View::TaxYear
             && let Some(id) = drawn.picker.filter(|_| std::mem::take(&mut self.focus_picker))
@@ -84,14 +89,15 @@ impl CashFlowScreen {
                 announce(&ctx, &said, Politeness::Polite);
             }
             ctx.request_repaint();
-            return Some(View::TaxYear);
+            return Some(Intent::Show(View::TaxYear));
         }
         None
     }
 }
 
-/// The household and the scenario, what the result is of, how far a run has gone and why the last one failed.
-fn status(ui: &mut Ui, run: &CashFlowRun) {
+/// The household and the scenario, what the result is of, how far a run has gone, and why the last one failed or that
+/// it was cancelled, with the way to run again.
+fn status(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
     if let Some(landed) = run.landed() {
         let output = &landed.output;
         Text::new(trf(
@@ -146,6 +152,21 @@ fn status(ui: &mut Ui, run: &CashFlowRun) {
             &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
         );
         Notice::new(Tone::Warn, text).show(ui);
+    }
+    if run.cancelled() && !run.running() {
+        let text = if run.landed().is_some() {
+            tr(
+                "The run was cancelled. The result below is from the run before it, so it may not show the latest changes.",
+            )
+        } else {
+            tr("The run was cancelled, so there is no cash flow to show.")
+        };
+        Notice::new(Tone::Warn, text).show(ui);
+    }
+    if (run.cancelled() || run.failure().is_some()) && !run.running() {
+        let again =
+            Button::new(tr("Run again")).description(tr("Runs the projection and reads its tax years again.")).show(ui);
+        drawn.run_again = again.clicks > 0;
     }
 }
 
@@ -312,12 +333,14 @@ fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
         table(ui, &TableData { label: heading, headers, rows }, &inspector_table());
         Text::new(tr("Lines that charge nothing and show nothing are left out.")).shade(Shade::Muted).show(ui);
     }
-    let (tax, lines) = (amount(model, model.tax), amount(model, model.lines_total));
+    let tax = amount(model, model.tax);
     let mut said = vec![trf("Tax for the year: {tax}.", &[("tax", &tax)])];
-    // The lines and the total are each rounded to the minor unit, so they are compared as they are shown.
-    said.push(if tax == lines {
+    // Compared as amounts, with room for each line's rounding, not as the whole units shown: two amounts a penny apart
+    // can show a pound apart.
+    said.push(if model.lines_add_up() {
         tr("The lines add up to it.").to_owned()
     } else {
+        let lines = money(&model.currency, model.lines_total(), Style::Full);
         trf("The lines add up to {lines}, which is not the year's tax.", &[("lines", &lines)])
     });
     if model.on_withdrawals != 0.0 {
@@ -337,7 +360,8 @@ fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
 
 /// Each person's marginal rate and next threshold.
 fn margins(ui: &mut Ui, model: &InspectorModel) {
-    Text::new(tr("Marginal rate and next threshold")).role(TypeRole::Heading).show(ui);
+    let heading = trf("Marginal rate and next threshold, {basis}", &[("basis", basis(model.real))]);
+    Text::new(heading).role(TypeRole::Heading).show(ui);
     if model.margins.is_empty() {
         Text::new(tr("The pack gives no marginal rate for this tax year.")).show(ui);
         return;

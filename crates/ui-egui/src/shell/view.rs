@@ -546,9 +546,9 @@ impl Shell {
             }
             View::CashFlow | View::TaxYear => {
                 let Shell { model, cash_flow, .. } = self;
-                // Picking a year on Cash flow opens the inspector on it.
-                if let Some(next) = cash_flow.show(ui, model, view) {
-                    drawn.intents.push(Intent::Show(next));
+                // Picking a year on Cash flow opens the inspector on it; "Run again" runs both again.
+                if let Some(intent) = cash_flow.show(ui, model, view) {
+                    drawn.intents.push(intent);
                 }
             }
             other => placeholder(ui, other),

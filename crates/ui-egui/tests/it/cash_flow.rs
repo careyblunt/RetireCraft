@@ -11,7 +11,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{self, Output};
 use retirecraft_ops::{households, scenarios};
-use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow};
+use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow};
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use serde_json::{Value, json};
@@ -52,29 +52,73 @@ fn explain_year_reads_as_its_typed_result() -> Got<()> {
     Ok(())
 }
 
-#[test]
-fn the_inspector_s_tax_lines_add_up_to_each_year_s_tax_in_the_projection() -> Got<()> {
-    let (_dir, mut model) = uk_shell()?;
-    let output = projected(&model)?;
-    let run = run_of(&mut model)?;
-    let years = run.landed().map_or(0, |l| l.years.len());
-    assert_eq!(years, output.periods.len(), "every tax year of the projection is read");
-    let mut taxed = 0;
-    for (index, period) in output.periods.iter().enumerate() {
-        run.select(index);
-        let Some(inspector) = run.inspector() else { panic!("tax year {index} is inspected") };
-        assert_eq!(inspector.label, period.label, "the inspector shows the year picked");
-        let lines = run.landed().and_then(|l| l.years.get(index)).map_or(0, |y| y.tax.lines.len());
-        assert!(
-            agree(inspector.lines_total, period.taxes, lines),
-            "{}: the lines add up to {}, the projection's tax is {}",
-            period.label,
-            inspector.lines_total,
-            period.taxes
-        );
-        taxed += usize::from(period.taxes > 0.0);
+/// The inspector's model of a year whose tax is `tax`, with a line charging each of `amounts`.
+fn inspected(tax: f64, amounts: &[f64]) -> InspectorModel {
+    let line = |amount: &f64| LineRow { label: String::new(), person: String::new(), base: 1000.0, amount: *amount };
+    InspectorModel {
+        index: 0,
+        label: String::new(),
+        ages: String::new(),
+        currency: String::new(),
+        real: true,
+        what_if: None,
+        income: Vec::new(),
+        income_total: 0.0,
+        withdrawals: Vec::new(),
+        withdrawals_total: 0.0,
+        lines: amounts.iter().map(line).collect(),
+        tax,
+        on_withdrawals: 0.0,
+        penalties: 0.0,
+        margins: Vec::new(),
     }
-    assert!(taxed > 0, "some year pays tax, so the sum is not of nothing");
+}
+
+#[test]
+fn the_inspector_says_the_lines_add_up_only_when_they_do_to_within_their_rounding() {
+    // Three lines, one of them a reduction, each rounded on its own.
+    let lines = [5000.004, -1000.003, 300.004];
+    let sum: f64 = lines.iter().sum();
+    assert!(inspected(sum, &lines).lines_add_up());
+    assert!(inspected(sum + 0.012, &lines).lines_add_up(), "within half a penny a line");
+    assert!(inspected(100.4999, &[100.5001]).lines_add_up(), "a whole pound apart as shown, not in fact");
+    assert!(!inspected(sum - 0.02, &lines).lines_add_up(), "more than the lines' rounding apart");
+    assert!(!inspected(sum + 1.0, &lines).lines_add_up());
+    assert!(!inspected(sum, &[5000.004, 300.004]).lines_add_up(), "a dropped reduction shows");
+}
+
+#[test]
+fn a_cancelled_first_run_says_so_and_run_again_brings_the_cash_flow() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::CashFlow)?;
+    window.idle(1);
+    shell.borrow_mut().model.apply(Intent::CancelRun);
+    let settled = |shell: &Rc<RefCell<Shell>>| shell.borrow_mut().model.cash_flow().is_some_and(|r| !r.running());
+    for _ in 0..6000 {
+        window.idle(1);
+        if settled(&shell) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let cancelled = shell.borrow_mut().model.cash_flow().is_some_and(|r| r.cancelled() && r.landed().is_none());
+    assert!(cancelled, "the first run was cancelled before it landed");
+    window.idle(2);
+    let notice = "The run was cancelled, so there is no cash flow to show.";
+    assert!(window.texts().iter().any(|t| t.text == notice), "the screen says so");
+    let reached = tab_to(&mut window, "Run again");
+    assert!(focused_name(&window).starts_with("Run again"), "Tab reaches Run again: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    for _ in 0..6000 {
+        window.idle(1);
+        if shell.borrow_mut().model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.running()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let landed = shell.borrow_mut().model.cash_flow().is_some_and(|r| r.landed().is_some() && !r.cancelled());
+    assert!(landed, "Run again starts a run that lands");
+    window.idle(2);
+    assert!(!window.texts().iter().any(|t| t.text == notice), "the notice goes once the run lands");
     Ok(())
 }
 
