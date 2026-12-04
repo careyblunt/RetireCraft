@@ -6,16 +6,14 @@
 //! basic rate limit £37,700 and the personal allowance £12,570.
 
 use retirecraft_core::model::account::Role;
-use retirecraft_core::model::event::{Effect, Event, EventCategory};
-use retirecraft_core::model::stream::{StreamBoundary, Who};
 use retirecraft_core::{
     AccountView, Character, IncomeBreakdown, IncomeParts, PackData, PackState, PropertySale, PropertyUse, Rules,
-    TaxResult, YearMonth,
+    TaxResult,
 };
 use retirecraft_juris_uk::UkPack;
 use serde_json::json;
 
-use crate::fixture::{account, date, figures, person, plan};
+use crate::fixture::{date, figures, person, plan};
 use crate::income_tax::{after_ras, close, ctx, ids, income, line, rules, single, tax_of};
 use retirecraft_core::Jurisdiction;
 
@@ -307,53 +305,6 @@ fn a_property_sold_at_a_loss_gives_each_owner_a_negative_gain() {
     let parts = sell(pair.as_ref(), &low);
     let a: f64 = parts.parts.iter().filter(|(p, _, _)| p == "a").map(|(_, _, g)| g).sum();
     close(a, -17_400.0);
-}
-
-#[test]
-fn property_proceeds_into_an_isa_are_refused() {
-    // uk.md §13.1, §13.3: proceeds placed by the core would skip the subscription limits.
-    let uk = UkPack::new();
-    let mut p = plan(Some("eng"), vec![person("a", date(1960, 5, 15))]);
-    p.accounts.push(account("isa", "a", "uk.isa", Role::TaxFreeWrapper, json!({}), json!({})));
-    p.accounts.push(account("lisa", "a", "uk.lifetime_isa", Role::TaxFreeWrapper, json!({}), json!({})));
-    p.accounts.push(account("cash", "a", "uk.cash", Role::Cash, json!({}), json!({})));
-    p.accounts.push(account("sipp", "a", "uk.sipp", Role::PreTaxPension, json!({}), json!({})));
-    p.accounts.push(account("gia", "a", "uk.gia", Role::Taxable, json!({}), json!({})));
-    let sell_into = |to: &str| Event {
-        id: format!("sell-{to}"),
-        name: "sell".to_owned(),
-        category: EventCategory::Other,
-        about: Some(Who::Person("a".to_owned())),
-        start: StreamBoundary::Date(YearMonth { year: 2030, month: 6 }),
-        end: None,
-        effects: vec![Effect::SellProperty {
-            property: "house".to_owned(),
-            share: 1.0,
-            costs: 0.0,
-            proceeds_to: to.to_owned(),
-        }],
-        note: String::new(),
-    };
-    let found = |p: &retirecraft_core::model::plan::Plan| {
-        uk.validate(p, &figures(&uk))
-            .into_iter()
-            .filter(|i| i.code == "uk.property_proceeds_into_tax_advantaged_account")
-            .count()
-    };
-    p.events.push(sell_into("cash"));
-    p.events.push(sell_into("gia"));
-    assert_eq!(found(&p), 0);
-    p.events.push(sell_into("isa"));
-    p.events.push(sell_into("lisa"));
-    // A pension would skip the annual allowance and the MPAA, and later come out 25% tax-free.
-    p.events.push(sell_into("sipp"));
-    assert_eq!(found(&p), 3);
-    let issue = uk
-        .validate(&p, &figures(&uk))
-        .into_iter()
-        .find(|i| i.code == "uk.property_proceeds_into_tax_advantaged_account")
-        .map(|i| i.path);
-    assert_eq!(issue.as_deref(), Some("events[2].effects[0].proceeds_to"));
 }
 
 #[test]

@@ -22,7 +22,6 @@ pub mod pensions;
 pub mod rules;
 pub mod targets;
 
-use retirecraft_core::model::account::Role;
 use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule};
 use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::plan::{Plan, PlanAccount};
@@ -344,39 +343,8 @@ impl UkPack {
             Ok(_) => issues.extend(entitlements::problems(plan, &Self::age_book(plan, figs))),
         }
         issues.extend(Self::lisa_problems(plan));
-        issues.extend(Self::isa_proceeds_problems(plan));
         issues.extend(Self::tax_free_only_problems(plan));
         issues.extend(Self::scottish_target_problems(plan));
-        issues
-    }
-
-    /// A property sale whose proceeds go into an account other than cash or a general investment
-    /// account. Proceeds are placed by the core and don't pass through `contribute`, so in an ISA
-    /// or Lifetime ISA they would bypass the £20,000 and £4,000 limits and the bonus rules, and in
-    /// a pension the annual allowance and the MPAA, and later come out 25% tax-free: the pack
-    /// refuses them (uk.md §13.1, §14.3; the Orchestrator's rulings on #77 and #130). The user can
-    /// sell into cash and contribute from there.
-    fn isa_proceeds_problems(plan: &Plan) -> Vec<Issue> {
-        let mut issues = Vec::new();
-        for (i, event) in plan.events.iter().enumerate() {
-            for (j, effect) in event.effects.iter().enumerate() {
-                let Effect::SellProperty { proceeds_to, .. } = effect else { continue };
-                let advantaged = plan
-                    .accounts
-                    .iter()
-                    .any(|a| a.account.id == *proceeds_to && !matches!(a.account.role, Role::Cash | Role::Taxable));
-                if advantaged {
-                    issues.push(issue(
-                        "property_proceeds_into_tax_advantaged_account",
-                        &format!("events[{i}].effects[{j}].proceeds_to"),
-                        format!(
-                            "Property sale proceeds can't go straight into `{proceeds_to}`, an ISA, Lifetime ISA or \
-                             pension: they would skip its limits. Send them to a cash account and contribute from there"
-                        ),
-                    ));
-                }
-            }
-        }
         issues
     }
 

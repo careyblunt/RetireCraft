@@ -898,3 +898,42 @@ fn a_nan_anywhere_is_reported() {
         assert!(reported.contains(path), "{path} not reported; got {reported:?}");
     }
 }
+
+#[test]
+fn property_sale_proceeds_may_enter_only_cash_or_taxable_accounts() {
+    use retirecraft_core::model::event::PlannedProperty;
+    let sell = |id: &str, to: &str| {
+        event(
+            id,
+            StreamBoundary::Date(ym(2035, 1)),
+            None,
+            vec![Effect::SellProperty { property: "flat".into(), share: 1.0, costs: 0.0, proceeds_to: to.into() }],
+        )
+    };
+    let buy = Effect::BuyProperty {
+        property: PlannedProperty {
+            id: "flat".into(),
+            name: "flat".into(),
+            usage: PropertyUse::Other,
+            owners: vec![("a".into(), 1.0)],
+            growth: GrowthRule::None,
+            pack: PackData::default(),
+        },
+        price: 1.0,
+        costs: 0.0,
+        from: None,
+        loan: None,
+    };
+    let mut h = household();
+    h.events.push(event("buy", StreamBoundary::Date(ym(2028, 1)), None, vec![buy]));
+    h.events.push(sell("sell-cash", "cash"));
+    assert_eq!(validate_household(&h), vec![]);
+
+    // A pension account is not cash or taxable.
+    h.events.push(sell("sell-pot", "pot"));
+    let issues = validate_household(&h);
+    let refused: Vec<_> = issues.iter().filter(|i| i.code == "income_account_role").collect();
+    assert_eq!(refused.len(), 1, "{issues:?}");
+    assert!(refused.iter().all(|i| i.path.ends_with(".effects[0].proceeds_to") && i.message.contains("pot")));
+    assert!(refused.iter().all(|i| i.path.starts_with("events[")), "{refused:?}");
+}
