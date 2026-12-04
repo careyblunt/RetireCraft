@@ -1,0 +1,1 @@
+- **Fan axis ignores undrawable values (#178).** The fan's value range and its painting now skip any value that is not `drawable` (such as 1e300), so one such value no longer squashes the drawn data into a sliver of the plot.

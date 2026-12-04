@@ -91,6 +91,7 @@ fn every_refusal_is_said_in_words_with_nothing_left_unfilled() {
         LaunchError::MissingValue("--x".to_owned()),
         LaunchError::UnknownTheme("x".to_owned()),
         LaunchError::UnknownView("x".to_owned()),
+        LaunchError::UnknownSample("x".to_owned()),
         LaunchError::UnknownLanguage("x".to_owned()),
         LaunchError::UnknownRegion("x".to_owned()),
         LaunchError::NotPng("x".to_owned()),
@@ -99,4 +100,16 @@ fn every_refusal_is_said_in_words_with_nothing_left_unfilled() {
         let message = refusal.message();
         assert!(!message.contains('{') && !message.is_empty(), "{message}");
     }
+}
+
+#[test]
+fn every_sample_of_the_build_is_chosen_by_its_id_and_any_other_is_refused_with_the_list() {
+    for sample in retirecraft_ops::sample::SAMPLES {
+        let launch = parse(args(&[]), env(&[("RETIRECRAFT_SAMPLE", sample.id)]));
+        assert_eq!(launch.map(|l| l.sample), Ok(Some(sample.id.to_owned())));
+    }
+    assert_eq!(parse(args(&[]), env(&[])).map(|l| l.sample), Ok(None));
+    let error = parse(args(&[]), env(&[("RETIRECRAFT_SAMPLE", "uk-wales")])).err();
+    assert_eq!(error, Some(LaunchError::UnknownSample("uk-wales".to_owned())));
+    assert!(error.is_some_and(|e| e.message().contains("uk-wales") && e.message().contains("uk-england-couple")));
 }

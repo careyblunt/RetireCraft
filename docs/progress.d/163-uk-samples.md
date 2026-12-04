@@ -1,0 +1,1 @@
+- **UK sample households (#163).** Two built-in samples, `uk-england-couple` (a couple near retirement with two scenarios, retire at 60 and at 67) and `uk-scotland-single` (a Scottish taxpayer), join the flat sample in the registry for `create_sample` and `list_households`, and screenshot mode draws either through the new `RETIRECRAFT_SAMPLE` value (§11.6).

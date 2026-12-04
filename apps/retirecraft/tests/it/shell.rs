@@ -179,3 +179,31 @@ fn the_sample_opens_on_overview_with_the_projection() {
     assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");
     assert!(window.by_label(View::Overview.title()).is_some(), "the top bar names the view");
 }
+
+#[test]
+fn start_offers_every_sample_of_the_registry_by_name_and_each_one_opens() {
+    let _region = region_guard();
+    for sample in retirecraft_ops::sample::SAMPLES {
+        let Ok(household) = sample.household() else { panic!("{} reads", sample.id) };
+        let mut window = window("en-US");
+        if sample.id == retirecraft_ops::sample::ID {
+            continue;
+        }
+        let button = window.by_label(&household.name);
+        assert!(button.is_some(), "Start offers {}", household.name);
+        let tree = window.tree();
+        let named: Vec<String> = tree
+            .with_role(Role::Node(AccessRole::Button))
+            .into_iter()
+            .filter_map(|key| tree.name_of(key).map(str::to_owned))
+            .collect();
+        assert!(named.iter().any(|name| name.starts_with(&household.name)), "{named:?}");
+        let stale = labels(&window).iter().any(|label| label.contains("are not built yet"));
+        assert!(!stale, "Start no longer says the samples are not built");
+        if let Some(button) = button {
+            window.click(&button).idle(4);
+        }
+        assert!(labels(&window).iter().any(|label| label.contains(&household.name)), "{} is open", household.name);
+        assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    }
+}

@@ -22,6 +22,9 @@ use serde_json::{Value, json};
 pub enum Source {
     /// The built-in sample, held in memory and never saved.
     Sample,
+    /// One of the built-in samples, by its id in the registry (screenshot mode, §11.6): held in memory like the
+    /// sample, and never saved.
+    Registry(String),
     /// A household of the data folder, by id.
     Stored(String),
 }
@@ -754,6 +757,14 @@ impl ShellModel {
                     return;
                 }
                 (sample::ID.to_owned(), true)
+            }
+            Source::Registry(sample_id) => {
+                let held = sample::household_of(sample_id).and_then(|household| session.hold(household));
+                if let Err(error) = held {
+                    self.error(&error);
+                    return;
+                }
+                (sample_id.clone(), true)
             }
             Source::Stored(id) => (id.clone(), false),
         };

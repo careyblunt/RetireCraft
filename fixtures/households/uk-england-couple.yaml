@@ -1,0 +1,504 @@
+# An invented household for the UK pack, in England: no real person, and every figure made up for demo use (#163).
+# Written for this repository, not taken from a person's plan or any other product. Tax figures are not here: the
+# pack's built-in figures supply them. Two people near retirement, one scenario that retires both at 60 and one at 67.
+schema_version: 1
+id: uk-england-couple
+name: 'Sample: England couple'
+sample: true
+jurisdiction:
+  pack: uk
+  region: eng
+currency: GBP
+as_of:
+  year: 2026
+  month: 4
+people:
+- id: ellis
+  name: Ellis (sample)
+  birth:
+    year: 1968
+    month: 3
+    day: 10
+  pack: {}
+- id: morgan
+  name: Morgan (sample)
+  birth:
+    year: 1970
+    month: 9
+    day: 21
+  pack: {}
+dependants: []
+accounts:
+- id: ellis-dc
+  owner: ellis
+  name: Ellis workplace pension
+  kind: uk.dc_workplace
+  role: PreTaxPension
+  fee: 0.004
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 285000.0
+    cost_basis: null
+    source: Manual
+  pack:
+    relief: net_pay
+- id: morgan-sipp
+  owner: morgan
+  name: Morgan SIPP
+  kind: uk.sipp
+  role: PreTaxPension
+  fee: 0.004
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 140000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: ellis-isa
+  owner: ellis
+  name: Ellis ISA
+  kind: uk.isa
+  role: TaxFreeWrapper
+  fee: 0.004
+  allocation: Aggressive
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 62000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+- id: morgan-gia
+  owner: morgan
+  name: Morgan general investments
+  kind: uk.gia
+  role: Taxable
+  fee: 0.004
+  allocation: Moderate
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 45000.0
+    cost_basis: 31000.0
+    source: Manual
+  pack: {}
+- id: ellis-cash
+  owner: ellis
+  name: Joint savings
+  kind: uk.cash
+  role: Cash
+  fee: 0.0
+  allocation: VeryConservative
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    balance: 20000.0
+    cost_basis: null
+    source: Manual
+  pack: {}
+liabilities: []
+properties:
+- id: home
+  name: Family home
+  usage: MainHome
+  owners:
+  - - ellis
+    - 0.5
+  - - morgan
+    - 0.5
+  observations:
+  - as_of:
+      year: 2026
+      month: 4
+    value: 420000.0
+  cost_basis: null
+  growth:
+    Inflation:
+      floor: null
+      cap: null
+  pack: {}
+events: []
+entitlements:
+- id: ellis-sp
+  owner: ellis
+  name: Ellis State Pension
+  kind: uk.state_pension
+  pack:
+    basis: forecast
+    weekly_forecast: 230.25
+- id: morgan-sp
+  owner: morgan
+  name: Morgan State Pension
+  kind: uk.state_pension
+  pack:
+    basis: forecast
+    weekly_forecast: 188.5
+- id: ellis-db
+  owner: ellis
+  name: Ellis former employer pension
+  kind: uk.defined_benefit
+  pack:
+    annual_pension: 7200.0
+    normal_pension_age: 67
+    revaluation: prices
+    indexation: prices
+    survivor_fraction: 0.5
+sources: []
+scenarios:
+- id: retire-at-60
+  name: Retire at 60
+  people:
+    ellis:
+      retirement:
+        year: 2028
+        month: 3
+      life_expectancy_age: 92
+    morgan:
+      retirement:
+        year: 2030
+        month: 9
+      life_expectancy_age: 94
+  accounts:
+    ellis-dc:
+      contributions:
+      - id: ellis-saving
+        name: Ellis contribution
+        rule:
+          PercentOfEarnings:
+            percent: 0.08
+            step_up: null
+        start: PlanStart
+        end:
+          AtRetirement: ellis
+      one_time: []
+      employer:
+        fixed_percent: 0.04
+        tiers: []
+      pack:
+        access_method: drawdown
+    morgan-sipp:
+      contributions: []
+      one_time: []
+      employer: null
+      pack:
+        access_method: drawdown
+    ellis-isa:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    morgan-gia:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    ellis-cash:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+  entitlements:
+    ellis-sp:
+      pack:
+        claim:
+          year: 2037
+          month: 3
+        uprating: prices
+    morgan-sp:
+      pack:
+        uprating: prices
+    ellis-db:
+      pack:
+        lump_sum: none
+  streams:
+  - id: ellis-pay
+    name: Ellis pay
+    owner: ellis
+    direction: Income
+    annual_amount: 46000.0
+    start: PlanStart
+    end:
+      AtRetirement: ellis
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: morgan-pay
+    name: Morgan pay
+    owner: morgan
+    direction: Income
+    annual_amount: 31000.0
+    start: PlanStart
+    end:
+      AtRetirement: morgan
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: living
+    name: Living costs
+    owner: null
+    direction: Expense
+    annual_amount: 42000.0
+    start: PlanStart
+    end: PlanEnd
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  events: []
+  event_overrides: {}
+  assumptions:
+    inflation: 0.025
+    returns:
+      very_aggressive: 0.08
+      aggressive: 0.07
+      moderate: 0.055
+      conservative: 0.04
+      very_conservative: 0.03
+    volatility:
+      very_aggressive: 0.2
+      aggressive: 0.16
+      moderate: 0.11
+      conservative: 0.07
+      very_conservative: 0.04
+    shape: LogNormal
+    deterministic_rate: Median
+    correlation:
+      Uniform: 1.0
+    sweep_surplus_from: null
+    reinvest_into: null
+    survivor_expense_factor: 0.7
+  drawdown:
+    Phased:
+    - id: savings-first
+      name: Savings first
+      start:
+        Boundary: PlanStart
+      rule: Stack
+      stack:
+      - source:
+          Account: ellis-cash
+        floor: 10000.0
+      - source:
+          Account: morgan-gia
+        floor: 0.0
+    - id: pensions-then-isa
+      name: Pensions, then the ISA
+      start:
+        Boundary:
+          AtRetirement: morgan
+      rule: Stack
+      stack:
+      - source:
+          Kind: uk.sipp
+        floor: 0.0
+      - source:
+          Kind: uk.dc_workplace
+        floor: 0.0
+      - source:
+          Account: ellis-isa
+        floor: 0.0
+  moves: []
+  annuities: []
+  conversions: []
+  spending_rule: None
+  stress: []
+  pack: {}
+  display:
+    real: true
+- id: retire-at-67
+  name: Retire at 67
+  people:
+    ellis:
+      retirement:
+        year: 2035
+        month: 3
+      life_expectancy_age: 92
+    morgan:
+      retirement:
+        year: 2037
+        month: 9
+      life_expectancy_age: 94
+  accounts:
+    ellis-dc:
+      contributions:
+      - id: ellis-saving
+        name: Ellis contribution
+        rule:
+          PercentOfEarnings:
+            percent: 0.08
+            step_up: null
+        start: PlanStart
+        end:
+          AtRetirement: ellis
+      one_time: []
+      employer:
+        fixed_percent: 0.04
+        tiers: []
+      pack:
+        access_method: drawdown
+    morgan-sipp:
+      contributions: []
+      one_time: []
+      employer: null
+      pack:
+        access_method: drawdown
+    ellis-isa:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    morgan-gia:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+    ellis-cash:
+      contributions: []
+      one_time: []
+      employer: null
+      pack: {}
+  entitlements:
+    ellis-sp:
+      pack:
+        claim:
+          year: 2037
+          month: 3
+        uprating: prices
+    morgan-sp:
+      pack:
+        uprating: prices
+    ellis-db:
+      pack:
+        lump_sum: none
+  streams:
+  - id: ellis-pay
+    name: Ellis pay
+    owner: ellis
+    direction: Income
+    annual_amount: 46000.0
+    start: PlanStart
+    end:
+      AtRetirement: ellis
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: morgan-pay
+    name: Morgan pay
+    owner: morgan
+    direction: Income
+    annual_amount: 31000.0
+    start: PlanStart
+    end:
+      AtRetirement: morgan
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  - id: living
+    name: Living costs
+    owner: null
+    direction: Expense
+    annual_amount: 42000.0
+    start: PlanStart
+    end: PlanEnd
+    growth:
+      Inflation:
+        floor: null
+        cap: null
+    survivor_percentage: null
+    kind: General
+    character: Earnings
+    class: Essential
+  events: []
+  event_overrides: {}
+  assumptions:
+    inflation: 0.025
+    returns:
+      very_aggressive: 0.08
+      aggressive: 0.07
+      moderate: 0.055
+      conservative: 0.04
+      very_conservative: 0.03
+    volatility:
+      very_aggressive: 0.2
+      aggressive: 0.16
+      moderate: 0.11
+      conservative: 0.07
+      very_conservative: 0.04
+    shape: LogNormal
+    deterministic_rate: Median
+    correlation:
+      Uniform: 1.0
+    sweep_surplus_from: null
+    reinvest_into: null
+    survivor_expense_factor: 0.7
+  drawdown:
+    Phased:
+    - id: savings-first
+      name: Savings first
+      start:
+        Boundary: PlanStart
+      rule: Stack
+      stack:
+      - source:
+          Account: ellis-cash
+        floor: 10000.0
+      - source:
+          Account: morgan-gia
+        floor: 0.0
+    - id: pensions-then-isa
+      name: Pensions, then the ISA
+      start:
+        Boundary:
+          AtRetirement: morgan
+      rule: Stack
+      stack:
+      - source:
+          Kind: uk.sipp
+        floor: 0.0
+      - source:
+          Kind: uk.dc_workplace
+        floor: 0.0
+      - source:
+          Account: ellis-isa
+        floor: 0.0
+  moves: []
+  annuities: []
+  conversions: []
+  spending_rule: None
+  stress: []
+  pack: {}
+  display:
+    real: true

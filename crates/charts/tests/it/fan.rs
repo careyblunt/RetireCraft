@@ -61,6 +61,18 @@ fn every_period_and_value_lands_inside_the_plot_in_order() {
 }
 
 #[test]
+fn a_value_that_is_not_drawn_does_not_widen_the_axis() {
+    let one = labels(3);
+    let (low, high) = Fan::new(&one).line(&[1.0, 2.0, 3.0]).range();
+    for huge in [1e300, -1e300, 1e101] {
+        let bands = [Band { low: vec![1.0, huge, 1.0], high: vec![2.0, 2.0, huge] }];
+        let line = [1.0, 2.0, 3.0];
+        let with = Fan::new(&one).bands(&bands).median(&[huge, 2.0, 2.0]).line(&line).range();
+        assert_eq!(with, (low, high), "{huge} is not drawn, so the range is that of the drawable data");
+    }
+}
+
+#[test]
 fn any_input_paints_without_panicking() {
     let style = ChartStyle::from_tokens(&tokens(Mode::Dark));
     let colours = FanColours::from_tokens(&tokens(Mode::Dark));
@@ -76,6 +88,11 @@ fn any_input_paints_without_panicking() {
         let bands = [band.clone(), band.clone(), band.clone(), band.clone()];
         let _ =
             Fan::new(&many).bands(&bands).median(&odd).line(&odd).paint(painter, rect, &style, &colours, &fmt, Some(4));
+        let (low, high) = Fan::new(&many).bands(&bands).median(&odd).line(&odd).range();
+        assert!(
+            low.is_finite() && high.is_finite() && low >= -1.0 && high <= 3.0,
+            "an undrawable value leaves the range within the drawable data"
+        );
         let tiny = Rect::from_min_max(pos2(0.0, 0.0), pos2(2.0, 2.0));
         let _ = Fan::new(&many).line(&odd).paint(painter, tiny, &style, &colours, &fmt, None);
     });
