@@ -69,6 +69,28 @@ pub enum OpError {
     /// Something in RetireCraft itself failed, such as writing a result as JSON. This is a bug, not the caller's.
     #[error("{0}; this is a bug in RetireCraft")]
     Internal(String),
+    /// One of a `what_if`'s edits was refused, so the whole call was: the edit's index in `edits`, its operation, and
+    /// its own error, whose code and problems this one gives.
+    #[error("edits[{index}] (`{op}`) was refused: {error}")]
+    InEdit {
+        /// The edit's index in `edits`, from 0.
+        index: usize,
+        /// Its operation.
+        op: String,
+        /// Why it was refused.
+        error: Box<OpError>,
+    },
+    /// An entry of a `what_if`'s `edits` is not an edit it can apply to its copy, such as `save`, `undo`, a read, or a
+    /// removal without `confirm: true`.
+    #[error("edits[{index}] (`{op}`) {why}")]
+    NotAnEdit {
+        /// The entry's index in `edits`, from 0.
+        index: usize,
+        /// Its operation.
+        op: String,
+        /// Why, in English.
+        why: &'static str,
+    },
 }
 
 /// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
@@ -106,14 +128,25 @@ impl OpError {
             OpError::NotFinite(_) => "not_finite",
             OpError::NotFiniteAt(_) => "not_finite",
             OpError::Internal(_) => "internal",
+            OpError::InEdit { error, .. } => error.code(),
+            OpError::NotAnEdit { .. } => "not_an_edit",
         }
     }
 
-    /// The problems behind an [`OpError::Invalid`]; empty for every other error.
+    /// The problems behind an [`OpError::Invalid`], or behind an edit refused with one; empty for every other error.
     pub fn issues(&self) -> &[Issue] {
         match self {
             OpError::Invalid(issues) => issues,
+            OpError::InEdit { error, .. } => error.issues(),
             _ => &[],
+        }
+    }
+
+    /// The index in a `what_if`'s `edits` of the entry that refused the call; `None` for every other error.
+    pub fn edit_index(&self) -> Option<usize> {
+        match self {
+            OpError::InEdit { index, .. } | OpError::NotAnEdit { index, .. } => Some(*index),
+            _ => None,
         }
     }
 }

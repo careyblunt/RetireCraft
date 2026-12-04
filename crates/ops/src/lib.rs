@@ -28,6 +28,7 @@ pub mod sample;
 pub mod scenarios;
 pub mod session;
 pub mod warning;
+pub mod what_if;
 
 use serde_json::Value;
 
@@ -82,6 +83,7 @@ pub const OPERATIONS: &[Op] = &[
         schema: analysis::compare_schema,
         run: analysis::compare,
     },
+    Op { name: what_if::NAME, description: what_if::DESCRIPTION, schema: what_if::schema, run: what_if::run },
     Op {
         name: analysis::SUSTAINABLE_SPENDING,
         description: "Find the yearly spending at which a chosen share of simulated paths last to the end of the plan, with the levels at other shares beside it and the plan's own spending. The share and band are settings, not recommendations. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",

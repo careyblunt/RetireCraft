@@ -89,9 +89,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     Measure { name: "sustainable_spending", target_ms: Some(30_000.0), warmup: 1, reps: 7 }.run(|_| {
         sustainable_spending(&plan, jurisdiction, &figures, &prices, &stochastic, &SustainableConfig::default(), None)
     })?;
-    // 4. The operation half of `what_if`: `project` with a draft `scenario_pack`, as the thin slice's form edit calls
-    // it: the deterministic path and 1,000 paths, rounded and written as JSON.
-    Measure { name: "what_if_ops", target_ms: None, warmup: 3, reps: 30 }
-        .run(|i| call_with(&session, "project", with(json!({"scenario_pack": draft(i)})), None))?;
+    // 4. The operation half of `what_if`: one edit of the scenario's pack decisions, as a slider gives, applied to a
+    // copy and projected on the deterministic path, rounded and written as JSON. The fan's Monte Carlo runs apart.
+    Measure { name: "what_if_ops", target_ms: None, warmup: 3, reps: 30 }.run(|i| {
+        let edit = json!({"op": "set_scenario_pack", "args": {"scenario": scenario.id, "pack": draft(i)}});
+        call_with(&session, "what_if", with(json!({"edits": [edit], "method": "deterministic"})), None)
+    })?;
     Ok(())
 }

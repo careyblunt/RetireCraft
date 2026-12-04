@@ -39,8 +39,16 @@ pub const ADVICE_GUARD: &str = "Results are projections of the user's own assump
 
 /// The tools that return projected results, so carry [`ADVICE_GUARD`]: the projection group, and the debt schedule,
 /// which projects a debt's terms forward.
-pub const PROJECTING: &[&str] =
-    &["project", "explain_year", "monte_carlo", "backtest", "compare", "sustainable_spending", "debt_schedule"];
+pub const PROJECTING: &[&str] = &[
+    "project",
+    "explain_year",
+    "monte_carlo",
+    "backtest",
+    "compare",
+    "what_if",
+    "sustainable_spending",
+    "debt_schedule",
+];
 
 /// The tools that change nothing, neither the session nor a file, for the client's `readOnlyHint`. A tool not named
 /// here is reported as one that may change something.
@@ -50,6 +58,8 @@ const READ_ONLY: &[&str] = &[
     "monte_carlo",
     "backtest",
     "compare",
+    // Its edits change a copy that is dropped: the session and the files are as they were.
+    "what_if",
     "sustainable_spending",
     "debt_schedule",
     "list_kinds",
