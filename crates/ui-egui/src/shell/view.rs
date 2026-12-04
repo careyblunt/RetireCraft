@@ -9,7 +9,7 @@
 
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, View};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trf, trn};
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -21,7 +21,7 @@ use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, RowAlign, Scroll, S
 use craft::ui::dialog::UnsavedChangesDialog;
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::notices::Notice;
+use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{CommandSet as _, NavCommand};
@@ -90,6 +90,8 @@ struct Drawn {
     first: Option<Id>,
     /// The warnings button, which Escape on the panel returns the focus to.
     warnings: Option<Id>,
+    /// The What-if switch, which the focus goes back to when the banner's action ends the mode.
+    what_if: Option<Id>,
 }
 
 /// What the view keeps between passes: where each region is, and the controls the keyboard moves to.
@@ -104,6 +106,10 @@ struct Keep {
     focus_panel: bool,
     /// The focus is to go back to the warnings button.
     focus_opener: bool,
+    /// The What-if switch.
+    what_if_button: Option<Id>,
+    /// The focus is to go to the What-if switch: the banner it was in has gone.
+    focus_what_if: bool,
     /// Whether the window lays out right to left, as the shell's body last found it.
     rtl: bool,
 }
@@ -207,12 +213,17 @@ impl Shell {
 
     /// Carries out an intent, with what it means for the focus.
     fn apply(&mut self, intent: Intent) {
+        let banner = matches!(intent, Intent::KeepWhatIf | Intent::DiscardWhatIf);
         match intent {
             Intent::SetPanel(true) if !self.model.panel() => self.keep.focus_panel = true,
             Intent::SetPanel(false) if self.model.panel() => self.keep.focus_opener = true,
             _ => {}
         }
         self.model.apply(intent);
+        // Keep or Discard took the banner, and its focused action, away: the focus goes to the switch, not nowhere.
+        if banner && !self.model.what_if() {
+            self.keep.focus_what_if = true;
+        }
     }
 
     /// Escape that no control took closes the warnings panel and returns the focus to the button that opened it (C9).
@@ -281,6 +292,11 @@ impl Shell {
         {
             focus::request(ctx, FocusTarget::Id(id));
         }
+        if std::mem::take(&mut self.keep.focus_what_if)
+            && let Some(id) = self.keep.what_if_button
+        {
+            focus::request(ctx, FocusTarget::Id(id));
+        }
     }
 
     /// Records what a region drew.
@@ -295,6 +311,9 @@ impl Shell {
         }
         if drawn.warnings.is_some() {
             self.keep.warnings_button = drawn.warnings;
+        }
+        if drawn.what_if.is_some() {
+            self.keep.what_if_button = drawn.what_if;
         }
         self.intents.extend(drawn.intents);
     }
@@ -329,7 +348,7 @@ impl Shell {
     }
 
     /// The top bar: the view's title and subtitle, then the scenario selector, what-if, Save, Undo, Redo and the warnings
-    /// button; the what-if banner under them while the mode is on.
+    /// button; the what-if banner under them while the mode is on, with Keep and Discard (C4).
     fn top_bar(&mut self, ui: &mut Ui) {
         let model = &self.model;
         let view = model.view();
@@ -341,10 +360,14 @@ impl Shell {
             model.scenarios().iter().map(|s| Entry::new(s.id.clone(), s.name.clone())).collect();
         let mut scenario = model.scenario().unwrap_or_default().to_owned();
         let (what_if, panel) = (model.what_if(), model.panel());
-        let count = match model.warning_count() {
-            Some(n) => trf("Warnings: {n}", &[("n", &n.to_string())]),
+        let held = model.what_if_edits().len();
+        // In the what-if mode the count is the what-if run's, and says so.
+        let count = match (model.warning_count(), what_if) {
+            (Some(n), false) => trf("Warnings: {n}", &[("n", &n.to_string())]),
+            (Some(n), true) => trf("What-if warnings: {n}", &[("n", &n.to_string())]),
             // Before the scenario has run, nothing is known about its warnings: "0" would claim there are none.
-            None => tr("Warnings: not run yet").to_owned(),
+            (None, false) => tr("Warnings: not run yet").to_owned(),
+            (None, true) => tr("What-if warnings: not run yet").to_owned(),
         };
         let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).fill_width().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
@@ -355,32 +378,56 @@ impl Shell {
                 });
                 Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                     if open {
-                        let picked = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries).show(ui);
-                        drawn.first = Some(picked.response.id);
+                        // The what-if mode works on one scenario, so the selector waits until it ends, and says why.
+                        let mut select = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries);
+                        if what_if {
+                            select = select
+                                .enabled(false)
+                                .description(tr("Finish or discard the what-if edits to change scenario."));
+                        }
+                        let picked = select.show(ui);
+                        // F6 lands on a control it can focus: the What-if switch while the selector is disabled.
+                        if !what_if {
+                            drawn.first = Some(picked.response.id);
+                        }
                         if let Some(id) = picked.events.committed() {
                             drawn.intents.push(Intent::SelectScenario(id.clone()));
                         }
                         let mode = ToggleButton::new(tr("What-if"), Bind::given(what_if))
-                            .description(tr("What-if mode is not available yet."))
+                            .description(if what_if {
+                                tr("Turning what-if mode off discards the edits it holds.")
+                            } else {
+                                tr("Holds edits on a copy of the household, without saving them, and shows what they would do.")
+                            })
                             .show(ui);
+                        drawn.what_if = Some(mode.edit.response.id);
+                        drawn.first = drawn.first.or(Some(mode.edit.response.id));
                         if mode.clicks > 0 {
                             drawn.intents.push(Intent::SetWhatIf(!what_if));
                         }
                         // The unsaved state shows in the button's words, not in a colour alone (C9).
-                        let (label, why) = if sample {
+                        let (label, why) = if what_if {
+                            (tr("Save"), tr("Nothing is saved in what-if mode."))
+                        } else if sample {
                             (tr("Save"), tr("A sample household is never saved."))
                         } else if unsaved {
                             (tr("Save changes"), tr("The household has unsaved changes."))
                         } else {
                             (tr("Save"), tr("Everything is saved."))
                         };
-                        if Button::new(label).description(why).enabled(unsaved).show(ui).clicks > 0 {
+                        if Button::new(label).description(why).enabled(unsaved && !what_if).show(ui).clicks > 0 {
                             drawn.intents.push(Intent::Save);
                         }
-                        if Button::new(tr("Undo")).enabled(can_undo).show(ui).clicks > 0 {
+                        // In the what-if mode Undo and Redo take back and make again the held edits.
+                        let (undo, redo) = if what_if {
+                            (tr("Undoes the latest what-if edit."), tr("Makes the what-if edit last undone again."))
+                        } else {
+                            (tr("Undoes the latest change."), tr("Makes the change last undone again."))
+                        };
+                        if Button::new(tr("Undo")).description(undo).enabled(can_undo).show(ui).clicks > 0 {
                             drawn.intents.push(Intent::Undo);
                         }
-                        if Button::new(tr("Redo")).enabled(can_redo).show(ui).clicks > 0 {
+                        if Button::new(tr("Redo")).description(redo).enabled(can_redo).show(ui).clicks > 0 {
                             drawn.intents.push(Intent::Redo);
                         }
                     }
@@ -396,12 +443,26 @@ impl Shell {
                 });
             });
             if what_if {
-                // The banner says in words what the mode does not do yet (rule 15), and is not colour alone (C4).
-                Notice::new(
-                    Tone::Info,
-                    tr("What-if: not available yet. Edits still change the scenario and can be saved; Keep and Discard come later."),
-                )
-                .show(ui);
+                // The banner says the mode in words, so it is not colour alone (C4). Each action is its own Tab stop.
+                let message = trn(
+                    u64::try_from(held).unwrap_or(u64::MAX),
+                    "{n} edit is held on a copy of the household.",
+                    "{n} edits are held on a copy of the household.",
+                );
+                let banner = Notice::new(Tone::Info, message)
+                    .title(tr("What-if: not saved"))
+                    .lines([tr(
+                        "Keep as new scenario copies this scenario with the edits, and also makes any scenario the edits create. Edits to the household itself, such as its people and accounts, then apply to every scenario.",
+                    )])
+                    .action(NoticeAction::new(tr("Keep as new scenario")).enabled(held > 0))
+                    .action(NoticeAction::new(tr("Discard")))
+                    .footer_actions()
+                    .show(ui);
+                match banner.action {
+                    Some(0) => drawn.intents.push(Intent::KeepWhatIf),
+                    Some(1) => drawn.intents.push(Intent::DiscardWhatIf),
+                    _ => {}
+                }
             }
             drawn
         });
@@ -513,6 +574,7 @@ impl Shell {
         });
         // Kept until the panel's real run has drawn: a slot sized by its content is measured first.
         let take_focus = self.keep.focus_panel;
+        let what_if = self.model.what_if();
         let mut shown = Stack::new()
             .pad(Pad::Control)
             .gap(Gap::Tight)
@@ -520,7 +582,8 @@ impl Shell {
             .scroll(Scroll::vertical())
             .show(ui, |ui, _| {
                 let mut drawn = Drawn::default();
-                Text::new(tr("Warnings")).role(TypeRole::Heading).show(ui);
+                let heading = if what_if { tr("What-if warnings") } else { tr("Warnings") };
+                Text::new(heading).role(TypeRole::Heading).show(ui);
                 let mut close = Button::new(tr("Close warnings"));
                 if take_focus {
                     close = close.request_focus(focus::FocusRequest::Take);

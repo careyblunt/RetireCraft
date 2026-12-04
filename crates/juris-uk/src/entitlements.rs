@@ -246,15 +246,18 @@ fn state_pension(plan: &Plan, book: &Book, curve: &PriceCurve, e: &PlanEntitleme
         out.streams.push(stream);
     }
     let increment = deferral_increment(weeks);
-    if let (true, Some(c)) = (increment > 0.0 && weekly > 0.0, claim) {
-        // §11.3: the increment is a share of the weekly rate the person would otherwise have had
-        // at the claim, so the base uprated to then; after it, it rises with prices [S72; S80].
-        let at_claim = growth_factor(uprating, curve, 0.0, years_between(plan.start, c));
+    if let (true, Some(c)) = (increment > 0.0 && weekly + protected > 0.0, claim) {
+        // §11.3: the increment is a share of the whole weekly rate the person would otherwise have
+        // had at the claim [S78 s.17(4)]: the base uprated as assumed and the protected payment
+        // uprated by prices, each to then; after it, it rises with prices [S72; S80].
+        let years = years_between(plan.start, c);
+        let rate_at_claim =
+            weekly * growth_factor(uprating, curve, 0.0, years) + protected * growth_factor(PRICES, curve, 0.0, years);
         let mut stream = income(
             format!("{}.deferral", ent.id),
             format!("{} (deferral increase)", ent.name),
             owner,
-            increment * weekly * WEEKS_A_YEAR * at_claim,
+            increment * rate_at_claim * WEEKS_A_YEAR,
             StreamBoundary::Date(c),
         );
         stream.kind = StreamKind::DefinedBenefit;
