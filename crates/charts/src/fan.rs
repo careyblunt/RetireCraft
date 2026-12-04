@@ -9,8 +9,9 @@ use craft_theme::{FontSlot, Rgba, Tokens, contrast_ratio, over};
 use egui::epaint::{Mesh, PathStroke, Vertex, WHITE_UV};
 use egui::{Color32, FontFamily, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
+use crate::data::Stats;
 use crate::frame::{PlotLayout, paint_labels, paint_value_axis, plan};
-use crate::style::ChartStyle;
+use crate::style::{ChartStyle, drawable};
 
 /// One band of the fan: the low and high value at each period, such as the 10th and 90th percentiles.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -19,6 +20,88 @@ pub struct Band {
     pub low: Vec<f64>,
     /// The upper edge, one value a period.
     pub high: Vec<f64>,
+}
+
+/// One band's two edges at a period; an edge that is missing or not [`drawable`] is `None`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BandValues {
+    /// The lower edge.
+    pub low: Option<f64>,
+    /// The upper edge.
+    pub high: Option<f64>,
+}
+
+/// Everything at one period, for a pointer or keyboard readout.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanReadout<'a> {
+    /// The period's index.
+    pub index: usize,
+    /// The period's label.
+    pub period: &'a str,
+    /// Each band's edges, in band order (the outermost first).
+    pub bands: Vec<BandValues>,
+    /// The median.
+    pub median: Option<f64>,
+    /// The single line.
+    pub line: Option<f64>,
+}
+
+/// One row of a [`FanTable`]: a period.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanTableRow {
+    /// The period's label.
+    pub label: String,
+    /// Each band's edges, in band order (the outermost first).
+    pub bands: Vec<BandValues>,
+    /// The median.
+    pub median: Option<f64>,
+    /// The single line.
+    pub line: Option<f64>,
+}
+
+/// The fan's data as a table, for the "show as table" view: a row for each period. The columns are the bands' low and
+/// high edges in band order, then the median and the line, for those the fan has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanTable {
+    /// The number of bands, so a band's two columns.
+    pub bands: usize,
+    /// Whether the fan has a median.
+    pub has_median: bool,
+    /// Whether the fan has a single line.
+    pub has_line: bool,
+    /// The periods.
+    pub rows: Vec<FanTableRow>,
+}
+
+/// One band's edges over the periods, in numbers.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BandSummary {
+    /// The lower edge's numbers.
+    pub low: Stats,
+    /// The upper edge's numbers.
+    pub high: Stats,
+}
+
+/// A fan in numbers, for the app to put into a translated sentence for the accessibility node.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FanSummary<'a> {
+    /// The number of periods; zero for a fan with nothing to show.
+    pub periods: usize,
+    /// The first period's label.
+    pub first_period: Option<&'a str>,
+    /// The last period's label.
+    pub last_period: Option<&'a str>,
+    /// Each band, in band order.
+    pub bands: Vec<BandSummary>,
+    /// The median's numbers, when the fan has one.
+    pub median: Option<Stats>,
+    /// The single line's numbers, when the fan has one.
+    pub line: Option<Stats>,
+}
+
+/// The value at `index` of a series, when it has one that can be drawn.
+fn at(series: &[f64], index: usize) -> Option<f64> {
+    series.get(index).copied().filter(|v| drawable(*v))
 }
 
 /// What a fan draws.
@@ -221,6 +304,44 @@ impl<'a> Fan<'a> {
     /// Whether there are no periods.
     pub fn is_empty(&self) -> bool {
         self.labels.is_empty()
+    }
+
+    fn band_values(&self, index: usize) -> Vec<BandValues> {
+        self.bands.iter().map(|b| BandValues { low: at(&b.low, index), high: at(&b.high, index) }).collect()
+    }
+
+    /// The values at period `index`, for a readout; `None` past the last period.
+    pub fn readout(&self, index: usize) -> Option<FanReadout<'a>> {
+        let period = self.labels.get(index)?.as_str();
+        Some(FanReadout {
+            index,
+            period,
+            bands: self.band_values(index),
+            median: self.median.and_then(|m| at(m, index)),
+            line: self.line.and_then(|l| at(l, index)),
+        })
+    }
+
+    /// Every value as a table, for the "show as table" view: a row for each period.
+    pub fn table(&self) -> FanTable {
+        let rows = (0..self.len())
+            .filter_map(|i| self.readout(i))
+            .map(|r| FanTableRow { label: r.period.to_owned(), bands: r.bands, median: r.median, line: r.line })
+            .collect();
+        FanTable { bands: self.bands.len(), has_median: self.median.is_some(), has_line: self.line.is_some(), rows }
+    }
+
+    /// The fan in numbers, for the app's translated text summary.
+    pub fn summary(&self) -> FanSummary<'a> {
+        let stats = |series: &[f64]| Stats::of((0..self.len()).map(|i| at(series, i)));
+        FanSummary {
+            periods: self.len(),
+            first_period: self.labels.first().map(String::as_str),
+            last_period: self.labels.last().map(String::as_str),
+            bands: self.bands.iter().map(|b| BandSummary { low: stats(&b.low), high: stats(&b.high) }).collect(),
+            median: self.median.map(stats),
+            line: self.line.map(stats),
+        }
     }
 
     /// Every finite value drawn.
