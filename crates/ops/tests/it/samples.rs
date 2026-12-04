@@ -43,6 +43,9 @@ fn each_uk_sample_is_a_labelled_uk_household_that_projects_without_a_refusal() {
             assert!(!out.periods.is_empty(), "{id} {}", scenario.id);
             assert!(out.periods.iter().all(|p| p.shortfall == 0.0), "{id} {} runs short", scenario.id);
             assert!(!out.warnings.iter().any(|w| w.code == "depleted"), "{id} {}", scenario.id);
+            // Pay is not so high that a sample's savings allowance is cut: testers see the pack's real gaps only.
+            let codes: Vec<&str> = out.warnings.iter().map(|w| w.code.as_str()).collect();
+            assert!(!codes.contains(&"uk.savings_allowance_reduced"), "{id} {}: {codes:?}", scenario.id);
         }
     }
 }

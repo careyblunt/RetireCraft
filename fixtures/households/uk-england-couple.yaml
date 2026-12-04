@@ -224,7 +224,7 @@ scenarios:
     name: Ellis pay
     owner: ellis
     direction: Income
-    annual_amount: 52000.0
+    annual_amount: 46000.0
     start: PlanStart
     end:
       AtRetirement: ellis
@@ -398,7 +398,7 @@ scenarios:
     name: Ellis pay
     owner: ellis
     direction: Income
-    annual_amount: 52000.0
+    annual_amount: 46000.0
     start: PlanStart
     end:
       AtRetirement: ellis

@@ -126,7 +126,7 @@ scenarios:
     name: Isla pay
     owner: isla
     direction: Income
-    annual_amount: 58000.0
+    annual_amount: 45000.0
     start: PlanStart
     end:
       AtRetirement: isla
