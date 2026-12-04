@@ -7,7 +7,8 @@
 //! 3. adjusted net income: net income less the gross relief-at-source contributions (§2.5, §5.2);
 //! 4. the personal allowance and its taper, rounded up to a whole pound (§2.5);
 //! 5. the allowance set against NSND, then property, then savings, then dividends (§2.8, §9 Q12);
-//! 6. the limits extended by the gross relief-at-source contributions (§5.2, §9 Q5);
+//! 6. the limits extended by the gross relief-at-source contributions: for a Scottish taxpayer
+//!    the Scottish limits only (§5.2, §9 Q5);
 //! 7. the taxable components stacked in that order (§2.8);
 //! 8. to 11. each charged by its position against the limits: NSND at the rest-of-UK or Scottish
 //!    rates (§2.6, §2.7), property at the property rates (§2.6), savings after the starting rate
@@ -295,7 +296,7 @@ pub struct PersonTax {
     /// Step 3 income: taxable income after the allowance, nil-rate income included (uk.md §14.1).
     pub taxable: Lin,
     /// The basic rate limit extended by relief-at-source contributions, which sets how many gains
-    /// are at the lower rate (uk.md §14.1, §9 Q5).
+    /// are at the lower rate (uk.md §14.1, §9 Q36).
     pub gains_band_top: f64,
     /// Capital gains tax (uk.md §14.1), after income tax.
     pub cgt: Lin,
@@ -417,12 +418,15 @@ fn person(
     let s = take(t, savings);
     let d = take(t, dividends);
 
-    // Step 6: s.192(4) extends the basic and higher rate limits by the gross contribution; for a
-    // Scottish taxpayer s.192(4A) extends the Scottish basic limit and every one above it, and
-    // the UK limits too (§5.2, §9 Q5).
+    // Step 6: for a rest-of-UK taxpayer s.192(4) extends the basic and higher rate limits by the
+    // gross contribution. For a Scottish taxpayer s.192(4A) extends the Scottish basic limit and
+    // every one above it, and nothing else: none of their income is charged at the higher rate,
+    // so s.192(4) never applies, and the UK limits that govern their savings and dividends stay
+    // where they are (§5.2, §9 Q5).
     lines.push("Rate limits extended by relief at source contributions", g, 0.0);
-    let brl = Lin::fixed(f.brl + g);
-    let hrl = Lin::fixed(f.hrl + g);
+    let uk_g = if f.scottish.is_some() { 0.0 } else { g };
+    let brl = Lin::fixed(f.brl + uk_g);
+    let hrl = Lin::fixed(f.hrl + uk_g);
     let uk_limits = [brl, hrl];
 
     // Steps 7-8: NSND from the bottom.
@@ -493,7 +497,10 @@ fn person(
         over_savings_limit: over_sa.max(0.0),
         marriage_transferred: transferred.v,
         taxable: total,
-        gains_band_top: brl.v,
+        // §14.1, §9 Q36: a Scottish taxpayer's gains are charged as if they were not Scottish
+        // (TCGA s.1J(6)), and the pack keeps the band for them extended by the whole
+        // contribution, an open question.
+        gains_band_top: f.brl + g,
         cgt: ZERO,
         loss_added: 0.0,
         loss_used: 0.0,
@@ -739,9 +746,13 @@ pub fn room_to(f: &YearFigures, income: &PersonIncome, transferred: f64, level: 
     let at = match level {
         // §2.5: adjusted net income is net income less the gross relief-at-source contributions.
         Level::AdjustedNetIncome(limit) => limit + g - other,
-        Level::Allowance | Level::AboveAllowance(_) => {
+        Level::Allowance | Level::AboveAllowance(_) | Level::AboveAllowanceNotExtended(_) => {
             // §5.2: relief at source extends a limit, not the allowance.
-            let limit = if let Level::AboveAllowance(limit) = level { limit + g } else { 0.0 };
+            let limit = match level {
+                Level::AboveAllowance(limit) => limit + g,
+                Level::AboveAllowanceNotExtended(limit) => limit,
+                _ => 0.0,
+            };
             let given = transferred.max(0.0);
             // The whole allowance: x = PA − M + K, while adjusted net income stays at or below
             // the income limit.

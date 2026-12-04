@@ -52,6 +52,9 @@ pub enum Level {
     /// The personal allowance plus this limit on taxable income, which relief-at-source
     /// contributions extend (§5.2).
     AboveAllowance(f64),
+    /// The personal allowance plus this limit on taxable income, which relief-at-source
+    /// contributions don't extend: the UK basic rate limit for a Scottish taxpayer (§5.2, §9 Q5).
+    AboveAllowanceNotExtended(f64),
     /// Adjusted net income of this amount (§2.5).
     AdjustedNetIncome(f64),
 }

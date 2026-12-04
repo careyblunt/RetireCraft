@@ -797,6 +797,11 @@ impl UkRules {
             PERSONAL_ALLOWANCE => return Some(Level::Allowance),
             // The Scottish basic band runs to where the intermediate rate starts (§2.7).
             BASIC_RATE_TOP if scottish => limit("scottish_intermediate_threshold"),
+            // For a Scottish taxpayer relief at source extends only the Scottish limits (§5.2,
+            // §9 Q5).
+            UK_BASIC_RATE_LIMIT if scottish => {
+                return Some(Level::AboveAllowanceNotExtended(limit("basic_rate_limit")));
+            }
             BASIC_RATE_TOP | UK_BASIC_RATE_LIMIT => limit("basic_rate_limit"),
             // Where the top rate (Scotland) or the additional rate starts.
             HIGHER_RATE_TOP if scottish => limit("scottish_top_threshold"),

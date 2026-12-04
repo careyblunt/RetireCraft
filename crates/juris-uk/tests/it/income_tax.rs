@@ -243,6 +243,35 @@ fn relief_at_source_extends_the_basic_rate_band_and_reduces_adjusted_net_income(
 }
 
 #[test]
+fn d5_a_scottish_taxpayer_s_relief_at_source_extends_only_the_scottish_limits() {
+    // Verifier finding D5 (#78 part 2, docs/verifier/uk-2026.md; #243). FA 2004 s.192(4),
+    // https://www.legislation.gov.uk/ukpga/2004/12/section/192: the UK basic and higher rate
+    // limits rise only if income tax at the higher rate or the additional rate is chargeable on
+    // some of the income. A Scottish taxpayer's non-savings income is charged at Scottish rates
+    // (ITA 2007 s.11A), their savings at the savings rates (s.11D) and their dividends at the
+    // dividend rates (s.13), so it never is. s.192(4A) (inserted by SI 2017/468 reg 3(3), which
+    // also took the Scottish rates out of s.192(4)) raises the Scottish basic rate limit and every
+    // Scottish limit above it, and nothing else. Contrast ITA s.414(2)(b), Gift Aid, which extends
+    // both.
+    // £45,000 of earnings, £2,000 of interest, £4,000 of dividends, £5,000 gross paid at source.
+    // Earnings, taxable £32,430, with the Scottish limits £5,000 higher (£21,956, £36,092): £3,967
+    // × 19% = £753.73; £17,989 × 20% = £3,597.80; £10,474 × 21% = £2,199.54; £6,551.07.
+    // The UK basic rate limit stays £37,700. Taxable income is £38,430, so the savings allowance
+    // is £500 (s.12B(3), s.12B(8)): savings £500 at 0% and £1,500 × 20% = £300. Dividends at
+    // £34,430–£38,430: £500 at 0%, £2,770 × 10.75% = £297.775, £730 × 35.75% = £260.975.
+    // Total £7,409.82. (With the UK limits extended too, the old reading: £7,127.32.)
+    let r = single("sct").unwrap();
+    let state = after_ras(r.as_ref(), "sct", "a", 5_000.0, 45_000.0);
+    let alive = ids(&["a"]);
+    let parts = income(&[
+        ("a", Character::Earnings, 45_000.0),
+        ("a", Character::Interest, 2_000.0),
+        ("a", Character::Dividends, 4_000.0),
+    ]);
+    close(r.tax(&ctx("sct", &alive, &state, 1.0), &parts).total, 7_409.82);
+}
+
+#[test]
 fn marriage_allowance_moves_a_tenth_of_the_allowance_to_a_basic_rate_partner() {
     let r = rules("eng", &["a", "b"], json!({ "marriage_allowance_from": "a" })).unwrap();
     let r = r.as_ref();

@@ -150,6 +150,11 @@ fn relief_at_source_extends_the_limits() {
         s.ras_gross.insert(("a".to_owned(), 2026), 1_000.0);
     }
     close(room(r.as_ref(), &state, "eng", "uk.basic_rate_top", &pension(10_000.0)), 41_270.0);
+    // For a Scottish taxpayer it lifts only the Scottish limits (s.192(4A); §9 Q5, #243): the UK
+    // basic rate limit stays 12,570 + 37,700 − 10,000, and the Scottish basic band's top rises to
+    // 12,570 + 31,092 + 1,000 − 10,000.
+    close(room(r.as_ref(), &state, "sct", "uk.uk_basic_rate_limit", &pension(10_000.0)), 40_270.0);
+    close(room(r.as_ref(), &state, "sct", "uk.scottish_intermediate_top", &pension(10_000.0)), 34_662.0);
 }
 
 #[test]
