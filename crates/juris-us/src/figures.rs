@@ -69,16 +69,17 @@ impl FigureSpec {
     /// What [`FigureInfo`] says of this figure (#117, #224): its [`label`], its [`unit`](Self::unit),
     /// and how it moves. A rate is never indexed, whatever its indexing says; a fixed figure is
     /// held. Every figure the pack holds may be changed by the user, a scaled one included: the
-    /// multiple sets it only in later years. `None` for a figure with no label.
-    pub fn info(&self) -> Option<FigureInfo> {
+    /// multiple sets it only in later years. How it moves and whether it is editable never depend
+    /// on the label: a figure with no label is shown by its name, which the ops label test refuses.
+    pub fn info(&self) -> FigureInfo {
         let indexing = match self.indexing {
             _ if self.kind == Kind::Rate => FigureIndexing::Held,
             Indexing::Step(_) | Indexing::Unrounded => FigureIndexing::Indexed { by: PRICES_INDEX.to_owned() },
             Indexing::Fixed => FigureIndexing::Held,
             Indexing::Scaled { of, by } => FigureIndexing::Scaled { of: of.to_owned(), factor: by },
         };
-        let label = label(self.name)?.to_owned();
-        Some(FigureInfo { label, unit: self.unit(), indexing, editable: true })
+        let label = label(self.name).unwrap_or(self.name).to_owned();
+        FigureInfo { label, unit: self.unit(), indexing, editable: true }
     }
 
     /// What its value measures (#224): an amount is money, except the tax year California's
@@ -124,7 +125,7 @@ pub fn label(name: &str) -> Option<&'static str> {
         SS_ADJUSTED_BASE_SINGLE => "Social Security adjusted base amount, single",
         SS_BASE_JOINT => "Social Security base amount, joint",
         SS_ADJUSTED_BASE_JOINT => "Social Security adjusted base amount, joint",
-        IRA_PHASEOUT_FLOOR => "Least IRA limit left by a phase-out",
+        IRA_PHASEOUT_FLOOR => "Smallest IRA limit after a phase-out",
         // us.md §11.1, §11.2.
         "elective_deferral_limit" => "Elective deferral limit",
         "deferral_limit_457b" => "Governmental 457(b) deferral limit",
@@ -940,6 +941,6 @@ impl FiguresSource for UsFigures {
     /// From [`FIGURES`] and the state figures: each figure's spec, as [`FigureSpec::info`] reads it
     /// (#117, #224).
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
-        spec(id).and_then(FigureSpec::info)
+        spec(id).map(FigureSpec::info)
     }
 }

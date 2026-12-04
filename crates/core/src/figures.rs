@@ -135,7 +135,7 @@ pub enum FigureUnit {
     Rate,
     /// A number of things.
     Count,
-    /// An age in whole years.
+    /// An age in years and months.
     Age,
     /// A number of months.
     Months,

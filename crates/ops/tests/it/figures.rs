@@ -178,7 +178,10 @@ fn every_figure_of_every_pack_and_every_figure_a_scheduled_change_sets_has_a_lab
                 assert!(shown["info"].as_object().unwrap().contains_key(figure), "{figure} has no info entry");
                 continue;
             }
-            assert!(info["label"].as_str().is_some_and(|l| !l.is_empty()), "{id}: scheduled {figure} has {info}");
+            assert!(
+                info["label"].as_str().is_some_and(|l| !l.is_empty() && l != figure),
+                "{id}: scheduled {figure} has {info}"
+            );
         }
         for change in source.scheduled() {
             let figure = scheduled_figure(id, &change.figure);
@@ -187,7 +190,8 @@ fn every_figure_of_every_pack_and_every_figure_a_scheduled_change_sets_has_a_lab
         }
         let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
         for (figure, label) in &figures {
-            assert!(!label.trim().is_empty(), "{id}.{figure} has no label");
+            // A pack shows a figure it has no label for by its id, so the id is no label.
+            assert!(!label.trim().is_empty() && label != figure, "{id}.{figure} has no label");
             assert_eq!(label.trim(), label, "{id}.{figure}");
             if let Some(other) = seen.insert(label, figure) {
                 panic!("{id}.{figure} and {id}.{other} are both labelled {label:?}");

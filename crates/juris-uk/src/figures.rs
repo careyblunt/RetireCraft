@@ -689,9 +689,11 @@ impl FiguresSource for UkFigures {
     /// From [`FIGURES`]: each figure's [`Indexing`], as [`Indexing::info`] reads it, with its
     /// [`label`] and its [`Kind`]'s unit (#117, #224). A figure that only scheduled changes set is
     /// held once set, and is not editable: no built-in year has it for a user's file to change.
+    /// How it moves and whether it is editable never depend on the label: a figure with no label
+    /// is shown by its id, which the ops label test refuses.
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
-        let label = label(id)?;
         let unit = kind_of(id)?.unit();
+        let label = label(id).unwrap_or(id);
         Some(match figure(id) {
             Some(f) => f.indexing.info(label, unit),
             None => FigureInfo { label: label.to_owned(), unit, indexing: FigureIndexing::Held, editable: false },
