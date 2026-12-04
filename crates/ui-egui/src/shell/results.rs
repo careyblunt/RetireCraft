@@ -1,5 +1,5 @@
 //! The results of the operations the shell calls, as typed structs that mirror the ops result schemas (docs/07 §11.7
-//! C2). A result that no longer matches is a test failure in `tests/it/shell_ops.rs`, not a surprise at run time.
+//! C2). A result that no longer matches is a test failure in `tests/it/shell.rs`, not a surprise at run time.
 
 use retirecraft_ops::OpError;
 use serde::Deserialize;

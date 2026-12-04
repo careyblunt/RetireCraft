@@ -50,6 +50,8 @@ pub struct Failure {
     pub issues: Vec<(String, String)>,
     /// The stable code of each problem, in the order of `issues`.
     pub issue_codes: Vec<String>,
+    /// The error's own English message.
+    pub message: String,
 }
 
 impl Failure {
@@ -58,6 +60,7 @@ impl Failure {
             code: error.code().to_owned(),
             issues: error.issues().iter().map(|issue| (issue.path.clone(), issue.message.clone())).collect(),
             issue_codes: error.issues().iter().map(|issue| issue.code.clone()).collect(),
+            message: error.to_string(),
         }
     }
 }
@@ -107,6 +110,8 @@ pub struct ProjectionScreen {
     announce_failure: bool,
     /// How many results, good or failed, the screen has taken: the shell reads a new run's warnings when it moves.
     runs: u64,
+    /// Whether the latest run to land was cancelled.
+    cancelled: bool,
 }
 
 impl ProjectionScreen {
@@ -127,6 +132,7 @@ impl ProjectionScreen {
             job: None,
             announce_failure: false,
             runs: 0,
+            cancelled: false,
         };
         screen.start(false);
         screen
@@ -150,6 +156,11 @@ impl ProjectionScreen {
     /// How many results, good or failed, the screen has taken since it was made.
     pub fn runs(&self) -> u64 {
         self.runs
+    }
+
+    /// Whether the latest run to land was cancelled, so it gave no result of its own.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
     }
 
     /// The run going now: how many of its paths have finished, and how many it runs.
@@ -236,14 +247,20 @@ impl ProjectionScreen {
     fn land(&mut self, joined: std::thread::Result<Result<Output, OpError>>) {
         // A run whose thread panicked is a bug; it is shown as a failure rather than taking the window down.
         self.runs += 1;
+        self.cancelled = false;
         let Ok(result) = joined else {
-            self.failure = Some(Failure { code: STOPPED.to_owned(), issues: Vec::new(), issue_codes: Vec::new() });
+            self.failure = Some(Failure {
+                code: STOPPED.to_owned(),
+                issues: Vec::new(),
+                issue_codes: Vec::new(),
+                message: tr("The run stopped before it finished.").to_owned(),
+            });
             return;
         };
         match result {
             Ok(output) => self.take(output),
             // A run the user cancelled is no failure: the result before it stays, as it was.
-            Err(OpError::Cancelled) => {}
+            Err(OpError::Cancelled) => self.cancelled = true,
             Err(error) => self.failure = Some(Failure::of(&error)),
         }
     }

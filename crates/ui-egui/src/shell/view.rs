@@ -103,6 +103,8 @@ struct Keep {
     focus_panel: bool,
     /// The focus is to go back to the warnings button.
     focus_opener: bool,
+    /// Whether the window lays out right to left, as the shell's body last found it.
+    rtl: bool,
 }
 
 /// The window's shell: the view model and what the view keeps.
@@ -160,7 +162,10 @@ impl Shell {
                 |_| None,
                 |ui, _, s: &mut Shell| s.panel(ui),
             )
-            .body(|ui, _, s: &mut Shell| s.content(ui))
+            .body(|ui, cx, s: &mut Shell| {
+                s.keep.rtl = cx.env.direction().is_rtl();
+                s.content(ui);
+            })
             .show(ui, self);
         let mut rects = BTreeMap::new();
         rects.insert(Region::Content, output.regions.body);
@@ -179,7 +184,10 @@ impl Shell {
             self.keep.first.remove(&Region::Panel);
         }
         self.escape(&ctx);
-        if let Some(forward) = step {
+        // The unsaved-changes question holds the focus until it is answered: F6 does not take it out of the dialog.
+        if let Some(forward) = step
+            && self.model.pending().is_none()
+        {
             self.cycle(&ctx, forward);
         }
         for intent in std::mem::take(&mut self.intents) {
@@ -205,8 +213,7 @@ impl Shell {
         if !self.model.panel() {
             return;
         }
-        let rtl = false;
-        let closed = with_window_intents(ctx, rtl, |intents| intents.take(KeyIntent::Cancel));
+        let closed = with_window_intents(ctx, self.keep.rtl, |intents| intents.take(KeyIntent::Cancel));
         if closed {
             self.intents.push(Intent::SetPanel(false));
         }
@@ -326,7 +333,11 @@ impl Shell {
             model.scenarios().iter().map(|s| Entry::new(s.id.clone(), s.name.clone())).collect();
         let mut scenario = model.scenario().unwrap_or_default().to_owned();
         let (what_if, panel) = (model.what_if(), model.panel());
-        let count = model.warnings().count();
+        let count = match model.warning_count() {
+            Some(n) => trf("Warnings: {n}", &[("n", &n.to_string())]),
+            // Before the scenario has run, nothing is known about its warnings: "0" would claim there are none.
+            None => tr("Warnings: not run yet").to_owned(),
+        };
         let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).fill_width().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             Row::new().align(RowAlign::SpaceBetween).fill_width().gap(Gap::Section).show(ui, |ui, _| {
@@ -365,7 +376,7 @@ impl Shell {
                             drawn.intents.push(Intent::Redo);
                         }
                     }
-                    let warnings = Button::new(trf("Warnings: {n}", &[("n", &count.to_string())]))
+                    let warnings = Button::new(count.clone())
                         .description(tr("Shows or hides the warnings panel."))
                         .selected(panel)
                         .show(ui);
@@ -480,13 +491,12 @@ impl Shell {
     /// The warnings panel: Issues first, then by tax year, person and account (§11.1, C8), each warning as its code
     /// and data until gap 34's sentences exist.
     fn panel(&mut self, ui: &mut Ui) {
-        let groups: Vec<(String, Vec<String>)> = self
-            .model
-            .warnings()
-            .groups()
-            .into_iter()
-            .map(|(group, warnings)| (group.title(), warnings.iter().map(|w| w.text()).collect()))
-            .collect();
+        let groups: Option<Vec<(String, Vec<String>)>> = self.model.current_warnings().map(|groups| {
+            groups
+                .into_iter()
+                .map(|(group, warnings)| (group.title(), warnings.iter().map(|w| w.text()).collect()))
+                .collect()
+        });
         // Kept until the panel's real run has drawn: a slot sized by its content is measured first.
         let take_focus = self.keep.focus_panel;
         let mut shown = Stack::new()
@@ -506,13 +516,22 @@ impl Shell {
                 if close.clicks > 0 {
                     drawn.intents.push(Intent::SetPanel(false));
                 }
+                let groups = match &groups {
+                    None => {
+                        Text::new(tr("This scenario has not run yet, so its warnings are not known."))
+                            .shade(Shade::Muted)
+                            .show(ui);
+                        return drawn;
+                    }
+                    Some(groups) => groups,
+                };
                 if groups.is_empty() {
                     Text::new(tr("No warnings.")).shade(Shade::Muted).show(ui);
                 }
                 Text::new(tr("Each warning shows its code and data: the sentences for warnings are not written yet."))
                     .shade(Shade::Muted)
                     .show(ui);
-                for (title, lines) in &groups {
+                for (title, lines) in groups {
                     Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
                     for line in lines {
                         Text::new(line.clone()).show(ui);
@@ -526,33 +545,40 @@ impl Shell {
         }
     }
 
-    /// The status bar: the household, the balances and the figures; the run's mode and progress; the hint (§11.1).
+    /// The status bar, in §11.1's three groups in order: the household, the balances and the figures; the run's mode
+    /// and progress; the hint. The groups wrap whole onto new lines in a narrow window, and never interleave.
     fn status_bar(&mut self, ui: &mut Ui) {
         let status = self.model.status();
         let mut shown = Row::new().wrap(true).pad(Pad::Control).gap(Gap::Section).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
-            if let Some(household) = &status.household {
-                Text::new(household.clone()).show(ui);
-            }
-            if let Some(balances) = &status.balances {
-                Text::new(balances.clone()).show(ui);
-            }
-            if let Some(figures) = &status.figures {
-                let link = Button::new(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
-                drawn.first = Some(link.response.id);
-                if link.clicks > 0 {
-                    drawn.intents.push(Intent::Show(View::Figures));
+            Row::new().gap(Gap::Section).show(ui, |ui, _| {
+                if let Some(household) = &status.household {
+                    Text::new(household.clone()).show(ui);
                 }
-            }
-            if let Some(mode) = &status.run_mode {
-                Text::new(mode.clone()).show(ui);
-            }
-            if let Some((done, paths)) = status.progress {
-                let fraction = if paths > 0 { done as f32 / paths as f32 } else { 0.0 };
-                let out = StatusProgress::new(tr("Projection"), Some(fraction)).cancel(tr("Cancel")).show(ui);
-                if out.cancelled {
-                    drawn.intents.push(Intent::CancelRun);
+                if let Some(balances) = &status.balances {
+                    Text::new(balances.clone()).show(ui);
                 }
+                if let Some(figures) = &status.figures {
+                    let link = Button::new(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
+                    drawn.first = Some(link.response.id);
+                    if link.clicks > 0 {
+                        drawn.intents.push(Intent::Show(View::Figures));
+                    }
+                }
+            });
+            if status.run_mode.is_some() || status.progress.is_some() {
+                Row::new().gap(Gap::Section).show(ui, |ui, _| {
+                    if let Some(mode) = &status.run_mode {
+                        Text::new(mode.clone()).show(ui);
+                    }
+                    if let Some((done, paths)) = status.progress {
+                        let fraction = if paths > 0 { done as f32 / paths as f32 } else { 0.0 };
+                        let out = StatusProgress::new(tr("Projection"), Some(fraction)).cancel(tr("Cancel")).show(ui);
+                        if out.cancelled {
+                            drawn.intents.push(Intent::CancelRun);
+                        }
+                    }
+                });
             }
             Text::new(status.hint.clone()).shade(Shade::Muted).show(ui);
             drawn

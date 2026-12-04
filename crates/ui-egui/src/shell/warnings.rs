@@ -100,6 +100,8 @@ impl ShellWarning {
 fn data_text(data: &Value) -> Vec<String> {
     match data {
         Value::Null => Vec::new(),
+        // An empty message says nothing, so it is left out rather than shown as a bare "code: ".
+        Value::String(text) if text.is_empty() => Vec::new(),
         Value::Object(map) => map
             .iter()
             .map(|(name, value)| trf("{name}: {value}", &[("name", name), ("value", &value_text(value))]))
@@ -163,18 +165,33 @@ impl WarningStore {
         self.runs.clear();
     }
 
-    /// How many warnings and Issues there are.
+    /// How many warnings and Issues there are, in every run.
     pub fn count(&self) -> usize {
         self.runs.values().map(Vec::len).sum()
+    }
+
+    /// How many warnings and Issues `run` has; `None` when it has not run.
+    pub fn count_of(&self, run: &str) -> Option<usize> {
+        self.runs.get(run).map(Vec::len)
+    }
+
+    /// The warnings of `run` under their headings, in the panel's order; `None` when it has not run.
+    pub fn groups_of(&self, run: &str) -> Option<Vec<(Group, Vec<&ShellWarning>)>> {
+        self.runs.get(run).map(grouped)
     }
 
     /// The warnings under their headings, in the panel's order: Issues, then each tax year in order, each person, each
     /// account, and the rest.
     pub fn groups(&self) -> Vec<(Group, Vec<&ShellWarning>)> {
-        let mut groups: BTreeMap<Group, Vec<&ShellWarning>> = BTreeMap::new();
-        for warning in self.runs.values().flatten() {
-            groups.entry(warning.group()).or_default().push(warning);
-        }
-        groups.into_iter().collect()
+        grouped(self.runs.values().flatten())
     }
+}
+
+/// `warnings` under their headings, in the panel's order.
+fn grouped<'a>(warnings: impl IntoIterator<Item = &'a ShellWarning>) -> Vec<(Group, Vec<&'a ShellWarning>)> {
+    let mut groups: BTreeMap<Group, Vec<&ShellWarning>> = BTreeMap::new();
+    for warning in warnings {
+        groups.entry(warning.group()).or_default().push(warning);
+    }
+    groups.into_iter().collect()
 }

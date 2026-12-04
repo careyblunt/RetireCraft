@@ -5,7 +5,7 @@
 
 use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, read};
 use super::screens::View;
-use super::warnings::{ShellWarning, WarningStore};
+use super::warnings::{Group, ShellWarning, WarningStore};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::ProjectionScreen;
 use retirecraft_ops::project::Method;
@@ -226,19 +226,44 @@ impl ShellModel {
         &self.warnings
     }
 
+    /// The key of the current scenario's runs; `None` with no household or scenario.
+    fn current_run(&self) -> Option<String> {
+        Some(run_key(self.household()?, self.scenario.as_deref()?))
+    }
+
+    /// The warnings and Issues of the current scenario's latest run, under their headings; `None` when it has not run
+    /// yet, so nothing can be said about its warnings.
+    pub fn current_warnings(&self) -> Option<Vec<(Group, Vec<&ShellWarning>)>> {
+        self.warnings.groups_of(&self.current_run()?)
+    }
+
+    /// How many warnings and Issues the current scenario's latest run has; `None` when it has not run yet.
+    pub fn warning_count(&self) -> Option<usize> {
+        self.warnings.count_of(&self.current_run()?)
+    }
+
     /// The unsaved-changes question waiting for an answer.
     pub fn pending(&self) -> Option<&PendingOpen> {
         self.pending.as_ref()
     }
 
-    /// Whether the open household has changes that are not saved. A sample is never saved, so it never has.
+    // The shell's only reads of the session itself, not through an operation: no operation reports these yet (#149;
+    // the name, #148). Keep every such read here.
+
+    /// Whether the open household has changes that are not saved, its figures' included. A sample is never saved, so
+    /// it never has. The session holds only the open household, so its changes are the household's.
     pub fn unsaved(&self) -> bool {
-        self.open.as_ref().is_some_and(|open| self.session.dirty_households().contains(&open.id))
+        self.open.is_some() && self.session.is_dirty()
     }
 
     /// Whether there is a change to undo, and one to redo.
     pub fn can_undo_redo(&self) -> (bool, bool) {
         self.session.can_undo_redo()
+    }
+
+    /// The name of household `id`, as the session holds it.
+    fn stored_name(&self, id: &str) -> Option<String> {
+        self.session.household(id).ok().map(|household| household.name)
     }
 
     /// The household, scenario and generation the cached results are for; `None` when nothing is cached.
@@ -287,7 +312,8 @@ impl ShellModel {
         if cached.screen.running() || cached.screen.runs() == cached.seen {
             return;
         }
-        let first = cached.seen == 0;
+        // A cancelled run finished nothing: it is not announced as finished.
+        let first = cached.seen == 0 && !cached.screen.cancelled();
         cached.seen = cached.screen.runs();
         let mut found: Vec<ShellWarning> = Vec::new();
         if let Some(failure) = cached.screen.failure() {
@@ -295,7 +321,7 @@ impl ShellModel {
                 found.push(ShellWarning::issue(code, path, message));
             }
             if failure.issues.is_empty() {
-                found.push(ShellWarning::issue(&failure.code, "", ""));
+                found.push(ShellWarning::issue(&failure.code, "", &tr_text(&failure.message)));
             }
         } else if let Some(output) = cached.screen.output() {
             found.extend(output.warnings.iter().map(ShellWarning::of_run));
@@ -408,9 +434,13 @@ impl ShellModel {
             .ok()
             .and_then(|b| b.balances.iter().map(|row| row.as_of).max())
             .map(|month| month.iso());
+        let name = self.stored_name(&id);
         match listed {
             Ok(list) => {
                 if let Some(open) = &mut self.open {
+                    if let Some(name) = name {
+                        open.name = name;
+                    }
                     open.scenarios = list.scenarios;
                     open.figures = figures;
                     open.balances = balances;
@@ -455,7 +485,12 @@ impl ShellModel {
                     && cached.screen.running()
                 {
                     cached.screen.cancel();
-                    self.toast(tr("The run was cancelled. The last result stays shown.").to_owned(), ToastKind::Done);
+                    let text = if cached.screen.output().is_some() {
+                        tr("The run was cancelled. The last result stays shown.")
+                    } else {
+                        tr("The run was cancelled, so there is no result to show.")
+                    };
+                    self.toast(text.to_owned(), ToastKind::Done);
                 }
             }
         }

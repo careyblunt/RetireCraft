@@ -169,6 +169,8 @@ fn warnings_group_issues_first_then_by_tax_year_person_and_account() {
             assert!(warning.issue || text.contains("1200"), "a warning shows its data: {text}");
         }
     }
+    let bare = ShellWarning::issue("stopped", "", "").text();
+    assert!(bare.contains("stopped") && !bare.trim_end().ends_with(':'), "no empty data part: {bare}");
     assert_eq!(store.put("one run", run), 0, "the same warnings again are none new");
     assert_eq!(store.count(), 6);
 }
@@ -184,6 +186,62 @@ fn a_finished_run_puts_its_warnings_in_the_store_and_says_how_many_are_new() {
     assert!(said.iter().any(|s| s.contains("finished")), "the finished run is announced: {said:?}");
     let new = model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).count();
     assert_eq!(new > 0, model.warnings().count() > 0, "a new-warnings toast exactly when there are warnings");
+}
+
+/// Runs the current scenario's projection to its end and takes its warnings.
+fn run_to_end(model: &mut ShellModel) {
+    if let Some(screen) = model.projection() {
+        screen.wait();
+    }
+    model.poll();
+}
+
+#[test]
+fn the_count_and_the_panel_are_the_current_scenarios_latest_run_alone() {
+    let mut model = with_sample();
+    let cloned = model.command(
+        scenarios::CLONE_SCENARIO,
+        json!({ "household": sample::ID, "from": sample::SCENARIO, "id": "other", "name": "Other" }),
+    );
+    assert!(cloned.is_ok(), "{cloned:?}");
+    assert_eq!(model.warning_count(), None, "before a run nothing is known, not zero");
+    assert!(model.current_warnings().is_none());
+    run_to_end(&mut model);
+    let first = model.warning_count().unwrap_or_default();
+    assert!(first > 0, "the sample's run warns, so a sum across runs would show");
+
+    model.apply(Intent::SelectScenario("other".to_owned()));
+    assert_eq!(model.warning_count(), None, "the other scenario has not run yet");
+    run_to_end(&mut model);
+    let own = model.projection().map(|screen| screen.output().map_or(0, |o| o.warnings.len()));
+    assert_eq!(model.warning_count(), own, "the count is the other scenario's run alone");
+    assert!(model.warnings().count() > model.warning_count().unwrap_or_default(), "the first run's are still kept");
+}
+
+#[test]
+fn save_in_the_question_that_fails_keeps_the_household_open_and_says_why() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    // The file changes on disk behind the session's back, so the save is refused (R8).
+    let file = Store::new(dir.path()).household_path("first").expect("a household path");
+    let text = std::fs::read_to_string(&file).expect("the household's file");
+    std::fs::write(
+        &file,
+        format!(
+            "{text}
+# changed elsewhere
+"
+        ),
+    )
+    .expect("the file is written");
+    model.take_toasts();
+
+    model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    model.apply(Intent::AnswerOpen(OpenAnswer::Save));
+    assert_eq!(model.household(), Some("first"), "nothing switches");
+    assert!(model.unsaved(), "the changes are still there");
+    assert!(model.take_toasts().iter().any(|t| t.kind == ToastKind::Error), "the failed save is said");
 }
 
 // The typed results (C2): each operation the shell calls reads into its struct, on the sample household.
@@ -245,6 +303,11 @@ fn save_reads_into_its_result() {
 fn window(view: View) -> (Fixture, Rc<RefCell<Shell>>) {
     let mut model = with_sample();
     model.apply(Intent::Show(view));
+    window_of(model)
+}
+
+/// The shell over `model`, in a window, drawn for a few frames.
+fn window_of(model: ShellModel) -> (Fixture, Rc<RefCell<Shell>>) {
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
@@ -302,7 +365,7 @@ fn f6_cycles_rail_top_bar_content_panel_and_status_bar_and_shift_f6_goes_back() 
 #[test]
 fn escape_closes_the_panel_and_gives_the_focus_back_to_the_warnings_button() {
     let (mut window, shell) = window(View::Uncertainty);
-    let opener = window.by_label("Warnings: 0");
+    let opener = window.by_label("Warnings: not run yet");
     assert!(opener.is_some());
     if let Some(opener) = opener {
         window.click(&opener).idle(3);
@@ -326,4 +389,60 @@ fn the_what_if_mode_shows_a_banner_that_says_it_is_not_available_and_is_announce
     assert!(labels(&window).iter().any(|l| l.contains("not available yet")), "the banner says so in words");
     let said = take_output(window.ctx()).announcements;
     assert!(said.iter().any(|s| s.contains("What-if mode is on")), "{said:?}");
+}
+
+#[test]
+fn before_a_run_the_warnings_say_not_run_yet_rather_than_none() {
+    let (mut window, shell) = window(View::Uncertainty);
+    assert!(window.by_label("Warnings: not run yet").is_some(), "the count does not claim zero");
+    shell.borrow_mut().model.apply(Intent::SetPanel(true));
+    window.idle(3);
+    let shown = labels(&window);
+    assert!(shown.iter().any(|l| l.contains("not run yet")), "{shown:?}");
+    assert!(!shown.iter().any(|l| l == "No warnings."), "the panel does not claim there are none");
+}
+
+#[test]
+fn f6_keeps_the_focus_inside_the_unsaved_changes_question() {
+    let (_dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    let (mut window, shell) = window_of(model);
+    assert!(shell.borrow().model.pending().is_some(), "the question is open");
+    window.key(Key::Tab, Modifiers::NONE).idle(2);
+    let inside = focused_name(&window);
+    assert!(window.focused().is_some(), "the question has the focus");
+    for _ in 0..3 {
+        window.key(Key::F6, Modifiers::NONE).idle(2);
+        assert!(window.focused().is_some(), "F6 does not drop the focus");
+        let now = focused_name(&window);
+        assert_eq!(now, inside, "F6 does not move the focus out of the question");
+    }
+    assert!(shell.borrow().model.pending().is_some(), "and the question is still unanswered");
+}
+
+#[test]
+fn the_new_warnings_toasts_show_warnings_opens_the_panel() {
+    let (mut window, shell) = window(View::Overview);
+    let mut action = None;
+    // The projection runs on its own thread while the window keeps drawing.
+    for _ in 0..600 {
+        action = window.by_label("Show warnings");
+        if action.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        window.idle(1);
+    }
+    assert!(action.is_some(), "the run's warnings are toasted with an action");
+    assert!(!shell.borrow().model.panel());
+    window.settle();
+    let at = window.texts().iter().find(|painted| painted.text == "Show warnings").map(|painted| painted.rect.center());
+    assert!(at.is_some(), "the action is drawn");
+    if let Some(at) = at {
+        window.click_at(at);
+    }
+    window.settle();
+    assert!(shell.borrow().model.panel(), "the action opens the panel");
 }
