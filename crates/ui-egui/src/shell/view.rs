@@ -11,6 +11,7 @@ use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
 use crate::screens::accounts_view::AccountsScreen;
+use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
@@ -128,6 +129,8 @@ pub struct Shell {
     accounts: AccountsScreen,
     /// The Home and debts screen.
     home_debts: HomeDebtsScreen,
+    /// The Cash flow screen and the Tax year inspector.
+    cash_flow: CashFlowScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
     /// the window offers (#164).
     samples: Vec<(String, String)>,
@@ -148,6 +151,7 @@ impl Shell {
             notes: Vec::new(),
             accounts: AccountsScreen::default(),
             home_debts: HomeDebtsScreen::default(),
+            cash_flow: CashFlowScreen::default(),
             samples,
         }
     }
@@ -539,6 +543,13 @@ impl Shell {
             View::HomeAndDebts => {
                 let Shell { model, home_debts, .. } = self;
                 home_debts.show(ui, model);
+            }
+            View::CashFlow | View::TaxYear => {
+                let Shell { model, cash_flow, .. } = self;
+                // Picking a year on Cash flow opens the inspector on it; "Run again" runs both again.
+                if let Some(intent) = cash_flow.show(ui, model, view) {
+                    drawn.intents.push(intent);
+                }
             }
             other => placeholder(ui, other),
         }
