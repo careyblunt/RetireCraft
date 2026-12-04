@@ -833,11 +833,14 @@ pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
 }
 
 /// The run's top warnings by code, until the catalogue's sentences exist (gap 34), and a button to the panel with them
-/// all. Returns whether the button was pressed.
-pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel) -> bool {
+/// all. `total` is how many the panel lists: in the shell, the scenario's projection and Uncertainty runs together.
+/// Returns whether the button was pressed.
+pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bool {
     Text::new(tr("Top warnings")).role(TypeRole::Heading).show(ui);
     if model.warnings.is_empty() {
         Text::new(tr("The run raised no warnings.")).shade(Shade::Muted).show(ui);
+    }
+    if total == 0 {
         return false;
     }
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
@@ -858,9 +861,11 @@ pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel) -> bool {
             Text::new(text).show(ui);
         }
     });
-    let all =
-        trf("Show all warnings ({n})", &[("n", &integer(u64::try_from(model.warning_total).unwrap_or(u64::MAX)))]);
-    Button::new(all).description(tr("Opens the warnings panel, with every warning of this run.")).show(ui).clicks > 0
+    let all = trf("Show all warnings ({n})", &[("n", &integer(u64::try_from(total).unwrap_or(u64::MAX)))]);
+    let description = tr(
+        "Opens the warnings panel, with every warning of this scenario's runs: the projection and the simulated paths on Uncertainty.",
+    );
+    Button::new(all).description(description).show(ui).clicks > 0
 }
 
 /// The assumptions the result rests on, each as "name: value".

@@ -493,7 +493,10 @@ impl Shell {
                 drawn.intents.extend(start.intents);
             }
             View::Overview => {
+                // "Show all warnings (n)" says the panel's count, which takes in the Uncertainty run too.
+                let count = self.model.warning_count();
                 if let Some(screen) = self.model.projection() {
+                    screen.set_panel_count(count);
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
                     // "Show all warnings" on the Overview opens the panel.
                     if screen.take_panel_request() {

@@ -519,6 +519,14 @@ impl ShellModel {
         if let Some(text) = cached.screen.take_announcement() {
             self.announcements.push(text);
         }
+        // After an edit, an undo, a scenario switch or a change of mode the run is stale until Uncertainty is shown and
+        // runs again, so its warnings are not counted as the current scenario's meanwhile.
+        if cached.generation != self.generation {
+            for what_if in [false, true] {
+                self.warnings.remove(&uncertainty_key(&cached.household, &cached.scenario, what_if));
+            }
+            return;
+        }
         if cached.screen.running() || cached.screen.runs() == cached.seen {
             return;
         }

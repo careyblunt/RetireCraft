@@ -191,6 +191,9 @@ pub struct ProjectionScreen {
     table: bool,
     /// The warnings panel was asked for, for the shell to open.
     wants_panel: bool,
+    /// How many warnings the shell's panel lists for the scenario, set by the shell before each frame; `None` on the
+    /// screen's own, which counts its run's.
+    panel_count: Option<usize>,
 }
 
 impl ProjectionScreen {
@@ -235,6 +238,7 @@ impl ProjectionScreen {
             facts: None,
             table: false,
             wants_panel: false,
+            panel_count: None,
         };
         screen.start(false);
         screen
@@ -267,6 +271,11 @@ impl ProjectionScreen {
     pub fn overview(&self) -> Option<OverviewModel> {
         let edited = self.shown_what_if || !self.draft.is_empty();
         self.output.as_ref().map(|output| OverviewModel::of(output, self.facts.as_ref(), edited))
+    }
+
+    /// Sets how many warnings the shell's panel lists for the scenario, so "Show all warnings (n)" says the same `n`.
+    pub fn set_panel_count(&mut self, count: Option<usize>) {
+        self.panel_count = count;
     }
 
     /// Whether the screen's "Show all warnings" was pressed since the last call, for the shell to open its panel.
@@ -517,7 +526,8 @@ impl ProjectionScreen {
                     overview::show_gauge(ui, model.gauge.as_ref(), progress.is_some());
                     overview::show_fan(ui, output, &mut self.selected, &mut self.table);
                     overview::show_key_dates(ui, model);
-                    panel = overview::show_top_warnings(ui, model);
+                    let total = self.panel_count.unwrap_or(model.warning_total);
+                    panel = overview::show_top_warnings(ui, model, total);
                     overview::show_assumptions(ui, model);
                 });
                 figures_and_disclaimer(ui, &output.figures, &output.disclaimer);

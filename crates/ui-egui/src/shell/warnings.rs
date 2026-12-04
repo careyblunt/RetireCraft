@@ -170,6 +170,11 @@ impl WarningStore {
         self.runs.retain(|run, _| !run.starts_with(prefix));
     }
 
+    /// Forgets the warnings of `run` alone: its result is stale and has not been made again.
+    pub fn remove(&mut self, run: &str) {
+        self.runs.remove(run);
+    }
+
     /// How many warnings and Issues there are, in every run.
     pub fn count(&self) -> usize {
         self.runs.values().map(Vec::len).sum()

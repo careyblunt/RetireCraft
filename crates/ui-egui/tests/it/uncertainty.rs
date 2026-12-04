@@ -10,11 +10,11 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::analysis::MONTE_CARLO;
 use retirecraft_ops::project::MAX_PATHS;
-use retirecraft_ops::{Session, sample};
+use retirecraft_ops::{Session, sample, scenarios};
 use retirecraft_ui::UncertaintyScreen;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::shell::results::read;
-use retirecraft_ui::shell::{Intent, ShellModel, Source, View};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use retirecraft_ui::uncertainty::{Depletion, DepletionBin, MonteCarloOut, failures_text};
 use serde_json::json;
 use std::cell::RefCell;
@@ -208,4 +208,64 @@ fn a_saved_result_under_the_what_if_mode_says_whose_it_is_and_its_warnings_keep_
     assert!(screen.model().is_some_and(|m| !m.what_if));
     model.poll();
     assert_eq!(model.warning_count(), None, "no what-if warnings are claimed from the saved run");
+    // The screen says so in words, where a reader finds it.
+    model.apply(Intent::Show(View::Uncertainty));
+    let (window, _) = shell_window(model);
+    let labels = names(&window, AccessRole::Label);
+    assert!(
+        labels.iter().any(|l| l.starts_with("This result is of the household as saved, not of the what-if copy")),
+        "{labels:?}"
+    );
+}
+
+/// The shell over `model`, in a window, drawn for a few frames.
+fn shell_window(model: ShellModel) -> (Fixture, Rc<RefCell<Shell>>) {
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 2000.0)).idle(4);
+    (fixture, shell)
+}
+
+/// The number in a name such as "Warnings: 3" or "Show all warnings (3)".
+fn number_in(name: &str) -> Option<usize> {
+    let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+#[test]
+fn show_all_warnings_counts_what_the_panel_and_the_top_bar_count() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    screen.wait();
+    let uncertainty = screen.warnings().len();
+    let Some(overview) = model.projection() else { panic!("Overview's screen") };
+    overview.set_paths(50);
+    overview.wait();
+    model.poll();
+    assert!(uncertainty > 0, "the Uncertainty run has warnings of its own, so the counts can differ");
+    model.apply(Intent::Show(View::Overview));
+    let (window, _) = shell_window(model);
+    let buttons = names(&window, AccessRole::Button);
+    let top = buttons.iter().find(|b| b.starts_with("Warnings: ")).and_then(|b| number_in(b));
+    let all = buttons.iter().find(|b| b.starts_with("Show all warnings")).and_then(|b| number_in(b));
+    assert!(top.is_some(), "{buttons:?}");
+    assert_eq!(all, top, "the Overview's button says the count the top bar and the panel give: {buttons:?}");
+}
+
+#[test]
+fn an_edit_drops_the_uncertainty_run_s_warnings_until_it_runs_again() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    screen.wait();
+    model.poll();
+    let before = model.warning_count();
+    assert!(before.is_some_and(|n| n > 0), "the Uncertainty run's warnings are counted: {before:?}");
+    let renamed = model
+        .command(scenarios::RENAME_SCENARIO, json!({ "household": uk::ID, "id": sample::SCENARIO, "name": "Edited" }));
+    assert!(renamed.is_ok(), "{renamed:?}");
+    model.poll();
+    assert_eq!(model.warning_count(), None, "the stale run's warnings are not the scenario's now");
 }
