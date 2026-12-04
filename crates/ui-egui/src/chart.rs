@@ -1,5 +1,5 @@
-//! What the results screens' charts share (docs/07 §11.4, §11.7 C9): the "show as table" toggle, and a chart's data as
-//! a craft-ui table that a screen reader walks by row and column.
+//! What the screens' charts and tables share (docs/07 §11.4, §11.7 C9): the "show as table" toggle, and rows of text
+//! as a craft-ui table that a screen reader walks by row and column.
 //!
 //! A chart of `retirecraft-charts` paints only. The screen shows it in a `Picture` named by a sentence of its numbers,
 //! a slider steps through its points and speaks each one, and this toggle puts the same numbers in a table.
@@ -13,7 +13,7 @@ use craft::ui::list::ListRow;
 use craft::ui::table::Table;
 use std::borrow::Cow;
 
-/// A chart's numbers as rows of text: a heading for each column, the first naming the rows.
+/// A table's numbers as rows of text: a heading for each column, the first naming the rows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableData {
     /// The table's name: the chart's heading, so it says what the amounts are in (C6).
@@ -24,7 +24,75 @@ pub struct TableData {
     pub rows: Vec<Vec<String>>,
 }
 
-/// The rows as the table's source, keyed by position.
+/// How wide a table's columns are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Widths {
+    /// The columns share the width equally.
+    Fill,
+    /// The first column is as wide as its content, and every other is wide enough for a full amount with its sign, so
+    /// none is cut short.
+    Amounts,
+}
+
+/// How a table is shown. [`TableOptions::full_height`] and [`TableOptions::amounts`] are the two ways the screens show
+/// one.
+#[derive(Clone, Copy, Debug)]
+pub struct TableOptions {
+    /// How wide the columns are.
+    pub widths: Widths,
+    /// The most rows shown at once: past them the table scrolls the rest in its own scroll, which it owns inside the
+    /// screen's scroll too, since its height is bounded. `None` shows every row at its full height, owning no scroll.
+    pub max_rows: Option<u16>,
+    /// What the table says when it has no rows.
+    pub empty: Option<&'static str>,
+    /// How many rows may be picked.
+    pub select: SelectMode,
+    /// How the table takes the space it is given.
+    pub sizing: Sizing,
+    /// The table's id comes from its name, so two tables on one screen must have different names.
+    pub named_id: bool,
+    /// Every other row is striped.
+    pub striped: bool,
+}
+
+impl TableOptions {
+    /// A results screen's table: every row at its full height inside the screen's scroll, the columns sharing the
+    /// width, one row picked at a time and every other striped.
+    pub fn full_height() -> TableOptions {
+        TableOptions {
+            widths: Widths::Fill,
+            max_rows: None,
+            empty: None,
+            select: SelectMode::Single,
+            sizing: Sizing::FillWidth,
+            named_id: true,
+            striped: true,
+        }
+    }
+
+    /// An editing screen's table of recorded amounts: amount-wide columns, at most [`TABLE_ROWS`] rows shown at once,
+    /// and "Nothing yet" when there are none.
+    pub fn amounts() -> TableOptions {
+        TableOptions {
+            widths: Widths::Amounts,
+            max_rows: Some(TABLE_ROWS),
+            empty: Some(tr("Nothing yet")),
+            select: SelectMode::Multi,
+            sizing: Sizing::Fill,
+            named_id: false,
+            striped: false,
+        }
+    }
+}
+
+/// How many control heights wide an amount column is.
+const AMOUNT_CONTROLS: f32 = 6.0;
+
+/// The most rows a table of recorded amounts shows at once; it scrolls the rest, so a long schedule keeps the page's
+/// own scroll short.
+pub const TABLE_ROWS: u16 = 10;
+
+/// The rows as the table's source, keyed by position: each row's first cell names it.
 struct Rows<'a>(&'a [Vec<String>]);
 
 impl DisplayOrder<usize> for Rows<'_> {
@@ -61,34 +129,50 @@ pub fn table_toggle(ui: &mut Ui, on: &mut bool) {
     }
 }
 
-/// `data` as a table, at its full height inside the screen's scroll: one Tab stop, the arrow keys move along the
-/// rows, and each cell is a node with its column. Two tables on one screen have different names.
-pub fn table(ui: &mut Ui, data: &TableData) {
+/// The key of a table's column `i`.
+fn column(i: usize) -> ColumnKey {
+    ColumnKey::index(u32::try_from(i).unwrap_or(u32::MAX))
+}
+
+/// `data` as a read-only table shown as `options` say: one Tab stop, the arrow keys move along the rows, and each cell
+/// is a node with its column.
+pub fn table(ui: &mut Ui, data: &TableData, options: &TableOptions) {
     let columns: Vec<ColumnSpec> = data
         .headers
         .iter()
         .enumerate()
-        .map(|(i, header)| {
-            let key = ColumnKey::index(u32::try_from(i).unwrap_or(u32::MAX));
-            let spec = ColumnSpec::new(key, header.clone(), ColumnWidth::fill(1.0));
-            if i == 0 { spec } else { spec.numeric() }
+        .map(|(i, header)| match (options.widths, i) {
+            (Widths::Fill, 0) => ColumnSpec::new(column(i), header.clone(), ColumnWidth::fill(1.0)),
+            (Widths::Fill, _) => ColumnSpec::new(column(i), header.clone(), ColumnWidth::fill(1.0)).numeric(),
+            (Widths::Amounts, 0) => ColumnSpec::new(column(i), header.clone(), ColumnWidth::Content),
+            (Widths::Amounts, _) => {
+                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Controls(AMOUNT_CONTROLS)).numeric()
+            }
         })
         .collect();
     let rows = &data.rows;
-    Table::<usize>::new(data.label.clone(), columns)
-        // The table's name is its chart's heading, one to a screen: its id.
-        .id_salt(data.label.as_str())
-        .select(SelectMode::Single)
-        .sizing(Sizing::FillWidth)
-        // The screens scroll as a whole, so the table takes all its rows' height and owns no scroll (16.3).
-        .natural_height(true)
-        .show_items(ui, &Rows(rows), &mut |&at, icx| {
-            let cells = rows.get(at).map(Vec::as_slice).unwrap_or_default();
-            let mut row =
-                ListRow::new(cells.first().cloned().unwrap_or_default()).cells(icx.cells()).striped(at % 2 == 1);
-            for (i, cell) in cells.iter().enumerate().skip(1) {
-                row = row.cell(ColumnKey::index(u32::try_from(i).unwrap_or(u32::MAX)), cell.clone());
-            }
-            row
-        });
+    let mut shown = Table::<usize>::new(data.label.clone(), columns)
+        .select(options.select)
+        .sizing(options.sizing)
+        // Without a row cap the table takes all its rows' height and owns no scroll, so it sits in the screen's (16.3).
+        .natural_height(options.max_rows.is_none());
+    if options.named_id {
+        shown = shown.id_salt(data.label.as_str());
+    }
+    if let Some(empty) = options.empty {
+        shown = shown.empty(empty);
+    }
+    if let Some(max) = options.max_rows {
+        shown = shown.max_rows(max);
+    }
+    let striped = options.striped;
+    shown.show_items(ui, &Rows(rows), &mut |&at, icx| {
+        let cells = rows.get(at).map(Vec::as_slice).unwrap_or_default();
+        let mut row =
+            ListRow::new(cells.first().cloned().unwrap_or_default()).cells(icx.cells()).striped(striped && at % 2 == 1);
+        for (i, cell) in cells.iter().enumerate().skip(1) {
+            row = row.cell(column(i), cell.clone());
+        }
+        row
+    });
 }

@@ -1,37 +1,36 @@
 //! Controls the screens share (docs/07 §11.3, §11.4, §11.7 C5, C6, C9): fields that commit on Enter or focus loss and
 //! keep what is typed between frames, a form built from a pack's field schema, a chart of series with its readout,
-//! summary and "show as table" view, and a read-only table.
+//! summary and "show as table" view.
 //!
 //! Every control here takes its visible label as its accessible name, so a screen reader hears what is shown. Later
 //! screens are meant to reuse these rather than write their own.
 
-use super::common::{PendingRemoval, Reading, money};
+use super::common::{PendingRemoval, Reading};
 use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
+use crate::chart::{TableData, TableOptions, table};
+use crate::format::money;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::results::Month;
-use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
 use craft::egui::Ui;
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, ColumnSpec, Entry, Props as _, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::{Field, FieldGroup, Help};
-use craft::ui::list::{ListRow, ThumbAspect};
+use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
 use craft::ui::pickers::{DatePrecision, PickedDate, Select};
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::Label;
-use craft::ui::table::Table;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{ChartStyle, Line, Series, StackedBar};
 use retirecraft_money::Style;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The precision a month field offers.
@@ -589,72 +588,8 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
                 row
             })
             .collect();
-        data_table(ui, chart.heading, &headers, &rows);
+        table(ui, &TableData { label: chart.heading.to_owned(), headers, rows }, &TableOptions::amounts());
     }
-}
-
-/// A table's rows as a collection: each row's first cell names it.
-struct Rows<'a>(&'a [Vec<String>]);
-
-impl DisplayOrder<usize> for Rows<'_> {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    fn key(&self, at: usize) -> usize {
-        at
-    }
-
-    fn index_of(&self, key: &usize) -> Option<usize> {
-        (*key < self.0.len()).then_some(*key)
-    }
-
-    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
-        self.0.get(at).and_then(|row| row.first()).map(|t| Cow::Borrowed(t.as_str()))
-    }
-}
-
-impl ItemSource<usize> for Rows<'_> {}
-
-/// A read-only table named `label`: a column for each of `headers`, a row for each of `rows`, the first cell naming the
-/// row. One Tab stop; the arrow keys move along the rows.
-pub fn data_table(ui: &mut Ui, label: &str, headers: &[String], rows: &[Vec<String>]) {
-    let columns: Vec<ColumnSpec> = headers
-        .iter()
-        .enumerate()
-        .map(|(i, header)| {
-            if i == 0 {
-                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Content)
-            } else {
-                // An amount column is wide enough for a full amount with its sign, so none is cut short.
-                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Controls(AMOUNT_CONTROLS)).numeric()
-            }
-        })
-        .collect();
-    Table::<usize>::new(label.to_owned(), columns).empty(tr("Nothing yet")).max_rows(TABLE_ROWS).show_items(
-        ui,
-        &Rows(rows),
-        &mut |key, icx| {
-            let cells = rows.get(*key).cloned().unwrap_or_default();
-            let mut row =
-                ListRow::new(cells.first().cloned().unwrap_or_default()).cells(icx.cells()).striped(icx.row.striped);
-            for (i, cell) in cells.into_iter().enumerate().skip(1) {
-                row = row.cell(column(i), cell);
-            }
-            row
-        },
-    );
-}
-
-/// How many control heights wide an amount column is.
-const AMOUNT_CONTROLS: f32 = 6.0;
-
-/// The most rows a table shows at once; it scrolls the rest, so a long schedule keeps the page's own scroll short.
-const TABLE_ROWS: u16 = 10;
-
-/// The key of a table's column `i`.
-fn column(i: usize) -> ColumnKey {
-    ColumnKey::index(u32::try_from(i).unwrap_or(u32::MAX))
 }
 
 /// The removal question (C5): what the preview said the removal would change, with Remove and Keep it. Escape keeps

@@ -8,9 +8,12 @@
 //!
 //! Everything here describes outcomes in numbers. Nothing ranks, recommends or says what to do (R17, §15.1).
 
-use crate::chart::{TableData, table, table_toggle};
-use crate::format::{LabelOut, basis, decimal, integer, label_text, money, percent, rate};
+use crate::chart::{TableData, TableOptions, table, table_toggle};
+use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate};
 use crate::i18n::{tr, trf, trn};
+use crate::screens::data::{
+    Allocation, Assumptions, Birth, Correlation, DeterministicRate, HouseholdData, HouseholdResult, PersonRow, Shape,
+};
 use crate::shell::results::{Month, read};
 use craft::egui::Ui;
 use craft::theme::TypeRole;
@@ -33,182 +36,9 @@ use serde_json::{Value, json};
 pub const TOP_WARNINGS: usize = 5;
 
 // ---------------------------------------------------------------------------------------------------------------
-// The typed results of the quick operations the screen reads (C2).
+// The typed results of the quick operations the screen reads (C2). `get_household`'s are the screens' own, in
+// `screens::data`.
 // ---------------------------------------------------------------------------------------------------------------
-
-/// A date of birth, as the household holds it.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-pub struct Birth {
-    /// The year.
-    pub year: i32,
-    /// The month, 1 to 12.
-    pub month: u32,
-}
-
-/// A person of `get_household`.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct PersonFacts {
-    /// Their id.
-    pub id: String,
-    /// Their name.
-    pub name: String,
-    /// Their date of birth.
-    pub birth: Birth,
-}
-
-/// Something of the household with an id and a name: an entitlement or a debt.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ItemFacts {
-    /// Its id.
-    pub id: String,
-    /// Its name.
-    pub name: String,
-}
-
-/// The allocation an account's returns follow (docs/07 §7.5): one of the five tiers, or a fixed rate.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub enum Allocation {
-    /// The most in stocks.
-    VeryAggressive,
-    /// More in stocks.
-    Aggressive,
-    /// Between.
-    Moderate,
-    /// More in bonds.
-    Conservative,
-    /// The most in bonds.
-    VeryConservative,
-    /// A fixed yearly rate, as a fraction, with no spread.
-    FixedRate(f64),
-}
-
-impl Allocation {
-    /// The card's line for it: its name, and its returns under `a`.
-    fn line(self, a: &AssumptionsFacts) -> (String, String) {
-        let tier = |name: &str, mean: f64, spread: f64| {
-            (
-                trf("{allocation} returns", &[("allocation", name)]),
-                trf(
-                    "{mean} a year on average, with a yearly spread of {spread}",
-                    &[("mean", &rate(mean)), ("spread", &rate(spread))],
-                ),
-            )
-        };
-        let (r, v) = (&a.returns, &a.volatility);
-        match self {
-            Allocation::VeryAggressive => tier(tr("Very aggressive"), r.very_aggressive, v.very_aggressive),
-            Allocation::Aggressive => tier(tr("Aggressive"), r.aggressive, v.aggressive),
-            Allocation::Moderate => tier(tr("Moderate"), r.moderate, v.moderate),
-            Allocation::Conservative => tier(tr("Conservative"), r.conservative, v.conservative),
-            Allocation::VeryConservative => tier(tr("Very conservative"), r.very_conservative, v.very_conservative),
-            Allocation::FixedRate(fixed) => {
-                (tr("Fixed rate").to_owned(), trf("{rate} a year, with no spread", &[("rate", &rate(fixed))]))
-            }
-        }
-    }
-}
-
-/// A rate for each allocation.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
-pub struct Rates {
-    /// The very aggressive allocation's.
-    pub very_aggressive: f64,
-    /// The aggressive allocation's.
-    pub aggressive: f64,
-    /// The moderate allocation's.
-    pub moderate: f64,
-    /// The conservative allocation's.
-    pub conservative: f64,
-    /// The very conservative allocation's.
-    pub very_conservative: f64,
-}
-
-/// The shape of the yearly returns' distribution.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-pub enum Shape {
-    /// Normal.
-    Normal,
-    /// Log-normal, matched to the same mean and spread.
-    LogNormal,
-}
-
-/// The rate the single path grows at.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
-pub enum DeterministicRate {
-    /// The compound (geometric) average.
-    Median,
-    /// The simple (arithmetic) average.
-    Arithmetic,
-}
-
-/// The correlation between the allocations' yearly returns.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub enum Correlation {
-    /// One value for every pair.
-    Uniform(f64),
-    /// A value for each pair.
-    Matrix(Vec<Vec<f64>>),
-}
-
-/// An account of `get_household`: what the card needs of it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct AccountFacts {
-    /// Its id.
-    pub id: String,
-    /// The allocation its returns follow.
-    pub allocation: Allocation,
-}
-
-/// A scenario's assumptions (docs/07 §5.3, §7.5), as `get_household` gives them.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct AssumptionsFacts {
-    /// Yearly inflation.
-    pub inflation: f64,
-    /// The mean yearly return of each allocation.
-    pub returns: Rates,
-    /// The spread of each allocation's yearly return.
-    pub volatility: Rates,
-    /// The shape of the yearly returns.
-    pub shape: Shape,
-    /// The rate the single path grows at.
-    pub deterministic_rate: DeterministicRate,
-    /// The correlation between the allocations.
-    pub correlation: Correlation,
-}
-
-/// A scenario of `get_household`: what the card needs of it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct ScenarioFacts {
-    /// Its id.
-    pub id: String,
-    /// Its assumptions.
-    pub assumptions: AssumptionsFacts,
-}
-
-/// The household of `get_household`: what the Overview needs of it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub struct HouseholdFacts {
-    /// The people, in household order.
-    pub people: Vec<PersonFacts>,
-    /// The accounts.
-    #[serde(default)]
-    pub accounts: Vec<AccountFacts>,
-    /// The entitlements.
-    #[serde(default)]
-    pub entitlements: Vec<ItemFacts>,
-    /// The debts.
-    #[serde(default)]
-    pub liabilities: Vec<ItemFacts>,
-    /// The scenarios.
-    pub scenarios: Vec<ScenarioFacts>,
-}
-
-/// `get_household`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct Got {
-    /// The household as the session holds it.
-    pub household: HouseholdFacts,
-}
 
 /// What a timeline entry marks, of the kinds the Overview lists: each the id of what it concerns. An entry of another
 /// kind (an event, a move, a milestone, which `list_milestones` gives with its label) has none of them.
@@ -276,7 +106,7 @@ pub struct MilestonesOut {
 #[derive(Clone, Debug)]
 pub struct Facts {
     /// The household as saved in the session.
-    pub household: HouseholdFacts,
+    pub household: HouseholdData,
     /// The scenario's dated entries; empty when the timeline could not be read.
     pub timeline: Vec<EntryOut>,
     /// The pack's milestones; empty when they could not be read.
@@ -294,7 +124,7 @@ impl Facts {
     /// The household can't be read, or its result is not the shape the screen reads (C2). A timeline or milestones
     /// that can't be read leave theirs empty, with the reason in [`Facts::unread`].
     pub fn read(session: &Session, household: &str, scenario: &str) -> Result<Facts, OpError> {
-        let got: Got =
+        let got: HouseholdResult =
             read(retirecraft_ops::call(session, households::GET_HOUSEHOLD, json!({ "household": household }))?)?;
         let of = json!({ "household": household, "scenario": scenario });
         let mut unread = Vec::new();
@@ -394,7 +224,7 @@ fn age_in(birth: Birth, month: Month) -> i32 {
 
 /// Each person's age in `month`, as "name age", for everyone born by then and not past the life expectancy the
 /// scenario sets (`ends`, each person's id and the month of the timeline's entry for it).
-fn ages_at(people: &[PersonFacts], ends: &[(&str, Month)], month: Month) -> String {
+fn ages_at(people: &[PersonRow], ends: &[(&str, Month)], month: Month) -> String {
     let ages: Vec<String> = people
         .iter()
         .filter(|p| !ends.iter().any(|(id, end)| *id == p.id && *end < month))
@@ -493,8 +323,14 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
     match facts.filter(|_| !edited) {
         Some(facts) => {
             let people = &facts.household.people;
-            let name = |id: &str, items: &[ItemFacts]| {
-                items.iter().find(|i| i.id == id).map_or_else(|| id.to_owned(), |i| i.name.clone())
+            let household = &facts.household;
+            let entitlement = |id: &str| {
+                let found = household.entitlements.iter().find(|i| i.id == id);
+                found.map_or_else(|| id.to_owned(), |i| i.name.clone())
+            };
+            let debt = |id: &str| {
+                let found = household.liabilities.iter().find(|i| i.id == id);
+                found.map_or_else(|| id.to_owned(), |i| i.name.clone())
             };
             let person =
                 |id: &str| people.iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.name.clone());
@@ -508,9 +344,9 @@ fn key_dates(output: &Output, facts: Option<&Facts>, edited: bool) -> Vec<KeyDat
                 } else if let Some(id) = &i.death {
                     trf("{person} reaches the life expectancy the scenario assumes.", &[("person", &person(id))])
                 } else if let Some(id) = &i.entitlement_start {
-                    trf("{entitlement} starts paying.", &[("entitlement", &name(id, &facts.household.entitlements))])
+                    trf("{entitlement} starts paying.", &[("entitlement", &entitlement(id))])
                 } else if let Some(id) = &i.debt_cleared {
-                    trf("{debt} is paid off.", &[("debt", &name(id, &facts.household.liabilities))])
+                    trf("{debt} is paid off.", &[("debt", &debt(id))])
                 } else {
                     continue;
                 };
@@ -564,7 +400,7 @@ fn assumptions(output: &Output, facts: Option<&Facts>) -> Vec<(String, String)> 
         }
     }
     for allocation in used {
-        lines.push(allocation.line(a));
+        lines.push(allocation_line(allocation, a));
     }
     let shape = match a.shape {
         Shape::LogNormal => tr("log-normal"),
@@ -582,6 +418,30 @@ fn assumptions(output: &Output, facts: Option<&Facts>) -> Vec<(String, String)> 
     };
     lines.push((tr("Correlation between allocations").to_owned(), correlation));
     lines
+}
+
+/// The card's line for an allocation (docs/07 §7.5): its name, and its returns under `a`; a fixed rate has no spread.
+fn allocation_line(allocation: Allocation, a: &Assumptions) -> (String, String) {
+    let tier = |name: &str, mean: f64, spread: f64| {
+        (
+            trf("{allocation} returns", &[("allocation", name)]),
+            trf(
+                "{mean} a year on average, with a yearly spread of {spread}",
+                &[("mean", &rate(mean)), ("spread", &rate(spread))],
+            ),
+        )
+    };
+    let (r, v) = (&a.returns, &a.volatility);
+    match allocation {
+        Allocation::VeryAggressive => tier(tr("Very aggressive"), r.very_aggressive, v.very_aggressive),
+        Allocation::Aggressive => tier(tr("Aggressive"), r.aggressive, v.aggressive),
+        Allocation::Moderate => tier(tr("Moderate"), r.moderate, v.moderate),
+        Allocation::Conservative => tier(tr("Conservative"), r.conservative, v.conservative),
+        Allocation::VeryConservative => tier(tr("Very conservative"), r.very_conservative, v.very_conservative),
+        Allocation::FixedRate(fixed) => {
+            (tr("Fixed rate").to_owned(), trf("{rate} a year, with no spread", &[("rate", &rate(fixed))]))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -760,7 +620,7 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
 
     let index = (selected.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
     if *as_table {
-        table(ui, &fan_table(&heading, output, &fan));
+        table(ui, &fan_table(&heading, output, &fan), &TableOptions::full_height());
     } else {
         let currency = output.currency.clone();
         let axis = move |v: f64| money(&currency, v, Style::Compact);
@@ -811,11 +671,11 @@ pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for date in &model.key_dates {
             let line = if date.ages.is_empty() {
-                trf("{month}: {what}", &[("month", &date.month.iso()), ("what", &date.text)])
+                trf("{month}: {what}", &[("month", &month_text(date.month)), ("what", &date.text)])
             } else {
                 trf(
                     "{month} ({ages}): {what}",
-                    &[("month", &date.month.iso()), ("ages", &date.ages), ("what", &date.text)],
+                    &[("month", &month_text(date.month)), ("ages", &date.ages), ("what", &date.text)],
                 )
             };
             Text::new(line).show(ui);

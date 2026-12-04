@@ -1,5 +1,5 @@
 //! What the Accounts and Home and debts view models share (docs/07 §11.7 C1, C4, C5): reading the household as the
-//! screens are to show it, the money and months they write, the series a chart of recorded amounts draws, a removal
+//! screens are to show it, the series a chart of recorded amounts draws, a removal
 //! waiting for its confirmation, and the words for a scenario's dates.
 //!
 //! **Reading in the what-if mode.** The mode holds edits instead of applying them (C4), so the session's household
@@ -9,12 +9,12 @@
 //! edits before it stay applied.
 
 use super::data::{ChangeRow, HouseholdData, HouseholdResult, OfHousehold, WarningItem, args};
-use crate::i18n::{region, tr, tr_text, trf};
+use crate::format::month_text;
+use crate::i18n::{tr, tr_text, trf};
 use crate::shell::model::HeldEdit;
 use crate::shell::results::{Month, read};
 use crate::shell::warnings::ShellWarning;
 use crate::shell::{Committed, ShellModel};
-use retirecraft_money::{Currency, Money, Style};
 use retirecraft_ops::households::GET_HOUSEHOLD;
 use retirecraft_ops::{OpError, Session};
 use serde::Deserialize;
@@ -220,19 +220,6 @@ impl PendingRemoval {
             serial: 0,
         }
     }
-}
-
-/// Money in `currency` for the region in use, at `style`; the plain number and code when the currency is unknown.
-pub fn money(currency: &str, amount: f64, style: Style) -> String {
-    match Currency::from_code(currency).ok().and_then(|c| Money::format(amount, c, &region(), style).ok()) {
-        Some(text) => text,
-        None => format!("{amount:.0} {currency}"),
-    }
-}
-
-/// A month as `YYYY-MM`, the ISO fallback of C6 until dates are formatted for the locale.
-pub fn month_text(month: Month) -> String {
-    month.iso()
 }
 
 /// What one item recorded: an amount at each month it has one.
