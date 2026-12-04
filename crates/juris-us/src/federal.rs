@@ -11,7 +11,7 @@
 //!
 //! **Capital losses (§13.1, #109).** A net loss counts against other income to $3,000 a year;
 //! [`carry_forward`] works out what is left for the next year. The loss brought forward arrives in
-//! `ReturnIncome::gains`, netted with the year's gains (§13.1 "Netting in `tax`"). State tax is #83.
+//! `ReturnIncome::gains`, netted with the year's gains (§13.1 "Netting in `tax`"). State tax is [`crate::state`] (#83).
 //!
 //! **Margins (§3.8, docs/07 §6.2, §6.3).** The marginal rate is the rate on the next dollar of
 //! `PensionTaxable` income through the whole computation, so it includes the gains pushed from 0%
@@ -397,14 +397,29 @@ fn turning_points(fig: &ReturnFigures, income: &ReturnIncome) -> Vec<f64> {
 /// and the schedule on all of taxable income cross (§3.5 step 7): their difference is a straight
 /// line there too, so the crossing is found exactly.
 pub fn margin(fig: &ReturnFigures, income: &ReturnIncome) -> (f64, Option<f64>) {
-    let tax = |d: f64| compute(fig, income, d).total;
+    margin_with(fig, income, &|_| 0.0, &[])
+}
+
+/// [`margin`] with a state's tax on top (us.md §3.8 "Margins", §17.2): `extra_tax(d)` is the state
+/// tax with `d` more ordinary income, and `extra_points` are where it may turn, as found by
+/// [`crate::state::turning_points`].
+pub fn margin_with(
+    fig: &ReturnFigures,
+    income: &ReturnIncome,
+    extra_tax: &dyn Fn(f64) -> f64,
+    extra_points: &[f64],
+) -> (f64, Option<f64>) {
+    let tax = |d: f64| compute(fig, income, d).total + extra_tax(d);
     let mut points = turning_points(fig, income);
+    points.extend(extra_points.iter().copied().filter(|d| d.is_finite() && *d > NEAR));
+    points.sort_by(f64::total_cmp);
+    points.dedup_by(|a, b| (*a - *b).abs() <= NEAR);
     let last = points.last().copied().unwrap_or(0.0);
     points.push(last + FAR);
     let first = points.first().copied().unwrap_or(FAR);
     let base = compute(fig, income, 0.0);
     let step = (0.5 * first).min(1.0);
-    let rate = (tax(step) - base.total) / step;
+    let rate = (tax(step) - tax(0.0)) / step;
     // Whether the rate just after `d`, up to `room` on, differs from `rate`.
     let turns_at = |d: f64, room: f64| {
         let probe = (0.5 * room).min(1.0);

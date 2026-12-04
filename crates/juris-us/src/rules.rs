@@ -47,14 +47,31 @@ use crate::kinds::{
 use crate::milestones;
 use crate::schema::issue;
 use crate::social_security::SocialSecurity;
+use crate::state;
 
 /// The character of the part of an early withdrawal that is income and bears the §72(t)
 /// additional tax (us.md §4.3, §4.4, §8 U1; #66).
 pub const EARLY_DISTRIBUTION: &str = "us.early_distribution";
 
-/// Raised once a run while state income tax is not computed (#83), unless every state in the plan
-/// has no tax on wages or retirement income (us.md §17.3). Federal tax is computed (us.md §3).
+/// Raised once a run while the tax of a state in the plan is not computed yet: Pennsylvania,
+/// Illinois, Georgia, North Carolina, New Jersey or Virginia, until part 2 of #83 lands (us.md
+/// §17.6, §17.7, §17.10, §17.11, §17.13, §17.14). It names them. Federal tax is computed (us.md §3).
 pub const STATE_TAX_NOT_COMPUTED: &str = "us.state_tax_not_computed";
+/// Raised once a run when a state in the plan is taxed at the rate the user enters: Ohio until its
+/// 2026 figures are published, and any state outside the verified set (us.md §17.8, §17.9, §9 Q32,
+/// Q33). It names the states and the rate used.
+pub const STATE_RATE_USER_ENTERED: &str = "us.state_rate_user_entered";
+/// Raised once a run when a state taxed at the user's rate is in the plan and no rate is entered:
+/// its state tax is nil (us.md §17.9, rule 15).
+pub const STATE_RATE_NOT_ENTERED: &str = "us.state_rate_not_entered";
+/// Raised once a run for each figure the pack derived because the source has published none for the
+/// year, when the plan is in the state it belongs to (us.md §17.4, §9 Q29): the figures show the
+/// published value and the run uses the derived one. Data: the figure, the published value and its
+/// year, the value used and whether later years are held.
+pub const FIGURE_DERIVED: &str = "us.figure_derived";
+/// Raised once a run when two or more states taxed at the user's rate are in the plan: the one
+/// rate is used for all of them (us.md §17.9).
+pub const STATE_RATE_SHARED: &str = "us.state_rate_shared_by_states";
 /// Raised once a run when the plan starts after January and not everyone in the household has
 /// year-to-date facts, so its first tax year is a stub whose bands, deductions, thresholds and
 /// contribution limits are scaled by its share of the year (us.md §3.8 "Stub period", §11.8,
@@ -149,6 +166,9 @@ pub struct PersonFacts {
     /// reach their life-expectancy age, alive in it), which the core doesn't expose; if that rule
     /// changes, this must change with it.
     pub death: Option<YearMonth>,
+    /// Whether they receive a government pension: all their `DefinedBenefit` income counts as one
+    /// for the states that subtract it (us.md §17.5, §17.11, §10).
+    pub government_pension: bool,
 }
 
 impl PersonFacts {
@@ -310,9 +330,15 @@ pub enum PlannedAmount {
 pub struct RunNotes {
     /// The share of a year the first tax year covers, when it is a stub (us.md §3.8 "Stub period").
     pub stub_fraction: Option<f64>,
-    /// A state with an income tax in the plan, at the start or after a move: not computed yet (#83).
-    /// False only when every state is one of us.md §17.3's with no tax on wages or retirement income.
-    pub state_tax: bool,
+    /// The states in the plan, at the start or after a move, whose tax is not computed yet (part 2
+    /// of #83, [`crate::state::NOT_YET_MODELLED`]).
+    pub state_not_computed: Vec<String>,
+    /// The states in the plan taxed at the user's rate (us.md §17.9).
+    pub user_rate_states: Vec<String>,
+    /// Every state in the plan, at the start and after each move (us.md §17.2).
+    pub regions: Vec<String>,
+    /// The rate the user entered for those states, if any (us.md §17.9).
+    pub state_rate: Option<f64>,
     /// Brokerage accounts with no dividend yield entered (us.md §4.1).
     pub no_dividend_yield: Vec<AccountId>,
     /// Accounts whose first-year RMD base is the balance entered (us.md §5.3).
@@ -462,6 +488,7 @@ pub struct UsRules {
     pub(crate) figures: BTreeMap<i32, YearFigures>,
     pub(crate) initial: UsState,
     pub(crate) facts: PlanFacts,
+    state_rate: Option<f64>,
     run_warnings: Vec<Warning>,
     conversions: Vec<ConversionSpec>,
     annuity_sources: Vec<KindId>,
@@ -611,8 +638,26 @@ impl UsRules {
             account: Some(account.clone()),
             data,
         };
-        if notes.state_tax {
-            run_warnings.push(warning(STATE_TAX_NOT_COMPUTED, None, json!({ "not_computed": ["state_income_tax"] })));
+        if !notes.state_not_computed.is_empty() {
+            run_warnings.push(warning(
+                STATE_TAX_NOT_COMPUTED,
+                None,
+                json!({ "not_computed": ["state_income_tax"], "states": notes.state_not_computed }),
+            ));
+        }
+        // us.md §17.9: a state on the user's rate says so, and says when there is no rate (rule 15).
+        if !notes.user_rate_states.is_empty() {
+            run_warnings.push(warning(
+                STATE_RATE_USER_ENTERED,
+                None,
+                json!({ "states": notes.user_rate_states, "rate": notes.state_rate }),
+            ));
+            if notes.state_rate.is_none() {
+                run_warnings.push(warning(STATE_RATE_NOT_ENTERED, None, json!({ "states": notes.user_rate_states })));
+            }
+            if notes.user_rate_states.len() > 1 {
+                run_warnings.push(warning(STATE_RATE_SHARED, None, json!({ "states": notes.user_rate_states })));
+            }
         }
         for account in &notes.no_dividend_yield {
             run_warnings.push(account_warning(DIVIDENDS_NOT_MODELLED, account, json!({ "dividend_yield": 0.0 })));
@@ -639,6 +684,22 @@ impl UsRules {
                     "year_to_date_missing": notes.year_to_date_missing,
                 }),
             ));
+        }
+        // us.md §17.4, §9 Q29: a figure the run derived is said, for a plan in the state it is for.
+        let mut said = BTreeSet::new();
+        for year in figures.values() {
+            for d in year.derived().iter().filter(|d| notes.regions.iter().any(|r| r == d.region)) {
+                if said.insert(d.figure) {
+                    run_warnings.push(warning(
+                        FIGURE_DERIVED,
+                        None,
+                        json!({
+                            "figure": d.figure, "published": d.published, "published_year": d.published_year,
+                            "used": year.get(d.figure), "held": d.held,
+                        }),
+                    ));
+                }
+            }
         }
         for (id, p) in &people {
             if milestones::rmd_age_unsettled(p.birth) {
@@ -707,6 +768,7 @@ impl UsRules {
             figures,
             initial,
             facts,
+            state_rate: notes.state_rate,
             run_warnings,
             conversions: conversion_pairs(),
             annuity_sources: ANNUITY_SOURCES.iter().map(|k| (*k).to_owned()).collect(),
@@ -929,6 +991,57 @@ impl UsRules {
         match self.filing_status(ctx) {
             FilingStatus::MarriedFilingJointly => vec![(None, people.into_iter().collect())],
             FilingStatus::Single => people.into_iter().map(|p| (Some(p), vec![p])).collect(),
+        }
+    }
+
+    /// What a state's rules need of the return's people (us.md §17.2, §17.3.1, §17.5): their
+    /// pensions, government pensions and realised gains, with the year's earlier amounts counted
+    /// first (§3.8 "Stub period") and a loss brought in netted with the gains (§13.1).
+    fn state_input(
+        &self,
+        ctx: &PeriodCtx,
+        income: &IncomeBreakdown,
+        region: &str,
+        members: &[&PersonId],
+    ) -> state::Input {
+        let people = members
+            .iter()
+            .map(|member| {
+                let government = self.people.get(*member).is_some_and(|p| p.government_pension);
+                let mut out =
+                    state::Member { over_59_half: self.reached_59_half(member, ctx), ..state::Member::default() };
+                for (character, amount) in income.by_person.get(*member).into_iter().flatten() {
+                    match character {
+                        Character::PensionTaxable | Character::Annuity => out.pension += amount,
+                        Character::DefinedBenefit if government => out.government += amount,
+                        Character::DefinedBenefit => out.pension += amount,
+                        Character::RealisedGain => out.realised_gain += amount,
+                        _ => {}
+                    }
+                }
+                if let Some(ytd) = self.year_to_date(ctx, member) {
+                    out.pension += ytd.pensions;
+                    out.realised_gain += ytd.gains;
+                }
+                let carried = ctx.state.get::<UsState>().and_then(|s| s.loss_carry.get(*member)).copied();
+                out.realised_gain -= carried.unwrap_or(0.0);
+                out
+            })
+            .collect();
+        state::Input {
+            region: region.to_owned(),
+            status: self.filing_status(ctx),
+            aged: members
+                .iter()
+                .filter(|m| {
+                    ctx.alive.contains(**m) && self.people.get(**m).is_some_and(|p| p.counts_as_65(ctx.tax_year))
+                })
+                .count()
+                .try_into()
+                .unwrap_or(0),
+            members: people,
+            share: self.share(ctx),
+            rate: self.state_rate,
         }
     }
 
@@ -1552,9 +1665,38 @@ impl Rules for UsRules {
                     amount: -credit,
                 });
             }
-            let (marginal_rate, next_threshold) = federal::margin(&fig, &on_return);
-            for member in members {
-                result.margins.insert(member.clone(), Margin { marginal_rate, next_threshold });
+            // us.md §17.2: the state's tax is its own line, worked from the federal AGI; the margins
+            // include it.
+            let state_input = ctx.region.map(|region| self.state_input(ctx, income, region, &members));
+            let year = self.year_figures(ctx.tax_year);
+            if let (Some(input), Some(year)) = (&state_input, year)
+                && let Some(outcome) = state::compute(year, input, &computed)
+            {
+                result.total += outcome.total;
+                for (label_key, base, amount) in outcome.lines {
+                    result.lines.push(TaxLine { label_key, person: whose.cloned(), base, amount });
+                }
+            }
+            // The margin is each person's own: the next dollar of pension income is that person's,
+            // so a spouse's exclusion room and the other's differ (us.md §3.8, §17.5).
+            for (who, member) in members.iter().enumerate() {
+                let state_at = |d: f64| match (&state_input, year) {
+                    (Some(input), Some(year)) => {
+                        let mut input = input.clone();
+                        if let Some(own) = input.members.get_mut(who) {
+                            own.pension += d;
+                        }
+                        state::compute(year, &input, &federal::compute(&fig, &on_return, d))
+                    }
+                    _ => None,
+                };
+                let state_points = match (&state_input, year) {
+                    (Some(input), Some(year)) => state::turning_points(year, input, who, &state_at),
+                    _ => Vec::new(),
+                };
+                let (marginal_rate, next_threshold) =
+                    federal::margin_with(&fig, &on_return, &|d| state_at(d).map_or(0.0, |o| o.total), &state_points);
+                result.margins.insert((*member).clone(), Margin { marginal_rate, next_threshold });
             }
         }
         result

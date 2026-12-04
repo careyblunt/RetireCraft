@@ -85,6 +85,13 @@ pub const PRIOR_WAGES_OVER_THRESHOLD: &str = "prior_year_wages_over_roth_thresho
 /// A year with money paid into their 401(k), 403(b), SEP or SIMPLE IRA always counts; otherwise
 /// yes holds while they work, and empty or no means not one.
 pub const ACTIVE_PARTICIPANT: &str = "active_participant";
+/// Person fact: receives a government pension, so New York subtracts their `DefinedBenefit` income
+/// and North Carolina's Bailey deduction can cover it (us.md §17.5, §17.11). A person with both a
+/// government and a private pension has all of it treated as government (us.md §10).
+pub const GOVERNMENT_PENSION: &str = "government_pension";
+/// Scenario decision: the flat state income tax rate for a state outside the verified set (us.md
+/// §17.9).
+pub const STATE_INCOME_TAX_RATE: &str = "state_income_tax_rate";
 /// `buys_marketplace_coverage`: for the ACA ceiling warning (us.md §15.3).
 pub const BUYS_MARKETPLACE_COVERAGE: &str = "buys_marketplace_coverage";
 
@@ -333,6 +340,15 @@ pub fn person_fields() -> FieldSet {
                 unit_key: None,
             },
             field(
+                GOVERNMENT_PENSION,
+                "Receives a government pension",
+                FieldType::Bool,
+                "Whether you receive a pension from a government employer, such as a federal, state or local \
+                 government. Some states leave government pensions out of income. If you have both a government \
+                 and a private pension, answer yes only if you accept that all of your defined benefit pension \
+                 income is treated as government.",
+            ),
+            field(
                 BUYS_MARKETPLACE_COVERAGE,
                 "Buys health coverage on the Marketplace",
                 FieldType::Bool,
@@ -477,19 +493,30 @@ pub fn property_fields() -> Vec<FieldSpec> {
 /// people; two unmarried people each file single.
 pub fn scenario_fields() -> FieldSet {
     FieldSet {
-        fields: vec![FieldSpec {
-            required: true,
-            ..field(
-                FILING_STATUS,
-                "Filing status",
-                FieldType::Choice(vec![
-                    ChoiceSpec { code: SINGLE, label_key: "Single" },
-                    ChoiceSpec { code: MARRIED_FILING_JOINTLY, label_key: "Married filing jointly" },
-                ]),
-                "How the household files its federal tax return. After a spouse dies, the survivor files single \
+        fields: vec![
+            FieldSpec {
+                required: true,
+                ..field(
+                    FILING_STATUS,
+                    "Filing status",
+                    FieldType::Choice(vec![
+                        ChoiceSpec { code: SINGLE, label_key: "Single" },
+                        ChoiceSpec { code: MARRIED_FILING_JOINTLY, label_key: "Married filing jointly" },
+                    ]),
+                    "How the household files its federal tax return. After a spouse dies, the survivor files single \
                  from the next tax year.",
-            )
-        }],
+                )
+            },
+            field(
+                STATE_INCOME_TAX_RATE,
+                "State income tax rate",
+                FieldType::Rate { min: Some(0.0), max: Some(1.0) },
+                "For a state the plan does not work out (Ohio and any state not listed): the flat rate to charge \
+                 on your federal adjusted gross income less the taxable part of Social Security. It is your \
+                 estimate, not the state's law. Leave it empty for no state tax. One rate is used for every such \
+                 state in the plan.",
+            ),
+        ],
     }
 }
 
@@ -526,8 +553,8 @@ pub fn region_specs() -> Vec<RegionSpec> {
 }
 
 /// The states with no tax on wages or retirement income, whose state line is zero (us.md §17.3):
-/// AK, FL, NV, SD, TN, TX and WY. Washington taxes capital gains (§17.3.1); New Hampshire is
-/// `other` (§9 Q54).
+/// AK, FL, NV, SD, TN, TX and WY. Washington taxes capital gains (§17.3.1, `state::Treatment`); New
+/// Hampshire is `other` (§9 Q54).
 pub const NO_INCOME_TAX_STATES: &[&str] = &["ak", "fl", "nv", "sd", "tn", "tx", "wy"];
 
 /// New Jersey's code, for the age-62 milestone (us.md §17.13, §9 Q51(c)).

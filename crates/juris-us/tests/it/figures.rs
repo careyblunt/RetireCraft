@@ -2,7 +2,7 @@
 //! later years are indexed, held or changed by law as us.md says.
 
 use retirecraft_core::model::price_level::{PriceCurve, PriceLevel};
-use retirecraft_core::{FiguresTimeline, FiscalYear, Jurisdiction, figures_timeline};
+use retirecraft_core::{FiguresTimeline, FiscalYear, Jurisdiction, Rules, figures_timeline};
 use retirecraft_juris_us::figures::{
     BRACKETS_JOINT, BRACKETS_SINGLE, FIGURES, Indexing, Kind, NIIT_THRESHOLD_JOINT, REVISION_2026, SENIOR_DEDUCTION,
     STANDARD_DEDUCTION_JOINT, STANDARD_DEDUCTION_SINGLE,
@@ -149,4 +149,68 @@ fn a_plan_s_rules_hold_figures_for_every_year_it_runs() {
     let plan = plan(&household(&[person("ann", (1960, 3, 10))], Some("ca"), Vec::new(), single()));
     let rules = rules(&plan);
     assert!((2026..=1960 + 90).all(|y| rules.figures_for(y).is_some()));
+}
+
+#[test]
+fn california_s_unpublished_2026_phase_out_start_is_indexed_from_the_published_2025_one() {
+    use retirecraft_core::LaterYears;
+    use retirecraft_juris_us::state_figures::{CA_PHASEOUT_PUBLISHED_SINGLE, CA_PHASEOUT_SINGLE};
+    let (figs, _) = timeline(r#"{ "years": {} }"#).unwrap();
+    // us.md §17.4, §9 Q29: the figures hold the 2025 start as published; 2026's own is not published.
+    let published = built_in().get(CA_PHASEOUT_PUBLISHED_SINGLE);
+    assert_eq!(built_in().get(CA_PHASEOUT_SINGLE), 0.0);
+    // The run's 2026 start is the 2025 one indexed one year, and a later year goes on from there.
+    let (y26, y27) = (year(&figs, 2026, 0.025), year(&figs, 2027, 0.025));
+    assert!(y26.get(CA_PHASEOUT_SINGLE) > published);
+    assert!(y27.get(CA_PHASEOUT_SINGLE) > y26.get(CA_PHASEOUT_SINGLE));
+    assert!((y27.get(CA_PHASEOUT_SINGLE) - published * 1.025_f64.powi(2)).abs() < 1e-6);
+    // With later years held, nothing is indexed.
+    let held = FiguresTimeline { later_years: LaterYears::Held, ..figs.clone() };
+    assert_eq!(year(&held, 2026, 0.025).get(CA_PHASEOUT_SINGLE), published);
+    assert_eq!(year(&held, 2028, 0.025).get(CA_PHASEOUT_SINGLE), published);
+}
+
+#[test]
+fn a_phase_out_start_the_user_enters_for_2026_is_used_as_it_is_even_at_the_published_value() {
+    use retirecraft_juris_us::state_figures::{CA_PHASEOUT_PUBLISHED_SINGLE, CA_PHASEOUT_SINGLE};
+    let published = built_in().get(CA_PHASEOUT_PUBLISHED_SINGLE);
+    for entered in [published, 300_000.0] {
+        let text = format!(
+            r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{CA_PHASEOUT_SINGLE}": {entered} }} }} }}"#
+        );
+        let (figs, _) = timeline(&text).unwrap();
+        assert_eq!(year(&figs, 2026, 0.025).get(CA_PHASEOUT_SINGLE), entered);
+    }
+}
+
+#[test]
+fn the_run_says_when_it_uses_a_phase_out_start_derived_from_the_published_one() {
+    use retirecraft_core::model::price_level::PriceLevel;
+    use retirecraft_juris_us::rules::FIGURE_DERIVED;
+    use retirecraft_juris_us::state_figures::CA_PHASEOUT_SINGLE;
+
+    use crate::support::{household, person, plan, single};
+    let h = household(&[person("ann", (1980, 6, 15))], Some("ca"), Vec::new(), single());
+    let warnings_for = |text: &str, region: Option<&str>| {
+        let (figs, _) = timeline(text).unwrap();
+        let mut h = h.clone();
+        h.jurisdiction.region = region.map(str::to_owned);
+        let rules = UsPack::new().rules(&plan(&h), &figs, &PriceLevel::Constant(0.025)).unwrap();
+        rules.entitlement_streams().warnings.into_iter().filter(|w| w.code == FIGURE_DERIVED).collect::<Vec<_>>()
+    };
+    // us.md §17.4: the figures show 0 for 2026, and the run says which value it used instead.
+    let said = warnings_for(r#"{ "years": {} }"#, Some("ca"));
+    let single = said.iter().find(|w| w.data["figure"] == CA_PHASEOUT_SINGLE);
+    let (published, used) = single
+        .map_or((0.0, 0.0), |w| (w.data["published"].as_f64().unwrap_or(0.0), w.data["used"].as_f64().unwrap_or(0.0)));
+    assert!(published > 0.0 && used > published, "{said:?}");
+    assert!(single.is_some_and(|w| w.data["published_year"] == 2025 && w.data["held"] == false));
+    assert_eq!(said.len(), 2, "one for each figure, once");
+    // A start the user enters for 2026 is not derived, so nothing is said; and a plan outside
+    // California has no use for it.
+    let entered = format!(
+        r#"{{ "years": {{ "2026": {{ "revision": {REVISION_2026}, "{CA_PHASEOUT_SINGLE}": 300000, "ca_credit_phaseout_joint": 600000 }} }} }}"#
+    );
+    assert!(warnings_for(&entered, Some("ca")).is_empty());
+    assert!(warnings_for(r#"{ "years": {} }"#, Some("tx")).is_empty());
 }

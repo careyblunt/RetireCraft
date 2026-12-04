@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 
 use crate::schema::{child, issue};
 use crate::sources;
+use crate::state_figures::{self, STATE_FIGURES};
 
 /// The pack's id, on its figures.
 pub const PACK_ID: &str = "us";
@@ -32,8 +33,9 @@ pub const PACK_ID: &str = "us";
 /// The tax years with built-in figures (us.md §9 Q4).
 pub const BUILT_IN_YEARS: [i32; 1] = [2026];
 
-/// The revision of the built-in 2026 year (R4). Raised to correct an error, with a release note.
-pub const REVISION_2026: u32 = 1;
+/// The revision of the built-in 2026 year (R4). Raised to correct an error or to add figures, with a
+/// release note: 2 adds the state figures of #83 (us.md §17).
+pub const REVISION_2026: u32 = 2;
 
 /// How a figure is carried into a year past the last known one (§6.4).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -78,11 +80,11 @@ pub struct FigureSpec {
     pub indexing: Indexing,
 }
 
-const fn amount(name: &'static str, indexing: Indexing) -> FigureSpec {
+pub(crate) const fn amount(name: &'static str, indexing: Indexing) -> FigureSpec {
     FigureSpec { name, kind: Kind::Amount, indexing }
 }
 
-const fn rate(name: &'static str) -> FigureSpec {
+pub(crate) const fn rate(name: &'static str) -> FigureSpec {
     FigureSpec { name, kind: Kind::Rate, indexing: Indexing::Fixed }
 }
 
@@ -189,7 +191,13 @@ pub const FIGURES: &[FigureSpec] = &[
 
 /// The spec of the figure named `name`.
 pub fn spec(name: &str) -> Option<&'static FigureSpec> {
-    FIGURES.iter().find(|f| f.name == name)
+    specs().find(|f| f.name == name)
+}
+
+/// Every figure the pack holds: [`FIGURES`] and the state figures of us.md §17
+/// ([`crate::state_figures::STATE_FIGURES`]).
+pub fn specs() -> impl Iterator<Item = &'static FigureSpec> {
+    FIGURES.iter().chain(STATE_FIGURES.iter())
 }
 
 /// The 2026 figures. Every value is from us.md, with the section and source in the comment.
@@ -280,11 +288,13 @@ fn data_2026() -> Value {
         ("hdhp_out_of_pocket_self_only", json!(8_500.0)),
         ("hdhp_out_of_pocket_family", json!(17_000.0)),
     ];
-    Value::Object(figures.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
+    Value::Object(
+        figures.into_iter().chain(state_figures::data_2026()).map(|(name, value)| (name.to_owned(), value)).collect(),
+    )
 }
 
 fn sources_2026() -> Vec<Citation> {
-    vec![
+    let mut sources = vec![
         sources::s1("§4.01 Tables 1 and 3, §4.03, §4.14"),
         sources::s5("§1(f)(7), (j)(3)(B), (j)(5)(C)"),
         sources::s7("§63(c)(7)"),
@@ -294,19 +304,24 @@ fn sources_2026() -> Vec<Citation> {
         sources::s36("§2.01"),
         sources::s40("§414(v)(7)(E)"),
         sources::s44("§223(b)(3)"),
-    ]
+    ];
+    sources.extend(state_figures::sources_2026());
+    sources
 }
 
 /// The scheduled changes in law (us.md §19 and part 1's list): the deduction for seniors ends from
 /// 2029 [S8 §151(d)(5)(C)(i)] (§3.6, §9 Q2). State changes (§19's #73 table) come with the state
 /// figures.
 fn scheduled_changes() -> Vec<ScheduledChange> {
-    vec![ScheduledChange {
+    let mut changes = vec![ScheduledChange {
         from_tax_year: 2029,
         figure: format!("{PACK_ID}.{SENIOR_DEDUCTION}"),
         value: FigureValue::Amount(0.0),
         source: sources::s8("§151(d)(5)(C)(i): taxable years beginning before 1 January 2029"),
-    }]
+    }];
+    changes.extend(state_figures::scheduled_changes());
+    changes.sort_by_key(|c| c.from_tax_year);
+    changes
 }
 
 /// One figure's value.
@@ -322,6 +337,24 @@ pub enum FigureVal {
 #[derive(Clone, Debug, PartialEq)]
 pub struct YearFigures {
     values: BTreeMap<&'static str, FigureVal>,
+    derived: Vec<Derived>,
+}
+
+/// A figure the run derived because the source has published none for the year (us.md §17.4, §9
+/// Q29): `us.figure_derived` says so, since the figures show the published value and the run uses
+/// another.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Derived {
+    /// The figure, by name.
+    pub figure: &'static str,
+    /// The state it belongs to, by region code.
+    pub region: &'static str,
+    /// The value the source published.
+    pub published: f64,
+    /// The year it published it for.
+    pub published_year: i32,
+    /// Whether later years are held, so nothing was indexed.
+    pub held: bool,
 }
 
 impl YearFigures {
@@ -354,7 +387,7 @@ impl YearFigures {
             issues.push(issue("unknown_figure", &child(path, key), format!("Unknown figure `{key}`")));
         }
         let mut values = BTreeMap::new();
-        for spec in FIGURES {
+        for spec in specs() {
             let at = child(path, spec.name);
             match map.get(spec.name) {
                 None => issues.push(issue("missing_figure", &at, format!("Missing figure `{}`", spec.name))),
@@ -365,7 +398,7 @@ impl YearFigures {
                 }
             }
         }
-        if issues.is_empty() { Ok(Self { values }) } else { Err(issues) }
+        if issues.is_empty() { Ok(Self { values, derived: Vec::new() }) } else { Err(issues) }
     }
 
     /// These figures carried `factor` of price rises on (§6.4): each indexed figure raised and
@@ -377,8 +410,7 @@ impl YearFigures {
             Indexing::Unrounded => index_to(v, 0.0, factor),
             Indexing::Fixed | Indexing::Scaled { .. } => v,
         };
-        let mut values: BTreeMap<&'static str, FigureVal> = FIGURES
-            .iter()
+        let mut values: BTreeMap<&'static str, FigureVal> = specs()
             .filter_map(|spec| {
                 let value = match self.values.get(spec.name)? {
                     FigureVal::Scalar(v) if spec.kind == Kind::Amount => FigureVal::Scalar(index(*v, spec.indexing)),
@@ -390,14 +422,53 @@ impl YearFigures {
                 Some((spec.name, value))
             })
             .collect();
-        for spec in FIGURES {
+        for spec in specs() {
             if let Indexing::Scaled { of, by } = spec.indexing
                 && let Some(FigureVal::Scalar(source)) = values.get(of).cloned()
             {
                 values.insert(spec.name, FigureVal::Scalar(source * by));
             }
         }
-        Self { values }
+        Self { values, derived: self.derived.clone() }
+    }
+
+    /// The figures the run derived rather than read (us.md §17.4).
+    pub fn derived(&self) -> &[Derived] {
+        &self.derived
+    }
+
+    /// Fills in a figure the source has published for an earlier year only (us.md §17.4, §9 Q29):
+    /// California's exemption credit phase-out starts. A year's start of 0 says none is published for
+    /// it, so it takes the published start (`ca_credit_phaseout_published_*`, of
+    /// `ca_credit_phaseout_published_year`) indexed by the pack's rule to this year, or held as it is
+    /// under `LaterYears::Held`. A start the user entered for the year, or the source later
+    /// publishes, is not 0 and is used as it stands.
+    fn derive_unpublished(&mut self, tax_year: i32, later_years: LaterYears, prices: &PriceCurve) {
+        let published_year = self.get(state_figures::CA_PHASEOUT_PUBLISHED_YEAR);
+        let factor = match later_years {
+            LaterYears::Indexed if published_year.is_finite() && published_year >= 1.0 => {
+                prices.over_fiscal_years(published_year.round() as i32, tax_year)
+            }
+            _ => 1.0,
+        };
+        for (start, published) in [
+            (state_figures::CA_PHASEOUT_SINGLE, state_figures::CA_PHASEOUT_PUBLISHED_SINGLE),
+            (state_figures::CA_PHASEOUT_JOINT, state_figures::CA_PHASEOUT_PUBLISHED_JOINT),
+        ] {
+            if let Some(spec) = spec(start)
+                && self.get(start) == 0.0
+            {
+                let value = self.get(published);
+                self.values.insert(spec.name, FigureVal::Scalar(index_to(value, 0.0, factor)));
+                self.derived.push(Derived {
+                    figure: spec.name,
+                    region: "ca",
+                    published: value,
+                    published_year: published_year.round() as i32,
+                    held: matches!(later_years, LaterYears::Held),
+                });
+            }
+        }
     }
 
     /// These figures with a scheduled change applied, if it names a scalar figure the pack holds.
@@ -422,7 +493,11 @@ impl YearFigures {
     /// # Errors
     /// No known year, or a known year whose figures don't read.
     pub fn for_year(figs: &FiguresTimeline, tax_year: i32, prices: &PriceCurve) -> Result<Self, Vec<Issue>> {
-        let parse = |year: i32, f: &Figures| Self::parse(&f.data, &format!("figures.{year}"));
+        let parse = |year: i32, f: &Figures| {
+            let mut parsed = Self::parse(&f.data, &format!("figures.{year}"))?;
+            parsed.derive_unpublished(year, figs.later_years, prices);
+            Ok(parsed)
+        };
         if let Some(f) = figs.known.get(&tax_year) {
             return parse(tax_year, f);
         }

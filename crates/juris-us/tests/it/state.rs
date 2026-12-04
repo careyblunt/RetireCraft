@@ -1,0 +1,442 @@
+//! State income tax (us.md §17, #83 part 1): the framework (§17.2), the states with no tax on wages
+//! (§17.3), Washington's capital gains tax (§17.3.1), the user-entered rate (§17.9), California
+//! (§17.4) and New York (§17.5). Every expected amount is worked in the test from the 2026 figures
+//! us.md gives, or is one of the worked examples in §17.5 (R21). The tax a state adds is the
+//! difference between the tax in that state and in Texas, which has none (§17.3).
+
+use std::collections::BTreeMap;
+
+use retirecraft_core::{Character, IncomeBreakdown, Jurisdiction, PackData, PeriodCtx, Rules, TaxResult};
+use retirecraft_juris_us::UsRules;
+use retirecraft_juris_us::rules::{
+    STATE_RATE_NOT_ENTERED, STATE_RATE_SHARED, STATE_RATE_USER_ENTERED, STATE_TAX_NOT_COMPUTED, STUB_YEAR_PRORATED,
+};
+use retirecraft_juris_us::state_figures::CA_PHASEOUT_SINGLE;
+use serde_json::json;
+
+use crate::support::{Who, ctx, household, person, plan, rules, single};
+
+fn income(parts: &[(&str, Character, f64)]) -> IncomeBreakdown {
+    let mut by_person: BTreeMap<String, BTreeMap<Character, f64>> = BTreeMap::new();
+    for (who, character, amount) in parts {
+        *by_person.entry((*who).to_owned()).or_default().entry(character.clone()).or_default() += amount;
+    }
+    IncomeBreakdown { by_person }
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.01
+}
+
+fn rules_with(people: &[Who], pack: serde_json::Value, flags: &[(usize, serde_json::Value)]) -> UsRules {
+    let people: Vec<Who> = people.iter().map(|w| Who { ..*w }).collect();
+    let mut h = household(&people, Some("ca"), Vec::new(), pack);
+    for (i, facts) in flags {
+        h.people[*i].pack = PackData(facts.clone());
+    }
+    rules(&plan(&h))
+}
+
+fn tax_in(rules: &UsRules, region: &str, year: i32, fraction: f64, income: &IncomeBreakdown) -> TaxResult {
+    let alive: Vec<String> = income.by_person.keys().cloned().collect();
+    let state = rules.initial_state();
+    let ctx = PeriodCtx { region: Some(region), fraction, ..ctx(year, &alive, &state) };
+    rules.tax(&ctx, income)
+}
+
+/// What the state adds to the federal tax for the same income.
+fn state_tax(rules: &UsRules, region: &str, income: &IncomeBreakdown) -> f64 {
+    tax_in(rules, region, 2026, 1.0, income).total - tax_in(rules, "tx", 2026, 1.0, income).total
+}
+
+fn single_ann() -> UsRules {
+    rules_with(&[person("ann", (1980, 6, 15))], single(), &[])
+}
+
+fn line<'a>(result: &'a TaxResult, label: &str) -> Option<&'a retirecraft_core::TaxLine> {
+    result.lines.iter().find(|l| l.label_key == label)
+}
+
+#[test]
+fn the_states_with_no_tax_on_wages_or_retirement_income_add_nothing() {
+    let rules = single_ann();
+    let inc = income(&[("ann", Character::Earnings, 60_000.0), ("ann", Character::PensionTaxable, 40_000.0)]);
+    for region in ["ak", "fl", "nv", "sd", "tn", "tx", "wy"] {
+        let result = tax_in(&rules, region, 2026, 1.0, &inc);
+        assert!(state_tax(&rules, region, &inc).abs() < 1e-9, "{region}");
+        assert!(result.lines.iter().any(|l| l.label_key.starts_with("No state income tax")), "{region}");
+    }
+}
+
+#[test]
+fn california_works_the_schedule_on_agi_less_the_standard_deduction_and_takes_the_exemption_credit() {
+    let rules = single_ann();
+    let inc = income(&[("ann", Character::PensionTaxable, 100_000.0)]);
+    // §17.4: T = 100,000 − 5,900 = 94,100. Schedule X: 1% × 11,456 = 114.56; 2% × 15,701 = 314.02;
+    // 4% × 15,704 = 628.16; 6% × 16,637 = 998.22; 8% × 15,699 = 1,255.92; 9.3% × 18,903 = 1,757.979.
+    // Sum 5,068.859, less the $158 personal credit = 4,910.859.
+    assert!(near(state_tax(&rules, "ca", &inc), 4_910.859));
+}
+
+#[test]
+fn a_california_joint_return_uses_schedule_y_the_joint_deduction_and_two_credits() {
+    let two = [person("ann", (1980, 6, 15)), person("ben", (1981, 2, 3))];
+    let rules = rules_with(&two, json!({ "filing_status": "married_filing_jointly" }), &[]);
+    let inc = income(&[("ann", Character::PensionTaxable, 100_000.0), ("ben", Character::PensionTaxable, 100_000.0)]);
+    // §17.4: T = 200,000 − 11,800 = 188,200. Schedule Y: 229.12 + 628.04 + 1,256.32 + 1,996.44 +
+    // 2,511.84 + 9.3% × (188,200 − 150,394 = 37,806) = 3,515.958; sum 10,137.718; less 2 × 158.
+    assert!(near(state_tax(&rules, "ca", &inc), 9_821.718));
+}
+
+#[test]
+fn california_leaves_social_security_out_and_taxes_gains_as_ordinary_income() {
+    let rules = single_ann();
+    let pension = income(&[("ann", Character::PensionTaxable, 40_000.0)]);
+    let with_benefits =
+        income(&[("ann", Character::PensionTaxable, 40_000.0), ("ann", Character::StatePension, 30_000.0)]);
+    // §17.4 [S67 Schedule CA line 6]: the benefits change federal tax, not California's.
+    assert!(near(state_tax(&rules, "ca", &pension), state_tax(&rules, "ca", &with_benefits)));
+    // §17.4 [S67 line 7a]: a gain is taxed as the same dollar of pension income would be.
+    let gain = income(&[("ann", Character::RealisedGain, 40_000.0)]);
+    assert!(near(state_tax(&rules, "ca", &pension), state_tax(&rules, "ca", &gain)));
+}
+
+#[test]
+fn california_adds_one_percent_over_a_million_and_loses_the_credit_at_high_income() {
+    let rules = single_ann();
+    let result = tax_in(&rules, "ca", 2026, 1.0, &income(&[("ann", Character::Earnings, 1_200_000.0)]));
+    // §17.4: T = 1,200,000 − 5,900 = 1,194,100; 1% × (1,194,100 − 1,000,000) = 1,941.
+    let bhst = line(&result, "California Behavioral Health Services Tax").map(|l| l.amount);
+    assert!(bhst.is_some_and(|b| near(b, 1_941.0)), "{bhst:?}");
+    // AGI is far over the phase-out (it ends about $66,000 past the start): no credit is left.
+    assert!(line(&result, "California exemption credits").is_none());
+}
+
+#[test]
+fn california_reduces_each_credit_by_six_dollars_for_each_2500_over_the_start() {
+    let rules = single_ann();
+    // §17.4, §9 Q29: the 2026 start is the 2025 one ($252,203) indexed by the pack's rule, so it is
+    // not below it.
+    let start = rules.figures_for(2026).map_or(0.0, |y| y.get(CA_PHASEOUT_SINGLE));
+    assert!(start > 252_203.0, "{start}");
+    let result = tax_in(&rules, "ca", 2026, 1.0, &income(&[("ann", Character::Earnings, 270_000.0)]));
+    // [S67 AGI Limitation Worksheet]: each credit loses 6 for each 2,500 of AGI over the start.
+    let expected = -(158.0 - 6.0 * (270_000.0 - start) / 2_500.0);
+    let credit = line(&result, "California exemption credits").map(|l| l.amount);
+    assert!(credit.is_some_and(|c| near(c, expected)), "{credit:?} {expected}");
+}
+
+#[test]
+fn a_california_senior_gets_a_second_credit() {
+    let old = rules_with(&[person("ann", (1955, 6, 15))], single(), &[]);
+    let young = single_ann();
+    let inc = income(&[("ann", Character::PensionTaxable, 100_000.0)]);
+    // §17.4: the senior credit is $158 more (inferred at the personal amount, §9 Q39).
+    assert!(near(state_tax(&young, "ca", &inc) - state_tax(&old, "ca", &inc), 158.0));
+}
+
+#[test]
+fn new_york_matches_the_worked_examples_in_the_spec() {
+    // §17.5, worked examples, 2026. Joint, A = 150,000: T = 150,000 − 16,050 = 133,950; the table
+    // tax is $1,174 + 5.40% × 106,050 = 6,900.70; the supplemental tax is 333 × 42,350 ÷ 50,000 =
+    // 282.05; total 7,182.75.
+    let two = [person("ann", (1980, 6, 15)), person("ben", (1981, 2, 3))];
+    let joint = rules_with(&two, json!({ "filing_status": "married_filing_jointly" }), &[]);
+    let inc = income(&[("ann", Character::Earnings, 75_000.0), ("ben", Character::Earnings, 75_000.0)]);
+    assert!(near(state_tax(&joint, "ny", &inc), 7_182.75));
+    // Single, A = 120,000: T = 120,000 − 8,000 = 112,000; table tax $4,191 + 5.90% × 31,350 =
+    // 6,040.65; supplemental 567 × 12,350 ÷ 50,000 = 140.05; total 6,180.70.
+    let single = single_ann();
+    let inc = income(&[("ann", Character::Earnings, 120_000.0)]);
+    assert!(near(state_tax(&single, "ny", &inc), 6_180.70));
+}
+
+#[test]
+fn above_25_million_new_york_taxes_all_of_taxable_income_at_the_top_rate() {
+    let rules = single_ann();
+    let inc = income(&[("ann", Character::Earnings, 30_000_000.0)]);
+    // §17.5 [S68 (d-5)(3)(B)]: T = 30,000,000 − 8,000; 10.9% of it.
+    assert!(near(state_tax(&rules, "ny", &inc), 0.109 * 29_992_000.0));
+}
+
+#[test]
+fn new_york_from_2027_uses_the_lower_rates_and_the_2027_supplemental_figures() {
+    let rules = single_ann();
+    let inc = income(&[("ann", Character::Earnings, 108_000.0)]);
+    let ny = tax_in(&rules, "ny", 2027, 1.0, &inc).total - tax_in(&rules, "tx", 2027, 1.0, &inc).total;
+    // §17.5 [S68 (d-6)]: A = 108,000, T = 100,000. The statute's 2027 bases are $323, $461, $572 and
+    // $4,110 (each built from the one before, rounded); 5.8% applies over $80,650:
+    // 4,110 + 5.8% × 19,350 = 5,232.30. Supplemental: row 1, 568 × 350 ÷ 50,000 = 3.976.
+    assert!(near(ny, 5_232.30 + 3.976), "{ny}");
+}
+
+#[test]
+fn new_york_leaves_out_20000_of_each_persons_pension_from_59_and_a_half() {
+    let old = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    let young = single_ann();
+    let inc = income(&[("ann", Character::PensionTaxable, 50_000.0)]);
+    // §17.5 [S69 §612(c)(3-a)]: NY AGI 50,000 − 20,000 = 30,000; T = 30,000 − 8,000 = 22,000. Bases
+    // $332, $473 and $586 at 13,900; 586 + 5.4% × 8,100 = 1,023.40.
+    assert!(near(state_tax(&old, "ny", &inc), 1_023.40));
+    // Under 59½ nothing is left out: T = 42,000; 586 + 5.4% × 28,100 = 2,103.40.
+    assert!(near(state_tax(&young, "ny", &inc), 2_103.40));
+}
+
+#[test]
+fn new_york_applies_the_exclusion_to_each_spouse_separately() {
+    let two = [person("ann", (1960, 6, 15)), person("ben", (1961, 2, 3))];
+    let rules = rules_with(&two, json!({ "filing_status": "married_filing_jointly" }), &[]);
+    let one_each =
+        income(&[("ann", Character::PensionTaxable, 20_000.0), ("ben", Character::PensionTaxable, 20_000.0)]);
+    let all_ann = income(&[("ann", Character::PensionTaxable, 40_000.0)]);
+    // §17.5: neither spouse can use the other's unused part, so $40,000 earned by one is excluded to
+    // $20,000 only, and the same total split in two is excluded in full (T = 0, no tax).
+    assert!(state_tax(&rules, "ny", &one_each).abs() < 1e-9);
+    assert!(state_tax(&rules, "ny", &all_ann) > 0.0);
+}
+
+#[test]
+fn new_york_subtracts_a_government_pension_in_full_when_the_person_says_they_receive_one() {
+    let with_flag =
+        rules_with(&[person("ann", (1960, 6, 15))], single(), &[(0, json!({ "government_pension": true }))]);
+    let without = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    let inc = income(&[("ann", Character::DefinedBenefit, 30_000.0)]);
+    // §17.5 [S69 §612(c)(3)]: all of it is subtracted, so there is no New York tax.
+    assert!(state_tax(&with_flag, "ny", &inc).abs() < 1e-9);
+    // Without the fact it is a private pension: 30,000 − 20,000 − 8,000 = 2,000 at 3.9%.
+    assert!(near(state_tax(&without, "ny", &inc), 78.0));
+}
+
+#[test]
+fn new_york_counts_a_roth_conversion_after_59_and_a_half_toward_the_exclusion() {
+    let rules = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    // A conversion is `PensionTaxable` (us.md §5.4), the same as a withdrawal (§9 Q56).
+    let converted = income(&[("ann", Character::PensionTaxable, 28_000.0)]);
+    assert!(state_tax(&rules, "ny", &converted).abs() < 1e-9, "20,000 left out, 8,000 of standard deduction");
+}
+
+#[test]
+fn washington_taxes_gains_above_the_deduction_and_nothing_else() {
+    let rules = single_ann();
+    let wages = income(&[("ann", Character::Earnings, 100_000.0), ("ann", Character::PensionTaxable, 50_000.0)]);
+    assert!(state_tax(&rules, "wa", &wages).abs() < 1e-9, "§17.3.1: no tax on wages or retirement income");
+    // §17.3.1 [S80 RCW 82.87.040; S81]: 7% × (400,000 − 290,000).
+    let gains = income(&[("ann", Character::RealisedGain, 400_000.0)]);
+    assert!(near(state_tax(&rules, "wa", &gains), 7_700.0));
+    // Over $1,000,000: 7% × (1,200,000 − 290,000) = 63,700, plus 2.9% × 200,000 = 5,800.
+    let large = income(&[("ann", Character::RealisedGain, 1_200_000.0)]);
+    assert!(near(state_tax(&rules, "wa", &large), 69_500.0));
+    // A sale of property is not taxed (RCW 82.87.050).
+    let home = income(&[("ann", Character::PropertyGain, 400_000.0)]);
+    assert!(state_tax(&rules, "wa", &home).abs() < 1e-9);
+}
+
+#[test]
+fn spouses_share_one_washington_deduction_where_two_single_filers_each_have_one() {
+    let two = [person("ann", (1980, 6, 15)), person("ben", (1981, 2, 3))];
+    let married = rules_with(&two, json!({ "filing_status": "married_filing_jointly" }), &[]);
+    let apart = rules_with(&two, json!({ "filing_status": "single" }), &[]);
+    let inc = income(&[("ann", Character::RealisedGain, 300_000.0), ("ben", Character::RealisedGain, 300_000.0)]);
+    // §17.3.1 [S80 RCW 82.87.060]: together 7% × (600,000 − 290,000) = 21,700.
+    assert!(near(state_tax(&married, "wa", &inc), 21_700.0));
+    // Apart, each: 7% × (300,000 − 290,000) = 700.
+    assert!(near(state_tax(&apart, "wa", &inc), 1_400.0));
+}
+
+#[test]
+fn a_state_on_the_users_rate_charges_it_on_agi_less_taxable_social_security() {
+    let pack = json!({ "filing_status": "single", "state_income_tax_rate": 0.04 });
+    let rules = rules_with(&[person("ann", (1960, 6, 15))], pack, &[]);
+    let pension = income(&[("ann", Character::PensionTaxable, 60_000.0)]);
+    // §17.9, §9 Q33: 4% × 60,000.
+    assert!(near(state_tax(&rules, "oh", &pension), 2_400.0));
+    // Social Security does not raise the base.
+    let with_benefits =
+        income(&[("ann", Character::PensionTaxable, 60_000.0), ("ann", Character::StatePension, 30_000.0)]);
+    assert!(near(state_tax(&rules, "other", &with_benefits), 2_400.0));
+    let result = tax_in(&rules, "oh", 2026, 1.0, &pension);
+    assert!(line(&result, "State tax at the rate you entered").is_some());
+}
+
+#[test]
+fn a_state_on_the_users_rate_with_no_rate_entered_charges_nothing_and_says_so() {
+    let rules = single_ann();
+    let inc = income(&[("ann", Character::PensionTaxable, 60_000.0)]);
+    assert!(state_tax(&rules, "oh", &inc).abs() < 1e-9);
+    let codes = |rules: &UsRules| rules.entitlement_streams().warnings.into_iter().map(|w| w.code).collect::<Vec<_>>();
+    // The household starts in `ca`: no user rate is in play and nothing is said about one.
+    assert!(!codes(&rules).contains(&STATE_RATE_USER_ENTERED));
+
+    let mut h = household(&[person("ann", (1980, 6, 15))], Some("oh"), Vec::new(), single());
+    let codes_oh = codes(&rules_for_household(&h));
+    assert!(codes_oh.contains(&STATE_RATE_USER_ENTERED) && codes_oh.contains(&STATE_RATE_NOT_ENTERED), "{codes_oh:?}");
+    assert!(!codes_oh.contains(&STATE_RATE_SHARED));
+
+    h.scenarios[0].pack = PackData(json!({ "filing_status": "single", "state_income_tax_rate": 0.03 }));
+    let codes_rate = codes(&rules_for_household(&h));
+    assert!(codes_rate.contains(&STATE_RATE_USER_ENTERED) && !codes_rate.contains(&STATE_RATE_NOT_ENTERED));
+}
+
+fn rules_for_household(h: &retirecraft_core::model::household::Household) -> UsRules {
+    rules(&plan(h))
+}
+
+#[test]
+fn a_move_to_a_second_state_on_the_users_rate_says_one_rate_is_used_for_both() {
+    let mut h = household(&[person("ann", (1980, 6, 15))], Some("oh"), Vec::new(), single());
+    h.scenarios[0].moves =
+        serde_json::from_value(json!([{ "from": { "Date": { "year": 2030, "month": 1 } }, "region": "other" }]))
+            .unwrap();
+    let codes: Vec<_> = rules_for_household(&h).entitlement_streams().warnings.into_iter().map(|w| w.code).collect();
+    assert!(codes.contains(&STATE_RATE_SHARED), "{codes:?}");
+}
+
+#[test]
+fn a_state_whose_tax_is_still_to_come_is_named_in_a_warning_even_after_a_move() {
+    let mut h = household(&[person("ann", (1980, 6, 15))], Some("ca"), Vec::new(), single());
+    h.scenarios[0].moves =
+        serde_json::from_value(json!([{ "from": { "Date": { "year": 2030, "month": 1 } }, "region": "pa" }])).unwrap();
+    let warnings = rules_for_household(&h).entitlement_streams().warnings;
+    let found = warnings.iter().find(|w| w.code == STATE_TAX_NOT_COMPUTED);
+    assert!(found.is_some_and(|w| w.data["states"] == json!(["pa"])), "{warnings:?}");
+    // California and the no-tax states are computed, so a plan in them raises nothing of the kind.
+    let calm = household(&[person("ann", (1980, 6, 15))], Some("ca"), Vec::new(), single());
+    let calm = rules_for_household(&calm).entitlement_streams().warnings;
+    assert!(calm.iter().all(|w| w.code != STATE_TAX_NOT_COMPUTED));
+}
+
+#[test]
+fn a_code_the_pack_does_not_list_is_not_computed_and_never_taxed_at_the_users_rate() {
+    use retirecraft_juris_us::state::Treatment;
+    // us.md §17.2, rule 15: `prepare` refuses an unlisted region, and a period that still reached
+    // the tax with one adds no state tax and no line, rather than charging the user's rate.
+    assert_eq!(Treatment::of("zz"), Treatment::NotYet);
+    let pack = json!({ "filing_status": "single", "state_income_tax_rate": 0.04 });
+    let rules = rules_with(&[person("ann", (1980, 6, 15))], pack, &[]);
+    let inc = income(&[("ann", Character::PensionTaxable, 60_000.0)]);
+    assert!(state_tax(&rules, "zz", &inc).abs() < 1e-9);
+    let h = household(&[person("ann", (1980, 6, 15))], Some("zz"), Vec::new(), single());
+    assert!(
+        retirecraft_juris_us::UsPack::new()
+            .validate(&plan(&h), &crate::support::figures())
+            .iter()
+            .any(|i| i.code == "us.unknown_region")
+    );
+}
+
+#[test]
+fn a_stub_year_scales_the_state_deduction_and_bands_with_the_federal_ones() {
+    let mut h = household(&[person("ann", (1980, 6, 15))], Some("ca"), Vec::new(), single());
+    h.as_of = retirecraft_core::YearMonth { year: 2026, month: 7 };
+    let rules = rules_for_household(&h);
+    let half = income(&[("ann", Character::PensionTaxable, 50_000.0)]);
+    let stub = tax_in(&rules, "ca", 2026, 0.5, &half).total - tax_in(&rules, "tx", 2026, 0.5, &half).total;
+    // §3.8, §17.2: half a year's income is taxed as half of the year's tax on twice as much:
+    // 100,000 a year is 4,910.859, so 2,455.4295.
+    assert!(near(stub, 2_455.429_5), "{stub}");
+    assert!(rules.entitlement_streams().warnings.iter().any(|w| w.code == STUB_YEAR_PRORATED));
+}
+
+#[test]
+fn the_margin_counts_the_state_tax_and_the_next_edge_of_either() {
+    let rules = single_ann();
+    let inc = income(&[("ann", Character::PensionTaxable, 100_000.0)]);
+    let ca = tax_in(&rules, "ca", 2026, 1.0, &inc);
+    let tx = tax_in(&rules, "tx", 2026, 1.0, &inc);
+    let (with, without) = (ca.margins.get("ann"), tx.margins.get("ann"));
+    // §3.8 "Margins": federal taxable income is 100,000 − 16,100 = 83,900, in the 22% band, which
+    // ends at 105,700 (21,800 on); California's 9.3% band runs to 384,109, much further.
+    assert!(with.zip(without).is_some_and(|(w, wo)| near(w.marginal_rate, wo.marginal_rate + 0.093)), "{with:?}");
+    assert!(with.is_some_and(|w| w.next_threshold.is_some_and(|t| near(t, 21_800.0))), "{with:?}");
+}
+
+#[test]
+fn a_new_york_margin_sees_the_exclusion_end_and_the_state_band_edge() {
+    let rules = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    // §17.5: wages 30,000 and a pension of 10,000 at 66. New York leaves the pension out, up to
+    // 20,000, so the next 10,000 of pension income is taxed only federally, and New York's rate
+    // starts at that point.
+    let inc = income(&[("ann", Character::Earnings, 30_000.0), ("ann", Character::PensionTaxable, 10_000.0)]);
+    let ny = tax_in(&rules, "ny", 2026, 1.0, &inc);
+    let tx = tax_in(&rules, "tx", 2026, 1.0, &inc);
+    let (a, b) = (ny.margins.get("ann"), tx.margins.get("ann"));
+    assert!(a.zip(b).is_some_and(|(a, b)| near(a.marginal_rate, b.marginal_rate)), "{a:?} {b:?}");
+    assert!(a.is_some_and(|m| m.next_threshold.is_some_and(|t| near(t, 10_000.0))), "{a:?}");
+
+    // Past the cap: pension 40,000 at 66. Federal taxable income is 40,000 − 16,100 − 2,050 − 6,000 =
+    // 15,850, in the 12% band. NY AGI is 20,000, taxable income 12,000, in the 5.15% band that ends
+    // at 13,900: 1,900 on.
+    let inc = income(&[("ann", Character::PensionTaxable, 40_000.0)]);
+    let ny = tax_in(&rules, "ny", 2026, 1.0, &inc);
+    let m = ny.margins.get("ann");
+    assert!(m.is_some_and(|m| near(m.marginal_rate, 0.12 + 0.0515)), "{m:?}");
+    assert!(m.is_some_and(|m| m.next_threshold.is_some_and(|t| near(t, 1_900.0))), "{m:?}");
+}
+
+#[test]
+fn the_margin_with_state_tax_is_the_slope_of_the_tax_and_changes_at_the_threshold_it_names() {
+    // §3.8 "Margins": for incomes across California's and New York's edges, the marginal rate is the
+    // change in total tax for a small rise in pension income, and the threshold is where it changes.
+    let old = rules_with(&[person("ann", (1960, 6, 15))], single(), &[]);
+    let young = single_ann();
+    let cases = [
+        ("ca", &old, 5_000.0, 0.0),
+        ("ny", &old, 5_000.0, 0.0),
+        ("ca", &old, 25_000.0, 0.0),
+        ("ny", &old, 30_000.0, 20_000.0),
+        ("ca", &old, 60_000.0, 40_000.0),
+        ("ny", &old, 60_000.0, 40_000.0),
+        ("ca", &old, 120_000.0, 0.0),
+        ("ny", &old, 120_000.0, 0.0),
+        ("ca", &old, 300_000.0, 0.0),
+        ("ny", &old, 300_000.0, 0.0),
+        ("ny", &young, 5_000.0, 0.0),
+        ("ca", &young, 5_000.0, 0.0),
+        ("ca", &young, 20_000.0, 0.0),
+    ];
+    for (region, rules, pension, wages) in cases {
+        let total = |pension: f64| {
+            let inc = income(&[("ann", Character::PensionTaxable, pension), ("ann", Character::Earnings, wages)]);
+            tax_in(rules, region, 2026, 1.0, &inc)
+        };
+        let now = total(pension);
+        let Some(margin) = now.margins.get("ann").copied() else { panic!("no margin") };
+        let slope = |from: f64| (total(pension + from + 0.01).total - total(pension + from).total) / 0.01;
+        assert!((slope(0.0) - margin.marginal_rate).abs() < 1e-6, "{region} {pension} {wages}: {margin:?}");
+        if let Some(next) = margin.next_threshold {
+            // Just before the threshold the rate is the same; just after it is not.
+            assert!((slope(next - 0.5) - margin.marginal_rate).abs() < 1e-6, "{region} {pension}: before {next}");
+            assert!((slope(next + 0.5) - margin.marginal_rate).abs() > 1e-6, "{region} {pension}: after {next}");
+        }
+    }
+    // Where the state tax starts, which the margin must see. New York, 46, pension 5,000: the 8,000
+    // standard deduction is 3,000 on. California, 66, pension 25,000: taxable income is 19,100 and
+    // the schedule's tax, 114.56 + 2% × 7,644 = 267.44, is under the two credits of 158 until it
+    // reaches 316, 48.56 ÷ 2% = 2,428 on.
+    let at = |region: &str, rules: &UsRules, pension: f64| {
+        let inc = income(&[("ann", Character::PensionTaxable, pension)]);
+        tax_in(rules, region, 2026, 1.0, &inc).margins.get("ann").and_then(|m| m.next_threshold)
+    };
+    assert!(at("ny", &young, 5_000.0).is_some_and(|t| near(t, 3_000.0)));
+    assert!(at("ca", &old, 25_000.0).is_some_and(|t| near(t, 2_428.0)));
+}
+
+#[test]
+fn on_a_joint_return_each_spouse_has_their_own_margin() {
+    let two = [person("ann", (1980, 6, 15)), person("ben", (1960, 2, 3))];
+    let rules = rules_with(&two, json!({ "filing_status": "married_filing_jointly" }), &[]);
+    let inc = income(&[("ann", Character::Earnings, 60_000.0), ("ben", Character::PensionTaxable, 5_000.0)]);
+    let result = tax_in(&rules, "ny", 2026, 1.0, &inc);
+    // §17.5: Ben, 66, has all of his pension left out up to 20,000, so his next dollars face the
+    // federal rate only: joint AGI 65,000 less 32,200 + 1,650 + 6,000 leaves 25,150 in the 12% band.
+    // New York's own rate starts when his exclusion is full, 15,000 on.
+    let ben = result.margins.get("ben");
+    assert!(
+        ben.is_some_and(|m| near(m.marginal_rate, 0.12) && m.next_threshold.is_some_and(|t| near(t, 15_000.0))),
+        "{ben:?}"
+    );
+    // Ann's next dollar of income is taxed by New York too: NY AGI 60,000 less 16,050 is 43,950,
+    // in the 5.4% band.
+    let ann = result.margins.get("ann");
+    assert!(ann.is_some_and(|m| near(m.marginal_rate, 0.12 + 0.054)), "{ann:?}");
+}

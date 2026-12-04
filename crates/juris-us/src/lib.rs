@@ -6,8 +6,11 @@
 //! the scheduled changes, milestones and how later years are filled. Federal tax (#80, [`federal`])
 //! the account rules (#81, [`accounts`], [`contributions`]) and Social Security (#82,
 //! [`social_security`]), capital losses, the main-home exclusion and a stub year's year-to-date facts
-//! (#109, [`rules`]) build on it. State tax (#83) is still to come; until it lands, a projection
-//! says what it leaves out with a warning (rule 15; see [`rules`]).
+//! (#109, [`rules`]) build on it. State tax (#83, [`state`], [`state_figures`]) is in two parts: part 1
+//! holds the framework, the no-tax states, the user-entered rate, California, New York and
+//! Washington's capital gains tax; part 2 holds Pennsylvania, Illinois, Georgia, North Carolina, New
+//! Jersey and Virginia, whose tax a projection says it leaves out until it lands (rule 15; see
+//! [`rules`]).
 //!
 //! The tax year is the calendar year (us.md §1.1). Every `PackData` reader rejects unknown fields
 //! and reports each problem with a path (R2), through one reader driven by the schemas the pack
@@ -24,6 +27,8 @@ pub mod rules;
 pub mod schema;
 pub mod social_security;
 pub mod sources;
+pub mod state;
+pub mod state_figures;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -43,8 +48,8 @@ use retirecraft_core::{EventId, LiabilityId, YearMonth};
 pub use crate::figures::{PACK_ID, UsFigures, YearFigures};
 use crate::kinds::{
     ACTIVE_PARTICIPANT, CONTRIBUTION_BASIS, COVERAGE, DIVIDEND_YIELD, FAMILY, FILING_STATUS, HDHP_COVERAGE,
-    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, MARRIED_FILING_JOINTLY, NO_INCOME_TAX_STATES, PRIOR_WAGES_OVER_THRESHOLD,
-    PRIOR_YEAR_END_BALANCE, RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE, YEAR_TO_DATE,
+    HIGHER_LIMIT, HSA, IRA_RMD_KINDS, MARRIED_FILING_JOINTLY, PRIOR_WAGES_OVER_THRESHOLD, PRIOR_YEAR_END_BALANCE,
+    RMD_KINDS, ROTH_KINDS, SIMPLE_IRA, SOCIAL_SECURITY, TAXABLE, YEAR_TO_DATE,
 };
 use crate::rules::{
     AccountFacts, Coverage, Ledger, PersonFacts, PlanFacts, Planned, PlannedAmount, RunNotes, UsState, YearToDate,
@@ -228,6 +233,7 @@ impl UsPack {
                     retirement: p.policy.retirement,
                     age_59_half: milestones::age_59_half(birth),
                     death: birth.month_reaching_age(p.policy.life_expectancy_age),
+                    government_pension: person.as_ref().and_then(|f| f.flag(kinds::GOVERNMENT_PENSION)) == Some(true),
                 },
             );
         }
@@ -465,12 +471,28 @@ impl UsPack {
         // us.md §5.3, §9 Q12: a stub year's RMD is the whole year's, less the distributions the
         // year-to-date facts record.
         notes.stub_rmd_due = notes.stub_fraction.is_some() && rmd_due_first_year && facts.year_to_date.is_none();
-        notes.state_tax = plan
-            .jurisdiction
-            .region
-            .iter()
-            .chain(plan.moves.iter().map(|m| &m.region))
-            .any(|r| !NO_INCOME_TAX_STATES.contains(&r.as_str()));
+        // us.md §17.2: every state the household lives in, at the start and after each move.
+        let regions: Vec<&str> =
+            plan.jurisdiction.region.iter().chain(plan.moves.iter().map(|m| &m.region)).map(String::as_str).collect();
+        let named = |wanted: &[&str]| {
+            let mut found: Vec<String> = Vec::new();
+            for region in &regions {
+                if wanted.contains(region) && !found.iter().any(|f| f == region) {
+                    found.push((*region).to_owned());
+                }
+            }
+            found
+        };
+        notes.state_not_computed = named(
+            &regions
+                .iter()
+                .copied()
+                .filter(|r| state::Treatment::of(r) == state::Treatment::NotYet)
+                .collect::<Vec<_>>(),
+        );
+        notes.user_rate_states = named(state::USER_RATE_STATES);
+        notes.regions = regions.iter().map(|r| (*r).to_owned()).collect();
+        notes.state_rate = scenario.as_ref().and_then(|s| s.number(kinds::STATE_INCOME_TAX_RATE));
 
         issues.extend(problems);
         if issues.is_empty() { Ok(Checked { filing, people, initial, notes, facts }) } else { Err(issues) }

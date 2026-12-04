@@ -108,6 +108,101 @@ pub fn s59(section: &str) -> Citation {
     cite("42 U.S.C. §426 (S59)", section, "https://www.law.cornell.edu/uscode/text/42/426", PART_2_READ)
 }
 
+/// S65: California FTB, the 2026 California tax rate schedules.
+pub fn s65(section: &str) -> Citation {
+    cite(
+        "California FTB, 2026 California Tax Rate Schedules (S65)",
+        section,
+        "https://www.ftb.ca.gov/forms/2026/2026-540-tax-rate-schedules.pdf",
+        PART_2_READ,
+    )
+}
+
+/// S66: California FTB, Tax News October 2026, "2026 Indexing".
+pub fn s66(section: &str) -> Citation {
+    cite(
+        "California FTB, Tax News October 2026 (S66)",
+        section,
+        "https://www.ftb.ca.gov/about-ftb/newsroom/tax-news/2026/10.html",
+        PART_2_READ,
+    )
+}
+
+/// S67: California FTB, the 2025 Form 540 booklet.
+pub fn s67(section: &str) -> Citation {
+    cite(
+        "California FTB, 2025 Form 540 booklet (S67)",
+        section,
+        "https://www.ftb.ca.gov/forms/2025/2025-540-booklet.pdf",
+        PART_2_READ,
+    )
+}
+
+/// S68: New York Tax Law section 601, the rate tables and the supplemental tax.
+pub fn s68(section: &str) -> Citation {
+    cite(
+        "New York Tax Law §601 (S68)",
+        section,
+        "https://legislation.nysenate.gov/pdf/laws/TAX601",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S69: New York Tax Law section 612, New York adjusted gross income.
+pub fn s69(section: &str) -> Citation {
+    cite(
+        "New York Tax Law §612 (S69)",
+        section,
+        "https://legislation.nysenate.gov/pdf/laws/TAX612",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S70: New York IT-201-I (2025), the instructions for Form IT-201.
+pub fn s70(section: &str) -> Citation {
+    cite(
+        "New York IT-201-I, 2025 instructions (S70)",
+        section,
+        "https://www.tax.ny.gov/pdf/current_forms/it/it201i.pdf",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S80: Revised Code of Washington chapter 82.87, the capital gains excise tax.
+pub fn s80(section: &str) -> Citation {
+    cite("RCW 82.87 (S80)", section, "https://app.leg.wa.gov/RCW/default.aspx?cite=82.87.040", PART_2_READ)
+}
+
+/// S81: Washington DOR, "Do you owe capital gains tax?".
+pub fn s81(section: &str) -> Citation {
+    cite(
+        "Washington DOR, Do you owe capital gains tax? (S81)",
+        section,
+        "https://dor.wa.gov/taxes-rates/other-taxes/capital-gains-tax/do-you-owe-capital-gains-tax",
+        PART_2_READ,
+    )
+}
+
+/// S89: New York Laws of 2025 chapter 59, Part B.
+pub fn s89(section: &str) -> Citation {
+    cite(
+        "New York Laws of 2025 ch. 59 (S89)",
+        section,
+        "https://legislation.nysenate.gov/pdf/bills/2025/S3009C",
+        STATE_RESEARCH_READ,
+    )
+}
+
+/// S90: New York Tax Law section 614, the standard deduction.
+pub fn s90(section: &str) -> Citation {
+    cite(
+        "New York Tax Law §614 (S90)",
+        section,
+        "https://legislation.nysenate.gov/pdf/laws/TAX614",
+        STATE_RESEARCH_READ,
+    )
+}
+
 /// S121: the New Jersey Division of Taxation's 2025 NJ-1040 instructions, read 2026-12-03 (#73).
 pub fn s121(section: &str) -> Citation {
     cite(

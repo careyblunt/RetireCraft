@@ -6,7 +6,8 @@ use retirecraft_ops::project::Output;
 use retirecraft_ops::{Session, call};
 use serde_json::json;
 
-/// An invented household: one person in California with a traditional IRA, filing single.
+/// An invented household: one person in Pennsylvania, whose state tax is part 2 of #83 and still a stub,
+/// with a traditional IRA, filing single.
 fn household() -> Household {
     let assumptions = json!({
         "inflation": 0.025,
@@ -38,7 +39,7 @@ fn household() -> Household {
     });
     serde_json::from_value(json!({
         "schema_version": 1, "id": "us-test", "name": "Test household", "sample": false,
-        "jurisdiction": { "pack": "us", "region": "ca" }, "currency": "USD", "as_of": { "year": 2026, "month": 1 },
+        "jurisdiction": { "pack": "us", "region": "pa" }, "currency": "USD", "as_of": { "year": 2026, "month": 1 },
         "people": [{ "id": "ann", "name": "Ann", "birth": { "year": 1961, "month": 5, "day": 20 }, "pack": {} }],
         "dependants": [], "accounts": [ira], "liabilities": [], "properties": [], "events": [], "entitlements": [],
         "sources": [], "scenarios": [scenario],
@@ -47,7 +48,7 @@ fn household() -> Household {
 }
 
 #[test]
-fn a_us_household_projects_with_federal_tax_and_says_state_tax_is_not_computed_yet() {
+fn a_us_household_projects_with_federal_tax_and_names_a_state_whose_tax_is_not_computed_yet() {
     let session = Session::without_store();
     session.hold(household()).unwrap();
     let args = json!({ "household": "us-test", "scenario": "base", "method": "deterministic" });

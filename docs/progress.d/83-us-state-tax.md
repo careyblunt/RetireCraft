@@ -1,0 +1,1 @@
+- US pack: state income tax, part 1 (#83): the state line, moves between states, the no-tax states, Washington's capital gains tax, the user-entered rate, California and New York.
