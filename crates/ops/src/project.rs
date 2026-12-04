@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use crate::error::OpError;
 use crate::packs::{self, pack};
 use crate::session::Session;
+use crate::warning::OpWarning;
 /// How a pack fills the tax years after its last known one (§6.4): `indexed` or `held`. It comes from the figures
 /// timeline the run used (#57).
 pub use retirecraft_core::LaterYears;
@@ -428,6 +429,16 @@ pub fn run(session: &Session, args: &Args) -> Result<Output, OpError> {
 /// Runs the operation, adding each finished Monte Carlo path to `control`'s progress and stopping when it is
 /// cancelled.
 pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Output, OpError> {
+    run_warned(session, args, control).map(|(out, _)| out)
+}
+
+/// As [`run_with`], also giving the figures' and the run's warnings in the shape of every other ops result
+/// ([`OpWarning`]), with each period by its index; `what_if` gives them so.
+pub(crate) fn run_warned(
+    session: &Session,
+    args: &Args,
+    control: Option<&RunControl>,
+) -> Result<(Output, Vec<OpWarning>), OpError> {
     check(args)?;
     let household = session.household(&args.household)?;
     let mut scenario = household.scenarios.iter().find(|s| s.id == args.scenario).cloned().ok_or_else(|| {
@@ -492,7 +503,8 @@ pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) ->
     if let Some(mc) = &mut out.monte_carlo {
         mc.spending_rule = !matches!(scenario.spending_rule, SpendingRule::None);
     }
-    Ok(out)
+    let warnings = figure_warnings.iter().chain(&projection.warnings).map(OpWarning::from).collect();
+    Ok((out, warnings))
 }
 
 /// The Monte Carlo result in the output's money, rounded once (P8). Its periods are the deterministic path's, so

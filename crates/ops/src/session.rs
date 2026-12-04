@@ -280,6 +280,22 @@ impl Session {
         Ok(())
     }
 
+    /// A session of its own, for changes that are never kept (`what_if`): the same data root, the figures this
+    /// session reads now (its unsaved changes included), and `household` held. Its edits go through
+    /// [`Session::edit`], with every check, and nothing it does reaches this session, its journal or a file.
+    pub(crate) fn scratch(&self, household: Household) -> Session {
+        let mut state = State { figures: self.lock().figures.clone(), ..State::default() };
+        let version = state.next_version();
+        state.open.insert(household.id.clone(), Open { household, base: None, held: true, version, saved: version });
+        Session {
+            inner: Arc::new(Inner {
+                store: self.inner.store.clone(),
+                writer: Mutex::default(),
+                state: Mutex::new(state),
+            }),
+        }
+    }
+
     /// Whether any open household has changes that are not saved.
     pub fn is_dirty(&self) -> bool {
         let state = self.lock();
