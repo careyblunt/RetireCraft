@@ -17,7 +17,7 @@
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, scenario_names, stamp,
-    warning_text,
+    warning_context, warning_text,
 };
 use super::compare::{CompareAsk, Landed, RESULTS, is_share, result_name};
 use super::data::{
@@ -27,7 +27,7 @@ use super::data::{
 };
 use crate::format::{decimal, money, month_text, percent, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
-use crate::sentences::{Raised, sentence};
+use crate::sentences::{Context, Raised, sentence};
 use crate::shell::results::{Month, read};
 use crate::shell::{Intent, ShellModel};
 use retirecraft_money::Style;
@@ -257,8 +257,9 @@ impl ScenariosModel {
                             self.moves_placed.entry(index).or_insert(entry.when);
                         }
                     }
-                    self.moves_warnings =
-                        timeline.warnings.iter().filter(|w| w.code.starts_with("move")).map(warning_text).collect();
+                    let context = warning_context(Some(&reading));
+                    let moves = timeline.warnings.iter().filter(|w| w.code.starts_with("move"));
+                    self.moves_warnings = moves.map(|w| warning_text(w, &context)).collect();
                 }
                 Err(error) => self.moves_warnings.push(trf(
                     "The moves could not be placed on the timeline: {message} ({code})",
@@ -484,6 +485,7 @@ impl ScenariosModel {
         let items: Vec<Option<&ScenarioItem>> =
             result.scenarios.iter().map(|r| household.scenarios.iter().find(|s| s.id == r.scenario.id)).collect();
         let assumptions = assumption_lines(household, &items, &first);
+        let context = Context { currency: Some(currency.clone()), ..Context::of_household(household) };
         let warnings = result
             .warnings
             .iter()
@@ -495,8 +497,7 @@ impl ScenariosModel {
                     .and_then(serde_json::Value::as_str)
                     .map(|id| household.scenarios.iter().find(|s| s.id == id).map_or(id, |s| s.name.as_str()));
                 let data = w.data.clone().unwrap_or(serde_json::Value::Null);
-                let raised =
-                    Raised { code: &w.code, data: &data, account: w.account.as_deref(), currency: Some(&currency) };
+                let raised = Raised { code: &w.code, data: &data, account: w.account.as_deref(), context: &context };
                 let message = sentence(&raised).unwrap_or_else(|| tr_text(&w.message));
                 let text = trf("{message} ({code})", &[("message", &message), ("code", &w.code)]);
                 match scenario {
@@ -575,7 +576,8 @@ impl ScenariosModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.reading.as_ref());
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 true

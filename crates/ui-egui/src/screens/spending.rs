@@ -9,7 +9,7 @@
 //! value is made up (rule 15). The rule is one the user sets; the screen never suggests one (R17, §7.9).
 
 use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, stamp};
-use super::common::{scenario_names, warning_text};
+use super::common::{scenario_names, warning_context, warning_text};
 use super::data::{
     Boundary, Growth, GuardrailMeasureItem, IncomeCharacter, PersonRow, PutStream, RemovalPreview, RemoveStream,
     RestoreItem, ScenarioItem, SetSpendingRule, SpendingClass, SpendingRuleItem, StreamDirection, StreamItem,
@@ -537,7 +537,8 @@ impl SpendingModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.reading.as_ref());
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 true

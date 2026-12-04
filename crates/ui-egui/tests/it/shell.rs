@@ -12,6 +12,7 @@ use retirecraft_ops::{Session, edit, figures, history, project, sample, scenario
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::projection::read_what_if;
+use retirecraft_ui::sentences::Context;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, read};
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
@@ -165,13 +166,13 @@ fn warnings_group_issues_first_then_by_tax_year_person_and_account() {
     );
     for (_, warnings) in store.groups() {
         for warning in warnings {
-            let text = warning.text(None);
+            let text = warning.text(&Context::default());
             assert!(text.contains(&warning.code), "the code is shown: {text}");
             assert!(!warning.issue || text.contains("Too old"), "an Issue shows its message: {text}");
             assert!(warning.issue || text.contains("1200"), "a warning shows its data: {text}");
         }
     }
-    let bare = ShellWarning::issue("stopped", "", "").text(None);
+    let bare = ShellWarning::issue("stopped", "", "").text(&Context::default());
     assert!(bare.contains("stopped") && !bare.trim_end().ends_with(':'), "no empty data part: {bare}");
     assert_eq!(store.put("one run", run), 0, "the same warnings again are none new");
     assert_eq!(store.count(), 6);

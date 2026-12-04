@@ -7,7 +7,16 @@
 //! `Value::Null` (no data), or that `issue_warning` wraps (an Issue's code, path and message). A new UK warning raised
 //! this way is found without a list to keep.
 
-use retirecraft_ui::sentences::{Arg, Raised, SENTENCES, sentence};
+use retirecraft_money::Style;
+use retirecraft_ops::households::GET_HOUSEHOLD;
+use retirecraft_ops::pack_lists::LIST_TARGETS;
+use retirecraft_ops::project::{self, Output};
+use retirecraft_ops::{Session, sample};
+use retirecraft_ui::format::money;
+use retirecraft_ui::screens::data::{HouseholdResult, TargetsResult};
+use retirecraft_ui::sentences::{Arg, Context, Raised, SENTENCES, sentence};
+use retirecraft_ui::shell::results::read;
+use retirecraft_ui::shell::warnings::ShellWarning;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -185,11 +194,15 @@ fn placeholders(english: &str) -> BTreeSet<String> {
     english.split('{').skip(1).filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_owned())).collect()
 }
 
+/// How many UK warning codes the scan found when it was last checked. Raise it when the pack raises a new one; a scan
+/// that finds fewer has lost some.
+const UK_CODES_FOUND: usize = 32;
+
 #[test]
 fn every_uk_warning_code_has_a_sentence() {
     let codes: BTreeSet<String> =
         sites("juris-uk").into_iter().map(|site| site.code).filter(|code| code.starts_with("uk.")).collect();
-    assert!(codes.len() > 10, "the scan finds the UK pack's warnings: {codes:?}");
+    assert!(codes.len() >= UK_CODES_FOUND, "the scan finds every UK warning it found before: {codes:?}");
     let missing: Vec<&String> = codes.iter().filter(|code| !SENTENCES.iter().any(|s| s.code == *code)).collect();
     assert!(missing.is_empty(), "UK warning codes with no sentence: {missing:?}");
 }
@@ -202,6 +215,18 @@ fn every_argument_a_sentence_uses_is_in_its_codes_data() {
             by_code.entry(site.code.clone()).or_default().push(site);
         }
     }
+    // Every string literal of those sources: a code the scan can't place, raised through a constant or a helper, is
+    // still one of them.
+    let mut literals_seen = BTreeSet::new();
+    for name in ["core", "juris-uk", "juris-us", "juris-test"] {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name).join("src");
+        let mut files = Vec::new();
+        rust_files(&dir, &mut files);
+        for file in files {
+            let source: Vec<char> = std::fs::read_to_string(&file).unwrap_or_default().chars().collect();
+            literals_seen.extend(literals(&source).into_iter().map(|(text, _, _)| text));
+        }
+    }
     let mut wrong = Vec::new();
     for entry in SENTENCES {
         let named: BTreeSet<String> = entry.args.iter().map(|(name, _)| (*name).to_owned()).collect();
@@ -209,6 +234,9 @@ fn every_argument_a_sentence_uses_is_in_its_codes_data() {
             wrong.push(format!("{}: the English and the arguments name different things", entry.code));
         }
         let found = by_code.get(entry.code).map(Vec::as_slice).unwrap_or_default();
+        if !literals_seen.contains(entry.code) {
+            wrong.push(format!("{}: neither the core nor a pack has this code", entry.code));
+        }
         if entry.code.starts_with("uk.") && found.is_empty() {
             wrong.push(format!("{}: no UK warning has this code", entry.code));
         }
@@ -229,17 +257,16 @@ fn every_argument_a_sentence_uses_is_in_its_codes_data() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// Data of the shape each of `args` takes, with the values `when` asks for.
+/// Data of the shape each of `args` takes, with the values `when` asks for: a list where it asks for several.
 fn data_for(args: &[(&str, Arg)], when: &[(&str, &str)]) -> Value {
     let mut data = Map::new();
     for (name, arg) in args {
         let value = match arg {
-            Arg::Money | Arg::Number => json!(1234.5),
+            Arg::Money | Arg::Exact => json!(1234.5),
             Arg::Count => json!(3),
             Arg::Year => json!(2030),
             Arg::Month => json!({ "year": 2030, "month": 4 }),
-            Arg::Text | Arg::Message => json!("words"),
-            Arg::List => json!(["one", "two"]),
+            Arg::Text | Arg::Message | Arg::Name | Arg::Target => json!("item"),
             Arg::Account => continue,
         };
         data.insert((*name).to_owned(), value);
@@ -248,18 +275,32 @@ fn data_for(args: &[(&str, Arg)], when: &[(&str, &str)]) -> Value {
         let value = match *value {
             "true" => json!(true),
             "false" => json!(false),
-            text => json!(text),
+            text => match data.get(*name) {
+                Some(Value::String(first)) => json!([first, text]),
+                _ => json!(text),
+            },
         };
         data.insert((*name).to_owned(), value);
     }
     Value::Object(data)
 }
 
+/// A context that names everything [`data_for`] gives.
+fn named() -> Context {
+    Context {
+        currency: Some("GBP".to_owned()),
+        tax_years: [(2030, "the 2030 tax year".to_owned())].into(),
+        names: [("item", "Item"), ("pot", "Pot")].map(|(id, name)| (id.to_owned(), name.to_owned())).into(),
+        targets: [("item".to_owned(), "Target".to_owned())].into(),
+    }
+}
+
 #[test]
 fn a_sentence_fills_every_argument_and_one_short_of_an_argument_is_not_used() {
+    let context = named();
     for entry in SENTENCES {
         let data = data_for(entry.args, entry.when);
-        let raised = Raised { code: entry.code, data: &data, account: Some("pot"), currency: Some("GBP") };
+        let raised = Raised { code: entry.code, data: &data, account: Some("pot"), context: &context };
         let text = sentence(&raised).unwrap_or_default();
         assert!(!text.is_empty() && !text.contains('{'), "{}: every argument filled: {text}", entry.code);
         if let Some((name, _)) = entry.args.iter().find(|(_, arg)| *arg != Arg::Account) {
@@ -269,4 +310,86 @@ fn a_sentence_fills_every_argument_and_one_short_of_an_argument_is_not_used() {
             assert_eq!(sentence(&raised), None, "{}: no sentence without `{name}`", entry.code);
         }
     }
+}
+
+/// The households to run: the UK test household and the built-in UK and flat samples, each in a session of its own.
+fn households() -> Vec<(Session, String)> {
+    let mut out = vec![(crate::uk::session(None), crate::uk::ID.to_owned())];
+    for s in sample::SAMPLES.iter().filter(|s| s.pack == "uk" || s.pack == "flat") {
+        let session = Session::without_store();
+        let held = s.household().and_then(|h| session.hold(h));
+        assert!(held.is_ok(), "{}: {held:?}", s.id);
+        out.push((session, s.id.to_owned()));
+    }
+    out
+}
+
+#[test]
+fn every_warning_a_run_of_the_uk_and_flat_households_raises_has_a_sentence() {
+    // Real data, not the shapes the scan reads: each warning's own values, `when` fields and names.
+    let (mut raised, mut missing) = (0, Vec::new());
+    for (session, id) in households() {
+        let household = retirecraft_ops::call(&session, GET_HOUSEHOLD, json!({ "household": id }))
+            .and_then(read::<HouseholdResult>)
+            .map(|r| r.household);
+        assert!(household.is_ok(), "{id}: {household:?}");
+        let Ok(household) = household else { continue };
+        for scenario in &household.scenarios {
+            let of = json!({ "household": id, "scenario": scenario.id });
+            let output = retirecraft_ops::call(&session, project::NAME, of.clone()).and_then(read::<Output>);
+            assert!(output.is_ok(), "{id}/{}: {output:?}", scenario.id);
+            let Ok(output) = output else { continue };
+            let mut context = Context::of_output(&output);
+            context.add_names(&household);
+            if let Ok(listed) = retirecraft_ops::call(&session, LIST_TARGETS, of).and_then(read::<TargetsResult>) {
+                context.add_targets(&listed.targets);
+            }
+            for w in &output.warnings {
+                raised += 1;
+                let said = sentence(&Raised {
+                    code: &w.code,
+                    data: &w.data,
+                    account: w.account.as_deref(),
+                    context: &context,
+                });
+                if said.is_none() {
+                    missing.push(format!("{id}/{}: {} {}", scenario.id, w.code, w.data));
+                }
+            }
+        }
+    }
+    assert!(raised > 0, "the runs raise warnings to check");
+    assert!(missing.is_empty(), "warnings with no sentence: {missing:#?}");
+}
+
+#[test]
+fn the_panel_gives_the_sentence_then_where_it_applies_then_the_code() {
+    let warning = ShellWarning {
+        code: "uk.no_relief_after_75".to_owned(),
+        issue: false,
+        tax_year: Some((2030, "the 2030 tax year".to_owned())),
+        person: None,
+        account: Some("pot".to_owned()),
+        path: None,
+        data: json!({ "unrelieved": 1500.0 }),
+    };
+    let context = named();
+    let said = sentence(&Raised { code: &warning.code, data: &warning.data, account: None, context: &context });
+    let said = said.unwrap_or_default();
+    let text = warning.text(&context);
+    let (year, code) = (text.find("the 2030 tax year"), text.rfind(&warning.code));
+    assert!(!said.is_empty() && text.starts_with(&said), "the sentence first: {text}");
+    assert!(year.is_some_and(|y| y > said.len()) && code > year, "then where, then the code: {text}");
+}
+
+#[test]
+fn money_is_written_in_the_households_currency() {
+    let data = json!({ "unrelieved": 1500.0 });
+    let words = |context: &Context| {
+        sentence(&Raised { code: "uk.no_relief_after_75", data: &data, account: None, context }).unwrap_or_default()
+    };
+    let pounds = words(&named());
+    let none = words(&Context { currency: None, ..named() });
+    assert!(pounds.contains(&money("GBP", 1500.0, Style::NoMinor)), "{pounds}");
+    assert_ne!(pounds, none, "the currency changes how the amount is written");
 }

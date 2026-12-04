@@ -7,35 +7,41 @@
 //! is its translation key. No sentence advises, ranks or recommends (R17): each says what the run did and why.
 //!
 //! The English of each entry is a translation key (rule 16): the catalogues in `i18n/` key on it as on a `tr` literal,
-//! and the i18n scan counts it as one.
+//! and the i18n scan counts it as one. Names, tax years and targets come from a [`Context`] read through ops: a sentence
+//! never shows an id in their place, and one whose name is not known is not used.
 
 use crate::format::{decimal, integer, money, month_text};
 use crate::i18n::{tr, tr_text};
+use crate::screens::data::{HouseholdData, TargetData};
 use crate::shell::results::Month;
-use Arg::{Account, Count, List, Message, Money, Number, Text, Year};
+use Arg::{Account, Count, Exact, Message, Money, Name, Target, Text, Year};
 use retirecraft_money::Style;
+use retirecraft_ops::project::Output;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// How an argument of a sentence is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arg {
     /// An amount of money, in the household's currency.
     Money,
-    /// A number such as a figure, with decimals where it has them.
-    Number,
+    /// A number whose unit the data does not give, such as a figure: written in full, never rounded.
+    Exact,
     /// A whole number.
     Count,
-    /// A year, written without grouping.
+    /// A tax year, by the year it starts in: written as the pack labels it.
     Year,
-    /// A month, `{year, month}` or already written.
+    /// A month, `{year, month}` or `YYYY-MM`.
     Month,
-    /// A name or an id, as it is.
+    /// Text the data gives as it is to be shown, such as an id the plan names but does not have.
     Text,
-    /// A list of names, joined.
-    List,
+    /// The id of a person, account, property, debt or other item of the household: written as its name.
+    Name,
+    /// The id of a pack's target: written as its translated label.
+    Target,
     /// An English message, which is its own translation key.
     Message,
-    /// Not from the data: the id of the account the warning concerns.
+    /// Not from the data: the account the warning concerns, by its name.
     Account,
 }
 
@@ -45,7 +51,7 @@ pub struct Sentence {
     /// The warning code it is for.
     pub code: &'static str,
     /// Which of the code's warnings it is for: each data field named must have the value given (a boolean as `true`
-    /// or `false`). Empty for all of them.
+    /// or `false`; a list must hold it). Empty for all of them.
     pub when: &'static [(&'static str, &'static str)],
     /// The English, which is the translation key, with a `{name}` for each argument.
     pub english: &'static str,
@@ -80,13 +86,13 @@ pub const SENTENCES: &[Sentence] = &[
     warning_sentence("floor_released", "The balance this account keeps back was released to meet spending.", &[]),
     warning_sentence(
         "drawdown.target_missed",
-        "The drawdown phase {phase} could not reach its target {target}.",
-        &[("phase", Text), ("target", Text)],
+        "A drawdown phase could not reach its target, {target}.",
+        &[("target", Target)],
     ),
     warning_sentence(
         "drawdown.access_never_opens",
-        "A drawdown phase waits for {kind} accounts to open, and in this plan they never do.",
-        &[("kind", Text)],
+        "A drawdown phase waits for a kind of account to open, and in this plan it never does.",
+        &[],
     ),
     warning_sentence(
         "drawdown.phase_unresolved",
@@ -171,7 +177,8 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "surplus_ignores_payroll_tax",
-        "Surplus income is reinvested from before the first retirement, without allowing for payroll taxes on earnings.",
+        "Surplus income is reinvested from before the first retirement, but taxes taken from pay that the run does \
+         not work out are not allowed for.",
         &[],
     ),
     warning_sentence("surplus_unallocated", "Surplus income had no account to go into, so it was not reinvested.", &[]),
@@ -192,18 +199,18 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "lump_into_wrapper",
-        "A one-time contribution {contribution} into this account does not count against its limits or get relief.",
-        &[("contribution", Text)],
+        "A one-time contribution into this account does not count against its limits or get relief.",
+        &[],
     ),
     warning_sentence(
         "interest_only_balance_due",
         "The balance of the interest-only debt {debt} falls due at its end and is paid then.",
-        &[("debt", Text)],
+        &[("debt", Name)],
     ),
     warning_sentence(
         "on_death_unknown_kind",
-        "At a death this account was to become a {kind} account, a kind the plan's country does not have.",
-        &[("kind", Text)],
+        "At a death this account was to become a kind of account the plan's country does not have.",
+        &[],
     ),
     warning_sentence(
         "on_death_unknown_account",
@@ -270,8 +277,8 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "negative_income_part",
-        "The country pack gave a negative amount of {character} income, {amount}, which was left out.",
-        &[("character", Text), ("amount", Money)],
+        "The country pack gave a negative income amount, {amount}, which was left out.",
+        &[("amount", Money)],
     ),
     warning_sentence(
         "solve.penalty_unusable",
@@ -282,7 +289,7 @@ pub const SENTENCES: &[Sentence] = &[
     warning_sentence(
         "uk.state_pension_too_few_years",
         "This State Pension has {qualifying_years} qualifying years, fewer than the {minimum} needed for any new State \
-         Pension, so none is paid.",
+         Pension, so the new State Pension is nil; a protected payment entered is still paid.",
         &[("qualifying_years", Count), ("minimum", Count)],
     ),
     warning_sentence(
@@ -315,20 +322,34 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "uk.figures_revised",
-        "Your figure {figure} for tax year {tax_year} is {yours}. You changed it when the built-in figures were at \
-         revision {changed_from_revision}; they are now at revision {revision} and differ from yours.",
+        "Your value of the figure {figure} for tax year {tax_year} is {yours}. You changed it when the built-in figures \
+         were at revision {changed_from_revision}; they are now at revision {revision} and differ from yours.",
         &[
             ("figure", Text),
             ("tax_year", Year),
-            ("yours", Number),
+            ("yours", Exact),
             ("changed_from_revision", Count),
             ("revision", Count),
         ],
     ),
-    warning_sentence(
+    warning_sentence_when(
         "uk.gia_yield_not_entered",
-        "These yields were not entered for this account, so they are taken as nil: {not_entered}.",
-        &[("not_entered", List)],
+        &[("not_entered", "dividend_yield"), ("not_entered", "interest_yield")],
+        "No dividend yield or interest yield was entered for this account, so its dividends and interest are taken \
+         as nil.",
+        &[],
+    ),
+    warning_sentence_when(
+        "uk.gia_yield_not_entered",
+        &[("not_entered", "dividend_yield")],
+        "No dividend yield was entered for this account, so its dividends are taken as nil.",
+        &[],
+    ),
+    warning_sentence_when(
+        "uk.gia_yield_not_entered",
+        &[("not_entered", "interest_yield")],
+        "No interest yield was entered for this account, so its interest is taken as nil.",
+        &[],
     ),
     warning_sentence(
         "uk.property_basis_at_death_not_split",
@@ -381,7 +402,7 @@ pub const SENTENCES: &[Sentence] = &[
         "uk.nmpa_transition_unsettled",
         "The minimum pension age rises to 57 in {closes}. Funds already in drawdown before then are taken to keep \
          paying, which the law has not settled.",
-        &[("closes", Text)],
+        &[("closes", Arg::Month)],
     ),
     warning_sentence_when(
         "uk.lump_sum_allowance_reached",
@@ -398,7 +419,7 @@ pub const SENTENCES: &[Sentence] = &[
     warning_sentence(
         "uk.withdrawal_beyond_drawdown_fund",
         "{beyond} was withdrawn from this pension beyond the funds already in drawdown, before the minimum pension \
-         age; it was taxed as income, which the law would not allow.",
+         age, which the law would not allow; the run taxes it as income.",
         &[("beyond", Money)],
     ),
     warning_sentence(
@@ -414,14 +435,37 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "uk.relief_limit_exceeded",
-        "Contributions get tax relief up to {relievable} this tax year, with earnings of {earnings}; {unrelieved} \
-         above that was credited without relief.",
+        "Only {relievable} more could get tax relief this tax year, with earnings of {earnings}; {unrelieved} above \
+         that was credited without relief.",
         &[("relievable", Money), ("earnings", Money), ("unrelieved", Money)],
     ),
     warning_sentence(
         "uk.mpaa_triggered",
         "The money purchase annual allowance applies from {month}, after a pension was first taken flexibly.",
         &[("month", Arg::Month)],
+    ),
+    warning_sentence_when(
+        "uk.annual_allowance_exceeded",
+        &[("tapered", "true"), ("defined_benefit_inputs_ignored", "true")],
+        "Pension inputs of {inputs} are over the tapered annual allowance of {allowance} by {over_by}. Defined benefit \
+         pension inputs are not counted in this test. Unused allowance carried forward from earlier years is not \
+         modelled, so some of this may still be allowed.",
+        &[("inputs", Money), ("allowance", Money), ("over_by", Money)],
+    ),
+    warning_sentence_when(
+        "uk.annual_allowance_exceeded",
+        &[("defined_benefit_inputs_ignored", "true")],
+        "Pension inputs of {inputs} are over the annual allowance of {allowance} by {over_by}. Defined benefit pension \
+         inputs are not counted in this test. Unused allowance carried forward from earlier years is not modelled, so \
+         some of this may still be allowed.",
+        &[("inputs", Money), ("allowance", Money), ("over_by", Money)],
+    ),
+    warning_sentence_when(
+        "uk.annual_allowance_exceeded",
+        &[("tapered", "true")],
+        "Pension inputs of {inputs} are over the tapered annual allowance of {allowance} by {over_by}. Unused \
+         allowance carried forward from earlier years is not modelled, so some of this may still be allowed.",
+        &[("inputs", Money), ("allowance", Money), ("over_by", Money)],
     ),
     warning_sentence(
         "uk.annual_allowance_exceeded",
@@ -436,7 +480,7 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "uk.isa_subscription_limit_exceeded",
-        "{asked} was asked for this ISA and {accepted} fitted within this tax year's limits, so {refused} was \
+        "{asked} was to be paid into this ISA and {accepted} fitted within this tax year's limits, so {refused} was \
          refused.",
         &[("asked", Money), ("accepted", Money), ("refused", Money)],
     ),
@@ -445,14 +489,14 @@ pub const SENTENCES: &[Sentence] = &[
         &[("paused", "true")],
         "The target {target} is for a Scottish taxpayer and has no equivalent elsewhere in the UK, so it is paused \
          this tax year.",
-        &[("target", Text)],
+        &[("target", Target)],
     ),
     warning_sentence_when(
         "uk.scottish_target_outside_scotland",
         &[("paused", "false")],
         "The target {target} is for a Scottish taxpayer, so this tax year it is held at its equivalent elsewhere in \
          the UK, {held_at}.",
-        &[("target", Text), ("held_at", Text)],
+        &[("target", Target), ("held_at", Target)],
     ),
     warning_sentence(
         "uk.gia_basis_taken_as_nil",
@@ -463,12 +507,12 @@ pub const SENTENCES: &[Sentence] = &[
         "uk.isa_passed_as_additional_subscription",
         "The ISA savings of {from}, {additional_permitted_subscription}, passed to the survivor as an additional \
          permitted subscription.",
-        &[("from", Text), ("additional_permitted_subscription", Money)],
+        &[("from", Name), ("additional_permitted_subscription", Money)],
     ),
     warning_sentence(
         "uk.property_basis_taken_as_nil",
         "No cost basis was entered for {property}, so the whole of the proceeds less costs was taxed as gain.",
-        &[("property", Text)],
+        &[("property", Name)],
     ),
     warning_sentence(
         "uk.savings_allowance_reduced",
@@ -670,12 +714,12 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "us.figures_revised",
-        "Your figure {figure} for tax year {tax_year} is {yours}. You changed it when the built-in figures were at \
-         revision {changed_from_revision}; they are now at revision {revision} and differ from yours.",
+        "Your value of the figure {figure} for tax year {tax_year} is {yours}. You changed it when the built-in figures \
+         were at revision {changed_from_revision}; they are now at revision {revision} and differ from yours.",
         &[
             ("figure", Text),
             ("tax_year", Year),
-            ("yours", Number),
+            ("yours", Exact),
             ("changed_from_revision", Count),
             ("revision", Count),
         ],
@@ -689,17 +733,70 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "flat.figures_revised",
-        "Your figure {figure} for tax year {tax_year} is {yours}. You changed it when the built-in figures were at \
-         revision {changed_from_revision}; they are now at revision {revision} and differ from yours.",
+        "Your value of the figure {figure} for tax year {tax_year} is {yours}. You changed it when the built-in figures \
+         were at revision {changed_from_revision}; they are now at revision {revision} and differ from yours.",
         &[
             ("figure", Text),
             ("tax_year", Year),
-            ("yours", Number),
+            ("yours", Exact),
             ("changed_from_revision", Count),
             ("revision", Count),
         ],
     ),
 ];
+
+/// What the sentences need besides a warning's own data, all read through ops: the currency of the household's
+/// amounts, the pack's label of each tax year, the names of the household's items and the labels of the pack's
+/// targets. What it lacks, a sentence that needs it is not used for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Context {
+    /// The currency of the household's amounts.
+    pub currency: Option<String>,
+    /// The pack's label of each tax year, by the year it starts in.
+    pub tax_years: BTreeMap<i32, String>,
+    /// The name of each person, account, property, debt and other item, by its id.
+    pub names: BTreeMap<String, String>,
+    /// The English label (the catalogue key) of each of the pack's targets, by its id.
+    pub targets: BTreeMap<String, String>,
+}
+
+impl Context {
+    /// What a projection's result gives: the currency, the labels of its tax years and the people's names.
+    pub fn of_output(output: &Output) -> Self {
+        let periods = output.periods.iter().map(|p| (p.tax_year, p.label.clone()));
+        let figures = output.figures.years.iter().map(|y| (y.tax_year, y.label.clone()));
+        Context {
+            currency: Some(output.currency.clone()),
+            tax_years: periods.chain(figures).collect(),
+            names: output.people.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
+            targets: BTreeMap::new(),
+        }
+    }
+
+    /// What a household gives: its currency and the names of its items.
+    pub fn of_household(household: &HouseholdData) -> Self {
+        let mut context = Context { currency: Some(household.currency.clone()), ..Context::default() };
+        context.add_names(household);
+        context
+    }
+
+    /// Adds the names of the household's items.
+    pub fn add_names(&mut self, household: &HouseholdData) {
+        let h = household;
+        let named = h.people.iter().map(|p| (&p.id, &p.name)).chain(h.dependants.iter().map(|d| (&d.id, &d.name)));
+        let named = named
+            .chain(h.accounts.iter().map(|a| (&a.id, &a.name)))
+            .chain(h.entitlements.iter().map(|e| (&e.id, &e.name)))
+            .chain(h.liabilities.iter().map(|d| (&d.id, &d.name)))
+            .chain(h.properties.iter().map(|p| (&p.id, &p.name)));
+        self.names.extend(named.map(|(id, name)| (id.clone(), name.clone())));
+    }
+
+    /// Adds the labels of the pack's targets.
+    pub fn add_targets(&mut self, targets: &[TargetData]) {
+        self.targets.extend(targets.iter().map(|t| (t.id.clone(), t.label_key.clone())));
+    }
+}
 
 /// A warning as the catalogue reads it.
 #[derive(Clone, Copy, Debug)]
@@ -708,14 +805,14 @@ pub struct Raised<'a> {
     pub code: &'a str,
     /// Its data.
     pub data: &'a Value,
-    /// The account it concerns, if any.
+    /// The id of the account it concerns, if any.
     pub account: Option<&'a str>,
-    /// The currency of the household's amounts, if known.
-    pub currency: Option<&'a str>,
+    /// The names and labels its sentence may need.
+    pub context: &'a Context,
 }
 
-/// The warning's sentence in the language in use, or `None` when the catalogue has none for it or its data lacks an
-/// argument the sentence needs: the caller then shows the code and the data, as before.
+/// The warning's sentence in the language in use, or `None` when the catalogue has none for it or an argument the
+/// sentence needs is missing: the caller then shows the code and the data, as before.
 pub fn sentence(raised: &Raised) -> Option<String> {
     let entry = SENTENCES.iter().find(|e| e.code == raised.code && fits(e, raised.data))?;
     let mut filled = Vec::with_capacity(entry.args.len());
@@ -731,43 +828,55 @@ fn fits(entry: &Sentence, data: &Value) -> bool {
     entry.when.iter().all(|(field, value)| match data.get(field) {
         Some(Value::String(text)) => text == value,
         Some(Value::Bool(b)) => b.to_string() == *value,
+        Some(Value::Array(items)) => items.iter().any(|item| item.as_str() == Some(value)),
         _ => false,
     })
 }
 
+/// A month given as `{year, month}` or as `YYYY-MM`.
+fn month_of(value: &Value) -> Option<Month> {
+    match value {
+        Value::String(text) => {
+            let (year, month) = text.split_once('-')?;
+            let month = Month { year: year.parse().ok()?, month: month.parse().ok()? };
+            (1..=12).contains(&month.month).then_some(month)
+        }
+        other => serde_json::from_value(other.clone()).ok(),
+    }
+}
+
+/// A number in full, with as many decimals as it has.
+fn exact(n: f64) -> String {
+    let digits = n.to_string().split_once('.').map_or(0, |(_, decimals)| decimals.len());
+    decimal(n, digits)
+}
+
 /// One argument written as `arg` says, or `None` when the warning lacks it.
 fn written(arg: Arg, name: &str, raised: &Raised) -> Option<String> {
+    let context = raised.context;
     if arg == Account {
-        return raised.account.map(str::to_owned);
+        return raised.account.and_then(|id| context.names.get(id)).cloned();
     }
     let value = raised.data.get(name)?;
     match arg {
         Money => {
             let amount = value.as_f64()?;
-            Some(match raised.currency {
+            Some(match &context.currency {
                 Some(code) => money(code, amount, Style::NoMinor),
                 None => decimal(amount, 0),
             })
         }
-        Number => {
-            let n = value.as_f64()?;
-            Some(decimal(n, if n.fract() == 0.0 { 0 } else { 2 }))
-        }
+        Exact => value.as_f64().map(exact),
         Count => Some(integer(value.as_u64()?)),
-        Year => Some(value.as_i64()?.to_string()),
-        Arg::Month => match value {
-            Value::String(text) => Some(text.clone()),
-            other => serde_json::from_value::<Month>(other.clone()).ok().map(month_text),
-        },
+        Year => context.tax_years.get(&i32::try_from(value.as_i64()?).ok()?).cloned(),
+        Arg::Month => month_of(value).map(month_text),
         Text => match value {
             Value::String(text) => Some(text.clone()),
             Value::Number(n) => Some(n.to_string()),
             _ => None,
         },
-        List => {
-            let names: Option<Vec<&str>> = value.as_array()?.iter().map(Value::as_str).collect();
-            Some(names?.join(", "))
-        }
+        Name => context.names.get(value.as_str()?).cloned(),
+        Target => context.targets.get(value.as_str()?).map(|key| tr_text(key)),
         Message => value.as_str().map(tr_text),
         Account => None,
     }

@@ -6,7 +6,7 @@
 //! message; one with no sentence is shown as its stable code and its data, never as a bare "Warning".
 
 use crate::i18n::{tr, tr_text, trf};
-use crate::sentences::{Raised, sentence};
+use crate::sentences::{Context, Raised, sentence};
 use retirecraft_ops::project::WarningOut;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -72,11 +72,11 @@ impl ShellWarning {
         }
     }
 
-    /// The warning in words, its amounts in `currency` when it is known: its sentence, then what it concerns and its
-    /// code; an Issue's message in place of the sentence. With no sentence, its code, then what it concerns and its
-    /// data, so nothing is left out.
-    pub fn text(&self, currency: Option<&str>) -> String {
-        if let Some(said) = self.sentence(currency) {
+    /// The warning in words, its names and amounts from `context`: its sentence, then what it concerns and its code;
+    /// an Issue's message in place of the sentence. With no sentence, its code, then what it concerns and its data, so
+    /// nothing is left out.
+    pub fn text(&self, context: &Context) -> String {
+        if let Some(said) = self.sentence(context) {
             let mut parts = self.concerns();
             parts.push(self.code.clone());
             return trf("{sentence} ({details})", &[("sentence", &said), ("details", &parts.join("; "))]);
@@ -91,11 +91,11 @@ impl ShellWarning {
     }
 
     /// The catalogue's sentence for a warning, or an Issue's message; `None` for neither.
-    fn sentence(&self, currency: Option<&str>) -> Option<String> {
+    fn sentence(&self, context: &Context) -> Option<String> {
         if self.issue {
             return self.data.as_str().filter(|message| !message.is_empty()).map(tr_text);
         }
-        sentence(&Raised { code: &self.code, data: &self.data, account: self.account.as_deref(), currency })
+        sentence(&Raised { code: &self.code, data: &self.data, account: self.account.as_deref(), context })
     }
 
     /// What it concerns, in words: where it points, its tax year, its person and its account.

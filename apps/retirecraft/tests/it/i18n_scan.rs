@@ -153,6 +153,12 @@ impl Literal {
 /// its list of arguments.
 const CATALOGUE_ENTRIES: &[(&str, usize, usize)] = &[("warning_sentence", 1, 2), ("warning_sentence_when", 2, 3)];
 
+/// Whether `text` has the shape of a stable code or a data name: lowercase letters, digits, `_` and `.` only.
+fn looks_like_code(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
+}
+
 /// An open `(`, `[` or `{`: the call it belongs to (empty when none) and the argument it is on.
 struct Frame {
     open: char,
@@ -268,7 +274,7 @@ fn classify(frames: &[Frame], text: String, line: usize) -> Literal {
             "env" | "include" | "include_str" => lit.build_time = true,
             // An entry of the warning catalogue: `warning_sentence("code", "English", &[("name", Arg::Money)])`.
             _ if entry.is_some() => {
-                lit.code = top.arg == 0;
+                lit.code = top.arg == 0 && looks_like_code(&lit.text);
                 lit.translated = entry.is_some_and(|(_, english, _)| top.arg == *english);
             }
             // A pair of a list in a call: the second argument of `trf`, `trf("…", &[("name", value)])`; the arguments
@@ -281,7 +287,7 @@ fn classify(frames: &[Frame], text: String, line: usize) -> Literal {
                 {
                     let args = CATALOGUE_ENTRIES.iter().any(|(name, _, args)| call.name == *name && call.arg == *args);
                     lit.placeholder = top.arg == 0 && ((call.name == "trf" && call.arg == 1) || args);
-                    lit.code = call.name == "warning_sentence_when" && call.arg == 1;
+                    lit.code = call.name == "warning_sentence_when" && call.arg == 1 && looks_like_code(&lit.text);
                 }
             }
             _ => {}
@@ -465,10 +471,12 @@ fn the_scan_takes_a_catalogue_entrys_english_as_a_key_and_its_code_and_data_name
     let sample = r#"const S: &[Sentence] = &[
         warning_sentence("uk.code", "Over by {over_by}.", &[("over_by", Money)]),
         warning_sentence_when("core_code", &[("reason", "values")], "Not applied.", &[("name", "Loose text")]),
+        warning_sentence("Not a code", "Fine.", &[]),
+        warning_sentence_when("code", &[("reason", "Loose value")], "Fine too.", &[]),
     ];"#;
-    assert_eq!(loose_texts(sample), ["Loose text"]);
+    assert_eq!(loose_texts(sample), ["Loose text", "Not a code", "Loose value"]);
     let keys: Vec<String> = literals(sample).into_iter().filter(|l| l.translated).map(|l| l.text).collect();
-    assert_eq!(keys, ["Over by {over_by}.", "Not applied."]);
+    assert_eq!(keys, ["Over by {over_by}.", "Not applied.", "Fine.", "Fine too."]);
 }
 
 #[test]

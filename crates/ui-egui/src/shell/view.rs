@@ -662,11 +662,11 @@ impl Shell {
     /// The warnings panel: Issues first, then by tax year, person and account (§11.1, C8), each warning as its sentence
     /// from the catalogue, or as its code and data where it has none.
     fn panel(&mut self, ui: &mut Ui) {
-        let currency = self.model.currency();
+        let context = self.model.warning_context();
         let groups: Option<Vec<(String, Vec<String>)>> = self.model.current_warnings().map(|groups| {
             groups
                 .into_iter()
-                .map(|(title, warnings)| (title, warnings.iter().map(|w| w.text(currency)).collect()))
+                .map(|(title, warnings)| (title, warnings.iter().map(|w| w.text(context)).collect()))
                 .collect()
         });
         // Kept until the panel's real run has drawn: a slot sized by its content is measured first.
