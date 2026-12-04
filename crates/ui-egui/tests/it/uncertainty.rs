@@ -1,0 +1,271 @@
+//! The Uncertainty screen on a UK household: its view model run headless (docs/07 §11.7 C11), and what a keyboard and
+//! a screen reader reach in it (C9, rule 21).
+
+use crate::uk::{self, scrolled};
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::analysis::MONTE_CARLO;
+use retirecraft_ops::project::MAX_PATHS;
+use retirecraft_ops::{Session, sample, scenarios};
+use retirecraft_ui::UncertaintyScreen;
+use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::shell::results::read;
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
+use retirecraft_ui::uncertainty::{Depletion, DepletionBin, MonteCarloOut, failures_text};
+use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// Living costs the UK household's savings can't always carry, so some simulated paths run short.
+const STRETCHED: f64 = 48_000.0;
+
+fn screen(session: Session, paths: u32) -> UncertaintyScreen {
+    set_lang(craft::i18n::Lang::EN);
+    let mut screen = UncertaintyScreen::new(session, uk::ID, sample::SCENARIO, None);
+    screen.set_paths(paths);
+    screen.wait();
+    screen
+}
+
+#[test]
+fn the_depletion_histogram_adds_up_to_the_paths_that_ran_short() {
+    let session = uk::session(Some(STRETCHED));
+    let screen = screen(session.clone(), 200);
+    let Some(model) = screen.model() else { panic!("the run lands: {:?}", screen.failure()) };
+    let Some(depletion) = model.depletion else { panic!("monte_carlo gives the diagnostics") };
+    assert!(depletion.failed > 0, "the stretched household has paths that run short");
+    let binned: u32 = depletion.bins.iter().map(|b| b.paths).sum();
+    assert_eq!(binned, depletion.failed, "each path that ran short is in one bin");
+    assert_eq!(depletion.early + depletion.late, depletion.failed, "and is early or late");
+    assert!((0.0..=1.0).contains(&model.gauge.success_rate));
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": 200 });
+    let ops = retirecraft_ops::call(&session, MONTE_CARLO, args).and_then(read::<MonteCarloOut>).ok();
+    assert_eq!(Some(model.gauge.success_rate), ops.map(|o| o.result.success_rate), "the screen's rate is the op's");
+}
+
+#[test]
+fn a_cancelled_run_leaves_the_previous_result_shown() {
+    let mut screen = screen(uk::session(Some(STRETCHED)), 100);
+    let before = screen.model();
+    assert!(before.is_some(), "a first result");
+    // The longest run there is, cancelled at once: it can't finish first.
+    screen.set_paths(MAX_PATHS);
+    assert!(screen.running());
+    screen.cancel();
+    screen.wait();
+    assert!(screen.cancelled(), "the run says it was cancelled");
+    assert!(screen.failure().is_none(), "which is not a failure");
+    assert_eq!(screen.model(), before, "and the result before it stays shown");
+}
+
+// The view: names, roles and the keyboard (C9).
+
+fn window() -> (Fixture, Rc<RefCell<UncertaintyScreen>>) {
+    let screen = Rc::new(RefCell::new(screen(uk::session(Some(STRETCHED)), 200)));
+    let shown = screen.clone();
+    let mut fixture = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    fixture.window(vec2(1280.0, 1400.0)).idle(4);
+    (fixture, screen)
+}
+
+fn names(fixture: &Fixture, role: AccessRole) -> Vec<String> {
+    let tree = fixture.tree();
+    tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+}
+
+#[test]
+fn the_screen_names_its_charts_and_tables_and_says_what_is_not_built() {
+    let (window, _) = window();
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let images = names(&window, AccessRole::Image);
+    assert!(images.iter().any(|n| n.starts_with("When the paths that ran short") && n.contains("paths")), "{images:?}");
+    let tables = names(&window, AccessRole::Table);
+    assert!(tables.iter().any(|n| n.starts_with("Net worth at key ages, in")), "real or nominal is said: {tables:?}");
+    let labels = names(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l.contains("Back-test cohorts are not built")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("stress-test editor is not built")), "{labels:?}");
+    assert!(labels.iter().any(|l| l.contains("not advice")), "the not-advice line (R18)");
+}
+
+#[test]
+fn the_keyboard_steps_the_histogram_and_each_step_is_spoken() {
+    let (mut window, screen) = window();
+    let depletion = screen.borrow().model().and_then(|m| m.depletion);
+    let fullest = depletion.as_ref().and_then(|d| d.fullest().and_then(|at| d.bins.get(at)).cloned());
+    let Some(fullest) = fullest else { panic!("the stretched household has paths that ran short") };
+    let focused = |window: &Fixture| {
+        let tree = window.tree();
+        (tree.name_of(tree.focused_key()).map(str::to_owned), tree.value_of(tree.focused_key()).map(str::to_owned))
+    };
+    for _ in 0..12 {
+        window.key(Key::Tab, Modifiers::NONE);
+        if focused(&window).0.is_some_and(|n| n.starts_with("Tax year of the first shortfall")) {
+            break;
+        }
+    }
+    let (name, before) = focused(&window);
+    assert!(name.is_some_and(|n| n.starts_with("Tax year of the first shortfall")), "Tab reaches the slider");
+    assert!(before.as_deref().is_some_and(|v| v.contains("paths that ran short")), "{before:?}");
+    let start = format!("Tax year {} (", fullest.tax_year);
+    assert!(
+        before.as_deref().is_some_and(|v| v.starts_with(&start)),
+        "the slider starts on the fullest bin, not on an empty first one: {before:?}"
+    );
+    window.key(Key::ArrowRight, Modifiers::NONE).idle(2);
+    assert_ne!(focused(&window).1, before, "a step to the next tax year changes what is spoken");
+}
+
+#[test]
+fn a_finished_run_is_announced() {
+    let screen = Rc::new(RefCell::new({
+        set_lang(craft::i18n::Lang::EN);
+        let mut s = UncertaintyScreen::new(uk::session(None), uk::ID, sample::SCENARIO, None);
+        s.set_paths(50);
+        s
+    }));
+    let shown = screen.clone();
+    let mut window = Fixture::new(move |ui| scrolled(ui, |ui| shown.borrow_mut().show(ui)));
+    window.window(vec2(1280.0, 1400.0));
+    let mut said = Vec::new();
+    for _ in 0..1000 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+        if !screen.borrow().running() && screen.borrow().runs() > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(said.iter().any(|s| s.starts_with("Simulated paths finished")), "{said:?}");
+}
+
+#[test]
+fn early_and_late_failures_are_not_split_when_nobody_retires_within_the_plan() {
+    set_lang(craft::i18n::Lang::EN);
+    let bins = vec![DepletionBin { tax_year: "2050".to_owned(), ages: String::new(), age: None, paths: 7 }];
+    let depletion = Depletion { bins, failed: 7, early: 0, late: 0, window_years: 5, retirement: None };
+    let text = failures_text(&depletion);
+    assert!(text.contains("Nobody retires"), "{text}");
+    assert!(!text.contains("0 did so") && !text.contains(" 0 "), "no count of an undefined split: {text}");
+}
+
+// The run in the shell (C3, C8).
+
+/// The stored UK household open in a shell, with its savings stretched so some paths run short.
+fn shell() -> std::io::Result<(tempfile::TempDir, ShellModel)> {
+    set_lang(craft::i18n::Lang::EN);
+    let (dir, sessions) = uk::stored(Some(STRETCHED))?;
+    let mut model = ShellModel::new(sessions);
+    model.apply(Intent::Open(Source::Stored(uk::ID.to_owned())));
+    Ok((dir, model))
+}
+
+/// Waits until the shell's Uncertainty run has finished, without taking it.
+fn finish(model: &mut ShellModel) {
+    for _ in 0..6000 {
+        if model.uncertainty().is_some_and(|s| !s.working()) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_run_that_finishes_behind_another_view_is_taken_and_cancel_then_says_nothing() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    model.apply(Intent::Show(View::CashFlow));
+    finish(&mut model);
+    let _ = model.take_toasts();
+    model.apply(Intent::CancelRun);
+    let toasts: Vec<String> = model.take_toasts().into_iter().map(|t| t.text).collect();
+    assert!(!toasts.iter().any(|t| t.contains("cancelled")), "a finished run is not called cancelled: {toasts:?}");
+    model.poll();
+    assert_eq!(model.status().progress, None, "the finished run no longer shows as going");
+    assert!(model.warning_count().is_some(), "its warnings are stored and counted, on whatever view");
+    assert!(model.uncertainty().is_some_and(|s| s.model().is_some() && !s.cancelled()), "and its result is shown");
+}
+
+#[test]
+fn a_saved_result_under_the_what_if_mode_says_whose_it_is_and_its_warnings_keep_their_own_key() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    screen.wait();
+    model.poll();
+    model.apply(Intent::SetWhatIf(true));
+    // The what-if run is stopped before it gives a result: the household's own stays shown.
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    // The longest run there is, cancelled at once: it can't finish first.
+    screen.set_paths(MAX_PATHS);
+    screen.cancel();
+    screen.wait();
+    assert!(screen.shows_other_mode(), "the result shown is of the household as saved, and says so");
+    assert!(screen.model().is_some_and(|m| !m.what_if));
+    model.poll();
+    assert_eq!(model.warning_count(), None, "no what-if warnings are claimed from the saved run");
+    // The screen says so in words, where a reader finds it.
+    model.apply(Intent::Show(View::Uncertainty));
+    let (window, _) = shell_window(model);
+    let labels = names(&window, AccessRole::Label);
+    assert!(
+        labels.iter().any(|l| l.starts_with("This result is of the household as saved, not of the what-if copy")),
+        "{labels:?}"
+    );
+}
+
+/// The shell over `model`, in a window, drawn for a few frames.
+fn shell_window(model: ShellModel) -> (Fixture, Rc<RefCell<Shell>>) {
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 2000.0)).idle(4);
+    (fixture, shell)
+}
+
+/// The number in a name such as "Warnings: 3" or "Show all warnings (3)".
+fn number_in(name: &str) -> Option<usize> {
+    let digits: String = name.chars().filter(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+#[test]
+fn show_all_warnings_counts_what_the_panel_and_the_top_bar_count() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    screen.wait();
+    let uncertainty = screen.warnings().len();
+    let Some(overview) = model.projection() else { panic!("Overview's screen") };
+    overview.set_paths(50);
+    overview.wait();
+    model.poll();
+    assert!(uncertainty > 0, "the Uncertainty run has warnings of its own, so the counts can differ");
+    model.apply(Intent::Show(View::Overview));
+    let (window, _) = shell_window(model);
+    let buttons = names(&window, AccessRole::Button);
+    let top = buttons.iter().find(|b| b.starts_with("Warnings: ")).and_then(|b| number_in(b));
+    let all = buttons.iter().find(|b| b.starts_with("Show all warnings")).and_then(|b| number_in(b));
+    assert!(top.is_some(), "{buttons:?}");
+    assert_eq!(all, top, "the Overview's button says the count the top bar and the panel give: {buttons:?}");
+}
+
+#[test]
+fn an_edit_drops_the_uncertainty_run_s_warnings_until_it_runs_again() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(50);
+    screen.wait();
+    model.poll();
+    let before = model.warning_count();
+    assert!(before.is_some_and(|n| n > 0), "the Uncertainty run's warnings are counted: {before:?}");
+    let renamed = model
+        .command(scenarios::RENAME_SCENARIO, json!({ "household": uk::ID, "id": sample::SCENARIO, "name": "Edited" }));
+    assert!(renamed.is_ok(), "{renamed:?}");
+    model.poll();
+    assert_eq!(model.warning_count(), None, "the stale run's warnings are not the scenario's now");
+}
