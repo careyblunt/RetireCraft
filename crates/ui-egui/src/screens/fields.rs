@@ -392,6 +392,17 @@ pub fn pack_defaults(fields: &FieldSet) -> Map<String, Value> {
     values
 }
 
+/// The labels, through the translation catalogue and in form order, of the required fields `values` leaves empty among
+/// those its conditions show.
+pub fn missing_required(fields: &FieldSet, values: &Value) -> Vec<String> {
+    fields
+        .fields
+        .iter()
+        .filter(|f| f.required && shown(f, values) && value_of(values, &f.name).is_none_or(Value::is_null))
+        .map(|f| tr_text(&f.label_key))
+        .collect()
+}
+
 /// A form of a pack's fields over `values` (docs/07 §11.3): one control for each field its condition shows, with the
 /// pack's label, help and unit through the translation catalogue. Each field's committed edit comes back as its name
 /// and new value; an emptied optional field as `null`.
