@@ -1,7 +1,7 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 
-use super::common::{Names, boundary_words, warning_text};
+use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
     AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, Growth, IncomeCharacter, PersonRow, StreamItem,
     StreamKind, Who,
@@ -14,7 +14,7 @@ use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, StreamDraft,
     character_words,
 };
-use crate::format::{money, month_text, rate};
+use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
 use crate::pass;
 use crate::shell::ShellModel;
@@ -556,7 +556,8 @@ impl IncomeScreen {
             }
             Some(Ok(timeline)) => {
                 // What working out the dates warned of: shown here, where the dates are (C8, rule 15).
-                let warnings: Vec<String> = timeline.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.model.reading());
+                let warnings: Vec<String> = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 let rows = self.model.timeline_rows();
                 timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
                 if !warnings.is_empty() {
@@ -929,6 +930,8 @@ impl IncomeScreen {
         // Keyed apart from the other items' fields, so a person, an entitlement and a stream of the same id never share
         // what is typed.
         let prefix = format!("@{}", person.id);
+        let currency = self.model.currency().to_owned();
+        let fields = self.model.person_fields().clone();
         let buffers = &mut self.buffers;
         let changed = form(ui, &person.name, |ui| {
             let mut next = person.clone();
@@ -942,17 +945,16 @@ impl IncomeScreen {
                 next.birth.month = month;
                 next.birth.day = day;
             }
+            // The pack's facts about them, from its person fields (§11.3).
+            let edits = pack_form(ui, &field_key(&prefix, 5), &fields, &person.pack, buffers, &currency);
+            if !edits.is_empty() {
+                next.pack = merged(&next.pack, edits);
+            }
             (next != *person).then_some(next)
         });
         if let Some(next) = changed {
             out.intents.push(IncomeIntent::UpdatePerson(next));
         }
-        Text::new(trf(
-            "The pack's own facts about {name}, such as allowances already used, can't be shown or changed on this screen yet.",
-            &[("name", &person.name)],
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
         let scenario = self.model.scenario_name();
         let heading = trf("{name} in {scenario}", &[("name", &person.name), ("scenario", &scenario)]);
         let Some(policy) = self.model.person_policy(&person.id) else {
@@ -1248,7 +1250,7 @@ fn annuity_amount(
     Some(if share { AnnuityAmount::Share(value) } else { AnnuityAmount::Fixed(value) })
 }
 
-/// A date of birth as `YYYY-MM-DD`, the ISO fallback of C6 until dates are formatted for the locale.
+/// A date of birth in the region's short form: day first in en-GB, month first in en-US.
 fn birth_text(person: &PersonRow) -> String {
-    format!("{:04}-{:02}-{:02}", person.birth.year, person.birth.month, person.birth.day)
+    date_text(person.birth.year, person.birth.month, person.birth.day)
 }

@@ -4,7 +4,9 @@
 //! annuity purchases, moves and the month each debt is cleared. Plain Rust: no egui. It only reads (`list_timeline`,
 //! `list_milestones`, `list_events`); an event is changed in the event editor ([`super::events`]).
 
-use super::common::{Reading, Stamp, read_household, scenario_names, shell_warning, stamp, warning_text};
+use super::common::{
+    Reading, Stamp, read_household, scenario_names, shell_warning, stamp, warning_context, warning_text,
+};
 use super::data::{
     Birth, EventScope, EventsResult, ListEvents, MilestonesResult, OfScenario, TimelineItem, TimelineResult, Who, args,
 };
@@ -178,7 +180,8 @@ impl TimelineModel {
             &format!("{LIST_TIMELINE}/{household}/{scenario}"),
             timeline.warnings.iter().map(shell_warning).collect(),
         );
-        self.warnings = timeline.warnings.iter().map(warning_text).collect();
+        let context = warning_context(Some(&reading));
+        self.warnings = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
 
         let h = &reading.household;
         let currency = h.currency.clone();

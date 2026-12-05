@@ -12,6 +12,7 @@ use retirecraft_ops::{Session, edit, figures, history, project, sample, scenario
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::projection::read_what_if;
+use retirecraft_ui::sentences::Context;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, SessionStatus, read};
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
@@ -166,6 +167,38 @@ fn save_and_undo_redo_follow_session_status_a_figures_change_included() {
     assert_eq!(shell(&model), (true, true, false));
 }
 
+#[test]
+fn save_after_a_figures_only_change_writes_the_figures_and_leaves_the_session_clean() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    let listed =
+        call(model.session(), figures::LIST_FIGURES, json!({"household": "first"})).and_then(read::<FiguresList>);
+    let (pack, year) =
+        listed.ok().and_then(|l| l.years.first().map(|y| (l.pack.clone(), y.tax_year))).expect("the pack has a year");
+    let on_disk = || {
+        let files = Store::new(dir.path()).figures_files(&pack).expect("the figures files read");
+        files.into_iter().find(|f| f.tax_year == year).map(|f| f.text)
+    };
+    let before = on_disk();
+    let set = model.command(
+        figures::SET_FIGURES,
+        json!({"household": "first", "tax_year": year, "figures": {"zero_rate_band": 0.0}}),
+    );
+    assert!(set.is_ok(), "{set:?}");
+    assert!(op_status(&model).0, "the figures are unsaved");
+    model.take_toasts();
+
+    model.apply(Intent::Save);
+    assert!(!op_status(&model).0, "Save saved what session_status reported");
+    assert!(!model.unsaved());
+    let after = on_disk();
+    assert_ne!(after, before, "the figures file changed on disk");
+    assert!(after.is_some_and(|text| text.contains("zero_rate_band")), "and holds the change");
+    let toasts = model.take_toasts();
+    assert!(toasts.iter().all(|t| t.kind == ToastKind::Done), "no error is said: {toasts:?}");
+    assert!(toasts.iter().any(|t| t.text == "Saved."), "the save is said: {toasts:?}");
+}
+
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {
     ShellWarning {
         code: code.to_owned(),
@@ -204,13 +237,13 @@ fn warnings_group_issues_first_then_by_tax_year_person_and_account() {
     );
     for (_, warnings) in store.groups() {
         for warning in warnings {
-            let text = warning.text();
+            let text = warning.text(&Context::default());
             assert!(text.contains(&warning.code), "the code is shown: {text}");
             assert!(!warning.issue || text.contains("Too old"), "an Issue shows its message: {text}");
             assert!(warning.issue || text.contains("1200"), "a warning shows its data: {text}");
         }
     }
-    let bare = ShellWarning::issue("stopped", "", "").text();
+    let bare = ShellWarning::issue("stopped", "", "").text(&Context::default());
     assert!(bare.contains("stopped") && !bare.trim_end().ends_with(':'), "no empty data part: {bare}");
     assert_eq!(store.put("one run", run), 0, "the same warnings again are none new");
     assert_eq!(store.count(), 6);

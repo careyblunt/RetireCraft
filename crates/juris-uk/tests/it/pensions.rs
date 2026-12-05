@@ -27,17 +27,17 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < TOLERANCE, "{actual} is not {expected}");
 }
 
-fn ym(year: i32, month: u8) -> YearMonth {
+pub(crate) fn ym(year: i32, month: u8) -> YearMonth {
     YearMonth { year, month }
 }
 
 /// A workplace pension or SIPP for "a" with the access method and account facts given.
-fn pension(id: &str, kind: &str, facts: Value, method: &str) -> PlanAccount {
+pub(crate) fn pension(id: &str, kind: &str, facts: Value, method: &str) -> PlanAccount {
     account(id, "a", kind, Role::PreTaxPension, facts, json!({ "access_method": method }))
 }
 
 /// Rules for one person "a", born on `birth`, with the person facts and accounts given.
-fn rules_for(birth: Date, facts: Value, accounts: Vec<PlanAccount>) -> Result<Box<dyn Rules>, Vec<Issue>> {
+pub(crate) fn rules_for(birth: Date, facts: Value, accounts: Vec<PlanAccount>) -> Result<Box<dyn Rules>, Vec<Issue>> {
     rules_retiring(birth, None, facts, accounts)
 }
 
@@ -65,7 +65,7 @@ fn retired() -> Date {
 }
 
 /// The whole tax year starting in April `year`.
-fn ctx<'a>(year: i32, alive: &'a [PersonId], state: &'a PackState) -> PeriodCtx<'a> {
+pub(crate) fn ctx<'a>(year: i32, alive: &'a [PersonId], state: &'a PackState) -> PeriodCtx<'a> {
     PeriodCtx {
         period: 0,
         tax_year: year,
@@ -78,7 +78,7 @@ fn ctx<'a>(year: i32, alive: &'a [PersonId], state: &'a PackState) -> PeriodCtx<
     }
 }
 
-fn income(parts: &[(Character, f64)]) -> IncomeBreakdown {
+pub(crate) fn income(parts: &[(Character, f64)]) -> IncomeBreakdown {
     let mut out = IncomeBreakdown::default();
     for (character, amount) in parts {
         *out.by_person.entry("a".to_owned()).or_default().entry(character.clone()).or_insert(0.0) += amount;
@@ -87,7 +87,7 @@ fn income(parts: &[(Character, f64)]) -> IncomeBreakdown {
 }
 
 /// An account of "a" as a hook sees it.
-struct View {
+pub(crate) struct View {
     id: String,
     owner: String,
     kind: String,
@@ -97,12 +97,12 @@ struct View {
 }
 
 impl View {
-    fn new(id: &str, kind: &str, balance: f64, pack: Value) -> Self {
+    pub(crate) fn new(id: &str, kind: &str, balance: f64, pack: Value) -> Self {
         let role = if kind == "uk.cash" { Role::Cash } else { Role::PreTaxPension };
         Self { id: id.to_owned(), owner: "a".to_owned(), kind: kind.to_owned(), role, balance, pack: PackData(pack) }
     }
 
-    fn view(&self) -> AccountView<'_> {
+    pub(crate) fn view(&self) -> AccountView<'_> {
         AccountView {
             id: &self.id,
             owner: &self.owner,
@@ -128,7 +128,7 @@ fn withdraw(r: &dyn Rules, state: &mut PackState, year: i32, acct: &View, gross:
 }
 
 /// Contributes in tax year `year`, all year, and applies the effects.
-fn contribute(
+pub(crate) fn contribute(
     r: &dyn Rules,
     state: &mut PackState,
     year: i32,
@@ -148,11 +148,11 @@ fn contribute(
     result
 }
 
-fn uk(state: &PackState) -> Option<&UkState> {
+pub(crate) fn uk(state: &PackState) -> Option<&UkState> {
     state.get::<UkState>()
 }
 
-fn codes(warnings: &[retirecraft_core::Warning]) -> Vec<&'static str> {
+pub(crate) fn codes(warnings: &[retirecraft_core::Warning]) -> Vec<&'static str> {
     warnings.iter().map(|w| w.code).collect()
 }
 
@@ -526,32 +526,6 @@ fn the_pack_maximum_is_relievable_earnings() {
 }
 
 #[test]
-fn in_the_year_of_75_relief_reaches_the_whole_year_s_earnings() {
-    // FA 2004 s.188(3)(a): no relief on contributions paid after reaching 75 (a test of the payment
-    // date). s.190(1): the limit is the year's relevant UK earnings, with no apportionment by age
-    // (PTM044100 has none). UK Verifier D1 (docs/verifier/uk-2026.md, #78, #172): born 15 October
-    // 1951, 75 in October 2026, £20,000 of earnings. £12,000 gross taken as paid in April to
-    // September is all within £20,000, so all is relieved and costs £12,000 × 80% = £9,600 at
-    // source, with no warning. The most offered is the whole £20,000, not £20,000 × 6/12.
-    let born = date(1951, 10, 15);
-    let r = rules_for(born, json!({}), vec![pension("dc", "uk.sipp", json!({}), "drawdown")]).unwrap();
-    let alive = vec!["a".to_owned()];
-    let sipp = View::new("dc", "uk.sipp", 0.0, json!({}));
-    let mut state = r.initial_state();
-    let pay = income(&[(Character::Earnings, 20_000.0)]);
-    let most =
-        r.contribution_maximum(&ctx(2026, &alive, &state), &pay, &sipp.view(), (ym(2026, 4), ym(2027, 3))).unwrap();
-    close(most, 20_000.0);
-    let paid = contribute(r.as_ref(), &mut state.clone(), 2026, &sipp, 20_000.0, 12_000.0, 0.0);
-    close(paid.cost_to_member, 9_600.0);
-    assert!(paid.warnings.is_empty(), "{:?}", codes(&paid.warnings));
-    // Above the whole year's earnings the excess is over the limit, not after 75.
-    let more = contribute(r.as_ref(), &mut state, 2026, &sipp, 20_000.0, 25_000.0, 0.0);
-    assert!(codes(&more.warnings).contains(&"uk.relief_limit_exceeded"));
-    assert!(!codes(&more.warnings).contains(&"uk.no_relief_after_75"));
-}
-
-#[test]
 fn contributions_in_months_from_the_75th_birthday_month_get_no_relief() {
     // s.188(3)(a), §9 Q11 (an age is reached in the birthday month): born October 1951, so October
     // 2026 to March 2027 is after 75. £12,000 paid in those months gets none: it costs the full
@@ -639,7 +613,11 @@ fn rules_buying(facts: Value, escalation: Escalation, account_facts: Value) -> R
 }
 
 /// As [`rules_buying`], from the SIPP given, whose id is "dc".
-fn rules_buying_from(facts: Value, escalation: Escalation, dc: PlanAccount) -> Result<Box<dyn Rules>, Vec<Issue>> {
+pub(crate) fn rules_buying_from(
+    facts: Value,
+    escalation: Escalation,
+    dc: PlanAccount,
+) -> Result<Box<dyn Rules>, Vec<Issue>> {
     let uk = UkPack::new();
     let mut a = person("a", retired());
     a.person.pack = PackData(facts);
@@ -659,7 +637,7 @@ fn rules_buying_from(facts: Value, escalation: Escalation, dc: PlanAccount) -> R
 }
 
 /// Buys with `amount` from the pot in tax year 2026 and applies the effects, as the core does.
-fn buy(
+pub(crate) fn buy(
     r: &dyn Rules,
     state: &mut PackState,
     pot: &View,
@@ -769,32 +747,6 @@ fn only_an_annuity_that_can_fall_triggers_the_mpaa_and_a_later_contribution_over
         } else {
             assert!(result.warnings.is_empty(), "{escalation:?}");
         }
-    }
-}
-
-#[test]
-fn a_price_linked_annuity_triggers_the_mpaa_only_if_it_can_fall_by_more_than_rpi() {
-    // §3.6 (#175): FA 2004 s.227G(7)–(8) makes buying a lifetime annuity within Sch 28 para 3(1A)
-    // a trigger when its contract allows decreases other than those allowed by regulations under
-    // para 3(1)(d). SI 2006/568 reg 2(2)(a) allows variation in line with, or by a percentage not
-    // exceeding, the change in the retail prices index; CPI is not named, and SI 2011/1751 reg 10
-    // amends only reg 2(4). So: an annuity linked to CPI with no floor can fall by more than RPI
-    // and triggers; one linked to RPI, or capped within its fall, does not; and one with a 0%
-    // floor never decreases (para 3(1)(d), "cannot decrease") and does not.
-    for (fall, triggers) in [("beyond_rpi", true), ("within_rpi", false), ("never", false)] {
-        let dc = account(
-            "dc",
-            "a",
-            "uk.sipp",
-            Role::PreTaxPension,
-            json!({}),
-            json!({ "access_method": "drawdown", "annuity_fall": fall }),
-        );
-        let r = rules_buying_from(json!({}), Escalation::Inflation, dc).unwrap();
-        let mut state = r.initial_state();
-        let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
-        buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
-        assert_eq!(uk(&state).unwrap().mpaa_triggered.contains_key("a"), triggers, "{fall}");
     }
 }
 

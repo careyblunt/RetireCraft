@@ -432,7 +432,8 @@ impl AccountsModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(super::common::warning_text).collect();
+                let context = super::common::warning_context(self.reading.as_ref());
+                self.warnings = outcome.warnings.iter().map(|w| super::common::warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 true

@@ -16,8 +16,11 @@ use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::screens::cash_flow::CashFlowRun;
 use crate::screens::common::read_household;
 use crate::screens::compare::{CompareAsk, CompareRun};
+use crate::screens::data::{PackListsOf, TargetsResult, args};
 use crate::screens::spending_run::{Settings as SpendingSettings, SpendingRun};
+use crate::sentences::Context;
 use crate::uncertainty::UncertaintyScreen;
+use retirecraft_ops::pack_lists::LIST_TARGETS;
 use retirecraft_ops::project::Method;
 use retirecraft_ops::{OpError, Session, analysis, edit, figures, history, households, sample, scenarios, what_if};
 use serde::Deserialize;
@@ -74,7 +77,7 @@ pub enum Intent {
     AnswerOpen(OpenAnswer),
     /// Make a scenario of the open household the current one.
     SelectScenario(String),
-    /// Save the open household.
+    /// Save what the session holds unsaved: the open household and any figures changed.
     Save,
     /// Undo the latest change.
     Undo,
@@ -316,6 +319,8 @@ pub struct ShellModel {
     /// Moves on with every change that makes cached results stale: a scenario switch, an edit, an undo or redo.
     generation: u64,
     warnings: WarningStore,
+    /// What the warnings' sentences name, read when the projection last landed.
+    warning_context: Context,
     toasts: Vec<ToastMsg>,
     announcements: Vec<String>,
     pending: Option<PendingOpen>,
@@ -398,6 +403,7 @@ impl ShellModel {
             panel: false,
             generation: 0,
             warnings: WarningStore::default(),
+            warning_context: Context::default(),
             toasts: Vec::new(),
             announcements: Vec::new(),
             pending: None,
@@ -490,6 +496,28 @@ impl ShellModel {
     /// The key of the current scenario's Uncertainty run in the current mode; `None` with no household or scenario.
     fn current_uncertainty_run(&self) -> Option<String> {
         Some(uncertainty_key(self.household()?, self.scenario.as_deref()?, self.what_if()))
+    }
+
+    /// What the warnings' sentences name: the currency, the tax years' labels, the household's names and the pack's
+    /// targets, as read when the projection last landed.
+    pub fn warning_context(&self) -> &Context {
+        &self.warning_context
+    }
+
+    /// Reads what the warnings' sentences name from the projection that landed and, through ops, the household's names
+    /// and the pack's targets. What cannot be read is left out, and a sentence that needs it is not used.
+    fn read_warning_context(&mut self) {
+        let Some(cached) = &self.cached else { return };
+        let Some(output) = cached.screen.output() else { return };
+        let mut context = Context::of_output(output);
+        let of = args(&PackListsOf { household: &cached.household, scenario: &cached.scenario });
+        if let Ok(targets) = retirecraft_ops::call(&self.session, LIST_TARGETS, of).and_then(read::<TargetsResult>) {
+            context.add_targets(&targets.targets);
+        }
+        if let Ok(reading) = read_household(self) {
+            context.add_names(&reading.household);
+        }
+        self.warning_context = context;
     }
 
     /// The warnings and Issues of the current scenario's latest runs, each under its heading in words: the
@@ -1047,6 +1075,7 @@ impl ShellModel {
             open.name = name;
         }
         let new = self.warnings.put(&key, found);
+        self.read_warning_context();
         // Each refused edit is said once: a rerun that the same edit refuses again, after another edit, is not news.
         if let Some(what_if) = &mut self.what_if {
             let said = refused.as_ref().and_then(|(index, _)| what_if.edits.get(*index).map(|e| (*index, e.clone())));
@@ -1441,6 +1470,8 @@ impl ShellModel {
         // A household opened starts from the default share and scope, not the last household's.
         self.spending_settings = SpendingSettings::default();
         self.warnings.clear();
+        // The names, currency and tax-year labels belong to the household that closed.
+        self.warning_context = Context::default();
         self.panel = false;
         if self.what_if.take().is_some() {
             // The edits it held were never saved, and belong to the household that closed.
@@ -1485,11 +1516,14 @@ impl ShellModel {
         self.save_now();
     }
 
-    /// Saves the open household as the session holds it: never the what-if mode's edits, which are not in it.
+    /// Saves everything `session_status` reports unsaved, as the session holds it: the open household and every
+    /// figures year changed (#238). Never the what-if mode's edits, which are not in it. What fails is named in an
+    /// error toast and stays unsaved; the rest is written.
     fn save_now(&mut self) {
         let Some(id) = self.household().map(str::to_owned) else { return };
-        let saved =
-            retirecraft_ops::call(&self.session, history::SAVE, json!({ "household": id })).and_then(read::<Saved>);
+        // `save` with no household saves every household and figures year the session holds unsaved. The session
+        // holds only the open household, and a sample in it is never saved.
+        let saved = retirecraft_ops::call(&self.session, history::SAVE, Value::Null).and_then(read::<Saved>);
         match saved {
             Ok(saved) => {
                 for warning in &saved.warnings {
@@ -1502,7 +1536,8 @@ impl ShellModel {
                     self.toast(text, ToastKind::Error);
                 }
                 if saved.warnings.is_empty() {
-                    let text = if saved.saved.iter().any(|row| row.household == id && row.written) {
+                    let wrote = saved.saved.iter().any(|row| row.household == id && row.written);
+                    let text = if wrote || !saved.figures.is_empty() {
                         tr("Saved.")
                     } else {
                         tr("Nothing to save: the file already holds these changes.")

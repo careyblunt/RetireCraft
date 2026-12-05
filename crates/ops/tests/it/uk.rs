@@ -179,3 +179,70 @@ fn an_entitlement_policy_with_an_unknown_field_is_refused() {
     let error = call(&session, "add_entitlement", args).unwrap_err().to_string();
     assert!(error.contains("claim_age"), "{error}");
 }
+
+/// A value each listed person field takes, made from its type and range alone; `None` for a type this test does not
+/// fill.
+fn a_value_for(field: &serde_json::Value) -> Option<serde_json::Value> {
+    let ty = &field["ty"];
+    if ty == "YearMonth" {
+        return Some(json!({"year": 2020, "month": 1}));
+    }
+    if ty == "Bool" {
+        return Some(json!(true));
+    }
+    if let Some(choices) = ty["Choice"].as_array() {
+        return choices.first().map(|c| c["code"].clone());
+    }
+    let (min, max) =
+        ["Money", "Rate"].iter().find_map(|t| ty.get(t)).map(|r| (r["min"].as_f64(), r["max"].as_f64()))?;
+    let low = min.unwrap_or(0.0);
+    Some(json!(max.map_or(low + 0.5, |high| (low + high) / 2.0)))
+}
+
+#[test]
+fn a_uk_person_s_pack_facts_are_listed_written_and_read_back_and_one_out_of_range_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = retirecraft_store::Store::new(dir.path());
+    store.save(&sample::household_of(sample::UK_ENGLAND_COUPLE).unwrap(), None).unwrap();
+    let session = Session::new(store.clone());
+    let id = sample::UK_ENGLAND_COUPLE;
+
+    // The pack declares its person fields, in the shape of a kind's fields, so a client can build the form.
+    let listed = call(&session, "list_kinds", json!({"household": id})).unwrap();
+    let fields = listed["person_fields"]["fields"].as_array().unwrap().clone();
+    assert!(!fields.is_empty(), "{listed}");
+    let facts: serde_json::Map<String, serde_json::Value> =
+        fields.iter().filter_map(|f| Some((f["name"].as_str()?.to_owned(), a_value_for(f)?))).collect();
+    assert_eq!(facts.len(), fields.len(), "every field is filled: {fields:?}");
+
+    let mut person = serde_json::to_value(&session.household(id).unwrap().people[0]).unwrap();
+    person["pack"] = json!(facts);
+    call(&session, "update_person", json!({"household": id, "person": person})).unwrap_or_else(|e| panic!("{e}"));
+    call(&session, "save", json!({})).unwrap();
+    let reopened = Session::new(store);
+    let read = serde_json::to_value(&reopened.household(id).unwrap().people[0]).unwrap();
+    assert_eq!(read["pack"], json!(facts), "the facts come back as they were written");
+
+    // A number below its field's lowest value is refused by the pack, at the field, and nothing changes.
+    let before = session.household(id).unwrap();
+    let bounded = fields.iter().filter_map(|f| {
+        let min = ["Money", "Rate"].iter().find_map(|t| f["ty"].get(t))?["min"].as_f64()?;
+        Some((f["name"].as_str()?.to_owned(), min))
+    });
+    let mut tried = 0;
+    for (name, min) in bounded {
+        tried += 1;
+        let mut wrong = person.clone();
+        wrong["pack"][&name] = json!(min - 1.0);
+        let error = call(&session, "update_person", json!({"household": id, "person": wrong})).unwrap_err();
+        assert_eq!(error.code(), "invalid_plan", "{error}");
+        let at = format!("person.pack.{name}");
+        assert!(
+            error.issues().iter().any(|i| i.code.starts_with("uk.") && i.path.ends_with(&at)),
+            "{name}: {:?}",
+            error.issues()
+        );
+        assert_eq!(session.household(id).unwrap(), before, "{name}");
+    }
+    assert!(tried > 0, "a field with a lowest value: {fields:?}");
+}

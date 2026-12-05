@@ -785,8 +785,9 @@ impl HomeDebtsScreen {
                 .shade(Shade::Muted)
                 .show(ui);
         }
+        let context = super::common::warning_context(self.model.reading());
         for warning in &schedule.warnings {
-            Notice::new(Tone::Warn, super::common::warning_text(warning)).show(ui);
+            Notice::new(Tone::Warn, super::common::warning_text(warning, &context)).show(ui);
         }
         let labels: Vec<String> = years.iter().map(|y| y.year.to_string()).collect();
         let series =

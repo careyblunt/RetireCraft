@@ -365,7 +365,8 @@ pub enum AccountCommand {
         #[command(flatten)]
         apply: Apply,
     },
-    /// List the account and entitlement kinds the household's pack offers.
+    /// List the account and entitlement kinds the household's pack offers, and the fields of a property's and a person's
+    /// pack facts.
     Kinds {
         #[command(flatten)]
         at: Hh,
