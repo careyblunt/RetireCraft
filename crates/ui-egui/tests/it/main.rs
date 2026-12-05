@@ -2,6 +2,7 @@
 
 mod accounts;
 mod cash_flow;
+mod figures;
 mod home_debts;
 mod income;
 mod overview;
