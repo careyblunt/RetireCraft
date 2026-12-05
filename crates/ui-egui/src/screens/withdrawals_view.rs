@@ -20,6 +20,7 @@ use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsInt
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, money};
 use crate::i18n::{tr, trf};
+use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel};
 use craft::egui::{Id, Ui};
@@ -30,9 +31,7 @@ use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowCo
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
-use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::runtime::measure;
 use retirecraft_money::Style;
 
 /// The key the chart's readout is kept under.
@@ -113,28 +112,22 @@ impl WithdrawalsScreen {
             })
         };
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // A measuring pass makes no focus requests and says nothing, so the focus to give and what to announce wait for
-        // a pass that does (#211, #212).
-        let measuring = measure::active(&ctx);
-        let back = if measuring {
-            None
-        } else {
-            self.focus_back.take().and_then(|back| match back {
-                Back::PhaseForm => drawn.phase_field,
-                Back::AddPhase => drawn.add_phase.or(drawn.policy),
-                Back::ConversionForm => drawn.conversion_field,
-                Back::AddConversion => drawn.add_conversion.or(drawn.conversion_field),
-                Back::Policy => drawn.policy,
-                Back::Stack(phase) => {
-                    drawn.stack_adds.iter().find(|(p, _)| *p == phase).map(|(_, id)| *id).or(drawn.policy)
-                }
-                Back::Conversions => drawn
-                    .add_conversion
-                    .or(drawn.conversion_field)
-                    .or(drawn.conversion_removes.first().copied())
-                    .or(drawn.policy),
-            })
-        };
+        // A measuring run leaves the focus to give and what to announce for the real run, which makes them (#211, #212).
+        let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
+            Back::PhaseForm => drawn.phase_field,
+            Back::AddPhase => drawn.add_phase.or(drawn.policy),
+            Back::ConversionForm => drawn.conversion_field,
+            Back::AddConversion => drawn.add_conversion.or(drawn.conversion_field),
+            Back::Policy => drawn.policy,
+            Back::Stack(phase) => {
+                drawn.stack_adds.iter().find(|(p, _)| *p == phase).map(|(_, id)| *id).or(drawn.policy)
+            }
+            Back::Conversions => drawn
+                .add_conversion
+                .or(drawn.conversion_field)
+                .or(drawn.conversion_removes.first().copied())
+                .or(drawn.policy),
+        });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
@@ -163,11 +156,7 @@ impl WithdrawalsScreen {
                 self.focus_back = focus;
             }
         }
-        if !measuring {
-            for text in self.model.take_said() {
-                announce(&ctx, &text, Politeness::Polite);
-            }
-        }
+        pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
