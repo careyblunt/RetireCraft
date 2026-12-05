@@ -21,11 +21,11 @@ use super::spending_run::{
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf};
+use crate::outline;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -242,7 +242,7 @@ impl SpendingScreen {
             "Expenses in {scenario} ({source})",
             &[("scenario", &model.scenario_name()), ("source", source(what_if))],
         );
-        Text::new(heading).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, heading);
         Text::new(tr("Amounts are yearly, in the money of the plan's start.")).shade(Shade::Muted).show(ui);
         let currency = model.currency().to_owned();
         for (class, title, empty) in [
@@ -253,7 +253,7 @@ impl SpendingScreen {
                 tr("No discretionary expenses."),
             ),
         ] {
-            Text::new(title).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, title);
             let expenses = model.expenses_of(class);
             if expenses.is_empty() {
                 Text::new(empty).shade(Shade::Muted).show(ui);
@@ -496,14 +496,14 @@ impl SpendingScreen {
     fn cuts(&mut self, ui: &mut Ui, results: &SpendingResults) {
         let what_if = results.what_if.is_some();
         let Some(years) = &results.cuts else {
-            Text::new(trf("Spending cuts ({source})", &[("source", source(what_if))])).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, trf("Spending cuts ({source})", &[("source", source(what_if))]));
             Text::new(tr("No spending rule is set in this result, so nothing is cut.")).show(ui);
             return;
         };
         if let Some(why) = &results.rule_set_aside {
             // The run went on without the rule: no chart of cuts it never made, and no "nothing cut" read as its verdict
             // (rule 15).
-            Text::new(trf("Spending cuts ({source})", &[("source", source(what_if))])).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, trf("Spending cuts ({source})", &[("source", source(what_if))]));
             Notice::new(Tone::Warn, set_aside_text(why)).show(ui);
             return;
         }
@@ -557,9 +557,7 @@ impl SpendingScreen {
     /// The sustainable spending: the settings it runs at, the level at each share, and the plan's own.
     fn sustainable(&mut self, ui: &mut Ui, run: &SpendingRun, results: &SpendingResults, out: &mut Drawn) {
         let what_if = results.what_if.is_some();
-        Text::new(trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]));
         let settings = run.settings();
         let buffers = &mut self.buffers;
         let chosen = results.chosen();
@@ -649,9 +647,10 @@ impl SpendingScreen {
 
 /// How often the rule cut across the simulated paths, in words.
 fn paths_text(ui: &mut Ui, paths: &PathsCut, what_if: bool) {
-    Text::new(trf("How often the rule cut across the simulated paths ({source})", &[("source", source(what_if))]))
-        .role(TypeRole::Heading)
-        .show(ui);
+    outline::heading(
+        ui,
+        trf("How often the rule cut across the simulated paths ({source})", &[("source", source(what_if))]),
+    );
     let lasted = trf(
         "Of {paths} simulated paths, {lasted} last to the end of the plan.",
         &[("paths", &integer(u64::from(paths.paths))), ("lasted", &integer(u64::from(paths.succeeded)))],

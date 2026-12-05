@@ -15,6 +15,7 @@ use super::home_debts::{
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
@@ -450,7 +451,7 @@ impl HomeDebtsScreen {
         let currency = self.model.currency();
         let worth = self.model.net_worth();
         let amount = |v: f64| money(currency, v, Style::NoMinor);
-        Text::new(tr("Net worth")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Net worth"));
         let rows = vec![
             vec![tr("Accounts").to_owned(), amount(worth.accounts)],
             vec![tr("Property").to_owned(), amount(worth.property)],
@@ -470,7 +471,7 @@ impl HomeDebtsScreen {
 
     fn property_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
-        Text::new(tr("Property")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Property"));
         let values = self.model.values();
         let labels = values.labels();
         let chart = SeriesChart {
@@ -522,7 +523,7 @@ impl HomeDebtsScreen {
     fn debt_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
         let currency = model.currency().to_owned();
-        Text::new(tr("Debts")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Debts"));
         if model.debts().is_empty() {
             Text::new(tr("No debts yet.")).shade(Shade::Muted).show(ui);
         }

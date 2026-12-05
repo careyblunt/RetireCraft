@@ -18,6 +18,7 @@ use super::income_view::{Ctx, Held, boundary_field};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
@@ -346,7 +347,7 @@ impl AccountsScreen {
 
     fn list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
-        Text::new(tr("Accounts")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Accounts"));
         if model.place() == Place::Accounts {
             said_here(ui, model);
         }
@@ -548,7 +549,7 @@ impl AccountsScreen {
                 .show(ui);
             return;
         };
-        Text::new(trf("Contributions in {scenario}", &[("scenario", &scenario)])).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, trf("Contributions in {scenario}", &[("scenario", &scenario)]));
         Text::new(tr(
             "A change here applies to this scenario only. The rules' yearly limits apply when the plan is projected.",
         ))

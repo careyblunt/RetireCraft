@@ -13,13 +13,13 @@
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::format::{basis, integer, money, percent};
 use crate::i18n::{tr, trf, trn};
+use crate::outline;
 use crate::overview::{self, Gauge};
 use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
 use crate::run_guard::CancelOnDrop;
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Progress, Shade, Text};
@@ -617,12 +617,10 @@ impl UncertaintyScreen {
         Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
             if let Some(landed) = &self.landed {
                 let output = &landed.output;
-                Text::new(trf(
+                outline::title(ui, trf(
                     "{household}: {scenario}",
                     &[("household", &output.household.name), ("scenario", &output.scenario.name)],
-                ))
-                .role(TypeRole::Title)
-                .show(ui);
+                ));
                 if output.household.sample {
                     Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
                 }
@@ -706,7 +704,7 @@ fn histogram_summary(heading: &str, depletion: &Depletion) -> String {
 /// The histogram of when the paths that ran short first did, with its slider and its table.
 fn show_depletion(ui: &mut Ui, model: &UncertaintyModel, bin: &mut f64, as_table: &mut bool) {
     let heading = tr("When the paths that ran short first did, by age");
-    Text::new(heading).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, heading);
     let Some(depletion) = &model.depletion else {
         Text::new(tr(
             "Not shown for a what-if result yet: what-if gives the share of paths that last and the spread, but not when the paths that ran short did so.",
@@ -815,7 +813,7 @@ pub fn failures_text(d: &Depletion) -> String {
 
 /// The early and late failures: how many of the paths that ran short did so soon after the first retirement.
 fn show_failures(ui: &mut Ui, model: &UncertaintyModel) {
-    Text::new(tr("Early and late failures")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Early and late failures"));
     let Some(d) = &model.depletion else {
         Text::new(tr("Not shown for a what-if result yet, for the same reason as the chart beside it."))
             .shade(Shade::Muted)
@@ -836,7 +834,7 @@ fn show_failures(ui: &mut Ui, model: &UncertaintyModel) {
 /// Net worth across the paths at the key ages, as a table.
 fn show_spread(ui: &mut Ui, model: &UncertaintyModel) {
     let heading = trf("Net worth at key ages, {basis}", &[("basis", basis(model.real))]);
-    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, heading.clone());
     let cur = |v: f64| money(&model.currency, v, Style::NoMinor);
     let mut headers = vec![tr("Tax year").to_owned(), tr("Ages").to_owned()];
     for h in [tr("10th percentile"), tr("25th percentile"), tr("Median"), tr("75th percentile"), tr("90th percentile")]
@@ -857,7 +855,7 @@ fn show_spread(ui: &mut Ui, model: &UncertaintyModel) {
 
 /// What the screen is to hold and does not yet (rule 15).
 fn not_built(ui: &mut Ui) {
-    Text::new(tr("Back-tests and stress tests")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Back-tests and stress tests"));
     Text::new(tr(
         "Back-test cohorts are not built on this screen yet. They need your own history file, which the app can't open yet; retirecraft-cli runs a back-test from one.",
     ))

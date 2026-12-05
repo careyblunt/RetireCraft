@@ -25,6 +25,7 @@ use super::home_debts::{HomeDebtsModel, RepaymentKind};
 use super::income::{IncomeModel, character_words};
 use crate::format::{label_text, money, rate_trimmed};
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
@@ -2098,7 +2099,7 @@ impl EventsScreen {
     fn list(&mut self, ui: &mut Ui, anchors: &Anchors, out: &mut Drawn) {
         let model = &self.model;
         let scenario = model.scenario_name();
-        Text::new(trf("Events in {scenario}", &[("scenario", &scenario)])).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, trf("Events in {scenario}", &[("scenario", &scenario)]));
         Text::new(tr(
             "A shared event is a fact every scenario holds: a change to it reaches them all. A scenario can switch it off, move it or scale its amounts in its own override, or make it its own copy. A scenario's own event is in that scenario alone.",
         ))

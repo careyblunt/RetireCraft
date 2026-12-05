@@ -5,10 +5,10 @@
 use super::settings::{AUTO, LANGUAGE_VARIABLE, REGION_VARIABLE, SettingsIntent, SettingsModel, THEME_VARIABLE, Theme};
 use crate::format::money;
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::Ui;
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -72,7 +72,7 @@ impl SettingsScreen {
 
     /// Language and region: two settings, neither set from the other (§12.1, R15).
     fn language_and_region(&mut self, ui: &mut Ui, intents: &mut Vec<SettingsIntent>) {
-        Text::new(tr("Language and region")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Language and region"));
         Text::new(tr("Language, region and currency are separate settings: changing one never changes another."))
             .shade(Shade::Muted)
             .show(ui);
@@ -115,7 +115,7 @@ impl SettingsScreen {
 
     /// The theme.
     fn theme(&mut self, ui: &mut Ui, intents: &mut Vec<SettingsIntent>) {
-        Text::new(tr("Appearance")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Appearance"));
         let entries: Vec<Entry<Theme>> = Theme::ALL.iter().map(|theme| Entry::new(*theme, theme.title())).collect();
         let mut theme = self.model.prefs().theme;
         let label = tr("Theme");
@@ -132,7 +132,7 @@ impl SettingsScreen {
 
     /// Updates: the version, and the update check, which runs only when asked for (R16).
     fn updates(&mut self, ui: &mut Ui, shell: &ShellModel, intents: &mut Vec<SettingsIntent>) {
-        Text::new(tr("Updates")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Updates"));
         match self.model.about(shell) {
             Ok(about) => {
                 Text::new(trf(
@@ -174,7 +174,7 @@ fn run_note(ui: &mut Ui, used: &str, variable: &str) {
 
 /// The household's currency: shown, not changed, for it belongs to the household (§12.1).
 fn currency(ui: &mut Ui, model: &SettingsModel) {
-    Text::new(tr("Currency")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Currency"));
     match model.currency() {
         None => {
             Text::new(tr("No household is open, so there is no currency to show.")).show(ui);
@@ -203,7 +203,7 @@ fn currency(ui: &mut Ui, model: &SettingsModel) {
 
 /// Agents: how an agent reaches RetireCraft, and the folders it may use, which are given each time it starts.
 fn agents(ui: &mut Ui) {
-    Text::new(tr("Agents")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Agents"));
     Text::new(trf(
         "An AI agent uses RetireCraft through its MCP server, which the agent's client starts with {command}. The agent may read files only inside the read folder and write files only inside the write folder, and the server refuses to start without both.",
         &[("command", MCP_COMMAND)],
