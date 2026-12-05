@@ -393,3 +393,26 @@ fn an_edits_warning_is_announced_once_when_the_screen_is_measured_before_it_is_d
     assert_eq!(warned(&said), 1, "the warning is announced once: {said:?}");
     Ok(())
 }
+
+#[test]
+fn a_warning_that_went_away_and_came_back_is_announced_again() -> Got<()> {
+    let (dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    break_figures(&dir)?;
+    add(&mut model, &mut shell, "Rainy day", 1_000.0)?;
+    assert_eq!(warned(&model.take_said()), 1, "the first edit's warning is announced");
+    // The cause is fixed: an edit of another operation returns no warning.
+    std::fs::remove_file(dir.path().join("figures"))?;
+    let mut renamed = model.accounts().iter().find(|a| a.name != "Rainy day").cloned().ok_or("another account")?;
+    renamed.name = "Renamed pot".to_owned();
+    model.apply(&mut shell, AccountsIntent::Update(renamed));
+    assert_eq!(model.problem(), None);
+    assert!(model.warnings().is_empty(), "the rename warns of nothing");
+    model.take_said();
+    // The cause comes back: so does the warning, and it is new again.
+    break_figures(&dir)?;
+    add(&mut model, &mut shell, "Second pot", 500.0)?;
+    let said = model.take_said();
+    assert_eq!(warned(&said), 1, "the warning is announced again: {said:?}");
+    Ok(())
+}

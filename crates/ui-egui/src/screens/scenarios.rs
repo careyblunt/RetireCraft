@@ -746,6 +746,7 @@ impl ScenariosModel {
             match commit(shell, self.reading.as_ref(), UPDATE_STREAM, args(&request), &done) {
                 Ok(outcome) => {
                     warnings.extend(outcome.warnings);
+                    // The slider works only in the what-if mode, whose edits are held and return no warnings today.
                     fresh.extend(outcome.fresh);
                     said = Some(outcome.said);
                 }

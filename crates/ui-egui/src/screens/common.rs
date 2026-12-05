@@ -14,7 +14,7 @@ use super::data::{
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::{Context, Raised, sentence};
-use crate::shell::model::HeldEdit;
+use crate::shell::model::{HeldEdit, edit_key};
 use crate::shell::results::{Month, read};
 use crate::shell::warnings::ShellWarning;
 use crate::shell::{Committed, ShellModel};
@@ -132,16 +132,19 @@ pub fn commit(
         Ok(Committed::Applied(result)) => {
             let warnings = read::<super::data::EditResult>(result).map(|r| r.warnings).unwrap_or_default();
             let mut fresh: Vec<WarningItem> = Vec::new();
-            // The store keeps this operation's latest warnings: none clears those of the last time.
+            // The store keeps the household's latest edit's warnings, whatever its operation: none clears those of
+            // the edit before.
             if let Some(household) = shell.household().map(str::to_owned) {
-                // New is what no run or edit in the store holds yet: a warning every edit returns, while what causes
-                // it stays, is announced once and not again at each later edit (rule 21).
+                let key = edit_key(&household);
+                // New is what the edit before did not return: a warning every edit returns, while what causes it
+                // stays, is announced once and not again at each later edit, and is announced again once it went
+                // away and came back (rule 21). Runs' warnings don't count: a run never says its warnings' sentences.
+                let before = shell.warnings().of(&key).map(<[ShellWarning]>::to_vec).unwrap_or_default();
                 for warning in &warnings {
-                    if !shell.warnings().holds(&shell_warning(warning)) && !fresh.contains(warning) {
+                    if !before.contains(&shell_warning(warning)) && !fresh.contains(warning) {
                         fresh.push(warning.clone());
                     }
                 }
-                let key = format!("{op}/{household}");
                 shell.put_warnings(&key, warnings.iter().map(shell_warning).collect());
             }
             Ok(Outcome { said: done.to_owned(), warnings, fresh })
@@ -162,7 +165,7 @@ pub struct Outcome {
     pub said: String,
     /// The warnings its result carried.
     pub warnings: Vec<WarningItem>,
-    /// Those of them the shell's store held nowhere before: the ones to announce.
+    /// Those of them the household's edit before did not return: the ones to announce.
     pub fresh: Vec<WarningItem>,
 }
 

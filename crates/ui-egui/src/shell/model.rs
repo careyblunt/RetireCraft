@@ -338,6 +338,13 @@ pub struct ShellModel {
     spending_settings: SpendingSettings,
 }
 
+/// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
+/// warnings replace those of the edit before, whatever its operation (C8).
+pub fn edit_key(household: &str) -> String {
+    const EDITS: &str = "edits";
+    format!("{EDITS}/{household}")
+}
+
 /// The key the warnings of a household's scenario's projection are kept under: its `project` run, or its `what_if`
 /// run in the what-if mode.
 fn run_key(household: &str, scenario: &str, what_if: bool) -> String {
@@ -1586,6 +1593,11 @@ impl ShellModel {
                     trf("Redone: {operation}", &[("operation", &replayed.operation)])
                 };
                 self.toast(text, ToastKind::Done);
+                // The last edit's warnings were of the household as that edit left it, which undo or redo changed:
+                // they are forgotten, so a warning the next edit returns is new again.
+                if let Some(household) = self.household().map(str::to_owned) {
+                    self.warnings.remove(&edit_key(&household));
+                }
                 self.changed();
             }
             Err(error) => self.error(&error),
