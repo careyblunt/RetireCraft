@@ -1,13 +1,14 @@
 //! The app shell: its view model run headless (docs/07 §11.7 C11), the typed results of the operations it calls (C2),
 //! and what a keyboard and a screen reader reach in it (C9, rule 21).
 
+use crate::QUICK_PATHS;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::project::Output;
+use retirecraft_ops::project::{MAX_PATHS, Output};
 use retirecraft_ops::{Session, edit, figures, history, project, sample, scenarios, what_if};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
@@ -72,6 +73,7 @@ fn switching_the_scenario_makes_the_cached_results_stale_and_they_are_made_again
     let said = model.take_announcements();
     assert!(said.iter().any(|s| s.contains("Other")), "the switch is announced: {said:?}");
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     assert_eq!(model.cached_key().map(|(_, s, _)| s.to_owned()), Some("other".to_owned()), "made again for it");
@@ -321,6 +323,7 @@ fn warnings_group_issues_first_then_by_tax_year_person_and_account() {
 fn a_finished_run_puts_its_warnings_in_the_store_and_says_how_many_are_new() {
     let mut model = with_sample();
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     model.poll();
@@ -330,9 +333,10 @@ fn a_finished_run_puts_its_warnings_in_the_store_and_says_how_many_are_new() {
     assert_eq!(new > 0, model.warnings().count() > 0, "a new-warnings toast exactly when there are warnings");
 }
 
-/// Runs the current scenario's projection to its end and takes its warnings.
+/// Runs the current scenario's projection, with few paths, to its end and takes its warnings.
 fn run_to_end(model: &mut ShellModel) {
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     model.poll();
@@ -622,6 +626,12 @@ fn escape_closes_the_panel_and_gives_the_focus_back_to_the_warnings_button() {
 #[test]
 fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_announced() {
     let (mut window, shell) = window(View::Uncertainty);
+    // The longest run there is, so the what-if run cannot land before the count is read: with less load a run at the
+    // default size sometimes did (#276).
+    if let Some(screen) = shell.borrow_mut().model.uncertainty() {
+        screen.set_paths(MAX_PATHS);
+    }
+    window.idle(2);
     take_output(window.ctx());
     let toggle = window.by_label("What-if");
     assert!(toggle.is_some());
@@ -647,6 +657,8 @@ fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_an
     let why = selector.and_then(|s| window.tree().description_of(s.node).map(str::to_owned));
     assert!(why.as_deref().is_some_and(|d| d.contains("Finish or discard")), "{why:?}");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    // The longest run is not left going after the test.
+    shell.borrow_mut().model.apply(Intent::CancelRun);
 }
 
 #[test]
@@ -712,7 +724,13 @@ fn f6_keeps_the_focus_inside_the_unsaved_changes_question() {
 
 #[test]
 fn the_new_warnings_toasts_show_warnings_opens_the_panel() {
-    let (mut window, shell) = window(View::Overview);
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Overview));
+    // Few paths from the first: the run at the default size is cancelled at once.
+    if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
+    }
+    let (mut window, shell) = window_of(model);
     // The projection runs on its own thread while the window keeps drawing: wait for it, then let the window take it.
     if let Some(screen) = shell.borrow_mut().model.projection() {
         screen.wait();
@@ -798,7 +816,7 @@ fn stored() -> Result<(tempfile::TempDir, ShellModel), Box<dyn std::error::Error
 /// Runs the current scenario's screen to its end, with few Monte Carlo paths.
 fn run_quick(model: &mut ShellModel) {
     if let Some(screen) = model.projection() {
-        screen.set_paths(40);
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     model.poll();
@@ -1053,6 +1071,7 @@ fn save_in_the_open_question_saves_the_household_in_the_what_if_mode_and_the_mod
 fn set_field_on_the_hosted_screen_goes_through_the_command_path() {
     let (_dir, mut model) = stored().expect("a stored household open");
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
         screen.set_field("rate", json!(0.33));
     }
@@ -1086,6 +1105,10 @@ type Opened = (tempfile::TempDir, Fixture, Rc<RefCell<Shell>>);
 fn overview_window() -> Result<Opened, Box<dyn std::error::Error>> {
     let (dir, mut model) = stored()?;
     model.apply(Intent::Show(View::Overview));
+    // Few paths from the first: the run at the default size is cancelled at once.
+    if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
+    }
     let (mut window, shell) = window_of(model);
     if let Some(screen) = shell.borrow_mut().model.projection() {
         screen.wait();
