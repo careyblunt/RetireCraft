@@ -13,10 +13,11 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{
-    Boundary, ConversionData, ConversionRuleData, FieldType, Growth, Kinds, TimelineResult,
+    Birth, Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, StreamKind, TimelineItem,
+    TimelineResult,
 };
 use retirecraft_ui::screens::income::{
-    EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome,
+    EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome, SurvivorShare,
 };
 use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
@@ -746,4 +747,360 @@ fn a_decision_that_hides_a_field_drops_its_value_and_the_change_is_taken() {
     assert_ne!(after.get("uprating"), before.get("uprating"), "the change was taken: {after}");
     assert!(after.get("uprating_rate").is_none(), "the hidden rate was not sent: {after}");
     assert!(window.by_label("Yearly rate").is_none(), "and it is not shown");
+}
+
+#[test]
+fn a_person_is_removed_after_a_preview_of_what_goes_with_them_and_one_can_then_be_added() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    assert!(!model.can_add_person(), "the couple has room for no one else");
+    let gone = model.people().last().cloned().expect("a second person");
+    // While they own accounts the operation refuses, and the screen says so rather than asking.
+    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(gone.id.clone())));
+    assert!(model.removal().is_none() && model.problem().is_some(), "said why: {:?}", model.problem());
+    remove_what_they_own(&mut shell, &gone.id).expect("their accounts and entitlements are removed");
+    model.refresh(&mut shell);
+    let generation = shell.generation();
+    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(gone.id.clone())));
+    let problem = model.problem().map(str::to_owned);
+    let removal = model.removal().cloned().unwrap_or_else(|| panic!("the preview is shown: {problem:?}"));
+    assert!(removal.name == gone.name && !removal.changes.is_empty(), "it says what goes with them: {removal:?}");
+    assert_eq!(shell.generation(), generation, "the preview changed nothing");
+    model.apply(&mut shell, IncomeIntent::ConfirmRemove);
+    model.refresh(&mut shell);
+    assert!(model.people().iter().all(|p| p.id != gone.id), "the confirm removes them");
+    assert!(model.accounts().iter().all(|a| a.owner != gone.id), "and what was theirs");
+
+    // The household's only person stays: asking says why and previews nothing.
+    let only = model.people().first().cloned().expect("one person left");
+    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(only.id.clone())));
+    assert!(model.removal().is_none() && model.problem().is_some(), "{:?}", model.problem());
+
+    // A new person needs a date of birth, a retirement month and a life expectancy: none is made up.
+    assert!(model.can_add_person(), "there is room for one more");
+    model.apply(&mut shell, IncomeIntent::OpenAddPerson);
+    let Some(NewItem::Person(mut draft)) = model.new_item().cloned() else { panic!("the person form opens") };
+    draft.name = "Robin".to_owned();
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Person(draft.clone())));
+    let generation = shell.generation();
+    model.apply(&mut shell, IncomeIntent::Add);
+    assert!(model.problem().is_some() && shell.generation() == generation, "nothing is made up");
+    draft.birth = Some(Birth { year: 1970, month: 3, day: 14 });
+    draft.retirement = Some(Month { year: 2035, month: 3 });
+    draft.life_expectancy = Some(90);
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Person(draft)));
+    model.apply(&mut shell, IncomeIntent::Add);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&mut shell);
+    let added = model.selected_person().cloned().expect("the new person is shown");
+    assert_eq!(added.name, "Robin");
+    let scenarios = &model.reading().expect("read").household.scenarios;
+    assert!(scenarios.iter().all(|s| s.people.contains_key(&added.id)), "every scenario gives them a retirement");
+    assert!(
+        model.timeline_rows().iter().any(|r| r.label == "Robin" && !r.items.is_empty()),
+        "and they are on the timeline"
+    );
+}
+
+#[test]
+fn a_survivor_share_is_said_to_continue_only_for_an_income_paid_at_the_owner_s_death() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
+    // The other person outlives the owner.
+    let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
+    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    policy.life_expectancy_age = 110;
+    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    let mut stream = model.streams().into_iter().find(|s| s.name == pay).cloned().expect("the pay");
+    stream.survivor_percentage = Some(0.5);
+    stream.kind = StreamKind::DefinedBenefit;
+    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&mut shell);
+    let now = |model: &IncomeModel| model.streams().into_iter().find(|s| s.id == stream.id).cloned();
+    let changed = now(&model).expect("the pay");
+    assert!(changed.kind == StreamKind::DefinedBenefit && changed.survivor_percentage == Some(0.5), "{changed:?}");
+
+    // Pay that ends at retirement is not being paid at the death, so its share is not said to continue.
+    assert_eq!(model.survivor_share(&changed), SurvivorShare::NotInPayment(0.5));
+    let words = model.survivor_words(&changed);
+    assert!(!words.contains("continues to") && words.contains("nothing will"), "{words}");
+
+    // Paid until the death, it continues to the partner who outlives the owner.
+    stream.end = Boundary::AtDeath(owner.clone());
+    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    model.refresh(&mut shell);
+    let changed = now(&model).expect("the pay");
+    assert_eq!(model.survivor_share(&changed), SurvivorShare::Continues { share: 0.5, to: other.clone() });
+    let words = model.survivor_words(&changed);
+    assert!(words.contains("continues to") && words.contains(&model.person_name(&other)), "{words}");
+}
+
+#[test]
+fn a_share_is_said_to_continue_only_when_an_income_ending_months_from_an_event_is_paid_in_the_death_month() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
+    let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
+    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    policy.life_expectancy_age = 110;
+    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    let death = match model.timeline() {
+        Some(Ok(timeline)) => timeline.entries.iter().find_map(|e| match &e.item {
+            TimelineItem::Death(who) if *who == owner => Some(e.when),
+            _ => None,
+        }),
+        _ => None,
+    };
+    let death = death.expect("the owner's death is on the timeline");
+    // Events that start some months before the death, so that an end that many months after one falls in the death
+    // month itself. The months are compared whole, as the projection compares them, whatever the count.
+    let counts = 1..=36;
+    for count in counts.clone() {
+        let index = death.year * 12 + i32::try_from(death.month).expect("a month") - 1 - count;
+        let start = json!({ "Date": { "year": index.div_euclid(12), "month": index.rem_euclid(12) + 1 } });
+        let event = json!({
+            "id": format!("before-{count}"), "name": format!("{count} months before"), "category": "Work",
+            "about": null, "start": start, "end": null, "effects": [], "note": "",
+        });
+        let added = shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }));
+        assert!(added.is_ok(), "{added:?}");
+    }
+    model.refresh(&mut shell);
+    let mut stream = model.streams().into_iter().find(|s| s.name == pay).cloned().expect("the pay");
+    stream.survivor_percentage = Some(0.5);
+    for count in counts {
+        let id = format!("before-{count}");
+        // It ends in the death month, so it is not paid in it: nothing continues.
+        stream.end = Boundary::Event { id: id.clone(), edge: EventEdge::Start, offset_months: count };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        assert!(model.problem().is_none(), "{:?}", model.problem());
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        assert_eq!(model.survivor_share(&changed), SurvivorShare::NotInPayment(0.5), "ending {count} months on");
+        // A month later, it is paid in the death month and continues to the partner.
+        stream.end = Boundary::Event { id, edge: EventEdge::Start, offset_months: count + 1 };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        let continues = SurvivorShare::Continues { share: 0.5, to: other.clone() };
+        assert_eq!(model.survivor_share(&changed), continues, "ending {} months on", count + 1);
+    }
+}
+
+#[test]
+fn a_share_is_not_said_to_continue_from_an_event_month_the_timeline_cuts_to_the_plan() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
+    let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
+    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    policy.life_expectancy_age = 110;
+    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    let (plan, death) = match model.timeline() {
+        Some(Ok(timeline)) => (
+            timeline.start,
+            timeline.entries.iter().find_map(|e| match &e.item {
+                TimelineItem::Death(who) if *who == owner => Some(e.when),
+                _ => None,
+            }),
+        ),
+        _ => panic!("the timeline is read"),
+    };
+    let death = death.expect("the owner's death is on the timeline");
+    let index = |m: Month| m.year * 12 + i32::try_from(m.month).expect("a month") - 1;
+    // One event starts years before the plan; the other ends long after it. The timeline cuts both to the plan, and
+    // one that never ends and started before the plan it leaves out.
+    let events = [
+        json!({
+            "id": "before", "name": "Started before", "category": "Work", "about": null,
+            "start": { "Date": { "year": plan.year - 2, "month": 1 } }, "end": { "For": { "months": 120 } },
+            "effects": [], "note": "",
+        }),
+        json!({
+            "id": "after", "name": "Ends after", "category": "Work", "about": null,
+            "start": { "Date": { "year": plan.year + 1, "month": 1 } }, "end": { "For": { "months": 1200 } },
+            "effects": [], "note": "",
+        }),
+        json!({
+            "id": "open", "name": "Never ends", "category": "Work", "about": null,
+            "start": { "Date": { "year": plan.year - 2, "month": 1 } }, "end": null, "effects": [], "note": "",
+        }),
+    ];
+    for event in events {
+        let added = shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }));
+        assert!(added.is_ok(), "{added:?}");
+    }
+    model.refresh(&mut shell);
+    assert!(model.open_events().contains(&"open".to_owned()), "nothing is dated from the end of one that never ends");
+    let mut stream = model.streams().into_iter().find(|s| s.name == pay).cloned().expect("the pay");
+    stream.survivor_percentage = Some(0.5);
+    let before = index(death) - (plan.year - 2) * 12;
+    let after = index(death) - ((plan.year + 1) * 12 + 1200);
+    for (id, edge, offset) in [("before", EventEdge::Start, before), ("after", EventEdge::End, after)] {
+        // It ends in the death month, so it is not paid in it: nothing continues.
+        stream.end = Boundary::Event { id: id.to_owned(), edge, offset_months: offset };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        assert!(model.problem().is_none(), "{:?}", model.problem());
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        assert_eq!(model.survivor_share(&changed), SurvivorShare::NotInPayment(0.5), "from the event {id}");
+        // A month later, it is paid in the death month and continues to the partner.
+        stream.end = Boundary::Event { id: id.to_owned(), edge, offset_months: offset + 1 };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        let continues = SurvivorShare::Continues { share: 0.5, to: other.clone() };
+        assert_eq!(model.survivor_share(&changed), continues, "from the event {id}");
+    }
+}
+
+#[test]
+fn an_annuity_s_survivor_waits_for_its_share_and_its_survivor_and_guarantee_are_kept() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, IncomeIntent::OpenAddAnnuity);
+    let Some(NewItem::Annuity(mut draft)) = model.new_item().cloned() else { panic!("the annuity form opens") };
+    let from = draft.from.clone().expect("a pension is offered");
+    let owner = model.accounts().iter().find(|a| a.id == from).map(|a| a.owner.clone()).expect("its owner");
+    let heir = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
+    draft.amount = Some(0.5);
+    draft.rate = Some(0.06);
+    draft.survivor = Some(heir.clone());
+    draft.guarantee_years = Some(5);
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft.clone())));
+    let generation = shell.generation();
+    model.apply(&mut shell, IncomeIntent::Add);
+    assert!(model.problem().is_some() && shell.generation() == generation, "no share is made up");
+
+    draft.survivor_share = Some(0.5);
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft)));
+    model.apply(&mut shell, IncomeIntent::Add);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&mut shell);
+    let (index, annuity) = model.selected_annuity().map(|(i, a)| (i, a.clone())).expect("the purchase is shown");
+    assert_eq!(annuity.survivor, Some((heir, 0.5)));
+    assert_eq!(annuity.guarantee_years, Some(5));
+
+    let mut changed = annuity.clone();
+    changed.survivor = None;
+    changed.guarantee_years = None;
+    model.apply(&mut shell, IncomeIntent::UpdateAnnuity(index, changed));
+    model.refresh(&mut shell);
+    let kept = model.annuities().get(index).cloned().expect("the purchase");
+    assert!(kept.survivor.is_none() && kept.guarantee_years.is_none(), "{kept:?}");
+}
+
+#[test]
+fn a_start_anchored_to_a_milestone_or_an_event_is_placed_and_named() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let event = json!({
+        "id": "move", "name": "Move abroad", "category": "Work", "about": null,
+        "start": { "Date": { "year": 2030, "month": 1 } }, "end": null, "effects": [], "note": "",
+    });
+    let added = shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }));
+    assert!(added.is_ok(), "{added:?}");
+    let mut model = screen(&mut shell);
+    let milestone = model.milestones().first().cloned().expect("the pack sets a milestone");
+    let mut stream = model.streams().first().map(|s| (*s).clone()).expect("an income");
+    let paid = |model: &IncomeModel, name: &str| {
+        let rows = model.timeline_rows();
+        rows.iter().find(|r| r.label == name).and_then(|r| r.items.first().cloned()).expect("a bar")
+    };
+
+    stream.start = Boundary::Milestone { who: milestone.who.clone(), code: milestone.code.clone() };
+    stream.end = Boundary::PlanEnd;
+    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&mut shell);
+    let bar = paid(&model, &stream.name);
+    assert!(!bar.when.contains(&milestone.code), "the milestone is named, not coded: {}", bar.when);
+
+    stream.start = Boundary::Event { id: "move".to_owned(), edge: EventEdge::Start, offset_months: 12 };
+    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    model.refresh(&mut shell);
+    let bar = paid(&model, &stream.name);
+    assert!(bar.when.contains("Move abroad"), "the event is named: {}", bar.when);
+    assert!(bar.start > 2030.0, "a year after the event starts: {}", bar.start);
+}
+
+#[test]
+fn a_start_is_set_by_keyboard_to_months_before_a_death() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let stream = screen(&mut shell.borrow_mut().model).streams().first().map(|s| (*s).clone()).expect("an income");
+    let reached = tab_to(&mut window, &stream.name);
+    assert!(focused_name(&window).starts_with(&stream.name), "Tab reaches it: {reached:?}");
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    let reached = tab_to(&mut window, "Starts");
+    assert!(focused_name(&window).starts_with("Starts"), "Tab reaches its start: {reached:?}");
+    let months = "Starts: months before the death";
+    for _ in 0..30 {
+        if window.by_label(months).is_some() {
+            break;
+        }
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    }
+    assert!(window.by_label(months).is_some(), "months before a death are offered");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
+    let reached = tab_to(&mut window, months);
+    assert!(focused_name(&window).starts_with(months), "Tab reaches it: {reached:?}");
+    window.type_text("24").key(Key::Enter, Modifiers::NONE).idle(4);
+    let model = screen(&mut shell.borrow_mut().model);
+    let start = model.streams().into_iter().find(|s| s.id == stream.id).map(|s| s.start.clone());
+    assert!(matches!(start, Some(Boundary::BeforeDeath { months: 24, .. })), "{start:?}");
+}
+
+#[test]
+fn a_person_is_added_by_keyboard_once_there_is_room() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    let gone = model.people().last().map(|p| p.id.clone()).ok_or("a second person")?;
+    remove_what_they_own(&mut shell, &gone)?;
+    model.refresh(&mut shell);
+    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(gone)));
+    model.apply(&mut shell, IncomeIntent::ConfirmRemove);
+    let mut screen = IncomeScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, "Add a person", "Name");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Add a person"), "the focus goes back: {}", focused_name(&window));
+
+    // Adding the second person fills the household: "Add a person" is gone, and the focus goes to the person added.
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Name"), "the form opens again: {}", focused_name(&window));
+    window.type_text("Robin").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Date of birth");
+    assert!(focused_name(&window).starts_with("Date of birth"), "Tab reaches the birth date: {reached:?}");
+    window.type_text("1970-02-01").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Retirement month");
+    assert!(focused_name(&window).starts_with("Retirement month"), "Tab reaches the retirement: {reached:?}");
+    window.type_text("2035-02").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Life expectancy");
+    assert!(focused_name(&window).starts_with("Life expectancy"), "Tab reaches the age: {reached:?}");
+    window.type_text("90").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Add the person");
+    assert!(focused_name(&window).starts_with("Add the person"), "Tab reaches the add button: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert!(window.by_label("Add a person").is_none(), "the household is full");
+    let focused = focused_name(&window);
+    assert!(focused.starts_with("Robin"), "the focus is on the person added: {focused}");
+    Ok(())
+}
+
+/// Removes the accounts and entitlements person `who` owns, which keep a person from being removed.
+fn remove_what_they_own(shell: &mut ShellModel, who: &str) -> Got<()> {
+    let model = screen(shell);
+    let accounts = model.accounts().iter().filter(|a| a.owner == who).map(|a| (edit::REMOVE_ACCOUNT, a.id.clone()));
+    let entitlements =
+        model.entitlements().iter().filter(|e| e.owner == who).map(|e| (edit::REMOVE_ENTITLEMENT, e.id.clone()));
+    for (op, id) in accounts.chain(entitlements).collect::<Vec<_>>() {
+        shell.command(op, json!({ "household": UK, "id": id, "confirm": true }))?;
+    }
+    Ok(())
 }

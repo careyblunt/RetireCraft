@@ -1,0 +1,1 @@
+- #294: the Accounts screen changes an account's contributions in the current scenario through `set_policy`: recurring and one-time contributions, the employer's share and matching tiers, each added, changed and removed (after a question) on the screen, with the operation's refusal said beside the contributions.

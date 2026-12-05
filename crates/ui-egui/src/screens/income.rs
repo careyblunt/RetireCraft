@@ -12,22 +12,25 @@ use super::common::{
     read_household, scenario_names, stamp, warning_context, warning_text,
 };
 use super::data::{
-    AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, EntitlementPolicyItem, EntitlementSpec,
-    Escalation, FieldSet, Growth, IncomeCharacter, Kinds, OfHousehold, OfScenario, PersonPolicyItem, PersonRow,
-    PolicyKind, PutEntitlement, PutPerson, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem,
-    SetAnnuities, SetPolicy, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who,
-    args, empty_object,
+    AccountItem, AnnuityAmount, AnnuityItem, Birth, Boundary, EntitlementItem, EntitlementPolicyItem, EntitlementSpec,
+    Escalation, EventEdge, EventEndData, EventsResult, FieldSet, Growth, IncomeCharacter, Kinds, ListEvents,
+    MilestoneData, MilestonesResult, OfHousehold, OfScenario, PersonPolicyItem, PersonRow, PolicyKind, PutEntitlement,
+    PutPerson, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities, SetPolicy,
+    SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args, empty_object,
 };
 use super::fields::{missing_required, pack_defaults};
 use super::income_run::{PurchaseRow, PurchasesRun};
-use crate::format::{money, month_text, rate as rate_text};
+use crate::format::{label_text, money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf};
 use crate::overview::month_of;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
-use retirecraft_ops::edit::{ADD_ENTITLEMENT, LIST_KINDS, REMOVE_ENTITLEMENT, UPDATE_ENTITLEMENT, UPDATE_PERSON};
-use retirecraft_ops::queries::LIST_TIMELINE;
+use retirecraft_ops::edit::{
+    ADD_ENTITLEMENT, ADD_PERSON, LIST_KINDS, REMOVE_ENTITLEMENT, REMOVE_PERSON, UPDATE_ENTITLEMENT, UPDATE_PERSON,
+};
+use retirecraft_ops::events::LIST_EVENTS;
+use retirecraft_ops::queries::{LIST_MILESTONES, LIST_TIMELINE};
 use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_ANNUITY_PURCHASES, SET_POLICY, UPDATE_STREAM};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -43,6 +46,21 @@ pub enum Item {
     Stream(String),
     /// An annuity purchase of the current scenario, by its place in the scenario's list.
     Annuity(usize),
+}
+
+/// A new person, as its form holds it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PersonDraft {
+    /// Their name.
+    pub name: String,
+    /// Their date of birth, once typed.
+    pub birth: Option<Birth>,
+    /// The month they retire, given to every scenario.
+    pub retirement: Option<Month>,
+    /// The age the plan assumes they live to, given to every scenario.
+    pub life_expectancy: Option<u8>,
+    /// The pack's facts about them.
+    pub pack: Map<String, Value>,
 }
 
 /// A new entitlement, as its form holds it.
@@ -77,6 +95,10 @@ pub struct StreamDraft {
     pub growth: Growth,
     /// What it is, as the core writes it.
     pub character: String,
+    /// What its amount stands for.
+    pub kind: StreamKind,
+    /// The share that continues after the owner's death, if any.
+    pub survivor: Option<f64>,
 }
 
 /// How an annuity's income rises, as a choice: [`Escalation`] without its rate.
@@ -120,11 +142,19 @@ pub struct AnnuityDraft {
     pub escalation: EscalationKind,
     /// The yearly rate, for a fixed escalation.
     pub escalation_rate: Option<f64>,
+    /// The person the income continues to after the owner's death, if anyone.
+    pub survivor: Option<String>,
+    /// The share that continues to them.
+    pub survivor_share: Option<f64>,
+    /// The years the income is paid even if the owner dies first.
+    pub guarantee_years: Option<u8>,
 }
 
 /// The form open for a new item.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NewItem {
+    /// A person.
+    Person(PersonDraft),
     /// An entitlement.
     Entitlement(EntitlementDraft),
     /// An income stream.
@@ -138,6 +168,8 @@ pub enum NewItem {
 pub enum IncomeIntent {
     /// Show an item.
     Select(Item),
+    /// Open the form for a new person.
+    OpenAddPerson,
     /// Open the form for a new entitlement.
     OpenAddEntitlement,
     /// Open the form for a new income stream.
@@ -183,6 +215,29 @@ pub enum PurchaseOutcome {
     Made(PurchaseRow),
 }
 
+/// What becomes of a stream's survivor share at its owner's death, as the timeline places the dates. The projection
+/// continues a share only when the stream is being paid in the month the owner dies and someone outlives them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SurvivorShare {
+    /// The stream has no share.
+    None,
+    /// The stream belongs to the household, not to one person, so no share continues.
+    NoOwner(f64),
+    /// The share continues to the person named.
+    Continues {
+        /// The share.
+        share: f64,
+        /// Who it continues to.
+        to: String,
+    },
+    /// The stream is not being paid in the month its owner dies, so no share continues.
+    NotInPayment(f64),
+    /// No one in the plan outlives the owner, so no share continues.
+    NoOneOutlives(f64),
+    /// The timeline doesn't place the dates, so whether it continues can't be said.
+    Unknown(f64),
+}
+
 /// The Income screen's state.
 #[derive(Default)]
 pub struct IncomeModel {
@@ -190,6 +245,10 @@ pub struct IncomeModel {
     reading: Option<Reading>,
     kinds: Vec<EntitlementSpec>,
     person_fields: FieldSet,
+    milestones: Vec<MilestoneData>,
+    events: Vec<(String, String)>,
+    /// Each event's start and end as stored, by id, to undo the timeline's cut of its span to the plan.
+    event_dates: BTreeMap<String, (Boundary, Option<EventEndData>)>,
     timeline: Option<Result<TimelineResult, String>>,
     error: Option<String>,
     selected: Option<Item>,
@@ -211,10 +270,29 @@ fn time(month: Month) -> f64 {
 /// One month, as a share of a year on the timeline's axis.
 const MONTH: f64 = 1.0 / 12.0;
 
-/// Where a boundary falls: its place on the axis, and its month in words when the timeline gives one.
+/// `month` as a whole number of months, to compare months as the projection does: exactly, not on the drawn axis.
+fn month_index(month: Month) -> i32 {
+    month.year.saturating_mul(12).saturating_add(i32::try_from(month.month).unwrap_or(1)).saturating_sub(1)
+}
+
+/// The position on the timeline's axis, in years, of a month given by [`month_index`].
+fn index_time(index: i32) -> f64 {
+    f64::from(index.div_euclid(12)) + f64::from(index.rem_euclid(12)) / 12.0
+}
+
+/// Where a boundary falls: its month, its place on the axis, and its month in words when the timeline gives one.
 struct Anchor {
+    /// The month, as [`month_index`] gives it, for comparisons.
+    month: i32,
+    /// Its place on the axis, for drawing only.
     time: f64,
     words: String,
+}
+
+impl Anchor {
+    fn new(month: i32, words: String) -> Self {
+        Self { month, time: index_time(month), words }
+    }
 }
 
 impl IncomeModel {
@@ -271,6 +349,34 @@ impl IncomeModel {
                         )),
                     }
                 });
+                // The pack's milestones and the events name the dates a start or an end can be anchored to; without them
+                // those dates are still shown, by id, so a failure here is not the screen's error.
+                let scenario = shell.scenario().map(str::to_owned);
+                self.milestones = scenario
+                    .as_deref()
+                    .and_then(|scenario| {
+                        let request = OfScenario { household: &id, scenario };
+                        retirecraft_ops::call(&reading.session, LIST_MILESTONES, args(&request))
+                            .and_then(read::<MilestonesResult>)
+                            .ok()
+                    })
+                    .map(|m| m.milestones)
+                    .unwrap_or_default();
+                let listed = retirecraft_ops::call(
+                    &reading.session,
+                    LIST_EVENTS,
+                    args(&ListEvents { household: &id, scenario: scenario.as_deref() }),
+                )
+                .and_then(read::<EventsResult>)
+                .map(|listed| listed.events)
+                .unwrap_or_default();
+                self.events = listed.iter().map(|row| (row.event.id.clone(), row.event.name.clone())).collect();
+                // A shared event the scenario switches off has no dates in it.
+                self.event_dates = listed
+                    .into_iter()
+                    .filter(|row| row.enabled)
+                    .map(|row| (row.event.id, (row.event.start, row.event.end)))
+                    .collect();
                 self.reading = Some(reading);
                 if !self.selected.as_ref().is_some_and(|item| self.exists(item)) {
                     self.selected = self.people().first().map(|p| Item::Person(p.id.clone()));
@@ -320,6 +426,66 @@ impl IncomeModel {
     /// A person's name, or their id when they are not in the household.
     pub fn person_name(&self, id: &str) -> String {
         self.people().iter().find(|p| p.id == id).map_or_else(|| id.to_owned(), |p| p.name.clone())
+    }
+
+    /// The pack's milestones in the current scenario; none when they could not be read.
+    pub fn milestones(&self) -> &[MilestoneData] {
+        &self.milestones
+    }
+
+    /// The events of the current scenario, shared and its own, by id and name; none when they could not be read.
+    pub fn events(&self) -> &[(String, String)] {
+        &self.events
+    }
+
+    /// The events of the current scenario that have no end, by id: nothing can be dated from their end.
+    pub fn open_events(&self) -> Vec<String> {
+        self.event_dates.iter().filter(|(_, (_, end))| end.is_none()).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The month event `id`'s `edge` falls in, as the projection takes it, as [`month_index`] gives it. The timeline
+    /// cuts an event's span to the plan, and leaves out one wholly before or after it, so a start at the plan's start,
+    /// an end at its end, or an event left out may be cut: the month is then taken from the event's stored dates, and
+    /// is unknown when they are not fixed dates.
+    fn event_month(&self, timeline: &TimelineResult, id: &str, edge: EventEdge) -> Option<i32> {
+        let span = timeline.events.get(id);
+        let (start, end) = self.event_dates.get(id).map_or((None, None), |(start, end)| (Some(start), end.as_ref()));
+        let stored_start = match start {
+            Some(Boundary::Date(month)) => Some(month_index(*month)),
+            _ => None,
+        };
+        let stored_end = || match end? {
+            EventEndData::Until(Boundary::Date(month)) => Some(month_index(*month)),
+            EventEndData::For { months } => stored_start?.checked_add(i32::try_from(*months).ok()?),
+            EventEndData::Until(_) => None,
+        };
+        match edge {
+            EventEdge::Start => match span.map(|s| month_index(s.start)) {
+                Some(index) if index != month_index(timeline.start) => Some(index),
+                _ => stored_start,
+            },
+            EventEdge::End => match span.and_then(|s| s.end).map(month_index) {
+                Some(index) if index != month_index(timeline.end) => Some(index),
+                _ => stored_end(),
+            },
+        }
+    }
+
+    /// The names a date in the plan is written with: people and dependants, debts, events and the pack's milestones.
+    pub fn point_names(&self) -> Names {
+        let mut names = Names::default();
+        if let Some(reading) = &self.reading {
+            let h = &reading.household;
+            names.people.extend(h.people.iter().map(|p| (p.id.clone(), p.name.clone())));
+            names.people.extend(h.dependants.iter().map(|d| (d.id.clone(), d.name.clone())));
+            names.debts.extend(h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())));
+        }
+        names.events.extend(self.events.iter().cloned());
+        let currency = self.currency().to_owned();
+        names
+            .milestones
+            .extend(self.milestones.iter().map(|m| ((m.who.clone(), m.code.clone()), label_text(&m.label, &currency))));
+        names
     }
 
     /// The household's entitlements.
@@ -565,22 +731,23 @@ impl IncomeModel {
     /// timeline gives one.
     fn anchor(&self, boundary: &Boundary) -> Option<Anchor> {
         let Some(Ok(timeline)) = &self.timeline else { return None };
-        let words = boundary_words(boundary, &Names::with_people(self.names()));
+        let words = boundary_words(boundary, &self.point_names());
         let entry = |wanted: &TimelineItem| timeline.entries.iter().find(|e| &e.item == wanted).map(|e| e.when);
-        let at = |month: Month| Anchor {
-            time: time(month),
-            words: trf("{when} ({month})", &[("when", &words), ("month", &month_text(month))]),
+        let at = |month: Month| {
+            Anchor::new(month_index(month), trf("{when} ({month})", &[("when", &words), ("month", &month_text(month))]))
         };
-        let near = |t: f64| Anchor { time: t, words: words.clone() };
+        let near = |index: i32| Anchor::new(index, words.clone());
         match boundary {
             Boundary::PlanStart => Some(at(timeline.start)),
             Boundary::PlanEnd => Some(at(timeline.end)),
-            Boundary::Date(month) => Some(Anchor { time: time(*month), words }),
+            Boundary::Date(month) => Some(Anchor::new(month_index(*month), words)),
             Boundary::AtRetirement(who) => entry(&TimelineItem::Retirement(who.clone())).map(at),
             // The death is in the month the timeline gives; what ends at it ends the month after.
-            Boundary::AtDeath(who) => entry(&TimelineItem::Death(who.clone())).map(|m| Anchor {
-                time: time(m) + MONTH,
-                words: trf("{when} ({month})", &[("when", &words), ("month", &month_text(m))]),
+            Boundary::AtDeath(who) => entry(&TimelineItem::Death(who.clone())).map(|m| {
+                Anchor::new(
+                    month_index(m).saturating_add(1),
+                    trf("{when} ({month})", &[("when", &words), ("month", &month_text(m))]),
+                )
             }),
             Boundary::AtAge(Who::Person(who), age) => {
                 let birth = self.people().iter().find(|p| &p.id == who)?.birth;
@@ -588,20 +755,16 @@ impl IncomeModel {
                 Some(at(month))
             }
             Boundary::AtAge(Who::Dependant(_), _) => None,
-            Boundary::BeforeDeath { who, months } => {
-                entry(&TimelineItem::Death(who.clone())).map(|m| near(time(m) + MONTH - f64::from(*months) * MONTH))
-            }
+            Boundary::BeforeDeath { who, months } => entry(&TimelineItem::Death(who.clone())).map(|m| {
+                near(month_index(m).saturating_add(1).saturating_sub(i32::try_from(*months).unwrap_or(i32::MAX)))
+            }),
             Boundary::Milestone { who, code } => {
                 entry(&TimelineItem::Milestone { who: who.clone(), code: code.clone() }).map(at)
             }
             Boundary::DebtCleared(debt) => entry(&TimelineItem::DebtCleared(debt.clone())).map(at),
+            // An event with no end gives no month for its end, as in the projection.
             Boundary::Event { id, edge, offset_months } => {
-                let span = timeline.events.get(id)?;
-                let month = match edge {
-                    super::data::EventEdge::Start => span.start,
-                    super::data::EventEdge::End => span.end.unwrap_or(span.start),
-                };
-                Some(near(time(month) + f64::from(*offset_months) * MONTH))
+                self.event_month(timeline, id, *edge).map(|month| near(month.saturating_add(*offset_months)))
             }
         }
     }
@@ -714,6 +877,16 @@ impl IncomeModel {
                     self.revision += 1;
                 }
             }
+            IncomeIntent::OpenAddPerson => {
+                self.new = Some(NewItem::Person(PersonDraft {
+                    name: String::new(),
+                    birth: None,
+                    retirement: None,
+                    life_expectancy: None,
+                    pack: pack_defaults(&self.person_fields),
+                }));
+                self.problem = None;
+            }
             IncomeIntent::OpenAddEntitlement => {
                 let kind = self.kinds.first().map(|k| k.id.clone()).unwrap_or_default();
                 let pack = self.kind(&kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
@@ -733,6 +906,8 @@ impl IncomeModel {
                     end: Boundary::PlanEnd,
                     growth: Growth::Inflation { floor: None, cap: None },
                     character: IncomeCharacter::Earnings.code(),
+                    kind: StreamKind::General,
+                    survivor: None,
                 }));
                 self.problem = None;
             }
@@ -752,6 +927,9 @@ impl IncomeModel {
                     rate: None,
                     escalation: EscalationKind::Level,
                     escalation_rate: None,
+                    survivor: None,
+                    survivor_share: None,
+                    guarantee_years: None,
                 }));
                 self.problem = None;
             }
@@ -765,7 +943,7 @@ impl IncomeModel {
                 if !self.people().contains(&person) {
                     let done = trf("Changed {name}.", &[("name", &person.name)]);
                     let household = self.household();
-                    let request = args(&PutPerson { household: &household, person: &person });
+                    let request = args(&PutPerson { household: &household, person: &person, policy: None });
                     let outcome = commit(shell, self.reading.as_ref(), UPDATE_PERSON, request, &done);
                     self.took(outcome);
                 }
@@ -904,6 +1082,7 @@ impl IncomeModel {
 
     fn add(&mut self, shell: &mut ShellModel) {
         match self.new.clone() {
+            Some(NewItem::Person(draft)) => self.add_person(shell, draft),
             Some(NewItem::Entitlement(draft)) => self.add_entitlement(shell, draft),
             Some(NewItem::Stream(draft)) => self.add_stream(shell, draft),
             Some(NewItem::Annuity(draft)) => self.add_annuity(shell, &draft),
@@ -916,6 +1095,67 @@ impl IncomeModel {
     fn refuse(&mut self, why: String) {
         self.said.push(why.clone());
         self.problem = Some(why);
+    }
+
+    /// Whether another person can be added: a household has one or two people.
+    pub fn can_add_person(&self) -> bool {
+        self.people().len() < 2
+    }
+
+    /// Whether the person shown can be removed: a household keeps at least one person.
+    pub fn can_remove_person(&self) -> bool {
+        self.people().len() > 1
+    }
+
+    fn add_person(&mut self, shell: &mut ShellModel, draft: PersonDraft) {
+        if self.reading.is_none() {
+            return;
+        }
+        if !self.can_add_person() {
+            self.refuse(tr("A household has one or two people, so no one else can be added.").to_owned());
+            return;
+        }
+        if draft.name.trim().is_empty() {
+            self.refuse(tr("Give the person a name.").to_owned());
+            return;
+        }
+        let Some(birth) = draft.birth else {
+            self.refuse(tr("Type the date of birth.").to_owned());
+            return;
+        };
+        // Each scenario is given their retirement and life expectancy, and none is made up (rule 15).
+        let policy = match (self.has_scenarios(), draft.retirement, draft.life_expectancy) {
+            (false, _, _) => None,
+            (true, Some(retirement), Some(life_expectancy_age)) => {
+                Some(PersonPolicyItem { retirement, life_expectancy_age })
+            }
+            (true, _, _) => {
+                self.refuse(
+                    tr("Type the retirement month and the life expectancy: each scenario is given them.").to_owned(),
+                );
+                return;
+            }
+        };
+        let pack = Value::Object(draft.pack);
+        let missing = missing_required(&self.person_fields, &pack);
+        if !missing.is_empty() {
+            self.refuse(trf("Answer {fields} before adding the person.", &[("fields", &missing.join(", "))]));
+            return;
+        }
+        let Some(reading) = self.reading.as_ref() else { return };
+        let h = &reading.household;
+        let taken: Vec<&str> =
+            h.people.iter().map(|p| p.id.as_str()).chain(h.dependants.iter().map(|d| d.id.as_str())).collect();
+        let id = new_id(&draft.name, &taken);
+        let person = PersonRow { id: id.clone(), name: draft.name.trim().to_owned(), birth, pack };
+        let household = h.id.clone();
+        let done = trf("Added {name}.", &[("name", &person.name)]);
+        let request = args(&PutPerson { household: &household, person: &person, policy: policy.as_ref() });
+        let outcome = commit(shell, Some(reading), ADD_PERSON, request, &done);
+        if self.took(outcome) {
+            self.new = None;
+            self.selected = Some(Item::Person(id));
+        }
     }
 
     fn add_entitlement(&mut self, shell: &mut ShellModel, draft: EntitlementDraft) {
@@ -975,6 +1215,8 @@ impl IncomeModel {
         };
         let taken: Vec<&str> = scenario.streams.iter().map(|s| s.id.as_str()).collect();
         let id = new_id(&draft.name, &taken);
+        // A share continues only after the death of the one person the income belongs to.
+        let survivor_percentage = draft.survivor.filter(|_| draft.owner.is_some());
         let stream = StreamItem {
             id: id.clone(),
             name: draft.name.trim().to_owned(),
@@ -984,8 +1226,8 @@ impl IncomeModel {
             start: draft.start,
             end: draft.end,
             growth: draft.growth,
-            survivor_percentage: None,
-            kind: StreamKind::General,
+            survivor_percentage,
+            kind: draft.kind,
             character: draft.character,
             class: SpendingClass::Essential,
             rest: Map::new(),
@@ -1007,8 +1249,64 @@ impl IncomeModel {
     /// Whether `stream` ends before it starts, as the timeline places its dates: it then pays nothing.
     pub fn ends_before_start(&self, stream: &StreamItem) -> bool {
         match (self.anchor(&stream.start), self.anchor(&stream.end)) {
-            (Some(start), Some(end)) => end.time < start.time,
+            (Some(start), Some(end)) => end.month < start.month,
             _ => false,
+        }
+    }
+
+    /// What becomes of `stream`'s survivor share at its owner's death, as the projection pays it (#271): only a stream
+    /// being paid in the month its owner dies continues, and only to someone who outlives them.
+    pub fn survivor_share(&self, stream: &StreamItem) -> SurvivorShare {
+        let Some(share) = stream.survivor_percentage else { return SurvivorShare::None };
+        let Some(owner) = &stream.owner else { return SurvivorShare::NoOwner(share) };
+        let Some(Ok(timeline)) = &self.timeline else { return SurvivorShare::Unknown(share) };
+        let death_of = |who: &str| {
+            timeline.entries.iter().find_map(|e| match &e.item {
+                TimelineItem::Death(id) if id == who => Some(e.when),
+                _ => None,
+            })
+        };
+        let Some(death) = death_of(owner) else { return SurvivorShare::Unknown(share) };
+        let (Some(start), Some(end)) = (self.anchor(&stream.start), self.anchor(&stream.end)) else {
+            return SurvivorShare::Unknown(share);
+        };
+        // A stream pays in the months from its start up to, not including, its end.
+        let died = month_index(death);
+        if !(start.month <= died && died < end.month) {
+            return SurvivorShare::NotInPayment(share);
+        }
+        let survivor = self.people().iter().find(|p| &p.id != owner && death_of(&p.id).is_some_and(|d| d > death));
+        match survivor {
+            Some(person) => SurvivorShare::Continues { share, to: person.id.clone() },
+            None => SurvivorShare::NoOneOutlives(share),
+        }
+    }
+
+    /// What becomes of `stream`'s survivor share, in words, for a sentence about the stream.
+    pub fn survivor_words(&self, stream: &StreamItem) -> String {
+        let owner = stream.owner.as_deref().map(|o| self.person_name(o)).unwrap_or_default();
+        let set = |share: f64, why: &str| {
+            trf(
+                "{share} is set to continue after {owner}'s death, but nothing will: {why}",
+                &[("share", &rate_text(share)), ("owner", &owner), ("why", why)],
+            )
+        };
+        match self.survivor_share(stream) {
+            SurvivorShare::None => tr("nothing continues after the owner's death").to_owned(),
+            SurvivorShare::NoOwner(share) => trf(
+                "{share} is set to continue after a death, but nothing will: the income belongs to the household, not to one person",
+                &[("share", &rate_text(share))],
+            ),
+            SurvivorShare::Continues { share, to } => trf(
+                "{share} continues to {survivor} after {owner}'s death",
+                &[("share", &rate_text(share)), ("survivor", &self.person_name(&to)), ("owner", &owner)],
+            ),
+            SurvivorShare::NotInPayment(share) => set(share, tr("the income is not being paid in the month they die")),
+            SurvivorShare::NoOneOutlives(share) => set(share, tr("no one in the plan outlives them")),
+            SurvivorShare::Unknown(share) => trf(
+                "{share} continues after {owner}'s death to whoever outlives them, if the income is being paid in the month they die",
+                &[("share", &rate_text(share)), ("owner", &owner)],
+            ),
         }
     }
 
@@ -1039,6 +1337,14 @@ impl IncomeModel {
             self.refuse(tr("Type how much is used and the annuity rate.").to_owned());
             return;
         };
+        let survivor = match (&draft.survivor, draft.survivor_share) {
+            (None, _) => None,
+            (Some(who), Some(share)) => Some((who.clone(), share)),
+            (Some(_), None) => {
+                self.refuse(tr("Type the share that continues after the owner's death.").to_owned());
+                return;
+            }
+        };
         let escalation = match (draft.escalation, draft.escalation_rate) {
             (EscalationKind::Level, _) => Escalation::Level,
             (EscalationKind::Inflation, _) => Escalation::Inflation,
@@ -1055,8 +1361,8 @@ impl IncomeModel {
             tax_free_first: draft.tax_free_first,
             rate,
             escalation,
-            survivor: None,
-            guarantee_years: None,
+            survivor,
+            guarantee_years: draft.guarantee_years,
         };
         let mut all = self.annuities().to_vec();
         let done = trf(
@@ -1074,6 +1380,15 @@ impl IncomeModel {
     /// changes until it is confirmed (C5). An annuity purchase is referred to by nothing else, so its question says
     /// that nothing else changes.
     fn ask_remove(&mut self, item: &Item) {
+        if let Item::Person(id) = item
+            && !self.can_remove_person()
+        {
+            self.refuse(trf(
+                "{name} is the household's only person, and a household has one or two people, so they can't be removed.",
+                &[("name", &self.person_name(id))],
+            ));
+            return;
+        }
         let Some(reading) = &self.reading else { return };
         let household = reading.household.id.clone();
         let scenario = self.scenario_id();
@@ -1083,7 +1398,11 @@ impl IncomeModel {
                 .map(|p| (p.changes, p.warnings))
         };
         let (op, id, name, preview) = match item {
-            Item::Person(_) => return,
+            Item::Person(id) => {
+                let name = self.person_name(id);
+                let request = Remove { household: &household, id, confirm: false };
+                (REMOVE_PERSON, id.clone(), name, previewed(REMOVE_PERSON, args(&request)))
+            }
             Item::Entitlement(id) => {
                 let name =
                     self.entitlements().iter().find(|e| &e.id == id).map_or_else(|| id.clone(), |e| e.name.clone());

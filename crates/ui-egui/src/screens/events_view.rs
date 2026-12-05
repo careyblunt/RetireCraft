@@ -230,6 +230,8 @@ pub struct Anchors {
     pub debts: Vec<(String, String)>,
     /// The events.
     pub events: Vec<(String, String)>,
+    /// The events known to have no end, so that nothing can be dated from their end.
+    pub open_events: Vec<String>,
     /// The accounts, with their roles.
     pub accounts: Vec<(String, String, Role)>,
     /// The current scenario's streams, which a scaling can multiply.
@@ -330,6 +332,7 @@ impl Anchors {
             milestones,
             debts: h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())).collect(),
             events: Vec::new(),
+            open_events: Vec::new(),
             accounts: h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect(),
             streams: Vec::new(),
             properties: h.properties.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),

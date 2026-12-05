@@ -3,13 +3,14 @@
 //! itself.
 
 use super::common::{owners_text, people_names};
-use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, Repayment};
+use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, RateStep, Repayment};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
+    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, month_field,
+    number_field, pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
 };
 use super::home_debts::{
-    AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RepaymentKind, Schedule,
+    AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RateDraft, RepaymentKind,
+    Schedule,
 };
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, month_text, rate_trimmed};
@@ -28,6 +29,7 @@ use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 /// The Home and debts screen: its view model and what its view keeps between passes.
 #[derive(Default)]
@@ -41,6 +43,8 @@ pub struct HomeDebtsScreen {
     focus_back: Option<Back>,
     /// A debt switched to a fixed monthly payment, held until its amount is typed: the debt's id.
     to_payment: Option<String>,
+    /// The growth fields switched to a fixed yearly rate, held until the rate is typed: their keys.
+    to_fixed: BTreeSet<String>,
 }
 
 /// Which add form is open.
@@ -51,10 +55,14 @@ enum Adding {
 }
 
 /// The control the focus goes back to when a question or a form closes, or goes to when a form opens (C9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Back {
     /// The remove button of the item shown, or the first add button when no item is left to show.
     Remove,
+    /// The remove button of a rate step of the debt shown, or the button that adds a rate step once it is gone.
+    Step(RateStep),
+    /// The owners choice of the item shown: a share field it had the focus in is gone.
+    Owners,
     /// The add button of a form.
     Add(Adding),
     /// The first field of the add form that has just opened.
@@ -70,6 +78,23 @@ struct Drawn {
     remove_button: Option<Id>,
     /// The first field of the add form drawn.
     first_field: Option<Id>,
+    /// The remove button of each rate step of the debt shown.
+    step_removes: Vec<(RateStep, Id)>,
+    /// The button that adds a rate step to the debt shown.
+    add_step: Option<Id>,
+    /// The owners choice of the item shown.
+    owners: Option<Id>,
+    /// A share typed made one person the owner, so the share field goes: the focus goes to the owners choice.
+    owners_focus: bool,
+}
+
+/// What the owners field drew and came to: the new owners when an edit commits, the id of its choice, and whether a
+/// share typed made one person the owner, which takes the share field away.
+#[derive(Default)]
+struct Owning {
+    owners: Option<Vec<(String, f64)>>,
+    choice: Option<Id>,
+    one_left: bool,
 }
 
 /// The owner choices of a new item: each person, and every person in equal shares.
@@ -151,6 +176,157 @@ fn growth_text(growth: &Growth) -> String {
     }
 }
 
+/// How a property's value grows, as a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rise {
+    Inflation,
+    Fixed,
+    Flat,
+}
+
+impl Rise {
+    fn of(growth: &Growth) -> Rise {
+        match growth {
+            Growth::Inflation { .. } => Rise::Inflation,
+            Growth::Fixed(_) => Rise::Fixed,
+            Growth::None => Rise::Flat,
+        }
+    }
+}
+
+/// How a property's value grows, labelled "Value grows": with inflation, between an optional floor and cap; by a
+/// fixed yearly rate; or not at all. A switch to a fixed rate is held in `held` until the rate is typed. The new growth
+/// when one is complete.
+fn growth_field(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    held: &mut BTreeSet<String>,
+    key: &str,
+    current: &Growth,
+) -> Option<Growth> {
+    let set = Rise::of(current);
+    let shown = if held.contains(key) { Rise::Fixed } else { set };
+    let entries = vec![
+        Entry::new(Rise::Inflation, tr("With inflation")),
+        Entry::new(Rise::Fixed, tr("By a fixed yearly rate")),
+        Entry::new(Rise::Flat, tr("Not at all, in the money of each year")),
+    ];
+    let mut out = None;
+    if let Some(picked) = choice(ui, tr("Value grows"), shown, &entries)
+        && picked != shown
+    {
+        held.remove(key);
+        match picked {
+            Rise::Inflation => out = Some(Growth::Inflation { floor: None, cap: None }),
+            Rise::Flat => out = Some(Growth::None),
+            Rise::Fixed if set != Rise::Fixed => {
+                held.insert(key.to_owned());
+            }
+            Rise::Fixed => {}
+        }
+    }
+    if held.contains(key) {
+        Text::new(tr("Type the yearly rate: how the value grows changes once it is typed."))
+            .shade(Shade::Muted)
+            .show(ui);
+    }
+    match current {
+        _ if held.contains(key) || matches!(current, Growth::Fixed(_)) => {
+            let now = match current {
+                Growth::Fixed(rate) if !held.contains(key) => Some(*rate),
+                _ => None,
+            };
+            let rate_key = field_key(key, 1);
+            let input = NumberInput::new(tr("Yearly growth"), &rate_key, now, Number::Percent)
+                .range(Some(-1.0), Some(1.0))
+                .required();
+            if let Some(Some(rate)) = number_field(ui, buffers, input) {
+                held.remove(key);
+                out = Some(Growth::Fixed(rate));
+            }
+        }
+        Growth::Inflation { floor, cap } if out.is_none() => {
+            let (floor_key, cap_key) = (field_key(key, 2), field_key(key, 3));
+            let input = NumberInput::new(tr("Lowest yearly growth"), &floor_key, *floor, Number::Percent)
+                .range(Some(-1.0), Some(1.0))
+                .help(tr("Optional: the value grows by at least this, whatever inflation is."));
+            if let Some(floor) = number_field(ui, buffers, input) {
+                out = Some(Growth::Inflation { floor, cap: *cap });
+            }
+            let input = NumberInput::new(tr("Highest yearly growth"), &cap_key, *cap, Number::Percent)
+                .range(Some(-1.0), Some(1.0))
+                .help(tr("Optional: the value grows by at most this, whatever inflation is."));
+            if let Some(cap) = number_field(ui, buffers, input) {
+                out = Some(Growth::Inflation { floor: *floor, cap });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// What a property cost, labelled "Cost basis", which may be left empty: the new cost basis when an edit commits.
+fn cost_basis_field(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    key: &str,
+    current: Option<f64>,
+    currency: &str,
+) -> Option<Option<f64>> {
+    let input = NumberInput::new(tr("Cost basis"), key, current, Number::Money(currency))
+        .range(Some(0.0), None)
+        .help(tr("Optional: what it cost, which the tax on selling a property that isn't the main home needs."));
+    number_field(ui, buffers, input)
+}
+
+/// Who owns an item, labelled "Owners": one person in full, or with two people both, in shares, with the first
+/// person's share as a field and the rest the other's. With one person, nothing to choose.
+fn owners_field(
+    ui: &mut Ui,
+    model: &HomeDebtsModel,
+    buffers: &mut Buffers,
+    key: &str,
+    owners: &[(String, f64)],
+) -> Owning {
+    let people = model.reading().map(|r| r.household.people.clone()).unwrap_or_default();
+    let [first, second, ..] = people.as_slice() else { return Owning::default() };
+    let entries = vec![
+        Entry::new(Some(first.id.clone()), first.name.clone()),
+        Entry::new(Some(second.id.clone()), second.name.clone()),
+        Entry::new(None, tr("Both, in shares")),
+    ];
+    let shown = match owners {
+        [(one, _)] => Some(one.clone()),
+        _ => None,
+    };
+    let mut out = None;
+    let mut one_left = false;
+    let (picked, choice_id) = choice_at(ui, tr("Owners"), shown.clone(), &entries);
+    if let Some(picked) = picked
+        && picked != shown
+    {
+        out = Some(match picked {
+            Some(id) => vec![(id, 1.0)],
+            None => model.shares(0.5),
+        });
+    }
+    if shown.is_none() {
+        let share = owners.iter().find(|(id, _)| *id == first.id).map_or(0.0, |(_, s)| *s);
+        let label = trf("{person}'s share", &[("person", &first.name)]);
+        let help = trf("{person} owns the rest.", &[("person", &second.name)]);
+        let input = NumberInput::new(&label, key, Some(share), Number::Percent)
+            .range(Some(0.0), Some(1.0))
+            .help(&help)
+            .required();
+        if let Some(Some(share)) = number_field(ui, buffers, input) {
+            let owners = model.shares(share);
+            one_left = owners.len() == 1;
+            out = Some(owners);
+        }
+    }
+    Owning { owners: out, choice: choice_id, one_left }
+}
+
 impl HomeDebtsScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
@@ -172,6 +348,10 @@ impl HomeDebtsScreen {
             Back::Add(Adding::Property) => drawn.add_property,
             Back::Add(Adding::Debt) => drawn.add_debt,
             Back::Form => drawn.first_field,
+            Back::Owners => drawn.owners,
+            Back::Step(step) => {
+                drawn.step_removes.iter().find(|(s, _)| *s == step).map(|(_, id)| *id).or(drawn.add_step)
+            }
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -179,9 +359,15 @@ impl HomeDebtsScreen {
         let mut opens_form = false;
         for intent in &drawn.intents {
             match intent {
-                HomeDebtsIntent::OpenAddProperty => self.adding = Some(Adding::Property),
+                HomeDebtsIntent::OpenAddProperty => {
+                    self.adding = Some(Adding::Property);
+                    self.to_fixed.remove(&field_key(NEW, 5));
+                }
                 HomeDebtsIntent::OpenAddDebt => self.adding = Some(Adding::Debt),
-                HomeDebtsIntent::Select(_) => self.to_payment = None,
+                HomeDebtsIntent::Select(_) => {
+                    self.to_payment = None;
+                    self.to_fixed.clear();
+                }
                 _ => {}
             }
             opens_form |= matches!(intent, HomeDebtsIntent::OpenAddProperty | HomeDebtsIntent::OpenAddDebt);
@@ -192,11 +378,18 @@ impl HomeDebtsScreen {
             .intents
             .iter()
             .any(|i| matches!(i, HomeDebtsIntent::CloseAdd | HomeDebtsIntent::AddProperty | HomeDebtsIntent::AddDebt));
+        // A rate step's question gives the focus back to the step's remove button, or once the step is gone to the
+        // button that adds one.
+        let step = self.model.step_removal().cloned();
+        let owners_focus = drawn.owners_focus;
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
         if closes_dialog {
-            self.focus_back = Some(Back::Remove);
+            self.focus_back = Some(step.map_or(Back::Remove, Back::Step));
+        }
+        if owners_focus {
+            self.focus_back = Some(Back::Owners);
         }
         if opens_form && self.model.new_item().is_some() {
             self.focus_back = Some(Back::Form);
@@ -241,6 +434,7 @@ impl HomeDebtsScreen {
         }
         if let Some(removal) = self.model.removal().cloned() {
             let title = match self.model.selected() {
+                _ if self.model.step_removal().is_some() => tr("Remove the rate step"),
                 Some(Item::Debt(_)) => tr("Remove the debt"),
                 _ => tr("Remove the property"),
             };
@@ -379,7 +573,7 @@ impl HomeDebtsScreen {
 
     fn add_property(&mut self, ui: &mut Ui, draft: &PropertyDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
-        let (model, buffers) = (&self.model, &mut self.buffers);
+        let (model, buffers, held) = (&self.model, &mut self.buffers, &mut self.to_fixed);
         let (intents, first) = form(ui, tr("New property"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
@@ -413,9 +607,12 @@ impl HomeDebtsScreen {
                     next.pack.insert(name, value);
                 }
             }
-            Text::new(tr("Its value grows with inflation. Changing that on this screen is not built yet."))
-                .shade(Shade::Muted)
-                .show(ui);
+            if let Some(growth) = growth_field(ui, buffers, held, &field_key(NEW, 5), &draft.growth) {
+                next.growth = growth;
+            }
+            if let Some(basis) = cost_basis_field(ui, buffers, &field_key(NEW, 6), draft.cost_basis, &currency) {
+                next.cost_basis = basis;
+            }
             if next != *draft {
                 intents.push(HomeDebtsIntent::EditNewProperty(next));
             }
@@ -544,7 +741,7 @@ impl HomeDebtsScreen {
         let people = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
         // Keyed apart from a debt's fields, so a property and a debt of the same id never share what is typed.
         let prefix = format!("#{}", property.id);
-        let (model, buffers) = (&self.model, &mut self.buffers);
+        let (model, buffers, held) = (&self.model, &mut self.buffers, &mut self.to_fixed);
         let changed = form(ui, &property.name, |ui| {
             let mut next = property.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &property.name) {
@@ -552,6 +749,16 @@ impl HomeDebtsScreen {
             }
             if let Some(usage) = choice(ui, tr("Used as"), property.usage, &usage_entries()) {
                 next.usage = usage;
+            }
+            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &property.owners);
+            if let Some(owners) = owning.owners {
+                next.owners = owners;
+            }
+            if let Some(growth) = growth_field(ui, buffers, held, &field_key(&prefix, 6), &property.growth) {
+                next.growth = growth;
+            }
+            if let Some(basis) = cost_basis_field(ui, buffers, &field_key(&prefix, 7), property.cost_basis, &currency) {
+                next.cost_basis = basis;
             }
             let edits =
                 pack_form(ui, &field_key(&prefix, 2), model.property_fields(), &property.pack, buffers, &currency);
@@ -566,8 +773,11 @@ impl HomeDebtsScreen {
                 }
                 next.pack = Value::Object(pack);
             }
-            (next != *property).then_some(next)
+            ((next != *property).then_some(next), owning.choice, owning.one_left)
         });
+        let (changed, owners, owners_focus) = changed;
+        out.owners = owners;
+        out.owners_focus |= owners_focus;
         if let Some(next) = changed {
             out.intents.push(HomeDebtsIntent::UpdateProperty(next));
         }
@@ -578,9 +788,6 @@ impl HomeDebtsScreen {
             None => tr("No cost basis is recorded.").to_owned(),
         };
         Text::new(basis).show(ui);
-        Text::new(tr("Changing owners, growth and cost basis on this screen is not built yet."))
-            .shade(Shade::Muted)
-            .show(ui);
 
         Text::new(tr("Recorded values, in the money of each month")).role(TypeRole::BodyStrong).show(ui);
         let mut observations = property.observations.clone();
@@ -623,42 +830,9 @@ impl HomeDebtsScreen {
             if let Some(kind) = choice(ui, tr("Kind"), debt.kind, &kind_entries()) {
                 next.kind = kind;
             }
-            match debt.rate.as_slice() {
-                [] => {
-                    Text::new(tr("No interest rate is set.")).show(ui);
-                    Text::new(tr("Setting a rate on this screen is not built yet.")).shade(Shade::Muted).show(ui);
-                }
-                [step] => {
-                    let rate_key = field_key(&prefix, 2);
-                    let input = NumberInput::new(
-                        tr("Yearly interest rate"),
-                        &rate_key,
-                        Some(step.annual_rate),
-                        Number::Percent,
-                    )
-                    .range(Some(0.0), Some(1.0))
-                    .required();
-                    if let Some(Some(rate)) = number_field(ui, buffers, input)
-                        && let Some(first) = next.rate.first_mut()
-                    {
-                        first.annual_rate = rate;
-                    }
-                }
-                steps => {
-                    let listed: Vec<String> = steps
-                        .iter()
-                        .map(|s| {
-                            trf(
-                                "{rate} from {month}",
-                                &[("rate", &rate_trimmed(s.annual_rate, 2)), ("month", &month_text(s.from))],
-                            )
-                        })
-                        .collect();
-                    Text::new(trf("Interest rates: {rates}.", &[("rates", &listed.join("; "))])).show(ui);
-                    Text::new(tr("Changing a debt with several rate steps on this screen is not built yet."))
-                        .shade(Shade::Muted)
-                        .show(ui);
-                }
+            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &debt.owners);
+            if let Some(owners) = owning.owners {
+                next.owners = owners;
             }
             let kind = if held { RepaymentKind::Payment } else { repayment_kind(&debt.repayment) };
             let as_of = debt.latest().map_or(Month { year: 2000, month: 1 }, |o| o.as_of);
@@ -704,8 +878,11 @@ impl HomeDebtsScreen {
             if let Some(secured) = choice(ui, tr("Secured on"), debt.secured_on.clone(), &secured_entries(model)) {
                 next.secured_on = secured;
             }
-            (next != *debt).then_some(next)
+            ((next != *debt).then_some(next), owning.choice, owning.one_left)
         });
+        let (changed, owners, owners_focus) = changed;
+        out.owners = owners;
+        out.owners_focus |= owners_focus;
         if let Some(next) = changed {
             out.intents.push(HomeDebtsIntent::UpdateDebt(next));
         }
@@ -714,7 +891,7 @@ impl HomeDebtsScreen {
             &[("owners", &owners_text(&debt.owners, &people)), ("terms", &self.model.repayment_text(debt))],
         ))
         .show(ui);
-        Text::new(tr("Changing owners on this screen is not built yet.")).shade(Shade::Muted).show(ui);
+        self.rate_steps(ui, debt, &prefix, out);
 
         self.schedule(ui, debt);
 
@@ -740,6 +917,100 @@ impl HomeDebtsScreen {
         if remove.clicks > 0 {
             out.intents.push(HomeDebtsIntent::AskRemove(Item::Debt(debt.id.clone())));
         }
+    }
+
+    /// The debt's rate steps, in the order they apply: each step's rate, the month each after the first applies from,
+    /// and a button to remove it; then a form that adds a step, or sets the rate of a debt with none.
+    fn rate_steps(&mut self, ui: &mut Ui, debt: &DebtItem, prefix: &str, out: &mut Drawn) {
+        let mut steps = debt.rate.clone();
+        steps.sort_by_key(|s| s.from);
+        let draft = self.model.rate_draft();
+        let buffers = &mut self.buffers;
+        let none = steps.is_empty();
+        let heading = if none { tr("Set the interest rate") } else { tr("Interest rates") };
+        let (intents, removes, add) = form(ui, heading, |ui| {
+            let mut intents = Vec::new();
+            let mut removes = Vec::new();
+            if none {
+                Text::new(tr("No interest rate is set, so no interest is charged.")).show(ui);
+            } else {
+                Text::new(tr("The first rate applies from the start; each later rate from its month on."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            for (n, step) in steps.iter().enumerate() {
+                // Each step's fields are kept under its place in the order the steps apply.
+                let key = field_key(&field_key(prefix, 40), u8::try_from(n).unwrap_or(u8::MAX));
+                let when = if n == 0 {
+                    tr("from the start").to_owned()
+                } else {
+                    trf("from {month}", &[("month", &month_text(step.from))])
+                };
+                let label = if n == 0 {
+                    tr("Yearly interest rate").to_owned()
+                } else {
+                    trf("Yearly interest rate {when}", &[("when", &when)])
+                };
+                let rate_key = field_key(&key, 1);
+                let input = NumberInput::new(&label, &rate_key, Some(step.annual_rate), Number::Percent)
+                    .range(Some(0.0), Some(1.0))
+                    .required();
+                if let Some(Some(rate)) = number_field(ui, buffers, input) {
+                    intents.push(HomeDebtsIntent::ChangeRateStep(
+                        step.clone(),
+                        RateStep { annual_rate: rate, ..step.clone() },
+                    ));
+                }
+                if n > 0 {
+                    let month_label =
+                        trf("Month the rate of {rate} starts", &[("rate", &rate_trimmed(step.annual_rate, 2))]);
+                    if let Some(month) = month_field(ui, &month_label, buffers, &field_key(&key, 2), Some(step.from)) {
+                        intents.push(HomeDebtsIntent::ChangeRateStep(
+                            step.clone(),
+                            RateStep { from: month, ..step.clone() },
+                        ));
+                    }
+                }
+                let remove = Button::new(trf(
+                    "Remove the rate of {rate} {when}…",
+                    &[("rate", &rate_trimmed(step.annual_rate, 2)), ("when", &when)],
+                ))
+                .description(tr("Says which rate applies in its place, and asks before anything is removed."))
+                .show(ui);
+                removes.push((step.clone(), remove.response.id));
+                if remove.clicks > 0 {
+                    intents.push(HomeDebtsIntent::AskRemoveRateStep(step.clone()));
+                }
+            }
+            if !none {
+                Text::new(tr("Add a rate step")).role(TypeRole::BodyStrong).show(ui);
+            }
+            let mut next: RateDraft = draft.clone();
+            if !none
+                && let Some(month) =
+                    month_field(ui, tr("Month the new rate starts"), buffers, &field_key(prefix, 41), Some(draft.from))
+            {
+                next.from = month;
+            }
+            let rate_key = field_key(prefix, 42);
+            let label = if none { tr("Yearly interest rate") } else { tr("New yearly interest rate") };
+            let input = NumberInput::new(label, &rate_key, draft.rate, Number::Percent).range(Some(0.0), Some(1.0));
+            if let Some(rate) = number_field(ui, buffers, input) {
+                next.rate = rate;
+            }
+            if next != draft {
+                intents.push(HomeDebtsIntent::EditRateDraft(next));
+            }
+            let button = if none { tr("Set the rate") } else { tr("Add the rate step") };
+            let add = Button::new(button).show(ui);
+            if add.clicks > 0 {
+                intents.push(HomeDebtsIntent::AddRateStep);
+            }
+            (intents, removes, Some(add.response.id))
+        });
+        out.intents.extend(intents);
+        out.step_removes = removes;
+        out.add_step = add;
     }
 
     /// The debt's schedule in the current scenario: when it is cleared, and its payments, interest and balance by year.

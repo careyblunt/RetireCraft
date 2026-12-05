@@ -1,12 +1,20 @@
 //! The Accounts screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`AccountsModel`] and turns what the
 //! user does into [`AccountsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 
-use super::accounts::{AccountDraft, AccountsIntent, AccountsModel, BalanceDraft, Grouping};
-use super::data::{AccountItem, Allocation, Role};
+use super::accounts::{
+    AccountDraft, AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft, Grouping, Place, PolicyPart,
+    RuleKind,
+};
+use super::common::people_names;
+use super::data::{
+    AccountItem, AccountPolicyItem, Allocation, ContributionItem, ContributionRule, EmployerItem, OneTimeItem,
+    PersonRow, Role,
+};
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
     pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
 };
+use super::income_view::{Ctx, Held, boundary_field};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
@@ -22,7 +30,8 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// The Accounts screen: its view model and what its view keeps between passes.
 #[derive(Default)]
@@ -34,28 +43,30 @@ pub struct AccountsScreen {
     focus_back: Option<Back>,
     /// An account switched to a fixed yearly rate, held until its rate is typed: the account's id.
     to_fixed: Option<String>,
+    /// The dates of contributions switched to a month or an age, held until it is typed, by field key.
+    held: BTreeMap<String, Held>,
+    /// The contributions switched to a share or an amount, held until it is typed, by field key.
+    held_rule: BTreeMap<String, RuleKind>,
+    /// The scenario the held choices were made in: another scenario has contributions of the same ids, so a choice
+    /// held in one is dropped when the scenario changes, rather than shown and committed in the other.
+    held_in: Option<String>,
 }
 
 /// The control the focus goes back to when a question or a form closes, or goes to when the form opens (C9).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Back {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Back {
     /// The remove button of the item shown, or the add button when no item is left to show.
     Remove,
     /// The add button.
     Add,
     /// The first field of the add form that has just opened.
     Form,
-}
-
-impl Back {
-    /// The control to focus among those a pass drew.
-    pub(super) fn target(self, remove: Option<Id>, add: Option<Id>, form: Option<Id>) -> Option<Id> {
-        match self {
-            Back::Remove => remove.or(add),
-            Back::Add => add,
-            Back::Form => form,
-        }
-    }
+    /// The remove button of a part of the contributions, or the add button of its kind when it is gone.
+    Part(PolicyPart),
+    /// The add button of a kind of contribution.
+    AddPart(Adding),
+    /// The first field of the contribution form that has just opened.
+    PartForm,
 }
 
 /// The tiers an account's money can be invested at, as the form offers them.
@@ -209,6 +220,11 @@ impl AccountsScreen {
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         self.model.refresh(shell);
         self.buffers.sync(self.model.revision());
+        if self.held_in.as_deref() != shell.scenario() {
+            self.held_in = shell.scenario().map(str::to_owned);
+            self.held.clear();
+            self.held_rule.clear();
+        }
         let ctx = ui.ctx().clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
@@ -221,21 +237,40 @@ impl AccountsScreen {
         // first field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it for the
         // real run, which makes the request (#212).
         let back = pass::take(&ctx, &mut self.focus_back);
-        if let Some(id) = back.and_then(|back| back.target(drawn.remove_button, drawn.add_button, drawn.first_field)) {
+        if let Some(id) = back.and_then(|back| drawn.target(&back)) {
             focus::request(&ctx, FocusTarget::Id(id));
         }
         let opens_form = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::OpenAdd));
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CancelRemove | AccountsIntent::ConfirmRemove));
         let closes_form = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CloseAdd | AccountsIntent::Add));
+        let opens_part = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::OpenAddContribution(_)));
+        let closes_part = drawn.intents.iter().find_map(|i| match i {
+            AccountsIntent::CloseAddContribution | AccountsIntent::AddContribution => {
+                self.model.new_contribution().map(ContributionDraft::adding)
+            }
+            _ => None,
+        });
+        // The part of the contributions the question asked about: the focus goes back to its remove button.
+        let part = self.model.removing().cloned();
         if drawn.intents.iter().any(|i| matches!(i, AccountsIntent::Select(_))) {
             self.to_fixed = None;
+            self.held.clear();
+            self.held_rule.clear();
         }
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
         if closes_dialog {
-            self.focus_back = Some(Back::Remove);
+            self.focus_back = Some(part.map_or(Back::Remove, Back::Part));
+        }
+        if opens_part && self.model.new_contribution().is_some() {
+            self.focus_back = Some(Back::PartForm);
+        }
+        if let Some(adding) = closes_part
+            && self.model.new_contribution().is_none()
+        {
+            self.focus_back = Some(Back::AddPart(adding));
         }
         if opens_form && self.model.new_account().is_some() {
             self.focus_back = Some(Back::Form);
@@ -266,7 +301,12 @@ impl AccountsScreen {
             self.detail(ui, shell, &account, out);
         }
         if let Some(removal) = self.model.removal().cloned() {
-            match removal_question(ui, &removal, tr("Remove the account")) {
+            let title = if self.model.removing().is_some() {
+                tr("Remove from the contributions")
+            } else {
+                tr("Remove the account")
+            };
+            match removal_question(ui, &removal, title) {
                 Some(true) => out.intents.push(AccountsIntent::ConfirmRemove),
                 Some(false) => out.intents.push(AccountsIntent::CancelRemove),
                 None => {}
@@ -307,11 +347,8 @@ impl AccountsScreen {
     fn list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
         Text::new(tr("Accounts")).role(TypeRole::Heading).show(ui);
-        if let Some(problem) = model.problem() {
-            Notice::new(Tone::Warn, problem.to_owned()).show(ui);
-        }
-        for warning in model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+        if model.place() == Place::Accounts {
+            said_here(ui, model);
         }
         if model.accounts().is_empty() {
             Text::new(tr("No accounts yet.")).shade(Shade::Muted).show(ui);
@@ -488,27 +525,7 @@ impl AccountsScreen {
         });
         out.intents.extend(intents);
 
-        match self.model.contributions(shell, &account.id) {
-            Some((scenario, lines)) => {
-                Text::new(trf("Contributions in {scenario}", &[("scenario", &scenario)]))
-                    .role(TypeRole::BodyStrong)
-                    .show(ui);
-                if lines.is_empty() {
-                    Text::new(tr("This scenario makes no contributions to the account.")).shade(Shade::Muted).show(ui);
-                }
-                for line in lines {
-                    Text::new(trf("{name}: {what}", &[("name", &line.name), ("what", &line.what)])).show(ui);
-                }
-            }
-            None => {
-                Text::new(tr("The household has no scenario, so no contributions are planned."))
-                    .shade(Shade::Muted)
-                    .show(ui);
-            }
-        }
-        Text::new(tr("Changing contributions on this screen is not built yet. They can be set from retirecraft-cli and over MCP with set_policy."))
-            .shade(Shade::Muted)
-            .show(ui);
+        self.contributions(ui, shell, account, out);
 
         let remove = Button::new(tr("Remove the account…"))
             .description(tr("Shows what removing it would change, and asks before anything is removed."))
@@ -519,6 +536,414 @@ impl AccountsScreen {
         }
     }
 }
+
+impl AccountsScreen {
+    /// The contributions the current scenario makes to `account`: each in words, each with its own form to change or
+    /// remove it, the employer's share and matching tiers, and the forms that add a contribution or a tier. Each change
+    /// is one `set_policy` call through the model (C2, C5).
+    fn contributions(&mut self, ui: &mut Ui, shell: &ShellModel, account: &AccountItem, out: &mut Drawn) {
+        let Some((scenario, lines)) = self.model.contributions(shell, &account.id) else {
+            Text::new(tr("The household has no scenario, so no contributions are planned."))
+                .shade(Shade::Muted)
+                .show(ui);
+            return;
+        };
+        Text::new(trf("Contributions in {scenario}", &[("scenario", &scenario)])).role(TypeRole::Heading).show(ui);
+        Text::new(tr(
+            "A change here applies to this scenario only. The rules' yearly limits apply when the plan is projected.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        if self.model.place() == Place::Contributions {
+            said_here(ui, &self.model);
+        }
+        if lines.is_empty() {
+            Text::new(tr("This scenario makes no contributions to the account.")).shade(Shade::Muted).show(ui);
+        }
+        for line in lines {
+            Text::new(trf("{name}: {what}", &[("name", &line.name), ("what", &line.what)])).show(ui);
+        }
+        let Some(policy) = self.model.policy(shell, &account.id).cloned() else {
+            Text::new(tr("This scenario has no plan for the account, so its contributions can't be changed here."))
+                .shade(Shade::Muted)
+                .show(ui);
+            return;
+        };
+        Text::new(tr("How a contribution rises each year is kept as it is: it can be changed from retirecraft-cli and over MCP with set_policy. A new contribution, or one whose amount is changed to another kind, grows with prices and has no yearly step-up."))
+            .shade(Shade::Muted)
+            .show(ui);
+        let currency = self.model.currency().to_owned();
+        let people: Vec<PersonRow> = self.model.reading().map(|r| r.household.people.clone()).unwrap_or_default();
+        let names = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
+        let base = field_key(&format!("={}", account.id), 9);
+        let adding = self.model.new_contribution().map(ContributionDraft::adding);
+        let mut cx =
+            Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
+        let held_rule = &mut self.held_rule;
+
+        for (index, item) in policy.contributions.iter().enumerate() {
+            let prefix = format!("{}/{}", field_key(&base, 1), item.id);
+            let changed = form(ui, &item.name, |ui| recurring_form(ui, &mut cx, held_rule, &prefix, item, &currency));
+            if let Some(item) = changed {
+                let mut next = policy.clone();
+                if let Some(slot) = next.contributions.get_mut(index) {
+                    *slot = item;
+                }
+                out.intents.push(AccountsIntent::SetContributions(next));
+            }
+            let part = PolicyPart::Recurring(item.id.clone());
+            remove_part(ui, &trf("Remove {name}…", &[("name", &item.name)]), part, out);
+        }
+        add_part(ui, adding, Adding::Recurring, tr("Add a contribution"), out);
+
+        Text::new(tr("One-time contributions")).role(TypeRole::BodyStrong).show(ui);
+        for (index, item) in policy.one_time.iter().enumerate() {
+            let prefix = format!("{}/{}", field_key(&base, 2), item.id);
+            let changed = form(ui, &item.name, |ui| one_time_form(ui, &mut cx, &prefix, item, &currency));
+            if let Some(next) = changed {
+                let mut policy = policy.clone();
+                if let Some(slot) = policy.one_time.get_mut(index) {
+                    *slot = next;
+                }
+                out.intents.push(AccountsIntent::SetContributions(policy));
+            }
+            let part = PolicyPart::OneTime(item.id.clone());
+            remove_part(ui, &trf("Remove {name}…", &[("name", &item.name)]), part, out);
+        }
+        if policy.one_time.is_empty() {
+            Text::new(tr("No one-time contributions.")).shade(Shade::Muted).show(ui);
+        }
+        add_part(ui, adding, Adding::OneTime, tr("Add a one-time contribution"), out);
+
+        let employer = form(ui, tr("Employer contributions"), |ui| employer_form(ui, cx.buffers, &base, &policy));
+        if let Some(employer) = employer {
+            let mut next = policy.clone();
+            next.employer = employer;
+            out.intents.push(AccountsIntent::SetContributions(next));
+        }
+        if let Some(employer) = &policy.employer {
+            for index in 0..employer.tiers.len() {
+                let name = trf("Remove matching tier {n}…", &[("n", &(index + 1).to_string())]);
+                remove_part(ui, &name, PolicyPart::Tier(index), out);
+            }
+            remove_part(ui, tr("Remove the employer's contributions…"), PolicyPart::Employer, out);
+        }
+        add_part(ui, adding, Adding::Tier, tr("Add a matching tier"), out);
+
+        if let Some(draft) = self.model.new_contribution().cloned() {
+            let mut cx =
+                Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
+            let (intents, first) = new_contribution_form(ui, &mut cx, &draft, &currency);
+            out.intents.extend(intents);
+            out.part_field = first;
+        }
+    }
+}
+
+/// The problem and the warnings the model says at this place.
+fn said_here(ui: &mut Ui, model: &AccountsModel) {
+    if let Some(problem) = model.problem() {
+        Notice::new(Tone::Warn, problem.to_owned()).show(ui);
+    }
+    for warning in model.warnings() {
+        Notice::new(Tone::Warn, warning.clone()).show(ui);
+    }
+}
+
+/// A button that asks to remove `part`, labelled `label`.
+fn remove_part(ui: &mut Ui, label: &str, part: PolicyPart, out: &mut Drawn) {
+    let shown = Button::new(label.to_owned())
+        .description(tr("Asks before anything is removed from this scenario's contributions."))
+        .show(ui);
+    out.part_removes.push((part.clone(), shown.response.id));
+    if shown.clicks > 0 {
+        out.intents.push(AccountsIntent::AskRemoveContribution(part));
+    }
+}
+
+/// The button that opens the form adding `kind`, labelled `label`; not drawn while a contribution form is open.
+fn add_part(ui: &mut Ui, open: Option<Adding>, kind: Adding, label: &str, out: &mut Drawn) {
+    if open.is_some() {
+        return;
+    }
+    let shown = Button::new(label.to_owned()).show(ui);
+    out.part_adds.push((kind, shown.response.id));
+    if shown.clicks > 0 {
+        out.intents.push(AccountsIntent::OpenAddContribution(kind));
+    }
+}
+
+/// How a recurring contribution's amount is worked out, as the choice offers it.
+fn rule_entries() -> Vec<Entry<RuleKind>> {
+    vec![
+        Entry::new(RuleKind::Share, tr("A share of earnings")),
+        Entry::new(RuleKind::Amount, tr("A yearly amount, in today's money")),
+        Entry::new(RuleKind::Most, tr("The most the rules allow each year")),
+    ]
+}
+
+/// The field of a rule's value: a share of earnings, or a yearly amount.
+fn rule_value<'a>(kind: RuleKind, key: &'a str, current: Option<f64>, currency: &'a str) -> Option<NumberInput<'a>> {
+    match kind {
+        RuleKind::Share => {
+            Some(NumberInput::new(tr("Share of earnings"), key, current, Number::Percent).range(Some(0.0), Some(1.0)))
+        }
+        RuleKind::Amount => Some(
+            NumberInput::new(tr("Yearly amount, in today's money"), key, current, Number::Money(currency))
+                .range(Some(0.0), None),
+        ),
+        RuleKind::Most => None,
+    }
+}
+
+/// The form of a recurring contribution: its name, how its amount is worked out, and when it starts and ends. A switch
+/// to a share or an amount is held until it is typed. The contribution as its committed edit makes it, if it changed.
+fn recurring_form(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    held_rule: &mut BTreeMap<String, RuleKind>,
+    prefix: &str,
+    item: &ContributionItem,
+    currency: &str,
+) -> Option<ContributionItem> {
+    let mut next = item.clone();
+    if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(prefix, 1), &item.name) {
+        next.name = name;
+    }
+    let rule_key = field_key(prefix, 2);
+    let set = RuleKind::of(&item.rule);
+    let shown = held_rule.get(&rule_key).copied().unwrap_or(set);
+    if let Some(picked) = choice(ui, tr("Amount"), shown, &rule_entries())
+        && picked != shown
+    {
+        held_rule.remove(&rule_key);
+        if picked == RuleKind::Most {
+            next.rule = ContributionRule::PackMaximum;
+        } else if picked != set {
+            held_rule.insert(rule_key.clone(), picked);
+        }
+    }
+    let kind = held_rule.get(&rule_key).copied().unwrap_or(set);
+    let current = match (&item.rule, kind) {
+        (ContributionRule::PercentOfEarnings { percent, .. }, RuleKind::Share) => Some(*percent),
+        (ContributionRule::FlatAmount { amount, .. }, RuleKind::Amount) => Some(*amount),
+        _ => None,
+    };
+    // The value field's key moves with the kind, so a share is never shown as an amount.
+    let value_key = field_key(prefix, if kind == RuleKind::Share { 3 } else { 4 });
+    if let Some(input) = rule_value(kind, &value_key, current, currency) {
+        if current.is_none() {
+            Text::new(tr("Type it: the contribution changes once it is typed.")).shade(Shade::Muted).show(ui);
+        }
+        if let Some(Some(value)) = number_field(ui, cx.buffers, input.required()) {
+            held_rule.remove(&rule_key);
+            next.rule = match (&item.rule, kind) {
+                // A change of value keeps what else the rule holds: a share's yearly rise, an amount's growth.
+                (ContributionRule::PercentOfEarnings { step_up, .. }, RuleKind::Share) => {
+                    ContributionRule::PercentOfEarnings { percent: value, step_up: step_up.clone() }
+                }
+                (ContributionRule::FlatAmount { growth, .. }, RuleKind::Amount) => {
+                    ContributionRule::FlatAmount { amount: value, growth: growth.clone() }
+                }
+                _ => kind.rule(Some(value)).unwrap_or_else(|| item.rule.clone()),
+            };
+        }
+    }
+    if let Some(start) = boundary_field(ui, cx, tr("Starts"), &field_key(prefix, 5), &item.start) {
+        next.start = start;
+    }
+    if let Some(end) = boundary_field(ui, cx, tr("Ends"), &field_key(prefix, 6), &item.end) {
+        next.end = end;
+    }
+    (next != *item).then_some(next)
+}
+
+/// The form of a one-time contribution: its name, amount and date. The contribution as its committed edit makes it,
+/// if it changed.
+fn one_time_form(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    prefix: &str,
+    item: &OneTimeItem,
+    currency: &str,
+) -> Option<OneTimeItem> {
+    let mut next = item.clone();
+    if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(prefix, 1), &item.name) {
+        next.name = name;
+    }
+    let key = field_key(prefix, 2);
+    let input = NumberInput::new(tr("Amount, in today's money"), &key, Some(item.amount), Number::Money(currency))
+        .range(Some(0.0), None)
+        .required();
+    if let Some(Some(amount)) = number_field(ui, cx.buffers, input) {
+        next.amount = amount;
+    }
+    if let Some(date) = boundary_field(ui, cx, tr("Paid"), &field_key(prefix, 3), &item.date) {
+        next.date = date;
+    }
+    (next != *item).then_some(next)
+}
+
+/// The employer's share and its matching tiers. With no employer, the share may be left empty; typed, it starts the
+/// employer's contributions. The employer as its committed edit makes it, if it changed.
+fn employer_form(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    base: &str,
+    policy: &AccountPolicyItem,
+) -> Option<Option<EmployerItem>> {
+    let employer = policy.employer.clone();
+    let key = field_key(base, 7);
+    let mut input = NumberInput::new(
+        tr("Employer's share of earnings"),
+        &key,
+        employer.as_ref().map(|e| e.fixed_percent),
+        Number::Percent,
+    )
+    .range(Some(0.0), Some(1.0))
+    .help(tr("Paid whatever the employee pays. Leave it empty for no employer contributions."));
+    if employer.is_some() {
+        input = input.required().help(tr("Paid whatever the employee pays."));
+    }
+    let mut next = employer.clone();
+    if let Some(Some(share)) = number_field(ui, buffers, input) {
+        next = Some(match employer.clone() {
+            Some(mut employer) => {
+                employer.fixed_percent = share;
+                employer
+            }
+            None => EmployerItem { fixed_percent: share, tiers: Vec::new(), rest: Map::new() },
+        });
+    }
+    if let Some(employer) = &employer {
+        for (index, tier) in employer.tiers.iter().enumerate() {
+            let n = (index + 1).to_string();
+            let tier_key = field_key(base, 8);
+            let tier_key = format!("{tier_key}/{index}");
+            let label = trf("Matching tier {n}: share of earnings the employee pays", &[("n", &n)]);
+            let key = field_key(&tier_key, 1);
+            let input = NumberInput::new(&label, &key, Some(tier.employee_percent), Number::Percent)
+                .range(Some(0.0), Some(1.0))
+                .required();
+            if let Some(Some(value)) = number_field(ui, buffers, input)
+                && let Some(slot) = next.as_mut().and_then(|e| e.tiers.get_mut(index))
+            {
+                slot.employee_percent = value;
+            }
+            let label = trf("Matching tier {n}: share of that the employer matches", &[("n", &n)]);
+            let key = field_key(&tier_key, 2);
+            let input = NumberInput::new(&label, &key, Some(tier.match_percent), Number::Percent)
+                .range(Some(0.0), None)
+                .required();
+            if let Some(Some(value)) = number_field(ui, buffers, input)
+                && let Some(slot) = next.as_mut().and_then(|e| e.tiers.get_mut(index))
+            {
+                slot.match_percent = value;
+            }
+        }
+    }
+    (next != employer).then_some(next)
+}
+
+/// The form of a new contribution or matching tier, with its add and cancel buttons: what the user asked in it, and
+/// its first field.
+fn new_contribution_form(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    draft: &ContributionDraft,
+    currency: &str,
+) -> (Vec<AccountsIntent>, Option<Id>) {
+    let (title, add) = match draft {
+        ContributionDraft::Recurring { .. } => (tr("New contribution"), tr("Add the contribution")),
+        ContributionDraft::OneTime { .. } => (tr("New one-time contribution"), tr("Add the contribution")),
+        ContributionDraft::Tier { .. } => (tr("New matching tier"), tr("Add the tier")),
+    };
+    form(ui, title, |ui| {
+        let mut intents = Vec::new();
+        let mut next = draft.clone();
+        let first;
+        match &mut next {
+            ContributionDraft::Recurring { name, rule, value, start, end } => {
+                let (typed, id) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(NEW_PART, 1), name);
+                first = id;
+                if let Some(typed) = typed {
+                    *name = typed;
+                }
+                if let Some(picked) = choice(ui, tr("Amount"), *rule, &rule_entries())
+                    && picked != *rule
+                {
+                    *rule = picked;
+                    *value = None;
+                }
+                let key = field_key(NEW_PART, if *rule == RuleKind::Share { 3 } else { 4 });
+                if let Some(input) = rule_value(*rule, &key, *value, currency)
+                    && let Some(typed) = number_field(ui, cx.buffers, input)
+                {
+                    *value = typed;
+                }
+                if let Some(picked) = boundary_field(ui, cx, tr("Starts"), &field_key(NEW_PART, 5), start) {
+                    *start = picked;
+                }
+                if let Some(picked) = boundary_field(ui, cx, tr("Ends"), &field_key(NEW_PART, 6), end) {
+                    *end = picked;
+                }
+            }
+            ContributionDraft::OneTime { name, amount, date } => {
+                let (typed, id) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(NEW_PART, 1), name);
+                first = id;
+                if let Some(typed) = typed {
+                    *name = typed;
+                }
+                let key = field_key(NEW_PART, 2);
+                let input = NumberInput::new(tr("Amount, in today's money"), &key, *amount, Number::Money(currency))
+                    .range(Some(0.0), None);
+                if let Some(typed) = number_field(ui, cx.buffers, input) {
+                    *amount = typed;
+                }
+                if let Some(picked) = boundary_field(ui, cx, tr("Paid"), &field_key(NEW_PART, 3), date) {
+                    *date = picked;
+                }
+            }
+            ContributionDraft::Tier { employee_percent, match_percent } => {
+                let key = field_key(NEW_PART, 8);
+                let input = NumberInput::new(
+                    tr("Share of earnings the employee pays"),
+                    &key,
+                    *employee_percent,
+                    Number::Percent,
+                )
+                .range(Some(0.0), Some(1.0));
+                let (typed, id) = super::fields::number_field_at(ui, cx.buffers, input);
+                first = id;
+                if let Some(typed) = typed {
+                    *employee_percent = typed;
+                }
+                let key = field_key(NEW_PART, 9);
+                let input =
+                    NumberInput::new(tr("Share of that the employer matches"), &key, *match_percent, Number::Percent)
+                        .range(Some(0.0), None);
+                if let Some(typed) = number_field(ui, cx.buffers, input) {
+                    *match_percent = typed;
+                }
+            }
+        }
+        if next != *draft {
+            intents.push(AccountsIntent::EditContribution(next));
+        }
+        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if Button::new(add).show(ui).clicks > 0 {
+                intents.push(AccountsIntent::AddContribution);
+            }
+            if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                intents.push(AccountsIntent::CloseAddContribution);
+            }
+        });
+        (intents, first)
+    })
+}
+
+/// The key prefix of the new contribution form's fields.
+const NEW_PART: &str = "++";
 
 /// The key prefix of the new account form's fields.
 const NEW: &str = "+";
@@ -531,6 +956,29 @@ struct Drawn {
     remove_button: Option<Id>,
     /// The first field of the add form drawn.
     first_field: Option<Id>,
+    /// The add buttons of the contributions, by what they add.
+    part_adds: Vec<(Adding, Id)>,
+    /// The remove buttons of the contributions, by what they remove.
+    part_removes: Vec<(PolicyPart, Id)>,
+    /// The first field of the contribution form drawn.
+    part_field: Option<Id>,
+}
+
+impl Drawn {
+    /// The control to focus among those this pass drew.
+    fn target(&self, back: &Back) -> Option<Id> {
+        let add = |kind: Adding| self.part_adds.iter().find(|(k, _)| *k == kind).map(|(_, id)| *id);
+        match back {
+            Back::Remove => self.remove_button.or(self.add_button),
+            Back::Add => self.add_button,
+            Back::Form => self.first_field,
+            Back::Part(part) => {
+                self.part_removes.iter().find(|(p, _)| p == part).map(|(_, id)| *id).or_else(|| add(part.adding()))
+            }
+            Back::AddPart(kind) => add(*kind),
+            Back::PartForm => self.part_field,
+        }
+    }
 }
 
 /// Puts what the settings form committed into a new account's draft.
