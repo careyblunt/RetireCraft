@@ -135,15 +135,30 @@ struct Literal {
     translated: bool,
     /// The argument of a macro that reads a build-time value (`env!`, `include!`, `include_str!`).
     build_time: bool,
-    /// The name of a `{placeholder}`: the first element of a pair in the list that is the second argument of `trf`.
+    /// The name of a `{placeholder}`: the first element of a pair in the list that is the second argument of `trf`, or
+    /// in the list of arguments of an entry of the warning catalogue.
     placeholder: bool,
+    /// A warning code, or a name or value of a warning's data, in an entry of the warning catalogue
+    /// (`crates/ui-egui/src/sentences.rs`): the first argument of `warning_sentence` and `warning_sentence_when`, and
+    /// both elements of each pair in the second argument of `warning_sentence_when`.
+    code: bool,
 }
 
 impl Literal {
     /// Text that no translation call or build-time macro stands behind.
     fn loose(&self) -> bool {
-        !self.translated && !self.build_time && !self.placeholder
+        !self.translated && !self.build_time && !self.placeholder && !self.code
     }
+}
+
+/// The calls that make an entry of the warning catalogue, with the argument that is its English and the one that is
+/// its list of arguments.
+const CATALOGUE_ENTRIES: &[(&str, usize, usize)] = &[("warning_sentence", 1, 2), ("warning_sentence_when", 2, 3)];
+
+/// Whether `text` has the shape of a stable code or a data name: lowercase letters, digits, `_` and `.` only.
+fn looks_like_code(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_lowercase())
+        && text.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.')
 }
 
 /// An open `(`, `[` or `{`: the call it belongs to (empty when none) and the argument it is on.
@@ -251,20 +266,30 @@ fn literals(source: &str) -> Vec<Literal> {
 
 /// Where a literal stands, from the calls around it.
 fn classify(frames: &[Frame], text: String, line: usize) -> Literal {
-    let mut lit = Literal { text, line, translated: false, build_time: false, placeholder: false };
+    let mut lit = Literal { text, line, translated: false, build_time: false, placeholder: false, code: false };
     let Some(top) = frames.last() else { return lit };
     if top.open == '(' {
+        let entry = CATALOGUE_ENTRIES.iter().find(|(name, _, _)| *name == top.name);
         match top.name.as_str() {
             "tr" | "trf" => lit.translated = top.arg == 0,
             "trn" => lit.translated = matches!(top.arg, 1 | 2),
             "env" | "include" | "include_str" => lit.build_time = true,
-            // A pair of the list that is the second argument of `trf`: `trf("…", &[("name", value)])`.
-            "" if top.arg == 0 => {
+            // An entry of the warning catalogue: `warning_sentence("code", "English", &[("name", Arg::Money)])`.
+            _ if entry.is_some() => {
+                lit.code = top.arg == 0 && looks_like_code(&lit.text);
+                lit.translated = entry.is_some_and(|(_, english, _)| top.arg == *english);
+            }
+            // A pair of a list in a call: the second argument of `trf`, `trf("…", &[("name", value)])`; the arguments
+            // of a catalogue entry; or the `when` of `warning_sentence_when`, `&[("reason", "values")]`.
+            "" => {
                 let n = frames.len();
                 if let (Some(list), Some(call)) =
                     (n.checked_sub(2).and_then(|k| frames.get(k)), n.checked_sub(3).and_then(|k| frames.get(k)))
+                    && list.open == '['
                 {
-                    lit.placeholder = list.open == '[' && call.name == "trf" && call.arg == 1;
+                    let args = CATALOGUE_ENTRIES.iter().any(|(name, _, args)| call.name == *name && call.arg == *args);
+                    lit.placeholder = top.arg == 0 && ((call.name == "trf" && call.arg == 1) || args);
+                    lit.code = call.name == "warning_sentence_when" && call.arg == 1 && looks_like_code(&lit.text);
                 }
             }
             _ => {}
@@ -441,6 +466,19 @@ fn loose_texts(sample: &str) -> Vec<String> {
 fn the_scan_sees_a_literal_passed_as_a_value_of_trf() {
     let sample = r#"fn f() { let s = trf("Hello {name}", &[("name", "Bob")]); let t = tr("Fine"); }"#;
     assert_eq!(loose_texts(sample), ["Bob"]);
+}
+
+#[test]
+fn the_scan_takes_a_catalogue_entrys_english_as_a_key_and_its_code_and_data_names_as_not_text() {
+    let sample = r#"const S: &[Sentence] = &[
+        warning_sentence("uk.code", "Over by {over_by}.", &[("over_by", Money)]),
+        warning_sentence_when("core_code", &[("reason", "values")], "Not applied.", &[("name", "Loose text")]),
+        warning_sentence("Not a code", "Fine.", &[]),
+        warning_sentence_when("code", &[("reason", "Loose value")], "Fine too.", &[]),
+    ];"#;
+    assert_eq!(loose_texts(sample), ["Loose text", "Not a code", "Loose value"]);
+    let keys: Vec<String> = literals(sample).into_iter().filter(|l| l.translated).map(|l| l.text).collect();
+    assert_eq!(keys, ["Over by {over_by}.", "Not applied.", "Fine.", "Fine too."]);
 }
 
 #[test]

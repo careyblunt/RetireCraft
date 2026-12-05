@@ -4,19 +4,19 @@
 //! The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through the
 //! shell's one command path (C4, C5).
 //!
-//! Every label and field of an entitlement comes from the pack's `EntitlementSpec`, through `list_kinds`; the screen
-//! names no country's benefit.
+//! Every label and field of an entitlement comes from the pack's `EntitlementSpec`, and every pack fact of a person
+//! from the pack's person `FieldSet`, through `list_kinds`; the screen names no country's benefit or allowance.
 
 use super::common::{
     Dated, DatedRow, Names, Outcome, PendingRemoval, Reading, Stamp, boundary_words, commit, new_id, people_names,
-    read_household, scenario_names, stamp, warning_text,
+    read_household, scenario_names, stamp, warning_context, warning_text,
 };
 use super::data::{
     AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, EntitlementPolicyItem, EntitlementSpec,
-    Escalation, Growth, IncomeCharacter, Kinds, OfHousehold, OfScenario, PersonPolicyItem, PersonRow, PolicyKind,
-    PutEntitlement, PutPerson, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities,
-    SetPolicy, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
-    empty_object,
+    Escalation, FieldSet, Growth, IncomeCharacter, Kinds, OfHousehold, OfScenario, PersonPolicyItem, PersonRow,
+    PolicyKind, PutEntitlement, PutPerson, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem,
+    SetAnnuities, SetPolicy, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who,
+    args, empty_object,
 };
 use super::fields::{missing_required, pack_defaults};
 use crate::format::{money, month_text, rate as rate_text};
@@ -174,6 +174,7 @@ pub struct IncomeModel {
     stamp: Option<Stamp>,
     reading: Option<Reading>,
     kinds: Vec<EntitlementSpec>,
+    person_fields: FieldSet,
     timeline: Option<Result<TimelineResult, String>>,
     error: Option<String>,
     selected: Option<Item>,
@@ -202,8 +203,8 @@ struct Anchor {
 }
 
 impl IncomeModel {
-    /// Reads the household, the pack's entitlement kinds and the current scenario's timeline again when the shell has
-    /// changed since they were last read.
+    /// Reads the household, the pack's entitlement kinds and person fields, and the current scenario's timeline again
+    /// when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {
         let now = stamp(shell);
         if now.is_none() || now == self.stamp {
@@ -221,15 +222,17 @@ impl IncomeModel {
                 let id = reading.household.id.clone();
                 let kinds = retirecraft_ops::call(&reading.session, LIST_KINDS, args(&OfHousehold { household: &id }))
                     .and_then(read::<Kinds>);
-                // Without the pack's entitlement kinds no entitlement can be shown with its facts or added: said, not
-                // hidden.
+                // Without the pack's kinds no entitlement can be shown with its facts or added, and no person's pack
+                // facts shown: said, not hidden.
                 let kinds_error = match kinds {
                     Ok(kinds) => {
                         self.kinds = kinds.entitlement_kinds;
+                        self.person_fields = kinds.person_fields;
                         None
                     }
                     Err(error) => {
                         self.kinds = Vec::new();
+                        self.person_fields = FieldSet::default();
                         Some(trf(
                             "The pack's entitlement kinds could not be read: {message} ({code})",
                             &[("message", &tr_text(&error.to_string())), ("code", error.code())],
@@ -317,6 +320,11 @@ impl IncomeModel {
     /// The pack's entitlement kind `id`.
     pub fn kind(&self, id: &str) -> Option<&EntitlementSpec> {
         self.kinds.iter().find(|k| k.id == id)
+    }
+
+    /// The pack's facts about a person, as fields in form order (§11.3); none when the pack keeps none.
+    pub fn person_fields(&self) -> &FieldSet {
+        &self.person_fields
     }
 
     /// The name of the pack's entitlement kind `id`, from its label; the id itself for a kind the pack doesn't list.
@@ -802,7 +810,8 @@ impl IncomeModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.reading.as_ref());
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 true

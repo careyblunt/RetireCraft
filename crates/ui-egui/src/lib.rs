@@ -10,6 +10,7 @@ pub mod packs;
 pub(crate) mod pass;
 pub mod projection;
 pub mod screens;
+pub mod sentences;
 pub mod shell;
 pub mod uncertainty;
 

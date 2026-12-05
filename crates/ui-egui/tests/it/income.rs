@@ -11,7 +11,7 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
-use retirecraft_ui::screens::data::{Boundary, Kinds, TimelineResult};
+use retirecraft_ui::screens::data::{Boundary, FieldType, Kinds, TimelineResult};
 use retirecraft_ui::screens::income::{EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem};
 use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::shell::model::ToastKind;
@@ -503,4 +503,31 @@ fn an_emptied_life_expectancy_commits_nothing_and_says_why() {
     assert!(!shell.borrow().model.unsaved());
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("Life expectancy needs a value")), "the field says why: {texts:?}");
+}
+
+#[test]
+fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one_is_saved() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let kinds =
+        call(shell.borrow().model.session(), edit::LIST_KINDS, json!({ "household": UK })).and_then(read::<Kinds>);
+    let fields = kinds.expect("list_kinds reads as Kinds").person_fields.fields;
+    assert!(!fields.is_empty(), "the UK pack keeps facts about a person");
+    // The first person is shown, with a control for each of the pack's person fields, named by its label.
+    let names = control_names(&window);
+    for field in &fields {
+        assert!(names.iter().any(|n| n.starts_with(&field.label_key)), "{} has a control: {names:?}", field.label_key);
+    }
+    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
+
+    // An amount typed into a money field is written to the person's pack under the field's name.
+    let money = fields.iter().find(|f| matches!(f.ty, FieldType::Money { .. })).expect("a money field");
+    let reached = tab_to(&mut window, &money.label_key);
+    assert!(focused_name(&window).starts_with(&money.label_key), "Tab reaches it: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("1500").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(shell.borrow().model.unsaved(), "the change was made");
+    let mut model = IncomeModel::default();
+    model.refresh(&mut shell.borrow_mut().model);
+    let person = model.people().first().expect("a person");
+    let written = person.pack.get(money.name.as_str()).and_then(serde_json::Value::as_f64);
+    assert_eq!(written, Some(1500.0), "{}", person.pack);
 }

@@ -1,0 +1,1 @@
+- **UK DB lump sum with a bridging pension (#242).** The largest tax-free lump sum from a DB pension counts a bridging pension payable from the day of entitlement in C (FA 2004 Sch 29 para 2C(2), PTM063240, PTM062340): 20f(g + b)/(20 + 3f), never more than the whole main pension, still capped by the lump sum allowance; uk.md §12.4 says so, and the Verifier's D6 example is a test.

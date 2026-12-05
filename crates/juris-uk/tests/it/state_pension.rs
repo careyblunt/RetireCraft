@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::fixture::{date, entitlement, person, plan, prepared, project};
 
-const FULL: f64 = 241.30;
+pub(crate) const FULL: f64 = 241.30;
 
 fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-6, "{actual} is not {expected}");
@@ -26,17 +26,17 @@ fn ym(year: i32, month: u8) -> YearMonth {
 }
 
 /// One person born on `birth` with a State Pension of the facts and decisions given.
-fn with_state_pension(birth: Date, facts: Value, policy: Value) -> Plan {
+pub(crate) fn with_state_pension(birth: Date, facts: Value, policy: Value) -> Plan {
     let mut p = plan(Some("eng"), vec![person("a", birth)]);
     p.entitlements.push(entitlement("sp", "a", "uk.state_pension", facts, policy));
     p
 }
 
-fn output(p: &Plan) -> Result<EntitlementOutput, Vec<retirecraft_core::Issue>> {
+pub(crate) fn output(p: &Plan) -> Result<EntitlementOutput, Vec<retirecraft_core::Issue>> {
     prepared(p).map(|r| r.entitlement_streams())
 }
 
-fn stream<'a>(out: &'a EntitlementOutput, id: &str) -> Option<&'a CashFlowStream> {
+pub(crate) fn stream<'a>(out: &'a EntitlementOutput, id: &str) -> Option<&'a CashFlowStream> {
     out.streams.iter().find(|s| s.id == id)
 }
 
@@ -46,7 +46,7 @@ fn codes(out: &EntitlementOutput) -> Vec<&'static str> {
 
 /// Someone born 2 July 1961 reaches State Pension age on their 67th birthday, 2 July 2028 (uk.md
 /// §11.2: births from 6 March 1961 to 5 April 1977).
-fn born_july_1961() -> Date {
+pub(crate) fn born_july_1961() -> Date {
     date(1961, 7, 2)
 }
 
@@ -217,37 +217,6 @@ fn deferral_counts_calendar_days_across_a_leap_february_and_never_runs_backwards
     // A claim in the month of State Pension age, or before it, defers nothing.
     assert_eq!(deferral_weeks(date(2028, 7, 2), ym(2028, 7)), 0);
     assert_eq!(deferral_weeks(date(2028, 7, 2), ym(2027, 1)), 0);
-}
-
-#[test]
-fn a_deferral_increment_is_worked_out_on_the_protected_payment_too() {
-    // The UK Verifier's D2 (docs/verifier/uk-2026.md, #173), whose arithmetic is the expected value
-    // (R21). Pensions Act 2014 s.17(4) [S78] takes the increment on "the weekly rate of the state
-    // pension", which for a pre-2016 record is the transitional rate, s.5(1) and Sch 2 para 4(4)
-    // [S130]: the full rate plus the excess, the protected payment. Full rate £241.30 plus £20:
-    // £261.30 a week, 52 weeks deferred (born 2 July 1961, claim July 2029): 52/900 × £261.30 × 52
-    // = £785.06 a year of increments, a year in all of £261.30 × 52 × (1 + 52/900) = £14,372.66,
-    // against £14,312.57 with the increment on the full rate alone.
-    let facts = json!({ "basis": "forecast", "weekly_forecast": FULL, "protected_payment": 20.0 });
-    let p = with_state_pension(born_july_1961(), facts.clone(), json!({ "claim": ym(2029, 7), "uprating": "none" }));
-    let out = output(&p).unwrap();
-    // The pack always rises the protected payment by prices (Sch 2 para 4(3); uk.md §11.1), even with
-    // the full rate not uprated, so by the claim it is £20 × the growth to then. The increment is on
-    // that: 52/900 of £241.30 plus the protected payment so uprated, times 52.
-    let years = YearMonth { year: 2026, month: 4 }.months_until(ym(2029, 7)) as f64 / 12.0;
-    let at_claim = 1.02_f64.powf(years);
-    let increment = stream(&out, "sp.deferral").unwrap();
-    close(increment.annual_amount, 52.0 / 900.0 * (FULL + 20.0 * at_claim) * 52.0);
-
-    // s.17(4) takes the rate "immediately before the end of that period": with uprating on, the
-    // full rate and the protected payment (Sch 2 para 4(3)) each as they stand at the claim. Both
-    // rise by prices here, so the increments are 52/900 of the two together on the same growth.
-    let p = with_state_pension(born_july_1961(), facts, json!({ "claim": ym(2029, 7), "uprating": "prices" }));
-    let out = output(&p).unwrap();
-    let (base, protected) = (stream(&out, "sp").unwrap(), stream(&out, "sp.protected").unwrap());
-    assert_eq!(base.growth, protected.growth);
-    let increment = stream(&out, "sp.deferral").unwrap();
-    close(increment.annual_amount, 52.0 / 900.0 * (base.annual_amount + protected.annual_amount) * at_claim);
 }
 
 #[test]

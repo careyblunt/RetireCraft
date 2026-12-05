@@ -14,7 +14,8 @@
 //! and show the editor of `events_view` over it.
 
 use super::common::{
-    Names, Outcome, PendingRemoval, Reading, Stamp, commit, new_id, read_household, scenario_names, stamp, warning_text,
+    Names, Outcome, PendingRemoval, Reading, Stamp, commit, new_id, read_household, scenario_names, stamp,
+    warning_context, warning_text,
 };
 
 use super::data::{
@@ -496,7 +497,8 @@ impl EventsModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.reading.as_ref());
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 true
