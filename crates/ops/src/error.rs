@@ -207,19 +207,26 @@ impl SaveFailure {
 
 impl std::fmt::Display for SaveFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let error = self.error();
+        // The code is said once: some texts, such as the store's `changed_on_disk`, already start with it.
+        let text = error.to_string();
+        let code = error.code();
+        let why = if text.starts_with(&format!("{code}:")) { text } else { format!("{text} ({code})") };
         match self {
-            SaveFailure::Household { household, error } => {
-                write!(f, "the household {household:?}: {error} ({})", error.code())
-            }
-            SaveFailure::Figures { pack, tax_year, error } => {
-                write!(f, "the figures of {pack:?} for {tax_year}: {error} ({})", error.code())
-            }
+            SaveFailure::Household { household, .. } => write!(f, "the household {household:?}: {why}"),
+            SaveFailure::Figures { pack, tax_year, .. } => write!(f, "the figures of {pack:?} for {tax_year}: {why}"),
         }
     }
 }
 
+/// One failure as it is; more than one numbered, `1) … 2) …`, since a failure's own text may hold `;`.
 fn list_failures(first: &SaveFailure, rest: &[SaveFailure]) -> String {
-    std::iter::once(first).chain(rest).map(ToString::to_string).collect::<Vec<_>>().join("; ")
+    if rest.is_empty() {
+        return first.to_string();
+    }
+    let numbered: Vec<String> =
+        std::iter::once(first).chain(rest).enumerate().map(|(i, failure)| format!("{}) {failure}", i + 1)).collect();
+    numbered.join(" ")
 }
 
 /// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
@@ -289,6 +296,7 @@ impl OpError {
         match self {
             OpError::Invalid(issues) => issues,
             OpError::InEdit { error, .. } => error.issues(),
+            OpError::NotSaved { first, .. } => first.error().issues(),
             _ => &[],
         }
     }
@@ -297,6 +305,7 @@ impl OpError {
     pub fn edit_index(&self) -> Option<usize> {
         match self {
             OpError::InEdit { index, .. } | OpError::NotAnEdit { index, .. } => Some(*index),
+            OpError::NotSaved { first, .. } => first.error().edit_index(),
             _ => None,
         }
     }
