@@ -12,7 +12,7 @@ use super::data::{
     PutAccount, RecordBalance, RemovalPreview, Remove, Role, args, empty_object,
 };
 use super::fields::pack_defaults;
-use crate::format::{money, month_text};
+use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf};
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
@@ -322,10 +322,9 @@ impl AccountsModel {
         if let Some(policy) = scenario.accounts.get(id) {
             for c in &policy.contributions {
                 let amount = match &c.rule {
-                    ContributionRule::PercentOfEarnings { percent } => trf(
-                        "{percent}% of earnings a year",
-                        &[("percent", &((percent * 1000.0).round() / 10.0).to_string())],
-                    ),
+                    ContributionRule::PercentOfEarnings { percent } => {
+                        trf("{percent} of earnings a year", &[("percent", &rate_trimmed(*percent, 1))])
+                    }
                     ContributionRule::FlatAmount { amount } => trf(
                         "{amount} a year, in today's money",
                         &[("amount", &money(currency, *amount, Style::NoMinor))],
@@ -354,9 +353,9 @@ impl AccountsModel {
             }
             if let Some(employer) = &policy.employer {
                 let what = trf(
-                    "{percent}% of earnings, and {tiers} matching tiers",
+                    "{percent} of earnings, and {tiers} matching tiers",
                     &[
-                        ("percent", &((employer.fixed_percent * 1000.0).round() / 10.0).to_string()),
+                        ("percent", &rate_trimmed(employer.fixed_percent, 1)),
                         ("tiers", &employer.tiers.len().to_string()),
                     ],
                 );

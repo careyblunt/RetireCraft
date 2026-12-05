@@ -18,7 +18,7 @@ use super::fields::{
     removal_question, required_text_field, text_field, text_field_at,
 };
 use super::income::character_words;
-use crate::format::{label_text, money};
+use crate::format::{label_text, money, rate_trimmed};
 use crate::i18n::{tr, trf};
 use crate::pass;
 use crate::shell::ShellModel;
@@ -558,8 +558,8 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
             trf("Clears {debt} in full", &[("debt", &debt(liability))])
         }
         EffectData::SellProperty { property, share, .. } => trf(
-            "Sells {share}% of the property {property}",
-            &[("share", &((share * 10000.0).round() / 100.0).to_string()), ("property", property)],
+            "Sells {share} of the property {property}",
+            &[("share", &rate_trimmed(*share, 2)), ("property", property)],
         ),
         EffectData::BuyProperty { property, price, loan, .. } => {
             let bought =

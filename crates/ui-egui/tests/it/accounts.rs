@@ -9,7 +9,7 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, households, sample};
 use retirecraft_store::Store;
-use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::i18n::{region, set_lang, set_region};
 use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
 use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
@@ -331,4 +331,48 @@ fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() {
     assert!(!shell.borrow().model.unsaved());
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("outside what Yearly fee takes")), "the field says why: {texts:?}");
+}
+
+/// Puts the formatting region back as it was when dropped, so a test that writes numbers for another region leaves the
+/// thread as it found it.
+struct RegionGuard(craft::i18n::Region);
+
+impl RegionGuard {
+    fn set(tag: &str) -> RegionGuard {
+        let before = region();
+        set_region(&craft::i18n::Region::from_setting(tag));
+        RegionGuard(before)
+    }
+}
+
+impl Drop for RegionGuard {
+    fn drop(&mut self) {
+        set_region(&self.0);
+    }
+}
+
+#[test]
+fn a_share_of_earnings_is_written_with_the_regions_decimal_separator() -> Got<()> {
+    set_lang(craft::i18n::Lang::EN);
+    let mut household = uk_household()?;
+    for scenario in household["scenarios"].as_array_mut().ok_or("the sample has scenarios")? {
+        let Some(policy) = scenario["accounts"].get_mut("ellis-dc") else { continue };
+        policy["contributions"][0]["rule"]["PercentOfEarnings"]["percent"] = json!(0.055);
+        policy["employer"]["fixed_percent"] = json!(0.045);
+    }
+    let dir = tempfile::tempdir()?;
+    Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    shell.apply(Intent::Open(Source::Stored(UK.to_owned())));
+    let model = screen(&shell);
+
+    let _region = RegionGuard::set("de-DE");
+    let (_, lines) = model.contributions(&shell, "ellis-dc").ok_or("the scenario has contributions")?;
+    let texts: Vec<&str> = lines.iter().map(|l| l.what.as_str()).collect();
+    for share in ["5,5", "4,5"] {
+        assert!(texts.iter().any(|t| t.contains(share)), "{share} is written with a comma: {texts:?}");
+    }
+    assert!(texts.iter().all(|t| !t.contains("5.5") && !t.contains("4.5")), "and never with a point: {texts:?}");
+    Ok(())
 }
