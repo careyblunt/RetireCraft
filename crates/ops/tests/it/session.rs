@@ -226,6 +226,24 @@ fn a_save_is_refused_when_the_file_changed_since_it_was_loaded() {
 }
 
 #[test]
+fn a_save_the_store_refuses_for_its_checks_gives_the_problems() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    // A household with a problem already in its file: edits that add none are taken, and the save is refused.
+    let mut h = sample::household().unwrap();
+    h.accounts[0].fee = 5.0;
+    assert!(!retirecraft_core::validation::validate_household(&h).is_empty(), "the household has a problem");
+    store.save(&h, None).unwrap();
+    let session = Session::new(store);
+    let scenario = h.scenarios[0].id.clone();
+    call(&session, "rename_scenario", json!({"household": sample::ID, "id": scenario, "name": "Renamed"})).unwrap();
+
+    let error = call(&session, "save", json!({})).unwrap_err();
+    assert_eq!(error.code(), "invalid_plan", "{error}");
+    assert!(!error.issues().is_empty(), "the problems come with the refusal: {error}");
+}
+
+#[test]
 fn a_household_held_in_memory_is_never_saved() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());

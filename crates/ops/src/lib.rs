@@ -32,7 +32,7 @@ pub mod what_if;
 
 use serde_json::Value;
 
-pub use error::OpError;
+pub use error::{OpError, SaveFailure};
 pub use project::RunControl;
 pub use session::Session;
 
