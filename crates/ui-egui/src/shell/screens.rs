@@ -182,35 +182,12 @@ impl View {
             View::Withdrawals => tr("Which accounts are drawn each year"),
             View::Spending => tr("Expenses and the spending rule"),
             View::Figures => tr("The figures in use, with their sources"),
-            View::Settings => tr("Language, region, theme and updates"),
+            View::Settings => tr("Language, region, currency, theme, updates and agents"),
         }
     }
 
     /// The destination of the rail that holds the view; none for Start.
     pub fn destination(self) -> Option<Destination> {
         Destination::ALL.into_iter().find(|destination| destination.views().contains(&self))
-    }
-
-    /// Whether the view is built: Start; Overview; Uncertainty; Cash flow; the Tax year inspector; Timeline; Events;
-    /// Accounts; Home and debts; Income; Scenarios; Withdrawals; Spending; and Figures. Every other view says that it is
-    /// not built yet (AGENTS.md rule 15).
-    pub fn built(self) -> bool {
-        matches!(
-            self,
-            View::Start
-                | View::Overview
-                | View::Uncertainty
-                | View::CashFlow
-                | View::TaxYear
-                | View::Timeline
-                | View::Events
-                | View::Accounts
-                | View::HomeAndDebts
-                | View::Income
-                | View::Scenarios
-                | View::Withdrawals
-                | View::Spending
-                | View::Figures
-        )
     }
 }

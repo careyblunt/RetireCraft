@@ -396,8 +396,8 @@ fn labels(fixture: &Fixture) -> Vec<String> {
 
 #[test]
 fn every_control_has_a_name_and_role_and_the_runtime_finds_nothing_wrong() {
-    // A view that is not built yet: Uncertainty (#155), Cash flow (#157), Timeline (#158), Scenarios (#160) and Figures
-    // (#162), which this test used, are built now.
+    // The shell's own controls, with the panel open. Every view is built now (#162), so the one this test once used, a
+    // placeholder, is gone; Settings is drawn under the shell instead.
     let (mut window, shell) = window(View::Settings);
     shell.borrow_mut().model.apply(Intent::SetPanel(true));
     window.idle(3);
@@ -408,7 +408,6 @@ fn every_control_has_a_name_and_role_and_the_runtime_finds_nothing_wrong() {
         assert!(found.is_some(), "a control named {name}");
     }
     assert!(!window.by_role(Role::Node(AccessRole::Button)).is_empty());
-    assert!(labels(&window).iter().any(|l| l.contains("is not built yet")), "the view says it is not built");
 }
 
 #[test]

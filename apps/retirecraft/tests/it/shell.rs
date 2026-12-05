@@ -106,24 +106,9 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
 }
 
 #[test]
-fn screens_that_are_not_built_say_so_and_what_if_says_it_is_not_saved() {
+fn what_if_says_in_words_that_nothing_in_it_is_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
-    // Settings is the one screen still unbuilt: the rail's Figures holds it, beside Figures (#162).
-    let entry = window.by_label("Figures");
-    assert!(entry.is_some(), "the rail has Figures");
-    if let Some(entry) = entry {
-        window.click(&entry).idle(3);
-    }
-    let screen = "Settings";
-    let tab = window.by_label(screen);
-    assert!(tab.is_some(), "Figures has the tab {screen}");
-    if let Some(tab) = tab {
-        window.click(&tab).idle(3);
-    }
-    let shown = labels(&window);
-    assert!(shown.iter().any(|label| label.contains("is not built yet")), "{screen} says it is not built: {shown:?}");
-    assert!(shown.iter().any(|label| label.contains("Nothing here works yet")), "{shown:?}");
     let what_if = window.by_label("What-if");
     assert!(what_if.is_some(), "the top bar has the what-if switch");
     if let Some(what_if) = what_if {
@@ -208,4 +193,31 @@ fn start_offers_every_sample_of_the_registry_by_name_and_each_one_opens() {
         assert!(labels(&window).iter().any(|label| label.contains(&household.name)), "{} is open", household.name);
         assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     }
+}
+
+#[test]
+fn a_region_set_on_the_settings_screen_is_saved_and_used_and_the_language_is_left_alone() {
+    let _region = region_guard();
+    let (store, report) = open(false);
+    let launch = Launch { view: View::Settings, ..Launch::default() };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    let before = app.borrow().prefs().clone();
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let tag = if before.general.region == "de-DE" { "en-US" } else { "de-DE" };
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Region") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(&window).starts_with("Region"), "Tab reaches the region");
+    window.key(Key::A, Modifiers::COMMAND).type_text(tag).key(Key::Enter, Modifiers::NONE).idle(3);
+    let after = app.borrow().prefs().clone();
+    assert_eq!(after.general.region, tag, "the region is saved");
+    assert_eq!(after.general.language, before.general.language, "the language is not set from it (R15)");
+    assert_eq!(after.appearance, before.appearance);
+    assert_eq!(retirecraft::i18n::region(), craft::i18n::Region::from_tag(tag), "and money is written for it");
 }
