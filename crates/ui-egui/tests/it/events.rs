@@ -9,9 +9,11 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::events;
 use retirecraft_ui::screens::data::{
-    Boundary, EffectData, EventData, EventEndData, EventScope, Growth, SpendingClass, StreamDirection, Who,
+    Boundary, EffectData, EventData, EventEndData, EventScope, Growth, PropertyUse, SpendingClass, StreamDirection, Who,
 };
-use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, NewEffect};
+use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect};
+use retirecraft_ui::screens::home_debts::RepaymentKind;
+use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -78,7 +80,7 @@ fn an_effect_added_to_an_event_goes_after_its_others_and_one_missing_its_amount_
 
     let mut draft = draft.with_kind(NewEffect::PaymentOut);
     draft.amount = Some(1_200.0);
-    model.apply(&mut shell, EventsIntent::EditEffect(draft));
+    model.apply(&mut shell, EventsIntent::EditEffect(Box::new(draft)));
     model.apply(&mut shell, EventsIntent::AddEffect);
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&mut shell);
@@ -233,4 +235,133 @@ fn each_effects_fields_and_buttons_have_names_of_their_own_and_the_keyboard_adds
     window.key(Key::Escape, Modifiers::NONE).idle(4);
     assert!(window.by_label("Keep it").is_none(), "Escape keeps the effect and closes the question");
     assert!(focused_name(&window).starts_with("Remove effect 1"), "after Escape: {}", focused_name(&window));
+}
+
+/// Adds the effect `draft` to the event shown, through its form; the problem it was refused with, if it was.
+fn add_effect(model: &mut EventsModel, shell: &mut ShellModel, draft: EffectDraft) -> Result<(), String> {
+    model.apply(shell, EventsIntent::OpenAddEffect);
+    model.apply(shell, EventsIntent::EditEffect(Box::new(draft)));
+    model.apply(shell, EventsIntent::AddEffect);
+    match model.problem() {
+        Some(problem) => Err(problem.to_owned()),
+        None => {
+            model.refresh(shell);
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn every_kind_of_effect_can_be_added_and_a_purchase_plans_a_new_property_and_loan_of_its_own() {
+    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+    let mut scale = EffectDraft::new(NewEffect::ScaleStream);
+    scale.stream = Some("ellis-pay".to_owned());
+    scale.factor = Some(0.5);
+    let mut pause = EffectDraft::new(NewEffect::ScaleContribution);
+    pause.account = Some("ellis-dc".to_owned());
+    pause.factor = Some(0.0);
+    let mut sale = EffectDraft::new(NewEffect::SellProperty);
+    sale.property = Some("home".to_owned());
+    sale.share = Some(1.0);
+    sale.costs = Some(8_000.0);
+    sale.account = Some("ellis-cash".to_owned());
+    let mut purchase = EffectDraft::new(NewEffect::BuyProperty);
+    purchase.name = "Home".to_owned();
+    purchase.usage = PropertyUse::MainHome;
+    purchase.amount = Some(300_000.0);
+    purchase.costs = Some(12_000.0);
+    let mut loan = LoanDraft::new("Mortgage".to_owned());
+    loan.amount = Some(100_000.0);
+    loan.rate = Some(0.05);
+    loan.repayment = RepaymentKind::Term;
+    loan.ends = Some(Month { year: 2045, month: 1 });
+    purchase.loan = Some(loan);
+    for draft in [scale, pause, sale, purchase] {
+        add_effect(&mut model, &mut shell, draft).expect("the effect is added");
+    }
+    let planned = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let Some(EffectData::BuyProperty { property, loan: Some(loan), .. }) = planned.last().cloned() else {
+        panic!("the purchase is last, with its loan: {planned:?}");
+    };
+    let mut overpay = EffectDraft::new(NewEffect::Overpay);
+    overpay.liability = Some(loan.id.clone());
+    overpay.clear_in_full = false;
+    overpay.amount = Some(5_000.0);
+    add_effect(&mut model, &mut shell, overpay).expect("an overpayment of the planned loan is added");
+
+    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let kinds: Vec<&str> = effects
+        .iter()
+        .map(|e| match e {
+            EffectData::ScaleStream { .. } => "scale stream",
+            EffectData::ScaleContribution { .. } => "scale contribution",
+            EffectData::SellProperty { .. } => "sell",
+            EffectData::BuyProperty { .. } => "buy",
+            EffectData::Overpay { .. } => "overpay",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["scale stream", "scale contribution", "sell", "buy", "overpay"], "each in the order added");
+    assert_ne!(
+        property.id, "home",
+        "the new property gets an id of its own, not that of the home it shares a name with"
+    );
+    let shares: f64 = property.owners.iter().map(|(_, share)| share).sum();
+    assert!((shares - 1.0).abs() < 1e-9 && property.owners.len() > 1, "owned by everyone: {:?}", property.owners);
+    let required = model.property_fields().fields.iter().filter(|f| f.required).map(|f| f.name.clone());
+    let pack = property.pack.as_object().cloned().unwrap_or_default();
+    for name in required {
+        assert!(pack.contains_key(&name), "the pack's required fact {name} starts with a value: {pack:?}");
+    }
+}
+
+#[test]
+fn a_scaling_without_its_stream_is_not_added_and_the_screen_says_why() {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
+    let generation = shell.generation();
+    let mut scale = EffectDraft::new(NewEffect::ScaleStream);
+    scale.factor = Some(0.5);
+    let refused = add_effect(&mut model, &mut shell, scale);
+    assert!(refused.is_err(), "it is refused");
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+}
+
+/// The shell over the England sample with a shared event that scales Ellis's pay and buys a property with a loan,
+/// showing the event editor, in a window drawn for a few frames.
+fn window_of_kinds() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut model) = uk_shell()?;
+    let mut event = event("move", &[]);
+    let effects = json!([
+        { "ScaleStream": { "stream": "ellis-pay", "factor": 0.5 } },
+        { "BuyProperty": {
+            "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [[ELLIS, 1.0]],
+                "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+            "price": 200000.0, "costs": 5000.0, "from": null,
+            "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 100000.0, "annual_rate": 0.05,
+                "repayment": { "Term": { "ends": { "year": 2045, "month": 1 } } } },
+        } },
+    ]);
+    if let Some(slot) = event.get_mut("effects") {
+        *slot = effects;
+    }
+    model.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
+    model.apply(Intent::Show(View::Events));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    Ok((dir, fixture, shell))
+}
+
+#[test]
+fn the_other_kinds_fields_have_names_of_their_own_and_the_keyboard_reaches_the_loan() {
+    let (_dir, mut window, _shell) = window_of_kinds().expect("the window opens");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
+    for name in ["Effect 1: Stream", "Effect 1: Multiplied by", "Effect 2: Price", "Effect 2: Loan name"] {
+        assert!(window.by_label(name).is_some(), "{name} is drawn");
+    }
+    assert!(window.by_label("This effect can't be changed on this screen yet.").is_none());
+    let reached = tab_to(&mut window, "Effect 2: Remove the loan");
+    assert!(focused_name(&window).starts_with("Effect 2: Remove the loan"), "Tab reaches it: {reached:?}");
 }

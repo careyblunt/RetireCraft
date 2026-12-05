@@ -14,23 +14,28 @@
 //! and show the editor of `events_view` over it.
 
 use super::common::{
-    Names, Outcome, PendingRemoval, Reading, Stamp, commit, new_id, read_household, scenario_names, stamp,
+    Names, Outcome, PendingRemoval, Reading, Stamp, commit, new_id, owners_of, read_household, scenario_names, stamp,
     warning_context, warning_text,
 };
+use super::fields::pack_defaults;
+use super::home_debts::RepaymentKind;
 
 use super::data::{
     Boundary, EffectData, EventCategory, EventData, EventEndData, EventOverrideData, EventRow, EventScope,
-    EventsResult, Growth, IncomeCharacter, ListEvents, MilestoneData, MilestonesResult, OfEvent, OfScenario, PutEvent,
-    RemovalPreview, RemoveEvent, SetOverride, SpendingClass, StreamDirection, Who, args,
+    EventsResult, FieldSet, Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfEvent,
+    OfHousehold, OfScenario, OverpaymentData, PlannedLoanData, PlannedPropertyData, PropertyUse, PutEvent,
+    RemovalPreview, RemoveEvent, Repayment, SetOverride, SpendingClass, StreamDirection, Who, args,
 };
 use crate::format::label_text;
 use crate::i18n::{tr, tr_text, trf};
 use crate::shell::ShellModel;
-use crate::shell::results::read;
+use crate::shell::results::{Month, read};
+use retirecraft_ops::edit::LIST_KINDS;
 use retirecraft_ops::events::{
     ADD_EVENT, CLEAR_EVENT_OVERRIDE, DETACH_EVENT, LIST_EVENTS, REMOVE_EVENT, SET_EVENT_OVERRIDE, UPDATE_EVENT,
 };
 use retirecraft_ops::queries::LIST_MILESTONES;
+use serde_json::{Map, Value};
 
 /// Which event: where it lives and its id. A detached event has the shared event's id in the scenario's own list, so
 /// the id alone does not say which.
@@ -49,7 +54,8 @@ impl EventKey {
     }
 }
 
-/// What a new event does, as its form offers it: nothing yet, or one amount in or out.
+/// What a new effect does, as its form offers it: nothing yet, an amount each year or once, a scaling of a stream or
+/// of contributions, an overpayment, a sale or a purchase (docs/07 §5.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewEffect {
     /// Nothing: a date for other things to be anchored to.
@@ -62,27 +68,150 @@ pub enum NewEffect {
     PaymentOut,
     /// One amount in at its start.
     MoneyIn,
+    /// Multiplies a stream while it lasts, or from its start on when it has no end.
+    ScaleStream,
+    /// Multiplies the member's own contributions to an account.
+    ScaleContribution,
+    /// Pays off part or all of a debt early.
+    Overpay,
+    /// Sells all or part of a property.
+    SellProperty,
+    /// Buys a property, with a loan or without.
+    BuyProperty,
 }
+
+/// Every character the core names, an inheritance or gift first: what an amount in starts at.
+const MONEY_IN_CHARACTERS: [IncomeCharacter; 13] = [
+    IncomeCharacter::Windfall,
+    IncomeCharacter::Earnings,
+    IncomeCharacter::StatePension,
+    IncomeCharacter::DefinedBenefit,
+    IncomeCharacter::Annuity,
+    IncomeCharacter::PensionTaxable,
+    IncomeCharacter::PensionTaxFree,
+    IncomeCharacter::Interest,
+    IncomeCharacter::Dividends,
+    IncomeCharacter::RealisedGain,
+    IncomeCharacter::PropertyGain,
+    IncomeCharacter::Rental,
+    IncomeCharacter::TaxFree,
+];
 
 impl NewEffect {
     /// Every choice, in the order the form lists them.
-    pub const ALL: [NewEffect; 5] =
-        [NewEffect::Nothing, NewEffect::Spending, NewEffect::Income, NewEffect::PaymentOut, NewEffect::MoneyIn];
+    pub const ALL: [NewEffect; 10] = [
+        NewEffect::Nothing,
+        NewEffect::Spending,
+        NewEffect::Income,
+        NewEffect::PaymentOut,
+        NewEffect::MoneyIn,
+        NewEffect::ScaleStream,
+        NewEffect::ScaleContribution,
+        NewEffect::Overpay,
+        NewEffect::SellProperty,
+        NewEffect::BuyProperty,
+    ];
 
     /// Whether it is an amount each year, which needs an end.
     pub fn yearly(self) -> bool {
         matches!(self, NewEffect::Spending | NewEffect::Income)
     }
 
-    /// The characters a form offers for it, a few of the core's (§6.1), the first the one it starts at; none when what
-    /// it is plays no part. An event read back keeps its character as text ([`super::data::CharacterCode`]).
+    /// The characters a form offers for it: every one the core names (§6.1), the first the one it starts at; none when
+    /// what it is plays no part. A pack's own character, read back, is kept as text ([`super::data::CharacterCode`]).
     pub fn characters(self) -> &'static [IncomeCharacter] {
         match self {
-            NewEffect::Income => &[IncomeCharacter::Earnings, IncomeCharacter::Rental, IncomeCharacter::TaxFree],
-            NewEffect::MoneyIn => &[IncomeCharacter::Windfall, IncomeCharacter::Earnings, IncomeCharacter::TaxFree],
-            NewEffect::Nothing | NewEffect::Spending | NewEffect::PaymentOut => &[],
+            NewEffect::Income => &IncomeCharacter::KNOWN,
+            NewEffect::MoneyIn => &MONEY_IN_CHARACTERS,
+            _ => &[],
         }
     }
+}
+
+/// A loan a purchase starts, as a form holds it: each value held until it is given.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoanDraft {
+    /// Its id, once it has one: a loan read back keeps it.
+    pub id: Option<String>,
+    /// Its name.
+    pub name: String,
+    /// The amount borrowed.
+    pub amount: Option<f64>,
+    /// The yearly interest rate, as a fraction.
+    pub rate: Option<f64>,
+    /// How it is repaid.
+    pub repayment: RepaymentKind,
+    /// The monthly payment, for a fixed payment.
+    pub monthly: Option<f64>,
+    /// The month it is cleared by, or its balance falls due.
+    pub ends: Option<Month>,
+}
+
+impl LoanDraft {
+    /// A loan named `name`, with nothing typed, repaid by a month.
+    pub fn new(name: String) -> LoanDraft {
+        LoanDraft {
+            id: None,
+            name,
+            amount: None,
+            rate: None,
+            repayment: RepaymentKind::Term,
+            monthly: None,
+            ends: None,
+        }
+    }
+
+    /// The draft of a loan already planned: complete.
+    pub fn of(loan: &PlannedLoanData) -> LoanDraft {
+        let (repayment, monthly, ends) = match &loan.repayment {
+            Repayment::Payment { monthly } => (RepaymentKind::Payment, Some(*monthly), None),
+            Repayment::Term { ends } => (RepaymentKind::Term, None, Some(*ends)),
+            Repayment::InterestOnly { ends } => (RepaymentKind::InterestOnly, None, Some(*ends)),
+        };
+        LoanDraft {
+            id: Some(loan.id.clone()),
+            name: loan.name.clone(),
+            amount: Some(loan.amount),
+            rate: Some(loan.annual_rate),
+            repayment,
+            monthly,
+            ends,
+        }
+    }
+
+    /// The loan, with `id()` as its id when it has none of its own, once everything it needs is given.
+    pub fn build(&self, id: impl FnOnce() -> String) -> Option<PlannedLoanData> {
+        let repayment = match self.repayment {
+            RepaymentKind::Payment => Repayment::Payment { monthly: self.monthly? },
+            RepaymentKind::Term => Repayment::Term { ends: self.ends? },
+            RepaymentKind::InterestOnly => Repayment::InterestOnly { ends: self.ends? },
+        };
+        let name = self.name.trim();
+        if name.is_empty() {
+            return None;
+        }
+        Some(PlannedLoanData {
+            amount: self.amount?,
+            annual_rate: self.rate?,
+            id: self.id.clone().unwrap_or_else(id),
+            name: name.to_owned(),
+            repayment,
+        })
+    }
+}
+
+/// What a new effect takes from the household it goes in: the owners of a property bought for everyone, the pack facts
+/// a new property starts with, and the property and debt ids already taken.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Planning {
+    /// Every person, in equal shares.
+    pub everyone: Vec<(String, f64)>,
+    /// The pack facts a new property starts with.
+    pub property_pack: Map<String, Value>,
+    /// The ids of properties, owned or planned.
+    pub properties: Vec<String>,
+    /// The ids of debts, owed or planned.
+    pub debts: Vec<String>,
 }
 
 /// An effect being added, as its form holds it: what it does and its fields, each held until the effect is added.
@@ -104,6 +233,30 @@ pub struct EffectDraft {
     pub class: SpendingClass,
     /// The person or dependant who pays or receives it.
     pub counterparty: Option<Who>,
+    /// The stream a scaling multiplies.
+    pub stream: Option<String>,
+    /// What a scaling multiplies by.
+    pub factor: Option<f64>,
+    /// The debt an overpayment pays.
+    pub liability: Option<String>,
+    /// Whether an overpayment clears the debt in full, rather than paying the amount.
+    pub clear_in_full: bool,
+    /// The property a sale sells.
+    pub property: Option<String>,
+    /// The share of it sold, 0 to 1.
+    pub share: Option<f64>,
+    /// The costs of a sale or a purchase.
+    pub costs: Option<f64>,
+    /// The name of the property a purchase buys.
+    pub name: String,
+    /// What it is used as.
+    pub usage: PropertyUse,
+    /// Its owner, or `None` for every person in equal shares.
+    pub owner: Option<String>,
+    /// Its pack facts, as typed; the pack's defaults fill the rest.
+    pub pack: Map<String, Value>,
+    /// The loan it starts.
+    pub loan: Option<LoanDraft>,
 }
 
 impl EffectDraft {
@@ -118,6 +271,18 @@ impl EffectDraft {
             growth: Growth::Inflation { floor: None, cap: None },
             class: SpendingClass::Essential,
             counterparty: None,
+            stream: None,
+            factor: None,
+            liability: None,
+            clear_in_full: true,
+            property: None,
+            share: None,
+            costs: None,
+            name: String::new(),
+            usage: PropertyUse::Other,
+            owner: None,
+            pack: Map::new(),
+            loan: None,
         }
     }
 
@@ -137,16 +302,48 @@ impl EffectDraft {
     }
 
     /// The effect the draft makes, none for [`NewEffect::Nothing`]; or what the draft still needs, in words.
-    /// `has_end` says whether the event it goes on has an end, which an amount each year needs.
+    /// `has_end` says whether the event it goes on has an end, which an amount each year needs; `planning` gives a
+    /// purchase its owners, pack facts and new ids.
     ///
     /// # Errors
-    /// The draft has no amount, a yearly amount on an event with no end, or money in with no account.
-    pub fn effect(&self, has_end: bool) -> Result<Option<EffectData>, String> {
-        let amount = match (self.kind, self.amount) {
-            (NewEffect::Nothing, _) => return Ok(None),
-            (_, Some(amount)) => amount,
-            (_, None) => return Err(tr("Type the amount.").to_owned()),
-        };
+    /// The draft lacks something its kind needs: an amount, an end for a yearly amount, an account, a stream, a factor,
+    /// a debt, a property, a share, costs, a name, or a loan's amount, rate and repayment.
+    pub fn effect(&self, has_end: bool, planning: &Planning) -> Result<Option<EffectData>, String> {
+        match self.kind {
+            NewEffect::Nothing => return Ok(None),
+            NewEffect::ScaleStream => {
+                return Ok(Some(EffectData::ScaleStream {
+                    stream: pick(&self.stream, tr("Choose the stream it multiplies."))?,
+                    factor: need(self.factor, tr("Type what it multiplies by."))?,
+                }));
+            }
+            NewEffect::ScaleContribution => {
+                return Ok(Some(EffectData::ScaleContribution {
+                    account: pick(&self.account, tr("Choose the account whose contributions it multiplies."))?,
+                    factor: need(self.factor, tr("Type what it multiplies by."))?,
+                }));
+            }
+            NewEffect::Overpay => {
+                let liability = pick(&self.liability, tr("Choose the debt it pays."))?;
+                let amount = if self.clear_in_full {
+                    OverpaymentData::ClearInFull
+                } else {
+                    OverpaymentData::Fixed(need(self.amount, tr("Type the amount."))?)
+                };
+                return Ok(Some(EffectData::Overpay { liability, amount, from: self.account.clone() }));
+            }
+            NewEffect::SellProperty => {
+                return Ok(Some(EffectData::SellProperty {
+                    property: pick(&self.property, tr("Choose the property it sells."))?,
+                    share: need(self.share, tr("Type the share sold."))?,
+                    costs: need(self.costs, tr("Type the selling costs, 0 for none."))?,
+                    proceeds_to: pick(&self.account, tr("Choose the account the proceeds go to."))?,
+                }));
+            }
+            NewEffect::BuyProperty => return self.purchase(planning).map(Some),
+            NewEffect::Spending | NewEffect::Income | NewEffect::PaymentOut | NewEffect::MoneyIn => {}
+        }
+        let amount = need(self.amount, tr("Type the amount."))?;
         if self.kind.yearly() && !has_end {
             return Err(tr("An amount each year needs an end: choose when the event ends.").to_owned());
         }
@@ -172,7 +369,12 @@ impl EffectDraft {
             counterparty: self.counterparty.clone(),
         };
         Ok(Some(match self.kind {
-            NewEffect::Nothing => return Ok(None),
+            NewEffect::Nothing
+            | NewEffect::ScaleStream
+            | NewEffect::ScaleContribution
+            | NewEffect::Overpay
+            | NewEffect::SellProperty
+            | NewEffect::BuyProperty => return Ok(None),
             NewEffect::Spending => flow(StreamDirection::Expense),
             NewEffect::Income => flow(StreamDirection::Income),
             NewEffect::PaymentOut => lump(StreamDirection::Expense, self.account.clone()),
@@ -182,6 +384,57 @@ impl EffectDraft {
             },
         }))
     }
+
+    /// The purchase the draft makes, with new ids for the property and its loan.
+    fn purchase(&self, planning: &Planning) -> Result<EffectData, String> {
+        let name = self.name.trim();
+        if name.is_empty() {
+            return Err(tr("Name the property it buys.").to_owned());
+        }
+        let price = need(self.amount, tr("Type the price."))?;
+        let costs = need(self.costs, tr("Type the buying costs, 0 for none."))?;
+        let taken: Vec<&str> = planning.properties.iter().map(String::as_str).collect();
+        let owners = match &self.owner {
+            Some(person) => vec![(person.clone(), 1.0)],
+            None => planning.everyone.clone(),
+        };
+        let mut pack = planning.property_pack.clone();
+        pack.extend(self.pack.clone());
+        let loan = match &self.loan {
+            Some(loan) => {
+                let debts: Vec<&str> = planning.debts.iter().map(String::as_str).collect();
+                let built = loan.build(|| new_id(&loan.name, &debts));
+                Some(built.ok_or_else(|| {
+                    tr("Give the loan its name, amount, interest rate and how it is repaid.").to_owned()
+                })?)
+            }
+            None => None,
+        };
+        Ok(EffectData::BuyProperty {
+            property: PlannedPropertyData {
+                id: new_id(name, &taken),
+                name: name.to_owned(),
+                usage: self.usage,
+                owners,
+                growth: self.growth.clone(),
+                pack: Value::Object(pack),
+            },
+            price,
+            costs,
+            from: self.account.clone(),
+            loan,
+        })
+    }
+}
+
+/// A value a draft needs, or `why` it can't be made.
+fn need(value: Option<f64>, why: &str) -> Result<f64, String> {
+    value.ok_or_else(|| why.to_owned())
+}
+
+/// A choice a draft needs, or `why` it can't be made.
+fn pick(value: &Option<String>, why: &str) -> Result<String, String> {
+    value.clone().ok_or_else(|| why.to_owned())
 }
 
 /// A new event, as its form holds it.
@@ -215,6 +468,9 @@ pub struct EventDraft {
     pub class: SpendingClass,
     /// The person or dependant who pays or receives the amount.
     pub counterparty: Option<Who>,
+    /// What the other kinds of effect hold: a scaling's stream and factor, an overpayment, a sale or a purchase. Its
+    /// fields that mirror the ones above are not read.
+    pub rest: Box<EffectDraft>,
     /// A note.
     pub note: String,
 }
@@ -234,10 +490,11 @@ impl EventDraft {
             amount: effect.amount,
             character: effect.character,
             real: effect.real,
-            account: effect.account,
-            growth: effect.growth,
+            account: effect.account.clone(),
+            growth: effect.growth.clone(),
             class: effect.class,
-            counterparty: effect.counterparty,
+            counterparty: effect.counterparty.clone(),
+            rest: Box::new(effect),
             note: String::new(),
         }
     }
@@ -253,6 +510,7 @@ impl EventDraft {
             growth: self.growth.clone(),
             class: self.class,
             counterparty: self.counterparty.clone(),
+            ..(*self.rest).clone()
         }
     }
 
@@ -264,10 +522,11 @@ impl EventDraft {
             amount: effect.amount,
             character: effect.character,
             real: effect.real,
-            account: effect.account,
-            growth: effect.growth,
+            account: effect.account.clone(),
+            growth: effect.growth.clone(),
             class: effect.class,
-            counterparty: effect.counterparty,
+            counterparty: effect.counterparty.clone(),
+            rest: Box::new(effect),
             ..self.clone()
         }
     }
@@ -276,11 +535,11 @@ impl EventDraft {
     ///
     /// # Errors
     /// The draft has no name, no amount for its effect, no end for a yearly amount, or no account for money in.
-    pub fn event(&self, id: String) -> Result<EventData, String> {
+    pub fn event(&self, id: String, planning: &Planning) -> Result<EventData, String> {
         if self.name.trim().is_empty() {
             return Err(tr("Give the event a name.").to_owned());
         }
-        let effects = self.effect_draft().effect(self.end.is_some())?.into_iter().collect();
+        let effects = self.effect_draft().effect(self.end.is_some(), planning)?.into_iter().collect();
         Ok(EventData {
             id,
             name: self.name.trim().to_owned(),
@@ -325,7 +584,7 @@ pub enum EventsIntent {
     /// Open the form for a new effect on the event shown.
     OpenAddEffect,
     /// The new effect's draft changed.
-    EditEffect(EffectDraft),
+    EditEffect(Box<EffectDraft>),
     /// Add the new effect to the event shown, after its others.
     AddEffect,
     /// Close the new effect's form, dropping its draft.
@@ -374,6 +633,7 @@ pub struct EventsModel {
     shared: Vec<EventData>,
     rows: Vec<EventRow>,
     milestones: Vec<MilestoneData>,
+    property_fields: FieldSet,
     error: Option<String>,
     selected: Option<EventKey>,
     new: Option<EventDraft>,
@@ -445,6 +705,13 @@ impl EventsModel {
             })
             .map(|m| m.milestones)
             .unwrap_or_default();
+        // The pack's property facts give a property a purchase plans its first values; without them it starts with
+        // none, and the core says what is missing when the purchase is sent.
+        self.property_fields =
+            retirecraft_ops::call(&reading.session, LIST_KINDS, args(&OfHousehold { household: &household }))
+                .and_then(read::<Kinds>)
+                .map(|k| FieldSet { fields: k.property_fields })
+                .unwrap_or_default();
         if !self.selected.as_ref().is_some_and(|key| self.row(key).is_some()) {
             self.selected = self.rows.first().map(EventKey::of);
         }
@@ -485,6 +752,31 @@ impl EventsModel {
     /// The pack's milestones in the current scenario.
     pub fn milestones(&self) -> &[MilestoneData] {
         &self.milestones
+    }
+
+    /// The fields of a property's pack facts, for a purchase.
+    pub fn property_fields(&self) -> &FieldSet {
+        &self.property_fields
+    }
+
+    /// What a new effect takes from the household: its people in equal shares, a new property's pack facts, and the
+    /// property and debt ids it holds or its events plan.
+    pub fn planning(&self) -> Planning {
+        let mut planning = Planning { property_pack: pack_defaults(&self.property_fields), ..Planning::default() };
+        if let Some(reading) = &self.reading {
+            let h = &reading.household;
+            planning.everyone = owners_of(None, h);
+            planning.properties.extend(h.properties.iter().map(|p| p.id.clone()));
+            planning.debts.extend(h.liabilities.iter().map(|d| d.id.clone()));
+        }
+        let events = self.shared.iter().chain(self.rows.iter().map(|r| &r.event));
+        for effect in events.flat_map(|e| &e.effects) {
+            if let EffectData::BuyProperty { property, loan, .. } = effect {
+                planning.properties.push(property.id.clone());
+                planning.debts.extend(loan.iter().map(|l| l.id.clone()));
+            }
+        }
+        planning
     }
 
     /// The row of `key`.
@@ -641,7 +933,7 @@ impl EventsModel {
             }
             EventsIntent::EditEffect(draft) => {
                 if let Some((_, held)) = &mut self.new_effect {
-                    *held = draft;
+                    *held = *draft;
                 }
             }
             EventsIntent::AddEffect => self.add_effect(shell),
@@ -717,7 +1009,7 @@ impl EventsModel {
         let mut taken: Vec<&str> = self.shared.iter().map(|e| e.id.as_str()).collect();
         taken.extend(self.rows.iter().map(|r| r.event.id.as_str()));
         let id = new_id(&draft.name, &taken);
-        let event = match draft.event(id) {
+        let event = match draft.event(id, &self.planning()) {
             Ok(event) => event,
             Err(why) => {
                 self.refuse(why);
@@ -780,7 +1072,7 @@ impl EventsModel {
             return;
         }
         let Some(mut event) = self.editable().cloned() else { return };
-        let effect = match draft.effect(event.end.is_some()) {
+        let effect = match draft.effect(event.end.is_some(), &self.planning()) {
             Ok(Some(effect)) => effect,
             Ok(None) => {
                 self.refuse(tr("Choose what the effect does.").to_owned());
@@ -1039,6 +1331,11 @@ pub fn new_effect_name(effect: NewEffect) -> &'static str {
         NewEffect::Income => tr("Income each year while it lasts"),
         NewEffect::PaymentOut => tr("One payment out at its start"),
         NewEffect::MoneyIn => tr("One amount in at its start"),
+        NewEffect::ScaleStream => tr("Multiplies an income or spending stream"),
+        NewEffect::ScaleContribution => tr("Multiplies the contributions to an account"),
+        NewEffect::Overpay => tr("Pays off part or all of a debt"),
+        NewEffect::SellProperty => tr("Sells all or part of a property"),
+        NewEffect::BuyProperty => tr("Buys a property"),
     }
 }
 
