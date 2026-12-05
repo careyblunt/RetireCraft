@@ -13,6 +13,7 @@ use retirecraft_ops::{Session, edit, figures, history, project, sample, scenario
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::projection::read_what_if;
+use retirecraft_ui::screens::common::commit;
 use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
 use retirecraft_ui::sentences::Context;
 use retirecraft_ui::shell::model::ToastKind;
@@ -1226,4 +1227,71 @@ fn the_what_if_switch_with_no_scenario_says_why_it_does_nothing() {
     let errors: Vec<String> =
         model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).map(|t| t.text).collect();
     assert!(errors.iter().any(|t| t.contains("Add a scenario")), "{errors:?}");
+}
+
+// Edit warnings on every path an edit takes to the household (C8, #263).
+
+/// The code an edit warns with when the pack's figures could not be used, so its checks did not run.
+const SKIPPED: &str = "pack_check_skipped_figures";
+
+/// Breaks the data folder's figures, where `figures` is to be a folder, so that each edit from now on is applied with a
+/// warning that the pack's checks did not run.
+fn break_figures(dir: &tempfile::TempDir) -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::write(dir.path().join("figures"), "not a folder")?;
+    Ok(())
+}
+
+fn warned(said: &[String]) -> usize {
+    said.iter().filter(|s| s.contains(SKIPPED)).count()
+}
+
+/// Renames the base scenario through the path every other screen's edits take, and gives what it would announce.
+fn renamed_elsewhere(model: &mut ShellModel, name: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    let household = model.household().unwrap_or_default().to_owned();
+    let args = json!({ "household": household, "id": sample::SCENARIO, "name": name });
+    let outcome = commit(model, None, scenarios::RENAME_SCENARIO, args, "Renamed.")?;
+    assert!(outcome.warnings.iter().any(|w| w.code == SKIPPED), "the rename warns the same: {:?}", outcome.warnings);
+    Ok(outcome.announcements(&Context::default()))
+}
+
+#[test]
+fn a_projection_form_edits_warning_is_announced_once_and_not_again_by_an_edit_elsewhere()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (dir, mut model) = stored()?;
+    if let Some(screen) = model.projection() {
+        screen.wait();
+    }
+    model.poll();
+    model.take_announcements();
+    break_figures(&dir)?;
+    if let Some(screen) = model.projection() {
+        screen.set_field("rate", json!(0.33));
+    }
+    model.poll();
+    assert!(model.unsaved(), "the form's edit was applied");
+    let said = model.take_announcements();
+    assert_eq!(warned(&said), 1, "the form's edit announces its warning: {said:?}");
+
+    let said = renamed_elsewhere(&mut model, "Renamed")?;
+    assert!(!said.is_empty(), "the rename is announced");
+    assert_eq!(warned(&said), 0, "but not the warning the form's edit said already: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn after_keep_the_next_edit_compares_its_warnings_with_the_kept_edits() -> Result<(), Box<dyn std::error::Error>> {
+    let (dir, mut model) = stored()?;
+    model.apply(Intent::SetWhatIf(true));
+    assert!(matches!(pack_edit(&mut model, 0.45)?, Committed::Held(1)), "the edit is held");
+    break_figures(&dir)?;
+    model.take_announcements();
+    model.apply(Intent::KeepWhatIf);
+    assert!(!model.what_if(), "Keep ends the mode");
+    let said = model.take_announcements();
+    assert!(said.iter().any(|s| s.contains("Kept")), "Keep is announced: {said:?}");
+    assert_eq!(warned(&said), 1, "with the kept edits' warning, once: {said:?}");
+
+    let said = renamed_elsewhere(&mut model, "Renamed")?;
+    assert_eq!(warned(&said), 0, "the next edit does not say the kept edits' warning again: {said:?}");
+    Ok(())
 }
