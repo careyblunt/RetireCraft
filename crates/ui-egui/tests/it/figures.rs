@@ -8,7 +8,7 @@ use retirecraft_ops::Session;
 use retirecraft_ops::figures::{GET_FIGURES, SET_FIGURES};
 use retirecraft_store::Store;
 use retirecraft_ui::format::rate_full;
-use retirecraft_ui::screens::figures::{FigureRow, FiguresIntent, FiguresModel, FiguresOut, Unit};
+use retirecraft_ui::screens::figures::{FigureRow, FiguresIntent, FiguresModel, FiguresOut, IndexingOut, Unit};
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, ShellModel, View};
 use serde_json::json;
@@ -101,12 +101,29 @@ fn a_rate_is_set_as_a_fraction_and_shown_as_a_percentage_at_full_precision() -> 
 #[test]
 fn a_derived_figure_says_it_is_worked_out_and_scheduled_years_use_the_packs_names() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
-    let model = screen(&mut shell);
+    let mut model = screen(&mut shell);
     let locked = model.rows().into_iter().filter(|r| !r.editable).collect::<Vec<_>>();
     assert!(!locked.is_empty());
     for figure in &locked {
         assert!(!figure.source.contains("revision"), "{} is not vouched for as built in: {figure:?}", figure.label);
     }
+    // Once one of the figures it is worked out from is changed, the value shown is no longer what runs use (#255):
+    // its row says so.
+    let (derived, input) = model
+        .figures()
+        .and_then(|f| {
+            f.info.iter().find_map(|(id, info)| match info.as_ref().map(|i| &i.indexing) {
+                Some(IndexingOut::Derived { from }) => Some((id.clone(), from.first()?.clone())),
+                _ => None,
+            })
+        })
+        .ok_or("a derived figure")?;
+    let before = row(&model, &derived)?;
+    let value = row(&model, &input)?.number.ok_or("its input is a number")?;
+    model.apply(&mut shell, FiguresIntent::SetValue { figure: input.clone(), value: value + 1000.0 });
+    model.refresh(&mut shell);
+    let after = row(&model, &derived)?;
+    assert!(after.source.starts_with(&before.source) && after.source.len() > before.source.len(), "{after:?}");
     let years = model.years();
     for row in model.scheduled() {
         let known = years.iter().find(|(y, _)| *y == row.from);
@@ -155,6 +172,10 @@ fn an_edit_the_ops_refuse_is_shown_beside_its_figure_and_toasted_once_and_change
     assert_eq!(shell.take_toasts().len(), 1, "toasted once");
     assert!(model.take_said().is_empty(), "not announced twice");
     assert_eq!(model.picked().map(|p| p.id), Some(money.id.clone()), "the form stays on the figure refused");
+    // Picking another figure leaves the refusal behind.
+    let other = model.editable().into_iter().find(|r| r.id != money.id).ok_or("another figure")?;
+    model.apply(&mut shell, FiguresIntent::Pick(other.id));
+    assert!(model.problem().is_none() && model.refused().is_none());
     assert_eq!(shell.generation(), generation, "nothing was changed");
     model.refresh(&mut shell);
     assert!(model.rows().iter().all(|r| !r.edited), "no figure is edited");

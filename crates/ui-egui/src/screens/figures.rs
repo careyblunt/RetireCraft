@@ -543,17 +543,29 @@ impl FiguresModel {
                 let info = self.info(id);
                 let unit = info.map(|i| i.unit);
                 let edited = changes.is_some_and(|c| c.contains_key(id));
+                // A figure the pack works out from others, those others' labels, and whether the user changed any of
+                // them in this year.
                 let derived = match info.map(|i| &i.indexing) {
-                    Some(IndexingOut::Derived { from }) => Some(from.iter().map(|f| labels(f)).collect::<Vec<_>>()),
+                    Some(IndexingOut::Derived { from }) => Some((
+                        from.iter().map(|f| labels(f)).collect::<Vec<_>>().join(", "),
+                        from.iter().any(|f| changes.is_some_and(|c| c.contains_key(f))),
+                    )),
                     _ => None,
                 };
                 let source = match (edited, built_in.and_then(|b| b.get(id)), year.revision) {
                     // A figure the pack works out from others: the screen says so rather than vouch for the value as
-                    // built in, since it follows the others whatever they are (#255).
-                    (false, _, _) if derived.is_some() => trf(
-                        "Worked out from {figures}",
-                        &[("figures", &derived.clone().unwrap_or_default().join(", "))],
-                    ),
+                    // built in. Until #255, `effective` keeps its built-in value after one of those others is changed,
+                    // so then the screen says that the value shown is the built-in one, which runs do not use.
+                    (false, _, _) if derived.is_some() => match &derived {
+                        Some((from, true)) => trf(
+                            "Worked out from {figures}. The value shown is the built-in one; projections work it out from your changes.",
+                            &[("figures", from)],
+                        ),
+                        _ => trf(
+                            "Worked out from {figures}",
+                            &[("figures", &derived.as_ref().map(|(f, _)| f.clone()).unwrap_or_default())],
+                        ),
+                    },
                     (true, Some(built), _) => {
                         trf("Your change; built in: {value}", &[("value", &self.written(built, unit))])
                     }
@@ -588,7 +600,7 @@ impl FiguresModel {
         self.years()
             .into_iter()
             .find(|(y, _)| *y == year)
-            .map_or_else(|| trf("the tax year starting in {year}", &[("year", &year.to_string())]), |(_, label)| label)
+            .map_or_else(|| trf("Tax year starting in {year}", &[("year", &year.to_string())]), |(_, label)| label)
     }
 
     /// `value` written by `unit` in the household's currency, a tax year by the pack's name for it where it has one.
@@ -757,7 +769,10 @@ impl FiguresModel {
             }
             FiguresIntent::Pick(id) => {
                 if self.picked.as_ref() != Some(&id) {
+                    // Another figure's refusal is not shown above this one's field.
                     self.picked = Some(id);
+                    self.problem = None;
+                    self.refused = None;
                     self.revision += 1;
                 }
             }
