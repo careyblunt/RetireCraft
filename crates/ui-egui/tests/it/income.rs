@@ -531,3 +531,35 @@ fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one
     let written = person.pack.get(money.name.as_str()).and_then(serde_json::Value::as_f64);
     assert_eq!(written, Some(1500.0), "{}", person.pack);
 }
+
+#[test]
+fn a_decision_that_hides_a_field_drops_its_value_and_the_change_is_taken() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let sp = "ellis-sp";
+    let policy = |shell: &mut ShellModel| screen(shell).entitlement_policy(sp);
+    {
+        let model = &mut shell.borrow_mut().model;
+        let mut income = screen(model);
+        let mut fixed = income.entitlement_policy(sp);
+        fixed["uprating"] = json!("fixed");
+        fixed["uprating_rate"] = json!(0.02);
+        income.apply(model, IncomeIntent::SetEntitlementPolicy(sp.to_owned(), fixed));
+        assert!(income.problem().is_none(), "{:?}", income.problem());
+        assert!(policy(model).get("uprating_rate").is_some(), "the scenario holds a rate");
+    }
+    window.idle(2);
+    let reached = tab_to(&mut window, "Ellis State Pension");
+    assert!(focused_name(&window).starts_with("Ellis State Pension"), "Tab reaches it: {reached:?}");
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    let reached = tab_to(&mut window, "How it rises each year");
+    assert!(focused_name(&window).starts_with("How it rises each year"), "Tab reaches the decision: {reached:?}");
+    assert!(window.by_label("Yearly rate").is_some(), "the rate is shown while a fixed rise is chosen");
+    let before = policy(&mut shell.borrow_mut().model);
+
+    // Back to rising with prices: the rate is no longer shown, so the change must not send it.
+    window.key(Key::ArrowUp, Modifiers::NONE).idle(4);
+    let after = policy(&mut shell.borrow_mut().model);
+    assert_ne!(after.get("uprating"), before.get("uprating"), "the change was taken: {after}");
+    assert!(after.get("uprating_rate").is_none(), "the hidden rate was not sent: {after}");
+    assert!(window.by_label("Yearly rate").is_none(), "and it is not shown");
+}
