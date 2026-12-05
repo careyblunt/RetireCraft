@@ -231,6 +231,39 @@ fn a_save_whose_figures_year_is_refused_names_it_and_keeps_it_unsaved() {
     assert!(model.unsaved(), "the shell still says there are unsaved changes");
 }
 
+#[test]
+fn a_save_that_saves_nothing_names_every_failure_in_its_toast() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    let listed =
+        call(model.session(), figures::LIST_FIGURES, json!({"household": "first"})).and_then(read::<FiguresList>);
+    let (pack, year) =
+        listed.ok().and_then(|l| l.years.first().map(|y| (l.pack.clone(), y.tax_year))).expect("the pack has a year");
+    rename(&mut model, "Changed");
+    let set = model.command(
+        figures::SET_FIGURES,
+        json!({"household": "first", "tax_year": year, "figures": {"zero_rate_band": 0.0}}),
+    );
+    assert!(set.is_ok(), "{set:?}");
+    // The household's file and the year's file are both written behind the session's back, so both saves are refused.
+    let store = Store::new(dir.path());
+    let mut elsewhere = sample::household().expect("the sample");
+    elsewhere.id = "first".to_owned();
+    elsewhere.name = "Changed in another program".to_owned();
+    let hash = store.load("first").expect("the household reads").hash;
+    store.save(&elsewhere, Some(&hash)).expect("the household is written");
+    let by_hand = json!({"years": {year.to_string(): {"revisions": {"zero_rate_band": 1}, "zero_rate_band": 7.0}}});
+    store.save_figures(&pack, year, Some(&by_hand)).expect("the figures file is written");
+    model.take_toasts();
+
+    model.apply(Intent::Save);
+    let toasts = model.take_toasts();
+    let error = toasts.iter().find(|t| t.kind == ToastKind::Error).map(|t| t.text.clone()).unwrap_or_default();
+    assert!(error.contains("first"), "the household is named: {toasts:?}");
+    assert!(error.contains(&pack) && error.contains(&year.to_string()), "the figures year is named: {toasts:?}");
+    assert!(toasts.iter().all(|t| t.text != "Saved."), "the save is not said to have worked: {toasts:?}");
+}
+
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {
     ShellWarning {
         code: code.to_owned(),

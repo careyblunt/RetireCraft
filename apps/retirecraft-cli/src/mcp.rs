@@ -406,13 +406,22 @@ fn result(value: &Value) -> Value {
     Value::Object(r)
 }
 
-/// A tool error: `code: message` as text, and `{error: {code, message}}` as structured content.
+/// A tool error: `code: message` as text, and `{error: {code, message, data?}}` as structured content, with the
+/// operation's `data` when it has some (such as `save`'s `failures`, #250).
 fn error_result(error: &CliError) -> Value {
     let code = error.code().unwrap_or("internal");
     let message = error.to_string();
+    let mut structured = Map::new();
+    structured.insert("code".to_owned(), json!(code));
+    structured.insert("message".to_owned(), json!(message));
+    if let CliError::Op(op) = error
+        && let Some(data) = op.data()
+    {
+        structured.insert("data".to_owned(), data);
+    }
     json!({
         "content": [{"type": "text", "text": format!("{code}: {message}")}],
-        "structuredContent": {"error": {"code": code, "message": message}},
+        "structuredContent": {"error": structured},
         "isError": true,
     })
 }
