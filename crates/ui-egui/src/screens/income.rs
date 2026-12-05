@@ -22,6 +22,7 @@ use super::fields::{missing_required, pack_defaults};
 use super::income_run::{PurchaseRow, PurchasesRun};
 use crate::format::{money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf};
+use crate::overview::month_of;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
@@ -489,6 +490,8 @@ impl IncomeModel {
     /// it buys. Every amount is in the money of the month it is bought in (nominal, C6), and the first line says so.
     pub fn purchase_lines(&self, row: &PurchaseRow) -> Vec<String> {
         let amount = |value: f64| money(self.currency(), value, Style::NoMinor);
+        // The month as the region writes it; one that can't be read is shown as the op gave it.
+        let bought_in = month_of(&row.month).map_or_else(|| row.month.clone(), month_text);
         // With no tax-free cash taken, the whole of what it used buys the annuity, and no cash clause is said.
         let used = if row.tax_free_cash > 0.0 {
             trf(
@@ -503,7 +506,7 @@ impl IncomeModel {
             trf("Used: {amount}, all of which buys the annuity", &[("amount", &amount(row.used))])
         };
         vec![
-            trf("Bought in {month}. Amounts are in the money of that month (nominal).", &[("month", &row.month)]),
+            trf("Bought in {month}. Amounts are in the money of that month (nominal).", &[("month", &bought_in)]),
             trf("Pot before the purchase: {amount}", &[("amount", &amount(row.pot_before))]),
             used,
             trf("Pot after the purchase: {amount}", &[("amount", &amount(row.pot_after))]),
