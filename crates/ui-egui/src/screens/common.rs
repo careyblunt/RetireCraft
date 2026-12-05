@@ -13,7 +13,7 @@ use super::data::{
 };
 use crate::format::{month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf, trn};
-use crate::sentences::{Context, Raised, sentence};
+use crate::sentences::{Context, Raised, Said, said};
 use crate::shell::errors::error_text;
 use crate::shell::model::HeldEdit;
 use crate::shell::results::{Month, read};
@@ -175,18 +175,18 @@ pub fn warning_context(reading: Option<&Reading>) -> Context {
     reading.map(|r| Context::of_household(&r.household)).unwrap_or_default()
 }
 
-/// A new warning of an edit as it is announced: "Warning:" and the warning in words with its code.
+/// A new warning of an edit as it is announced: "Warning:" and the warning on one line, its sentence then its details.
 pub fn warning_said(warning: &WarningItem, context: &Context) -> String {
-    trf("Warning: {warning}", &[("warning", &warning_text(warning, context))])
+    trf("Warning: {warning}", &[("warning", &warning_text(warning, context).line())])
 }
 
-/// A warning in words with its code: its sentence from the catalogue, its names and amounts from `context`, or else
-/// its English message.
-pub fn warning_text(warning: &WarningItem, context: &Context) -> String {
+/// A warning in words ([`said`]): its sentence from the catalogue, its names and amounts from `context`, or else its
+/// English message; its path and code in the details.
+pub fn warning_text(warning: &WarningItem, context: &Context) -> Said {
     let data = warning.data.clone().unwrap_or(Value::Null);
     let raised = Raised { code: &warning.code, data: &data, account: None, context };
-    let message = sentence(&raised).unwrap_or_else(|| tr_text(&warning.message));
-    trf("{message} ({code})", &[("message", &message), ("code", &warning.code)])
+    let concerns = warning.path.iter().map(|path| trf("at {path}", &[("path", path)])).collect();
+    said(&raised, Some(&warning.message), concerns)
 }
 
 /// A removal waiting for its confirmation (C5): what the operation's preview said it would do.
@@ -201,7 +201,7 @@ pub struct PendingRemoval {
     /// What else the removal changes, in words.
     pub changes: Vec<String>,
     /// What the preview warns of, in words.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Said>,
     /// Which question this is, counted by the screen: each asks afresh, whatever became of the one before.
     pub serial: u64,
 }

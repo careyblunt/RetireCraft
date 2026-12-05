@@ -27,7 +27,7 @@ use super::data::{
 };
 use crate::format::{decimal, money, month_text, percent, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
-use crate::sentences::{Context, Raised, sentence};
+use crate::sentences::{Context, Raised, Said, said};
 use crate::shell::results::{Month, read};
 use crate::shell::{Intent, ShellModel};
 use retirecraft_money::Style;
@@ -183,7 +183,7 @@ pub struct Comparison {
     /// Whether simulated paths ran.
     pub paths: bool,
     /// What running the scenarios noted, in words.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Said>,
 }
 
 /// The Scenarios screen's state.
@@ -198,14 +198,14 @@ pub struct ScenariosModel {
     /// The month each move of the current scenario is placed at, by its index.
     moves_placed: BTreeMap<usize, Month>,
     /// What placing the moves warned of, in words.
-    moves_warnings: Vec<String>,
+    moves_warnings: Vec<Said>,
     error: Option<String>,
     clone: Option<CloneDraft>,
     new_move: Option<MoveDraft>,
     removal: Option<PendingRemoval>,
     paths: bool,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
     asked: u64,
@@ -261,10 +261,14 @@ impl ScenariosModel {
                     let moves = timeline.warnings.iter().filter(|w| w.code.starts_with("move"));
                     self.moves_warnings = moves.map(|w| warning_text(w, &context)).collect();
                 }
-                Err(error) => self.moves_warnings.push(trf(
-                    "The moves could not be placed on the timeline: {message} ({code})",
-                    &[("message", &tr_text(&error.to_string())), ("code", error.code())],
-                )),
+                // Said as a warning is, its code in the details line.
+                Err(error) => self.moves_warnings.push(Said {
+                    sentence: trf(
+                        "The moves could not be placed on the timeline: {message}",
+                        &[("message", &tr_text(&error.to_string()))],
+                    ),
+                    details: trf("code {code}", &[("code", error.code())]),
+                }),
             }
             // The milestones name the points a move can follow; without them the points are still offered by kind.
             self.milestones = retirecraft_ops::call(&reading.session, LIST_MILESTONES, of)
@@ -340,12 +344,12 @@ impl ScenariosModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 
     /// What placing the moves on the timeline warned of, in words.
-    pub fn moves_warnings(&self) -> &[String] {
+    pub fn moves_warnings(&self) -> &[Said] {
         &self.moves_warnings
     }
 
@@ -498,12 +502,11 @@ impl ScenariosModel {
                     .map(|id| household.scenarios.iter().find(|s| s.id == id).map_or(id, |s| s.name.as_str()));
                 let data = w.data.clone().unwrap_or(serde_json::Value::Null);
                 let raised = Raised { code: &w.code, data: &data, account: w.account.as_deref(), context: &context };
-                let message = sentence(&raised).unwrap_or_else(|| tr_text(&w.message));
-                let text = trf("{message} ({code})", &[("message", &message), ("code", &w.code)]);
-                match scenario {
-                    Some(scenario) => trf("{scenario}: {text}", &[("scenario", scenario), ("text", &text)]),
-                    None => text,
+                let mut said = said(&raised, Some(&w.message), Vec::new());
+                if let Some(scenario) = scenario {
+                    said.sentence = trf("{scenario}: {text}", &[("scenario", scenario), ("text", &said.sentence)]);
                 }
+                said
             })
             .collect();
         Comparison { columns, results, assumptions, currency, real: result.real, paths, warnings }

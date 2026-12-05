@@ -765,7 +765,7 @@ impl IncomeScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         out.first = self.timeline(ui);
         self.people_list(ui, out);
@@ -823,7 +823,7 @@ impl IncomeScreen {
             Some(Ok(timeline)) => {
                 // What working out the dates warned of: shown here, where the dates are (C8, rule 15).
                 let context = warning_context(self.model.reading());
-                let warnings: Vec<String> = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
+                let warnings: Vec<_> = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 let rows = self.model.timeline_rows();
                 let first = timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
                 if !warnings.is_empty() {
@@ -831,8 +831,8 @@ impl IncomeScreen {
                     Text::new(trn(count, "{n} warning about these dates", "{n} warnings about these dates"))
                         .role(TypeRole::Heading)
                         .show(ui);
-                    for warning in warnings {
-                        Notice::new(Tone::Warn, warning).show(ui);
+                    for warning in &warnings {
+                        crate::sentences::notice(warning).show(ui);
                     }
                 }
                 for line in self.model.undated() {

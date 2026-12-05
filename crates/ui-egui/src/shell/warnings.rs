@@ -2,11 +2,11 @@
 //! validation Issues of a run the plan refused, grouped for the warnings panel: Issues first, then by tax year, person
 //! and account.
 //!
-//! A warning is shown as its sentence from the catalogue ([`crate::sentences`]) with its code, and an Issue as its
-//! message; one with no sentence is shown as its stable code and its data, never as a bare "Warning".
+//! A warning is shown as its sentence from the catalogue ([`crate::sentences`]), and an Issue as its message, with what
+//! it concerns and its code in a details line; one with neither says so, with its code and its data in the details.
 
-use crate::i18n::{tr, tr_text, trf};
-use crate::sentences::{Context, Raised, sentence};
+use crate::i18n::{tr, trf};
+use crate::sentences::{Context, Raised, Said, said};
 use retirecraft_ops::project::WarningOut;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -72,30 +72,19 @@ impl ShellWarning {
         }
     }
 
-    /// The warning in words, its names and amounts from `context`: its sentence, then what it concerns and its code;
-    /// an Issue's message in place of the sentence. With no sentence, its code, then what it concerns and its data, so
-    /// nothing is left out.
-    pub fn text(&self, context: &Context) -> String {
-        if let Some(said) = self.sentence(context) {
-            let mut parts = self.concerns();
-            parts.push(self.code.clone());
-            return trf("{sentence} ({details})", &[("sentence", &said), ("details", &parts.join("; "))]);
-        }
-        let mut parts = self.concerns();
-        parts.extend(data_text(&self.data));
-        if parts.is_empty() {
-            self.code.clone()
-        } else {
-            trf("{code}: {details}", &[("code", &self.code), ("details", &parts.join("; "))])
-        }
+    /// The warning in words, its names and amounts from `context` ([`said`]): its sentence, or an Issue's message;
+    /// then what it concerns and its code in the details.
+    pub fn said(&self, context: &Context) -> Said {
+        // An Issue's data is its message, as is a screen's warning's that carries no data of its own.
+        let message = self.data.as_str();
+        let data = if message.is_some() { &Value::Null } else { &self.data };
+        let raised = Raised { code: &self.code, data, account: self.account.as_deref(), context };
+        said(&raised, message, self.concerns())
     }
 
-    /// The catalogue's sentence for a warning, or an Issue's message; `None` for neither.
-    fn sentence(&self, context: &Context) -> Option<String> {
-        if self.issue {
-            return self.data.as_str().filter(|message| !message.is_empty()).map(tr_text);
-        }
-        sentence(&Raised { code: &self.code, data: &self.data, account: self.account.as_deref(), context })
+    /// The warning on one line: its sentence, then what it concerns and its code.
+    pub fn text(&self, context: &Context) -> String {
+        self.said(context).line()
     }
 
     /// What it concerns, in words: where it points, its tax year, its person and its account.
@@ -114,27 +103,6 @@ impl ShellWarning {
             parts.push(trf("account {id}", &[("id", account)]));
         }
         parts
-    }
-}
-
-/// The data of a warning as `name: value` pieces, names in order; a string on its own is itself.
-fn data_text(data: &Value) -> Vec<String> {
-    match data {
-        Value::Null => Vec::new(),
-        // An empty message says nothing, so it is left out rather than shown as a bare "code: ".
-        Value::String(text) if text.is_empty() => Vec::new(),
-        Value::Object(map) => map
-            .iter()
-            .map(|(name, value)| trf("{name}: {value}", &[("name", name), ("value", &value_text(value))]))
-            .collect(),
-        other => vec![value_text(other)],
-    }
-}
-
-fn value_text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        other => other.to_string(),
     }
 }
 

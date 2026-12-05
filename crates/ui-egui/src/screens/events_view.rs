@@ -1427,7 +1427,7 @@ impl EventsScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         let anchors = Anchors::of(&self.model);
         self.list(ui, &anchors, out);

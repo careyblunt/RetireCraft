@@ -14,8 +14,9 @@ use retirecraft_ops::{Session, households, sample, scenarios, what_if};
 use retirecraft_ui::ProjectionScreen;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::projection::read_what_if;
+use retirecraft_ui::sentences::{Context, Raised, sentence};
 use retirecraft_ui::shell::results::read;
-use retirecraft_ui::shell::{Intent, ShellModel, Source};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use retirecraft_ui::uncertainty::MonteCarloOut;
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -204,4 +205,41 @@ fn the_keyboard_reaches_the_table_toggle_and_it_swaps_the_chart_for_a_table() {
     assert!(tree.name_of(toggle).is_some_and(|n| n.starts_with("Show as table")), "the focus stays on the toggle");
     assert!(tree.toggled_of(toggle).is_some(), "which says whether it is on");
     assert!(!window.by_role(Role::Node(AccessRole::Cell)).is_empty(), "each value is a cell");
+}
+
+// The top warnings in words (#306, C8).
+
+/// The label names of the England sample's Overview, its first run of few paths landed, in a window tall enough for
+/// the top warnings; and that run's result.
+fn england_overview() -> Result<(Vec<String>, Output), Box<dyn std::error::Error>> {
+    let (_dir, mut model) = crate::accounts::uk_shell()?;
+    model.apply(Intent::Show(View::Overview));
+    let screen = model.projection().ok_or("the Overview makes its results")?;
+    screen.set_paths(QUICK_PATHS);
+    screen.wait();
+    let output = screen.output().cloned().ok_or("the run landed")?;
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 3000.0)).idle(4);
+    Ok((names(&window, AccessRole::Label), output))
+}
+
+#[test]
+fn the_top_warnings_say_the_catalogue_sentence_and_keep_the_code_to_the_details()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (labels, output) = england_overview()?;
+    let code = "uk.mpaa_triggered";
+    let first = output.warnings.iter().find(|w| w.code == code).ok_or("the England sample triggers the MPAA")?;
+    let context = Context::of_output(&output);
+    let raised = Raised { code, data: &first.data, account: first.account.as_deref(), context: &context };
+    let expected = sentence(&raised).ok_or("the catalogue has a sentence for it")?;
+    let shown = labels.iter().any(|l| l.contains(&expected));
+    assert!(shown, "the top warning says the catalogue's sentence {expected:?}: {labels:?}");
+    assert!(labels.iter().all(|l| !l.starts_with(code)), "no line leads with the code: {labels:?}");
+    // The tree's labels are not in reading order, so the details line is found as a line of its own.
+    let details = labels.iter().any(|l| l.contains(code) && !l.contains(&expected));
+    assert!(details, "the code is in a details line of its own: {labels:?}");
+    assert!(labels.iter().all(|l| !(l.contains(&expected) && l.contains(code))), "not in the sentence's own line");
+    Ok(())
 }

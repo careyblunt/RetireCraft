@@ -416,7 +416,7 @@ fn a_guardrail_with_no_discretionary_spending_to_cut_says_it_did_not_act() -> Go
     let results = shell.spending().and_then(|run| run.model()).ok_or("a result")?;
     let why = results.rule_set_aside.as_ref().ok_or("the rule was set aside, and the results say so")?;
     assert_eq!(why.code, "spending_rule_nothing_to_cut");
-    let text = set_aside_text(why);
+    let text = set_aside_text(why).sentence;
     assert!(text.contains("did not act") && text.contains("discretionary"), "{text}");
     let run = said.iter().find(|s| s.starts_with("Spending results updated")).ok_or("the run is announced")?;
     assert!(run.contains(&text), "and its announcement says what the page says of the rule: {run:?}");

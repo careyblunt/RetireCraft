@@ -374,7 +374,8 @@ fn an_edit_that_warns_announces_the_warning_once_and_an_unrelated_edit_does_not_
     renamed.name = "Renamed pot".to_owned();
     model.apply(&mut shell, AccountsIntent::Update(renamed));
     assert_eq!(model.problem(), None);
-    assert!(model.warnings().iter().any(|w| w.contains(SKIPPED)), "the rename warns the same, and shows it");
+    // The code is in the warning's details line, under its sentence (#306).
+    assert!(model.warnings().iter().any(|w| w.details.contains(SKIPPED)), "the rename warns the same, and shows it");
     let said = model.take_said();
     assert!(!said.is_empty(), "the rename is announced");
     assert_eq!(warned(&said), 0, "but not the warning said already: {said:?}");

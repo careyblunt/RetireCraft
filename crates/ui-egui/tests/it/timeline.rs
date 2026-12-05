@@ -18,6 +18,7 @@ use retirecraft_ui::screens::data::{
 use retirecraft_ui::screens::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect};
 use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel};
+use retirecraft_ui::sentences::{Context, Raised, sentence};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
@@ -448,4 +449,32 @@ fn an_event_that_lasts_36_months_from_2028_03_reads_as_ending_in_2031_02() {
         text.starts_with(&first) && text.contains(&last),
         "from its first month to its last, as the region writes them: {text}"
     );
+}
+
+#[test]
+fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_keeps_the_codes_to_the_details() -> Got<()> {
+    let session = Session::without_store();
+    session.hold(serde_json::from_value(uk_household()?)?)?;
+    let of = json!({ "household": UK, "scenario": "retire-at-60" });
+    let timeline = call(&session, queries::LIST_TIMELINE, of).and_then(read::<TimelineResult>)?;
+    let code = "uk.gia_yield_not_entered";
+    let warning = timeline.warnings.iter().find(|w| w.code == code).ok_or("the England sample's GIA has no yields")?;
+    let data = warning.data.clone().unwrap_or(Value::Null);
+    let raised = Raised { code, data: &data, account: None, context: &Context::default() };
+    let expected = sentence(&raised).ok_or("the catalogue has a sentence for it")?;
+
+    let (_dir, window, _shell) = window(View::Timeline)?;
+    let tree = window.tree();
+    let labels: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::Label))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect();
+    let shown = labels.iter().any(|l| l.contains(&expected));
+    assert!(shown, "the warning says the catalogue's sentence {expected:?}: {labels:?}");
+    assert!(labels.iter().all(|l| !(l.contains(&expected) && l.contains(code))), "the code is not in its text");
+    // The tree's labels are not in reading order, so the details line is found as a line of its own.
+    let details = labels.iter().any(|l| l.contains(code) && !l.contains(&expected));
+    assert!(details, "the code is in a details line of its own: {labels:?}");
+    Ok(())
 }

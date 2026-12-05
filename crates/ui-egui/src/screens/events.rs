@@ -25,6 +25,7 @@ use super::data::{
 };
 use crate::format::label_text;
 use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
 use retirecraft_ops::events::{
@@ -397,7 +398,7 @@ pub struct EventsModel {
     new_effect: Option<(EventKey, EffectDraft)>,
     effect_removal: Option<EffectRemoval>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
     asked: u64,
@@ -557,7 +558,7 @@ impl EventsModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 

@@ -26,6 +26,7 @@ use crate::format::{money, percent};
 use crate::i18n::{tr, trf};
 use crate::projection::{Failure, warning_out};
 use crate::run_guard::{Cancel, CancelOnDrop};
+use crate::sentences::Said;
 use crate::shell::results::{OpWarningOut, read};
 use crate::uncertainty::{MonteCarloOut, SpreadOut};
 use retirecraft_money::Style;
@@ -399,7 +400,7 @@ impl SpendingRun {
                     match &model.rule_set_aside {
                         Some(why) => trf(
                             "Spending results updated. {level} {set_aside}",
-                            &[("level", &level), ("set_aside", &set_aside_text(why))],
+                            &[("level", &level), ("set_aside", &set_aside_text(why).line())],
                         ),
                         None => trf("Spending results updated. {level}", &[("level", &level)]),
                     }
@@ -572,8 +573,9 @@ pub struct RuleSetAside {
     pub reason: String,
 }
 
-/// Why the rule did not act, in words, with no judgement of it (R17).
-pub fn set_aside_text(why: &RuleSetAside) -> String {
+/// Why the rule did not act, in words, with no judgement of it (R17); the warning's code in the details, as every
+/// warning's is ([`crate::sentences::said`]).
+pub fn set_aside_text(why: &RuleSetAside) -> Said {
     let because = match (why.code.as_str(), why.reason.as_str()) {
         ("spending_rule_nothing_to_cut", _) => tr("the scenario has no discretionary expenses for it to cut"),
         (_, "release_on_the_wrong_side") => tr("its release is on the wrong side of its trigger for what it measures"),
@@ -585,10 +587,13 @@ pub fn set_aside_text(why: &RuleSetAside) -> String {
         ("spending_rule_not_reached", _) => tr("the first retirement comes after the plan ends"),
         _ => tr("of a problem with its settings"),
     };
-    trf(
-        "The spending rule did not act in this run, because {because} ({code}). The results are without the rule, so nothing was cut.",
-        &[("because", because), ("code", &why.code)],
-    )
+    Said {
+        sentence: trf(
+            "The spending rule did not act in this run, because {because}. The results are without the rule, so nothing was cut.",
+            &[("because", because)],
+        ),
+        details: trf("code {code}", &[("code", &why.code)]),
+    }
 }
 
 /// The sustainable level at one share of paths.

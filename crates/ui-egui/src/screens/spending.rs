@@ -16,6 +16,7 @@ use super::data::{
     StreamKind, args,
 };
 use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
 use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_SPENDING_RULE, UPDATE_STREAM};
@@ -267,7 +268,7 @@ pub struct SpendingModel {
     /// The rule's editor, while a change waits for a value.
     rule: Option<RuleDraft>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
     /// How many removal questions have been asked.
@@ -407,7 +408,7 @@ impl SpendingModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 

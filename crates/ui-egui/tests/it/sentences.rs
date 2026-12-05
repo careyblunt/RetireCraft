@@ -396,3 +396,29 @@ fn money_is_written_in_the_households_currency() {
     assert!(pounds.contains(&money("GBP", 1500.0, Style::NoMinor)), "{pounds}");
     assert_ne!(pounds, none, "the currency changes how the amount is written");
 }
+
+#[test]
+fn a_code_with_no_sentence_is_said_in_a_sentence_that_says_so_with_its_code_and_data_in_the_details() {
+    let code = "made_up.not_in_the_catalogue";
+    let warning = ShellWarning {
+        code: code.to_owned(),
+        issue: false,
+        tax_year: None,
+        person: None,
+        account: None,
+        path: None,
+        data: json!({ "amount": 1200.0 }),
+    };
+    let said = warning.said(&named());
+    assert!(!said.sentence.trim().is_empty(), "a sentence, not a blank");
+    assert!(!said.sentence.contains(code), "the code is not the sentence: {said:?}");
+    assert!(
+        said.details.contains(code) && said.details.contains("1200"),
+        "its code and data are in the details: {said:?}"
+    );
+    // A screen's warning with no sentence and no message is said the same way.
+    let raised = Raised { code, data: &Value::Null, account: None, context: &named() };
+    let screen = retirecraft_ui::sentences::said(&raised, Some(""), Vec::new());
+    assert_eq!(screen.sentence, said.sentence, "every place says it the same way");
+    assert!(screen.details.contains(code), "{screen:?}");
+}

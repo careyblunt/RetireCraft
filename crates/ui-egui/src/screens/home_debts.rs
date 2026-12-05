@@ -17,6 +17,7 @@ use super::data::{
 use super::fields::pack_defaults;
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
@@ -216,7 +217,7 @@ pub struct HomeDebtsModel {
     step_removal: Option<RateStep>,
     rate: Option<RateDraft>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
     /// How many removal questions have been asked.
@@ -411,7 +412,7 @@ impl HomeDebtsModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 

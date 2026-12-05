@@ -22,6 +22,7 @@ use super::data::{
 };
 use crate::format::label_text;
 use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
 use retirecraft_ops::edit::LIST_KINDS;
@@ -186,7 +187,7 @@ pub struct WithdrawalsModel {
     new_phase: Option<PhaseDraft>,
     new_conversion: Option<ConversionDraft>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
 }
@@ -317,7 +318,7 @@ impl WithdrawalsModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 

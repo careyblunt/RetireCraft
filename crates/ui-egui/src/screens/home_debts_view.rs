@@ -418,7 +418,7 @@ impl HomeDebtsScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         self.property_list(ui, out);
         self.debt_list(ui, out);
@@ -1053,7 +1053,7 @@ impl HomeDebtsScreen {
         }
         let context = super::common::warning_context(self.model.reading());
         for warning in &schedule.warnings {
-            Notice::new(Tone::Warn, super::common::warning_text(warning, &context)).show(ui);
+            crate::sentences::notice(&super::common::warning_text(warning, &context)).show(ui);
         }
         let labels: Vec<String> = years.iter().map(|y| y.year.to_string()).collect();
         let series =

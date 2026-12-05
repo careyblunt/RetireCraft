@@ -1,6 +1,10 @@
 //! The warning catalogue (docs/07 §11.7 C8, gap 34): an English sentence for each warning code a run can raise, a
 //! translation key with named arguments filled from the warning's `data`. A code with no sentence here, or a warning
-//! whose data lacks an argument its sentence needs, is shown as before: its code and its data.
+//! whose data lacks an argument its sentence needs, is said in its English message where it has one, or else in a
+//! sentence that says it has none; its code and its data then go in its details.
+//!
+//! Every place that shows a warning says it through [`said`] and shows it with [`show`] or [`notice`] (#306): the
+//! sentence is the main text, and what it concerns and its stable code are a details line under it, never the text.
 //!
 //! The codes are the engine's and the packs' own; the catalogue is the interface's, so the core stays country-free
 //! (P2) and the packs are reached only through ops (R1). Issues need no entry: each carries its English message, which
@@ -11,10 +15,16 @@
 //! never shows an id in their place, and one whose name is not known is not used.
 
 use crate::format::{decimal, integer, money, month_text};
-use crate::i18n::{tr, tr_text};
+use crate::i18n::{tr, tr_text, trf};
 use crate::screens::data::{HouseholdData, TargetData};
 use crate::shell::results::Month;
 use Arg::{Account, Count, Exact, Message, Money, Name, Target, Text, Year};
+use craft::egui::Ui;
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Gap, Show as _, ShowContainer as _};
+use craft::ui::display::Shade;
+use craft::ui::layout_components::Stack;
+use craft::ui::notices::Notice;
 use retirecraft_money::Style;
 use retirecraft_ops::project::Output;
 use serde_json::Value;
@@ -833,6 +843,72 @@ pub fn sentence(raised: &Raised) -> Option<String> {
     }
     let pairs: Vec<(&str, &str)> = filled.iter().map(|(name, value)| (*name, value.as_str())).collect();
     Some(craft::i18n::fmt(tr(entry.english), &pairs))
+}
+
+/// A warning in words, as every screen shows it (C8): the sentence is the main text; the details say what it concerns
+/// and its stable code, and with no sentence for it, its data.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    /// The catalogue's sentence, the warning's own English message, or a sentence saying it has none.
+    pub sentence: String,
+    /// What it concerns, its data where the sentence does not say it, and its code: a line under the sentence.
+    pub details: String,
+}
+
+impl Said {
+    /// The sentence and its details on one line, for a place with room for one: "{sentence} ({details})".
+    pub fn line(&self) -> String {
+        trf("{sentence} ({details})", &[("sentence", &self.sentence), ("details", &self.details)])
+    }
+}
+
+/// The warning in words: its sentence from the catalogue, or else `message`, its English message (a translation key),
+/// or else a sentence that says it has neither, with its data in the details. `concerns` are what it concerns, in
+/// words, which go in the details before the code.
+pub fn said(raised: &Raised, message: Option<&str>, concerns: Vec<String>) -> Said {
+    let mut details = concerns;
+    let found = sentence(raised).or_else(|| message.filter(|m| !m.trim().is_empty()).map(tr_text));
+    let sentence = found.unwrap_or_else(|| {
+        details.extend(data_text(raised.data));
+        tr("There is no description of this warning in this version.").to_owned()
+    });
+    details.push(trf("code {code}", &[("code", raised.code)]));
+    Said { sentence, details: details.join("; ") }
+}
+
+/// The data of a warning as `name: value` pieces, names in order; a string on its own is itself.
+fn data_text(data: &Value) -> Vec<String> {
+    match data {
+        Value::Null => Vec::new(),
+        // An empty message says nothing, so it is left out rather than shown as an empty piece.
+        Value::String(text) if text.is_empty() => Vec::new(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(name, value)| trf("{name}: {value}", &[("name", name), ("value", &value_text(value))]))
+            .collect(),
+        other => vec![value_text(other)],
+    }
+}
+
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Shows a warning as plain text: its sentence, and its details in a muted line under it.
+pub fn show(ui: &mut Ui, said: &Said) {
+    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+        craft::ui::display::Text::new(said.sentence.clone()).show(ui);
+        craft::ui::display::Text::new(said.details.clone()).shade(Shade::Muted).show(ui);
+    });
+}
+
+/// A warning as a notice: its sentence as the message, and its details in a muted line under it.
+pub fn notice(said: &Said) -> Notice<'static> {
+    let details = craft::ui::display::Text::new(said.details.clone()).shade(Shade::Muted);
+    Notice::new(Tone::Warn, said.sentence.clone()).content(details, |_| ())
 }
 
 /// Whether the warning's data has the values `entry.when` asks for.
