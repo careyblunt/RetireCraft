@@ -24,6 +24,11 @@ retirecraft-ops = { workspace = true, features = ["flat"] }
 # The screens and the translation system (`i18n`, re-exported here).
 retirecraft-ui.workspace = true
 serde.workspace = true
+# Not used in code: named only to turn on eframe's `accesskit` feature, which craft-ui-shell leaves off. Cargo unifies
+# features, so the shell's eframe builds the platform adapter (AccessKit's Windows, macOS and Unix adapters through
+# `accesskit_winit`) and hands the tree egui builds each frame to the screen reader (#319). A test in
+# `tests/it/accessibility.rs` fails if `accesskit_winit` leaves `Cargo.lock`.
+eframe = { workspace = true, features = ["accesskit"] }
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
