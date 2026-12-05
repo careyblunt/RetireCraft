@@ -5,8 +5,8 @@
 use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, RateStep, Repayment};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
+    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, month_field,
+    number_field, pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
 };
 use super::home_debts::{
     AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RateDraft, RepaymentKind,
@@ -61,6 +61,8 @@ enum Back {
     Remove,
     /// The remove button of a rate step of the debt shown, or the button that adds a rate step once it is gone.
     Step(RateStep),
+    /// The owners choice of the item shown: a share field it had the focus in is gone.
+    Owners,
     /// The add button of a form.
     Add(Adding),
     /// The first field of the add form that has just opened.
@@ -80,6 +82,19 @@ struct Drawn {
     step_removes: Vec<(RateStep, Id)>,
     /// The button that adds a rate step to the debt shown.
     add_step: Option<Id>,
+    /// The owners choice of the item shown.
+    owners: Option<Id>,
+    /// A share typed made one person the owner, so the share field goes: the focus goes to the owners choice.
+    owners_focus: bool,
+}
+
+/// What the owners field drew and came to: the new owners when an edit commits, the id of its choice, and whether a
+/// share typed made one person the owner, which takes the share field away.
+#[derive(Default)]
+struct Owning {
+    owners: Option<Vec<(String, f64)>>,
+    choice: Option<Id>,
+    one_left: bool,
 }
 
 /// The owner choices of a new item: each person, and every person in equal shares.
@@ -265,17 +280,16 @@ fn cost_basis_field(
 }
 
 /// Who owns an item, labelled "Owners": one person in full, or with two people both, in shares, with the first
-/// person's share as a field and the rest the other's. With one person, nothing to choose. The new owners when an
-/// edit commits.
+/// person's share as a field and the rest the other's. With one person, nothing to choose.
 fn owners_field(
     ui: &mut Ui,
     model: &HomeDebtsModel,
     buffers: &mut Buffers,
     key: &str,
     owners: &[(String, f64)],
-) -> Option<Vec<(String, f64)>> {
+) -> Owning {
     let people = model.reading().map(|r| r.household.people.clone()).unwrap_or_default();
-    let [first, second, ..] = people.as_slice() else { return None };
+    let [first, second, ..] = people.as_slice() else { return Owning::default() };
     let entries = vec![
         Entry::new(Some(first.id.clone()), first.name.clone()),
         Entry::new(Some(second.id.clone()), second.name.clone()),
@@ -286,7 +300,9 @@ fn owners_field(
         _ => None,
     };
     let mut out = None;
-    if let Some(picked) = choice(ui, tr("Owners"), shown.clone(), &entries)
+    let mut one_left = false;
+    let (picked, choice_id) = choice_at(ui, tr("Owners"), shown.clone(), &entries);
+    if let Some(picked) = picked
         && picked != shown
     {
         out = Some(match picked {
@@ -303,10 +319,12 @@ fn owners_field(
             .help(&help)
             .required();
         if let Some(Some(share)) = number_field(ui, buffers, input) {
-            out = Some(model.shares(share));
+            let owners = model.shares(share);
+            one_left = owners.len() == 1;
+            out = Some(owners);
         }
     }
-    out
+    Owning { owners: out, choice: choice_id, one_left }
 }
 
 impl HomeDebtsScreen {
@@ -330,6 +348,7 @@ impl HomeDebtsScreen {
             Back::Add(Adding::Property) => drawn.add_property,
             Back::Add(Adding::Debt) => drawn.add_debt,
             Back::Form => drawn.first_field,
+            Back::Owners => drawn.owners,
             Back::Step(step) => {
                 drawn.step_removes.iter().find(|(s, _)| *s == step).map(|(_, id)| *id).or(drawn.add_step)
             }
@@ -362,11 +381,15 @@ impl HomeDebtsScreen {
         // A rate step's question gives the focus back to the step's remove button, or once the step is gone to the
         // button that adds one.
         let step = self.model.step_removal().cloned();
+        let owners_focus = drawn.owners_focus;
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
         if closes_dialog {
             self.focus_back = Some(step.map_or(Back::Remove, Back::Step));
+        }
+        if owners_focus {
+            self.focus_back = Some(Back::Owners);
         }
         if opens_form && self.model.new_item().is_some() {
             self.focus_back = Some(Back::Form);
@@ -727,7 +750,8 @@ impl HomeDebtsScreen {
             if let Some(usage) = choice(ui, tr("Used as"), property.usage, &usage_entries()) {
                 next.usage = usage;
             }
-            if let Some(owners) = owners_field(ui, model, buffers, &field_key(&prefix, 5), &property.owners) {
+            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &property.owners);
+            if let Some(owners) = owning.owners {
                 next.owners = owners;
             }
             if let Some(growth) = growth_field(ui, buffers, held, &field_key(&prefix, 6), &property.growth) {
@@ -749,8 +773,11 @@ impl HomeDebtsScreen {
                 }
                 next.pack = Value::Object(pack);
             }
-            (next != *property).then_some(next)
+            ((next != *property).then_some(next), owning.choice, owning.one_left)
         });
+        let (changed, owners, owners_focus) = changed;
+        out.owners = owners;
+        out.owners_focus |= owners_focus;
         if let Some(next) = changed {
             out.intents.push(HomeDebtsIntent::UpdateProperty(next));
         }
@@ -803,7 +830,8 @@ impl HomeDebtsScreen {
             if let Some(kind) = choice(ui, tr("Kind"), debt.kind, &kind_entries()) {
                 next.kind = kind;
             }
-            if let Some(owners) = owners_field(ui, model, buffers, &field_key(&prefix, 5), &debt.owners) {
+            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &debt.owners);
+            if let Some(owners) = owning.owners {
                 next.owners = owners;
             }
             let kind = if held { RepaymentKind::Payment } else { repayment_kind(&debt.repayment) };
@@ -850,8 +878,11 @@ impl HomeDebtsScreen {
             if let Some(secured) = choice(ui, tr("Secured on"), debt.secured_on.clone(), &secured_entries(model)) {
                 next.secured_on = secured;
             }
-            (next != *debt).then_some(next)
+            ((next != *debt).then_some(next), owning.choice, owning.one_left)
         });
+        let (changed, owners, owners_focus) = changed;
+        out.owners = owners;
+        out.owners_focus |= owners_focus;
         if let Some(next) = changed {
             out.intents.push(HomeDebtsIntent::UpdateDebt(next));
         }

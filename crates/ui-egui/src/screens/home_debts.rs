@@ -555,7 +555,11 @@ impl HomeDebtsModel {
             HomeDebtsIntent::AddProperty => self.add_property(shell),
             HomeDebtsIntent::AddDebt => self.add_debt(shell),
             HomeDebtsIntent::UpdateProperty(property) => {
-                if !self.properties().contains(&property) {
+                if let Some(why) = growth_refusal(&property.growth) {
+                    // The fields show the growth in force again, beside the words for why the typed one was not sent.
+                    self.revision += 1;
+                    self.refuse(why);
+                } else if !self.properties().contains(&property) {
                     let done = trf("Changed the property {name}.", &[("name", &property.name)]);
                     let household = self.household();
                     let request = PutProperty { household: &household, property: &property };
@@ -638,6 +642,10 @@ impl HomeDebtsModel {
         };
         if draft.name.trim().is_empty() {
             self.refuse(tr("Give the property a name.").to_owned());
+            return;
+        }
+        if let Some(why) = growth_refusal(&draft.growth) {
+            self.refuse(why);
             return;
         }
         let (planned, _) = reading.household.planned_ids();
@@ -813,14 +821,22 @@ impl HomeDebtsModel {
 
     /// Refuses a step from a month another step of `debt` already applies from: two would leave which applies unsaid.
     fn month_taken(&mut self, debt: &DebtItem, from: Month, besides: Option<&RateStep>) -> bool {
-        let taken = debt.rate.iter().any(|s| s.from == from && Some(s) != besides);
-        if taken {
-            self.refuse(trf(
-                "{name} already has a rate from {month}: change that one instead. Nothing was changed.",
+        let Some(taken) = debt.rate.iter().find(|s| s.from == from && Some(*s) != besides) else { return false };
+        // The first step's month is not shown, since its rate applies from the start: the words say so.
+        let first = debt.rate.iter().map(|s| s.from).min() == Some(taken.from);
+        let why = if first {
+            trf(
+                "No other rate of {name} can start in {month}: its first rate applies from that month. Change the first rate itself, or pick another month. Nothing was changed.",
                 &[("name", &debt.name), ("month", &month_text(from))],
-            ));
-        }
-        taken
+            )
+        } else {
+            trf(
+                "{name} already has a rate from {month}: change that step's rate, or pick another month. Nothing was changed.",
+                &[("name", &debt.name), ("month", &month_text(from))],
+            )
+        };
+        self.refuse(why);
+        true
     }
 
     fn add_rate_step(&mut self, shell: &mut ShellModel) {
@@ -849,7 +865,12 @@ impl HomeDebtsModel {
     fn change_rate_step(&mut self, shell: &mut ShellModel, at: &RateStep, to: RateStep) {
         let Some(debt) = self.selected_debt().cloned() else { return };
         let Some(index) = debt.rate.iter().position(|s| s == at) else { return };
-        if *at == to || self.month_taken(&debt, to.from, Some(at)) {
+        if *at == to {
+            return;
+        }
+        if self.month_taken(&debt, to.from, Some(at)) {
+            // The step's fields show the month in force again, not the one refused.
+            self.revision += 1;
             return;
         }
         let done = trf("Changed a rate of {name} to {step}.", &[("name", &debt.name), ("step", &Self::step_text(&to))]);
@@ -898,5 +919,27 @@ impl HomeDebtsModel {
         let done = trf("Removed {name}.", &[("name", &removal.name)]);
         let steps = debt.rate.iter().filter(|s| *s != step).cloned().collect();
         self.put_steps(shell, &debt, steps, &done);
+    }
+}
+
+/// Why a property's growth can't be sent, in the words of its fields: a rate of -100% or lower, or a lowest yearly
+/// growth above the highest.
+fn growth_refusal(growth: &Growth) -> Option<String> {
+    let too_low = |rate: f64| rate <= -1.0;
+    match growth {
+        Growth::Fixed(rate) if too_low(*rate) => {
+            Some(tr("Yearly growth must be above -100%. Nothing was changed.").to_owned())
+        }
+        Growth::Inflation { floor: Some(floor), .. } if too_low(*floor) => {
+            Some(tr("Lowest yearly growth must be above -100%. Nothing was changed.").to_owned())
+        }
+        Growth::Inflation { cap: Some(cap), .. } if too_low(*cap) => {
+            Some(tr("Highest yearly growth must be above -100%. Nothing was changed.").to_owned())
+        }
+        Growth::Inflation { floor: Some(floor), cap: Some(cap) } if floor > cap => Some(
+            tr("Lowest yearly growth is above highest yearly growth: lower it, or raise the highest. Nothing was changed.")
+                .to_owned(),
+        ),
+        _ => None,
     }
 }
