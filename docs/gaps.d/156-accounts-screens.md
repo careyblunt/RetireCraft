@@ -1,10 +1,10 @@
 ---
 issue: 156
 title: What the Accounts and Home and debts screens can't change yet
-headless: yes. Every item below can be changed through ops from retirecraft-cli and over MCP: contributions with `set_policy`, and the rest by sending the whole item to `update_account`, `update_property` or `update_liability`. Only the screens lack the controls.
+headless: yes. Every item below can be changed through ops from retirecraft-cli and over MCP: a contribution's rise with `set_policy`, and the rest by sending the whole item to `update_account`, `update_property` or `update_liability`. Only the screens lack the controls.
 ---
 
-- An account's contributions in a scenario are shown, not changed, on the Accounts screen. It says so beside them.
+- A recurring contribution's yearly rise (a share's step-up, an amount's growth) and a one-time contribution's growth are kept as they are, not changed, on the Accounts screen. A new one, or one whose amount is changed to another kind, grows with prices and has no step-up.
 - A pack field of type Group in an account kind or the property schema says it can't be changed on the screen. No built-in pack has one yet.
 - Months are shown and typed as `YYYY-MM`, not in the locale's own form.
 - The warnings a change or a debt schedule carries are kept in the shell's warnings store under their own keys (C8) and shown on the screen, but the warnings panel lists only the current scenario's projection run, so it does not show them.

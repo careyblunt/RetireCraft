@@ -779,8 +779,8 @@ pub enum Correlation {
     Matrix(Vec<Vec<f64>>),
 }
 
-/// The contributions a scenario makes to one account.
-#[derive(Clone, Debug, Default, Deserialize)]
+/// The contributions a scenario makes to one account, as stored: what `set_policy` takes back whole.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct AccountPolicyItem {
     /// Recurring contributions.
     #[serde(default)]
@@ -791,57 +791,91 @@ pub struct AccountPolicyItem {
     /// What an employer pays in.
     #[serde(default)]
     pub employer: Option<EmployerItem>,
+    /// Every field the screen does not name, such as the pack's decisions, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// A recurring contribution.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct ContributionItem {
+    /// Its id.
+    pub id: String,
     /// Its name.
     pub name: String,
     /// How its amount is worked out.
     pub rule: ContributionRule,
     /// When it starts.
-    pub start: Value,
+    pub start: Boundary,
     /// When it ends.
-    pub end: Value,
+    pub end: Boundary,
+    /// Every field the screen does not name, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// How a recurring contribution's amount is worked out (docs/07 §5.3).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub enum ContributionRule {
     /// A share of the owner's earnings.
     PercentOfEarnings {
         /// The share, as a fraction.
         percent: f64,
+        /// A yearly rise of the share, kept as it came: the screen does not change it.
+        #[serde(default)]
+        step_up: Option<Value>,
     },
     /// A yearly amount, in plan-start money.
     FlatAmount {
         /// The amount.
         amount: f64,
+        /// How it grows.
+        growth: Growth,
     },
     /// The most the pack's law allows.
     PackMaximum,
 }
 
 /// A one-time contribution.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct OneTimeItem {
+    /// Its id.
+    pub id: String,
     /// Its name.
     pub name: String,
     /// The amount, in plan-start money.
     pub amount: f64,
+    /// How the amount grows to its date.
+    pub growth: Growth,
     /// When it is paid.
-    pub date: Value,
+    pub date: Boundary,
+    /// Every field the screen does not name, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// What an employer pays in.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct EmployerItem {
     /// A share of earnings paid whatever the employee pays.
     pub fixed_percent: f64,
     /// Matching tiers.
     #[serde(default)]
-    pub tiers: Vec<Value>,
+    pub tiers: Vec<MatchTierItem>,
+    /// Every field the screen does not name, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
+}
+
+/// One tier of an employer's matching.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MatchTierItem {
+    /// The slice of earnings the employee pays in, as a fraction.
+    pub employee_percent: f64,
+    /// The share of that slice the employer matches, as a fraction.
+    pub match_percent: f64,
 }
 
 /// One choice of a pack's choice field.
