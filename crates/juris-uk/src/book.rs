@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use retirecraft_core::{FigureValue, FiguresTimeline, Issue};
 
-use crate::figures::{FIGURES, Indexing, read_year};
+use crate::figures::{FIGURES, Indexing, derived, read_year};
 
 /// The figures of each tax year from the first known year to the last one asked for.
 #[derive(Clone, Debug, Default)]
@@ -103,12 +103,10 @@ impl Book {
                 }
                 (None, None) => BTreeMap::new(),
             };
-            // ITA 2007 s.10(5A): twice the personal allowance plus the taper threshold (uk.md
-            // §2.6, §2.12), in every year, so an edited personal allowance moves it.
-            if let (Some(pa), Some(taper)) =
-                (values.get("personal_allowance").copied(), values.get("taper_threshold").copied())
-            {
-                values.insert("higher_rate_limit".to_owned(), 2.0 * pa + taper);
+            // Each derived figure, such as the higher rate limit (ITA 2007 s.10(5A), uk.md §2.6,
+            // §2.12), in every year, so an edited personal allowance moves it.
+            for (id, value) in derived(|id| values.get(id).copied()) {
+                values.insert(id.to_owned(), value);
             }
             previous = Some(values.clone());
             years.insert(year, values);
