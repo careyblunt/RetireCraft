@@ -17,7 +17,7 @@
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, scenario_names, stamp,
-    warning_context, warning_text,
+    warning_text,
 };
 use super::compare::{CompareAsk, Landed, RESULTS, is_share, result_name};
 use super::data::{
@@ -257,7 +257,10 @@ impl ScenariosModel {
                             self.moves_placed.entry(index).or_insert(entry.when);
                         }
                     }
-                    let context = warning_context(Some(&reading));
+                    // As the panel's, with this screen's household: the screen reads the shell without changing it.
+                    let mut context = shell.warning_context().clone();
+                    context.currency = Some(reading.household.currency.clone());
+                    context.add_names(&reading.household);
                     let moves = timeline.warnings.iter().filter(|w| w.code.starts_with("move"));
                     self.moves_warnings = moves.map(|w| warning_text(w, &context)).collect();
                 }
@@ -579,9 +582,8 @@ impl ScenariosModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                let context = warning_context(self.reading.as_ref());
-                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.extend(outcome.announcements(&context));
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
+                self.said.extend(outcome.announcements());
                 self.problem = None;
                 true
             }
@@ -762,7 +764,8 @@ impl ScenariosModel {
         }
         // One announcement for the slider, however many streams it scaled.
         if let Some(said) = said {
-            self.took(Ok(Outcome { said, warnings, fresh }));
+            let context = shell.screen_warning_context();
+            self.took(Ok(Outcome { said, warnings, fresh, context }));
         }
     }
 

@@ -8,7 +8,7 @@
 //! something else under the other measure), is held on the screen until each is typed, and only then committed: no
 //! value is made up (rule 15). The rule is one the user sets; the screen never suggests one (R17, §7.9).
 
-use super::common::{Names, boundary_words, scenario_names, warning_context, warning_text};
+use super::common::{Names, boundary_words, scenario_names, warning_text};
 use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, stamp};
 use super::data::{
     Boundary, Growth, GuardrailMeasureItem, IncomeCharacter, PersonRow, PutStream, RemovalPreview, RemoveStream,
@@ -573,9 +573,8 @@ impl SpendingModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                let context = warning_context(self.reading.as_ref());
-                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.extend(outcome.announcements(&context));
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
+                self.said.extend(outcome.announcements());
                 self.problem = None;
                 true
             }

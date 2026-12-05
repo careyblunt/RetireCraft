@@ -1253,8 +1253,12 @@ fn break_figures(dir: &tempfile::TempDir) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// How an announcement says that warning: by its sentence, the warning's own message, for a warning is announced
+/// without its code (#306).
+const SKIPPED_SAID: &str = "Warning: The pack's figures could not be used";
+
 fn warned(said: &[String]) -> usize {
-    said.iter().filter(|s| s.contains(SKIPPED)).count()
+    said.iter().filter(|s| s.starts_with(SKIPPED_SAID)).count()
 }
 
 /// Renames the base scenario through the path every other screen's edits take, and gives what it would announce.
@@ -1263,7 +1267,7 @@ fn renamed_elsewhere(model: &mut ShellModel, name: &str) -> Result<Vec<String>, 
     let args = json!({ "household": household, "id": sample::SCENARIO, "name": name });
     let outcome = commit(model, None, scenarios::RENAME_SCENARIO, args, "Renamed.")?;
     assert!(outcome.warnings.iter().any(|w| w.code == SKIPPED), "the rename warns the same: {:?}", outcome.warnings);
-    Ok(outcome.announcements(&Context::default()))
+    Ok(outcome.announcements())
 }
 
 #[test]

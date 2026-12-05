@@ -400,7 +400,7 @@ impl SpendingRun {
                     match &model.rule_set_aside {
                         Some(why) => trf(
                             "Spending results updated. {level} {set_aside}",
-                            &[("level", &level), ("set_aside", &set_aside_text(why).line())],
+                            &[("level", &level), ("set_aside", &set_aside_text(why).sentence)],
                         ),
                         None => trf("Spending results updated. {level}", &[("level", &level)]),
                     }

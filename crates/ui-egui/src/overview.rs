@@ -186,20 +186,6 @@ pub struct KeyDate {
     pub ages: String,
 }
 
-/// One warning code of the run, as the Overview lists it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TopWarning {
-    /// The stable code.
-    pub code: String,
-    /// The first tax year it arose in, if it names one.
-    pub from: Option<String>,
-    /// How many times the run raised it.
-    pub count: usize,
-    /// The first of them in words, as the panel says it: its sentence, then when it first arose, how many times, and
-    /// its code in the details.
-    pub said: Said,
-}
-
 /// What the Overview shows, built from a result (C1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverviewModel {
@@ -212,8 +198,9 @@ pub struct OverviewModel {
     /// Whether the dates from the timeline and the pack's milestones are left out, for they are of the household as
     /// saved and the result is not.
     pub timeline_left_out: bool,
-    /// The run's warnings by code, the most pressing first, at most [`TOP_WARNINGS`].
-    pub warnings: Vec<TopWarning>,
+    /// The run's warnings by code, the most pressing first, at most [`TOP_WARNINGS`]: each code's first warning in
+    /// words, with when it first arose, how many times and its code in the details.
+    pub warnings: Vec<Said>,
     /// How many warnings the run raised in all.
     pub warning_total: usize,
     /// The assumptions used, each a name and its value.
@@ -304,7 +291,7 @@ impl OverviewModel {
 
 /// The run's warnings by code: `depleted` first, then the rest in the order they arose. Each is said as its first
 /// warning is, its names and amounts from `context`.
-fn top_warnings(output: &Output, context: &Context) -> (Vec<TopWarning>, usize) {
+fn top_warnings(output: &Output, context: &Context) -> (Vec<Said>, usize) {
     // Each code's first warning and how many times the run raised the code.
     let mut by_code: Vec<(&WarningOut, usize)> = Vec::new();
     for warning in &output.warnings {
@@ -321,10 +308,9 @@ fn top_warnings(output: &Output, context: &Context) -> (Vec<TopWarning>, usize) 
 
 /// A code's line on the Overview: its first warning's sentence, with when it first arose and how many times in the
 /// details before the code.
-fn top_warning(first: &WarningOut, count: usize, context: &Context) -> TopWarning {
-    let from = first.tax_year.as_ref().map(|y| y.label.clone());
+fn top_warning(first: &WarningOut, count: usize, context: &Context) -> Said {
     let mut concerns = Vec::new();
-    match &from {
+    match first.tax_year.as_ref().map(|y| &y.label) {
         Some(year) if first.code == "depleted" => {
             concerns.push(trf("on the single path, from tax year {year}", &[("year", year)]));
         }
@@ -333,7 +319,7 @@ fn top_warning(first: &WarningOut, count: usize, context: &Context) -> TopWarnin
     }
     concerns.push(trn(u64::try_from(count).unwrap_or(u64::MAX), "{n} time", "{n} times"));
     let raised = Raised { code: &first.code, data: &first.data, account: first.account.as_deref(), context };
-    TopWarning { code: first.code.clone(), from, count, said: said(&raised, None, concerns) }
+    said(&raised, None, concerns)
 }
 
 /// The key ages and dates, in date order: the first shortfall on the single path, and, for a result of the household
@@ -740,7 +726,7 @@ pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bo
     }
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for warning in &model.warnings {
-            sentences::show(ui, &warning.said);
+            sentences::show(ui, warning);
         }
     });
     let all = trf("Show all warnings ({n})", &[("n", &integer(u64::try_from(total).unwrap_or(u64::MAX)))]);

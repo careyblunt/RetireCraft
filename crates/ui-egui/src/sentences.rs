@@ -20,6 +20,7 @@ use crate::screens::data::{HouseholdData, TargetData};
 use crate::shell::results::Month;
 use Arg::{Account, Count, Exact, Message, Money, Name, Target, Text, Year};
 use craft::egui::Ui;
+use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Show as _, ShowContainer as _};
 use craft::ui::display::Shade;
@@ -863,14 +864,24 @@ impl Said {
 }
 
 /// The warning in words: its sentence from the catalogue, or else `message`, its English message (a translation key),
-/// or else a sentence that says it has neither, with its data in the details. `concerns` are what it concerns, in
-/// words, which go in the details before the code.
+/// or else a sentence that says why there is neither, with its data in the details. `concerns` are what it concerns,
+/// in words, which go in the details before the code.
+///
+/// A message that is only the code in words, as ops gives a run's warning (`OpWarning::from`), is no message: it is
+/// never shown as if it were a sentence (AGENTS.md rule 15).
 pub fn said(raised: &Raised, message: Option<&str>, concerns: Vec<String>) -> Said {
     let mut details = concerns;
-    let found = sentence(raised).or_else(|| message.filter(|m| !m.trim().is_empty()).map(tr_text));
+    let in_words = raised.code.replace('_', " ");
+    let message = message.map(str::trim).filter(|m| !m.is_empty() && *m != in_words && *m != raised.code);
+    let found = sentence(raised).or_else(|| message.map(tr_text));
     let sentence = found.unwrap_or_else(|| {
         details.extend(data_text(raised.data));
-        tr("There is no description of this warning in this version.").to_owned()
+        if SENTENCES.iter().any(|e| e.code == raised.code && fits(e, raised.data)) {
+            // The catalogue has its sentence, but a name, tax year or amount it needs could not be read here.
+            tr("This warning's description needs details that could not be read here.").to_owned()
+        } else {
+            tr("There is no description of this warning in this version.").to_owned()
+        }
     });
     details.push(trf("code {code}", &[("code", raised.code)]));
     Said { sentence, details: details.join("; ") }
@@ -901,13 +912,14 @@ fn value_text(value: &Value) -> String {
 pub fn show(ui: &mut Ui, said: &Said) {
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         craft::ui::display::Text::new(said.sentence.clone()).show(ui);
-        craft::ui::display::Text::new(said.details.clone()).shade(Shade::Muted).show(ui);
+        craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
     });
 }
 
 /// A warning as a notice: its sentence as the message, and its details in a muted line under it.
 pub fn notice(said: &Said) -> Notice<'static> {
-    let details = craft::ui::display::Text::new(said.details.clone()).shade(Shade::Muted);
+    // A notice's message is a caption, so its details line is one too, and no larger than what it belongs to.
+    let details = craft::ui::display::Text::new(said.details.clone()).role(TypeRole::Caption).shade(Shade::Muted);
     Notice::new(Tone::Warn, said.sentence.clone()).content(details, |_| ())
 }
 

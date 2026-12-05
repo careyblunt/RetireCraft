@@ -181,7 +181,7 @@ impl TimelineModel {
             &format!("{LIST_TIMELINE}/{household}/{scenario}"),
             timeline.warnings.iter().map(shell_warning).collect(),
         );
-        let context = warning_context(Some(&reading));
+        let context = warning_context(shell, Some(&reading));
         self.warnings = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
 
         let h = &reading.household;

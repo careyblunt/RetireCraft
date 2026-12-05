@@ -127,11 +127,15 @@ pub fn commit(
         return Err(error_text(&error));
     }
     match shell.command(op, args) {
-        Ok(Committed::Applied { warnings, fresh, .. }) => Ok(Outcome { said: done.to_owned(), warnings, fresh }),
+        Ok(Committed::Applied { warnings, fresh, .. }) => {
+            let context = shell.screen_warning_context();
+            Ok(Outcome { said: done.to_owned(), warnings, fresh, context })
+        }
         Ok(Committed::Held(n)) => Ok(Outcome {
             said: trf("{done} Held as what-if edit {n}, not saved.", &[("done", done), ("n", &n.to_string())]),
             warnings: Vec::new(),
             fresh: Vec::new(),
+            context: Context::default(),
         }),
         Err(error) => Err(error_text(&error)),
     }
@@ -146,13 +150,15 @@ pub struct Outcome {
     pub warnings: Vec<WarningItem>,
     /// Those of them the household's edit before did not return: the ones to announce.
     pub fresh: Vec<WarningItem>,
+    /// What their sentences name, as the shell read it after the edit ([`ShellModel::screen_warning_context`]).
+    pub context: Context,
 }
 
 impl Outcome {
     /// What to announce, in order: what the edit did, then each new warning in words, away from the focus as the
     /// notices at the top of the page are (rule 21).
-    pub fn announcements(&self, context: &Context) -> Vec<String> {
-        let warnings = self.fresh.iter().map(|w| warning_said(w, context));
+    pub fn announcements(&self) -> Vec<String> {
+        let warnings = self.fresh.iter().map(|w| warning_said(w, &self.context));
         std::iter::once(self.said.clone()).chain(warnings).collect()
     }
 }
@@ -164,29 +170,35 @@ pub fn shell_warning(warning: &WarningItem) -> ShellWarning {
         issue: false,
         tax_year: None,
         person: None,
-        account: None,
+        account: warning.account.clone(),
         path: warning.path.clone(),
         data: warning.data.clone().unwrap_or_else(|| Value::String(warning.message.clone())),
     }
 }
 
-/// What the sentences of a screen's warnings name: the currency and the names of the household it read.
-pub fn warning_context(reading: Option<&Reading>) -> Context {
-    reading.map(|r| Context::of_household(&r.household)).unwrap_or_default()
+/// What the sentences of a screen's warnings name: what the shell read for them ([`ShellModel::screen_warning_context`]),
+/// with the currency and names of the household the screen read.
+pub fn warning_context(shell: &mut ShellModel, reading: Option<&Reading>) -> Context {
+    let mut context = shell.screen_warning_context();
+    if let Some(reading) = reading {
+        context.currency = Some(reading.household.currency.clone());
+        context.add_names(&reading.household);
+    }
+    context
 }
 
-/// A new warning of an edit as it is announced: "Warning:" and the warning on one line, its sentence then its details.
+/// A new warning of an edit as it is announced: "Warning:" and its sentence. Its code is in the details line the
+/// screen shows, and is not read out.
 pub fn warning_said(warning: &WarningItem, context: &Context) -> String {
-    trf("Warning: {warning}", &[("warning", &warning_text(warning, context).line())])
+    trf("Warning: {warning}", &[("warning", &warning_text(warning, context).sentence)])
 }
 
 /// A warning in words ([`said`]): its sentence from the catalogue, its names and amounts from `context`, or else its
-/// English message; its path and code in the details.
+/// English message; its code in the details. Where in the household it points is the panel's to say, not a screen's.
 pub fn warning_text(warning: &WarningItem, context: &Context) -> Said {
     let data = warning.data.clone().unwrap_or(Value::Null);
-    let raised = Raised { code: &warning.code, data: &data, account: None, context };
-    let concerns = warning.path.iter().map(|path| trf("at {path}", &[("path", path)])).collect();
-    said(&raised, Some(&warning.message), concerns)
+    let raised = Raised { code: &warning.code, data: &data, account: warning.account.as_deref(), context };
+    said(&raised, Some(&warning.message), Vec::new())
 }
 
 /// A removal waiting for its confirmation (C5): what the operation's preview said it would do.

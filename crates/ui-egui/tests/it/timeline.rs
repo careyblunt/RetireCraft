@@ -478,3 +478,37 @@ fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_keeps_the_cod
     assert!(details, "the code is in a details line of its own: {labels:?}");
     Ok(())
 }
+
+#[test]
+fn no_timeline_warning_on_the_scotland_sample_is_said_as_its_code_or_its_code_in_words() -> Got<()> {
+    let id = retirecraft_ops::sample::UK_SCOTLAND_SINGLE;
+    let session = Session::without_store();
+    session.hold(retirecraft_ops::sample::household_of(id)?)?;
+    let of = json!({ "household": id, "scenario": "retire-at-63" });
+    let timeline = call(&session, queries::LIST_TIMELINE, of).and_then(read::<TimelineResult>)?;
+    let codes: Vec<&str> = timeline.warnings.iter().map(|w| w.code.as_str()).collect();
+    // The case the review found: a sentence with a tax year, which a screen's context lacked, was said as the code.
+    assert!(codes.contains(&"uk.scottish_bands_not_published"), "the sample warns of it: {codes:?}");
+
+    let (_dir, mut model) = crate::accounts::sample_shell(id)?;
+    model.apply(Intent::Show(View::Timeline));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let tree = window.tree();
+    let labels: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::Label))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect();
+    for code in codes {
+        let in_words = code.replace('_', " ");
+        assert!(labels.iter().all(|l| !l.contains(&in_words)), "{code} is not said as its code in words: {labels:?}");
+        let with = labels.iter().filter(|l| l.contains(code));
+        assert!(with.clone().count() > 0, "{code} is shown, with its code in its details: {labels:?}");
+        let details = format!("code {code}");
+        assert!(with.clone().all(|l| l.contains(&details)), "{code} is only in a details line: {labels:?}");
+    }
+    Ok(())
+}

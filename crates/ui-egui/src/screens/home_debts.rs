@@ -7,7 +7,7 @@
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, new_id, owners_of, read_household, scenario_names,
-    stamp, warning_context, warning_text,
+    stamp, warning_text,
 };
 use super::data::{
     DebtItem, DebtKind, DebtObservation, DebtSchedule, FieldSet, Growth, Kinds, OfDebt, OfHousehold, PropertyItem,
@@ -613,9 +613,8 @@ impl HomeDebtsModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                let context = warning_context(self.reading.as_ref());
-                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.extend(outcome.announcements(&context));
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
+                self.said.extend(outcome.announcements());
                 self.problem = None;
                 true
             }

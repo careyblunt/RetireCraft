@@ -421,4 +421,12 @@ fn a_code_with_no_sentence_is_said_in_a_sentence_that_says_so_with_its_code_and_
     let screen = retirecraft_ui::sentences::said(&raised, Some(""), Vec::new());
     assert_eq!(screen.sentence, said.sentence, "every place says it the same way");
     assert!(screen.details.contains(code), "{screen:?}");
+    // A code the catalogue has, whose tax year's label could not be read, is not said to have no description; and its
+    // message from ops, its code in words, is not taken for a sentence.
+    let known = "uk.scottish_bands_not_published";
+    let data = json!({ "from_tax_year": 2027 });
+    let raised = Raised { code: known, data: &data, account: None, context: &Context::default() };
+    let unfilled = retirecraft_ui::sentences::said(&raised, Some(&known.replace('_', " ")), Vec::new());
+    assert_ne!(unfilled.sentence, said.sentence, "not said to have no description: {unfilled:?}");
+    assert!(!unfilled.sentence.contains("scottish bands"), "the code in words is not a sentence: {unfilled:?}");
 }
