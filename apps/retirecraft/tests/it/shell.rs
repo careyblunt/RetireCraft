@@ -225,9 +225,16 @@ fn a_region_set_on_the_settings_screen_is_saved_and_used_and_the_language_is_lef
 }
 
 /// The window on Settings for a run whose environment chose `language` and `region`, over saved settings that follow
-/// the system.
-fn settings_run(language: &str, region: &str) -> (std::rc::Rc<std::cell::RefCell<App>>, Fixture) {
-    let (store, report) = open(false);
+/// the system, but for the language `saved_language` when one is given.
+fn settings_run(
+    language: &str,
+    region: &str,
+    saved_language: Option<&str>,
+) -> (std::rc::Rc<std::cell::RefCell<App>>, Fixture) {
+    let (mut store, report) = open(false);
+    if let Some(saved) = saved_language {
+        store.update(|prefs| prefs.general.language = saved.to_owned());
+    }
     let launch = Launch {
         view: View::Settings,
         language: Some(language.to_owned()),
@@ -245,7 +252,7 @@ fn settings_run(language: &str, region: &str) -> (std::rc::Rc<std::cell::RefCell
 #[test]
 fn a_run_that_chose_the_language_keeps_it_when_the_region_is_changed_and_says_where_it_came_from() {
     let _region = region_guard();
-    let (app, mut window) = settings_run("en-GB", "en-US");
+    let (app, mut window) = settings_run("en-GB", "en-US", None);
     let before = app.borrow().prefs().clone();
     let lang = retirecraft::i18n::lang();
     let shown = labels(&window);
@@ -268,5 +275,27 @@ fn a_run_that_chose_the_language_keeps_it_when_the_region_is_changed_and_says_wh
     assert_eq!(retirecraft::i18n::region(), craft::i18n::Region::from_tag("de-DE"), "the new region is in use");
     let shown = labels(&window);
     assert!(!shown.iter().any(|l| l.contains("RETIRECRAFT_REGION")), "the region is now the saved one: {shown:?}");
+    assert!(shown.iter().any(|l| l.contains("RETIRECRAFT_LANG")), "the language is still the run's: {shown:?}");
+}
+
+#[test]
+fn a_padded_saved_language_is_not_changed_when_only_the_region_is() {
+    let _region = region_guard();
+    // A hand-edited config.toml can pad the tag; the screen holds it as saved (#257).
+    let (app, mut window) = settings_run("en-US", "en-US", Some(" en-GB "));
+    let before = app.borrow().prefs().clone();
+    let lang = retirecraft::i18n::lang();
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Region") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    window.key(Key::A, Modifiers::COMMAND).type_text("de-DE").key(Key::Enter, Modifiers::NONE).idle(3);
+    let after = app.borrow().prefs().clone();
+    assert_ne!(after.general.region, before.general.region, "the region changed is saved");
+    assert_eq!(after.general.language, before.general.language, "the padded saved language is not written");
+    assert_eq!(retirecraft::i18n::lang(), lang, "the language the run chose stays in use");
+    let shown = labels(&window);
     assert!(shown.iter().any(|l| l.contains("RETIRECRAFT_LANG")), "the language is still the run's: {shown:?}");
 }

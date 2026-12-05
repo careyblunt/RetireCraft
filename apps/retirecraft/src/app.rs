@@ -216,27 +216,3 @@ pub fn run(launch: Launch) -> Result<(), String> {
         None => Ok(()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn changing_only_the_region_leaves_a_padded_saved_language_and_the_runs_language_alone() {
-        let (mut store, report) = crate::settings::open(false);
-        store.update(|prefs| prefs.general.language = " en-GB ".to_owned());
-        let launch = Launch { language: Some("en-US".to_owned()), ..Launch::default() };
-        let mut app = App::new(store, &report, &launch);
-        let saved = app.prefs().general.clone();
-        let (lang, run) = (app.lang, app.run.language.clone());
-        // What the screen hands back when only the region was changed: the saved language as it was shown, padded.
-        app.change(Preferences {
-            language: saved.language.clone(),
-            region: "de-DE".to_owned(),
-            theme: Theme::from_key(&app.prefs().appearance.mode),
-        });
-        assert_ne!(app.prefs().general.region, saved.region, "the region changed");
-        assert_eq!(app.prefs().general.language, saved.language, "the saved language is not rewritten");
-        assert_eq!((app.lang, &app.run.language), (lang, &run), "the run keeps the language its variable chose");
-    }
-}
