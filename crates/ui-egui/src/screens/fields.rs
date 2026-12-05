@@ -347,29 +347,63 @@ fn value_of<'a>(values: &'a Value, name: &str) -> Option<&'a Value> {
     values.get(name)
 }
 
-/// Whether a field's condition holds for `values`.
+/// Whether a field's condition holds for `values`, as the pack decides it: a condition on a field that has no value, or
+/// a value of another type than the one compared with, does not hold.
 fn shown(field: &FieldSpec, values: &Value) -> bool {
     let Some(condition) = &field.shown_when else { return true };
-    let value = value_of(values, &condition.field);
-    let wanted = match &condition.value {
-        FieldValue::Number(n) => json!(n),
-        FieldValue::Bool(b) => json!(b),
-        FieldValue::Choice(c) => json!(c),
+    let Some(value) = value_of(values, &condition.field) else { return false };
+    let ordering = match (&condition.value, value) {
+        (FieldValue::Number(want), Value::Number(n)) => n.as_f64().and_then(|n| n.partial_cmp(want)),
+        (FieldValue::Bool(want), Value::Bool(b)) => Some(b.cmp(want)),
+        (FieldValue::Choice(want), Value::String(s)) => Some(s.as_str().cmp(want.as_str())),
+        _ => None,
     };
+    let Some(ordering) = ordering else { return false };
     match condition.op {
-        CmpOp::Eq => value == Some(&wanted),
-        CmpOp::Ne => value != Some(&wanted),
-        op => match (value.and_then(Value::as_f64), wanted.as_f64()) {
-            (Some(a), Some(b)) => match op {
-                CmpOp::Lt => a < b,
-                CmpOp::Le => a <= b,
-                CmpOp::Gt => a > b,
-                CmpOp::Ge => a >= b,
-                CmpOp::Eq | CmpOp::Ne => true,
-            },
-            _ => true,
-        },
+        CmpOp::Eq => ordering.is_eq(),
+        CmpOp::Ne => ordering.is_ne(),
+        CmpOp::Lt => ordering.is_lt(),
+        CmpOp::Le => ordering.is_le(),
+        CmpOp::Gt => ordering.is_gt(),
+        CmpOp::Ge => ordering.is_ge(),
     }
+}
+
+/// The edits a form sends once `edits` are made to `values`: an edit to a field the other values no longer show is
+/// dropped, and a field they no longer show but that holds a value is emptied, so the pack is not sent a value for a
+/// field that does not apply (#219). Nothing edited sends nothing, so a value already held is left as it is until the
+/// form is next sent.
+fn settled(fields: &FieldSet, values: &Value, edits: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    if edits.is_empty() {
+        return edits;
+    }
+    let mut after = values.as_object().cloned().unwrap_or_default();
+    for (name, value) in &edits {
+        if value.is_null() {
+            after.remove(name);
+        } else {
+            after.insert(name.clone(), value.clone());
+        }
+    }
+    // Emptying one field can hide another whose condition is on it, so go on until nothing more is hidden.
+    let mut hidden = BTreeSet::new();
+    loop {
+        let shown_now = Value::Object(after.clone());
+        let newly: Vec<&FieldSpec> =
+            fields.fields.iter().filter(|f| !hidden.contains(&f.name) && !shown(f, &shown_now)).collect();
+        if newly.is_empty() {
+            break;
+        }
+        for field in newly {
+            after.remove(&field.name);
+            hidden.insert(field.name.clone());
+        }
+    }
+    let mut sent: Vec<(String, Value)> = edits.into_iter().filter(|(name, _)| !hidden.contains(name)).collect();
+    for name in hidden.into_iter().filter(|name| value_of(values, name).is_some()) {
+        sent.push((name, Value::Null));
+    }
+    sent
 }
 
 /// The values a new item's pack starts with: the first choice of each required choice field, and "no" for each
@@ -405,7 +439,8 @@ pub fn missing_required(fields: &FieldSet, values: &Value) -> Vec<String> {
 
 /// A form of a pack's fields over `values` (docs/07 §11.3): one control for each field its condition shows, with the
 /// pack's label, help and unit through the translation catalogue. Each field's committed edit comes back as its name
-/// and new value; an emptied optional field as `null`.
+/// and new value; an emptied optional field as `null`. When an edit hides a field that holds a value, the field comes
+/// back as `null` too, and an edit to a field no longer shown is left out (#219).
 pub fn pack_form(
     ui: &mut Ui,
     prefix: &str,
@@ -500,7 +535,7 @@ pub fn pack_form(
             }
         }
     }
-    edits
+    settled(fields, values, edits)
 }
 
 /// A calendar date in a pack's data, as the core writes one.
