@@ -12,6 +12,7 @@ use retirecraft_ops::{Session, edit, figures, history, project, sample, scenario
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::projection::read_what_if;
+use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
 use retirecraft_ui::sentences::Context;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, SessionStatus, read};
@@ -449,11 +450,57 @@ fn control_names(fixture: &Fixture) -> Vec<String> {
     .collect()
 }
 
+/// The shell with the sample open on `view`, drawn once the runs the view shows have landed, so the controls of their
+/// results are in the tree too. The simulated runs ask for few paths, so they are quick.
+fn landed_window(view: View) -> (Fixture, Rc<RefCell<Shell>>) {
+    let mut model = with_sample();
+    model.set_spending_settings(SpendingSettings { paths: Some(QUICK_PATHS), ..SpendingSettings::default() });
+    model.apply(Intent::Show(view));
+    let (mut fixture, shell) = window_of(model);
+    {
+        let model = &mut shell.borrow_mut().model;
+        match view {
+            View::Overview => {
+                if let Some(screen) = model.projection() {
+                    screen.set_paths(QUICK_PATHS);
+                    screen.wait();
+                }
+            }
+            View::Uncertainty => {
+                if let Some(screen) = model.uncertainty() {
+                    screen.set_paths(QUICK_PATHS);
+                    screen.wait();
+                }
+            }
+            View::CashFlow | View::TaxYear | View::Withdrawals => {
+                if let Some(run) = model.cash_flow() {
+                    run.wait();
+                }
+            }
+            View::Spending => {
+                if let Some(run) = model.spending() {
+                    run.wait();
+                }
+            }
+            _ => {}
+        }
+    }
+    fixture.idle(6);
+    (fixture, shell)
+}
+
+/// Few simulated paths, so the runs the shell tests wait for are quick.
+const QUICK_PATHS: u32 = 40;
+
 #[test]
 fn no_two_controls_share_a_name_on_any_built_view_rail_and_tabs_included() {
     for destination in Destination::ALL {
         for view in destination.views().iter().copied().filter(|view| view.built()) {
-            let (window, _shell) = window(view);
+            let (window, _shell) = landed_window(view);
+            if matches!(view, View::Overview | View::Uncertainty | View::CashFlow) {
+                let charts = window.tree().with_role(Role::Node(AccessRole::Image)).len();
+                assert!(charts > 0, "{view:?} is read with its results drawn");
+            }
             let mut names = control_names(&window);
             assert!(names.contains(&destination.title().to_owned()), "the rail names {destination:?}: {names:?}");
             // "Pick a date" is the name craft's date picker gives its calendar button whatever its field is; that is

@@ -507,3 +507,34 @@ fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
     assert!(focused_name(&window).starts_with("Add an expense"), "after Remove: {}", focused_name(&window));
     Ok(())
 }
+
+#[test]
+fn with_no_expense_and_the_add_form_open_f6_still_reaches_the_content() -> Got<()> {
+    let (_dir, mut window, shell) = spending_window()?;
+    {
+        let mut shell = shell.borrow_mut();
+        let mut model = screen(&mut shell.model);
+        let ids: Vec<String> = model.expenses().iter().map(|s| s.id.clone()).collect();
+        for id in ids {
+            model.apply(&mut shell.model, SpendingIntent::AskRemove(id));
+            model.apply(&mut shell.model, SpendingIntent::ConfirmRemove);
+        }
+        model.refresh(&shell.model);
+        assert!(model.expenses().is_empty(), "every expense is removed");
+    }
+    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    window.idle(4);
+    let reached = tab_to(&mut window, "Add an expense");
+    assert!(focused_name(&window).starts_with("Add an expense"), "Tab reaches Add an expense: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add an expense").is_none(), "the form takes the add button's place");
+    // From the form, F6 goes round the regions (status bar, rail, top bar) and back to the content, not past it.
+    let mut reached = Vec::new();
+    for _ in 0..4 {
+        window.key(Key::F6, Modifiers::NONE).idle(2);
+        reached.push(focused_name(&window));
+    }
+    assert!(reached[1].starts_with("Households") && reached[2].starts_with("Scenario"), "F6 order {reached:?}");
+    assert!(reached[3].starts_with("Name"), "F6 lands on the form's first field: {reached:?}");
+    Ok(())
+}
