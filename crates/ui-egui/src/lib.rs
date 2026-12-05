@@ -9,6 +9,7 @@ pub mod overview;
 pub mod packs;
 pub(crate) mod pass;
 pub mod projection;
+pub(crate) mod run_guard;
 pub mod screens;
 pub mod sentences;
 pub mod shell;

@@ -16,6 +16,7 @@ use crate::i18n::{tr, trf, trn};
 use crate::overview::{self, Gauge};
 use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
+use crate::run_guard::CancelOnDrop;
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
 use craft::theme::TypeRole;
@@ -38,7 +39,6 @@ use retirecraft_ops::project::{
 use retirecraft_ops::{OpError, Session, households};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 
@@ -357,7 +357,7 @@ fn spread_rows(output: &Output, bands: &[BandOut], retirement: Option<&str>) -> 
 /// A run on its own thread.
 struct Job {
     handle: JoinHandle<Result<Landed, OpError>>,
-    control: Arc<RunControl>,
+    control: CancelOnDrop<RunControl>,
     paths: u32,
 }
 
@@ -567,8 +567,8 @@ impl UncertaintyScreen {
             seed: None,
         };
         let paths = self.paths.unwrap_or(DEFAULT_PATHS);
-        let control = Arc::new(RunControl::default());
-        let (session, shared, edits) = (self.session.clone(), control.clone(), self.edits.clone());
+        let control = CancelOnDrop::new(RunControl::default());
+        let (session, shared, edits) = (self.session.clone(), control.share(), self.edits.clone());
         let handle = std::thread::spawn(move || run(&session, &args, edits.as_deref(), &shared));
         self.job = Some(Job { handle, control, paths });
     }

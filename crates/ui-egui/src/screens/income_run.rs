@@ -11,6 +11,7 @@
 use super::common::Reading;
 use crate::i18n::tr;
 use crate::projection::Failure;
+use crate::run_guard::CancelOnDrop;
 use crate::shell::results::{OpWarningOut, read};
 use crate::shell::warnings::ShellWarning;
 use retirecraft_ops::analysis::EXPLAIN_PURCHASES;
@@ -18,7 +19,6 @@ use retirecraft_ops::project::{Named, RunControl};
 use retirecraft_ops::{OpError, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 
@@ -83,7 +83,7 @@ struct PurchasesArgs<'a> {
 /// A run on its own thread.
 struct Job {
     handle: JoinHandle<Result<PurchasesOut, OpError>>,
-    control: Arc<RunControl>,
+    control: CancelOnDrop<RunControl>,
 }
 
 /// The purchases' run and what it last gave.
@@ -123,8 +123,8 @@ impl PurchasesRun {
             }
         };
         let (household, scenario) = (self.household.clone(), self.scenario.clone());
-        let control = Arc::new(RunControl::default());
-        let shared = control.clone();
+        let control = CancelOnDrop::new(RunControl::default());
+        let shared = control.share();
         let handle = std::thread::spawn(move || run(&reading.session, &household, &scenario, &shared));
         self.job = Some(Job { handle, control });
     }

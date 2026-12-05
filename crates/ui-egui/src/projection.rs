@@ -13,6 +13,7 @@
 use crate::i18n::{tr, tr_text, trf};
 use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
+use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{holds, settled_by};
 use crate::shell::results::{OpWarningOut, read};
@@ -35,7 +36,6 @@ use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -90,7 +90,7 @@ type Edits = Option<Vec<Value>>;
 /// A run of `project` on its own thread.
 struct Job {
     handle: JoinHandle<Result<Output, OpError>>,
-    control: Arc<RunControl>,
+    control: CancelOnDrop<RunControl>,
     /// The paths it runs, for its progress.
     paths: u32,
     /// Whether its result is announced when it lands: a run an edit started, not the first.
@@ -419,8 +419,8 @@ impl ProjectionScreen {
         }
         let args = Args { method: Some(Method::MonteCarlo), paths: self.paths, ..args };
         let paths = args.paths.unwrap_or(DEFAULT_PATHS);
-        let control = Arc::new(RunControl::default());
-        let (session, shared) = (self.session.clone(), control.clone());
+        let control = CancelOnDrop::new(RunControl::default());
+        let (session, shared) = (self.session.clone(), control.share());
         let handle = std::thread::spawn(move || call(&session, &args, edits.as_deref(), Some(&shared)));
         self.job = Some(Job { handle, control, paths, announce, what_if });
     }
@@ -831,4 +831,37 @@ pub fn figures_and_disclaimer(ui: &mut Ui, figures: &FiguresOut, disclaimer: &Te
         Text::new(tr("Some of these figures were changed by you.")).show(ui);
     }
     Text::new(disclaimer_text(disclaimer)).shade(Shade::Muted).show(ui);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ProjectionScreen;
+    use retirecraft_ops::project::MAX_PATHS;
+    use retirecraft_ops::{Session, sample};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    /// A screen dropped with its run going asks the run to stop, and the run's thread lets go of it, so no thread keeps
+    /// working for a screen that is gone (#283). The private job is reached here, for nothing outside shows a run's
+    /// control.
+    #[test]
+    fn a_screen_dropped_with_its_run_going_cancels_the_run_and_its_thread_ends() {
+        let session = Session::without_store();
+        session.hold(sample::household().unwrap()).unwrap();
+        let mut screen = ProjectionScreen::new(session, sample::ID, sample::SCENARIO);
+        screen.set_paths(MAX_PATHS);
+        let control = screen.job.as_ref().map(|job| job.control.share()).unwrap();
+        assert!(!control.cancel.load(Ordering::Relaxed), "the run is not cancelled before the screen goes");
+
+        drop(screen);
+
+        assert!(control.cancel.load(Ordering::Relaxed), "dropping the screen cancels its run");
+        // The thread drops its share of the control as it ends; only this test's is left then. The wait is bounded.
+        let start = Instant::now();
+        while Arc::strong_count(&control) > 1 && start.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(Arc::strong_count(&control), 1, "the run's thread ends once cancelled");
+    }
 }

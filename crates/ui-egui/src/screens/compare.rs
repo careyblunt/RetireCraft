@@ -13,6 +13,7 @@ use super::common::{Reading, Replayed};
 use super::data::HouseholdData;
 use crate::i18n::{tr, trf, trn};
 use crate::projection::Failure;
+use crate::run_guard::CancelOnDrop;
 use crate::shell::results::{OpWarningOut, read};
 use crate::shell::warnings::ShellWarning;
 use retirecraft_ops::analysis::COMPARE;
@@ -21,7 +22,6 @@ use retirecraft_ops::{OpError, Session};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 
@@ -147,7 +147,7 @@ pub struct Landed {
 /// A run on its own thread.
 struct Job {
     handle: JoinHandle<Result<Landed, OpError>>,
-    control: Arc<RunControl>,
+    control: CancelOnDrop<RunControl>,
     /// How many paths it runs in all; none for the single path alone.
     total: u32,
 }
@@ -185,8 +185,8 @@ impl CompareRun {
             }
         };
         let household = self.household.clone();
-        let control = Arc::new(RunControl::default());
-        let shared = control.clone();
+        let control = CancelOnDrop::new(RunControl::default());
+        let shared = control.share();
         let count = u32::try_from(ask.scenarios.len()).unwrap_or(u32::MAX);
         let total = if ask.paths { count.saturating_mul(retirecraft_ops::project::DEFAULT_PATHS) } else { 0 };
         let handle = std::thread::spawn(move || {
