@@ -361,6 +361,37 @@ fn depletion_emits_warning_and_balances_stay_nonnegative() {
     }
 }
 
+#[test]
+fn a_stream_that_ends_before_it_starts_warns_and_pays_nothing() {
+    // #208: p1 dies at 63, so a pension from age 70 until death ends before it starts.
+    let mut plan = micro_plan();
+    plan.streams.push(flow(
+        "late_pension",
+        Some("p1"),
+        StreamDirection::Income,
+        20_000.0,
+        StreamBoundary::AtAge(Who::Person("p1".into()), 70),
+        StreamBoundary::AtDeath("p1".into()),
+        Character::DefinedBenefit,
+    ));
+    let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
+    let named: Vec<&str> = projection
+        .warnings
+        .iter()
+        .filter(|w| w.code == "stream_ends_before_start")
+        .filter_map(|w| w.data["stream"].as_str())
+        .collect();
+    assert_eq!(named, ["late_pension"]);
+    let paid: f64 = projection.periods.iter().filter_map(|s| s.income_by_stream.get("late_pension")).sum();
+    assert!(paid == 0.0, "the reversed stream paid {paid}");
+    // Ending after it starts, it is not reversed, though the plan ends before either date.
+    if let Some(late) = plan.streams.iter_mut().find(|s| s.id == "late_pension") {
+        late.end = StreamBoundary::Date(ym(2060, 1));
+    }
+    let later = run(&FlatPack::new(), &plan).expect("the plan runs");
+    assert!(!codes(&later).contains(&"stream_ends_before_start"), "{:?}", codes(&later));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Grid shapes and deaths
 // ---------------------------------------------------------------------------------------------

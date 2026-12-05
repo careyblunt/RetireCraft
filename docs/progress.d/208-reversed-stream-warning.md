@@ -1,0 +1,1 @@
+- **A stream that ends before it starts now warns (#208).** `prepare_run` raises `stream_ends_before_start`, naming the stream, when a plan stream's end resolves before its start (an anchor such as a death before the start age, or two fixed months the wrong way round), as events already do; the stream still pays nothing. The warnings catalogue has its sentence.
