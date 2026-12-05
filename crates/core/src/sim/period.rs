@@ -36,7 +36,7 @@ use crate::solve::{DrawAccount, Settlement, add_parts};
 use crate::spending::GuardState;
 use crate::time::YearMonth;
 
-use super::projection::{OneTimeInfo, PeriodSnapshot, Projection, StreamInfo};
+use super::projection::{AnnuityPurchaseInfo, OneTimeInfo, PeriodSnapshot, Projection, StreamInfo};
 use super::{
     ItemKind, PreparedRun, ResolvedStream, after_death, grown, issue_warning, opening_state, push_warning, rate_for,
     survivor, warning,
@@ -55,6 +55,7 @@ struct PathState {
     /// Keys of warnings reported once per run.
     reported: BTreeSet<String>,
     one_time: Vec<OneTimeInfo>,
+    annuity_purchases: Vec<AnnuityPurchaseInfo>,
     lines: Vec<StreamInfo>,
     /// What the spending rule remembers on this path (§7.9).
     guard: GuardState,
@@ -240,6 +241,7 @@ pub(crate) fn run_path(run: &PreparedRun, returns: &dyn ReturnModel, path: u64) 
         warnings: run.warnings.clone(),
         reported: BTreeSet::new(),
         one_time: Vec::new(),
+        annuity_purchases: Vec::new(),
         lines: run.lines.clone(),
         guard: GuardState::default(),
     };
@@ -256,6 +258,7 @@ pub(crate) fn run_path(run: &PreparedRun, returns: &dyn ReturnModel, path: u64) 
         warnings: st.warnings,
         streams: st.lines,
         one_time: st.one_time,
+        annuity_purchases: st.annuity_purchases,
     }
 }
 
@@ -973,11 +976,28 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
         let owner = source.owner.clone();
         let premium = funding.premium.max(0.0).min(amount);
         let cash = funding.tax_free_cash.max(0.0).min((amount - premium).max(0.0));
+        // The owner's yearly income: the stream pays it and the purchase's record reports it, from this one value.
+        let annual = premium * a.rate;
         if let Some(s) = st.accounts.get_mut(i) {
-            debit(s, premium);
+            let pot_before = s.balance;
+            let bought = debit(s, premium);
             let taken = debit(s, cash);
             acc.withdrawn(&a.from, taken);
             acc.forced += taken;
+            // A purchase that used nothing is not recorded, as one whose amount came to nothing is not.
+            if bought + taken > 0.0 {
+                st.annuity_purchases.push(AnnuityPurchaseInfo {
+                    index: *index,
+                    account: a.from.clone(),
+                    month: *when,
+                    period: p.index,
+                    pot_before,
+                    premium: bought,
+                    tax_free_cash: taken,
+                    pot_after: s.balance,
+                    annual_income: annual,
+                });
+            }
         }
         let start = when.add_months(1);
         let death = after_death(run, &owner).unwrap_or(run.timeline.end);
@@ -1009,7 +1029,6 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
             growth_from: start,
             continues: None,
         };
-        let annual = premium * a.rate;
         let mut bought = vec![make(id.clone(), Some(owner.clone()), annual, start, death)];
         if guarantee > death {
             let heir = a.survivor.as_ref().map(|(p, _)| p.clone());

@@ -12,7 +12,9 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{Boundary, FieldType, Kinds, TimelineResult};
-use retirecraft_ui::screens::income::{EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem};
+use retirecraft_ui::screens::income::{
+    EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome,
+};
 use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
@@ -530,6 +532,108 @@ fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one
     let person = model.people().first().expect("a person");
     let written = person.pack.get(money.name.as_str()).and_then(serde_json::Value::as_f64);
     assert_eq!(written, Some(1500.0), "{}", person.pack);
+}
+
+/// The shell over the England sample with half of a pension's pot used to buy an annuity, added through the screen's
+/// model, which then shows it.
+fn with_a_purchase() -> Got<(tempfile::TempDir, ShellModel, IncomeModel)> {
+    with_a_purchase_from(|_| None)
+}
+
+/// As [`with_a_purchase`], with the purchase made from the account `from` picks, if it picks one, in place of the
+/// form's first pension.
+fn with_a_purchase_from(
+    from: impl Fn(&IncomeModel) -> Option<String>,
+) -> Got<(tempfile::TempDir, ShellModel, IncomeModel)> {
+    let (dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, IncomeIntent::OpenAddAnnuity);
+    let Some(NewItem::Annuity(mut draft)) = model.new_item().cloned() else {
+        return Err("the annuity form opens".into());
+    };
+    if let Some(account) = from(&model) {
+        draft.from = Some(account);
+    }
+    draft.amount = Some(0.5);
+    draft.rate = Some(0.06);
+    draft.escalation = EscalationKind::Level;
+    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft)));
+    model.apply(&mut shell, IncomeIntent::Add);
+    if let Some(problem) = model.problem() {
+        return Err(problem.to_owned().into());
+    }
+    model.refresh(&mut shell);
+    Ok((dir, shell, model))
+}
+
+#[test]
+fn a_purchase_s_pot_before_and_after_and_the_income_it_buys_come_from_the_projection() -> Got<()> {
+    let (_dir, mut shell, model) = with_a_purchase()?;
+    let (index, _) = model.selected_annuity().ok_or("the purchase is shown")?;
+    assert_eq!(model.purchase_outcome(index, shell.purchases_run()), PurchaseOutcome::Waiting, "nothing ran yet");
+    let run = shell.purchases().ok_or("a run for the scenario")?;
+    run.wait();
+    let landed = run.landed().cloned().ok_or("explain_purchases reads as PurchasesOut")?;
+    assert!(!landed.real, "nominal");
+    assert_eq!(landed.purchases.len(), model.annuities().len(), "one row per purchase: {landed:?}");
+    let PurchaseOutcome::Made(row) = model.purchase_outcome(index, shell.purchases_run()) else {
+        return Err(format!("{:?}", model.purchase_outcome(index, shell.purchases_run())).into());
+    };
+    assert_eq!(row.money, "nominal");
+    assert!((row.pot_before - row.used - row.pot_after).abs() <= 0.02, "{row:?}");
+    assert!(row.used > 0.0 && row.income_per_year > 0.0, "{row:?}");
+    let lines = model.purchase_lines(&row);
+    assert!(lines.iter().any(|l| l.contains("nominal")), "the money is named: {lines:?}");
+    Ok(())
+}
+
+#[test]
+fn the_income_screen_shows_what_the_purchase_did_once_the_run_lands() -> Got<()> {
+    let (_dir, shell, model) = with_a_purchase()?;
+    let mut screen = IncomeScreen::default();
+    screen.model = model;
+    let mut window = measured_window(shell, move |ui, shell| {
+        shell.poll();
+        screen.show(ui, shell);
+    });
+    let shown = |window: &Fixture| shown_text(window).iter().any(|t| t.starts_with("Pot before the purchase"));
+    for _ in 0..500 {
+        if shown(&window) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        window.idle(1);
+    }
+    let texts = shown_text(&window);
+    for start in ["Pot before the purchase", "Used:", "Pot after the purchase", "Income it buys"] {
+        assert!(texts.iter().any(|t| t.starts_with(start)), "{start} is shown: {texts:?}");
+    }
+    assert!(texts.iter().any(|t| t.contains("(nominal)")), "the money is named: {texts:?}");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
+/// A purchase made on Income that the pack refuses is named in the warnings once the purchases' run lands, though the
+/// projection's own run, which only Overview starts, has not run since the edit (C8).
+#[test]
+fn a_refused_purchase_s_warning_is_stored_by_the_purchases_run_with_no_overview_run() -> Got<()> {
+    let refused = "annuity_source_not_allowed";
+    let (_dir, mut shell, model) = with_a_purchase_from(|model| {
+        let pensions: Vec<&str> = model.pension_accounts().iter().map(|a| a.id.as_str()).collect();
+        model.accounts().iter().find(|a| !pensions.contains(&a.id.as_str())).map(|a| a.id.clone())
+    })?;
+    let codes = |shell: &ShellModel| -> Vec<String> {
+        let groups = shell.current_warnings().unwrap_or_default();
+        groups.iter().flat_map(|(_, warnings)| warnings.iter().map(|w| w.code.clone())).collect()
+    };
+    assert!(!codes(&shell).iter().any(|c| c == refused), "not before the run: {:?}", codes(&shell));
+    shell.purchases().ok_or("a run for the scenario")?.wait();
+    shell.poll();
+    let (index, _) = model.selected_annuity().ok_or("the purchase is shown")?;
+    assert_eq!(model.purchase_outcome(index, shell.purchases_run()), PurchaseOutcome::NotMade);
+    assert!(codes(&shell).iter().any(|c| c == refused), "{:?}", codes(&shell));
+    assert!(shell.warning_count().unwrap_or_default() > 0, "and the count has it");
+    Ok(())
 }
 
 #[test]

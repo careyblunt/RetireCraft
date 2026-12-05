@@ -107,8 +107,8 @@ fn a_derived_figure_says_it_is_worked_out_and_scheduled_years_use_the_packs_name
     for figure in &locked {
         assert!(!figure.source.contains("revision"), "{} is not vouched for as built in: {figure:?}", figure.label);
     }
-    // Once one of the figures it is worked out from is changed, the value shown is no longer what runs use (#255):
-    // its row says so.
+    // Once one of the figures it is worked out from is changed, the value shown is worked out again from the change,
+    // and its row still says where it comes from.
     let (derived, input) = model
         .figures()
         .and_then(|f| {
@@ -123,7 +123,9 @@ fn a_derived_figure_says_it_is_worked_out_and_scheduled_years_use_the_packs_name
     model.apply(&mut shell, FiguresIntent::SetValue { figure: input.clone(), value: value + 1000.0 });
     model.refresh(&mut shell);
     let after = row(&model, &derived)?;
-    assert!(after.source.starts_with(&before.source) && after.source.len() > before.source.len(), "{after:?}");
+    assert_ne!(after.number, before.number, "{after:?}");
+    assert_ne!(after.value, before.value, "{after:?}");
+    assert_eq!(after.source, before.source, "{after:?}");
     let years = model.years();
     for row in model.scheduled() {
         let known = years.iter().find(|(y, _)| *y == row.from);

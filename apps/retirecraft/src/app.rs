@@ -120,16 +120,16 @@ impl App {
     /// Saves each setting the Settings screen changed, and only those, and puts it in use from the next frame, in place
     /// of what a variable chose for the run. A setting the user did not change is neither written nor put in use, so a
     /// run's own choice of it stays. Each is set on its own: the language never sets the region, nor the region the
-    /// language (docs/07 §12.1, R15).
+    /// language (docs/07 §12.1, R15). Both sides are compared trimmed: the screen holds a hand-padded saved value as it is.
     fn change(&mut self, changed: Preferences) {
         let before = self.store.get().clone();
-        if !changed.language.eq_ignore_ascii_case(before.general.language.trim()) {
+        if !changed.language.trim().eq_ignore_ascii_case(before.general.language.trim()) {
             self.store.update(|prefs| prefs.general.language.clone_from(&changed.language));
             self.lang = language_of(&changed.language);
             set_lang(self.lang);
             self.run.language = None;
         }
-        if !changed.region.eq_ignore_ascii_case(before.general.region.trim()) {
+        if !changed.region.trim().eq_ignore_ascii_case(before.general.region.trim()) {
             self.store.update(|prefs| prefs.general.region.clone_from(&changed.region));
             set_region(&Region::from_setting(&changed.region));
             self.run.region = None;

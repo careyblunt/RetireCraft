@@ -361,6 +361,37 @@ fn depletion_emits_warning_and_balances_stay_nonnegative() {
     }
 }
 
+#[test]
+fn a_stream_that_ends_before_it_starts_warns_and_pays_nothing() {
+    // #208: p1 dies at 63, so a pension from age 70 until death ends before it starts.
+    let mut plan = micro_plan();
+    plan.streams.push(flow(
+        "late_pension",
+        Some("p1"),
+        StreamDirection::Income,
+        20_000.0,
+        StreamBoundary::AtAge(Who::Person("p1".into()), 70),
+        StreamBoundary::AtDeath("p1".into()),
+        Character::DefinedBenefit,
+    ));
+    let projection = run(&FlatPack::new(), &plan).expect("the plan runs");
+    let named: Vec<&str> = projection
+        .warnings
+        .iter()
+        .filter(|w| w.code == "stream_ends_before_start")
+        .filter_map(|w| w.data["stream"].as_str())
+        .collect();
+    assert_eq!(named, ["late_pension"]);
+    let paid: f64 = projection.periods.iter().filter_map(|s| s.income_by_stream.get("late_pension")).sum();
+    assert!(paid == 0.0, "the reversed stream paid {paid}");
+    // Ending after it starts, it is not reversed, though the plan ends before either date.
+    if let Some(late) = plan.streams.iter_mut().find(|s| s.id == "late_pension") {
+        late.end = StreamBoundary::Date(ym(2060, 1));
+    }
+    let later = run(&FlatPack::new(), &plan).expect("the plan runs");
+    assert!(!codes(&later).contains(&"stream_ends_before_start"), "{:?}", codes(&later));
+}
+
 // ---------------------------------------------------------------------------------------------
 // Grid shapes and deaths
 // ---------------------------------------------------------------------------------------------
@@ -1493,6 +1524,67 @@ fn hostile_annuity_values_are_refused_without_a_panic() {
             assert!(s.balances.values().all(|b| b.is_finite()), "{label}: {:?}", s.balances);
         }
     }
+}
+
+/// Each purchase the run makes is recorded, and its pot after is its pot before less what it used:
+/// the premium and the tax-free cash taken with it (#203). A purchase used something buys income.
+#[test]
+fn a_recorded_purchase_takes_what_it_used_from_its_pot_and_buys_income() {
+    for (premium, cash) in [(1.0, 0.0), (0.75, 0.25)] {
+        for amount in [AnnuityAmount::Share(1.0), AnnuityAmount::Share(0.4), AnnuityAmount::Fixed(30_000.0)] {
+            let label = format!("premium {premium}, cash {cash}, amount {amount:?}");
+            let plan = annuity_plan(amount);
+            let projection = run(&annuities_from_pretax(premium, cash), &plan).expect("the plan runs");
+            assert_eq!(projection.annuity_purchases.len(), plan.annuities.len(), "{label}: one row per purchase");
+            for a in &projection.annuity_purchases {
+                let used = a.premium + a.tax_free_cash;
+                assert!(used > 0.0, "{label}: {a:?}");
+                assert!((a.pot_before - used - a.pot_after).abs() < 1e-6, "{label}: {a:?}");
+                assert!(a.pot_after < a.pot_before, "{label}: {a:?}");
+                assert!(a.annual_income > 0.0, "{label}: {a:?}");
+                assert!(a.tax_free_cash <= used, "{label}: {a:?}");
+            }
+        }
+    }
+}
+
+/// A purchase that is refused, or whose amount comes to nothing, is not recorded; its warning or
+/// its silence says so (#203).
+#[test]
+fn a_refused_or_empty_purchase_is_not_recorded() {
+    // No knobs: the ledger allows no annuity source, so the pension can't buy one.
+    let refused = run(&with_knobs(Knobs::default()), &annuity_plan(AnnuityAmount::Share(1.0))).expect("the plan runs");
+    assert!(codes(&refused).contains(&"annuity_source_not_allowed"), "{:?}", codes(&refused));
+    assert!(refused.annuity_purchases.is_empty(), "{:?}", refused.annuity_purchases);
+
+    let empty = run(&annuities_from_pretax(1.0, 0.0), &annuity_plan(AnnuityAmount::Fixed(0.0))).expect("the plan runs");
+    assert!(empty.annuity_purchases.is_empty(), "{:?}", empty.annuity_purchases);
+
+    let hostile =
+        run(&annuities_from_pretax(f64::NAN, 0.0), &annuity_plan(AnnuityAmount::Share(1.0))).expect("the plan runs");
+    assert!(hostile.annuity_purchases.is_empty(), "{:?}", hostile.annuity_purchases);
+}
+
+/// A back-test cohort keeps only the purchases made in the years its history covers, as it keeps
+/// only those years' periods (#203): one bought after them is not reported as made.
+#[test]
+fn a_cohort_keeps_only_the_purchases_in_the_years_it_covers() {
+    use retirecraft_core::historical::{HistoricalYear, History, backtest_cohort};
+    let mut plan = annuity_plan(AnnuityAmount::Share(1.0));
+    plan.annuities[0].when = StreamBoundary::Date(ym(2027, 3));
+    let pack = annuities_from_pretax(1.0, 0.0);
+    let cohort = |years: i32| {
+        let flat = (2000..2000 + years).map(|year| HistoricalYear { year, stocks: 0.0, bonds: 0.0, inflation: 0.0 });
+        let history = History::new("a test file", flat.collect()).expect("a valid series");
+        backtest_cohort(&plan, &pack, &figures(&pack), &history, StrategyRates::default(), 2000)
+            .expect("runs")
+            .expect("2000 is in the history")
+    };
+    let whole = cohort(10);
+    assert!(!whole.projection.annuity_purchases.is_empty(), "the purchase is made in a covered year");
+    let short = cohort(1);
+    assert_eq!(short.projection.periods.len(), 1);
+    assert!(short.projection.annuity_purchases.is_empty(), "{:?}", short.projection.annuity_purchases);
 }
 
 fn cash_and(plan: &mut Plan) {

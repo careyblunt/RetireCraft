@@ -12,7 +12,7 @@
 
 use super::common::{Outcome, PendingRemoval, Stamp, commit, shell_warning, stamp, warning_text};
 use super::data::{WarningItem, args};
-use crate::format::{DateOut, date_text, decimal, money, rate_full};
+use crate::format::{DateOut, date_text, decimal, money, month_text, rate_full};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::Context;
 use crate::shell::ShellModel;
@@ -543,37 +543,25 @@ impl FiguresModel {
                 let info = self.info(id);
                 let unit = info.map(|i| i.unit);
                 let edited = changes.is_some_and(|c| c.contains_key(id));
-                // A figure the pack works out from others, those others' labels, and whether the user changed any of
-                // them in this year.
+                // A figure the pack works out from others, by those others' labels.
                 let derived = match info.map(|i| &i.indexing) {
-                    Some(IndexingOut::Derived { from }) => Some((
-                        from.iter().map(|f| labels(f)).collect::<Vec<_>>().join(", "),
-                        from.iter().any(|f| changes.is_some_and(|c| c.contains_key(f))),
-                    )),
+                    Some(IndexingOut::Derived { from }) => {
+                        Some(from.iter().map(|f| labels(f)).collect::<Vec<_>>().join(", "))
+                    }
                     _ => None,
                 };
-                let source = match (edited, built_in.and_then(|b| b.get(id)), year.revision) {
+                let source = match (edited, built_in.and_then(|b| b.get(id)), year.revision, &derived) {
                     // A figure the pack works out from others: the screen says so rather than vouch for the value as
-                    // built in. Until #255, `effective` keeps its built-in value after one of those others is changed,
-                    // so then the screen says that the value shown is the built-in one, which runs do not use.
-                    (false, _, _) if derived.is_some() => match &derived {
-                        Some((from, true)) => trf(
-                            "Worked out from {figures}. The value shown is the built-in one; projections work it out from your changes.",
-                            &[("figures", from)],
-                        ),
-                        _ => trf(
-                            "Worked out from {figures}",
-                            &[("figures", &derived.as_ref().map(|(f, _)| f.clone()).unwrap_or_default())],
-                        ),
-                    },
-                    (true, Some(built), _) => {
+                    // built in. `effective` holds the value worked out from the user's changes, so it is the one shown.
+                    (false, _, _, Some(from)) => trf("Worked out from {figures}", &[("figures", from)]),
+                    (true, Some(built), _, _) => {
                         trf("Your change; built in: {value}", &[("value", &self.written(built, unit))])
                     }
-                    (true, None, _) => tr("Your change").to_owned(),
-                    (false, _, Some(revision)) => {
+                    (true, None, _, _) => tr("Your change").to_owned(),
+                    (false, _, Some(revision), _) => {
                         trf("Built in, revision {revision}", &[("revision", &revision.to_string())])
                     }
-                    (false, _, None) => tr("Built in").to_owned(),
+                    (false, _, None, _) => tr("Built in").to_owned(),
                 };
                 let locked = locked_text(info, value.is_number(), &labels);
                 FigureRow {
@@ -646,7 +634,7 @@ impl FiguresModel {
                     ScheduledValue::Amount(n) => number_text(*n, unit.or(Some(Unit::Money)), &self.currency),
                     ScheduledValue::Rate(n) => number_text(*n, unit.or(Some(Unit::Rate)), &self.currency),
                     ScheduledValue::Age { years, months } => age_text(*years, *months),
-                    ScheduledValue::Date(month) => month.iso(),
+                    ScheduledValue::Date(month) => month_text(*month),
                 };
                 ScheduledRow {
                     label: self.label(&change.figure),

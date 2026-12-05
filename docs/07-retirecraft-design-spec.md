@@ -887,6 +887,16 @@ pub struct Projection {
     pub periods: Vec<PeriodSnapshot>,   // ported fields + tax_lines + margins + fees + shortfall + pack state view + property + liabilities + events active
     pub warnings: Vec<Warning>,
     pub streams: Vec<StreamInfo>, pub one_time: Vec<OneTimeInfo>,
+    pub annuity_purchases: Vec<AnnuityPurchaseInfo>, // each purchase made, in order (§7.11, #203)
+}
+
+pub struct AnnuityPurchaseInfo {
+    pub index: usize,          // its place in Plan::annuities
+    pub account: AccountId, pub month: YearMonth, pub period: usize,
+    pub pot_before: f64,       // the account just before the purchase, nominal
+    pub premium: f64, pub tax_free_cash: f64, // used = premium + tax_free_cash
+    pub pot_after: f64,        // the account just after it
+    pub annual_income: f64,    // the owner's first-year income, premium × rate; no survivor or guarantee stream
 }
 ```
 
@@ -998,6 +1008,7 @@ These are choices, and each is user-visible. They are listed on the limitations 
   2. The premium leaves the account.
   3. A `DefinedBenefit`-style stream with `Character::Annuity` starts the next month. It pays `premium × rate` a year, escalates as chosen, continues to the survivor at the chosen share, and pays through the guarantee period.
   4. The pack taxes the income through `characterise`. For both the UK and the US (a pre-tax pension source) it is ordinary or pension income.
+  5. The run records the purchase in `Projection::annuity_purchases` (§7.3): the pot before and after, the premium, the tax-free cash and the owner's first-year income, all nominal. A purchase that is refused (its warning says why) or whose amount comes to nothing (with no warning) has no record (#203).
 - **Not at 1.0:** annuities bought with taxable money (the US exclusion ratio and the UK purchased-life annuity capital element), annuity pricing, enhanced-annuity underwriting, and annuities that are not for life. An annuity in payment before the plan starts is an ordinary `DefinedBenefit` stream, as now.
 - **Monte Carlo:** the income is fixed by the event, and only the pot is exposed to returns. That is the point of the comparison: a scenario with an annuity against one without shows the trade between guaranteed income and pot left over, in success rate and in balance at death.
 - **Packs:** UK sources are DC pensions and SIPPs (crystallisation is tracked, so it counts toward MPAA rules where they apply). US sources are traditional IRA and 401(k)-type accounts (a qualified annuity, whose payments count toward required withdrawals; this simplification is listed).
@@ -1084,7 +1095,7 @@ This is the mechanism behind P5.
 | Accounts | `list_kinds` (from the pack, with field schema), `add_account`, `update_account`, `remove_account`, `record_balance` (one observation), `list_balances` |
 | Entitlements | `add_entitlement`, `update_entitlement`, `remove_entitlement` |
 | Scenarios | `list_scenarios`, `create_scenario`, `clone_scenario`, `rename_scenario`, `delete_scenario`, `set_policy` (person, account or entitlement policy), `add_stream`, `update_stream`, `remove_stream`, `set_assumptions`, `set_drawdown`, `list_targets`, `set_conversions`, `list_conversion_pairs`, `set_spending_rule`, `set_stress`, `set_annuity_purchases`, `set_moves` |
-| Projection | `project` (summary and per-period table, real or nominal), `explain_year` (tax lines, withdrawals, warnings for one tax year), `monte_carlo` (rate, percentiles, diagnostics; `paths` and `seed`), `backtest` (needs a history file), `compare` (several scenarios, key results side by side, including lifetime tax and conversion totals), `what_if` (a projection after a list of edits applied to a copy, nothing saved; a stress test is a named list of edits, kept in the UI or the CLI), `sustainable_spending` (§7.10; `rate`, `band`, `scope`, `paths`) |
+| Projection | `project` (summary and per-period table, real or nominal), `explain_year` (tax lines, withdrawals, warnings for one tax year), `explain_purchases` (each annuity purchase's pot before and after and the income it buys), `monte_carlo` (rate, percentiles, diagnostics; `paths` and `seed`), `backtest` (needs a history file), `compare` (several scenarios, key results side by side, including lifetime tax and conversion totals), `what_if` (a projection after a list of edits applied to a copy, nothing saved; a stress test is a named list of edits, kept in the UI or the CLI), `sustainable_spending` (§7.10; `rate`, `band`, `scope`, `paths`) |
 | Figures | `get_figures` (built-in, the user's changes and the figures a run uses, for each tax year, with sources and an edited flag), `set_figures` (set or clear the user's change to figures of one year), `list_figures` (years, revisions, which are changed), `check_figures` (changes made against an older revision, the user's or a figures file's), `reset_figures` |
 | Import | `import_history` (a returns CSV, from a `path` or as `csv` text). The CashCraft and eelozano imports come after 1.0 (§10, §8.3). |
 | Export | `export_csv` (projection table), `export_report` (printable HTML or PDF; PDF after 1.0), `export_household` (copy the YAML file). Each answers `not_yet` until M4 |
@@ -1123,6 +1134,7 @@ This is the mechanism behind P5.
 
 **Argument shapes (projection group; #87).** Each takes `household`, and `scenario` (`compare` takes `scenarios`); each can be cancelled through `RunControl`, which gives `cancelled` and no part of a result. A run takes a snapshot of the household and holds no session lock while it goes on. `warnings` follow the shape above, and a figures file's edits are in them. Each result carries `figures` (the tax years used and their sources, as `project` gives them) and the `disclaimer` (R18). A share or rate out of range is `bad_arguments`.
 - `explain_year`: `tax_year`, optional `real`; the year's income and spending by stream, tax lines, withdrawals by account, any conversion, margins and pack state, on the deterministic path. Warnings with no period belong to every year. `pack_state` values are nominal whatever `real` is (`pack_state_real: false`).
+- `explain_purchases` (#203): `scenario` is optional, the household's first when left out; read-only. It runs the deterministic projection and gives `{household, scenario, currency, real: false, method, purchases, figures, disclaimer, warnings}`, where `purchases` has one row for each purchase the run made, as it recorded it (§7.11): `{event, account, month, tax_year: {tax_year, label}, pot_before, used, premium, tax_free_cash, pot_after, income_per_year, money: "nominal"}`. `event` is the purchase's place in the scenario's `annuities`, `used` is `premium + tax_free_cash`, and `income_per_year` is the owner's first-year income (`premium × rate`), without a survivor's or a guarantee's stream. Each amount is rounded on its own, so `pot_before - used` and `pot_after` can differ by a minor unit or two. A purchase that is refused has no row, and the projection's warnings, which the result carries, name it and say why; one whose amount comes to nothing has no row and no warning. `list_timeline` stays cheap and runs no projection.
 - `monte_carlo`: optional `real`, `paths`, `seed`; gives `result: {success_rate, succeeded, paths, seed, cut_share, bands, diagnostics}`. Bands follow `real`; the diagnostics' amounts are nominal (`amounts_real: false`).
 - `backtest`: `history: {source, years: [{year, stocks, bonds, inflation}]}` and `stock_share` (each tier's share in stocks). The ops layer takes the series already parsed; reading the CSV from the read root belongs to `import_history` and the CLI and MCP (§7.5). Amounts are always real; a start year still going when history ends is `in_progress` and is left out of the rate.
 - `compare`: `scenarios` (at least two ids), optional `real`, `method` (`monte_carlo` by default, else `deterministic`), `paths`, `seed`; each scenario's key results and its difference from the first listed, all in one money (`real`, the first scenario's display setting unless given), with each scenario's `overrides` (`event_overrides` with the fields each sets, `switched_off` shared events, its `own_events`; §5.9) and the projection's warnings tagged with the scenario in `data.scenario`. It never names a best.
