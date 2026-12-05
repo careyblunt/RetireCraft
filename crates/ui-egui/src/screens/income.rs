@@ -9,7 +9,7 @@
 
 use super::common::{
     Dated, DatedRow, Names, Outcome, PendingRemoval, Reading, Stamp, boundary_words, commit, new_id, people_names,
-    read_household, scenario_names, stamp, warning_text,
+    read_household, scenario_names, stamp, warning_context, warning_text,
 };
 use super::data::{
     AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, EntitlementPolicyItem, EntitlementSpec,
@@ -810,7 +810,8 @@ impl IncomeModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                let context = warning_context(self.reading.as_ref());
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 true

@@ -279,7 +279,7 @@ mod resolved {
     use serde_json::json;
 
     use crate::figures::{STATUTORY, priced};
-    use crate::fixture::{account, date, entitlement, figures, person, plan};
+    use crate::fixture::{account, date, entitlement, figures, person, plan, prepared};
     use crate::income_tax::close;
     use crate::pensions::{View, buy, codes, contribute, ctx, income, pension, rules_buying_from, rules_for, uk, ym};
     use crate::state_pension::{FULL, born_july_1961, output, stream, with_state_pension};
@@ -411,5 +411,35 @@ mod resolved {
             buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
             assert_eq!(uk(&state).unwrap().mpaa_triggered.contains_key("a"), triggers, "{fall}");
         }
+    }
+
+    #[test]
+    fn a_bridging_pension_counts_in_the_pension_that_sets_the_largest_lump_sum() {
+        // D6. FA 2004 Sch 29 para 2C(2),
+        // https://www.legislation.gov.uk/ukpga/2004/12/schedule/29/part/1/crossheading/pension-commencement-lump-sum:
+        // applicable amount (A + 20C)/4, where C is the pension payable in the 12 months from
+        // entitlement at the rate on that day; PTM063240: "the actual post-commutation pension". A
+        // bridging pension paid from that day is part of it. £30,000 commuted at 15, £8,000 bridging:
+        // A ≤ (A + 20 × (£30,000 − A/15 + £8,000))/4, so A = 20 × 15 × £38,000 / 65 = £175,384.62,
+        // and the main pension left is £30,000 − A/15 = £18,307.69.
+        let mut p = plan(Some("eng"), vec![person("a", date(1966, 4, 10))]);
+        p.entitlements.push(entitlement(
+            "db",
+            "a",
+            "uk.defined_benefit",
+            json!({
+                "annual_pension": 30_000.0,
+                "normal_pension_age": 65,
+                "revaluation": "none",
+                "indexation": "none",
+                "commutation_factor": 15.0,
+                "bridging_pension": 8_000.0,
+            }),
+            json!({ "lump_sum": "maximum" }),
+        ));
+        let out = prepared(&p).unwrap().entitlement_streams();
+        let lump = 20.0 * 15.0 * 38_000.0 / 65.0;
+        close(out.lumps.first().unwrap().1.amount, lump);
+        close(out.streams.iter().find(|s| s.id == "db").unwrap().annual_amount, 30_000.0 - lump / 15.0);
     }
 }

@@ -120,6 +120,9 @@ pub struct OpWarningOut {
 pub struct Saved {
     /// The households saved.
     pub saved: Vec<SavedRow>,
+    /// The figures files saved, each written or removed. Only a `save` of everything saves figures.
+    #[serde(default)]
+    pub figures: Vec<FiguresRef>,
     /// What went wrong without stopping the save: `household_not_saved`, `figures_not_saved`.
     #[serde(default)]
     pub warnings: Vec<OpWarningOut>,

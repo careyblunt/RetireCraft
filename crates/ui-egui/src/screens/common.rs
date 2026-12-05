@@ -13,6 +13,7 @@ use super::data::{
 };
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
+use crate::sentences::{Context, Raised, sentence};
 use crate::shell::model::HeldEdit;
 use crate::shell::results::{Month, read};
 use crate::shell::warnings::ShellWarning;
@@ -167,9 +168,18 @@ pub fn shell_warning(warning: &WarningItem) -> ShellWarning {
     }
 }
 
-/// A warning in words: its code with its English message, until gap 34's sentences exist.
-pub fn warning_text(warning: &WarningItem) -> String {
-    trf("{message} ({code})", &[("message", &tr_text(&warning.message)), ("code", &warning.code)])
+/// What the sentences of a screen's warnings name: the currency and the names of the household it read.
+pub fn warning_context(reading: Option<&Reading>) -> Context {
+    reading.map(|r| Context::of_household(&r.household)).unwrap_or_default()
+}
+
+/// A warning in words with its code: its sentence from the catalogue, its names and amounts from `context`, or else
+/// its English message.
+pub fn warning_text(warning: &WarningItem, context: &Context) -> String {
+    let data = warning.data.clone().unwrap_or(Value::Null);
+    let raised = Raised { code: &warning.code, data: &data, account: None, context };
+    let message = sentence(&raised).unwrap_or_else(|| tr_text(&warning.message));
+    trf("{message} ({code})", &[("message", &message), ("code", &warning.code)])
 }
 
 /// A removal waiting for its confirmation (C5): what the operation's preview said it would do.
@@ -217,7 +227,8 @@ impl PendingRemoval {
             id: id.to_owned(),
             name: name.to_owned(),
             changes,
-            warnings: warnings.iter().map(warning_text).collect(),
+            // A removal's preview warns in the operations' own words, which the catalogue has no sentences for.
+            warnings: warnings.iter().map(|w| warning_text(w, &Context::default())).collect(),
             serial: 0,
         }
     }
