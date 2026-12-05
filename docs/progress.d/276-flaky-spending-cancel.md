@@ -1,0 +1,1 @@
+- **ui-egui tests: no wait on a run at the default size (#276).** The Spending tests run 10 simulated paths, not 40, and every test that waits on a projection or an Uncertainty run sets few paths first (`QUICK_PATHS`), unless it needs a run that is still going. A loaded runner no longer makes a quick test miss `RUN_TIMEOUT`.

@@ -48,6 +48,8 @@ pub struct IncomeScreen {
     held: BTreeMap<String, Held>,
     /// The view model's revision the held choices were made under.
     seen: u64,
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus.
+    first: Option<Id>,
     /// What the projection says the annuity purchase shown did, and whether a newer run is going.
     purchase: Option<(PurchaseOutcome, bool)>,
 }
@@ -169,6 +171,8 @@ struct Drawn {
     remove_button: Option<Id>,
     /// The first field of the add form drawn.
     first_field: Option<Id>,
+    /// The screen's first control.
+    first: Option<Id>,
 }
 
 impl Drawn {
@@ -452,6 +456,7 @@ impl IncomeScreen {
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        self.first = drawn.first;
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to its collection's add button when the item it was on is gone. A form opened last pass: the focus
         // goes to its first field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it
@@ -504,6 +509,12 @@ impl IncomeScreen {
         }
     }
 
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus, since the shell draws no tab
+    /// above a destination of one view.
+    pub fn first_control(&self) -> Option<Id> {
+        self.first
+    }
+
     fn page(&mut self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
@@ -517,7 +528,7 @@ impl IncomeScreen {
         for warning in self.model.warnings() {
             Notice::new(Tone::Warn, warning.clone()).show(ui);
         }
-        self.timeline(ui);
+        out.first = self.timeline(ui);
         self.people_list(ui, out);
         self.entitlement_list(ui, out);
         self.stream_list(ui, out);
@@ -556,22 +567,25 @@ impl IncomeScreen {
         }
     }
 
-    fn timeline(&mut self, ui: &mut Ui) {
+    /// The timeline, and its first control.
+    fn timeline(&mut self, ui: &mut Ui) -> Option<Id> {
         let heading = trf("When each starts and stops, in {scenario}", &[("scenario", &self.model.scenario_name())]);
         match self.model.timeline() {
             None => {
                 Text::new(tr("The household has no scenario, so no timeline can be worked out.")).show(ui);
+                None
             }
             Some(Err(why)) => {
                 Text::new(heading).role(TypeRole::Heading).show(ui);
                 Notice::new(Tone::Warn, why.clone()).show(ui);
+                None
             }
             Some(Ok(timeline)) => {
                 // What working out the dates warned of: shown here, where the dates are (C8, rule 15).
                 let context = warning_context(self.model.reading());
                 let warnings: Vec<String> = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 let rows = self.model.timeline_rows();
-                timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
+                let first = timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
                 if !warnings.is_empty() {
                     let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
                     Text::new(trn(count, "{n} warning about these dates", "{n} warnings about these dates"))
@@ -589,6 +603,7 @@ impl IncomeScreen {
                 ))
                 .shade(Shade::Muted)
                 .show(ui);
+                first
             }
         }
     }
@@ -611,12 +626,11 @@ impl IncomeScreen {
             );
             let item = Item::Person(person.id.clone());
             let on = model.selected() == Some(&item);
-            if ToggleButton::new(label, Bind::given(on))
+            let toggle = ToggleButton::new(label, Bind::given(on))
                 .description(tr("Shows this person's dates and their retirement in the scenario."))
-                .show(ui)
-                .clicks
-                > 0
-            {
+                .show(ui);
+            out.first = out.first.or(Some(toggle.edit.response.id));
+            if toggle.clicks > 0 {
                 out.intents.push(IncomeIntent::Select(item));
             }
         }

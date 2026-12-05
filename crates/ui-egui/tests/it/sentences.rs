@@ -7,6 +7,7 @@
 //! `Value::Null` (no data), or that `issue_warning` wraps (an Issue's code, path and message). A new UK warning raised
 //! this way is found without a list to keep.
 
+use crate::QUICK_PATHS;
 use retirecraft_money::Style;
 use retirecraft_ops::households::GET_HOUSEHOLD;
 use retirecraft_ops::pack_lists::LIST_TARGETS;
@@ -336,7 +337,9 @@ fn every_warning_a_run_of_the_uk_and_flat_households_raises_has_a_sentence() {
         let Ok(household) = household else { continue };
         for scenario in &household.scenarios {
             let of = json!({ "household": id, "scenario": scenario.id });
-            let output = retirecraft_ops::call(&session, project::NAME, of.clone()).and_then(read::<Output>);
+            // The warnings come from the single path and the figures, so few paths raise the same ones.
+            let run = json!({ "household": id, "scenario": scenario.id, "paths": QUICK_PATHS });
+            let output = retirecraft_ops::call(&session, project::NAME, run).and_then(read::<Output>);
             assert!(output.is_ok(), "{id}/{}: {output:?}", scenario.id);
             let Ok(output) = output else { continue };
             let mut context = Context::of_output(&output);

@@ -2,7 +2,7 @@
 //! (docs/07 §11.2, §11.4; rules 15, 21).
 
 use crate::uk::scrolled;
-use crate::{RUN_TIMEOUT, wait_until};
+use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -23,7 +23,9 @@ fn screen() -> ProjectionScreen {
         let _ = session.hold(household);
     }
     let mut screen = ProjectionScreen::new(session, sample::ID, sample::SCENARIO);
-    // The run goes on its own thread; a test has no frames to wait through.
+    // Few paths: no test waits on a run at the default size unless it needs one. The run goes on its own thread; a
+    // test has no frames to wait through.
+    screen.set_paths(QUICK_PATHS);
     screen.wait();
     screen
 }
@@ -107,6 +109,13 @@ fn the_year_slider_speaks_the_values_of_the_year_it_is_on() {
 fn a_committed_edit_of_the_rate_projects_again_and_is_announced() {
     let (mut window, screen) = window();
     let before = total_tax(&screen);
+    // A thousand paths from the edit on, so its run is still going when it is checked. The run that asking starts is
+    // cancelled at once and taken, so none is going before the edit.
+    screen.borrow_mut().set_paths(retirecraft_ops::project::DEFAULT_PATHS);
+    screen.borrow_mut().cancel();
+    screen.borrow_mut().wait();
+    // The cancelled run leaves the single path without its fan, so the page is drawn again before the form is found.
+    window.idle(2);
     let field = window.by_label("Flat tax rate");
     assert!(field.is_some(), "the form has the pack's rate field");
     if let Some(field) = field {
@@ -166,8 +175,6 @@ fn until_landed(window: &mut Fixture, screen: &Rc<RefCell<ProjectionScreen>>) ->
 fn of_two_edits_in_a_row_only_the_second_lands_and_is_announced_once() {
     let (mut window, screen) = window();
     let before = rate(&screen);
-    // The first run is still going when the second edit comes: a thousand paths take far longer than one call. Its
-    // result would be for a value the form no longer holds.
     screen.borrow_mut().set_field("rate", json!(0.31));
     screen.borrow_mut().set_field("rate", json!(0.37));
     let (said, shown) = until_landed(&mut window, &screen);
@@ -205,6 +212,13 @@ fn a_run_that_lands_while_the_layout_is_measured_is_announced_once() {
 #[test]
 fn a_field_typed_in_while_a_run_goes_keeps_what_was_typed_when_the_run_lands() {
     let (mut window, screen) = window();
+    // A thousand paths from the edit on, so its run is still going while the second value is typed. The run that
+    // asking starts is cancelled at once and taken, so none is going before the edit.
+    screen.borrow_mut().set_paths(retirecraft_ops::project::DEFAULT_PATHS);
+    screen.borrow_mut().cancel();
+    screen.borrow_mut().wait();
+    // The cancelled run leaves the single path without its fan, so the page is drawn again before the form is found.
+    window.idle(2);
     let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
     window.click(&field);
     window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE);
@@ -311,6 +325,7 @@ fn a_hosted_screen_hands_a_typed_rate_to_the_shell_and_shows_the_value_in_force_
         let _ = session.hold(household);
     }
     let mut hosted = ProjectionScreen::hosted(session, sample::ID, sample::SCENARIO, None);
+    hosted.set_paths(QUICK_PATHS);
     hosted.wait();
     let screen = Rc::new(RefCell::new(hosted));
     let shown = screen.clone();

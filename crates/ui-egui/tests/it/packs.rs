@@ -1,6 +1,7 @@
 //! The tester build's packs (#164): without the `all-packs` feature the window offers the UK pack and not the US pack,
 //! on Start and when a household is opened. The CLI and the MCP server are not limited.
 
+use crate::QUICK_PATHS;
 use craft::egui::vec2;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, call, households, sample, scenarios};
@@ -68,6 +69,7 @@ fn a_us_household_file_is_refused_with_an_error_before_any_question_and_the_open
     model.apply(Intent::SelectScenario(last));
     model.apply(Intent::SetWhatIf(true));
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     model.poll();

@@ -1,0 +1,1 @@
+- **Survivor share only for a stream in payment (#271).** A survivor's continuation is made only for a stream that was paying in the owner's death month, so a reversed stream, one that starts after the death and one that ended before it no longer pay the partner.

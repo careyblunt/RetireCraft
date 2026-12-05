@@ -2,6 +2,7 @@
 //! reads (C2), its run in the shell (C3, C4, C8), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_shell};
+use crate::scenarios::{add_backwards_conversion, rename};
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -15,6 +16,7 @@ use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, SpendingClas
 use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
 use retirecraft_ui::screens::spending_view::SpendingScreen;
+use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use retirecraft_ui::uncertainty::MonteCarloOut;
@@ -22,8 +24,9 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Few simulated paths, so the runs are quick.
-const PATHS: u32 = 40;
+/// Few simulated paths, so the runs are quick: a search runs Monte Carlo some forty times, so even 40 paths a run was
+/// slow enough on a loaded machine to miss [`RUN_TIMEOUT`] (#276). No test here depends on the count.
+const PATHS: u32 = 10;
 
 /// Draws `window` until `done` holds of the shell, within the shared bound.
 fn drawn_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&mut ShellModel) -> bool) -> bool {
@@ -80,6 +83,28 @@ fn finished(shell: &mut ShellModel) -> Got<&mut SpendingRun> {
         return Err(format!("the run lands: {failure:?}").into());
     }
     Ok(run)
+}
+
+/// The "N new warnings" toasts of the Spending run, made again after a poll as the window makes it.
+fn spending_toasts(shell: &mut ShellModel) -> Got<Vec<String>> {
+    shell.poll();
+    shell.take_toasts();
+    finished(shell)?;
+    shell.poll();
+    Ok(shell.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).map(|t| t.text).collect())
+}
+
+#[test]
+fn an_edit_that_changes_no_warning_does_not_say_the_spending_runs_again() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    add_backwards_conversion(&mut shell);
+    assert!(!spending_toasts(&mut shell)?.is_empty(), "the first run's warnings are new");
+    for name in ["Retire later", "Retire later still"] {
+        rename(&mut shell, name)?;
+        let toasts = spending_toasts(&mut shell)?;
+        assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
+    }
+    Ok(())
 }
 
 /// Turns on a guardrail that measures the withdrawal rate, with every value typed and the release below the trigger.
@@ -480,10 +505,9 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The names more than one control has, but for the view's own rail and tab pair and craft's date button (as on the
-/// Income screen).
+/// The names more than one control has, but for craft's date button (as on the Income screen).
 fn shared_names(mut names: Vec<String>) -> Vec<String> {
-    names.retain(|n| n != "Spending" && n != "Pick a date");
+    names.retain(|n| n != "Pick a date");
     names.sort();
     let mut twice: Vec<String> =
         names.iter().zip(names.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
@@ -502,7 +526,6 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     for label in ["Add an expense", "Living costs", "Spending rule", "Share of simulated paths"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    assert_eq!(names.iter().filter(|n| *n == "Spending").count(), 2, "the rail and the tab: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
 
     let reached = tab_to(&mut window, "Add an expense");
@@ -560,5 +583,36 @@ fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
     assert!(gone, "the expense is removed");
     window.idle(4);
     assert!(focused_name(&window).starts_with("Add an expense"), "after Remove: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn with_no_expense_and_the_add_form_open_f6_still_reaches_the_content() -> Got<()> {
+    let (_dir, mut window, shell) = spending_window()?;
+    {
+        let mut shell = shell.borrow_mut();
+        let mut model = screen(&mut shell.model);
+        let ids: Vec<String> = model.expenses().iter().map(|s| s.id.clone()).collect();
+        for id in ids {
+            model.apply(&mut shell.model, SpendingIntent::AskRemove(id));
+            model.apply(&mut shell.model, SpendingIntent::ConfirmRemove);
+        }
+        model.refresh(&shell.model);
+        assert!(model.expenses().is_empty(), "every expense is removed");
+    }
+    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    window.idle(4);
+    let reached = tab_to(&mut window, "Add an expense");
+    assert!(focused_name(&window).starts_with("Add an expense"), "Tab reaches Add an expense: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add an expense").is_none(), "the form takes the add button's place");
+    // From the form, F6 goes round the regions (status bar, rail, top bar) and back to the content, not past it.
+    let mut reached = Vec::new();
+    for _ in 0..4 {
+        window.key(Key::F6, Modifiers::NONE).idle(2);
+        reached.push(focused_name(&window));
+    }
+    assert!(reached[1].starts_with("Households") && reached[2].starts_with("Scenario"), "F6 order {reached:?}");
+    assert!(reached[3].starts_with("Name"), "F6 lands on the form's first field: {reached:?}");
     Ok(())
 }

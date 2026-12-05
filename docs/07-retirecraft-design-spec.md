@@ -1222,7 +1222,9 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 - `craft-ui` shell: a sidebar of screens, the content area and a status bar. The status bar shows the household, the scenario, the figures' tax year, how old the balances are, and update notices.
 - The scenario selector is always visible. A "Compare with…" toggle adds a second scenario to every chart.
 - **Layout (decided by the lead in M3 planning).** The `craft-ui` shell is used wherever it provides these parts.
-  - **Left rail.** The screens of §11.2, in eight pairs: Overview + Uncertainty; Cash flow + Tax year; Timeline + the event editor; Accounts + Home and debts; Income; Scenarios + Withdrawals; Spending; Figures + Settings. Start is shown when no household is open, and can be reached from the household menu. The Tax year inspector opens from Cash flow.
+  - **Left rail.** The screens of §11.2, in eight destinations, each named on the rail as given here: Results (Overview + Uncertainty); Cash and tax (Cash flow + Tax year); Dates (Timeline + the event editor); Assets and debts (Accounts + Home and debts); Income; Plans (Scenarios + Withdrawals); Spending; Setup (Figures + Settings). Start is shown when no household is open, and can be reached from the household menu. The Tax year inspector opens from Cash flow.
+    - A destination of two views shows a tab for each view above the content, named by the view's title. The rail entry has its own name, so no two controls share a name (rule 21).
+    - A destination with one view (Income, Spending) takes its view's title on the rail and has no tab strip. F6 into the content then goes to the screen's first control.
   - **Top bar.** The view's title and subtitle on the left. On the right: the scenario selector, Save, Undo, Redo, and the warnings icon with a count. Unsaved changes show on the Save button.
   - **One household open at a time.** Opening another closes the current one, with a prompt if it has unsaved changes.
   - **What-if is an app-wide mode** (§11.7 C4).

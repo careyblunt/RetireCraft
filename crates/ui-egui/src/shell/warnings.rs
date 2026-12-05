@@ -170,30 +170,51 @@ impl Group {
 #[derive(Clone, Debug, Default)]
 pub struct WarningStore {
     runs: BTreeMap<String, Vec<ShellWarning>>,
+    /// The warnings of runs whose results went stale, kept out of the panel and the count until the run is made again:
+    /// a warning the rerun says again is not new.
+    set_aside: BTreeMap<String, Vec<ShellWarning>>,
 }
 
 impl WarningStore {
     /// Puts a run's warnings in place of that run's last ones, and says how many of them are new: not among the last.
     pub fn put(&mut self, run: &str, warnings: Vec<ShellWarning>) -> usize {
-        let before = self.runs.get(run).map(Vec::as_slice).unwrap_or_default();
+        let before = self.said(run);
         let new = warnings.iter().filter(|warning| !before.contains(warning)).count();
+        self.set_aside.remove(run);
         self.runs.insert(run.to_owned(), warnings);
         new
+    }
+
+    /// The warnings `run` last said: those it holds, or those set aside when its result went stale. A rerun's warning
+    /// among them is not new.
+    pub fn said(&self, run: &str) -> &[ShellWarning] {
+        self.runs.get(run).or_else(|| self.set_aside.get(run)).map(Vec::as_slice).unwrap_or_default()
     }
 
     /// Forgets every run's warnings: another household was opened.
     pub fn clear(&mut self) {
         self.runs.clear();
+        self.set_aside.clear();
     }
 
     /// Forgets the warnings of every run whose key starts with `prefix`: the what-if runs, when the mode ends.
     pub fn forget(&mut self, prefix: &str) {
         self.runs.retain(|run, _| !run.starts_with(prefix));
+        self.set_aside.retain(|run, _| !run.starts_with(prefix));
     }
 
-    /// Forgets the warnings of `run` alone: its result is stale and has not been made again.
+    /// Forgets the warnings of `run` alone, so a warning its next run says is new again.
     pub fn remove(&mut self, run: &str) {
         self.runs.remove(run);
+        self.set_aside.remove(run);
+    }
+
+    /// Takes the warnings of `run` out of the panel and the count, for its result is stale and has not been made
+    /// again, but keeps what it said: when it is made again, only warnings it did not say before are new (C8).
+    pub fn set_aside(&mut self, run: &str) {
+        if let Some(warnings) = self.runs.remove(run) {
+            self.set_aside.insert(run.to_owned(), warnings);
+        }
     }
 
     /// How many warnings and Issues there are, in every run.

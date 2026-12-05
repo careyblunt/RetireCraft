@@ -762,8 +762,9 @@ fn year_text(time: f64) -> String {
 /// Draws a timeline of `rows` under `heading`: the picture named by a summary in words, a line on how to read it (each
 /// row is named at its left, and bars and markers are told apart by shape), a slider that reads out one item at a time
 /// in time order, and a toggle that shows the same items as a table (docs/07 §11.4, §11.5). The
-/// chart paints only; the slider and the table are what a keyboard and a screen reader reach.
-pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) {
+/// chart paints only; the slider and the table are what a keyboard and a screen reader reach. Returns the slider, the
+/// chart's first control; none when nothing is dated.
+pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) -> Option<Id> {
     Text::new(heading.to_owned()).role(TypeRole::Heading).show(ui);
     let items: Vec<Vec<TimelineItem<'_>>> = rows
         .iter()
@@ -775,7 +776,7 @@ pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], 
     let entries = timeline.entries();
     if entries.is_empty() {
         Text::new(tr("Nothing is dated yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
-        return;
+        return None;
     }
     // Each entry in words: its row, what it is and when, as the screen worked it out.
     let said = |entry: &TimelineEntry<'_>| {
@@ -813,8 +814,10 @@ pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], 
         .shade(Shade::Muted)
         .show(ui);
     let current = entries.get(index).map(&said).unwrap_or_default();
+    let mut slider = None;
     Field::new(tr("Item shown").to_owned()).show(ui, |ui, _| {
-        Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        let shown = Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
+        slider = Some(shown.response.id);
     });
     Text::new(current).show(ui);
     let as_table = buffers.tables.contains(key);
@@ -841,6 +844,7 @@ pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], 
             .collect();
         table(ui, &TableData { label: heading.to_owned(), headers, rows: table_rows }, &TableOptions::full_height());
     }
+    slider
 }
 
 /// The removal question (C5): what the preview said the removal would change, with Remove and Keep it. Escape keeps

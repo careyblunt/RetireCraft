@@ -300,17 +300,14 @@ fn window(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     Ok((dir, fixture, shell))
 }
 
-/// The names of the screen's buttons, toggles and fields, which a screen reader tells apart by name. The shell's rail
-/// and its view tabs both carry the views' titles, so those are left out: they are the shell's, not the screen's.
+/// The names of the window's buttons, toggles and fields, which a screen reader tells apart by name.
 fn control_names(window: &Fixture) -> Vec<String> {
     let tree = window.tree();
-    let titles: Vec<&str> = View::ALL.iter().map(|v| v.title()).collect();
     let roles = [AccessRole::Button, AccessRole::TextInput, AccessRole::ComboBox, AccessRole::Slider];
     roles
         .into_iter()
         .flat_map(|role| tree.with_role(Role::Node(role)))
         .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .filter(|name| !titles.contains(&name.as_str()))
         .collect()
 }
 
