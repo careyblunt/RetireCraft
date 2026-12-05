@@ -7,6 +7,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::Session;
 use retirecraft_ops::figures::{GET_FIGURES, SET_FIGURES};
 use retirecraft_store::Store;
+use retirecraft_ui::format::rate_full;
 use retirecraft_ui::screens::figures::{FigureRow, FiguresIntent, FiguresModel, FiguresOut, Unit};
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, ShellModel, View};
@@ -88,6 +89,30 @@ fn a_rate_is_set_as_a_fraction_and_shown_as_a_percentage_at_full_precision() -> 
     let changed = row(&model, &rate.id)?;
     assert_eq!(changed.number, Some(0.2125));
     assert!(changed.value.contains("21.25") && changed.value.contains('%'), "{changed:?}");
+    assert!(!changed.value.contains("21.250"), "no trailing zero: {changed:?}");
+    // Built-in rates of law keep every digit they have, and no more.
+    for (rate, text) in [(0.1075, "10.75"), (0.3935, "39.35"), (0.2, "20")] {
+        let shown = rate_full(rate);
+        assert!(shown.contains(text) && !shown.contains(&format!("{text}0")), "{rate}: {shown}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_derived_figure_says_it_is_worked_out_and_scheduled_years_use_the_packs_names() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let model = screen(&mut shell);
+    let locked = model.rows().into_iter().filter(|r| !r.editable).collect::<Vec<_>>();
+    assert!(!locked.is_empty());
+    for figure in &locked {
+        assert!(!figure.source.contains("revision"), "{} is not vouched for as built in: {figure:?}", figure.label);
+    }
+    let years = model.years();
+    for row in model.scheduled() {
+        let known = years.iter().find(|(y, _)| *y == row.from);
+        assert!(known.is_none_or(|(_, label)| *label == row.from_text), "{row:?}");
+        assert!(row.from_text.contains(&row.from.to_string()) || known.is_some(), "{row:?}");
+    }
     Ok(())
 }
 
@@ -106,24 +131,30 @@ fn a_locked_figure_is_shown_but_offers_no_edit() -> Got<()> {
 }
 
 #[test]
-fn an_edit_the_ops_refuse_is_shown_and_announced_and_changes_nothing() -> Got<()> {
+fn an_edit_the_ops_refuse_is_shown_beside_its_figure_and_toasted_once_and_changes_nothing() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let mut model = screen(&mut shell);
     // A figure the pack locks, as a caller other than the form could ask: refused with `figure_not_editable`.
     let locked = model.rows().into_iter().find(|r| !r.editable).ok_or("a locked figure")?;
     let generation = shell.generation();
     model.take_said();
+    shell.take_toasts();
     model.apply(&mut shell, FiguresIntent::SetValue { figure: locked.id.clone(), value: 1.0 });
     let problem = model.problem().map(str::to_owned).ok_or("the refusal is shown")?;
     assert!(problem.contains("figure_not_editable"), "{problem}");
-    assert!(model.take_said().contains(&problem), "and announced");
+    // The shell's toast says it, and craft-ui announces toasts: the screen does not say it a second time.
+    let toasts = shell.take_toasts();
+    assert!(toasts.len() == 1 && toasts.iter().all(|t| t.text.contains("figure_not_editable")), "{toasts:?}");
+    assert!(model.take_said().is_empty(), "not announced twice");
     assert_eq!(model.refused(), Some(locked.id.as_str()), "on the figure");
     // A value out of the pack's range: refused with the pack's own code.
     let money = editable(&model, Unit::Money)?;
     model.apply(&mut shell, FiguresIntent::SetValue { figure: money.id.clone(), value: -1.0 });
     let problem = model.problem().map(str::to_owned).ok_or("the refusal is shown")?;
     assert!(problem.contains("out_of_range"), "{problem}");
-    assert!(model.take_said().contains(&problem), "and announced");
+    assert_eq!(shell.take_toasts().len(), 1, "toasted once");
+    assert!(model.take_said().is_empty(), "not announced twice");
+    assert_eq!(model.picked().map(|p| p.id), Some(money.id.clone()), "the form stays on the figure refused");
     assert_eq!(shell.generation(), generation, "nothing was changed");
     model.refresh(&mut shell);
     assert!(model.rows().iter().all(|r| !r.edited), "no figure is edited");
@@ -222,5 +253,30 @@ fn the_keyboard_reaches_the_change_form_and_the_reset_question_gives_the_focus_b
     window.key(Key::Escape, Modifiers::NONE).idle(4);
     assert!(window.by_label("Keep it").is_none(), "Escape keeps the changes and closes the question");
     assert!(focused_name(&window).starts_with("Reset to built-in"), "after Escape: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn back_to_the_built_in_value_gives_the_focus_to_the_value_field() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Figures)?;
+    let (picked, tax_year) = {
+        let mut model = FiguresModel::default();
+        model.refresh(&mut shell.borrow_mut().model);
+        let year = model.year().map(|y| y.tax_year).ok_or("a tax year is shown")?;
+        (model.picked().ok_or("a figure is picked")?, year)
+    };
+    let mut figures = serde_json::Map::new();
+    figures.insert(picked.id.clone(), json!(picked.number));
+    let set = shell
+        .borrow_mut()
+        .model
+        .command(SET_FIGURES, json!({ "household": crate::accounts::UK, "tax_year": tax_year, "figures": figures }));
+    assert!(set.is_ok(), "{set:?}");
+    window.idle(3);
+    let reached = tab_to(&mut window, "Back to the built-in value");
+    assert!(focused_name(&window).starts_with("Back to the built-in value"), "Tab reaches it: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Back to the built-in value").is_none(), "the change is cleared, and the button gone");
+    assert!(focused_name(&window).starts_with(&picked.label), "the focus is on the value: {}", focused_name(&window));
     Ok(())
 }

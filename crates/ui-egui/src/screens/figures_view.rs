@@ -1,13 +1,13 @@
 //! The Figures screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`FiguresModel`] and turns what the user
 //! does into [`FiguresIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 
-use super::fields::{Buffers, Number, NumberInput, choice, field_key, form, number_field, reset_question};
+use super::fields::{Buffers, Number, NumberInput, choice, field_key, form, number_field_at, reset_question};
 use super::figures::{FigureRow, FiguresIntent, FiguresModel, Unit};
 use crate::chart::{TableData, TableOptions, table};
 use crate::i18n::{tr, trf};
 use crate::pass;
 use crate::shell::ShellModel;
-use craft::egui::Ui;
+use craft::egui::{Id, Ui};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
@@ -15,6 +15,7 @@ use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowCo
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
+use craft::ui::runtime::focus::{self, FocusTarget};
 
 /// The Figures screen: its view model and what its view keeps between passes.
 #[derive(Default)]
@@ -22,13 +23,17 @@ pub struct FiguresScreen {
     /// The view model.
     pub model: FiguresModel,
     buffers: Buffers,
+    /// "Back to the built-in value" was pressed last pass, and the button is gone with the change: the focus goes to
+    /// the value field (C9).
+    focus_value: bool,
 }
 
-/// What one pass drew: what the user asked. The reset question gives the focus back to the button that asked it
-/// itself, as craft-ui's prompts do.
+/// What one pass drew: what the user asked, and the value field the focus may go to. The reset question gives the
+/// focus back to the button that asked it itself, as craft-ui's prompts do.
 #[derive(Default)]
 struct Drawn {
     intents: Vec<FiguresIntent>,
+    value_field: Option<Id>,
 }
 
 /// How the change form's field shows a figure of `unit` in `currency`.
@@ -54,8 +59,19 @@ impl FiguresScreen {
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // A measuring run leaves the request for the real run, which makes it (#212).
+        if pass::take_flag(&ctx, &mut self.focus_value)
+            && let Some(id) = drawn.value_field
+        {
+            focus::request(&ctx, FocusTarget::Id(id));
+        }
+        let cleared = drawn.intents.iter().any(|i| matches!(i, FiguresIntent::ClearValue(_)));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
+        }
+        if cleared {
+            self.focus_value = true;
+            ctx.request_repaint();
         }
         pass::announce(&ctx, || self.model.take_said());
     }
@@ -76,7 +92,10 @@ impl FiguresScreen {
             )
             .show(ui);
         }
-        if let Some(problem) = self.model.problem() {
+        // Without the form (the what-if mode), a problem shows here; else beside the value field.
+        if self.model.what_if()
+            && let Some(problem) = self.model.problem()
+        {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
@@ -142,44 +161,68 @@ impl FiguresScreen {
     }
 
     /// The form that changes one figure of the tax year shown: the figure, its value, and its way back to the built-in
-    /// value when it is changed. Only figures that may be changed are offered.
+    /// value when it is changed. Only figures that may be changed here are offered; a changed figure the form can't
+    /// change, one whose value is not one number, still gets its way back. A refused edit shows beside the field.
     fn change_form(&mut self, ui: &mut Ui, year: &str, tax_year: i32, out: &mut Drawn) {
         let editable = self.model.editable();
         let picked = self.model.picked();
+        let others: Vec<FigureRow> = self.model.clearable().into_iter().filter(|r| !r.editable).collect();
+        let problem = self.model.problem().map(str::to_owned);
         let currency = self.model.currency().to_owned();
         let name = trf("Change a figure of {year}", &[("year", year)]);
         let buffers = &mut self.buffers;
-        let intents = form(ui, &name, |ui| {
+        let (intents, value_field) = form(ui, &name, |ui| {
             let mut intents = Vec::new();
-            let Some(picked) = &picked else {
-                Text::new(tr("No figure of this tax year can be changed.")).shade(Shade::Muted).show(ui);
-                return intents;
-            };
-            let entries: Vec<Entry<String>> =
-                editable.iter().map(|r| Entry::new(r.id.clone(), r.label.clone())).collect();
-            if let Some(id) = choice(ui, tr("Figure"), picked.id.clone(), &entries) {
-                intents.push(FiguresIntent::Pick(id));
+            let mut value_field = None;
+            match &picked {
+                None => {
+                    Text::new(tr("No figure of this tax year can be changed here.")).shade(Shade::Muted).show(ui);
+                    if let Some(problem) = &problem {
+                        Notice::new(Tone::Warn, problem.clone()).show(ui);
+                    }
+                }
+                Some(picked) => {
+                    let entries: Vec<Entry<String>> =
+                        editable.iter().map(|r| Entry::new(r.id.clone(), r.label.clone())).collect();
+                    if let Some(id) = choice(ui, tr("Figure"), picked.id.clone(), &entries) {
+                        intents.push(FiguresIntent::Pick(id));
+                    }
+                    if let Some(problem) = &problem {
+                        Notice::new(Tone::Warn, problem.clone()).show(ui);
+                    }
+                    let key = field_key(&format!("{tax_year}/{}", picked.id), 0);
+                    let help =
+                        trf("In use: {value}. {source}.", &[("value", &picked.value), ("source", &picked.source)]);
+                    let input =
+                        NumberInput::new(&picked.label, &key, picked.number, number_kind(picked.unit, &currency))
+                            .required()
+                            .help(&help);
+                    let (committed, id) = number_field_at(ui, buffers, input);
+                    value_field = id;
+                    if let Some(Some(value)) = committed {
+                        intents.push(FiguresIntent::SetValue { figure: picked.id.clone(), value });
+                    }
+                    if picked.edited
+                        && Button::new(tr("Back to the built-in value"))
+                            .description(tr("Clears your change to this figure."))
+                            .show(ui)
+                            .clicks
+                            > 0
+                    {
+                        intents.push(FiguresIntent::ClearValue(picked.id.clone()));
+                    }
+                }
             }
-            let key = field_key(&format!("{tax_year}/{}", picked.id), 0);
-            let help = trf("In use: {value}. {source}.", &[("value", &picked.value), ("source", &picked.source)]);
-            let input = NumberInput::new(&picked.label, &key, picked.number, number_kind(picked.unit, &currency))
-                .required()
-                .help(&help);
-            if let Some(Some(value)) = number_field(ui, buffers, input) {
-                intents.push(FiguresIntent::SetValue { figure: picked.id.clone(), value });
+            for other in &others {
+                let label = trf("Back to the built-in value: {figure}", &[("figure", &other.label)]);
+                if Button::new(label).description(tr("Clears your change to this figure.")).show(ui).clicks > 0 {
+                    intents.push(FiguresIntent::ClearValue(other.id.clone()));
+                }
             }
-            if picked.edited
-                && Button::new(tr("Back to the built-in value"))
-                    .description(tr("Clears your change to this figure."))
-                    .show(ui)
-                    .clicks
-                    > 0
-            {
-                intents.push(FiguresIntent::ClearValue(picked.id.clone()));
-            }
-            intents
+            (intents, value_field)
         });
         out.intents.extend(intents);
+        out.value_field = value_field;
     }
 
     fn check(&self, ui: &mut Ui) {
@@ -200,14 +243,14 @@ impl FiguresScreen {
         let heading = tr("Changes of law already made for later years").to_owned();
         Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
         let rows: Vec<Vec<String>> =
-            self.model.scheduled().into_iter().map(|r| vec![r.label, r.from.to_string(), r.value, r.source]).collect();
+            self.model.scheduled().into_iter().map(|r| vec![r.label, r.from_text, r.value, r.source]).collect();
         if rows.is_empty() {
             Text::new(tr("The pack lists no changes of law for later years.")).shade(Shade::Muted).show(ui);
             return;
         }
         let headers = vec![
             tr("Figure").to_owned(),
-            tr("From the tax year starting in").to_owned(),
+            tr("From tax year").to_owned(),
             tr("Value").to_owned(),
             tr("Source").to_owned(),
         ];

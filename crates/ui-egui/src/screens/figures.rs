@@ -12,7 +12,7 @@
 
 use super::common::{Outcome, PendingRemoval, Stamp, commit, shell_warning, stamp, warning_text};
 use super::data::{WarningItem, args};
-use crate::format::{DateOut, decimal, money, rate_full};
+use crate::format::{DateOut, date_text, decimal, money, rate_full};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::Context;
 use crate::shell::ShellModel;
@@ -276,6 +276,8 @@ pub struct FigureRow {
     pub editable: bool,
     /// Why it can't be changed, in words, when it can't.
     pub locked: Option<String>,
+    /// Whether the user changed it and may take it back to its built-in value, even where the form can't change it.
+    pub clearable: bool,
     /// The value in use, when it is one number.
     pub number: Option<f64>,
     /// What it measures, when the pack says.
@@ -289,6 +291,8 @@ pub struct ScheduledRow {
     pub label: String,
     /// The first tax year it applies to, by the year it starts in.
     pub from: i32,
+    /// That tax year in words: the pack's name for it when it is a built-in year, else the year it starts in.
+    pub from_text: String,
     /// The value it gives, written by the figure's unit.
     pub value: String,
     /// The law that makes it, in words.
@@ -393,7 +397,7 @@ fn number_text(n: f64, unit: Option<Unit>, currency: &str) -> String {
         (Some(Unit::Rate), _) => rate_full(n),
         (Some(Unit::Age | Unit::Years), Some(k)) => trn(k, "{n} year", "{n} years"),
         (Some(Unit::Months), Some(k)) => trn(k, "{n} month", "{n} months"),
-        // A tax year is written as the year it starts in, without the digits' grouping.
+        // A tax year the model has no name for is written as the year it starts in, without the digits' grouping.
         (Some(Unit::TaxYear), Some(k)) => k.to_string(),
         _ => decimal(n, if whole { 0 } else { 2 }),
     }
@@ -410,7 +414,7 @@ fn age_text(years: u8, months: u8) -> String {
 
 /// A source in words: document, section and the date read.
 pub fn citation_text(citation: &CitationOut) -> String {
-    let read = format!("{:04}-{:02}-{:02}", citation.read.year, citation.read.month, citation.read.day);
+    let read = date_text(citation.read.year, citation.read.month, citation.read.day);
     if citation.section.is_empty() {
         trf("{document}, read {date}", &[("document", &citation.document), ("date", &read)])
     } else {
@@ -539,9 +543,19 @@ impl FiguresModel {
                 let info = self.info(id);
                 let unit = info.map(|i| i.unit);
                 let edited = changes.is_some_and(|c| c.contains_key(id));
+                let derived = match info.map(|i| &i.indexing) {
+                    Some(IndexingOut::Derived { from }) => Some(from.iter().map(|f| labels(f)).collect::<Vec<_>>()),
+                    _ => None,
+                };
                 let source = match (edited, built_in.and_then(|b| b.get(id)), year.revision) {
+                    // A figure the pack works out from others: the screen says so rather than vouch for the value as
+                    // built in, since it follows the others whatever they are (#255).
+                    (false, _, _) if derived.is_some() => trf(
+                        "Worked out from {figures}",
+                        &[("figures", &derived.clone().unwrap_or_default().join(", "))],
+                    ),
                     (true, Some(built), _) => {
-                        trf("Your change; built in: {value}", &[("value", &value_text(built, unit, &self.currency))])
+                        trf("Your change; built in: {value}", &[("value", &self.written(built, unit))])
                     }
                     (true, None, _) => tr("Your change").to_owned(),
                     (false, _, Some(revision)) => {
@@ -553,12 +567,13 @@ impl FiguresModel {
                 FigureRow {
                     id: id.clone(),
                     label: self.label(id),
-                    value: value_text(value, unit, &self.currency),
+                    value: self.written(value, unit),
                     tax_year: year.label.clone(),
                     source,
                     edited,
                     editable: locked.is_none(),
                     locked,
+                    clearable: edited && info.is_some_and(|i| i.editable),
                     number: value.as_f64(),
                     unit,
                 }
@@ -566,6 +581,27 @@ impl FiguresModel {
             .collect();
         rows.sort_by(|a, b| a.label.cmp(&b.label));
         rows
+    }
+
+    /// A tax year in words: the pack's name for it when it is a built-in year, else the year it starts in.
+    pub fn tax_year_text(&self, year: i32) -> String {
+        self.years()
+            .into_iter()
+            .find(|(y, _)| *y == year)
+            .map_or_else(|| trf("the tax year starting in {year}", &[("year", &year.to_string())]), |(_, label)| label)
+    }
+
+    /// `value` written by `unit` in the household's currency, a tax year by the pack's name for it where it has one.
+    fn written(&self, value: &Value, unit: Option<Unit>) -> String {
+        match (unit, value.as_f64()) {
+            (Some(Unit::TaxYear), Some(n)) if n.fract() == 0.0 && n.abs() < 1e6 => self.tax_year_text(n as i32),
+            _ => value_text(value, unit, &self.currency),
+        }
+    }
+
+    /// The figures the user changed and may take back to their built-in values, the form's or not.
+    pub fn clearable(&self) -> Vec<FigureRow> {
+        self.rows().into_iter().filter(|r| r.clearable).collect()
     }
 
     /// The figures the change form offers: those of the tax year shown that may be changed here.
@@ -594,13 +630,16 @@ impl FiguresModel {
             .map(|change| {
                 let unit = self.info(&change.figure).map(|i| i.unit);
                 let value = match &change.value {
-                    ScheduledValue::Amount(n) | ScheduledValue::Rate(n) => number_text(*n, unit, &self.currency),
+                    // Without the pack's unit, the value's own kind says how to write it.
+                    ScheduledValue::Amount(n) => number_text(*n, unit.or(Some(Unit::Money)), &self.currency),
+                    ScheduledValue::Rate(n) => number_text(*n, unit.or(Some(Unit::Rate)), &self.currency),
                     ScheduledValue::Age { years, months } => age_text(*years, *months),
                     ScheduledValue::Date(month) => month.iso(),
                 };
                 ScheduledRow {
                     label: self.label(&change.figure),
                     from: change.from_tax_year,
+                    from_text: self.tax_year_text(change.from_tax_year),
                     value,
                     source: citation_text(&change.source),
                 }
@@ -732,7 +771,7 @@ impl FiguresModel {
                 };
                 let done = trf(
                     "Changed {figure} to {value}.",
-                    &[("figure", &self.label(&figure)), ("value", &number_text(value, unit, &self.currency))],
+                    &[("figure", &self.label(&figure)), ("value", &self.written(&json, unit))],
                 );
                 self.set(shell, figure, json, &done);
             }
@@ -782,9 +821,11 @@ impl FiguresModel {
                 true
             }
             Err(reason) => {
+                // The shell toasted the refusal, and craft-ui announces toasts: shown here beside the form, not said
+                // again.
                 self.revision += 1;
                 self.refused = figure;
-                self.refuse(reason);
+                self.problem = Some(reason);
                 false
             }
         }
@@ -800,7 +841,9 @@ impl FiguresModel {
         figures.insert(figure.clone(), value);
         let request = SetFigures { household: &self.household, tax_year, figures };
         let outcome = commit(shell, None, SET_FIGURES, args(&request), done);
-        if self.took(outcome, Some(figure.clone())) {
+        // The form stays on the figure, so a refusal shows beside its field.
+        self.took(outcome, Some(figure.clone()));
+        if self.editable().iter().any(|r| r.id == figure) {
             self.picked = Some(figure);
         }
     }
@@ -831,7 +874,7 @@ impl FiguresModel {
                         match built_in.and_then(|b| b.get(id)) {
                             Some(value) => trf(
                                 "{figure} goes back to {value}",
-                                &[("figure", &self.label(id)), ("value", &value_text(value, unit, &self.currency))],
+                                &[("figure", &self.label(id)), ("value", &self.written(value, unit))],
                             ),
                             None => trf("{figure} goes back to its built-in value", &[("figure", &self.label(id))]),
                         }
