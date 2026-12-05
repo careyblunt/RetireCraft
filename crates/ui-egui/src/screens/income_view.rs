@@ -11,8 +11,8 @@ use super::fields::{
     reading_notices, removal_question, required_text_field, text_field_at, timeline_chart,
 };
 use super::income::{
-    AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, StreamDraft,
-    character_words,
+    AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome,
+    StreamDraft, character_words,
 };
 use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
@@ -50,6 +50,8 @@ pub struct IncomeScreen {
     seen: u64,
     /// The screen's first control, as the last pass drew it: where F6 puts the focus.
     first: Option<Id>,
+    /// What the projection says the annuity purchase shown did, and whether a newer run is going.
+    purchase: Option<(PurchaseOutcome, bool)>,
 }
 
 /// Which add form is open, or which collection a removal is from.
@@ -438,6 +440,16 @@ impl IncomeScreen {
             self.seen = self.model.revision();
         }
         let ctx = ui.ctx().clone();
+        // What each annuity purchase did needs the projection, a long run on the worker thread (C3). It is asked for
+        // only when the scenario has a purchase, and only in a real run (C9): a measuring run changes nothing.
+        if pass::real(&ctx) && !self.model.annuities().is_empty() {
+            shell.purchases();
+        }
+        let run = shell.purchases_run();
+        self.purchase = self
+            .model
+            .selected_annuity()
+            .map(|(index, _)| (self.model.purchase_outcome(index, run), run.is_some_and(|r| r.working())));
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
             self.page(ui, &mut out);
@@ -1188,26 +1200,7 @@ impl IncomeScreen {
         ))
         .shade(Shade::Muted)
         .show(ui);
-        // The pot recorded now: what the projection says the pot is at the purchase is not reported (rule 15).
-        let account = self.model.accounts().iter().find(|a| a.id == annuity.from);
-        let pot = match account.and_then(|a| a.latest().map(|o| (a, o))) {
-            Some((a, o)) => trf(
-                "{account} was {amount} at {month}, as recorded.",
-                &[
-                    ("account", &a.name),
-                    ("amount", &money(&currency, o.balance, Style::NoMinor)),
-                    ("month", &month_text(o.as_of)),
-                ],
-            ),
-            None => trf("{account} has no recorded balance.", &[("account", &self.model.account_name(&annuity.from))]),
-        };
-        Text::new(pot).show(ui);
-        Notice::new(
-            Tone::Info,
-            tr("The pot before and after the purchase and the income it buys are not shown yet: the projection doesn't report them.")
-                .to_owned(),
-        )
-        .show(ui);
+        self.purchase_outcome(ui);
         Notice::new(
             Tone::Info,
             tr("The pack is not yet told which annuity is being bought, so a rule that depends on the annuity bought is decided from the pension's settings and its other purchases; the income itself rises as set here. The projection's warnings say when this applies.")
@@ -1215,6 +1208,44 @@ impl IncomeScreen {
         )
         .show(ui);
         Self::remove_button(ui, tr("Remove the annuity purchase…"), Item::Annuity(index), out);
+    }
+}
+
+impl IncomeScreen {
+    /// What the projection says the purchase shown did (#203): the pot before, what it used, the pot after and the
+    /// income it buys, in nominal money. While a newer run goes, the last result stays, muted, under "Updating…" (C3).
+    fn purchase_outcome(&self, ui: &mut Ui) {
+        Text::new(tr("In the projection")).role(TypeRole::Heading).show(ui);
+        let Some((outcome, updating)) = &self.purchase else { return };
+        if *updating {
+            Text::new(tr("Updating…")).shade(Shade::Muted).show(ui);
+        }
+        match outcome {
+            PurchaseOutcome::Waiting => {
+                Text::new(tr("Working out what the purchase does…")).shade(Shade::Muted).show(ui);
+            }
+            PurchaseOutcome::Failed(why) => {
+                Notice::new(Tone::Warn, why.clone()).show(ui);
+            }
+            PurchaseOutcome::NotMade => {
+                Notice::new(
+                    Tone::Warn,
+                    tr("The projection makes no purchase here. A refused purchase is named in the warnings; one whose amount comes to nothing is not.")
+                        .to_owned(),
+                )
+                .show(ui);
+            }
+            PurchaseOutcome::Made(row) => {
+                for line in self.model.purchase_lines(row) {
+                    let text = Text::new(line);
+                    if *updating {
+                        text.shade(Shade::Muted).show(ui)
+                    } else {
+                        text.show(ui)
+                    };
+                }
+            }
+        }
     }
 }
 

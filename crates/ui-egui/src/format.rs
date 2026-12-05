@@ -1,7 +1,7 @@
 //! Formatting every screen shares (docs/07 §11.7 C6): money through `retirecraft-money` in the region in use, a month,
 //! a share of paths as a percentage, whether amounts are in today's money, and a pack's label with its arguments.
 
-use crate::i18n::{region, tr, tr_text, trf};
+use crate::i18n::{region, tr, tr_text};
 use crate::shell::results::Month;
 use craft::i18n::{CalendarDate, DateFormat, DateLength, DateStyle, DateTime, Digits, Format, Region};
 use retirecraft_money::{Currency, Money, Style};
@@ -62,8 +62,12 @@ pub fn date_text(year: i32, month: u32, day: u32) -> String {
 /// A share as a whole percentage, rounded down, so a share short of every path never reads as 100%; a share above none
 /// that rounds down to 0 reads as "less than 1%", not as none.
 pub fn percent(share: f64) -> String {
-    let whole = (share * 100.0).floor().clamp(0.0, 100.0) as u32;
-    if whole == 0 && share > 0.0 { tr("less than 1%").to_owned() } else { trf("{n}%", &[("n", &whole.to_string())]) }
+    let whole = (share * 100.0).floor().clamp(0.0, 100.0);
+    if whole == 0.0 && share > 0.0 {
+        tr("less than 1%").to_owned()
+    } else {
+        Format::new(&region(), Digits::Locale).percent(whole / 100.0, 0)
+    }
 }
 
 /// A rate, such as inflation or a return, as a percentage with one decimal in the region's digits.
@@ -71,17 +75,20 @@ pub fn rate(value: f64) -> String {
     Format::new(&region(), Digits::Locale).percent(value, 1)
 }
 
+/// A fraction, such as a share of earnings, as a percentage in the region's digits and percent style, with at most
+/// `digits` decimals and none it doesn't need: `0.05` is `5%`, `0.055` is `5.5%`, and `5,5 %` in a German region. The
+/// value is rounded once, here, half away from zero, and written as rounded (P8).
+pub fn rate_trimmed(value: f64, digits: u8) -> String {
+    let scale = 10f64.powi(i32::from(digits));
+    let units = (value * 100.0 * scale).round();
+    let needed = (0..digits).find(|&d| (units / 10f64.powi(i32::from(digits - d))).fract() == 0.0).unwrap_or(digits);
+    Format::new(&region(), Digits::Locale).percent(units / scale / 100.0, usize::from(needed))
+}
+
 /// A rate as a percentage at full precision, in the region's digits: as many decimals as it has, up to six, so a figure
 /// of law such as 8.75% is never shown rounded.
 pub fn rate_full(value: f64) -> String {
-    let percent = value * 100.0;
-    let digits = (0..=6)
-        .find(|d| {
-            let scale = 10f64.powi(*d);
-            ((percent * scale).round() / scale - percent).abs() < 1e-9
-        })
-        .unwrap_or(6);
-    Format::new(&region(), Digits::Locale).percent(value, digits as usize)
+    rate_trimmed(value, 6)
 }
 
 /// A whole number in the region's digits.

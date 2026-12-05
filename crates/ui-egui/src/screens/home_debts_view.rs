@@ -12,7 +12,7 @@ use super::home_debts::{
     AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RepaymentKind, Schedule,
 };
 use crate::chart::{TableData, TableOptions, table};
-use crate::format::{money, month_text};
+use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, trf};
 use crate::pass;
 use crate::shell::ShellModel;
@@ -136,19 +136,17 @@ struct Record<'a> {
 
 /// How a property's value grows, in words.
 fn growth_text(growth: &Growth) -> String {
-    let percent = |rate: f64| ((rate * 10000.0).round() / 100.0).to_string();
+    let percent = |rate: f64| rate_trimmed(rate, 2);
     match growth {
         Growth::Inflation { floor: None, cap: None } => tr("Its value grows with inflation.").to_owned(),
         Growth::Inflation { floor, cap } => {
-            let bound = |rate: &Option<f64>| {
-                rate.map_or_else(|| tr("none").to_owned(), |r| trf("{rate}%", &[("rate", &percent(r))]))
-            };
+            let bound = |rate: &Option<f64>| rate.map_or_else(|| tr("none").to_owned(), percent);
             trf(
                 "Its value grows with inflation, at least {floor} and at most {cap} a year.",
                 &[("floor", &bound(floor)), ("cap", &bound(cap))],
             )
         }
-        Growth::Fixed(rate) => trf("Its value grows by {rate}% a year.", &[("rate", &percent(*rate))]),
+        Growth::Fixed(rate) => trf("Its value grows by {rate} a year.", &[("rate", &percent(*rate))]),
         Growth::None => tr("Its value stays the same in the money of each year.").to_owned(),
     }
 }
@@ -651,11 +649,8 @@ impl HomeDebtsScreen {
                         .iter()
                         .map(|s| {
                             trf(
-                                "{rate}% from {month}",
-                                &[
-                                    ("rate", &((s.annual_rate * 10000.0).round() / 100.0).to_string()),
-                                    ("month", &month_text(s.from)),
-                                ],
+                                "{rate} from {month}",
+                                &[("rate", &rate_trimmed(s.annual_rate, 2)), ("month", &month_text(s.from))],
                             )
                         })
                         .collect();

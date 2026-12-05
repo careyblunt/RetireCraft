@@ -524,7 +524,7 @@ fn landed_window(view: View) -> (Fixture, Rc<RefCell<Shell>>) {
 const QUICK_PATHS: u32 = 40;
 
 #[test]
-fn no_two_controls_share_a_name_on_any_built_view_rail_and_tabs_included() {
+fn no_two_controls_share_a_name_on_any_view_rail_and_tabs_included() {
     for destination in Destination::ALL {
         for view in destination.views().iter().copied() {
             let (window, _shell) = landed_window(view);

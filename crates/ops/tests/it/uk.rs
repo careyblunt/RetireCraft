@@ -246,3 +246,70 @@ fn a_uk_person_s_pack_facts_are_listed_written_and_read_back_and_one_out_of_rang
     }
     assert!(tried > 0, "a field with a lowest value: {fields:?}");
 }
+
+/// The Scotland sample with two annuity purchases in its first scenario: half of the workplace pension at
+/// retirement, tax-free cash first, and one from the ISA, which can't buy an annuity, so the run refuses it.
+fn scotland_buying_annuities(session: Session) -> (Session, &'static str, String) {
+    use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, Escalation};
+    use retirecraft_core::model::stream::StreamBoundary;
+    let household = sample::UK_SCOTLAND_SINGLE;
+    let h = sample::household_of(household).unwrap();
+    let scenario = h.scenarios[0].id.clone();
+    let person = h.people[0].id.clone();
+    session.hold(h).unwrap();
+    let buy = |from: &str, when: StreamBoundary| AnnuityEvent {
+        from: from.to_owned(),
+        when,
+        amount: AnnuityAmount::Share(0.5),
+        tax_free_first: true,
+        rate: 0.06,
+        escalation: Escalation::Level,
+        survivor: None,
+        guarantee_years: None,
+    };
+    let annuities = [
+        buy("isla-dc", StreamBoundary::AtRetirement(person.clone())),
+        buy("isla-isa", StreamBoundary::AtRetirement(person)),
+    ];
+    let args =
+        json!({ "household": household, "scenario": scenario, "annuities": serde_json::to_value(annuities).unwrap() });
+    call(&session, "set_annuity_purchases", args).unwrap();
+    (session, household, scenario)
+}
+
+/// `explain_purchases` gives one row per purchase the run made, each in nominal money, and its pot after is its pot
+/// before less what it used; what it used buys income (#203). The refused purchase has no row; its warning says why.
+#[test]
+fn explain_purchases_gives_each_purchase_s_pot_before_and_after_and_the_income_it_buys() {
+    let (session, household, scenario) = scotland_buying_annuities(Session::without_store());
+    let out = call(&session, "explain_purchases", json!({ "household": household, "scenario": scenario })).unwrap();
+    let rows = out["purchases"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "the pension's purchase, not the ISA's: {out}");
+    let row = &rows[0];
+    assert_eq!(row["event"], 0, "{row}");
+    assert_eq!(row["money"], "nominal", "{row}");
+    let n = |k: &str| row[k].as_f64().unwrap_or_else(|| panic!("{k}: {row}"));
+    // Each amount is rounded to the penny on its own, so the sums can differ by a penny or two.
+    assert!((n("pot_before") - n("used") - n("pot_after")).abs() <= 0.02, "{row}");
+    assert!((n("premium") + n("tax_free_cash") - n("used")).abs() <= 0.02, "{row}");
+    assert!(n("used") > 0.0 && n("income_per_year") > 0.0, "{row}");
+    assert!(n("tax_free_cash") > 0.0 && n("tax_free_cash") < n("used"), "tax-free cash first, as asked: {row}");
+    let codes: Vec<&str> = out["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
+    assert!(codes.contains(&"annuity_source_not_allowed"), "{codes:?}");
+
+    // Left out, the scenario is the household's first.
+    let first = call(&session, "explain_purchases", json!({ "household": household })).unwrap();
+    assert_eq!(first["purchases"], out["purchases"]);
+}
+
+#[test]
+fn explain_purchases_refuses_an_unknown_household_or_scenario_cleanly() {
+    // With a data folder, so an id with no household is looked for there and not found.
+    let root = tempfile::tempdir().unwrap();
+    let (session, household, _) = scotland_buying_annuities(Session::new(retirecraft_store::Store::new(root.path())));
+    let no_household = call(&session, "explain_purchases", json!({ "household": "nobody" })).unwrap_err();
+    assert_eq!(no_household.code(), "household_not_found");
+    let no_scenario =
+        call(&session, "explain_purchases", json!({ "household": household, "scenario": "nothing" })).unwrap_err();
+    assert_eq!(no_scenario.code(), "scenario_not_found");
+}

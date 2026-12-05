@@ -6,7 +6,7 @@
 //! screens are meant to reuse these rather than write their own.
 
 use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
-use super::data::{CmpOp, FieldSet, FieldSpec, FieldType, FieldValue};
+use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -358,10 +358,9 @@ fn value_of<'a>(values: &'a Value, name: &str) -> Option<&'a Value> {
     values.get(name)
 }
 
-/// Whether a field's condition holds for `values`, as the pack decides it: a condition on a field that has no value, or
-/// a value of another type than the one compared with, does not hold.
-fn shown(field: &FieldSpec, values: &Value) -> bool {
-    let Some(condition) = &field.shown_when else { return true };
+/// Whether `condition` holds for `values`, as the pack decides it: a condition on a field that has no value, or a value
+/// of another type than the one compared with, does not hold. A number compares as a number, so 1 and 1.0 are equal.
+pub fn holds(condition: &Condition, values: &Value) -> bool {
     let Some(value) = value_of(values, &condition.field) else { return false };
     let ordering = match (&condition.value, value) {
         (FieldValue::Number(want), Value::Number(n)) => n.as_f64().and_then(|n| n.partial_cmp(want)),
@@ -380,11 +379,29 @@ fn shown(field: &FieldSpec, values: &Value) -> bool {
     }
 }
 
+/// Whether a field's condition holds for `values`, or it has none.
+fn shown(field: &FieldSpec, values: &Value) -> bool {
+    field.shown_when.as_ref().is_none_or(|condition| holds(condition, values))
+}
+
 /// The edits a form sends once `edits` are made to `values`: an edit to a field the other values no longer show is
 /// dropped, and a field they no longer show but that holds a value is emptied, so the pack is not sent a value for a
 /// field that does not apply (#219). Nothing edited sends nothing, so a value already held is left as it is until the
 /// form is next sent.
 fn settled(fields: &FieldSet, values: &Value, edits: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    let conditions: Vec<(&str, Option<&Condition>)> =
+        fields.fields.iter().map(|f| (f.name.as_str(), f.shown_when.as_ref())).collect();
+    settled_by(&conditions, values, edits)
+}
+
+/// [`settled`] for a form whose fields are given as each one's name and the condition that shows it, if any: an
+/// emptied field comes back as `null`, which the caller reads as "remove". The scenario's form on the projection
+/// screen, whose fields come from `ops` in another shape, uses it too (#262).
+pub fn settled_by(
+    fields: &[(&str, Option<&Condition>)],
+    values: &Value,
+    edits: Vec<(String, Value)>,
+) -> Vec<(String, Value)> {
     if edits.is_empty() {
         return edits;
     }
@@ -400,14 +417,17 @@ fn settled(fields: &FieldSet, values: &Value, edits: Vec<(String, Value)>) -> Ve
     let mut hidden = BTreeSet::new();
     loop {
         let shown_now = Value::Object(after.clone());
-        let newly: Vec<&FieldSpec> =
-            fields.fields.iter().filter(|f| !hidden.contains(&f.name) && !shown(f, &shown_now)).collect();
+        let newly: Vec<&str> = fields
+            .iter()
+            .filter(|(name, condition)| !hidden.contains(*name) && condition.is_some_and(|c| !holds(c, &shown_now)))
+            .map(|(name, _)| *name)
+            .collect();
         if newly.is_empty() {
             break;
         }
-        for field in newly {
-            after.remove(&field.name);
-            hidden.insert(field.name.clone());
+        for name in newly {
+            after.remove(name);
+            hidden.insert(name.to_owned());
         }
     }
     let mut sent: Vec<(String, Value)> = edits.into_iter().filter(|(name, _)| !hidden.contains(name)).collect();

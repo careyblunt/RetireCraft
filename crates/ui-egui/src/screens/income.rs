@@ -19,8 +19,10 @@ use super::data::{
     args, empty_object,
 };
 use super::fields::{missing_required, pack_defaults};
+use super::income_run::{PurchaseRow, PurchasesRun};
 use crate::format::{money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf};
+use crate::overview::month_of;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
@@ -166,6 +168,19 @@ pub enum IncomeIntent {
     ConfirmRemove,
     /// Keep it.
     CancelRemove,
+}
+
+/// What the projection says an annuity purchase did, as the screen shows it (§11.2, #203).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PurchaseOutcome {
+    /// No run has landed yet for the household as it is now.
+    Waiting,
+    /// The run failed, in words.
+    Failed(String),
+    /// The run made no purchase: the pack refused it, or its amount came to nothing.
+    NotMade,
+    /// What it did.
+    Made(PurchaseRow),
 }
 
 /// The Income screen's state.
@@ -453,6 +468,50 @@ impl IncomeModel {
     /// What to announce, taken.
     pub fn take_said(&mut self) -> Vec<String> {
         std::mem::take(&mut self.said)
+    }
+
+    /// What the projection says the purchase at `index` of the current scenario did, from the last result of `run`.
+    pub fn purchase_outcome(&self, index: usize, run: Option<&PurchasesRun>) -> PurchaseOutcome {
+        let Some(run) = run else { return PurchaseOutcome::Waiting };
+        if let Some(failure) = run.failure() {
+            return PurchaseOutcome::Failed(trf(
+                "What each annuity purchase did could not be worked out: {message} ({code})",
+                &[("message", &tr_text(&failure.message)), ("code", &failure.code)],
+            ));
+        }
+        let Some(landed) = run.landed() else { return PurchaseOutcome::Waiting };
+        match landed.purchases.iter().find(|row| row.event == index) {
+            Some(row) => PurchaseOutcome::Made(row.clone()),
+            None => PurchaseOutcome::NotMade,
+        }
+    }
+
+    /// What a purchase did, in words, one line each: when, the pot before, what it used, the pot after and the income
+    /// it buys. Every amount is in the money of the month it is bought in (nominal, C6), and the first line says so.
+    pub fn purchase_lines(&self, row: &PurchaseRow) -> Vec<String> {
+        let amount = |value: f64| money(self.currency(), value, Style::NoMinor);
+        // The month as the region writes it; one that can't be read is shown as the op gave it.
+        let bought_in = month_of(&row.month).map_or_else(|| row.month.clone(), month_text);
+        // With no tax-free cash taken, the whole of what it used buys the annuity, and no cash clause is said.
+        let used = if row.tax_free_cash > 0.0 {
+            trf(
+                "Used: {amount}, of which {premium} buys the annuity and {cash} is taken as tax-free cash",
+                &[
+                    ("amount", &amount(row.used)),
+                    ("premium", &amount(row.premium)),
+                    ("cash", &amount(row.tax_free_cash)),
+                ],
+            )
+        } else {
+            trf("Used: {amount}, all of which buys the annuity", &[("amount", &amount(row.used))])
+        };
+        vec![
+            trf("Bought in {month}. Amounts are in the money of that month (nominal).", &[("month", &bought_in)]),
+            trf("Pot before the purchase: {amount}", &[("amount", &amount(row.pot_before))]),
+            used,
+            trf("Pot after the purchase: {amount}", &[("amount", &amount(row.pot_after))]),
+            trf("Income it buys: {amount} a year, in its first year", &[("amount", &amount(row.income_per_year))]),
+        ]
     }
 
     /// An annuity purchase in words: the account it is bought from.
