@@ -2,7 +2,7 @@
 //! a screen reader reach in it (C9, rule 21).
 
 use crate::uk::{self, scrolled};
-use crate::{RUN_TIMEOUT, wait_until};
+use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -14,6 +14,7 @@ use retirecraft_ops::project::MAX_PATHS;
 use retirecraft_ops::{Session, sample, scenarios};
 use retirecraft_ui::UncertaintyScreen;
 use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use retirecraft_ui::uncertainty::{Depletion, DepletionBin, MonteCarloOut, failures_text};
@@ -271,4 +272,30 @@ fn an_edit_drops_the_uncertainty_run_s_warnings_until_it_runs_again() {
     assert!(renamed.is_ok(), "{renamed:?}");
     model.poll();
     assert_eq!(model.warning_count(), None, "the stale run's warnings are not the scenario's now");
+}
+
+/// The "N new warnings" toasts of the Uncertainty run, made again after a poll as the window makes it.
+fn uncertainty_toasts(model: &mut ShellModel) -> Vec<String> {
+    model.poll();
+    model.take_toasts();
+    if let Some(screen) = model.uncertainty() {
+        screen.wait();
+    }
+    model.poll();
+    model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).map(|t| t.text).collect()
+}
+
+#[test]
+fn an_edit_that_changes_no_warning_does_not_say_the_uncertainty_run_s_again() {
+    let Ok((_dir, mut model)) = shell() else { panic!("a data folder") };
+    let Some(screen) = model.uncertainty() else { panic!("Uncertainty's screen") };
+    screen.set_paths(QUICK_PATHS);
+    assert!(!uncertainty_toasts(&mut model).is_empty(), "the first run's warnings are new");
+    for name in ["Retire later", "Retire later still"] {
+        let args = json!({ "household": uk::ID, "id": sample::SCENARIO, "name": name });
+        let renamed = model.command(scenarios::RENAME_SCENARIO, args);
+        assert!(renamed.is_ok(), "{renamed:?}");
+        let toasts = uncertainty_toasts(&mut model);
+        assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
+    }
 }
