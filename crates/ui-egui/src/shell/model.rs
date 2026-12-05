@@ -880,7 +880,7 @@ impl ShellModel {
         if cached.generation != self.generation {
             cached.run.discard();
             for what_if in [false, true] {
-                self.warnings.remove(&purchases_key(&cached.household, &cached.scenario, what_if));
+                self.warnings.set_aside(&purchases_key(&cached.household, &cached.scenario, what_if));
             }
             return;
         }
@@ -899,7 +899,7 @@ impl ShellModel {
         let found = cached.run.warnings();
         let key = purchases_key(&cached.household, &cached.scenario, cached.what_if);
         let projection = run_key(&cached.household, &cached.scenario, cached.what_if);
-        let before = self.warnings.of(&key).map(<[ShellWarning]>::to_vec).unwrap_or_default();
+        let before = self.warnings.said(&key).to_vec();
         let said = self.warnings.of(&projection).unwrap_or_default();
         let new = found.iter().filter(|w| !before.contains(w) && !said_but_year(w, said)).count();
         self.warnings.put(&key, found);

@@ -2,6 +2,7 @@
 //! reads (C2), its run in the shell (C3, C4, C8), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_shell};
+use crate::scenarios::{add_backwards_conversion, rename};
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -15,6 +16,7 @@ use retirecraft_ui::screens::data::{Boundary, GuardrailMeasureItem, SpendingClas
 use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel};
 use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
 use retirecraft_ui::screens::spending_view::SpendingScreen;
+use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use retirecraft_ui::uncertainty::MonteCarloOut;
@@ -80,6 +82,28 @@ fn finished(shell: &mut ShellModel) -> Got<&mut SpendingRun> {
         return Err(format!("the run lands: {failure:?}").into());
     }
     Ok(run)
+}
+
+/// The "N new warnings" toasts of the Spending run, made again after a poll as the window makes it.
+fn spending_toasts(shell: &mut ShellModel) -> Got<Vec<String>> {
+    shell.poll();
+    shell.take_toasts();
+    finished(shell)?;
+    shell.poll();
+    Ok(shell.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).map(|t| t.text).collect())
+}
+
+#[test]
+fn an_edit_that_changes_no_warning_does_not_say_the_spending_runs_again() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    add_backwards_conversion(&mut shell);
+    assert!(!spending_toasts(&mut shell)?.is_empty(), "the first run's warnings are new");
+    for name in ["Retire later", "Retire later still"] {
+        rename(&mut shell, name)?;
+        let toasts = spending_toasts(&mut shell)?;
+        assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
+    }
+    Ok(())
 }
 
 /// Turns on a guardrail that measures the withdrawal rate, with every value typed and the release below the trigger.
