@@ -202,6 +202,38 @@ fn save_after_a_figures_only_change_writes_the_figures_and_leaves_the_session_cl
     assert!(toasts.iter().any(|t| t.text == "Saved."), "the save is said: {toasts:?}");
 }
 
+#[test]
+fn a_save_whose_figures_year_is_refused_names_it_and_keeps_it_unsaved() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    let listed =
+        call(model.session(), figures::LIST_FIGURES, json!({"household": "first"})).and_then(read::<FiguresList>);
+    let (pack, year) =
+        listed.ok().and_then(|l| l.years.first().map(|y| (l.pack.clone(), y.tax_year))).expect("the pack has a year");
+    rename(&mut model, "Changed");
+    let set = model.command(
+        figures::SET_FIGURES,
+        json!({"household": "first", "tax_year": year, "figures": {"zero_rate_band": 0.0}}),
+    );
+    assert!(set.is_ok(), "{set:?}");
+    // The year's file is written behind the session's back, so its save is refused (R8).
+    let by_hand = json!({"years": {year.to_string(): {"revisions": {"zero_rate_band": 1}, "zero_rate_band": 7.0}}});
+    Store::new(dir.path()).save_figures(&pack, year, Some(&by_hand)).expect("the figures file is written");
+    model.take_toasts();
+
+    model.apply(Intent::Save);
+    let toasts = model.take_toasts();
+    assert!(
+        toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("figures_not_saved")),
+        "the refused year is named: {toasts:?}"
+    );
+    assert!(toasts.iter().all(|t| t.text != "Saved."), "the save is not said to have worked: {toasts:?}");
+    let status = call(model.session(), history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>);
+    let unsaved = status.map(|s| s.dirty.figures.iter().any(|f| f.pack == pack && f.tax_year == year));
+    assert!(matches!(unsaved, Ok(true)), "session_status still lists the year: {unsaved:?}");
+    assert!(model.unsaved(), "the shell still says there are unsaved changes");
+}
+
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {
     ShellWarning {
         code: code.to_owned(),
@@ -399,9 +431,9 @@ fn labels(fixture: &Fixture) -> Vec<String> {
 
 #[test]
 fn every_control_has_a_name_and_role_and_the_runtime_finds_nothing_wrong() {
-    // A view that is not built yet: Uncertainty (#155), Cash flow (#157), Timeline (#158) and Scenarios (#160), which
-    // this test used, are built now.
-    let (mut window, shell) = window(View::Figures);
+    // The shell's own controls, with the panel open. Every view is built now (#162), so the one this test once used, a
+    // placeholder, is gone; Settings is drawn under the shell instead.
+    let (mut window, shell) = window(View::Settings);
     shell.borrow_mut().model.apply(Intent::SetPanel(true));
     window.idle(3);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
@@ -411,7 +443,6 @@ fn every_control_has_a_name_and_role_and_the_runtime_finds_nothing_wrong() {
         assert!(found.is_some(), "a control named {name}");
     }
     assert!(!window.by_role(Role::Node(AccessRole::Button)).is_empty());
-    assert!(labels(&window).iter().any(|l| l.contains("is not built yet")), "the view says it is not built");
 }
 
 #[test]
@@ -495,7 +526,7 @@ const QUICK_PATHS: u32 = 40;
 #[test]
 fn no_two_controls_share_a_name_on_any_built_view_rail_and_tabs_included() {
     for destination in Destination::ALL {
-        for view in destination.views().iter().copied().filter(|view| view.built()) {
+        for view in destination.views().iter().copied() {
             let (window, _shell) = landed_window(view);
             if matches!(view, View::Overview | View::Uncertainty | View::CashFlow) {
                 let charts = window.tree().with_role(Role::Node(AccessRole::Image)).len();

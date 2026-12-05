@@ -11,6 +11,8 @@ pub mod data;
 pub mod events;
 pub mod events_view;
 pub mod fields;
+pub mod figures;
+pub mod figures_view;
 pub mod home_debts;
 pub mod home_debts_view;
 pub mod income;

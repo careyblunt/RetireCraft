@@ -2,7 +2,8 @@
 //! reads (C2), what the Cash flow run says was drawn and converted, and what a keyboard and a screen reader reach in it
 //! (C9, rule 21).
 
-use crate::accounts::{Got, UK, focused_name, tab_to, uk_household, uk_shell};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -13,6 +14,7 @@ use retirecraft_ui::screens::data::{Boundary, ConversionData, DrawdownData, Phas
 use retirecraft_ui::screens::withdrawals::{
     ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel,
 };
+use retirecraft_ui::screens::withdrawals_view::WithdrawalsScreen;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -246,6 +248,17 @@ fn the_keyboard_opens_the_phase_form_and_cancel_gives_the_focus_back() {
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the phase").is_none(), "Cancel closes the form");
     assert!(focused_name(&window).starts_with("Add a phase"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn the_phase_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut screen = WithdrawalsScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| {
+        screen.show(ui, shell);
+    });
+    add_form_takes_the_focus(&mut window, "Add a phase", "Phase name");
+    Ok(())
 }
 
 #[test]

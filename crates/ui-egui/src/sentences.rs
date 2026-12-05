@@ -155,6 +155,11 @@ pub const SENTENCES: &[Sentence] = &[
         &[("message", Message)],
     ),
     warning_sentence(
+        "stream_ends_before_start",
+        "The income or expense {name} ends before it starts, so it is not paid.",
+        &[("name", Text)],
+    ),
+    warning_sentence(
         "move_unresolved",
         "When a move happens could not be worked out: {message}",
         &[("message", Message)],

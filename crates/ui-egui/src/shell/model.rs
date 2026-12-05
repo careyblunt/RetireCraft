@@ -8,9 +8,10 @@
 //! through `what_if` with that list; nothing reaches the session, its journal or a file until the edits are kept as a
 //! new scenario (C4).
 
-use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
+use super::results::{Balances, FiguresList, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
 use super::screens::View;
 use super::warnings::{ShellWarning, WarningStore, grouped};
+use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::screens::cash_flow::CashFlowRun;
@@ -222,7 +223,7 @@ struct Open {
     scenarios: Vec<ScenarioRow>,
     figures: Option<FiguresList>,
     /// The newest month a balance is recorded for.
-    balances: Option<String>,
+    balances: Option<Month>,
 }
 
 /// The run whose results the screens show, and the projection screen that holds them.
@@ -336,6 +337,13 @@ pub struct ShellModel {
     /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across the
     /// scenarios of one household, reset when a household is opened, and never saved.
     spending_settings: SpendingSettings,
+}
+
+/// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
+/// warnings replace those of the edit before, whatever its operation (C8).
+pub fn edit_key(household: &str) -> String {
+    const EDITS: &str = "edits";
+    format!("{EDITS}/{household}")
 }
 
 /// The key the warnings of a household's scenario's projection are kept under: its `project` run, or its `what_if`
@@ -633,9 +641,9 @@ impl ShellModel {
         retirecraft_ops::call(&self.session, history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>)
     }
 
-    /// Whether the open household has changes that are not saved, its figures' included. A sample is never saved, so
-    /// it never has. The session holds only the open household, so its changes are the household's. A status that
-    /// does not read (a bug) counts as unsaved, so nothing is dropped without asking.
+    /// Whether the open household has changes that are not saved, its figures' included, as `session_status` reports
+    /// them. A sample household is never saved, so its own changes never count, but a figures change made while it is
+    /// open does. A status that does not read (a bug) counts as unsaved, so nothing is dropped without asking.
     pub fn unsaved(&self) -> bool {
         self.open.is_some() && self.session_status().map_or(true, |status| status.dirty())
     }
@@ -1108,7 +1116,7 @@ impl ShellModel {
         };
         let household = trf("{household}, {place}", &[("household", &open.name), ("place", place)]);
         let balances = Some(match &open.balances {
-            Some(month) => trf("Balances recorded up to {month}", &[("month", month)]),
+            Some(month) => trf("Balances recorded up to {month}", &[("month", &month_text(*month))]),
             None => tr("No balances recorded").to_owned(),
         });
         let output = self.cached.as_ref().and_then(|c| c.screen.output());
@@ -1251,8 +1259,7 @@ impl ShellModel {
         let balances = retirecraft_ops::call(&self.session, edit::LIST_BALANCES, household)
             .and_then(read::<Balances>)
             .ok()
-            .and_then(|b| b.balances.iter().map(|row| row.as_of).max())
-            .map(|month| month.iso());
+            .and_then(|b| b.balances.iter().map(|row| row.as_of).max());
         let name = self.stored_name(&id);
         match listed {
             Ok(list) => {
@@ -1520,9 +1527,11 @@ impl ShellModel {
     /// figures year changed (#238). Never the what-if mode's edits, which are not in it. What fails is named in an
     /// error toast and stays unsaved; the rest is written.
     fn save_now(&mut self) {
-        let Some(id) = self.household().map(str::to_owned) else { return };
-        // `save` with no household saves every household and figures year the session holds unsaved. The session
-        // holds only the open household, and a sample in it is never saved.
+        if self.household().is_none() {
+            return;
+        }
+        // `save` with no household saves every household and figures year the session holds unsaved. A sample
+        // household is never written.
         let saved = retirecraft_ops::call(&self.session, history::SAVE, Value::Null).and_then(read::<Saved>);
         match saved {
             Ok(saved) => {
@@ -1536,12 +1545,10 @@ impl ShellModel {
                     self.toast(text, ToastKind::Error);
                 }
                 if saved.warnings.is_empty() {
-                    let wrote = saved.saved.iter().any(|row| row.household == id && row.written);
-                    let text = if wrote || !saved.figures.is_empty() {
-                        tr("Saved.")
-                    } else {
-                        tr("Nothing to save: the file already holds these changes.")
-                    };
+                    // Whatever was written counts, whichever household or figures year it was.
+                    let wrote = saved.saved.iter().any(|row| row.written) || !saved.figures.is_empty();
+                    let text =
+                        if wrote { tr("Saved.") } else { tr("Nothing to save: the file already holds these changes.") };
                     self.toast(text.to_owned(), ToastKind::Done);
                 }
             }
@@ -1586,6 +1593,11 @@ impl ShellModel {
                     trf("Redone: {operation}", &[("operation", &replayed.operation)])
                 };
                 self.toast(text, ToastKind::Done);
+                // The last edit's warnings were of the household as that edit left it, which undo or redo changed:
+                // they are forgotten, so a warning the next edit returns is new again.
+                if let Some(household) = self.household().map(str::to_owned) {
+                    self.warnings.remove(&edit_key(&household));
+                }
                 self.changed();
             }
             Err(error) => self.error(&error),

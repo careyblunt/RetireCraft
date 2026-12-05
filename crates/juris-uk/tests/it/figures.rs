@@ -38,10 +38,18 @@ fn a_changed_figure_round_trips_and_marks_the_timeline_edited() {
     assert!(warnings.is_empty(), "made against the current revision: {warnings:?}");
     let year = &timeline.known[&BUILT_IN_YEAR];
     assert_eq!(year.data.0.get("personal_allowance").and_then(Value::as_f64), Some(13000.0));
-    // Everything else is the built-in JSON.
+    // A figure derived from it follows it (#255); everything else is the built-in JSON.
     let built = pack.figures().built_in(BUILT_IN_YEAR).unwrap();
     for (key, value) in built.data.0.as_object().unwrap().iter().filter(|(k, _)| k.as_str() != "personal_allowance") {
-        assert_eq!(year.data.0.get(key), Some(value), "{key}");
+        let follows = matches!(
+            pack.figures().figure_info(key).map(|i| i.indexing),
+            Some(FigureIndexing::Derived { from }) if from.iter().any(|f| f == "personal_allowance")
+        );
+        if follows {
+            assert_ne!(year.data.0.get(key), Some(value), "{key}");
+        } else {
+            assert_eq!(year.data.0.get(key), Some(value), "{key}");
+        }
     }
 }
 

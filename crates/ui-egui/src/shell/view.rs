@@ -12,6 +12,7 @@ use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
 use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
+use crate::screens::figures_view::FiguresScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
 use crate::screens::scenarios_view::ScenariosScreen;
@@ -148,6 +149,8 @@ pub struct Shell {
     scenarios: ScenariosScreen,
     /// The Withdrawals screen.
     withdrawals: WithdrawalsScreen,
+    /// The Figures screen.
+    figures: FiguresScreen,
     /// The Settings screen.
     settings: SettingsScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
@@ -176,6 +179,7 @@ impl Shell {
             timeline: TimelineScreen::default(),
             scenarios: ScenariosScreen::default(),
             withdrawals: WithdrawalsScreen::default(),
+            figures: FiguresScreen::default(),
             settings: SettingsScreen::default(),
             samples,
         }
@@ -466,7 +470,7 @@ impl Shell {
                         } else if sample {
                             (tr("Save"), tr("A sample household is never saved."))
                         } else if unsaved {
-                            (tr("Save changes"), tr("The household has unsaved changes."))
+                            (tr("Save changes"), tr("There are unsaved changes to the household or its figures."))
                         } else {
                             (tr("Save"), tr("Everything is saved."))
                         };
@@ -622,11 +626,14 @@ impl Shell {
                     drawn.intents.push(intent);
                 }
             }
+            View::Figures => {
+                let Shell { model, figures, .. } = self;
+                figures.show(ui, model);
+            }
             View::Settings => {
                 let Shell { model, settings, .. } = self;
                 settings.show(ui, model);
             }
-            other => placeholder(ui, other),
         }
         if let Some(name) = pending {
             let answer = UnsavedChangesDialog::new(CloseScope::Close, name.clone())
@@ -787,14 +794,6 @@ impl Shell {
             self.drawn(Region::StatusBar, drawn);
         }
     }
-}
-
-/// A view that is not built yet says so, plainly (AGENTS.md rule 15).
-fn placeholder(ui: &mut Ui, view: View) {
-    Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
-        Text::new(trf("{view} is not built yet.", &[("view", view.title())])).role(TypeRole::Heading).show(ui);
-        Text::new(tr("This screen comes in a later release. Nothing here works yet.")).show(ui);
-    });
 }
 
 /// Takes this pass's F6 or Shift+F6 from egui's input: `Some(true)` forward, `Some(false)` back.

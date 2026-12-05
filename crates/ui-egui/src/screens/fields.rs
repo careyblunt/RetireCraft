@@ -208,6 +208,16 @@ impl<'a> NumberInput<'a> {
 /// emptied field that needs a value commit nothing: the field says why beside it until it is typed in again, rather
 /// than taking a value nobody typed.
 pub fn number_field(ui: &mut Ui, buffers: &mut Buffers, input: NumberInput<'_>) -> Option<Option<f64>> {
+    number_field_at(ui, buffers, input).0
+}
+
+/// [`number_field`], with the id of the field drawn, so that the focus can be put on it: after the control beside it
+/// that had the focus is gone, for one (C9).
+pub fn number_field_at(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    input: NumberInput<'_>,
+) -> (Option<Option<f64>>, Option<Id>) {
     let NumberInput { label, key, current, kind, min, max, help, required } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
@@ -230,8 +240,9 @@ pub fn number_field(ui: &mut Ui, buffers: &mut Buffers, input: NumberInput<'_>) 
         };
         number.show(ui)
     });
-    let out = out.inner?;
-    let committed = out.edit.events.committed().copied()?;
+    let Some(out) = out.inner else { return (None, None) };
+    let id = Some(out.edit.response.id);
+    let Some(committed) = out.edit.events.committed().copied() else { return (None, id) };
     let refused = if let Some(range) = &out.out_of_range {
         let plain = |v: f64| ((v * 1000.0).round() / 1000.0).to_string();
         if range.whole && range.typed.fract() != 0.0 {
@@ -259,10 +270,10 @@ pub fn number_field(ui: &mut Ui, buffers: &mut Buffers, input: NumberInput<'_>) 
         // The field shows the value in force again, beside why the typed one was not taken.
         buffers.numbers.insert(key.to_owned(), current.map(|v| v * scale));
         buffers.alerts.insert(key.to_owned(), refused);
-        return None;
+        return (None, id);
     }
     buffers.alerts.remove(key);
-    Some(committed.map(|v| v / scale))
+    (Some(committed.map(|v| v / scale)), id)
 }
 
 /// A month field labelled `label`, showing `current` until picked; the month when an edit commits.
@@ -830,6 +841,16 @@ pub fn deletion_question(ui: &mut Ui, removal: &PendingRemoval, title: &str) -> 
     let ask =
         trf("Delete {name}? This also makes the changes listed. Undo takes it all back.", &[("name", &removal.name)]);
     question(ui, removal, title, ask, tr("Delete"))
+}
+
+/// [`removal_question`] for a reset of a tax year's figures to the built-in ones: what the preview said each changed
+/// figure goes back to, with Reset beside Keep it.
+pub fn reset_question(ui: &mut Ui, reset: &PendingRemoval, title: &str) -> Option<bool> {
+    let ask = trf(
+        "Reset the figures of {name} to the built-in ones? Each change listed is cleared. Undo takes it back.",
+        &[("name", &reset.name)],
+    );
+    question(ui, reset, title, ask, tr("Reset"))
 }
 
 /// The question of a removal or deletion: `ask`, the changes and warnings the preview gave, and `proceed` beside Keep

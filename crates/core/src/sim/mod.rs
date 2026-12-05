@@ -523,6 +523,23 @@ fn resolve_items(
     out
 }
 
+/// Warns when one of the plan's streams ends before it starts, as an event does
+/// (`event_ends_before_start`): its end resolves before its start, so it pays nothing. An anchor
+/// can do this (pay from `AtAge(67)` until `AtDeath`, in a scenario that dies at 65), or two fixed
+/// months the wrong way round. Compares the dates as resolved, before the end is clipped to the
+/// plan, so a stream that starts after the plan ends is not taken for one. A boundary that cannot
+/// be resolved is `resolve_stream`'s warning.
+fn reversed_stream_warning(plan: &Plan, timeline: &Timeline, stream: &CashFlowStream, warnings: &mut Vec<Warning>) {
+    if let (Ok(start), Ok(end)) = (timeline.resolve(plan, &stream.start), timeline.resolve(plan, &stream.end))
+        && end < start
+    {
+        push_warning(
+            warnings,
+            warning("stream_ends_before_start", None, serde_json::json!({ "stream": stream.id, "name": stream.name })),
+        );
+    }
+}
+
 /// Resolves a stream's dates through the timeline, clipped to the plan's end. `None`, with a
 /// warning, when a boundary cannot be resolved.
 fn resolve_stream(
@@ -625,6 +642,7 @@ pub fn prepare_run(
     }
     let mut streams = Vec::new();
     for stream in &plan.streams {
+        reversed_stream_warning(plan, &timeline, stream, &mut warnings);
         streams.extend(resolve_stream(plan, &timeline, stream, &mut warnings));
     }
     let first_entitlement = streams.len();
