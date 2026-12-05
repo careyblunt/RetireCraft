@@ -183,6 +183,23 @@ pub const PRICES_INDEX: &str = "prices";
 /// The figures the higher rate limit is worked out from (ITA 2007 s.10(5A), uk.md §2.6).
 pub const HIGHER_RATE_LIMIT_FROM: [&str; 2] = ["personal_allowance", "taper_threshold"];
 
+/// Each derived figure of a year, worked out from the figures `get` gives (#255): the higher rate
+/// limit is twice the personal allowance plus the taper threshold (ITA 2007 s.10(5A), uk.md §2.6,
+/// §2.12). A derived figure whose inputs `get` lacks is left out. The run's book and the figures a
+/// run is shown to use both take derived figures from here, so the two cannot disagree.
+pub fn derived(get: impl Fn(&str) -> Option<f64>) -> Vec<(&'static str, f64)> {
+    FIGURES
+        .iter()
+        .filter_map(|f| match f.indexing {
+            HigherRateLimit => {
+                let [pa, taper] = HIGHER_RATE_LIMIT_FROM;
+                Some((f.id, 2.0 * get(pa)? + get(taper)?))
+            }
+            Statutory(_) | Pack | Never => None,
+        })
+        .collect()
+}
+
 impl Indexing {
     /// What [`FigureInfo`] says of a figure indexed this way, with its `label` and `unit` (#117,
     /// #224). A figure the pack never indexes is carried unchanged, so it is held; the higher rate
@@ -675,6 +692,15 @@ impl FiguresSource for UkFigures {
                 && let Some(map) = data.0.as_object_mut()
             {
                 map.insert(id.clone(), json!(value));
+            }
+        }
+        // A derived figure follows its inputs as the run's book works it out (#255), so `effective`
+        // is what a run uses (docs/07 §9.2). One whose value is unchanged keeps the built-in JSON.
+        for (id, value) in derived(|id| data.0.get(id).and_then(Value::as_f64)) {
+            if own.get(id).copied() != Some(value)
+                && let Some(map) = data.0.as_object_mut()
+            {
+                map.insert(id.to_owned(), json!(value));
             }
         }
         Ok((Figures { data, ..built.clone() }, warnings))

@@ -131,6 +131,56 @@ fn the_uk_packs_derived_figure_is_shown_as_not_editable_and_refused_with_its_cod
     assert_eq!(call(&session, "get_figures", json!({"pack": "uk"})).unwrap()["edited"], true);
 }
 
+/// The value a run of pack `pack` uses for figure `id` in tax year `year`, with the changes `get_figures` shows for that
+/// year applied by the pack as a run applies them. A pack with derived figures must say here how a run reads them.
+fn run_value(pack: &str, year: i32, changes: &Value, id: &str) -> Option<f64> {
+    let jurisdiction = retirecraft_ops::packs::pack(pack)?;
+    let source = jurisdiction.figures();
+    let revision = source.built_in(year)?.revision;
+    let mut changed = changes.as_object()?.clone();
+    let revisions: serde_json::Map<String, Value> = changed.keys().map(|k| (k.clone(), json!(revision))).collect();
+    changed.insert("revisions".to_owned(), Value::Object(revisions));
+    let text = json!({"years": {year.to_string(): changed}}).to_string();
+    let (timeline, _) = retirecraft_core::figures_timeline(source, &source.parse_overrides(&text).ok()?).ok()?;
+    match pack {
+        "uk" => retirecraft_juris_uk::book::Book::new(&timeline, |_| 1.0, false, year).ok()?.get(year, id),
+        _ => None,
+    }
+}
+
+/// #255: `effective` is what a run uses (§9.2), so a derived figure follows a change to any figure it is worked out
+/// from, in every pack, as the run works it out.
+#[test]
+fn a_derived_figure_in_effective_is_the_value_a_run_uses_once_an_input_changes() {
+    let mut checked = 0;
+    for jurisdiction in packs() {
+        let pack = jurisdiction.id();
+        let shown = call(&Session::without_store(), "get_figures", json!({"pack": pack})).unwrap();
+        for (id, info) in shown["info"].as_object().unwrap() {
+            if info["indexing"]["kind"] != "derived" {
+                continue;
+            }
+            for input in info["indexing"]["from"].as_array().unwrap().iter().filter_map(Value::as_str) {
+                let session = Session::without_store();
+                let year = first_year(&shown);
+                let built = shown["years"][0]["built_in"][input].as_f64().unwrap();
+                let raised = if shown["info"][input]["unit"] == "rate" { built / 2.0 } else { built + 1_000.0 };
+                call(&session, "set_figures", json!({"pack": pack, "tax_year": year, "figures": {input: raised}}))
+                    .unwrap();
+                let after = call(&session, "get_figures", json!({"pack": pack, "tax_year": year})).unwrap();
+                let shown_year = &after["years"][0];
+                let effective = shown_year["effective"][id].as_f64();
+                let run = run_value(pack, i32::try_from(year).unwrap(), &shown_year["changes"], id);
+                assert!(run.is_some(), "{pack}.{id}: the test reads no run value for this pack");
+                assert_eq!(effective, run, "{pack}.{id} after a change to {input}");
+                assert_ne!(effective, shown["years"][0]["built_in"][id].as_f64(), "{pack}.{id} follows {input}");
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "some pack has a derived figure");
+}
+
 #[test]
 fn every_figure_of_every_pack_has_info_and_a_pack_that_holds_later_years_indexes_none() {
     let session = Session::without_store();
