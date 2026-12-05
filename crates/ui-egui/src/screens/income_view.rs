@@ -604,13 +604,13 @@ fn anchors_of(model: &IncomeModel) -> Anchors {
         model.reading().map(|r| Anchors::of_household(&r.household, model.milestones())).unwrap_or_default();
     anchors.events = model.events().to_vec();
     anchors.names = model.point_names();
-    // Where the timeline is read, a debt it never clears and an event with no end give no month to date from.
+    // An event with no end gives no month to date from its end; where the timeline is read, nor does a debt it never
+    // clears.
+    anchors.open_events = model.open_events();
     if let Some(Ok(timeline)) = model.timeline() {
         let cleared =
             |id: &str| timeline.entries.iter().any(|e| matches!(&e.item, TimelineItem::DebtCleared(d) if d == id));
         anchors.debts.retain(|(id, _)| cleared(id));
-        anchors.open_events =
-            timeline.events.iter().filter(|(_, span)| span.end.is_none()).map(|(id, _)| id.clone()).collect();
     }
     anchors
 }

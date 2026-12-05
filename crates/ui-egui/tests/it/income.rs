@@ -890,6 +890,73 @@ fn a_share_is_said_to_continue_only_when_an_income_ending_months_from_an_event_i
 }
 
 #[test]
+fn a_share_is_not_said_to_continue_from_an_event_month_the_timeline_cuts_to_the_plan() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
+    let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
+    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    policy.life_expectancy_age = 110;
+    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    let (plan, death) = match model.timeline() {
+        Some(Ok(timeline)) => (
+            timeline.start,
+            timeline.entries.iter().find_map(|e| match &e.item {
+                TimelineItem::Death(who) if *who == owner => Some(e.when),
+                _ => None,
+            }),
+        ),
+        _ => panic!("the timeline is read"),
+    };
+    let death = death.expect("the owner's death is on the timeline");
+    let index = |m: Month| m.year * 12 + i32::try_from(m.month).expect("a month") - 1;
+    // One event starts years before the plan; the other ends long after it. The timeline cuts both to the plan, and
+    // one that never ends and started before the plan it leaves out.
+    let events = [
+        json!({
+            "id": "before", "name": "Started before", "category": "Work", "about": null,
+            "start": { "Date": { "year": plan.year - 2, "month": 1 } }, "end": { "For": { "months": 120 } },
+            "effects": [], "note": "",
+        }),
+        json!({
+            "id": "after", "name": "Ends after", "category": "Work", "about": null,
+            "start": { "Date": { "year": plan.year + 1, "month": 1 } }, "end": { "For": { "months": 1200 } },
+            "effects": [], "note": "",
+        }),
+        json!({
+            "id": "open", "name": "Never ends", "category": "Work", "about": null,
+            "start": { "Date": { "year": plan.year - 2, "month": 1 } }, "end": null, "effects": [], "note": "",
+        }),
+    ];
+    for event in events {
+        let added = shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }));
+        assert!(added.is_ok(), "{added:?}");
+    }
+    model.refresh(&mut shell);
+    assert!(model.open_events().contains(&"open".to_owned()), "nothing is dated from the end of one that never ends");
+    let mut stream = model.streams().into_iter().find(|s| s.name == pay).cloned().expect("the pay");
+    stream.survivor_percentage = Some(0.5);
+    let before = index(death) - (plan.year - 2) * 12;
+    let after = index(death) - ((plan.year + 1) * 12 + 1200);
+    for (id, edge, offset) in [("before", EventEdge::Start, before), ("after", EventEdge::End, after)] {
+        // It ends in the death month, so it is not paid in it: nothing continues.
+        stream.end = Boundary::Event { id: id.to_owned(), edge, offset_months: offset };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        assert!(model.problem().is_none(), "{:?}", model.problem());
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        assert_eq!(model.survivor_share(&changed), SurvivorShare::NotInPayment(0.5), "from the event {id}");
+        // A month later, it is paid in the death month and continues to the partner.
+        stream.end = Boundary::Event { id: id.to_owned(), edge, offset_months: offset + 1 };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        let continues = SurvivorShare::Continues { share: 0.5, to: other.clone() };
+        assert_eq!(model.survivor_share(&changed), continues, "from the event {id}");
+    }
+}
+
+#[test]
 fn an_annuity_s_survivor_waits_for_its_share_and_its_survivor_and_guarantee_are_kept() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);

@@ -13,10 +13,10 @@ use super::common::{
 };
 use super::data::{
     AccountItem, AnnuityAmount, AnnuityItem, Birth, Boundary, EntitlementItem, EntitlementPolicyItem, EntitlementSpec,
-    Escalation, EventsResult, FieldSet, Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult,
-    OfHousehold, OfScenario, PersonPolicyItem, PersonRow, PolicyKind, PutEntitlement, PutPerson, PutStream,
-    RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities, SetPolicy, SpendingClass, StreamDirection,
-    StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args, empty_object,
+    Escalation, EventEdge, EventEndData, EventsResult, FieldSet, Growth, IncomeCharacter, Kinds, ListEvents,
+    MilestoneData, MilestonesResult, OfHousehold, OfScenario, PersonPolicyItem, PersonRow, PolicyKind, PutEntitlement,
+    PutPerson, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities, SetPolicy,
+    SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args, empty_object,
 };
 use super::fields::{missing_required, pack_defaults};
 use super::income_run::{PurchaseRow, PurchasesRun};
@@ -247,6 +247,8 @@ pub struct IncomeModel {
     person_fields: FieldSet,
     milestones: Vec<MilestoneData>,
     events: Vec<(String, String)>,
+    /// Each event's start and end as stored, by id, to undo the timeline's cut of its span to the plan.
+    event_dates: BTreeMap<String, (Boundary, Option<EventEndData>)>,
     timeline: Option<Result<TimelineResult, String>>,
     error: Option<String>,
     selected: Option<Item>,
@@ -360,14 +362,21 @@ impl IncomeModel {
                     })
                     .map(|m| m.milestones)
                     .unwrap_or_default();
-                self.events = retirecraft_ops::call(
+                let listed = retirecraft_ops::call(
                     &reading.session,
                     LIST_EVENTS,
                     args(&ListEvents { household: &id, scenario: scenario.as_deref() }),
                 )
                 .and_then(read::<EventsResult>)
-                .map(|listed| listed.events.into_iter().map(|row| (row.event.id, row.event.name)).collect())
+                .map(|listed| listed.events)
                 .unwrap_or_default();
+                self.events = listed.iter().map(|row| (row.event.id.clone(), row.event.name.clone())).collect();
+                // A shared event the scenario switches off has no dates in it.
+                self.event_dates = listed
+                    .into_iter()
+                    .filter(|row| row.enabled)
+                    .map(|row| (row.event.id, (row.event.start, row.event.end)))
+                    .collect();
                 self.reading = Some(reading);
                 if !self.selected.as_ref().is_some_and(|item| self.exists(item)) {
                     self.selected = self.people().first().map(|p| Item::Person(p.id.clone()));
@@ -427,6 +436,39 @@ impl IncomeModel {
     /// The events of the current scenario, shared and its own, by id and name; none when they could not be read.
     pub fn events(&self) -> &[(String, String)] {
         &self.events
+    }
+
+    /// The events of the current scenario that have no end, by id: nothing can be dated from their end.
+    pub fn open_events(&self) -> Vec<String> {
+        self.event_dates.iter().filter(|(_, (_, end))| end.is_none()).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The month event `id`'s `edge` falls in, as the projection takes it, as [`month_index`] gives it. The timeline
+    /// cuts an event's span to the plan, and leaves out one wholly before or after it, so a start at the plan's start,
+    /// an end at its end, or an event left out may be cut: the month is then taken from the event's stored dates, and
+    /// is unknown when they are not fixed dates.
+    fn event_month(&self, timeline: &TimelineResult, id: &str, edge: EventEdge) -> Option<i32> {
+        let span = timeline.events.get(id);
+        let (start, end) = self.event_dates.get(id).map_or((None, None), |(start, end)| (Some(start), end.as_ref()));
+        let stored_start = match start {
+            Some(Boundary::Date(month)) => Some(month_index(*month)),
+            _ => None,
+        };
+        let stored_end = || match end? {
+            EventEndData::Until(Boundary::Date(month)) => Some(month_index(*month)),
+            EventEndData::For { months } => stored_start?.checked_add(i32::try_from(*months).ok()?),
+            EventEndData::Until(_) => None,
+        };
+        match edge {
+            EventEdge::Start => match span.map(|s| month_index(s.start)) {
+                Some(index) if index != month_index(timeline.start) => Some(index),
+                _ => stored_start,
+            },
+            EventEdge::End => match span.and_then(|s| s.end).map(month_index) {
+                Some(index) if index != month_index(timeline.end) => Some(index),
+                _ => stored_end(),
+            },
+        }
     }
 
     /// The names a date in the plan is written with: people and dependants, debts, events and the pack's milestones.
@@ -720,14 +762,9 @@ impl IncomeModel {
                 entry(&TimelineItem::Milestone { who: who.clone(), code: code.clone() }).map(at)
             }
             Boundary::DebtCleared(debt) => entry(&TimelineItem::DebtCleared(debt.clone())).map(at),
+            // An event with no end gives no month for its end, as in the projection.
             Boundary::Event { id, edge, offset_months } => {
-                let span = timeline.events.get(id)?;
-                // An event with no end gives no month for its end, as in the projection.
-                let month = match edge {
-                    super::data::EventEdge::Start => span.start,
-                    super::data::EventEdge::End => span.end?,
-                };
-                Some(near(month_index(month).saturating_add(*offset_months)))
+                self.event_month(timeline, id, *edge).map(|month| near(month.saturating_add(*offset_months)))
             }
         }
     }
