@@ -3,6 +3,7 @@
 //! reader reach in them (C9, rule 21).
 
 use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell, window};
+use crate::scenarios::{add_backwards_conversion, rename};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
 use craft::ui::contract::Role;
@@ -12,6 +13,7 @@ use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{self, Output};
 use retirecraft_ops::{households, scenarios};
 use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow};
+use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use serde_json::{Value, json};
@@ -183,6 +185,28 @@ fn in_the_what_if_mode_the_cash_flow_shows_the_held_edit_and_says_so() -> Got<()
     let back = run_of(&mut model)?.model().ok_or("a result")?;
     assert_eq!(spending(&back), spending(&saved), "discarding shows the household as saved again");
     assert!(back.what_if.is_none());
+    Ok(())
+}
+
+/// The "N new warnings" toasts of the Cash flow run, made again after a poll as the window makes it.
+fn cash_flow_toasts(model: &mut ShellModel) -> Got<Vec<String>> {
+    model.poll();
+    model.take_toasts();
+    run_of(model)?;
+    model.poll();
+    Ok(model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).map(|t| t.text).collect())
+}
+
+#[test]
+fn an_edit_that_changes_no_warning_does_not_say_the_cash_flows_again() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    add_backwards_conversion(&mut model);
+    assert!(!cash_flow_toasts(&mut model)?.is_empty(), "the first run's warnings are new");
+    for name in ["Retire later", "Retire later still"] {
+        rename(&mut model, name)?;
+        let toasts = cash_flow_toasts(&mut model)?;
+        assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
+    }
     Ok(())
 }
 
