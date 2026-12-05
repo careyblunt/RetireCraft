@@ -188,10 +188,12 @@ impl RuleDraft {
     }
 
     /// The end the rule would drop if committed as it stands: one set under the withdrawal rate, held through a switch
-    /// to the portfolio against the plan, which has no end.
+    /// to the portfolio against the plan, which has no end. An end at the plan's end drops nothing: the rule applies
+    /// to the end of the plan either way.
     pub fn dropped_until(&self) -> Option<&Boundary> {
-        match (self.kind, self.measure) {
-            (RuleKind::Guardrail, MeasureKind::PlannedPath) => self.until.as_ref(),
+        match (self.kind, self.measure, &self.until) {
+            (_, _, Some(Boundary::PlanEnd)) => None,
+            (RuleKind::Guardrail, MeasureKind::PlannedPath, until) => until.as_ref(),
             _ => None,
         }
     }

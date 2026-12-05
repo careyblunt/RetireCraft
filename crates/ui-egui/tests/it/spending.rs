@@ -280,8 +280,9 @@ fn a_switch_of_measure_keeps_when_the_rule_stops_applying() -> Got<()> {
 fn a_switch_to_a_measure_with_no_end_says_the_end_is_dropped_before_it_is_committed() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    let person = screen(&mut shell).people().first().ok_or("a person")?.id.clone();
     let rule = SpendingRuleItem::Guardrail {
-        measure: GuardrailMeasureItem::WithdrawalRate { until: Some(Boundary::PlanEnd) },
+        measure: GuardrailMeasureItem::WithdrawalRate { until: Some(Boundary::AtRetirement(person)) },
         trigger: 1.2,
         release: 1.0,
         cut: 0.1,
@@ -311,6 +312,11 @@ fn a_switch_to_a_measure_with_no_end_says_the_end_is_dropped_before_it_is_commit
     let planned =
         matches!(model.rule(), SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. });
     assert!(planned, "{:?}", model.rule());
+
+    // An end at the plan's end is no end to drop: the rule applies to the end of the plan under either measure.
+    let mut draft = model.rule_draft();
+    draft.until = Some(Boundary::PlanEnd);
+    assert!(model.dropped_until_text(&draft).is_none(), "an end at the plan's end drops nothing");
     Ok(())
 }
 
