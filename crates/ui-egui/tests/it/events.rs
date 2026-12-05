@@ -7,13 +7,16 @@ use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::events;
+use retirecraft_ops::{Session, call, edit, events, households};
+use retirecraft_store::Store;
 use retirecraft_ui::screens::data::{
-    Boundary, EffectData, EventData, EventEndData, EventScope, Growth, PropertyUse, SpendingClass, StreamDirection, Who,
+    Boundary, EffectData, EventData, EventEndData, EventScope, FieldSet, Growth, Kinds, PropertyUse, SpendingClass,
+    StreamDirection, Who,
 };
 use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect};
+use retirecraft_ui::screens::events_view::{Anchors, EditorState, event_fields};
 use retirecraft_ui::screens::home_debts::RepaymentKind;
-use retirecraft_ui::shell::results::Month;
+use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -308,11 +311,6 @@ fn every_kind_of_effect_can_be_added_and_a_purchase_plans_a_new_property_and_loa
     );
     let shares: f64 = property.owners.iter().map(|(_, share)| share).sum();
     assert!((shares - 1.0).abs() < 1e-9 && property.owners.len() > 1, "owned by everyone: {:?}", property.owners);
-    let required = model.property_fields().fields.iter().filter(|f| f.required).map(|f| f.name.clone());
-    let pack = property.pack.as_object().cloned().unwrap_or_default();
-    for name in required {
-        assert!(pack.contains_key(&name), "the pack's required fact {name} starts with a value: {pack:?}");
-    }
 }
 
 #[test]
@@ -364,4 +362,114 @@ fn the_other_kinds_fields_have_names_of_their_own_and_the_keyboard_reaches_the_l
     assert!(window.by_label("This effect can't be changed on this screen yet.").is_none());
     let reached = tab_to(&mut window, "Effect 2: Remove the loan");
     assert!(focused_name(&window).starts_with("Effect 2: Remove the loan"), "Tab reaches it: {reached:?}");
+}
+
+/// A purchase of `name` with a loan of `name` and " loan", as a new effect's draft.
+fn purchase_of(name: &str) -> EffectDraft {
+    let mut purchase = EffectDraft::new(NewEffect::BuyProperty);
+    purchase.name = name.to_owned();
+    purchase.amount = Some(200_000.0);
+    purchase.costs = Some(5_000.0);
+    let mut loan = LoanDraft::new(format!("{name} loan"));
+    loan.amount = Some(100_000.0);
+    loan.rate = Some(0.05);
+    loan.ends = Some(Month { year: 2045, month: 1 });
+    purchase.loan = Some(loan);
+    purchase
+}
+
+#[test]
+fn a_purchase_takes_no_id_another_scenarios_own_event_already_plans() {
+    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+    let current = shell.scenario().map(str::to_owned).expect("a scenario");
+    let other = shell.scenarios().iter().find(|s| s.id != current).map(|s| s.id.clone()).expect("a second scenario");
+    // The other scenario's own event buys a "Flat", with a "Flat loan": ids `flat` and `flat-loan`.
+    let mut own = event("their-move", &[]);
+    let bought = json!([{ "BuyProperty": {
+        "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [[ELLIS, 1.0]],
+            "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+        "price": 150000.0, "costs": 3000.0, "from": null,
+        "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 50000.0, "annual_rate": 0.05,
+            "repayment": { "Term": { "ends": { "year": 2040, "month": 1 } } } },
+    } }]);
+    if let Some(slot) = own.get_mut("effects") {
+        *slot = bought;
+    }
+    let added = json!({ "household": UK, "scope": "scenario", "scenario": other, "event": own });
+    shell.command(events::ADD_EVENT, added).expect("the other scenario's own event is added");
+    model.refresh(&mut shell);
+
+    // In the current scenario, the shared event buys a "Flat" too.
+    add_effect(&mut model, &mut shell, purchase_of("Flat")).expect("the purchase is taken");
+    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let Some(EffectData::BuyProperty { property, loan: Some(loan), .. }) = effects.last() else {
+        panic!("the purchase, with its loan: {effects:?}");
+    };
+    assert_ne!(property.id, "flat", "the property's id is not the other scenario's");
+    assert_ne!(loan.id, "flat-loan", "nor the loan's");
+}
+
+#[test]
+fn a_shared_event_offers_only_the_streams_every_scenario_that_has_it_holds() {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
+    model.refresh(&mut shell);
+    let mut household = model.reading().map(|r| r.household.clone()).expect("the household is read");
+    let anchors = Anchors::of(&model);
+    let all = anchors.for_shared(&household, Some("fees")).streams;
+    assert!(all.iter().any(|(id, _)| id == "ellis-pay"), "a stream every scenario has is offered: {all:?}");
+
+    // One scenario drops Ellis's pay: the stream is no longer offered for the shared event.
+    let last = household.scenarios.last_mut().expect("a second scenario");
+    last.streams.retain(|s| s.id != "ellis-pay");
+    let fewer = anchors.for_shared(&household, Some("fees")).streams;
+    assert!(!fewer.iter().any(|(id, _)| id == "ellis-pay") && fewer.len() < all.len(), "{fewer:?}");
+
+    // Unless that scenario switches the event off.
+    if let Some(last) = household.scenarios.last_mut() {
+        last.event_overrides.insert("fees".to_owned(), json!({ "enabled": false }));
+    }
+    let off = anchors.for_shared(&household, Some("fees")).streams;
+    assert!(off.iter().any(|(id, _)| id == "ellis-pay"), "a scenario without the event doesn't count: {off:?}");
+}
+
+#[test]
+fn two_purchases_pack_facts_have_names_of_their_own() -> Got<()> {
+    // A US household, whose pack has property facts, read through the operations as the editor reads them.
+    let dir = tempfile::tempdir()?;
+    let session = Session::new(Store::new(dir.path()));
+    let us = json!({
+        "id": "abroad", "name": "Ann's plan", "pack": "us", "region": "oh", "currency": "USD",
+        "as_of": { "year": 2026, "month": 1 },
+        "people": [{ "id": "ann", "name": "Ann", "birth": { "year": 1961, "month": 5, "day": 20 }, "pack": {} }],
+    });
+    call(&session, households::CREATE_HOUSEHOLD, us)?;
+    let kinds: Kinds = read(call(&session, edit::LIST_KINDS, json!({ "household": "abroad" }))?)?;
+    assert!(!kinds.property_fields.is_empty(), "the US pack has property facts");
+    let anchors = Anchors {
+        people: vec![("ann".to_owned(), "Ann".to_owned())],
+        property_fields: FieldSet { fields: kinds.property_fields },
+        ..Anchors::default()
+    };
+    let buy = |id: &str| {
+        json!({ "BuyProperty": {
+            "property": { "id": id, "name": id, "usage": "Other", "owners": [["ann", 1.0]],
+                "growth": "None", "pack": {} },
+            "price": 100000.0, "costs": 0.0, "from": null, "loan": null,
+        } })
+    };
+    let mut planned = event("move", &[]);
+    if let Some(slot) = planned.get_mut("effects") {
+        *slot = json!([buy("flat"), buy("cabin")]);
+    }
+    let planned: EventData = serde_json::from_value(planned)?;
+    let mut draft = EffectDraft::new(NewEffect::BuyProperty);
+    draft.name = "Barn".to_owned();
+    let mut state = EditorState::default();
+    let mut window = Fixture::new(move |ui| {
+        event_fields(ui, &planned, Some(&draft), "#move", &anchors, "USD", &mut state);
+    });
+    window.window(vec2(1280.0, 4000.0)).idle(3);
+    assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
 }

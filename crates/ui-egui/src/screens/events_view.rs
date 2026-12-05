@@ -19,7 +19,7 @@ use super::events::{
 };
 use super::fields::{
     Buffers, Number, NumberInput, choice, choice_at, field_key, form, month_field, number_field, pack_defaults,
-    pack_form, reading_notices, removal_question, required_text_field, text_field, text_field_at,
+    pack_form_labelled, reading_notices, removal_question, required_text_field, text_field, text_field_at,
 };
 use super::home_debts::{HomeDebtsModel, RepaymentKind};
 use super::income::{IncomeModel, character_words};
@@ -238,6 +238,10 @@ pub struct Anchors {
     pub properties: Vec<(String, String)>,
     /// The fields of a property's pack facts, for a purchase.
     pub property_fields: FieldSet,
+    /// The ids of every debt held or planned, in any scenario: a new loan takes none of them.
+    pub taken_debts: Vec<String>,
+    /// Whether the streams offered are those a shared event can scale: those in every scenario that has it.
+    pub shared_streams: bool,
 }
 
 impl Anchors {
@@ -273,6 +277,7 @@ impl Anchors {
             }
         }
         anchors.property_fields = model.property_fields().clone();
+        anchors.taken_debts = model.planning().debts;
         anchors.milestones = names
             .milestones
             .iter()
@@ -329,8 +334,43 @@ impl Anchors {
             streams: Vec::new(),
             properties: h.properties.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
             property_fields: FieldSet::default(),
+            taken_debts: Vec::new(),
+            shared_streams: false,
             names,
         }
+    }
+}
+
+impl Anchors {
+    /// What a shared event, `event` (none for one not added yet), can name: as these, but with only the streams in every
+    /// scenario that doesn't switch the event off, since the core needs a stream it scales in each of them.
+    #[must_use]
+    pub fn for_shared(&self, household: &HouseholdData, event: Option<&str>) -> Anchors {
+        /// The part of a scenario's override of a shared event that switches it off.
+        #[derive(serde::Deserialize)]
+        struct Switch {
+            enabled: Option<bool>,
+        }
+        let off = |overrides: &BTreeMap<String, Value>| {
+            event
+                .and_then(|id| overrides.get(id))
+                .and_then(|o| serde_json::from_value::<Switch>(o.clone()).ok())
+                .is_some_and(|o| o.enabled == Some(false))
+        };
+        let mut kept = household.scenarios.iter().filter(|s| !off(&s.event_overrides));
+        let streams = match kept.next() {
+            Some(first) => {
+                let rest: Vec<_> = kept.collect();
+                first
+                    .streams
+                    .iter()
+                    .filter(|stream| rest.iter().all(|s| s.streams.iter().any(|other| other.id == stream.id)))
+                    .map(|stream| (stream.id.clone(), stream.name.clone()))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        Anchors { streams, shared_streams: true, ..self.clone() }
     }
 }
 
@@ -823,6 +863,17 @@ fn id_choice(
     choice(ui, label, current.map(str::to_owned), &entries).filter(|picked| picked.as_deref() != current)
 }
 
+/// For a shared event, why the streams offered may be fewer than the current scenario has.
+fn shared_streams_note(ui: &mut Ui, anchors: &Anchors) {
+    if anchors.shared_streams {
+        Text::new(tr(
+            "A shared event can scale only a stream that every scenario that has the event holds, so only those are offered.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+    }
+}
+
 /// What a scaling multiplies by, as a percentage: the new factor when it is typed.
 fn factor_field(
     ui: &mut Ui,
@@ -1022,7 +1073,7 @@ fn planned_loan(
     };
     let next = loan_fields(ui, effect, key, &draft, currency, state).unwrap_or(draft);
     let mut out = None;
-    let taken: Vec<&str> = anchors.debts.iter().map(|(id, _)| id.as_str()).collect();
+    let taken: Vec<&str> = anchors.taken_debts.iter().map(String::as_str).collect();
     match next.build(|| new_id(&next.name, &taken)) {
         Some(loan) if current != Some(&loan) => {
             state.loans.remove(key);
@@ -1054,12 +1105,14 @@ fn planned_loan(
 /// when one changes.
 fn pack_fields(
     ui: &mut Ui,
-    key: &str,
+    (effect, key): (Option<&str>, &str),
     values: &Value,
     (anchors, currency): (&Anchors, &str),
     state: &mut EditorState,
 ) -> Option<Map<String, Value>> {
-    let edits = pack_form(ui, key, &anchors.property_fields, values, &mut state.buffers, currency);
+    let labelled = |label: String| effect_label(effect, &label);
+    let fields = &anchors.property_fields;
+    let edits = pack_form_labelled(ui, key, fields, values, &mut state.buffers, currency, &labelled);
     if edits.is_empty() {
         return None;
     }
@@ -1176,6 +1229,7 @@ fn effect_fields(
             if let Some(Some(picked)) = id_choice(ui, &label, tr("Choose a stream"), Some(stream), &anchors.streams) {
                 *stream = picked;
             }
+            shared_streams_note(ui, anchors);
             if let Some(value) = factor_field(ui, named, &field_key(key, 1), Some(*factor), state) {
                 *factor = value;
             }
@@ -1260,7 +1314,9 @@ fn effect_fields(
             if let Some(picked) = account_field(ui, named, false, from.as_deref(), anchors) {
                 *from = picked;
             }
-            if let Some(pack) = pack_fields(ui, &field_key(key, 10), &property.pack, (anchors, currency), state) {
+            if let Some(pack) =
+                pack_fields(ui, (named, &field_key(key, 10)), &property.pack, (anchors, currency), state)
+            {
                 property.pack = Value::Object(pack);
             }
             let name = property.name.clone();
@@ -1362,6 +1418,7 @@ fn other_draft_fields(
             {
                 next.stream = picked;
             }
+            shared_streams_note(ui, anchors);
             if let Some(value) = factor_field(ui, named, &field_key(key, 6), next.factor, state) {
                 next.factor = Some(value);
             }
@@ -1432,11 +1489,16 @@ fn other_draft_fields(
             if let Some(usage) = choice(ui, &effect_label(named, tr("Used as")), next.usage, &usage_entries()) {
                 next.usage = usage;
             }
-            let mut owners: Vec<Entry<Option<String>>> =
-                anchors.people.iter().map(|(id, name)| Entry::new(Some(id.clone()), name.clone())).collect();
-            if anchors.people.len() > 1 {
-                owners.push(Entry::new(None, tr("Everyone, in equal shares")));
-            }
+            // `None` is every person in equal shares: with one person, that person, so the choice shows them.
+            let owners: Vec<Entry<Option<String>>> = match anchors.people.as_slice() {
+                [(_, name)] => vec![Entry::new(None, name.clone())],
+                people => {
+                    let mut owners: Vec<Entry<Option<String>>> =
+                        people.iter().map(|(id, name)| Entry::new(Some(id.clone()), name.clone())).collect();
+                    owners.push(Entry::new(None, tr("Everyone, in equal shares")));
+                    owners
+                }
+            };
             if let Some(owner) = choice(ui, &effect_label(named, tr("Owned by")), next.owner.clone(), &owners) {
                 next.owner = owner;
             }
@@ -1457,7 +1519,8 @@ fn other_draft_fields(
             }
             let mut values = pack_defaults(&anchors.property_fields);
             values.extend(next.pack.clone());
-            if let Some(pack) = pack_fields(ui, &field_key(key, 10), &Value::Object(values), (anchors, currency), state)
+            if let Some(pack) =
+                pack_fields(ui, (named, &field_key(key, 10)), &Value::Object(values), (anchors, currency), state)
             {
                 next.pack = pack;
             }
@@ -1986,6 +2049,11 @@ impl EventsScreen {
 
     fn add_form(&mut self, ui: &mut Ui, draft: &EventDraft, anchors: &Anchors, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
+        let shared = self.model.reading().filter(|_| draft.scope == EventScope::Household);
+        let anchors = &match shared {
+            Some(reading) => anchors.for_shared(&reading.household, None),
+            None => anchors.clone(),
+        };
         let heading = match draft.scope {
             EventScope::Household => tr("New shared event").to_owned(),
             EventScope::Scenario => trf("New event for {scenario} only", &[("scenario", &self.model.scenario_name())]),
@@ -2019,6 +2087,10 @@ impl EventsScreen {
         let scenario = self.model.scenario_name();
         let people = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
         let shared = row.scope == EventScope::Household;
+        let anchors = &match self.model.reading().filter(|_| shared) {
+            Some(reading) => anchors.for_shared(&reading.household, Some(&event.id)),
+            None => anchors.clone(),
+        };
         // Keyed apart from a scenario's own copy of the same id, so the two never share what is typed.
         let prefix = if shared { format!("#{}", event.id) } else { format!("&{}", event.id) };
         let heading = if shared {

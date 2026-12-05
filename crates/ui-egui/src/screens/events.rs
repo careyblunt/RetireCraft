@@ -36,6 +36,7 @@ use retirecraft_ops::events::{
 };
 use retirecraft_ops::queries::LIST_MILESTONES;
 use serde_json::{Map, Value};
+use std::sync::LazyLock;
 
 /// Which event: where it lives and its id. A detached event has the shared event's id in the scenario's own list, so
 /// the id alone does not say which.
@@ -80,22 +81,14 @@ pub enum NewEffect {
     BuyProperty,
 }
 
-/// Every character the core names, an inheritance or gift first: what an amount in starts at.
-const MONEY_IN_CHARACTERS: [IncomeCharacter; 13] = [
-    IncomeCharacter::Windfall,
-    IncomeCharacter::Earnings,
-    IncomeCharacter::StatePension,
-    IncomeCharacter::DefinedBenefit,
-    IncomeCharacter::Annuity,
-    IncomeCharacter::PensionTaxable,
-    IncomeCharacter::PensionTaxFree,
-    IncomeCharacter::Interest,
-    IncomeCharacter::Dividends,
-    IncomeCharacter::RealisedGain,
-    IncomeCharacter::PropertyGain,
-    IncomeCharacter::Rental,
-    IncomeCharacter::TaxFree,
-];
+/// Every character the core names, an inheritance or gift first: what an amount in starts at. Built from
+/// [`IncomeCharacter::KNOWN`], so a character the core adds is offered too.
+static MONEY_IN_CHARACTERS: LazyLock<Vec<IncomeCharacter>> = LazyLock::new(|| {
+    let mut characters = IncomeCharacter::KNOWN.to_vec();
+    // A stable sort: the windfall first, the rest in the core's order.
+    characters.sort_by_key(|c| *c != IncomeCharacter::Windfall);
+    characters
+});
 
 impl NewEffect {
     /// Every choice, in the order the form lists them.
@@ -122,7 +115,7 @@ impl NewEffect {
     pub fn characters(self) -> &'static [IncomeCharacter] {
         match self {
             NewEffect::Income => &IncomeCharacter::KNOWN,
-            NewEffect::MoneyIn => &MONEY_IN_CHARACTERS,
+            NewEffect::MoneyIn => MONEY_IN_CHARACTERS.as_slice(),
             _ => &[],
         }
     }
@@ -760,7 +753,7 @@ impl EventsModel {
     }
 
     /// What a new effect takes from the household: its people in equal shares, a new property's pack facts, and the
-    /// property and debt ids it holds or its events plan.
+    /// property and debt ids it holds or any of its events plans, in any scenario.
     pub fn planning(&self) -> Planning {
         let mut planning = Planning { property_pack: pack_defaults(&self.property_fields), ..Planning::default() };
         if let Some(reading) = &self.reading {
@@ -768,6 +761,10 @@ impl EventsModel {
             planning.everyone = owners_of(None, h);
             planning.properties.extend(h.properties.iter().map(|p| p.id.clone()));
             planning.debts.extend(h.liabilities.iter().map(|d| d.id.clone()));
+            // Every scenario's own purchases too, not only the current one's: the core takes an id any of them plans.
+            let (properties, loans) = h.planned_ids();
+            planning.properties.extend(properties);
+            planning.debts.extend(loans);
         }
         let events = self.shared.iter().chain(self.rows.iter().map(|r| &r.event));
         for effect in events.flat_map(|e| &e.effects) {

@@ -480,9 +480,23 @@ pub fn pack_form(
     buffers: &mut Buffers,
     currency: &str,
 ) -> Vec<(String, Value)> {
+    pack_form_labelled(ui, prefix, fields, values, buffers, currency, &|label| label)
+}
+
+/// [`pack_form`], each field's label (its translated name) passed through `labelled` first: for a form drawn more than
+/// once on a screen, such as the facts of each property an event buys, whose fields must not share a name (rule 21).
+pub fn pack_form_labelled(
+    ui: &mut Ui,
+    prefix: &str,
+    fields: &FieldSet,
+    values: &Value,
+    buffers: &mut Buffers,
+    currency: &str,
+    labelled: &dyn Fn(String) -> String,
+) -> Vec<(String, Value)> {
     let mut edits = Vec::new();
     for field in fields.fields.iter().filter(|f| shown(f, values)) {
-        let label = tr_text(&field.label_key);
+        let label = labelled(tr_text(&field.label_key));
         let help = field.help_key.as_deref().map(tr_text);
         let key = format!("{prefix}/{}", field.name);
         let current = value_of(values, &field.name);
