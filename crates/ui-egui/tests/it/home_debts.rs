@@ -1,16 +1,19 @@
 //! The Home and debts screen: its view model run headless over a UK household built through ops (docs/07 §11.7 C11),
 //! the typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_shell, window};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell, window};
 use crate::uk::measured_window;
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::access::violations;
+use retirecraft_ops::facts::ADD_LIABILITY;
+use retirecraft_ui::screens::data::{DebtItem, Growth, PropertyItem, PropertyUse, RateStep};
 use retirecraft_ui::screens::home_debts::{
-    AmountDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, RepaymentKind, Schedule,
+    AmountDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, RateDraft, RepaymentKind, Schedule,
 };
 use retirecraft_ui::screens::home_debts_view::HomeDebtsScreen;
 use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Intent, ShellModel, View};
+use serde_json::json;
 
 fn screen(shell: &mut ShellModel) -> HomeDebtsModel {
     let mut model = HomeDebtsModel::default();
@@ -188,4 +191,246 @@ fn the_home_and_debts_screen_is_reached_by_keyboard_and_the_runtime_finds_nothin
         assert!(window.by_label(button).is_none(), "Cancel closes the form of {add}");
         assert!(focused_name(&window).starts_with(add), "the focus goes back to {add}: {}", focused_name(&window));
     }
+}
+
+/// The interest debt `id`'s schedule charges in all.
+fn interest(model: &HomeDebtsModel, id: &str) -> f64 {
+    model.schedule_years(id).iter().map(|y| y.interest).sum()
+}
+
+/// The debt shown, after the model read the household again.
+fn shown_debt(model: &mut HomeDebtsModel, shell: &mut ShellModel) -> Got<DebtItem> {
+    model.refresh(shell);
+    Ok(model.selected_debt().cloned().ok_or("a debt is shown")?)
+}
+
+/// Adds a rate step to the debt shown, `years` after the household's month.
+fn add_step(model: &mut HomeDebtsModel, shell: &mut ShellModel, years: i32, rate: f64) -> Got<Month> {
+    let as_of = model.reading().map(|r| r.household.as_of).ok_or("the household is read")?;
+    let from = Month { year: as_of.year + years, month: as_of.month };
+    model.apply(shell, HomeDebtsIntent::EditRateDraft(RateDraft { from, rate: Some(rate) }));
+    model.apply(shell, HomeDebtsIntent::AddRateStep);
+    if let Some(problem) = model.problem() {
+        return Err(problem.to_owned().into());
+    }
+    model.refresh(shell);
+    Ok(from)
+}
+
+#[test]
+fn a_property_changed_to_shares_fixed_growth_and_a_cost_basis_keeps_them() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let home = model.selected_property().cloned().expect("the sample's home is shown");
+    let shares = model.shares(0.6);
+    assert!(shares.len() == 2 && shares[0].1 > shares[1].1, "{shares:?}");
+    assert!(model.shares(1.0).len() == 1 && model.shares(0.0).len() == 1, "all or none is one owner in full");
+    let next =
+        PropertyItem { owners: shares.clone(), growth: Growth::Fixed(0.03), cost_basis: Some(150_000.0), ..home };
+    model.apply(&mut shell, HomeDebtsIntent::UpdateProperty(next));
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&mut shell);
+    let stored = model.selected_property().cloned().expect("still shown");
+    assert_eq!(stored.owners, shares);
+    assert_eq!(stored.growth, Growth::Fixed(0.03));
+    assert_eq!(stored.cost_basis, Some(150_000.0));
+}
+
+#[test]
+fn a_new_property_keeps_the_growth_and_cost_basis_its_form_was_given() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    model.apply(&mut shell, HomeDebtsIntent::OpenAddProperty);
+    let Some(NewItem::Property(mut draft)) = model.new_item().cloned() else { panic!("the property form opens") };
+    draft.name = "Cottage".to_owned();
+    draft.usage = PropertyUse::Other;
+    draft.growth = Growth::None;
+    draft.cost_basis = Some(90_000.0);
+    model.apply(&mut shell, HomeDebtsIntent::EditNewProperty(draft));
+    model.apply(&mut shell, HomeDebtsIntent::AddProperty);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&mut shell);
+    let added = model.selected_property().cloned().expect("the new property is shown");
+    assert_eq!(added.growth, Growth::None);
+    assert_eq!(added.cost_basis, Some(90_000.0));
+}
+
+#[test]
+fn a_debt_with_no_rate_is_given_one_and_then_charges_interest() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    add_mortgage(&mut model, &mut shell, 100_000.0).expect("the debt is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    model.apply(&mut shell, HomeDebtsIntent::UpdateDebt(DebtItem { rate: Vec::new(), ..debt.clone() }));
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    assert!(debt.rate.is_empty());
+    assert!(interest(&model, &debt.id) == 0.0, "no rate, no interest");
+    add_step(&mut model, &mut shell, 0, 0.05).expect("the step is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    assert_eq!(debt.rate.len(), 1);
+    assert!(interest(&model, &debt.id) > 0.0, "the rate set charges interest");
+}
+
+#[test]
+fn a_later_higher_rate_raises_the_interest_and_a_second_step_on_its_month_is_refused() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    add_mortgage(&mut model, &mut shell, 100_000.0).expect("the debt is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    let before = interest(&model, &debt.id);
+    let from = add_step(&mut model, &mut shell, 3, 0.08).expect("the step is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    assert_eq!(debt.rate.len(), 2);
+    assert!(interest(&model, &debt.id) > before, "a higher later rate charges more");
+
+    let generation = shell.generation();
+    model.take_said();
+    model.apply(&mut shell, HomeDebtsIntent::EditRateDraft(RateDraft { from, rate: Some(0.02) }));
+    model.apply(&mut shell, HomeDebtsIntent::AddRateStep);
+    let problem = model.problem().map(str::to_owned);
+    assert!(problem.is_some(), "the screen says why");
+    assert!(problem.is_some_and(|p| model.take_said().contains(&p)), "and announces it");
+    assert_eq!(shell.generation(), generation, "nothing was committed");
+}
+
+#[test]
+fn changing_a_later_rate_step_changes_that_step_alone() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    add_mortgage(&mut model, &mut shell, 100_000.0).expect("the debt is added");
+    add_step(&mut model, &mut shell, 3, 0.08).expect("the step is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    let before = interest(&model, &debt.id);
+    let (first, later) = (debt.rate[0].clone(), debt.rate[1].clone());
+    let lower = RateStep { annual_rate: 0.02, ..later.clone() };
+    model.apply(&mut shell, HomeDebtsIntent::ChangeRateStep(later, lower.clone()));
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    assert_eq!(debt.rate, vec![first, lower]);
+    assert!(interest(&model, &debt.id) < before, "a lower later rate charges less");
+}
+
+#[test]
+fn removing_a_rate_step_asks_first_and_only_the_confirm_removes_it() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    add_mortgage(&mut model, &mut shell, 100_000.0).expect("the debt is added");
+    add_step(&mut model, &mut shell, 3, 0.08).expect("the step is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    let with_step = interest(&model, &debt.id);
+    let later = debt.rate[1].clone();
+    let generation = shell.generation();
+    model.apply(&mut shell, HomeDebtsIntent::AskRemoveRateStep(later.clone()));
+    let removal = model.removal().cloned().expect("the question is asked");
+    assert!(
+        removal.changes.iter().any(|c| c.contains("4%")),
+        "it names the rate that runs on in its place: {:?}",
+        removal.changes
+    );
+    assert_eq!(shell.generation(), generation, "asking changed nothing");
+    model.apply(&mut shell, HomeDebtsIntent::CancelRemove);
+    assert!(model.removal().is_none() && model.step_removal().is_none());
+    assert_eq!(shown_debt(&mut model, &mut shell).expect("a debt is shown").rate.len(), 2, "keeping it keeps it");
+
+    model.apply(&mut shell, HomeDebtsIntent::AskRemoveRateStep(later.clone()));
+    model.apply(&mut shell, HomeDebtsIntent::ConfirmRemove);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    assert!(!debt.rate.contains(&later) && debt.rate.len() == 1, "the confirm removes the step: {:?}", debt.rate);
+    assert_eq!(model.debts().len(), 1, "and not the debt");
+    assert!(interest(&model, &debt.id) < with_step, "without the higher step, less interest");
+}
+
+#[test]
+fn a_rate_steps_remove_button_is_reached_by_keyboard_and_escape_from_its_question_gives_it_the_focus_back() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    let household = uk_household()?;
+    let person = household["people"][0]["id"].clone();
+    let as_of = household["as_of"].clone();
+    let year = as_of["year"].as_i64().ok_or("a year")?;
+    let debt = json!({
+        "household": UK,
+        "liability": {
+            "id": "loan", "name": "Car loan", "kind": "Loan", "owners": [[person, 1.0]],
+            "observations": [{ "as_of": as_of, "balance": 20000.0 }],
+            "rate": [
+                { "from": as_of, "annual_rate": 0.05 },
+                { "from": { "year": year + 2, "month": 1 }, "annual_rate": 0.07 },
+            ],
+            "repayment": { "Term": { "ends": { "year": year + 5, "month": 1 } } },
+            "secured_on": null,
+        },
+    });
+    let added = shell.borrow_mut().model.command(ADD_LIABILITY, debt);
+    assert!(added.is_ok(), "{added:?}");
+    window.idle(3);
+    let reached = tab_to(&mut window, "Car loan:");
+    assert!(focused_name(&window).starts_with("Car loan:"), "Tab reaches the debt: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Add the rate step").is_some(), "the debt's rate steps are shown");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let reached = tab_to(&mut window, "Remove the rate of 7%");
+    assert!(focused_name(&window).starts_with("Remove the rate of 7%"), "Tab reaches the step's remove: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the question too");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Escape keeps the step and closes the question");
+    assert!(focused_name(&window).starts_with("Remove the rate of 7%"), "after Escape: {}", focused_name(&window));
+    let reached = tab_to(&mut window, "Add the rate step");
+    assert!(focused_name(&window).starts_with("Add the rate step"), "Tab reaches the add button: {reached:?}");
+    Ok(())
+}
+
+#[test]
+fn removing_the_first_rate_step_lets_the_next_apply_from_the_start() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    add_mortgage(&mut model, &mut shell, 100_000.0).expect("the debt is added");
+    add_step(&mut model, &mut shell, 3, 0.08).expect("the step is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    let with_both = interest(&model, &debt.id);
+    let first = debt.rate.iter().min_by_key(|s| s.from).cloned().expect("a first step");
+    model.apply(&mut shell, HomeDebtsIntent::AskRemoveRateStep(first.clone()));
+    let removal = model.removal().cloned().expect("the question is asked");
+    assert!(
+        removal.changes.iter().any(|c| c.contains("8%")),
+        "it names the rate that applies from the start: {:?}",
+        removal.changes
+    );
+    model.apply(&mut shell, HomeDebtsIntent::ConfirmRemove);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    assert!(debt.rate.len() == 1 && !debt.rate.contains(&first), "{:?}", debt.rate);
+    let left = interest(&model, &debt.id);
+    assert!(left > 0.0, "the debt still charges interest");
+    assert!(left > with_both, "the higher rate now applies from the start, so more is charged");
+}
+
+#[test]
+fn a_rate_step_moved_onto_a_taken_month_is_refused_and_its_fields_show_the_step_in_force() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    add_mortgage(&mut model, &mut shell, 100_000.0).expect("the debt is added");
+    let taken = add_step(&mut model, &mut shell, 1, 0.07).expect("the step is added");
+    add_step(&mut model, &mut shell, 3, 0.09).expect("the step is added");
+    let debt = shown_debt(&mut model, &mut shell).expect("a debt is shown");
+    let last = debt.rate.iter().max_by_key(|s| s.from).cloned().expect("a last step");
+    let (generation, revision) = (shell.generation(), model.revision());
+    model.apply(&mut shell, HomeDebtsIntent::ChangeRateStep(last.clone(), RateStep { from: taken, ..last }));
+    assert!(model.problem().is_some(), "the screen says why");
+    assert_eq!(shell.generation(), generation, "nothing was committed");
+    assert_ne!(model.revision(), revision, "the fields show the step in force again, not the month refused");
+}
+
+#[test]
+fn a_lowest_yearly_growth_above_the_highest_is_refused_before_it_is_sent() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let home = model.selected_property().cloned().expect("the sample's home is shown");
+    let generation = shell.generation();
+    let growth = Growth::Inflation { floor: Some(0.05), cap: Some(0.02) };
+    model.apply(&mut shell, HomeDebtsIntent::UpdateProperty(PropertyItem { growth, ..home }));
+    assert!(model.problem().is_some(), "the screen says why");
+    assert_eq!(shell.generation(), generation, "nothing was sent");
 }
