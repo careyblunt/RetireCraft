@@ -318,15 +318,17 @@ fn control(tree: &AccessTree, label: &str) -> Option<NodeKey> {
 /// interface presses it.
 fn open(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> {
     let button = form.opener();
-    let args = [("form", form.key()), ("button", button)];
     let key = control(tree, button).ok_or_else(|| {
         trf(
             "RETIRECRAFT_FORM is {form}, but the screen has no “{button}” button to open it. The household may not have what the form needs, such as an event for an effect.",
-            &args,
+            &[("form", form.key()), ("button", button)],
         )
     })?;
     if tree.is_disabled_key(key) {
-        return Err(trf("RETIRECRAFT_FORM is {form}, but its “{button}” button is disabled.", &args));
+        return Err(trf(
+            "RETIRECRAFT_FORM is {form}, but its “{button}” button is disabled.",
+            &[("form", form.key()), ("button", button)],
+        ));
     }
     host.inject_access(ViewportId::ROOT, key, Declared::Click);
     Ok(())
