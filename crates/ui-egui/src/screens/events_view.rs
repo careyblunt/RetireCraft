@@ -1567,9 +1567,15 @@ fn other_draft_fields(
             if let Some(owner) = choice(ui, &effect_label(named, tr("Owned by")), next.owner.clone(), &owners) {
                 next.owner = owner;
             }
-            if let Some(rise) = rise_field(ui, named, &field_key(key, 2), &next.growth, state) {
+            // As for a yearly amount: a fixed rate picked but not typed is held in the draft, refused until it is typed.
+            let rise_key = field_key(key, 2);
+            if next.rate_pending {
+                state.fixed.insert(rise_key.clone());
+            }
+            if let Some(rise) = rise_field(ui, named, &rise_key, &next.growth, state) {
                 next.growth = rise;
             }
+            next.rate_pending = state.fixed.contains(&rise_key);
             if let Some(price) = money_field(ui, (named, tr("Price")), &field_key(key, 1), next.amount, currency, state)
             {
                 next.amount = price;

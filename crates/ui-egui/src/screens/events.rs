@@ -392,6 +392,9 @@ impl EffectDraft {
             return Err(tr("Name the property it buys.").to_owned());
         }
         let price = need(self.amount, tr("Type the price."))?;
+        if self.rate_pending {
+            return Err(tr("Type the yearly rate.").to_owned());
+        }
         let costs = need(self.costs, tr("Type the buying costs, 0 for none."))?;
         let taken: Vec<&str> = planning.properties.iter().map(String::as_str).collect();
         let owners = match &self.owner {

@@ -542,6 +542,84 @@ fn a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
 }
 
 #[test]
+fn a_purchase_with_a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
+    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+    let purchase = || {
+        let mut purchase = EffectDraft::new(NewEffect::BuyProperty);
+        purchase.name = "Flat".to_owned();
+        purchase.amount = Some(200_000.0);
+        purchase.costs = Some(5_000.0);
+        purchase.rate_pending = true;
+        purchase
+    };
+    let generation = shell.generation();
+    let refused = add_effect(&mut model, &mut shell, purchase());
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+    assert!(refused.is_err_and(|why| why.contains("yearly rate")), "the form says the rate is missing");
+
+    model.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
+    let mut draft = model.new_event().cloned().expect("a draft").with_effect(purchase());
+    draft.name = "Move".to_owned();
+    model.apply(&mut shell, EventsIntent::EditNew(draft));
+    model.apply(&mut shell, EventsIntent::Add);
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+    assert!(
+        model.problem().is_some_and(|why| why.contains("yearly rate")) && model.new_event().is_some(),
+        "the form stays open and says why: {:?}",
+        model.problem()
+    );
+}
+
+/// Types `text` into the field named `name`, in place of what it holds, and leaves it with Tab.
+fn type_into(window: &mut Fixture, name: &str, text: &str) -> Got<()> {
+    let field = window.by_label(name).ok_or(format!("{name} is drawn"))?;
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).idle(2);
+    Ok(())
+}
+
+/// Opens the new-effect form on the event shown in `window`, tall enough that each choice's list opens inside it.
+fn open_new_effect(window: &mut Fixture) -> Got<()> {
+    window.window(vec2(1280.0, 2400.0)).idle(4);
+    let add = window.by_label("Add an effect").ok_or("Add an effect is drawn")?;
+    window.click(&add).idle(4);
+    window.by_label("Add the effect").map(|_| ()).ok_or_else(|| "the form opens".into())
+}
+
+/// Presses "Add the effect": whether the shell's household changed, and whether the form says the rate is missing.
+fn press_add_effect(window: &mut Fixture, shell: &Rc<RefCell<Shell>>) -> Got<(bool, bool)> {
+    let generation = shell.borrow().model.generation();
+    let add = window.by_label("Add the effect").ok_or("Add the effect is drawn")?;
+    window.click(&add).idle(4);
+    Ok((shell.borrow().model.generation() != generation, window.by_label("Type the yearly rate.").is_some()))
+}
+
+#[test]
+fn a_fixed_rate_picked_in_the_form_but_not_typed_keeps_the_new_effect_from_being_added() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    open_new_effect(&mut window).expect("the form opens");
+    type_into(&mut window, "New effect: Amount each year", "1000").expect("the amount is typed");
+    pick(&mut window, "New effect: Rises", "By a fixed yearly rate").expect("the choice is picked");
+    let (changed, says) = press_add_effect(&mut window, &shell).expect("Add is pressed");
+    assert!(!changed, "nothing was added");
+    assert!(says, "the form says the rate is missing");
+}
+
+#[test]
+fn a_fixed_rate_picked_for_a_purchase_but_not_typed_keeps_it_from_being_added() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    open_new_effect(&mut window).expect("the form opens");
+    pick(&mut window, "New effect: What it does", "Buys a property").expect("the kind is picked");
+    type_into(&mut window, "New effect: Property name", "Flat").expect("the name is typed");
+    type_into(&mut window, "New effect: Price", "200000").expect("the price is typed");
+    type_into(&mut window, "New effect: Buying costs", "5000").expect("the costs are typed");
+    pick(&mut window, "New effect: Rises", "By a fixed yearly rate").expect("the choice is picked");
+    let (changed, says) = press_add_effect(&mut window, &shell).expect("Add is pressed");
+    assert!(!changed, "nothing was added");
+    assert!(says, "the form says the rate is missing");
+}
+
+#[test]
 fn removing_an_effect_of_an_event_changed_since_the_question_removes_nothing() {
     let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0]).expect("the event is shown");
     model.apply(&mut shell, EventsIntent::AskRemoveEffect(0));
