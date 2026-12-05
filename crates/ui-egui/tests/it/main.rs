@@ -11,6 +11,7 @@ mod packs;
 mod projection;
 mod scenarios;
 mod sentences;
+mod settings;
 mod shell;
 mod spending;
 mod timeline;

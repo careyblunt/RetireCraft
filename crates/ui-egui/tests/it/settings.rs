@@ -1,0 +1,182 @@
+//! The Settings screen: its view model run headless over the England sample (docs/07 §11.7 C11), the typed results it
+//! reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
+
+use crate::accounts::{Got, focused_name, tab_to, uk_shell};
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::app::ABOUT;
+use retirecraft_ops::households::GET_HOUSEHOLD;
+use retirecraft_ui::screens::settings::{AUTO, AboutResult, Preferences, SettingsIntent, SettingsModel, Theme};
+use retirecraft_ui::shell::results::read;
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The screen's model over saved settings that follow the system.
+fn model() -> SettingsModel {
+    let mut model = SettingsModel::default();
+    model.set(Preferences::default());
+    model
+}
+
+#[test]
+fn about_reads_into_its_result() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let about: AboutResult = read(retirecraft_ops::call(shell.session(), ABOUT, json!({}))?)?;
+    assert!(!about.version.is_empty() && !about.engine_version.is_empty());
+    Ok(())
+}
+
+#[test]
+fn setting_the_language_leaves_the_region_alone_and_the_other_way_round() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = model();
+    let other = model.languages().into_iter().map(|(tag, _)| tag).find(|tag| tag != AUTO).ok_or("a language")?;
+    model.apply(SettingsIntent::SetLanguage(other.clone()), &shell);
+    let changed = model.take_change().ok_or("the language change is given to the app")?;
+    assert_eq!((changed.language.as_str(), changed.region.as_str()), (other.as_str(), AUTO), "the region stays");
+
+    model.set(changed);
+    model.apply(SettingsIntent::SetRegion("de-DE".to_owned()), &shell);
+    let changed = model.take_change().ok_or("the region change is given to the app")?;
+    assert_eq!((changed.language.as_str(), changed.region.as_str()), (other.as_str(), "de-DE"), "the language stays");
+    assert_eq!(changed.theme, Theme::System, "and so does the theme");
+    assert!(model.take_change().is_none(), "a change is given once");
+    Ok(())
+}
+
+#[test]
+fn a_region_that_is_not_a_locale_tag_is_refused_and_says_why_until_one_is_taken() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = model();
+    model.apply(SettingsIntent::SetRegion("not a region!".to_owned()), &shell);
+    assert!(model.take_change().is_none(), "nothing is saved");
+    assert_eq!(model.prefs(), &Preferences::default());
+    assert!(model.region_problem().is_some_and(|why| why.contains("not a region!")), "the field says why");
+    model.apply(SettingsIntent::SetRegion("en-GB".to_owned()), &shell);
+    assert!(model.region_problem().is_none(), "a tag clears it");
+    assert!(model.take_change().is_some_and(|p| p.region == "en-GB"));
+    Ok(())
+}
+
+#[test]
+fn the_number_example_follows_the_region() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = model();
+    model.apply(SettingsIntent::SetRegion("en-US".to_owned()), &shell);
+    let us = model.number_example();
+    model.apply(SettingsIntent::SetRegion("de-DE".to_owned()), &shell);
+    assert_ne!(model.number_example(), us, "a region with other separators writes the number differently");
+    Ok(())
+}
+
+#[test]
+fn a_change_not_yet_taken_survives_the_saved_settings_being_put_again() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = model();
+    model.apply(SettingsIntent::SetTheme(Theme::Dark), &shell);
+    // The app puts the saved settings every frame, before it takes the change.
+    model.set(Preferences::default());
+    assert_eq!(model.take_change().map(|p| p.theme), Some(Theme::Dark));
+    model.set(Preferences::default());
+    assert_eq!(model.prefs().theme, Theme::System, "once taken, the saved settings are shown again");
+    Ok(())
+}
+
+#[test]
+fn the_currency_is_the_households_own_and_no_setting_changes_it() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let household = shell.household().ok_or("open")?.to_owned();
+    let got: Value = retirecraft_ops::call(shell.session(), GET_HOUSEHOLD, json!({ "household": household }))?;
+    let stored = got.pointer("/household/currency").and_then(Value::as_str).ok_or("a currency")?.to_owned();
+    let mut model = model();
+    let shown = || SettingsModel::currency(&shell).and_then(Result::ok).map(|c| c.code);
+    assert_eq!(shown().as_deref(), Some(stored.as_str()), "the household's currency, as get_household gives it");
+    model.apply(SettingsIntent::SetRegion("en-US".to_owned()), &shell);
+    model.apply(SettingsIntent::SetLanguage(AUTO.to_owned()), &shell);
+    assert_eq!(shown().as_deref(), Some(stored.as_str()), "neither the region nor the language sets it");
+    let none = ShellModel::new(retirecraft_ops::Session::without_store);
+    assert!(SettingsModel::currency(&none).is_none(), "with no household open there is none to show");
+    Ok(())
+}
+
+#[test]
+fn checking_for_updates_says_what_the_operation_answered_and_announces_it() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = model();
+    assert!(model.update_status().is_none(), "nothing is checked until asked");
+    model.apply(SettingsIntent::CheckForUpdates, &shell);
+    let status = model.update_status().ok_or("an answer")?.to_owned();
+    // The operation is not built yet (`not_yet`): the screen says so rather than reporting that all is up to date.
+    assert!(status.contains("not built"), "{status}");
+    assert_eq!(model.take_announcements(), vec![status], "the answer is announced, once");
+    assert!(model.take_announcements().is_empty());
+    assert!(model.take_change().is_none(), "and no setting changed");
+    Ok(())
+}
+
+// The view: names, roles and the keyboard (C9).
+
+/// The shell over the England sample on Settings, in a window drawn for a few frames.
+fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut model) = uk_shell()?;
+    model.apply(Intent::Show(View::Settings));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    shell.borrow_mut().set_preferences(Preferences::default());
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    Ok((dir, fixture, shell))
+}
+
+/// The names of the nodes with `role`.
+fn named(window: &Fixture, role: AccessRole) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(role)).into_iter().filter_map(|k| tree.name_of(k).map(str::to_owned)).collect()
+}
+
+#[test]
+fn the_settings_name_their_controls_by_their_labels_and_the_runtime_finds_nothing_wrong() {
+    let (_dir, window, _shell) = window().expect("the window opens");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let combos = named(&window, AccessRole::ComboBox);
+    for label in ["Language", "Theme"] {
+        assert!(combos.iter().any(|n| n.starts_with(label)), "a list named {label}: {combos:?}");
+    }
+    let inputs = named(&window, AccessRole::TextInput);
+    assert!(inputs.iter().any(|n| n.starts_with("Region")), "a field named Region: {inputs:?}");
+    let buttons = named(&window, AccessRole::Button);
+    assert!(buttons.iter().any(|n| n.starts_with("Check for updates")), "{buttons:?}");
+    let labels = named(&window, AccessRole::Label);
+    assert!(!labels.iter().any(|l| l.contains("is not built yet") && l.starts_with("Settings")), "no placeholder");
+    assert!(labels.iter().any(|l| l.contains("--automation-read-root")), "agents are told how they reach the app");
+}
+
+#[test]
+fn the_keyboard_reaches_every_setting_and_checks_for_updates() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    for label in ["Language", "Region", "Theme", "Check for updates"] {
+        let reached = tab_to(&mut window, label);
+        assert!(focused_name(&window).starts_with(label), "Tab reaches {label}: {reached:?}");
+    }
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    let labels = named(&window, AccessRole::Label);
+    assert!(labels.iter().any(|l| l.contains("update check is not built")), "the answer is shown: {labels:?}");
+    assert!(shell.borrow_mut().take_preferences().is_none(), "checking changes no setting");
+}
+
+#[test]
+fn a_region_typed_and_entered_is_given_to_the_app_and_the_language_is_left_alone() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    let reached = tab_to(&mut window, "Region");
+    assert!(focused_name(&window).starts_with("Region"), "{reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).idle(1);
+    window.type_text("de-DE").idle(1);
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    let changed = shell.borrow_mut().take_preferences();
+    assert_eq!(changed.map(|p| (p.region, p.language)), Some(("de-DE".to_owned(), AUTO.to_owned())));
+}
