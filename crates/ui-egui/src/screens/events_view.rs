@@ -7,18 +7,21 @@
 //! what that needs (a person, a month, an age). A choice that needs a value is held, beside a line that says so, until
 //! the value is given: no person, month or age is made up ([`PointDraft`]).
 
+use super::common::new_id;
 use super::common::{Names, PendingRemoval, boundary_words, owners_text, people_names};
 use super::data::{
     Boundary, EffectData, EventCategory, EventData, EventEdge, EventEndData, EventOverrideData, EventRow, EventScope,
-    Growth, HouseholdData, IncomeCharacter, MilestoneData, OverpaymentData, Role, SpendingClass, StreamDirection, Who,
+    FieldSet, Growth, HouseholdData, IncomeCharacter, MilestoneData, OverpaymentData, PlannedLoanData, PropertyUse,
+    Role, SpendingClass, StreamDirection, Who,
 };
 use super::events::{
-    EffectDraft, EventDraft, EventKey, EventsIntent, EventsModel, NewEffect, category_name, new_effect_name,
+    EffectDraft, EventDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect, category_name, new_effect_name,
 };
 use super::fields::{
-    Buffers, Number, NumberInput, choice, choice_at, field_key, form, month_field, number_field, reading_notices,
-    removal_question, required_text_field, text_field, text_field_at,
+    Buffers, Number, NumberInput, choice, choice_at, field_key, form, month_field, number_field, pack_defaults,
+    pack_form_labelled, reading_notices, removal_question, required_text_field, text_field, text_field_at,
 };
+use super::home_debts::{HomeDebtsModel, RepaymentKind};
 use super::income::{IncomeModel, character_words};
 use crate::format::{label_text, money, rate_trimmed};
 use crate::i18n::{tr, trf};
@@ -36,6 +39,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What a point in the plan follows, as the editor offers it (docs/07 §5.4).
@@ -230,6 +234,16 @@ pub struct Anchors {
     pub open_events: Vec<String>,
     /// The accounts, with their roles.
     pub accounts: Vec<(String, String, Role)>,
+    /// The current scenario's streams, which a scaling can multiply.
+    pub streams: Vec<(String, String)>,
+    /// The properties, owned or planned by a purchase, which a sale can sell.
+    pub properties: Vec<(String, String)>,
+    /// The fields of a property's pack facts, for a purchase.
+    pub property_fields: FieldSet,
+    /// The ids of every debt held or planned, in any scenario: a new loan takes none of them.
+    pub taken_debts: Vec<String>,
+    /// Whether the streams offered are those a shared event can scale: those in every scenario that has it.
+    pub shared_streams: bool,
 }
 
 impl Anchors {
@@ -244,7 +258,28 @@ impl Anchors {
             anchors.whos.extend(h.dependants.iter().map(|d| (Who::Dependant(d.id.clone()), d.name.clone())));
             anchors.debts = h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
             anchors.accounts = h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect();
+            anchors.properties = h.properties.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+            if let Some(scenario) = h.scenarios.iter().find(|s| Some(s.id.as_str()) == model.scenario()) {
+                anchors.streams = scenario.streams.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+            }
         }
+        // What the events plan: the properties purchases buy, and the loans they start, which a sale or an
+        // overpayment can name.
+        let events = model.shared().iter().chain(model.rows().iter().map(|r| &r.event));
+        for effect in events.flat_map(|e| &e.effects) {
+            if let EffectData::BuyProperty { property, loan, .. } = effect {
+                if !anchors.properties.iter().any(|(id, _)| *id == property.id) {
+                    anchors.properties.push((property.id.clone(), property.name.clone()));
+                }
+                if let Some(loan) = loan
+                    && !anchors.debts.iter().any(|(id, _)| *id == loan.id)
+                {
+                    anchors.debts.push((loan.id.clone(), loan.name.clone()));
+                }
+            }
+        }
+        anchors.property_fields = model.property_fields().clone();
+        anchors.taken_debts = model.planning().debts;
         anchors.milestones = names
             .milestones
             .iter()
@@ -299,8 +334,46 @@ impl Anchors {
             events: Vec::new(),
             open_events: Vec::new(),
             accounts: h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect(),
+            streams: Vec::new(),
+            properties: h.properties.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
+            property_fields: FieldSet::default(),
+            taken_debts: Vec::new(),
+            shared_streams: false,
             names,
         }
+    }
+}
+
+impl Anchors {
+    /// What a shared event, `event` (none for one not added yet), can name: as these, but with only the streams in every
+    /// scenario that doesn't switch the event off, since the core needs a stream it scales in each of them.
+    #[must_use]
+    pub fn for_shared(&self, household: &HouseholdData, event: Option<&str>) -> Anchors {
+        /// The part of a scenario's override of a shared event that switches it off.
+        #[derive(serde::Deserialize)]
+        struct Switch {
+            enabled: Option<bool>,
+        }
+        let off = |overrides: &BTreeMap<String, Value>| {
+            event
+                .and_then(|id| overrides.get(id))
+                .and_then(|o| serde_json::from_value::<Switch>(o.clone()).ok())
+                .is_some_and(|o| o.enabled == Some(false))
+        };
+        let mut kept = household.scenarios.iter().filter(|s| !off(&s.event_overrides));
+        let streams = match kept.next() {
+            Some(first) => {
+                let rest: Vec<_> = kept.collect();
+                first
+                    .streams
+                    .iter()
+                    .filter(|stream| rest.iter().all(|s| s.streams.iter().any(|other| other.id == stream.id)))
+                    .map(|stream| (stream.id.clone(), stream.name.clone()))
+                    .collect()
+            }
+            None => Vec::new(),
+        };
+        Anchors { streams, shared_streams: true, ..self.clone() }
     }
 }
 
@@ -312,8 +385,10 @@ pub struct EditorState {
     pub buffers: Buffers,
     points: BTreeMap<String, PointDraft>,
     ends: BTreeMap<String, EndKind>,
-    /// The fields of how an amount rises that wait for a fixed rate to be typed.
+    /// The fields of how an amount rises, or how much an overpayment pays, that wait for a value to be typed.
     fixed: BTreeSet<String>,
+    /// The loans being added to, or changed on, a purchase, until everything they need is given.
+    loans: BTreeMap<String, LoanDraft>,
     /// The one-off amounts switched from out to in that wait for a cash or taxable account to go to.
     incoming: BTreeSet<String>,
     seen: u64,
@@ -327,6 +402,7 @@ impl EditorState {
             self.points.clear();
             self.ends.clear();
             self.fixed.clear();
+            self.loans.clear();
             self.incoming.clear();
             self.seen = revision;
         }
@@ -341,6 +417,7 @@ impl EditorState {
         self.ends.retain(|key, _| !under(key));
         self.fixed.retain(|key| !under(key));
         self.incoming.retain(|key| !under(key));
+        self.loans.retain(|key, _| !under(key));
     }
 }
 
@@ -531,6 +608,11 @@ pub fn end_field(
     }
 }
 
+/// The name of `id` among `options`, or the id when it has none.
+fn named(options: &[(String, String)], id: &str) -> String {
+    options.iter().find(|(o, _)| o == id).map_or_else(|| id.to_owned(), |(_, name)| name.clone())
+}
+
 /// An effect in words.
 pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> String {
     let amount = |v: f64| money(currency, v, Style::Full);
@@ -566,12 +648,13 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
                 ),
             }
         }
-        EffectData::ScaleStream { stream, factor } => {
-            trf("Multiplies the stream {stream} by {factor}", &[("stream", stream), ("factor", &factor.to_string())])
-        }
+        EffectData::ScaleStream { stream, factor } => trf(
+            "Multiplies the stream {stream} by {factor}",
+            &[("stream", &named(&anchors.streams, stream)), ("factor", &rate_trimmed(*factor, 2))],
+        ),
         EffectData::ScaleContribution { account: to, factor } => trf(
             "Multiplies the contributions to {account} by {factor}",
-            &[("account", &account(to)), ("factor", &factor.to_string())],
+            &[("account", &account(to)), ("factor", &rate_trimmed(*factor, 2))],
         ),
         EffectData::Overpay { liability, amount: OverpaymentData::Fixed(value), .. } => {
             trf("Pays {amount} off {debt}", &[("amount", &amount(*value)), ("debt", &debt(liability))])
@@ -581,7 +664,7 @@ pub fn effect_words(effect: &EffectData, anchors: &Anchors, currency: &str) -> S
         }
         EffectData::SellProperty { property, share, .. } => trf(
             "Sells {share} of the property {property}",
-            &[("share", &rate_trimmed(*share, 2)), ("property", property)],
+            &[("share", &rate_trimmed(*share, 2)), ("property", &named(&anchors.properties, property))],
         ),
         EffectData::BuyProperty { property, price, loan, .. } => {
             let bought =
@@ -757,20 +840,309 @@ fn account_field(
     } else {
         (tr("Paid from"), tr("The usual order of withdrawals"))
     };
+    account_choice(ui, &effect_label(effect, label), none, incoming, current, anchors)
+}
+
+/// A choice of account labelled `label`, `none` naming no account: only cash and taxable accounts when `deposit`, as
+/// money coming in needs, else any. The account set is offered even when it is of another role, or unknown, so it is
+/// never shown as something else. The new one when it changes.
+fn account_choice(
+    ui: &mut Ui,
+    label: &str,
+    none: &str,
+    deposit: bool,
+    current: Option<&str>,
+    anchors: &Anchors,
+) -> Option<Option<String>> {
     let accounts: Vec<(String, String)> = anchors
         .accounts
         .iter()
-        .filter(|(id, _, role)| !incoming || matches!(role, Role::Cash | Role::Taxable) || Some(id.as_str()) == current)
+        .filter(|(id, _, role)| !deposit || matches!(role, Role::Cash | Role::Taxable) || Some(id.as_str()) == current)
         .map(|(id, name, _)| (id.clone(), name.clone()))
         .collect();
-    let mut entries = optional(none, accounts.into_iter());
+    id_choice(ui, label, none, current, &accounts)
+}
+
+/// A choice labelled `label` of one of `options` by id, `none` naming none yet; `current` is offered even when it is
+/// not one of them, by its id. The new one when it changes.
+fn id_choice(
+    ui: &mut Ui,
+    label: &str,
+    none: &str,
+    current: Option<&str>,
+    options: &[(String, String)],
+) -> Option<Option<String>> {
+    let mut entries = optional(none, options.iter().cloned());
     if let Some(current) = current
-        && !anchors.accounts.iter().any(|(id, _, _)| id == current)
+        && !options.iter().any(|(id, _)| id == current)
     {
         entries.push(Entry::new(Some(current.to_owned()), current.to_owned()));
     }
-    choice(ui, &effect_label(effect, label), current.map(str::to_owned), &entries)
-        .filter(|picked| picked.as_deref() != current)
+    choice(ui, label, current.map(str::to_owned), &entries).filter(|picked| picked.as_deref() != current)
+}
+
+/// For a shared event, why the streams offered may be fewer than the current scenario has.
+fn shared_streams_note(ui: &mut Ui, anchors: &Anchors) {
+    if anchors.shared_streams {
+        Text::new(tr(
+            "A shared event can scale only a stream that every scenario that has the event holds, so only those are offered.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+    }
+}
+
+/// What a scaling multiplies by, as a percentage: the new factor when it is typed.
+fn factor_field(
+    ui: &mut Ui,
+    effect: Option<&str>,
+    key: &str,
+    current: Option<f64>,
+    state: &mut EditorState,
+) -> Option<f64> {
+    let label = effect_label(effect, tr("Multiplied by"));
+    let input = NumberInput::new(&label, key, current, Number::Percent)
+        .range(Some(0.0), Some(10.0))
+        .help(tr("100% leaves it as it is, 50% halves it and 0% stops it."))
+        .required();
+    number_field(ui, &mut state.buffers, input).flatten()
+}
+
+/// An amount of money labelled `field`: the new amount when it is typed, `Some(None)` when it is emptied.
+fn money_field(
+    ui: &mut Ui,
+    (effect, field): (Option<&str>, &str),
+    key: &str,
+    current: Option<f64>,
+    currency: &str,
+    state: &mut EditorState,
+) -> Option<Option<f64>> {
+    let label = effect_label(effect, field);
+    let input = NumberInput::new(&label, key, current, Number::Money(currency)).range(Some(0.0), None);
+    number_field(ui, &mut state.buffers, input)
+}
+
+/// How much an overpayment pays, as a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HowMuch {
+    All,
+    Fixed,
+}
+
+/// How much an overpayment pays: the whole balance, or a fixed amount, held until the amount is typed. The new
+/// overpayment when one is complete.
+fn overpayment_field(
+    ui: &mut Ui,
+    effect: Option<&str>,
+    key: &str,
+    current: OverpaymentData,
+    currency: &str,
+    state: &mut EditorState,
+) -> Option<OverpaymentData> {
+    let set = match current {
+        OverpaymentData::Fixed(_) => HowMuch::Fixed,
+        OverpaymentData::ClearInFull => HowMuch::All,
+    };
+    let shown = if state.fixed.contains(key) { HowMuch::Fixed } else { set };
+    let entries = vec![
+        Entry::new(HowMuch::All, tr("All of it: clears the debt")),
+        Entry::new(HowMuch::Fixed, tr("A fixed amount")),
+    ];
+    if let Some(picked) = choice(ui, &effect_label(effect, tr("How much")), shown, &entries)
+        && picked != shown
+    {
+        state.fixed.remove(key);
+        match picked {
+            HowMuch::All => return Some(OverpaymentData::ClearInFull),
+            HowMuch::Fixed if set != HowMuch::Fixed => {
+                state.fixed.insert(key.to_owned());
+            }
+            HowMuch::Fixed => {}
+        }
+    }
+    let held = state.fixed.contains(key);
+    if !held && set == HowMuch::All {
+        return None;
+    }
+    let now = match current {
+        OverpaymentData::Fixed(amount) if !held => Some(amount),
+        _ => None,
+    };
+    if now.is_none() {
+        Text::new(tr("Type the amount: how much it pays changes once it is typed.")).shade(Shade::Muted).show(ui);
+    }
+    let amount_key = field_key(key, 1);
+    let label = effect_label(effect, tr("Amount paid off"));
+    let input = NumberInput::new(&label, &amount_key, now, Number::Money(currency)).range(Some(0.0), None).required();
+    match number_field(ui, &mut state.buffers, input) {
+        Some(Some(amount)) => {
+            state.fixed.remove(key);
+            Some(OverpaymentData::Fixed(amount))
+        }
+        _ => None,
+    }
+}
+
+/// The choices of who owns a property a purchase buys: each person in full, and, with more than one, everyone in equal
+/// shares; and `current` when it is neither, in words.
+fn owners_entries(current: &[(String, f64)], anchors: &Anchors) -> Vec<Entry<Vec<(String, f64)>>> {
+    let mut entries: Vec<Entry<Vec<(String, f64)>>> =
+        anchors.people.iter().map(|(id, name)| Entry::new(vec![(id.clone(), 1.0)], name.clone())).collect();
+    if anchors.people.len() > 1 {
+        let n = anchors.people.len() as f64;
+        let everyone: Vec<(String, f64)> = anchors.people.iter().map(|(id, _)| (id.clone(), 1.0 / n)).collect();
+        entries.push(Entry::new(everyone, tr("Everyone, in equal shares")));
+    }
+    if !current.is_empty() && !entries.iter().any(|e| e.value().is_some_and(|v| v.as_slice() == current)) {
+        let people: BTreeMap<String, String> = anchors.people.iter().cloned().collect();
+        entries.push(Entry::new(current.to_vec(), owners_text(current, &people)));
+    }
+    entries
+}
+
+fn usage_entries() -> Vec<Entry<PropertyUse>> {
+    [PropertyUse::MainHome, PropertyUse::Other]
+        .into_iter()
+        .map(|u| Entry::new(u, HomeDebtsModel::usage_name(u)))
+        .collect()
+}
+
+/// The fields of a loan a purchase starts: its name, amount, interest rate and how it is repaid. The draft as it is to
+/// be, when one changes.
+fn loan_fields(
+    ui: &mut Ui,
+    effect: Option<&str>,
+    key: &str,
+    loan: &LoanDraft,
+    currency: &str,
+    state: &mut EditorState,
+) -> Option<LoanDraft> {
+    let mut next = loan.clone();
+    let label = |field: &str| effect_label(effect, field);
+    if let Some(name) =
+        required_text_field(ui, &label(tr("Loan name")), &mut state.buffers, &field_key(key, 1), &loan.name)
+    {
+        next.name = name;
+    }
+    let amount_key = field_key(key, 2);
+    let amount_label = label(tr("Amount borrowed"));
+    let input = NumberInput::new(&amount_label, &amount_key, loan.amount, Number::Money(currency))
+        .range(Some(0.0), None)
+        .required();
+    if let Some(Some(amount)) = number_field(ui, &mut state.buffers, input) {
+        next.amount = Some(amount);
+    }
+    let rate_key = field_key(key, 3);
+    let rate_label = label(tr("Loan interest rate"));
+    let input =
+        NumberInput::new(&rate_label, &rate_key, loan.rate, Number::Percent).range(Some(0.0), Some(1.0)).required();
+    if let Some(Some(rate)) = number_field(ui, &mut state.buffers, input) {
+        next.rate = Some(rate);
+    }
+    let ways = vec![
+        Entry::new(RepaymentKind::Term, tr("Repaid by a month")),
+        Entry::new(RepaymentKind::Payment, tr("A fixed monthly payment")),
+        Entry::new(RepaymentKind::InterestOnly, tr("Interest only")),
+    ];
+    if let Some(way) = choice(ui, &label(tr("Loan repaid")), loan.repayment, &ways) {
+        next.repayment = way;
+    }
+    match next.repayment {
+        RepaymentKind::Payment => {
+            let monthly_key = field_key(key, 4);
+            let monthly_label = label(tr("Monthly payment"));
+            let input = NumberInput::new(&monthly_label, &monthly_key, loan.monthly, Number::Money(currency))
+                .range(Some(0.0), None)
+                .required();
+            if let Some(Some(monthly)) = number_field(ui, &mut state.buffers, input) {
+                next.monthly = Some(monthly);
+            }
+        }
+        RepaymentKind::Term | RepaymentKind::InterestOnly => {
+            let ends_label =
+                label(if next.repayment == RepaymentKind::Term { tr("Cleared by") } else { tr("Balance due") });
+            if let Some(month) = month_field(ui, &ends_label, &mut state.buffers, &field_key(key, 5), loan.ends) {
+                next.ends = Some(month);
+            }
+        }
+    }
+    (next != *loan).then_some(next)
+}
+
+/// The loan of a purchase already planned, `current`, or the button to add one: its fields, held until everything it
+/// needs is given, and "Remove the loan". `Some` with the loan as it is to be, when it changes.
+fn planned_loan(
+    ui: &mut Ui,
+    effect: Option<&str>,
+    key: &str,
+    (property, current): (&str, Option<&PlannedLoanData>),
+    (anchors, currency): (&Anchors, &str),
+    state: &mut EditorState,
+) -> Option<Option<PlannedLoanData>> {
+    let held = state.loans.get(key).cloned();
+    let Some(draft) = held.or_else(|| current.map(LoanDraft::of)) else {
+        let add = Button::new(effect_label(effect, tr("Add a loan")))
+            .description(tr("Adds a loan that starts with the purchase."))
+            .show(ui);
+        if add.clicks > 0 {
+            state.loans.insert(key.to_owned(), LoanDraft::new(trf("Loan for {property}", &[("property", property)])));
+        }
+        return None;
+    };
+    let next = loan_fields(ui, effect, key, &draft, currency, state).unwrap_or(draft);
+    let mut out = None;
+    let taken: Vec<&str> = anchors.taken_debts.iter().map(String::as_str).collect();
+    match next.build(|| new_id(&next.name, &taken)) {
+        Some(loan) if current != Some(&loan) => {
+            state.loans.remove(key);
+            out = Some(Some(loan));
+        }
+        Some(_) => {
+            state.loans.remove(key);
+        }
+        None => {
+            Text::new(tr("The loan changes once its name, amount, interest rate and repayment are given."))
+                .shade(Shade::Muted)
+                .show(ui);
+            state.loans.insert(key.to_owned(), next);
+        }
+    }
+    let remove = Button::new(effect_label(effect, tr("Remove the loan")))
+        .description(tr("The purchase then starts no loan. Undo puts it back."))
+        .show(ui);
+    if remove.clicks > 0 {
+        state.loans.remove(key);
+        if current.is_some() {
+            out = Some(None);
+        }
+    }
+    out
+}
+
+/// The pack facts of a property a purchase buys, from the pack's fields over `values`: the facts as they are to be,
+/// when one changes.
+fn pack_fields(
+    ui: &mut Ui,
+    (effect, key): (Option<&str>, &str),
+    values: &Value,
+    (anchors, currency): (&Anchors, &str),
+    state: &mut EditorState,
+) -> Option<Map<String, Value>> {
+    let labelled = |label: String| effect_label(effect, &label);
+    let fields = &anchors.property_fields;
+    let edits = pack_form_labelled(ui, key, fields, values, &mut state.buffers, currency, &labelled);
+    if edits.is_empty() {
+        return None;
+    }
+    let mut pack = values.as_object().cloned().unwrap_or_default();
+    for (name, value) in edits {
+        if value.is_null() {
+            pack.remove(&name);
+        } else {
+            pack.insert(name, value);
+        }
+    }
+    Some(pack)
 }
 
 /// Whether a one-off amount is in today's money: the new setting when it changes.
@@ -914,8 +1286,108 @@ fn effect_fields(
                 *counterparty = who;
             }
         }
-        _ => {
-            Text::new(tr("This effect can't be changed on this screen yet.")).shade(Shade::Muted).show(ui);
+        EffectData::ScaleStream { stream, factor } => {
+            let label = effect_label(named, tr("Stream"));
+            if let Some(Some(picked)) = id_choice(ui, &label, tr("Choose a stream"), Some(stream), &anchors.streams) {
+                *stream = picked;
+            }
+            shared_streams_note(ui, anchors);
+            if let Some(value) = factor_field(ui, named, &field_key(key, 1), Some(*factor), state) {
+                *factor = value;
+            }
+        }
+        EffectData::ScaleContribution { account, factor } => {
+            let label = effect_label(named, tr("Contributions to"));
+            if let Some(Some(picked)) =
+                account_choice(ui, &label, tr("Choose an account"), false, Some(account), anchors)
+            {
+                *account = picked;
+            }
+            if let Some(value) = factor_field(ui, named, &field_key(key, 1), Some(*factor), state) {
+                *factor = value;
+            }
+        }
+        EffectData::Overpay { liability, amount, from } => {
+            let label = effect_label(named, tr("Debt"));
+            if let Some(Some(picked)) = id_choice(ui, &label, tr("Choose a debt"), Some(liability), &anchors.debts) {
+                *liability = picked;
+            }
+            if let Some(how) = overpayment_field(ui, named, &field_key(key, 1), *amount, currency, state) {
+                *amount = how;
+            }
+            if let Some(picked) = account_field(ui, named, false, from.as_deref(), anchors) {
+                *from = picked;
+            }
+        }
+        EffectData::SellProperty { property, share, costs, proceeds_to } => {
+            let label = effect_label(named, tr("Property"));
+            if let Some(Some(picked)) =
+                id_choice(ui, &label, tr("Choose a property"), Some(property), &anchors.properties)
+            {
+                *property = picked;
+            }
+            let share_key = field_key(key, 7);
+            let share_label = effect_label(named, tr("Share sold"));
+            let input = NumberInput::new(&share_label, &share_key, Some(*share), Number::Percent)
+                .range(Some(0.0), Some(1.0))
+                .required();
+            if let Some(Some(value)) = number_field(ui, &mut state.buffers, input) {
+                *share = value;
+            }
+            let costs_key = field_key(key, 8);
+            if let Some(Some(value)) =
+                money_field(ui, (named, tr("Selling costs")), &costs_key, Some(*costs), currency, state)
+            {
+                *costs = value;
+            }
+            let label = effect_label(named, tr("Proceeds go to"));
+            let none = tr("Choose a cash or taxable account");
+            if let Some(Some(picked)) = account_choice(ui, &label, none, true, Some(proceeds_to), anchors) {
+                *proceeds_to = picked;
+            }
+        }
+        EffectData::BuyProperty { property, price, costs, from, loan } => {
+            let name_label = effect_label(named, tr("Property name"));
+            if let Some(name) =
+                required_text_field(ui, &name_label, &mut state.buffers, &field_key(key, 9), &property.name)
+            {
+                property.name = name;
+            }
+            if let Some(usage) = choice(ui, &effect_label(named, tr("Used as")), property.usage, &usage_entries()) {
+                property.usage = usage;
+            }
+            let owners = owners_entries(&property.owners, anchors);
+            if let Some(picked) = choice(ui, &effect_label(named, tr("Owned by")), property.owners.clone(), &owners) {
+                property.owners = picked;
+            }
+            if let Some(rise) = rise_field(ui, named, &field_key(key, 2), &property.growth, state) {
+                property.growth = rise;
+            }
+            if let Some(Some(value)) =
+                money_field(ui, (named, tr("Price")), &field_key(key, 1), Some(*price), currency, state)
+            {
+                *price = value;
+            }
+            if let Some(Some(value)) =
+                money_field(ui, (named, tr("Buying costs")), &field_key(key, 8), Some(*costs), currency, state)
+            {
+                *costs = value;
+            }
+            if let Some(picked) = account_field(ui, named, false, from.as_deref(), anchors) {
+                *from = picked;
+            }
+            if let Some(pack) =
+                pack_fields(ui, (named, &field_key(key, 10)), &property.pack, (anchors, currency), state)
+            {
+                property.pack = Value::Object(pack);
+            }
+            let name = property.name.clone();
+            let loan_key = field_key(key, 11);
+            if let Some(changed) =
+                planned_loan(ui, named, &loan_key, (&name, loan.as_ref()), (anchors, currency), state)
+            {
+                *loan = changed;
+            }
         }
     }
     (next != *effect).then_some(next)
@@ -939,8 +1411,17 @@ fn effect_draft_fields(
         Some(kind) => draft.with_kind(kind),
         None => draft.clone(),
     };
-    if next.kind == NewEffect::Nothing {
-        return ((next != *draft).then_some(next), first);
+    match next.kind {
+        NewEffect::Nothing => return ((next != *draft).then_some(next), first),
+        NewEffect::Spending | NewEffect::Income | NewEffect::PaymentOut | NewEffect::MoneyIn => {}
+        NewEffect::ScaleStream
+        | NewEffect::ScaleContribution
+        | NewEffect::Overpay
+        | NewEffect::SellProperty
+        | NewEffect::BuyProperty => {
+            other_draft_fields(ui, &mut next, (named, key), (anchors, currency), state);
+            return ((next != *draft).then_some(next), first);
+        }
     }
     let amount_key = field_key(key, 1);
     let label = effect_label(named, if next.kind.yearly() { tr("Amount each year") } else { tr("Amount") });
@@ -988,6 +1469,154 @@ fn effect_draft_fields(
         next.counterparty = who;
     }
     ((next != *draft).then_some(next), first)
+}
+
+/// The fields of a draft of a scaling, an overpayment, a sale or a purchase, changing `next` as they commit.
+fn other_draft_fields(
+    ui: &mut Ui,
+    next: &mut EffectDraft,
+    (named, key): (Option<&str>, &str),
+    (anchors, currency): (&Anchors, &str),
+    state: &mut EditorState,
+) {
+    match next.kind {
+        NewEffect::ScaleStream => {
+            let label = effect_label(named, tr("Stream"));
+            if let Some(picked) = id_choice(ui, &label, tr("Choose a stream"), next.stream.as_deref(), &anchors.streams)
+            {
+                next.stream = picked;
+            }
+            shared_streams_note(ui, anchors);
+            if let Some(value) = factor_field(ui, named, &field_key(key, 6), next.factor, state) {
+                next.factor = Some(value);
+            }
+        }
+        NewEffect::ScaleContribution => {
+            let label = effect_label(named, tr("Contributions to"));
+            if let Some(picked) =
+                account_choice(ui, &label, tr("Choose an account"), false, next.account.as_deref(), anchors)
+            {
+                next.account = picked;
+            }
+            if let Some(value) = factor_field(ui, named, &field_key(key, 6), next.factor, state) {
+                next.factor = Some(value);
+            }
+        }
+        NewEffect::Overpay => {
+            let label = effect_label(named, tr("Debt"));
+            if let Some(picked) = id_choice(ui, &label, tr("Choose a debt"), next.liability.as_deref(), &anchors.debts)
+            {
+                next.liability = picked;
+            }
+            let entries =
+                vec![Entry::new(true, tr("All of it: clears the debt")), Entry::new(false, tr("A fixed amount"))];
+            if let Some(all) = choice(ui, &effect_label(named, tr("How much")), next.clear_in_full, &entries) {
+                next.clear_in_full = all;
+            }
+            if !next.clear_in_full
+                && let Some(amount) =
+                    money_field(ui, (named, tr("Amount paid off")), &field_key(key, 1), next.amount, currency, state)
+            {
+                next.amount = amount;
+            }
+            if let Some(picked) = account_field(ui, named, false, next.account.as_deref(), anchors) {
+                next.account = picked;
+            }
+        }
+        NewEffect::SellProperty => {
+            let label = effect_label(named, tr("Property"));
+            if let Some(picked) =
+                id_choice(ui, &label, tr("Choose a property"), next.property.as_deref(), &anchors.properties)
+            {
+                next.property = picked;
+            }
+            let share_key = field_key(key, 7);
+            let share_label = effect_label(named, tr("Share sold"));
+            let input =
+                NumberInput::new(&share_label, &share_key, next.share, Number::Percent).range(Some(0.0), Some(1.0));
+            if let Some(share) = number_field(ui, &mut state.buffers, input) {
+                next.share = share;
+            }
+            if let Some(costs) =
+                money_field(ui, (named, tr("Selling costs")), &field_key(key, 8), next.costs, currency, state)
+            {
+                next.costs = costs;
+            }
+            let label = effect_label(named, tr("Proceeds go to"));
+            let none = tr("Choose a cash or taxable account");
+            if let Some(picked) = account_choice(ui, &label, none, true, next.account.as_deref(), anchors) {
+                next.account = picked;
+            }
+        }
+        NewEffect::BuyProperty => {
+            let name_label = effect_label(named, tr("Property name"));
+            let (name, _) = text_field_at(ui, &name_label, &mut state.buffers, &field_key(key, 9), &next.name);
+            if let Some(name) = name {
+                next.name = name;
+            }
+            if let Some(usage) = choice(ui, &effect_label(named, tr("Used as")), next.usage, &usage_entries()) {
+                next.usage = usage;
+            }
+            // `None` is every person in equal shares: with one person, that person, so the choice shows them.
+            let owners: Vec<Entry<Option<String>>> = match anchors.people.as_slice() {
+                [(_, name)] => vec![Entry::new(None, name.clone())],
+                people => {
+                    let mut owners: Vec<Entry<Option<String>>> =
+                        people.iter().map(|(id, name)| Entry::new(Some(id.clone()), name.clone())).collect();
+                    owners.push(Entry::new(None, tr("Everyone, in equal shares")));
+                    owners
+                }
+            };
+            if let Some(owner) = choice(ui, &effect_label(named, tr("Owned by")), next.owner.clone(), &owners) {
+                next.owner = owner;
+            }
+            // As for a yearly amount: a fixed rate picked but not typed is held in the draft, refused until it is typed.
+            let rise_key = field_key(key, 2);
+            if next.rate_pending {
+                state.fixed.insert(rise_key.clone());
+            }
+            if let Some(rise) = rise_field(ui, named, &rise_key, &next.growth, state) {
+                next.growth = rise;
+            }
+            next.rate_pending = state.fixed.contains(&rise_key);
+            if let Some(price) = money_field(ui, (named, tr("Price")), &field_key(key, 1), next.amount, currency, state)
+            {
+                next.amount = price;
+            }
+            if let Some(costs) =
+                money_field(ui, (named, tr("Buying costs")), &field_key(key, 8), next.costs, currency, state)
+            {
+                next.costs = costs;
+            }
+            if let Some(picked) = account_field(ui, named, false, next.account.as_deref(), anchors) {
+                next.account = picked;
+            }
+            let mut values = pack_defaults(&anchors.property_fields);
+            values.extend(next.pack.clone());
+            if let Some(pack) =
+                pack_fields(ui, (named, &field_key(key, 10)), &Value::Object(values), (anchors, currency), state)
+            {
+                next.pack = pack;
+            }
+            let mut with_loan = next.loan.is_some();
+            let out = Checkbox::new(Bind::bound(&mut with_loan))
+                .label(effect_label(named, tr("With a loan")))
+                .description(tr("A loan that starts with the purchase."))
+                .show(ui);
+            if let Some(on) = out.events.committed() {
+                next.loan = on.then(|| {
+                    let property = if next.name.trim().is_empty() { tr("the property") } else { next.name.trim() };
+                    LoanDraft::new(trf("Loan for {property}", &[("property", property)]))
+                });
+            }
+            if let Some(loan) = next.loan.clone()
+                && let Some(changed) = loan_fields(ui, named, &field_key(key, 11), &loan, currency, state)
+            {
+                next.loan = Some(changed);
+            }
+        }
+        NewEffect::Nothing | NewEffect::Spending | NewEffect::Income | NewEffect::PaymentOut | NewEffect::MoneyIn => {}
+    }
 }
 
 /// What the fields of an event drew: what the user asked, and the controls the focus can go back to.
@@ -1099,7 +1728,7 @@ pub fn event_fields(
                 effect_draft_fields(ui, draft, &kinds, (Some(heading), &key), anchors, currency, state);
             out.effect_first = first;
             if let Some(changed) = changed {
-                out.intents.push(EventsIntent::EditEffect(changed));
+                out.intents.push(EventsIntent::EditEffect(Box::new(changed)));
             }
             if draft.kind.yearly() && event.end.is_none() {
                 Text::new(tr("An amount each year needs an end: choose when the event ends first."))
@@ -1117,7 +1746,9 @@ pub fn event_fields(
         }
         None => {
             let add = Button::new(tr("Add an effect"))
-                .description(tr("Opens a form for another thing the event does: an amount each year or once."))
+                .description(tr(
+                    "Opens a form for another thing the event does: an amount each year or once, a scaling, an overpayment, a sale or a purchase.",
+                ))
                 .show(ui);
             out.add_effect = Some(add.response.id);
             if add.clicks > 0 {
@@ -1520,6 +2151,11 @@ impl EventsScreen {
 
     fn add_form(&mut self, ui: &mut Ui, draft: &EventDraft, anchors: &Anchors, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
+        let shared = self.model.reading().filter(|_| draft.scope == EventScope::Household);
+        let anchors = &match shared {
+            Some(reading) => anchors.for_shared(&reading.household, None),
+            None => anchors.clone(),
+        };
         let heading = match draft.scope {
             EventScope::Household => tr("New shared event").to_owned(),
             EventScope::Scenario => trf("New event for {scenario} only", &[("scenario", &self.model.scenario_name())]),
@@ -1553,6 +2189,10 @@ impl EventsScreen {
         let scenario = self.model.scenario_name();
         let people = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
         let shared = row.scope == EventScope::Household;
+        let anchors = &match self.model.reading().filter(|_| shared) {
+            Some(reading) => anchors.for_shared(&reading.household, Some(&event.id)),
+            None => anchors.clone(),
+        };
         // Keyed apart from a scenario's own copy of the same id, so the two never share what is typed.
         let prefix = event_prefix(&EventKey::of(&row));
         let heading = if shared {
