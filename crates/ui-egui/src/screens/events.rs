@@ -222,6 +222,9 @@ pub struct EffectDraft {
     pub account: Option<String>,
     /// How a yearly amount grows.
     pub growth: Growth,
+    /// Whether "By a fixed yearly rate" is picked for a yearly amount and its rate not typed yet: the draft makes no
+    /// effect until it is, rather than one that rises with prices.
+    pub rate_pending: bool,
     /// Whether a guardrail may cut yearly spending.
     pub class: SpendingClass,
     /// The person or dependant who pays or receives it.
@@ -262,6 +265,7 @@ impl EffectDraft {
             real: true,
             account: None,
             growth: Growth::Inflation { floor: None, cap: None },
+            rate_pending: false,
             class: SpendingClass::Essential,
             counterparty: None,
             stream: None,
@@ -299,8 +303,8 @@ impl EffectDraft {
     /// purchase its owners, pack facts and new ids.
     ///
     /// # Errors
-    /// The draft lacks something its kind needs: an amount, an end for a yearly amount, an account, a stream, a factor,
-    /// a debt, a property, a share, costs, a name, or a loan's amount, rate and repayment.
+    /// The draft lacks something its kind needs: an amount, an end and a typed fixed rate for a yearly amount, an
+    /// account, a stream, a factor, a debt, a property, a share, costs, a name, or a loan's amount, rate and repayment.
     pub fn effect(&self, has_end: bool, planning: &Planning) -> Result<Option<EffectData>, String> {
         match self.kind {
             NewEffect::Nothing => return Ok(None),
@@ -339,6 +343,9 @@ impl EffectDraft {
         let amount = need(self.amount, tr("Type the amount."))?;
         if self.kind.yearly() && !has_end {
             return Err(tr("An amount each year needs an end: choose when the event ends.").to_owned());
+        }
+        if self.kind.yearly() && self.rate_pending {
+            return Err(tr("Type the yearly rate.").to_owned());
         }
         let character = if self.kind.characters().contains(&self.character) {
             self.character
@@ -457,6 +464,8 @@ pub struct EventDraft {
     pub account: Option<String>,
     /// How a yearly amount grows.
     pub growth: Growth,
+    /// Whether a fixed yearly rate is picked and not typed yet.
+    pub rate_pending: bool,
     /// Whether a guardrail may cut yearly spending.
     pub class: SpendingClass,
     /// The person or dependant who pays or receives the amount.
@@ -485,6 +494,7 @@ impl EventDraft {
             real: effect.real,
             account: effect.account.clone(),
             growth: effect.growth.clone(),
+            rate_pending: effect.rate_pending,
             class: effect.class,
             counterparty: effect.counterparty.clone(),
             rest: Box::new(effect),
@@ -501,6 +511,7 @@ impl EventDraft {
             real: self.real,
             account: self.account.clone(),
             growth: self.growth.clone(),
+            rate_pending: self.rate_pending,
             class: self.class,
             counterparty: self.counterparty.clone(),
             ..(*self.rest).clone()
@@ -517,6 +528,7 @@ impl EventDraft {
             real: effect.real,
             account: effect.account.clone(),
             growth: effect.growth.clone(),
+            rate_pending: effect.rate_pending,
             class: effect.class,
             counterparty: effect.counterparty.clone(),
             rest: Box::new(effect),
@@ -527,7 +539,8 @@ impl EventDraft {
     /// The event the draft makes, with the id `id`; or what the draft still needs, in words.
     ///
     /// # Errors
-    /// The draft has no name, no amount for its effect, no end for a yearly amount, or no account for money in.
+    /// The draft has no name, no amount for its effect, no end or no typed fixed rate for a yearly amount, or no account
+    /// for money in.
     pub fn event(&self, id: String, planning: &Planning) -> Result<EventData, String> {
         if self.name.trim().is_empty() {
             return Err(tr("Give the event a name.").to_owned());
@@ -611,6 +624,8 @@ pub struct EffectRemoval {
     pub index: usize,
     /// The effect, as it was when asked.
     pub effect: EffectData,
+    /// The whole event, as it was when asked: what the question says follows from it.
+    pub asked_of: EventData,
     /// What else removing it changes, in words.
     pub changes: Vec<String>,
     /// Which question this is, counted by the screen: each asks afresh.
@@ -1122,6 +1137,7 @@ impl EventsModel {
         let Some(key) = self.selected.clone() else { return };
         let Some(event) = self.editable().cloned() else { return };
         let Some(effect) = event.effects.get(index).cloned() else { return };
+        let asked_of = event.clone();
         let mut changes = Vec::new();
         if key.scope == EventScope::Household {
             changes.push(tr("The event is shared: the effect goes in every scenario that has it.").to_owned());
@@ -1140,7 +1156,7 @@ impl EventsModel {
         }
         self.asked += 1;
         self.effect_removal =
-            Some(EffectRemoval { key, event: event.name, index, effect, changes, serial: self.asked });
+            Some(EffectRemoval { key, event: event.name, index, effect, asked_of, changes, serial: self.asked });
         self.problem = None;
     }
 
@@ -1150,7 +1166,8 @@ impl EventsModel {
             return;
         }
         let Some(mut event) = self.editable().cloned() else { return };
-        if event.effects.get(removal.index) != Some(&removal.effect) {
+        // The question's words came from the whole event: any change since, not only to this effect, asks again.
+        if event != removal.asked_of {
             self.refuse(tr("The event changed since you asked. Nothing was removed: ask again.").to_owned());
             return;
         }

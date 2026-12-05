@@ -182,8 +182,14 @@ fn a_new_events_yearly_amount_keeps_how_it_grows_whether_it_is_essential_and_its
 /// The shell over the England sample with a shared event of two effects, showing the event editor, in a window drawn
 /// for a few frames.
 fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    window_with(event("fees", &[9_000.0, 2_000.0]))
+}
+
+/// The shell over the England sample with the shared event `event` added, showing the event editor, in a window drawn
+/// for a few frames.
+fn window_with(event: Value) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
-    let added = json!({ "household": UK, "scope": "household", "event": event("fees", &[9_000.0, 2_000.0]) });
+    let added = json!({ "household": UK, "scope": "household", "event": event });
     model.command(events::ADD_EVENT, added)?;
     model.apply(Intent::Show(View::Events));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
@@ -472,4 +478,122 @@ fn two_purchases_pack_facts_have_names_of_their_own() -> Got<()> {
     assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     Ok(())
+}
+
+/// The shared event `id` as stored, read afresh.
+fn stored(shell: &Rc<RefCell<Shell>>, id: &str) -> Option<EventData> {
+    let mut model = EventsModel::default();
+    let shell = &mut shell.borrow_mut().model;
+    model.refresh(shell);
+    model.apply(shell, EventsIntent::Select(EventKey { scope: EventScope::Household, id: id.to_owned() }));
+    model.editable().cloned()
+}
+
+/// Opens the choice named `name` and picks its entry `entry`, with the pointer.
+fn pick(window: &mut Fixture, name: &str, entry: &str) -> Got<()> {
+    let choice = window.by_label(name).ok_or(format!("{name} is drawn"))?;
+    window.click(&choice).idle(2);
+    let item = window.by_label(entry).ok_or(format!("{name} offers {entry}"))?;
+    window.click(&item).idle(4);
+    Ok(())
+}
+
+#[test]
+fn a_new_effect_form_opened_again_shows_its_draft_not_what_was_typed_before() {
+    let (_dir, mut window, _shell) = window().expect("the window opens");
+    tab_to(&mut window, "Add an effect");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let reached = tab_to(&mut window, "New effect: Amount each year");
+    assert!(focused_name(&window).starts_with("New effect: Amount each year"), "Tab reaches the amount: {reached:?}");
+    window.type_text("4321").key(Key::Tab, Modifiers::NONE).idle(2);
+    tab_to(&mut window, "Cancel the new effect");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Add an effect"), "Cancel closes the form: {}", focused_name(&window));
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let Some(field) = window.by_label("New effect: Amount each year") else { panic!("the form opens again") };
+    let value = window.tree().value_of(field.node).map(str::to_owned);
+    assert!(!value.as_deref().is_some_and(|v| v.contains("4321")), "the field is empty again: {value:?}");
+}
+
+#[test]
+fn a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
+    model.apply(&mut shell, EventsIntent::OpenAddEffect);
+    let mut draft = model.new_effect().cloned().expect("the form opens with a draft").with_kind(NewEffect::Spending);
+    draft.amount = Some(1_000.0);
+    draft.rate_pending = true;
+    model.apply(&mut shell, EventsIntent::EditEffect(Box::new(draft)));
+    let generation = shell.generation();
+    model.apply(&mut shell, EventsIntent::AddEffect);
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+    assert!(model.problem().is_some() && model.new_effect().is_some(), "the form stays open and says why");
+
+    model.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
+    let mut effect = EffectDraft::new(NewEffect::Spending);
+    effect.amount = Some(1_000.0);
+    effect.rate_pending = true;
+    let mut draft = model.new_event().cloned().expect("a draft").with_effect(effect);
+    draft.name = "Help".to_owned();
+    draft.end = Some(EventEndData::For { months: 12 });
+    model.apply(&mut shell, EventsIntent::EditNew(draft));
+    model.apply(&mut shell, EventsIntent::Add);
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+    assert!(model.problem().is_some() && model.new_event().is_some(), "the form stays open and says why");
+}
+
+#[test]
+fn removing_an_effect_of_an_event_changed_since_the_question_removes_nothing() {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0, 7_000.0]).expect("the event is shown");
+    model.apply(&mut shell, EventsIntent::AskRemoveEffect(0));
+    // Another effect changes before the confirm: the one asked about is as it was, the event is not.
+    let mut changed = model.editable().cloned().expect("the event");
+    if let Some(EffectData::Flow { annual_amount, .. }) = changed.effects.get_mut(1) {
+        *annual_amount = 8_000.0;
+    }
+    model.apply(&mut shell, EventsIntent::Update(changed));
+    model.refresh(&mut shell);
+    model.apply(&mut shell, EventsIntent::ConfirmRemoveEffect);
+    model.refresh(&mut shell);
+    assert_eq!(amounts(&model).len(), 2, "nothing was removed");
+    assert!(model.problem().is_some(), "the screen says why");
+}
+
+#[test]
+fn a_payment_out_switched_to_money_in_waits_for_an_account_it_can_go_to() {
+    let lump = json!({ "LumpSum": {
+        "direction": "Expense", "amount": 2_500.0, "real": true, "character": "Earnings", "account": null,
+        "counterparty": null,
+    } });
+    let mut fees = event("gift", &[]);
+    fees["end"] = Value::Null;
+    fees["effects"] = json!([lump]);
+    let (_dir, mut window, shell) = window_with(fees).expect("the window opens");
+    // Tall enough that each choice's list opens inside the window.
+    window.window(vec2(1280.0, 1600.0)).idle(4);
+    let generation = shell.borrow().model.generation();
+    pick(&mut window, "Money in or out", "One amount in at its start").expect("the choice is picked");
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing is sent until an account is chosen");
+    assert!(window.by_label("Goes to").is_some(), "the account money goes to is asked for");
+
+    pick(&mut window, "Goes to", "Joint savings").expect("the choice is picked");
+    let effect = stored(&shell, "gift").and_then(|e| e.effects.first().cloned());
+    assert!(
+        matches!(
+            &effect,
+            Some(EffectData::LumpSum { direction: StreamDirection::Income, account: Some(account), character, .. })
+                if account == "ellis-cash" && character != "Earnings"
+        ),
+        "money in, to the account chosen, as a one-off amount in by default: {effect:?}"
+    );
+}
+
+#[test]
+fn the_new_event_form_beside_an_event_names_its_fields_apart() {
+    let (_dir, mut window, _shell) = window_with(event("fees", &[9_000.0])).expect("the window opens");
+    tab_to(&mut window, "Add a shared event");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add the event").is_some(), "the form is open");
+    assert!(window.by_label("Rises").is_some(), "the event's one effect is shown beside it");
+    assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
 }
