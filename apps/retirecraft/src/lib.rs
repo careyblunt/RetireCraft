@@ -9,3 +9,4 @@ pub mod settings;
 pub use retirecraft_ui::i18n;
 
 pub mod screenshot;
+pub mod script;

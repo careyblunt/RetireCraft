@@ -197,6 +197,12 @@ impl Shell {
         self.settings.model.set(prefs, run);
     }
 
+    /// Asks for `intent` as a control of the window would: it is carried out in the next pass, after what was drawn,
+    /// with what it means for the focus. Screenshot mode turns what-if on and opens the warnings panel this way (§11.6).
+    pub fn request(&mut self, intent: Intent) {
+        self.intents.push(intent);
+    }
+
     /// The app's settings as the user changed them on the Settings screen, once: the app saves and applies them.
     pub fn take_preferences(&mut self) -> Option<Preferences> {
         self.settings.model.take_change()
