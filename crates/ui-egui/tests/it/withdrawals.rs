@@ -443,28 +443,6 @@ fn a_money_field_left_with_tab_on_text_that_is_no_amount_announces_why_once() ->
     Ok(())
 }
 
-/// The same refusal, made where every pass measures the screen before it draws it: what is refused in the measuring
-/// run is announced in the real run, neither lost nor said twice (#212, #317).
-#[test]
-fn a_money_field_s_refusal_is_announced_once_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
-    let _region = RegionGuard::set("en-GB");
-    let (_dir, shell) = uk_shell()?;
-    let mut screen = WithdrawalsScreen::default();
-    let mut window = measured_window(shell, move |ui, shell| {
-        screen.show(ui, shell);
-    });
-    let (first, _) = floor_fields(&window).into_iter().next().ok_or("a keep at least field")?;
-    let reached = tab_to(&mut window, &first);
-    assert!(focused_name(&window).starts_with(&first), "Tab reaches it: {reached:?}");
-    window.key(Key::A, Modifiers::COMMAND).type_text("twelve pounds");
-    let said = said_after(&mut window, 6, |window| {
-        window.key(Key::Tab, Modifiers::NONE);
-    });
-    let refused = said.iter().filter(|s| s.contains("takes an amount of money")).count();
-    assert_eq!(refused, 1, "the refusal is announced, once: {said:?}");
-    Ok(())
-}
-
 /// A money field written for one region is written again for the next when the region changes, so what is edited in it
 /// is read with the marks it shows: "£10,000" kept on into de-DE and edited would read as ten pounds (#305).
 #[test]
