@@ -26,6 +26,7 @@ use crate::sentences::{self, Said};
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
+use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::bars::StatusProgress;
 use craft::ui::buttons::{Button, ToggleButton};
@@ -37,12 +38,13 @@ use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{CommandSet as _, NavCommand};
-use craft::ui::runtime::env::WindowKey;
+use craft::ui::runtime::env::{Env, WindowKey};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
+use craft::ui::style::StyleCx;
 use retirecraft_ops::sample;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -428,13 +430,18 @@ impl Shell {
         let (what_if, panel) = (model.what_if(), model.panel());
         let held = model.what_if_edits().len();
         // In the what-if mode the count is the what-if run's, and says so.
-        let count = match (model.warning_count(), what_if) {
+        let count_of = |count: Option<usize>, what_if: bool| match (count, what_if) {
             (Some(n), false) => trf("Warnings: {n}", &[("n", &n.to_string())]),
             (Some(n), true) => trf("What-if warnings: {n}", &[("n", &n.to_string())]),
             // Before the scenario has run, nothing is known about its warnings: "0" would claim there are none.
             (None, false) => tr("Warnings: not run yet").to_owned(),
             (None, true) => tr("What-if warnings: not run yet").to_owned(),
         };
+        let known = model.warning_count();
+        let count = count_of(known, what_if);
+        // Every state the count can be in while this count stands, in the language in use: the button keeps the
+        // widest one's room, so the controls before it stay still when a run lands or the mode changes (#301).
+        let states = [count_of(known, !what_if), count_of(None, false), count_of(None, true)];
         let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).fill_width().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             Row::new().align(RowAlign::SpaceBetween).fill_width().gap(Gap::Section).show(ui, |ui, _| {
@@ -498,6 +505,7 @@ impl Shell {
                         }
                     }
                     let warnings = Button::new(count.clone())
+                        .room_for(widest(ui, &states).to_owned())
                         .description(tr("Shows or hides the warnings panel."))
                         .selected(panel)
                         .show(ui);
@@ -798,6 +806,14 @@ impl Shell {
             self.drawn(Region::StatusBar, drawn);
         }
     }
+}
+
+/// The widest of `texts` set as a button's label is in `ui`: the text a button whose words change keeps room for.
+fn widest<'t>(ui: &Ui, texts: &'t [String]) -> &'t str {
+    let env = Env::of(ui);
+    let cx = StyleCx::of_env(ui.ctx(), &env);
+    let width = |text: &String| cx.text_width(TypeRole::Label, text);
+    texts.iter().max_by(|a, b| width(a).total_cmp(&width(b))).map_or("", String::as_str)
 }
 
 /// Takes this pass's F6 or Shift+F6 from egui's input: `Some(true)` forward, `Some(false)` back.
