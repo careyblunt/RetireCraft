@@ -1,7 +1,8 @@
 //! The Scenarios screen: its view model run headless over the England sample (docs/07 §11.7 C11), the comparison it
 //! reads (C2, C3), the what-if sliders (C4), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, focused_name, tab_to, uk_household, uk_shell};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -13,6 +14,7 @@ use retirecraft_ops::{call, scenarios as ops_scenarios};
 use retirecraft_ui::screens::compare::CompareAsk;
 use retirecraft_ui::screens::data::{Boundary, ConversionData, ConversionRuleData, Growth};
 use retirecraft_ui::screens::scenarios::{Comparison, MoveDraft, ScenariosIntent, ScenariosModel};
+use retirecraft_ui::screens::scenarios_view::ScenariosScreen;
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
@@ -328,6 +330,15 @@ fn the_keyboard_opens_the_copy_form_and_cancel_gives_the_focus_back() {
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Make the copy").is_none(), "Cancel closes the form");
     assert!(focused_name(&window).starts_with("Copy Retire at 60"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn the_move_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut screen = ScenariosScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    add_form_takes_the_focus(&mut window, "Add a move", "Region code");
+    Ok(())
 }
 
 #[test]

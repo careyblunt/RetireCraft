@@ -1,15 +1,17 @@
 //! The Accounts screen: its view model run headless over a UK household built through ops (docs/07 §11.7 C11), the
 //! typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
+use crate::RegionGuard;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, households, sample};
 use retirecraft_store::Store;
-use retirecraft_ui::i18n::{region, set_lang, set_region};
+use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
 use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
@@ -333,22 +335,87 @@ fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() {
     assert!(texts.iter().any(|t| t.contains("outside what Yearly fee takes")), "the field says why: {texts:?}");
 }
 
-/// Puts the formatting region back as it was when dropped, so a test that writes numbers for another region leaves the
-/// thread as it found it.
-struct RegionGuard(craft::i18n::Region);
+/// The code an edit warns with when the pack's figures could not be used, so its checks did not run.
+const SKIPPED: &str = "pack_check_skipped_figures";
 
-impl RegionGuard {
-    fn set(tag: &str) -> RegionGuard {
-        let before = region();
-        set_region(&craft::i18n::Region::from_setting(tag));
-        RegionGuard(before)
-    }
+/// Breaks the data folder's figures, where `figures` is to be a folder, so that each edit from now on is applied with a
+/// warning that the pack's checks did not run.
+fn break_figures(dir: &tempfile::TempDir) -> Got<()> {
+    std::fs::write(dir.path().join("figures"), "not a folder")?;
+    Ok(())
 }
 
-impl Drop for RegionGuard {
-    fn drop(&mut self) {
-        set_region(&self.0);
+fn warned(said: &[String]) -> usize {
+    said.iter().filter(|s| s.contains(SKIPPED)).count()
+}
+
+#[test]
+fn an_edit_that_warns_announces_the_warning_once_and_an_unrelated_edit_does_not_again() -> Got<()> {
+    let (dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    break_figures(&dir)?;
+    model.take_said();
+    add(&mut model, &mut shell, "Rainy day", 1_000.0)?;
+    let said = model.take_said();
+    let added = said.iter().position(|s| s.contains("Rainy day"));
+    assert!(added.is_some(), "the addition is announced: {said:?}");
+    assert_eq!(warned(&said), 1, "and its warning, once: {said:?}");
+    assert!(added < said.iter().position(|s| s.contains(SKIPPED)), "after what the edit did: {said:?}");
+
+    let mut renamed = model.accounts().iter().find(|a| a.name != "Rainy day").cloned().ok_or("another account")?;
+    renamed.name = "Renamed pot".to_owned();
+    model.apply(&mut shell, AccountsIntent::Update(renamed));
+    assert_eq!(model.problem(), None);
+    assert!(model.warnings().iter().any(|w| w.contains(SKIPPED)), "the rename warns the same, and shows it");
+    let said = model.take_said();
+    assert!(!said.is_empty(), "the rename is announced");
+    assert_eq!(warned(&said), 0, "but not the warning said already: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn an_edits_warning_is_announced_once_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
+    let (dir, shell) = uk_shell()?;
+    let shell = Rc::new(RefCell::new(shell));
+    let screen = Rc::new(RefCell::new(AccountsScreen::default()));
+    let (shown, over) = (screen.clone(), shell.clone());
+    let mut window =
+        Fixture::new(move |ui| crate::uk::measured(ui, |ui| shown.borrow_mut().show(ui, &mut over.borrow_mut())));
+    window.window(vec2(1280.0, 720.0)).idle(2);
+    take_output(window.ctx());
+    break_figures(&dir)?;
+    add(&mut screen.borrow_mut().model, &mut shell.borrow_mut(), "Rainy day", 1_000.0)?;
+    // Every pass measures first: what the edit says waits for the real run, and is neither lost nor said twice.
+    let mut said = Vec::new();
+    for _ in 0..3 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
     }
+    assert_eq!(warned(&said), 1, "the warning is announced once: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_warning_that_went_away_and_came_back_is_announced_again() -> Got<()> {
+    let (dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    break_figures(&dir)?;
+    add(&mut model, &mut shell, "Rainy day", 1_000.0)?;
+    assert_eq!(warned(&model.take_said()), 1, "the first edit's warning is announced");
+    // The cause is fixed: an edit of another operation returns no warning.
+    std::fs::remove_file(dir.path().join("figures"))?;
+    let mut renamed = model.accounts().iter().find(|a| a.name != "Rainy day").cloned().ok_or("another account")?;
+    renamed.name = "Renamed pot".to_owned();
+    model.apply(&mut shell, AccountsIntent::Update(renamed));
+    assert_eq!(model.problem(), None);
+    assert!(model.warnings().is_empty(), "the rename warns of nothing");
+    model.take_said();
+    // The cause comes back: so does the warning, and it is new again.
+    break_figures(&dir)?;
+    add(&mut model, &mut shell, "Second pot", 500.0)?;
+    let said = model.take_said();
+    assert_eq!(warned(&said), 1, "the warning is announced again: {said:?}");
+    Ok(())
 }
 
 #[test]

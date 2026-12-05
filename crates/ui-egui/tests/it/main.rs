@@ -2,6 +2,7 @@
 
 mod accounts;
 mod cash_flow;
+mod figures;
 mod home_debts;
 mod income;
 mod overview;
@@ -19,7 +20,35 @@ mod uk;
 mod uncertainty;
 mod withdrawals;
 
+use craft::i18n::Region;
+use retirecraft_ui::i18n::{region, set_region};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+/// A region a test writes numbers for, held for the test's length. The number format is one setting of the shared
+/// catalogues, so a test that sets a region holds the one lock while it runs, and the region it found is put back when
+/// the guard is dropped.
+pub struct RegionGuard {
+    before: Region,
+    _held: MutexGuard<'static, ()>,
+}
+
+impl RegionGuard {
+    /// Takes the lock and writes numbers for the region `tag` until the guard is dropped.
+    pub fn set(tag: &str) -> RegionGuard {
+        static REGION: Mutex<()> = Mutex::new(());
+        let held = REGION.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = region();
+        set_region(&Region::from_setting(tag));
+        RegionGuard { before, _held: held }
+    }
+}
+
+impl Drop for RegionGuard {
+    fn drop(&mut self) {
+        set_region(&self.before);
+    }
+}
 
 /// How long a test waits for a run off the window's thread: far longer than any run here takes, so on a loaded machine
 /// only a run that never lands fails the wait. A count of frames is no bound: how long a frame takes depends on the load.

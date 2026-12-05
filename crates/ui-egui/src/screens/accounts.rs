@@ -433,7 +433,7 @@ impl AccountsModel {
             Ok(outcome) => {
                 let context = super::common::warning_context(self.reading.as_ref());
                 self.warnings = outcome.warnings.iter().map(|w| super::common::warning_text(w, &context)).collect();
-                self.said.push(outcome.said);
+                self.said.extend(outcome.announcements(&context));
                 self.problem = None;
                 true
             }

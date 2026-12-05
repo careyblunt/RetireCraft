@@ -2,13 +2,17 @@
 
 use crate::{RUN_TIMEOUT, region_guard, wait_until};
 use craft::egui::vec2;
+use craft::i18n::Region;
 use craft::ui::shell::app::ShellApp as _;
 use craft::ui::testing::Fixture;
 use retirecraft::app::App;
 use retirecraft::launch::{Launch, View};
 use retirecraft::settings::open;
 use retirecraft_ops::sample::UK_ENGLAND_COUPLE;
+use retirecraft_ui::format::month_text;
+use retirecraft_ui::i18n::set_region;
 use retirecraft_ui::shell::key_overrides;
+use retirecraft_ui::shell::results::Month;
 
 /// The names of everything the Income screen of the UK sample shows, written for the region `region`, once its
 /// people are listed.
@@ -66,4 +70,15 @@ fn a_uk_household_writes_pounds_and_its_dates_follow_the_region() {
     assert!(us_day.is_some() && us_month.is_some(), "a day and a month: {us:?}");
     assert!(us_month < us_day, "the order is the region's: en-US writes the month first: {us:?}");
     assert!(stream_amount(&us, "Morgan pay").starts_with('£'), "the currency is the household's, whatever the region");
+}
+
+#[test]
+fn a_month_is_written_for_the_region_not_as_iso() {
+    let _region = region_guard();
+    set_region(&Region::from_tag("en-GB"));
+    let (september, october) = (Month { year: 2035, month: 9 }, Month { year: 2035, month: 10 });
+    let text = month_text(september);
+    assert_ne!(text, september.iso(), "en-GB writes a month in words, not as YYYY-MM");
+    assert!(text.contains("2035"), "with its year: {text}");
+    assert_ne!(text, month_text(october), "and its month: {text}");
 }

@@ -190,27 +190,4 @@ impl View {
     pub fn destination(self) -> Option<Destination> {
         Destination::ALL.into_iter().find(|destination| destination.views().contains(&self))
     }
-
-    /// Whether the view is built: Start; Overview; Uncertainty; Cash flow; the Tax year inspector; Timeline; Events;
-    /// Accounts; Home and debts; Income; Scenarios; Withdrawals; Spending; and Settings. Every other view says that it is
-    /// not built yet (AGENTS.md rule 15).
-    pub fn built(self) -> bool {
-        matches!(
-            self,
-            View::Start
-                | View::Overview
-                | View::Uncertainty
-                | View::CashFlow
-                | View::TaxYear
-                | View::Timeline
-                | View::Events
-                | View::Accounts
-                | View::HomeAndDebts
-                | View::Income
-                | View::Scenarios
-                | View::Withdrawals
-                | View::Spending
-                | View::Settings
-        )
-    }
 }

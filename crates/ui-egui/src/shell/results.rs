@@ -169,7 +169,7 @@ pub struct Month {
 }
 
 impl Month {
-    /// The month as `YYYY-MM`, the ISO fallback of docs/07 §11.7 C6 until dates are formatted for the locale.
+    /// The month as `YYYY-MM`, as data, and the fallback of docs/07 §11.7 C6 when the region can't write it.
     pub fn iso(self) -> String {
         format!("{:04}-{:02}", self.year, self.month)
     }
