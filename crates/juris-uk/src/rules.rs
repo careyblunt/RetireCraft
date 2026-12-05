@@ -185,6 +185,9 @@ pub struct UkRules {
     scottish_fills: Vec<ScottishFill>,
 }
 
+/// Below half a penny, the two readings of s.192(4) give the same tax (uk.md §9 Q5).
+const UNSETTLED_EPS: f64 = 0.005;
+
 /// The one conversion pair (docs/07 §7.8; seam walk-through S2): tax-free cash from a workplace
 /// pension or SIPP into cash savings.
 pub(crate) fn conversion_pairs() -> Vec<ConversionSpec> {
@@ -1489,6 +1492,40 @@ impl Rules for UkRules {
                         "over_by": tax.over_savings_limit,
                     }),
                 ));
+            }
+        }
+        // uk.md §9 Q5, Q37: whether s.192(4) extends a Scottish taxpayer's UK limits is not
+        // settled. The pack extends them; say so where the other reading would change the
+        // household's tax (income tax and capital gains tax, any Marriage Allowance included), on
+        // each Scottish taxpayer who pays in at source, and by how much.
+        if year.figures.is_scottish() && year.incomes.iter().any(|i| i.ras_gross > 0.0) {
+            let other =
+                income_tax::household_without_scottish_uk_extension(&year.figures, &year.incomes, year.marriage);
+            let household_difference = other.total.v - household.total.v;
+            if household_difference.abs() >= UNSETTLED_EPS {
+                for (((person, income), with), without) in
+                    year.people.iter().zip(&year.incomes).zip(&household.people).zip(&other.people)
+                {
+                    if income.ras_gross <= 0.0 {
+                        continue;
+                    }
+                    let (tax_with, tax_without) = (with.tax.v + with.cgt.v, without.tax.v + without.cgt.v);
+                    warnings.push(at(
+                        "uk.scottish_relief_extension_unsettled",
+                        Some(person),
+                        json!({
+                            "relief_at_source_gross": income.ras_gross,
+                            "tax_with_extension": tax_with,
+                            "tax_without_extension": tax_without,
+                            "difference": tax_without - tax_with,
+                            "savings_allowance_with_extension": with.savings_allowance,
+                            "savings_allowance_without_extension": without.savings_allowance,
+                            "household_tax_with_extension": household.total.v,
+                            "household_tax_without_extension": other.total.v,
+                            "household_difference": household_difference,
+                        }),
+                    ));
+                }
             }
         }
         if let (Some(m), Some(outcome)) = (year.marriage, household.marriage) {

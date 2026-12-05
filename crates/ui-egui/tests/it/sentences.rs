@@ -196,7 +196,7 @@ fn placeholders(english: &str) -> BTreeSet<String> {
 
 /// How many UK warning codes the scan found when it was last checked. Raise it when the pack raises a new one; a scan
 /// that finds fewer has lost some.
-const UK_CODES_FOUND: usize = 32;
+const UK_CODES_FOUND: usize = 33;
 
 #[test]
 fn every_uk_warning_code_has_a_sentence() {
