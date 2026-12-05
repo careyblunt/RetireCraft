@@ -480,10 +480,9 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The names more than one control has, but for the view's own rail and tab pair and craft's date button (as on the
-/// Income screen).
+/// The names more than one control has, but for craft's date button (as on the Income screen).
 fn shared_names(mut names: Vec<String>) -> Vec<String> {
-    names.retain(|n| n != "Spending" && n != "Pick a date");
+    names.retain(|n| n != "Pick a date");
     names.sort();
     let mut twice: Vec<String> =
         names.iter().zip(names.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
@@ -502,7 +501,6 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     for label in ["Add an expense", "Living costs", "Spending rule", "Share of simulated paths"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    assert_eq!(names.iter().filter(|n| *n == "Spending").count(), 2, "the rail and the tab: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
 
     let reached = tab_to(&mut window, "Add an expense");
@@ -560,5 +558,36 @@ fn a_confirmed_removal_gives_the_focus_to_the_add_button() -> Got<()> {
     assert!(gone, "the expense is removed");
     window.idle(4);
     assert!(focused_name(&window).starts_with("Add an expense"), "after Remove: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn with_no_expense_and_the_add_form_open_f6_still_reaches_the_content() -> Got<()> {
+    let (_dir, mut window, shell) = spending_window()?;
+    {
+        let mut shell = shell.borrow_mut();
+        let mut model = screen(&mut shell.model);
+        let ids: Vec<String> = model.expenses().iter().map(|s| s.id.clone()).collect();
+        for id in ids {
+            model.apply(&mut shell.model, SpendingIntent::AskRemove(id));
+            model.apply(&mut shell.model, SpendingIntent::ConfirmRemove);
+        }
+        model.refresh(&shell.model);
+        assert!(model.expenses().is_empty(), "every expense is removed");
+    }
+    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    window.idle(4);
+    let reached = tab_to(&mut window, "Add an expense");
+    assert!(focused_name(&window).starts_with("Add an expense"), "Tab reaches Add an expense: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add an expense").is_none(), "the form takes the add button's place");
+    // From the form, F6 goes round the regions (status bar, rail, top bar) and back to the content, not past it.
+    let mut reached = Vec::new();
+    for _ in 0..4 {
+        window.key(Key::F6, Modifiers::NONE).idle(2);
+        reached.push(focused_name(&window));
+    }
+    assert!(reached[1].starts_with("Households") && reached[2].starts_with("Scenario"), "F6 order {reached:?}");
+    assert!(reached[3].starts_with("Name"), "F6 lands on the form's first field: {reached:?}");
     Ok(())
 }

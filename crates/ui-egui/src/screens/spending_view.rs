@@ -7,8 +7,8 @@
 use super::common::{Names, boundary_words};
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, number_field, reading_notices,
-    removal_question, required_text_field, series_chart, text_field_at, what_if_notice,
+    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, number_field,
+    reading_notices, removal_question, required_text_field, series_chart, text_field_at, what_if_notice,
 };
 use super::income::IncomeModel;
 use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries};
@@ -50,6 +50,8 @@ pub struct SpendingScreen {
     held: BTreeMap<String, Held>,
     /// The view model's revision the held choices were made under.
     seen: u64,
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus.
+    first: Option<Id>,
 }
 
 /// The control the focus goes to when a question or a form closes, or a form opens (C9).
@@ -74,6 +76,8 @@ struct Drawn {
     settings: Option<Settings>,
     /// The run is to run again.
     run_again: bool,
+    /// The screen's first control.
+    first: Option<Id>,
 }
 
 /// The key prefix of the new expense form's fields.
@@ -119,6 +123,7 @@ impl SpendingScreen {
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        self.first = drawn.first;
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to the add button when the expense it was on is gone. A form opened last pass: the focus goes to its
         // first field, since the add button that opened it is no longer drawn (C9). A measuring pass skips focus
@@ -170,6 +175,12 @@ impl SpendingScreen {
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
+    }
+
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus, since the shell draws no tab
+    /// above a destination of one view.
+    pub fn first_control(&self) -> Option<Id> {
+        self.first
     }
 
     fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, out: &mut Drawn) {
@@ -258,12 +269,11 @@ impl SpendingScreen {
                     ],
                 );
                 let on = model.selected_id() == Some(stream.id.as_str());
-                if ToggleButton::new(label, Bind::given(on))
+                let toggle = ToggleButton::new(label, Bind::given(on))
                     .description(tr("Shows this expense's amount, dates, how it rises and whether it may be cut."))
-                    .show(ui)
-                    .clicks
-                    > 0
-                {
+                    .show(ui);
+                out.first = out.first.or(Some(toggle.edit.response.id));
+                if toggle.clicks > 0 {
                     out.intents.push(SpendingIntent::Select(stream.id.clone()));
                 }
             }
@@ -271,6 +281,7 @@ impl SpendingScreen {
         if model.new_item().is_none() {
             let add = Button::new(tr("Add an expense")).show(ui);
             out.add = Some(add.response.id);
+            out.first = out.first.or(out.add);
             if add.clicks > 0 {
                 out.intents.push(SpendingIntent::OpenAdd);
             }
@@ -327,6 +338,8 @@ impl SpendingScreen {
         });
         out.intents.extend(intents);
         out.first_field = first;
+        // With no expense and the form open, no toggle or add button is drawn: the form's first field leads.
+        out.first = out.first.or(first);
     }
 
     fn expense_detail(&mut self, ui: &mut Ui, stream: &StreamItem, out: &mut Drawn) {
@@ -394,13 +407,16 @@ impl SpendingScreen {
         let draft = self.model.rule_draft();
         let heading = trf("Spending rule in {scenario}", &[("scenario", &self.model.scenario_name())]);
         let buffers = &mut self.buffers;
+        let mut rule = None;
         let next = form(ui, &heading, |ui| {
             let mut next = draft.clone();
             let kinds = vec![
                 Entry::new(RuleKind::None, tr("No rule: nothing is cut")),
                 Entry::new(RuleKind::Guardrail, tr("A guardrail on discretionary spending")),
             ];
-            if let Some(kind) = choice(ui, tr("Spending rule"), draft.kind, &kinds) {
+            let (kind, select) = choice_at(ui, tr("Spending rule"), draft.kind, &kinds);
+            rule = select;
+            if let Some(kind) = kind {
                 next.kind = kind;
             }
             if draft.kind == RuleKind::None {
@@ -447,6 +463,8 @@ impl SpendingScreen {
         if let Some(next) = next {
             out.intents.push(SpendingIntent::EditRule(next));
         }
+        // The rule's first control leads only when nothing above it takes the focus.
+        out.first = out.first.or(rule);
         Text::new(tr(
             "A rule you set: while the measure is past the trigger, discretionary spending is cut by the share you chose, until the measure passes the release. Essential spending is never cut.",
         ))
@@ -735,6 +753,7 @@ fn run_status(ui: &mut Ui, run: &SpendingRun, out: &mut Drawn) {
         let again = Button::new(tr("Run again"))
             .description(tr("Works out the cuts and the sustainable spending again."))
             .show(ui);
+        out.first = out.first.or(Some(again.response.id));
         out.run_again = again.clicks > 0;
     }
 }

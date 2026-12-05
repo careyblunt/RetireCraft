@@ -277,17 +277,15 @@ fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, 
     Ok((dir, fixture, shell))
 }
 
-/// The names of the screen's buttons, toggles, fields and sliders, left out the shell's view titles.
+/// The names of the buttons, toggles, fields and sliders the window shows.
 fn control_names(window: &Fixture) -> Vec<String> {
     let tree = window.tree();
-    let titles: Vec<&str> = View::ALL.iter().map(|v| v.title()).collect();
     let roles =
         [AccessRole::Button, AccessRole::TextInput, AccessRole::ComboBox, AccessRole::Slider, AccessRole::CheckBox];
     roles
         .into_iter()
         .flat_map(|role| tree.with_role(Role::Node(role)))
         .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .filter(|name| !titles.contains(&name.as_str()))
         .collect()
 }
 

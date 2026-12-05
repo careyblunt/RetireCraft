@@ -229,11 +229,9 @@ fn names(window: &Fixture, role: AccessRole) -> Vec<String> {
     tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
 }
 
-/// The names that more than one control of `roles` carries, besides the shell's own: a destination of the rail and its
-/// first view's tab share their view's title.
+/// The names that more than one control of `roles` carries.
 fn duplicates(window: &Fixture, roles: &[AccessRole]) -> Vec<String> {
-    let shell = |name: &String| View::ALL.iter().any(|view| view.title() == name);
-    let mut all: Vec<String> = roles.iter().flat_map(|role| names(window, *role)).filter(|name| !shell(name)).collect();
+    let mut all: Vec<String> = roles.iter().flat_map(|role| names(window, *role)).collect();
     all.sort();
     let mut twice: Vec<String> =
         all.iter().zip(all.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
