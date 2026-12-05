@@ -1495,19 +1495,20 @@ impl Rules for UkRules {
             }
         }
         // uk.md §9 Q5, Q37: whether s.192(4) extends a Scottish taxpayer's UK limits is not
-        // settled. The pack extends them; say so where the other reading would change the tax on
-        // their savings, dividends or gains, or their savings allowance, and by how much.
+        // settled. The pack extends them; say so where the other reading would change the
+        // household's tax (income tax and capital gains tax, any Marriage Allowance included), on
+        // each Scottish taxpayer who pays in at source, and by how much.
         if year.figures.is_scottish() && year.incomes.iter().any(|i| i.ras_gross > 0.0) {
             let other =
                 income_tax::household_without_scottish_uk_extension(&year.figures, &year.incomes, year.marriage);
-            for (((person, income), with), without) in
-                year.people.iter().zip(&year.incomes).zip(&household.people).zip(&other.people)
-            {
-                let differs = |a: f64, b: f64| (a - b).abs() >= UNSETTLED_EPS;
-                let changed = differs(with.savings_dividend_tax, without.savings_dividend_tax)
-                    || differs(with.savings_allowance, without.savings_allowance)
-                    || differs(with.cgt.v, without.cgt.v);
-                if income.ras_gross > 0.0 && changed {
+            let household_difference = other.total.v - household.total.v;
+            if household_difference.abs() >= UNSETTLED_EPS {
+                for (((person, income), with), without) in
+                    year.people.iter().zip(&year.incomes).zip(&household.people).zip(&other.people)
+                {
+                    if income.ras_gross <= 0.0 {
+                        continue;
+                    }
                     let (tax_with, tax_without) = (with.tax.v + with.cgt.v, without.tax.v + without.cgt.v);
                     warnings.push(at(
                         "uk.scottish_relief_extension_unsettled",
@@ -1519,6 +1520,9 @@ impl Rules for UkRules {
                             "difference": tax_without - tax_with,
                             "savings_allowance_with_extension": with.savings_allowance,
                             "savings_allowance_without_extension": without.savings_allowance,
+                            "household_tax_with_extension": household.total.v,
+                            "household_tax_without_extension": other.total.v,
+                            "household_difference": household_difference,
                         }),
                     ));
                 }

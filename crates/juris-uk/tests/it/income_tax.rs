@@ -285,6 +285,30 @@ fn the_uk_limits_extension_warning_is_not_raised_where_it_changes_nothing() {
     let d5 = [(Character::Earnings, 45_000.0), (Character::Interest, 2_000.0), (Character::Dividends, 4_000.0)];
     let (_, warnings) = with_ras("eng", 5_000.0, &d5).unwrap();
     assert!(warnings.iter().all(|w| w.code != UNSETTLED));
+    // At the boundary: £50,500 of earnings and £300 of interest make £38,230 of taxable income,
+    // above £37,700 but under £39,700 with £2,000 paid at source. The savings allowance is £1,000
+    // with the extension and £500 without (s.12B), but either covers the £300, so the tax is the
+    // same both ways and there is nothing to warn of.
+    let edge = [(Character::Earnings, 50_500.0), (Character::Interest, 300.0)];
+    let (_, warnings) = with_ras("sct", 2_000.0, &edge).unwrap();
+    assert!(warnings.iter().all(|w| w.code != UNSETTLED));
+}
+
+#[test]
+fn the_uk_limits_extension_warning_covers_a_scottish_taxpayer_s_gains() {
+    // uk.md §9 Q37: £50,800 of earnings make £38,230 of taxable income; £2,000 is paid at source
+    // and £13,000 of gains realised. With the UK basic rate limit extended to £39,700, £1,470 of
+    // gains are at 18% and the rest at 24%, the £3,000 exempt amount against the 24% gains first:
+    // £1,470 × 18% = £264.60 and £8,530 × 24% = £2,047.20, £2,311.80. Without it no band is left:
+    // £10,000 × 24% = £2,400. The income tax is the same both ways, so the difference is £88.20
+    // (£1,470 × 6%).
+    let parts = [(Character::Earnings, 50_800.0), (Character::RealisedGain, 13_000.0)];
+    let (_, warnings) = with_ras("sct", 2_000.0, &parts).unwrap();
+    let w = warnings.iter().find(|w| w.code == UNSETTLED).unwrap();
+    let num = |key: &str| w.data[key].as_f64().unwrap();
+    assert!(num("tax_without_extension") > num("tax_with_extension"));
+    close(num("difference"), 88.2);
+    close(num("household_difference"), num("difference"));
 }
 
 #[test]

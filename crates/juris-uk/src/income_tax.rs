@@ -289,8 +289,6 @@ pub struct PersonTax {
     pub over_basic: f64,
     /// The savings allowance the person has (uk.md §2.8).
     pub savings_allowance: f64,
-    /// The tax on their savings and dividends (uk.md §2.11 steps 10 and 11).
-    pub savings_dividend_tax: f64,
     /// Savings above the starting rate that the full allowance would have covered and this one
     /// doesn't: above zero, income above a limit cut the allowance, a cliff (docs/07 §6.3).
     pub savings_allowance_lost: f64,
@@ -464,8 +462,7 @@ fn person(t: &mut Trace, f: &YearFigures, income: &PersonIncome, nsnd: Lin, give
     let nil = t.min(Lin::fixed(sa), after_starting);
     lines.push("Starting rate for savings", starting.v, 0.0);
     lines.push("Personal savings allowance", nil.v, 0.0);
-    let savings_tax = charge(t, &mut lines, (a0 + starting + nil, a0 + s), &uk_limits, &f.savings, &SAVINGS);
-    tax = tax + savings_tax;
+    tax = tax + charge(t, &mut lines, (a0 + starting + nil, a0 + s), &uk_limits, &f.savings, &SAVINGS);
     let sa_lost = (after_starting.v.min(sa_basic) - sa).max(0.0);
     let over_sa = if additional { total.v - hrl.v } else { total.v - brl.v };
 
@@ -473,8 +470,7 @@ fn person(t: &mut Trace, f: &YearFigures, income: &PersonIncome, nsnd: Lin, give
     let b0 = a0 + s;
     let dividend_nil = t.min(Lin::fixed(f.dividend_allowance), d);
     lines.push("Dividend allowance", dividend_nil.v, 0.0);
-    let dividend_tax = charge(t, &mut lines, (b0 + dividend_nil, b0 + d), &uk_limits, &f.dividend, &DIVIDEND);
-    tax = tax + dividend_tax;
+    tax = tax + charge(t, &mut lines, (b0 + dividend_nil, b0 + d), &uk_limits, &f.dividend, &DIVIDEND);
 
     // Basic-rate taxpayer for Marriage Allowance (§16.3, §9 Q29b): nothing above the basic rate
     // limit and, in Scotland, no NSND above the intermediate rate.
@@ -492,7 +488,6 @@ fn person(t: &mut Trace, f: &YearFigures, income: &PersonIncome, nsnd: Lin, give
         basic_rate_only,
         over_basic: over_basic.max(0.0),
         savings_allowance: sa,
-        savings_dividend_tax: (savings_tax + dividend_tax).v,
         savings_allowance_lost: sa_lost,
         over_savings_limit: over_sa.max(0.0),
         marriage_transferred: transferred.v,

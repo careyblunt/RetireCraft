@@ -522,10 +522,10 @@ pub const SENTENCES: &[Sentence] = &[
     ),
     warning_sentence(
         "uk.scottish_relief_extension_unsettled",
-        "Tax this tax year is {tax_with_extension} on the reading that relief at source extends a Scottish taxpayer's \
-         UK tax bands as well as their Scottish bands. The law has not settled this: if it extends only the Scottish \
-         bands, the tax is {tax_without_extension}.",
-        &[("tax_with_extension", Money), ("tax_without_extension", Money)],
+        "The household's tax this tax year is {household_tax_with_extension} on the reading that relief at source \
+         extends a Scottish taxpayer's UK tax bands as well as their Scottish bands. The law has not settled this: if \
+         it extends only the Scottish bands, the tax is {household_tax_without_extension}.",
+        &[("household_tax_with_extension", Money), ("household_tax_without_extension", Money)],
     ),
     warning_sentence_when(
         "uk.marriage_allowance_not_applied",
