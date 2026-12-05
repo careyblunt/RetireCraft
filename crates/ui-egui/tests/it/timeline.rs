@@ -10,6 +10,7 @@ use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, events, queries};
+use retirecraft_ui::format::month_text;
 use retirecraft_ui::screens::data::{
     Boundary, EffectData, EventEndData, EventOverrideData, EventScope, EventsResult, MilestonesResult, TimelineResult,
     Who,
@@ -441,5 +442,9 @@ fn an_event_that_lasts_36_months_from_2028_03_reads_as_ending_in_2031_02() {
     let placed = entries.iter().find(|p| p.mark.label == "Part-time work").expect("on the timeline");
     assert_eq!(placed.mark.last(), Some(Month { year: 2031, month: 2 }), "its last month");
     let text = timeline.entry_text(placed);
-    assert!(text.starts_with("2028-03 to 2031-02"), "{text}");
+    let (first, last) = (month_text(Month { year: 2028, month: 3 }), month_text(Month { year: 2031, month: 2 }));
+    assert!(
+        text.starts_with(&first) && text.contains(&last),
+        "from its first month to its last, as the region writes them: {text}"
+    );
 }

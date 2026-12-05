@@ -665,7 +665,7 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
     .show(ui);
 }
 
-/// The key ages and dates, each with its month (ISO until dates are formatted for the locale, C6) and the ages then.
+/// The key ages and dates, each with its month as the region writes it (C6) and the ages then.
 pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
     Text::new(tr("Key ages and dates")).role(TypeRole::Heading).show(ui);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {

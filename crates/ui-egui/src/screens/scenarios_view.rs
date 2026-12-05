@@ -16,6 +16,7 @@ use super::scenarios::{
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, integer, money, month_text, percent};
 use crate::i18n::{tr, tr_text, trf};
+use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
@@ -28,9 +29,7 @@ use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
-use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::focus::{self, FocusTarget};
-use craft::ui::runtime::measure;
 use craft::ui::value_drag::Slider;
 use retirecraft_money::Style;
 
@@ -105,27 +104,21 @@ impl ScenariosScreen {
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // A measuring pass makes no focus requests and says nothing, so the focus to give and what to announce wait for
-        // a pass that does (#211, #212).
-        let measuring = measure::active(&ctx);
+        // A measuring run leaves the focus to give and what to announce for the real run, which makes them (#211, #212).
         let find = |list: &[(String, Id)], id: Option<&String>| {
             id.and_then(|id| list.iter().find(|(s, _)| s == id)).map(|(_, b)| *b)
         };
         let first_clone = drawn.clone_buttons.first().map(|(_, id)| *id);
-        let back = if measuring {
-            None
-        } else {
-            self.focus_back.take().and_then(|back| match back {
-                Back::CloneForm => drawn.clone_field,
-                Back::Clone => find(&drawn.clone_buttons, self.opener.as_ref()),
-                Back::Delete => find(&drawn.delete_buttons, self.opener.as_ref()).or(first_clone),
-                Back::Neutral => first_clone,
-                Back::MoveForm => drawn.move_field,
-                Back::AddMove => drawn.add_move,
-                // A move removed: the add button, or while the form is open in its place, the form's first field.
-                Back::Moves => drawn.add_move.or(drawn.move_field),
-            })
-        };
+        let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
+            Back::CloneForm => drawn.clone_field,
+            Back::Clone => find(&drawn.clone_buttons, self.opener.as_ref()),
+            Back::Delete => find(&drawn.delete_buttons, self.opener.as_ref()).or(first_clone),
+            Back::Neutral => first_clone,
+            Back::MoveForm => drawn.move_field,
+            Back::AddMove => drawn.add_move,
+            // A move removed: the add button, or while the form is open in its place, the form's first field.
+            Back::Moves => drawn.add_move.or(drawn.move_field),
+        });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
         }
@@ -157,11 +150,7 @@ impl ScenariosScreen {
                 self.focus_back = focus;
             }
         }
-        if !measuring {
-            for text in self.model.take_said() {
-                announce(&ctx, &text, Politeness::Polite);
-            }
-        }
+        pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
