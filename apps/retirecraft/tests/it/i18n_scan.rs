@@ -20,6 +20,8 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_THEME",
     "RETIRECRAFT_START_VIEW",
     "RETIRECRAFT_SAMPLE",
+    // The command that starts the MCP server, which the Settings screen quotes.
+    "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>",
     // The values those variables and `config.toml` take: the views' keys, the themes, a setting that follows the system.
     "start",
     "overview",

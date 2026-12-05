@@ -204,3 +204,30 @@ fn start_offers_every_sample_of_the_registry_by_name_and_each_one_opens() {
         assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     }
 }
+
+#[test]
+fn a_region_set_on_the_settings_screen_is_saved_and_used_and_the_language_is_left_alone() {
+    let _region = region_guard();
+    let (store, report) = open(false);
+    let launch = Launch { view: View::Settings, ..Launch::default() };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    let before = app.borrow().prefs().clone();
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let tag = if before.general.region == "de-DE" { "en-US" } else { "de-DE" };
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Region") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(&window).starts_with("Region"), "Tab reaches the region");
+    window.key(Key::A, Modifiers::COMMAND).type_text(tag).key(Key::Enter, Modifiers::NONE).idle(3);
+    let after = app.borrow().prefs().clone();
+    assert_eq!(after.general.region, tag, "the region is saved");
+    assert_eq!(after.general.language, before.general.language, "the language is not set from it (R15)");
+    assert_eq!(after.appearance, before.appearance);
+    assert_eq!(retirecraft::i18n::region(), craft::i18n::Region::from_tag(tag), "and money is written for it");
+}
