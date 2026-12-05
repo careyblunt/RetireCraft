@@ -8266,6 +8266,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "image",
+ "proc-macro2",
  "retirecraft-icon",
 ]
 

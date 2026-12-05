@@ -55,6 +55,8 @@ retirecraft-ops = { path = "crates/ops" }
 retirecraft-charts = { path = "crates/charts" }
 retirecraft-ui = { path = "crates/ui-egui" }
 image = { version = "0.25", default-features = false, features = ["png", "ico"] }
+# Rust tokens with their lines, for the colour-literal scan in `xtask` (docs/07 C7).
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 # storytold/craft-libs, all crates at one `rev` merged on its `main` (AGENTS.md rule 10).
 # Moving the `rev` is its own PR, which also moves the fork revs in [patch.crates-io] below to
