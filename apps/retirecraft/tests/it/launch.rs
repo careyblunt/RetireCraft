@@ -1,6 +1,7 @@
 //! What the command line and the environment can ask for (docs/07 §11.6).
 
 use retirecraft::launch::{Launch, LaunchError, View, parse};
+use retirecraft::script::Form;
 use std::collections::HashMap;
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -112,4 +113,26 @@ fn every_sample_of_the_build_is_chosen_by_its_id_and_any_other_is_refused_with_t
     let error = parse(args(&[]), env(&[("RETIRECRAFT_SAMPLE", "uk-wales")])).err();
     assert_eq!(error, Some(LaunchError::UnknownSample("uk-wales".to_owned())));
     assert!(error.is_some_and(|e| e.message().contains("uk-wales") && e.message().contains("uk-england-couple")));
+}
+
+#[test]
+fn a_form_opens_on_its_own_view_and_an_unknown_one_is_refused_with_the_forms() {
+    let launch = parse(args(&[]), env(&[("RETIRECRAFT_FORM", "new-effect")])).unwrap_or_default();
+    assert_eq!((launch.form, launch.view), (Some(Form::Effect), Form::Effect.view()));
+    let error = parse(args(&[]), env(&[("RETIRECRAFT_FORM", "new-efect")])).err();
+    assert_eq!(error, Some(LaunchError::UnknownForm("new-efect".to_owned())));
+    assert!(error.is_some_and(|e| e.message().contains("new-efect") && e.message().contains("new-effect")));
+    // A view chosen apart that is not the form's is refused, not drawn without the form (rule 15).
+    let error = parse(args(&[]), env(&[("RETIRECRAFT_FORM", "new-effect"), ("RETIRECRAFT_START_VIEW", "overview")]));
+    assert_eq!(error.err(), Some(LaunchError::FormElsewhere("new-effect".to_owned(), View::Events)));
+}
+
+#[test]
+fn what_if_and_the_warnings_panel_take_only_their_two_values() {
+    let launch = parse(args(&[]), env(&[("RETIRECRAFT_WHAT_IF", "on"), ("RETIRECRAFT_WARNINGS", "open")]));
+    assert_eq!(launch.map(|l| (l.what_if, l.warnings, l.opens_household())), Ok((true, true, true)));
+    let error = parse(args(&[]), env(&[("RETIRECRAFT_WHAT_IF", "yes")])).err();
+    assert_eq!(error, Some(LaunchError::UnknownWhatIf("yes".to_owned())));
+    let error = parse(args(&[]), env(&[("RETIRECRAFT_WARNINGS", "shown")])).err();
+    assert_eq!(error, Some(LaunchError::UnknownWarnings("shown".to_owned())));
 }

@@ -1,5 +1,7 @@
 //! Screenshot mode (docs/07 §11.6): the real window, drawn by the same code and the same renderer as in use, saved as a
 //! PNG once it has settled, with the accessibility tree of that frame written beside it (`out.png` gets `out.a11y.txt`).
+//! A run's script ([`crate::script`]) goes first: the picture waits for it, and a script that fails ends the run with its
+//! reason and no picture.
 
 use crate::i18n::trf;
 use craft::egui::accesskit::{Node, NodeId, Role};
@@ -30,7 +32,12 @@ pub struct Capture {
     path: PathBuf,
     started: Option<Instant>,
     frames: u32,
-    requested: bool,
+    /// The frame the picture was asked for in, once it was.
+    requested: Option<u64>,
+    /// The tree of the frame the picture was asked for in, kept from the next frame on.
+    tree: Option<Arc<AccessTree>>,
+    /// When the script was found done, from which the window settles before the picture.
+    ready: Option<Instant>,
     image: Arc<Mutex<Option<Arc<ColorImage>>>>,
     outcome: Outcome,
     limit: Duration,
@@ -45,7 +52,9 @@ impl Capture {
                 path,
                 started: None,
                 frames: 0,
-                requested: false,
+                requested: None,
+                tree: None,
+                ready: None,
                 image: Arc::default(),
                 outcome: outcome.clone(),
                 limit: LIMIT,
@@ -61,8 +70,8 @@ impl Capture {
         self
     }
 
-    /// Called every frame, before it is drawn.
-    pub fn step(&mut self, ctx: &Context) {
+    /// Called every frame, before it is drawn, with how the run's script ended: `None` while it runs.
+    pub fn step(&mut self, ctx: &Context, script: Option<Result<(), String>>) {
         ctx.request_repaint();
         let started = *self.started.get_or_insert_with(|| {
             // The tree is kept from the first pass after this, which the settling time covers.
@@ -70,10 +79,27 @@ impl Capture {
             Instant::now()
         });
         self.frames += 1;
+        if let Some(Err(message)) = script {
+            let mut outcome = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+            if outcome.is_none() {
+                *outcome = Some(Err(message));
+            }
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+            return;
+        }
+        if script.is_some() && self.ready.is_none() {
+            self.ready = Some(Instant::now());
+            self.frames = 0;
+        }
+        // The frame the picture was asked in has been drawn when this frame starts, and its tree is the one kept: it is
+        // taken now, so the tree written is of the frame in the picture, not of a later one (#309).
+        let frame = ctx.cumulative_frame_nr();
+        if self.requested.is_some_and(|asked| frame > asked) && self.tree.is_none() {
+            self.tree = WindowHost::of(ctx).access_tree(ViewportId::ROOT);
+        }
         let taken = self.image.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(image) = taken {
-            let tree = WindowHost::of(ctx).access_tree(ViewportId::ROOT);
-            let result = save(&self.path, &image, tree.as_deref());
+            let result = save(&self.path, &image, self.tree.as_deref());
             *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else if started.elapsed() >= self.limit {
@@ -83,8 +109,11 @@ impl Capture {
                 *outcome = Some(Err(trf("No picture was taken within {seconds} seconds.", &[("seconds", &seconds)])));
             }
             ctx.send_viewport_cmd(ViewportCommand::Close);
-        } else if !self.requested && self.frames >= SETTLE_FRAMES && started.elapsed() >= SETTLE {
-            self.requested = true;
+        } else if self.requested.is_none()
+            && self.frames >= SETTLE_FRAMES
+            && self.ready.is_some_and(|ready| ready.elapsed() >= SETTLE)
+        {
+            self.requested = Some(frame);
             let (slot, wake) = (self.image.clone(), ctx.clone());
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(move |image| {
                 *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(image);
@@ -168,7 +197,7 @@ mod tests {
             let (capture, outcome) = Capture::new(PathBuf::from("never-written.png"));
             (capture.limit(Duration::ZERO), outcome)
         };
-        capture.step(&Context::default());
+        capture.step(&Context::default(), Some(Ok(())));
         let ended = outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
         assert!(matches!(ended, Some(Err(message)) if message.contains('0')), "an error is left, not a silent success");
         assert!(!Path::new("never-written.png").exists());

@@ -4,6 +4,7 @@
 use crate::i18n::{catalogues, language_of, set_lang, set_region, tr, trf};
 use crate::launch::{Launch, View};
 use crate::screenshot::Capture;
+use crate::script::Script;
 use crate::settings::Prefs;
 use craft::behavior::placement::Defaults;
 use craft::egui::{Context, Ui};
@@ -44,12 +45,17 @@ pub struct App {
     shell: Shell,
     /// Set in screenshot mode: takes the picture and closes the window.
     capture: Option<Capture>,
+    /// What the run asks the window to do first: open a form, scroll to a section, and check what-if and the panel.
+    script: Option<Script>,
+    /// Whether the script's failure was said, in a run with no picture to end.
+    script_said: bool,
 }
 
 impl App {
     /// The app over its settings, in the language, region and mode the run asks for, else the saved ones. A run that
-    /// asks for a view other than Start, or for a sample (`RETIRECRAFT_SAMPLE`), opens that sample on the view, as
-    /// screenshot mode draws one (§11.6): the flat one unless a sample is named.
+    /// asks for a view other than Start, for a sample (`RETIRECRAFT_SAMPLE`) or for what-if mode, opens that sample on
+    /// the view, as screenshot mode draws one (§11.6): the flat one unless a sample is named. What-if mode and the
+    /// warnings panel are asked of the shell as its controls ask; the form and the section, by the script.
     pub fn new(store: SettingsStore<Prefs>, report: &LoadReport, launch: &Launch) -> Self {
         let prefs = store.get().clone();
         // Language and region are decided apart: neither is read from the other (docs/07 §12.1, R15).
@@ -60,10 +66,20 @@ impl App {
         // Households are held in memory: the only one Start can open is the sample, which is never saved. Nothing is
         // read from or written to the data folder until households can be listed (#143, the household list).
         let mut model = ShellModel::new(Session::without_store);
-        if launch.view != View::Start || launch.sample.is_some() {
+        if launch.opens_household() {
             model.apply(Intent::Open(launch.sample.clone().map_or(Source::Sample, Source::Registry)));
             model.apply(Intent::Show(launch.view));
         }
+        let mut shell = Shell::new(model);
+        if launch.what_if {
+            shell.request(Intent::SetWhatIf(true));
+        }
+        if launch.warnings {
+            shell.request(Intent::SetPanel(true));
+        }
+        let scripted = launch.what_if || launch.warnings || launch.form.is_some() || launch.scroll_to.is_some();
+        let script =
+            scripted.then(|| Script::new(launch.what_if, launch.warnings, launch.form, launch.scroll_to.clone()));
         App {
             store,
             notes: crate::settings::problems(report),
@@ -75,8 +91,10 @@ impl App {
                 region: launch.region.clone(),
                 theme: launch.mode.map(Theme::of_mode),
             },
-            shell: Shell::new(model),
+            shell,
             capture: None,
+            script,
+            script_said: false,
         }
     }
 
@@ -100,6 +118,18 @@ impl App {
     /// The view shown.
     pub fn view(&self) -> View {
         self.shell.model.view()
+    }
+
+    /// The same app with another time between the steps of its script.
+    #[must_use]
+    pub fn script_settle(mut self, settle: std::time::Duration) -> Self {
+        self.script = self.script.map(|script| script.settle(settle));
+        self
+    }
+
+    /// How the run's script ended: `None` while it runs or when the run has none, else whether it did all it was to.
+    pub fn script_outcome(&self) -> Option<&Result<(), String>> {
+        self.script.as_ref().and_then(Script::outcome)
     }
 
     /// The shell.
@@ -148,8 +178,21 @@ impl ShellApp for App {
     }
 
     fn logic(&mut self, ctx: &Context) {
-        if let Some(capture) = &mut self.capture {
-            capture.step(ctx);
+        if let Some(script) = &mut self.script {
+            script.step(ctx, &self.shell.model);
+        }
+        let ready = match &self.script {
+            Some(script) => script.outcome().cloned(),
+            None => Some(Ok(())),
+        };
+        match (&mut self.capture, ready) {
+            (Some(capture), ready) => capture.step(ctx, ready),
+            // A run with no picture shows the window as it is, and says once what the script could not do (rule 15).
+            (None, Some(Err(message))) if !self.script_said => {
+                self.script_said = true;
+                eprintln!("{}", trf("error: {message}", &[("message", &message)]));
+            }
+            (None, _) => {}
         }
     }
 
