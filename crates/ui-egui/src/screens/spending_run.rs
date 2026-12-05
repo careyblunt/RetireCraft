@@ -25,6 +25,7 @@ use super::common::{Reading, Replayed};
 use crate::format::{money, percent};
 use crate::i18n::{tr, trf};
 use crate::projection::{Failure, warning_out};
+use crate::run_guard::{Cancel, CancelOnDrop};
 use crate::shell::results::{OpWarningOut, read};
 use crate::uncertainty::{MonteCarloOut, SpreadOut};
 use retirecraft_money::Style;
@@ -32,7 +33,6 @@ use retirecraft_ops::analysis::{MONTE_CARLO, SUSTAINABLE_SPENDING};
 use retirecraft_ops::project::{DEFAULT_PATHS, FiguresOut, Named, Output, RunControl, TextOut, WarningOut};
 use retirecraft_ops::{OpError, Session};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::thread::JoinHandle;
 
@@ -230,12 +230,6 @@ impl Shared {
         }
     }
 
-    fn cancel(&self) {
-        for step in Step::ALL {
-            self.control(step).cancel.store(true, Ordering::Relaxed);
-        }
-    }
-
     /// Moves on to `step`, unless the run was cancelled.
     fn enter(&self, step: Step) -> Result<(), OpError> {
         if self.search.cancel.load(Ordering::Relaxed) {
@@ -243,6 +237,15 @@ impl Shared {
         }
         self.step.store(u8::try_from(step.index()).unwrap_or_default(), Ordering::Relaxed);
         Ok(())
+    }
+}
+
+/// Cancel stops every step: the one going now, and any it would have moved on to.
+impl Cancel for Shared {
+    fn cancel(&self) {
+        for step in Step::ALL {
+            self.control(step).cancel.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -288,7 +291,7 @@ fn run(
 /// A run on its own thread.
 struct Job {
     handle: JoinHandle<Result<Landed, OpError>>,
-    shared: Arc<Shared>,
+    shared: CancelOnDrop<Shared>,
     /// The paths of its Monte Carlo step.
     paths: u32,
 }
@@ -369,8 +372,8 @@ impl SpendingRun {
             .find(|s| s.id == self.scenario)
             .is_some_and(|s| s.spending_rule != super::data::SpendingRuleItem::None);
         let (household, scenario, settings) = (self.household.clone(), self.scenario.clone(), self.settings);
-        let shared = Arc::new(Shared::default());
-        let on_thread = shared.clone();
+        let shared = CancelOnDrop::new(Shared::default());
+        let on_thread = shared.share();
         self.job_what_if = reading.what_if.is_some();
         let handle = std::thread::spawn(move || {
             let (cuts, monte_carlo, sustainable) =
