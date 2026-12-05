@@ -4,7 +4,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::OpError;
+use crate::error::{OpError, SaveFailure};
 use crate::project::RunControl;
 use crate::session::Session;
 use crate::warning::{OpWarning, with_warnings};
@@ -82,7 +82,8 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
     };
     // Households and figures files are each tried in full, and what is written stays written. When something fails
     // after something else was saved, the result lists what was saved and carries a warning per kind of failure
-    // (`household_not_saved`, `figures_not_saved`); the first failure is the error only when nothing was saved.
+    // (`household_not_saved`, `figures_not_saved`). When nothing was saved, the error has the first failure's code and
+    // names every failure.
     let (saved, mut household_failures) = session.save_partly(args.household.as_deref())?;
     let saved: Vec<Value> = saved
         .into_iter()
@@ -95,11 +96,17 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
         figures.into_iter().map(|f| json!({ "pack": f.pack, "tax_year": f.tax_year, "exists": f.exists })).collect();
     let mut warnings = Vec::new();
     if saved.is_empty() && figures.is_empty() {
-        if !household_failures.is_empty() {
-            return Err(household_failures.remove(0).error);
-        }
-        if !figures_failures.is_empty() {
-            return Err(figures_failures.remove(0).error);
+        // The error is the first failure's, and names every failure of both kinds (#250).
+        let mut failures = household_failures
+            .drain(..)
+            .map(|f| SaveFailure::Household { household: f.household, error: f.error })
+            .chain(figures_failures.drain(..).map(|f| SaveFailure::Figures {
+                pack: f.pack,
+                tax_year: f.tax_year,
+                error: f.error,
+            }));
+        if let Some(first) = failures.next() {
+            return Err(OpError::NotSaved { first: Box::new(first), rest: failures.collect() });
         }
     }
     if let Some(first) = household_failures.first() {

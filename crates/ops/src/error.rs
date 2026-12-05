@@ -3,6 +3,7 @@
 
 use retirecraft_core::Issue;
 use retirecraft_store::StoreError;
+use serde_json::{Value, json};
 
 /// An operation failed.
 #[derive(Debug, thiserror::Error)]
@@ -153,6 +154,79 @@ pub enum OpError {
         /// The pack its name gives.
         named: String,
     },
+    /// `save` wrote nothing, and a household or figures year failed (#250). The code is the first failure's; the text
+    /// and [`OpError::data`] name every failure, households first.
+    #[error("nothing was saved: {}", list_failures(first, rest))]
+    NotSaved {
+        /// The first failure.
+        first: Box<SaveFailure>,
+        /// Every other failure, in the order they happened.
+        rest: Vec<SaveFailure>,
+    },
+}
+
+/// A household or figures year that `save` could not write, with why.
+#[derive(Debug)]
+pub enum SaveFailure {
+    /// A household.
+    Household {
+        /// Its id.
+        household: String,
+        /// Why it was not written.
+        error: OpError,
+    },
+    /// A year of a pack's figures.
+    Figures {
+        /// The pack.
+        pack: String,
+        /// The tax year.
+        tax_year: i32,
+        /// Why it was not written.
+        error: OpError,
+    },
+}
+
+impl SaveFailure {
+    /// Why it was not written.
+    pub fn error(&self) -> &OpError {
+        match self {
+            SaveFailure::Household { error, .. } | SaveFailure::Figures { error, .. } => error,
+        }
+    }
+
+    /// `{household, code}` or `{pack, tax_year, code}`: the shape of a `failed` entry in `save`'s warnings.
+    fn to_json(&self) -> Value {
+        match self {
+            SaveFailure::Household { household, error } => json!({ "household": household, "code": error.code() }),
+            SaveFailure::Figures { pack, tax_year, error } => {
+                json!({ "pack": pack, "tax_year": tax_year, "code": error.code() })
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for SaveFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let error = self.error();
+        // The code is said once: some texts, such as the store's `changed_on_disk`, already start with it.
+        let text = error.to_string();
+        let code = error.code();
+        let why = if text.starts_with(&format!("{code}:")) { text } else { format!("{text} ({code})") };
+        match self {
+            SaveFailure::Household { household, .. } => write!(f, "the household {household:?}: {why}"),
+            SaveFailure::Figures { pack, tax_year, .. } => write!(f, "the figures of {pack:?} for {tax_year}: {why}"),
+        }
+    }
+}
+
+/// One failure as it is; more than one numbered, `1) … 2) …`, since a failure's own text may hold `;`.
+fn list_failures(first: &SaveFailure, rest: &[SaveFailure]) -> String {
+    if rest.is_empty() {
+        return first.to_string();
+    }
+    let numbered: Vec<String> =
+        std::iter::once(first).chain(rest).enumerate().map(|(i, failure)| format!("{}) {failure}", i + 1)).collect();
+    numbered.join(" ")
 }
 
 /// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
@@ -200,6 +274,20 @@ impl OpError {
             OpError::NoSnapshot { .. } => "snapshot_not_found",
             OpError::NotEditable { .. } => "figure_not_editable",
             OpError::PackMismatch { .. } => "figures_pack_mismatch",
+            OpError::NotSaved { first, .. } => first.error().code(),
+        }
+    }
+
+    /// What the error names beyond its code and text, for the MCP server's structured result: for
+    /// [`OpError::NotSaved`], `{failures}`, one entry per failure; `None` for every other error.
+    pub fn data(&self) -> Option<Value> {
+        match self {
+            OpError::NotSaved { first, rest } => {
+                let failures: Vec<Value> =
+                    std::iter::once(first.as_ref()).chain(rest).map(SaveFailure::to_json).collect();
+                Some(json!({ "failures": failures }))
+            }
+            _ => None,
         }
     }
 
@@ -208,6 +296,7 @@ impl OpError {
         match self {
             OpError::Invalid(issues) => issues,
             OpError::InEdit { error, .. } => error.issues(),
+            OpError::NotSaved { first, .. } => first.error().issues(),
             _ => &[],
         }
     }
@@ -216,6 +305,7 @@ impl OpError {
     pub fn edit_index(&self) -> Option<usize> {
         match self {
             OpError::InEdit { index, .. } | OpError::NotAnEdit { index, .. } => Some(*index),
+            OpError::NotSaved { first, .. } => first.error().edit_index(),
             _ => None,
         }
     }

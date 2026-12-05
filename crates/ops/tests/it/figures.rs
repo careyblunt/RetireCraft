@@ -442,6 +442,37 @@ fn a_save_that_fails_on_figures_after_saving_a_household_says_what_was_saved() {
 }
 
 #[test]
+fn a_save_that_saves_nothing_names_every_household_and_figures_failure() {
+    let (_dir, store, session) = on_disk();
+    let year = first_year(&figures(&session));
+    let original = sample::household().unwrap();
+    let mut account = serde_json::to_value(&original.accounts[0]).unwrap();
+    account["id"] = json!("another");
+    call(&session, "add_account", json!({"household": sample::ID, "account": account})).unwrap();
+    set_band(&session, json!(0.0)).unwrap();
+    // Both files are written behind the session's back, so both saves are refused.
+    let mut elsewhere = original;
+    elsewhere.name = "Changed in another program".to_owned();
+    store.save(&elsewhere, Some(&store.load(sample::ID).unwrap().hash)).unwrap();
+    write_band_by_hand(&store, year, &json!(1.0));
+
+    let error = call(&session, "save", json!({})).unwrap_err();
+    assert_eq!(error.code(), "changed_on_disk", "the error keeps the first failure's code");
+    let data = error.data().unwrap_or_default();
+    let failures = data["failures"].as_array().cloned().unwrap_or_default();
+    assert!(
+        failures.iter().any(|f| f["household"] == sample::ID && f["code"] == "changed_on_disk"),
+        "the household is named: {data}"
+    );
+    assert!(
+        failures.iter().any(|f| f["pack"] == "flat" && f["tax_year"] == year && f["code"] == "changed_on_disk"),
+        "the figures year is named: {data}"
+    );
+    let text = error.to_string();
+    assert!(text.contains(sample::ID) && text.contains(&year.to_string()), "the text names both: {text}");
+}
+
+#[test]
 fn a_figures_file_that_changed_on_disk_is_not_overwritten() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::new(dir.path());
