@@ -9,7 +9,7 @@
 //! data.
 
 use crate::i18n::{tr, tr_text, trf};
-use retirecraft_ops::OpError;
+use retirecraft_ops::{OpError, SaveFailure};
 
 /// The error in words, with its stable code (C2).
 pub fn error_text(error: &OpError) -> String {
@@ -19,6 +19,22 @@ pub fn error_text(error: &OpError) -> String {
 
 /// The sentence for the error's code; `None` for a code that has none.
 fn sentence(error: &OpError) -> Option<String> {
+    // A save that wrote nothing gives the code of its first failure, and its data lists every one: each is named, or
+    // all but the first would be lost.
+    if let OpError::NotSaved { first, rest } = error {
+        let failures: Vec<String> = std::iter::once(first.as_ref()).chain(rest).map(failure_text).collect();
+        let failures = if failures.len() == 1 {
+            failures.concat()
+        } else {
+            let numbered: Vec<String> = failures
+                .iter()
+                .enumerate()
+                .map(|(i, failure)| trf("{n}) {failure}", &[("n", &(i + 1).to_string()), ("failure", failure)]))
+                .collect();
+            numbered.join(" ")
+        };
+        return Some(trf("Nothing was saved: {failures}", &[("failures", &failures)]));
+    }
     let text = match error.code() {
         "invalid_plan" => {
             let problems: Vec<String> = error
@@ -51,4 +67,32 @@ fn sentence(error: &OpError) -> Option<String> {
         _ => return None,
     };
     Some(text)
+}
+
+/// One failure of a save: what was not written, and why, with the code. A code with no sentence keeps its English, which
+/// names the file and what is wrong with it.
+fn failure_text(failure: &SaveFailure) -> String {
+    let error = failure.error();
+    let code = error.code();
+    let why = match sentence(error) {
+        Some(said) => trf("{message} ({code})", &[("message", &said), ("code", code)]),
+        None => {
+            let text = tr_text(&error.to_string());
+            // Some texts, such as the store's `changed_on_disk`, already start with the code: it is said once.
+            if text.starts_with(&format!("{code}:")) {
+                text
+            } else {
+                trf("{message} ({code})", &[("message", &text), ("code", code)])
+            }
+        }
+    };
+    match failure {
+        SaveFailure::Household { household, .. } => {
+            trf("the household {household}: {why}", &[("household", household), ("why", &why)])
+        }
+        SaveFailure::Figures { pack, tax_year, .. } => trf(
+            "the figures of {pack} for {tax_year}: {why}",
+            &[("pack", pack), ("tax_year", &tax_year.to_string()), ("why", &why)],
+        ),
+    }
 }
