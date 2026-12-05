@@ -237,7 +237,7 @@ impl StackedBar<'_> {
             return layout;
         }
         for i in 0..self.len() {
-            let (left, right) = bar_span(&layout, i, style);
+            let (left, right) = column_span(&layout, i, style);
             for (s, slice) in self.slices(i).iter().enumerate() {
                 let (top, bottom) = (layout.y(slice.high), layout.y(slice.low));
                 if bottom - top <= 0.0 {
@@ -250,7 +250,11 @@ impl StackedBar<'_> {
             }
         }
         if let Some(index) = selected.filter(|i| *i < self.len()) {
-            let (l, r) = layout.slot(index);
+            // Around the column, with the room the gap between columns leaves: its slot, unless the column is narrower.
+            let (left, right) = column_span(&layout, index, style);
+            let (slot_left, slot_right) = layout.slot(index);
+            let room = style.gap / 2.0;
+            let (l, r) = ((left - room).max(slot_left), (right + room).min(slot_right));
             let column = Rect::from_min_max(pos2(l, layout.plot.top()), pos2(r, layout.plot.bottom()));
             painter.rect_stroke(column, 0.0, Stroke::new(style.marker_width, style.marker), egui::StrokeKind::Inside);
         }
@@ -263,4 +267,13 @@ pub(crate) fn bar_span(layout: &PlotLayout, index: usize, style: &ChartStyle) ->
     let (l, r) = layout.slot(index);
     let inset = (style.gap / 2.0).min((r - l) / 4.0);
     (l + inset, r - inset)
+}
+
+/// The left and right of period `index`'s column in a stacked bar chart: its bar, at most [`ChartStyle::bar_width`]
+/// wide and centred in its slot. A histogram's bins keep their whole slot, since they tile the range of values.
+pub fn column_span(layout: &PlotLayout, index: usize, style: &ChartStyle) -> (f32, f32) {
+    let (l, r) = bar_span(layout, index, style);
+    let half = ((r - l) / 2.0).min(style.bar_width.max(0.0) / 2.0);
+    let middle = (l + r) / 2.0;
+    (middle - half, middle + half)
 }

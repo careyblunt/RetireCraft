@@ -8,7 +8,9 @@ use crate::i18n::tr;
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
 use craft::egui::Ui;
 use craft::ui::buttons::ToggleButton;
-use craft::ui::contract::{Bind, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing};
+use craft::ui::contract::{
+    Bind, ColumnAlign, ColumnSpec, Props as _, SelectMode, Show as _, ShowCollection as _, Sizing,
+};
 use craft::ui::list::ListRow;
 use craft::ui::table::Table;
 use std::borrow::Cow;
@@ -29,9 +31,16 @@ pub struct TableData {
 pub enum Widths {
     /// The columns share the width equally.
     Fill,
-    /// The first column is as wide as its content, and every other is wide enough for a full amount with its sign, so
-    /// none is cut short.
+    /// Every column is as wide as its widest cell or its heading, whichever is wider, so no amount or heading is cut
+    /// short.
     Amounts,
+    /// Every column is as wide as its widest cell or its heading, so no name is cut short, except the columns at the
+    /// positions `wrap` lists: they share the width that is left and wrap their text onto more lines. The first column
+    /// names the rows and never wraps.
+    Text {
+        /// The positions of the columns that wrap.
+        wrap: &'static [usize],
+    },
 }
 
 /// How a table is shown. [`TableOptions::full_height`] and [`TableOptions::amounts`] are the two ways the screens show
@@ -70,8 +79,8 @@ impl TableOptions {
         }
     }
 
-    /// An editing screen's table of recorded amounts: amount-wide columns, at most [`TABLE_ROWS`] rows shown at once,
-    /// and "Nothing yet" when there are none.
+    /// An editing screen's table of recorded amounts: columns as wide as their amounts and headings, at most
+    /// [`TABLE_ROWS`] rows shown at once, and "Nothing yet" when there are none.
     pub fn amounts() -> TableOptions {
         TableOptions {
             widths: Widths::Amounts,
@@ -84,9 +93,6 @@ impl TableOptions {
         }
     }
 }
-
-/// How many control heights wide an amount column is.
-const AMOUNT_CONTROLS: f32 = 6.0;
 
 /// The most rows a table of recorded amounts shows at once; it scrolls the rest, so a long schedule keeps the page's
 /// own scroll short.
@@ -144,9 +150,17 @@ pub fn table(ui: &mut Ui, data: &TableData, options: &TableOptions) {
         .map(|(i, header)| match (options.widths, i) {
             (Widths::Fill, 0) => ColumnSpec::new(column(i), header.clone(), ColumnWidth::fill(1.0)),
             (Widths::Fill, _) => ColumnSpec::new(column(i), header.clone(), ColumnWidth::fill(1.0)).numeric(),
-            (Widths::Amounts, 0) => ColumnSpec::new(column(i), header.clone(), ColumnWidth::Content),
-            (Widths::Amounts, _) => {
-                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Controls(AMOUNT_CONTROLS)).numeric()
+            (Widths::Amounts | Widths::Text { .. }, 0) => {
+                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Content)
+            }
+            (Widths::Text { wrap }, _) if wrap.contains(&i) => {
+                ColumnSpec::new(column(i), header.clone(), ColumnWidth::fill(1.0))
+            }
+            // At the end edge, as `numeric` puts it, but without its tabular figures: craft-ui measures a cell's width
+            // in proportional figures and paints it in tabular ones, so a column as wide as its content would cut it
+            // short.
+            (Widths::Amounts | Widths::Text { .. }, _) => {
+                ColumnSpec::new(column(i), header.clone(), ColumnWidth::Content).align(ColumnAlign::End)
             }
         })
         .collect();
@@ -166,12 +180,13 @@ pub fn table(ui: &mut Ui, data: &TableData, options: &TableOptions) {
         shown = shown.max_rows(max);
     }
     let striped = options.striped;
+    let wraps = |i: usize| matches!(options.widths, Widths::Text { wrap } if wrap.contains(&i));
     shown.show_items(ui, &Rows(rows), &mut |&at, icx| {
         let cells = rows.get(at).map(Vec::as_slice).unwrap_or_default();
         let mut row =
             ListRow::new(cells.first().cloned().unwrap_or_default()).cells(icx.cells()).striped(striped && at % 2 == 1);
         for (i, cell) in cells.iter().enumerate().skip(1) {
-            row = row.cell(column(i), cell.clone());
+            row = if wraps(i) { row.cell_lines(column(i), cell.clone()) } else { row.cell(column(i), cell.clone()) };
         }
         row
     });

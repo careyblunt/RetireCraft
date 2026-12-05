@@ -2,7 +2,9 @@
 //! reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{Got, focused_name, tab_to, uk_shell, window};
+use craft::egui::vec2;
 use craft::egui::{Key, Modifiers};
+use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::Session;
 use retirecraft_ops::figures::{GET_FIGURES, SET_FIGURES};
@@ -11,7 +13,10 @@ use retirecraft_ui::format::rate_full;
 use retirecraft_ui::screens::figures::{FigureRow, FiguresIntent, FiguresModel, FiguresOut, IndexingOut, Unit};
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, ShellModel, View};
+use retirecraft_ui::shell::{Shell, key_overrides};
 use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn screen(shell: &mut ShellModel) -> FiguresModel {
     let mut model = FiguresModel::default();
@@ -301,5 +306,51 @@ fn back_to_the_built_in_value_gives_the_focus_to_the_value_field() -> Got<()> {
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Back to the built-in value").is_none(), "the change is cleared, and the button gone");
     assert!(focused_name(&window).starts_with(&picked.label), "the focus is on the value: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn no_figure_name_or_other_cell_is_cut_short_and_each_cell_is_named_in_full() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    let rows = screen(&mut model).rows();
+    model.apply(Intent::Show(View::Figures));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    // As wide as the screenshots' window and tall enough to paint every row, so every name is on the screen.
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 6000.0)).idle(4);
+    let names: Vec<&str> = rows.iter().map(|r| r.label.as_str()).collect();
+    // Every other cell: the value, the tax year, where it comes from and why it can't be changed.
+    let reasons: Vec<&str> = rows
+        .iter()
+        .flat_map(|r| [r.value.as_str(), r.tax_year.as_str(), r.source.as_str()].into_iter().chain(r.locked.as_deref()))
+        .collect();
+    assert!(rows.iter().any(|r| r.locked.is_some()), "some figure is worked out from others or set by the pack");
+    let tree = window.tree();
+    let texts = window.texts();
+    for name in names.iter().chain(&reasons) {
+        let named = tree.update().nodes.iter().any(|(_, node)| node.label().is_some_and(|l| l == *name));
+        assert!(named, "a cell is named with the whole text: {name}");
+    }
+    for name in &names {
+        let painted: Vec<_> = texts.iter().filter(|t| t.text == *name).collect();
+        assert!(!painted.is_empty(), "{name} is painted");
+        assert!(painted.iter().all(|t| !t.elided), "{name} is painted in full");
+    }
+    let cut: Vec<&str> =
+        texts.iter().filter(|t| t.elided && reasons.contains(&t.text.as_str())).map(|t| t.text.as_str()).collect();
+    assert!(cut.is_empty(), "no other cell is cut short: {cut:?}");
+    // The columns are sized from a measure of the rows: they hold still over more frames, nothing creeping or cut late.
+    let placed = |window: &Fixture| -> Vec<(String, craft::egui::Rect, bool)> {
+        window
+            .texts()
+            .iter()
+            .filter(|t| names.contains(&t.text.as_str()))
+            .map(|t| (t.text.clone(), t.rect, t.elided))
+            .collect()
+    };
+    let before = placed(&window);
+    window.idle(4);
+    assert_eq!(placed(&window), before, "the names stay where they were, in full");
     Ok(())
 }
