@@ -871,8 +871,8 @@ impl ShellModel {
 
     /// Takes a purchases run that has finished, whatever view is shown, as [`ShellModel::poll_cash_flow`] does: its
     /// warnings into the store under its own key (C8), so that a refused purchase is named there even when the
-    /// projection's own run has not run since the edit, a "N new warnings" toast for those neither it nor the
-    /// projection's run has already said, and its announcement.
+    /// projection's own run has not run since the edit, a "N new warnings" toast for those neither it, the projection's
+    /// run nor the Cash flow run has already said, and its announcement.
     fn poll_purchases(&mut self) {
         let Some(cached) = &mut self.purchases else { return };
         // A run started before a change of the household, the edits or the mode is dropped unseen and unsaid, and the
@@ -898,10 +898,15 @@ impl ShellModel {
         }
         let found = cached.run.warnings();
         let key = purchases_key(&cached.household, &cached.scenario, cached.what_if);
-        let projection = run_key(&cached.household, &cached.scenario, cached.what_if);
         let before = self.warnings.said(&key).to_vec();
-        let said = self.warnings.of(&projection).unwrap_or_default();
-        let new = found.iter().filter(|w| !before.contains(w) && !said_but_year(w, said)).count();
+        let projection =
+            self.warnings.of(&run_key(&cached.household, &cached.scenario, cached.what_if)).unwrap_or_default();
+        let cash_flow =
+            self.warnings.of(&cash_flow_key(&cached.household, &cached.scenario, cached.what_if)).unwrap_or_default();
+        let new = found
+            .iter()
+            .filter(|w| !before.contains(w) && !said_but_year(w, projection) && !said_but_year(w, cash_flow))
+            .count();
         self.warnings.put(&key, found);
         if new > 0 {
             let count = u64::try_from(new).unwrap_or(u64::MAX);

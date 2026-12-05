@@ -214,13 +214,13 @@ impl PurchasesRun {
     }
 
     /// The warnings of the last result that landed, for the shell's store (C8). The result gives no tax years, so each
-    /// is kept without one; a refused purchase's warning names the purchase in its data.
+    /// is kept without one; a refused purchase's warning names the purchase in its data. A warning said in more than one
+    /// period with the same data so becomes the same warning each time: it is kept once, where it was first said.
     pub fn warnings(&self) -> Vec<ShellWarning> {
         let Some(landed) = &self.landed else { return Vec::new() };
-        landed
-            .warnings
-            .iter()
-            .map(|w| ShellWarning {
+        let mut kept: Vec<ShellWarning> = Vec::new();
+        for w in &landed.warnings {
+            let warning = ShellWarning {
                 code: w.code.clone(),
                 issue: false,
                 tax_year: None,
@@ -228,8 +228,12 @@ impl PurchasesRun {
                 account: w.account.clone(),
                 path: None,
                 data: w.data.clone().unwrap_or_else(|| Value::String(w.message.clone())),
-            })
-            .collect()
+            };
+            if !kept.contains(&warning) {
+                kept.push(warning);
+            }
+        }
+        kept
     }
 
     /// The run going now, for the status bar: one path, so `(0, 0)`, with no count of paths.

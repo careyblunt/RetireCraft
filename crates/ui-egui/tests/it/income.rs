@@ -12,11 +12,14 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
-use retirecraft_ui::screens::data::{Boundary, FieldType, Kinds, TimelineResult};
+use retirecraft_ui::screens::data::{
+    Boundary, ConversionData, ConversionRuleData, FieldType, Growth, Kinds, TimelineResult,
+};
 use retirecraft_ui::screens::income::{
     EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome,
 };
 use retirecraft_ui::screens::income_view::IncomeScreen;
+use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, ShellModel, View};
@@ -660,6 +663,56 @@ fn an_edit_that_changes_no_warning_does_not_say_the_purchases_again() -> Got<()>
         assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
         assert!(said.iter().all(|s| !s.contains("new warning")), "nor announced as new: {said:?}");
     }
+    Ok(())
+}
+
+/// Which account a purchase is made from so that the pack refuses it: one that is not a pension.
+fn not_a_pension(model: &IncomeModel) -> Option<String> {
+    let pensions: Vec<&str> = model.pension_accounts().iter().map(|a| a.id.as_str()).collect();
+    model.accounts().iter().find(|a| !pensions.contains(&a.id.as_str())).map(|a| a.id.clone())
+}
+
+#[test]
+fn a_warning_the_cash_flow_has_said_is_not_said_again_by_the_purchases() -> Got<()> {
+    let (_dir, mut shell, _) = with_a_purchase_from(not_a_pension)?;
+    shell.cash_flow().ok_or("a run for the scenario")?.wait();
+    shell.poll();
+    let toasted = shell.take_toasts().iter().any(|t| t.kind == ToastKind::Warnings);
+    assert!(toasted, "the Cash flow run's warnings are new");
+    let (toasts, said) = purchases_said(&mut shell)?;
+    let found = shell.purchases_run().map(|r| r.warnings()).unwrap_or_default();
+    assert!(found.iter().any(|w| w.code == "annuity_source_not_allowed"), "the purchases run has warnings: {found:?}");
+    assert!(toasts.is_empty(), "each was said by the Cash flow run, so nothing is toasted: {toasts:?}");
+    assert!(said.iter().all(|s| !s.contains("new warning")), "nor announced as new: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_warning_said_in_every_period_is_kept_once_under_the_purchases() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    // A conversion out of an ISA, which the pack does not allow: refused, with the same data, in each period it spans.
+    let refused = ConversionData {
+        from: "ellis-isa".to_owned(),
+        to: "ellis-cash".to_owned(),
+        rule: ConversionRuleData::Fixed { amount: 1000.0, growth: Growth::Inflation { floor: None, cap: None } },
+        start: Boundary::PlanStart,
+        end: Boundary::PlanEnd,
+        pay_tax_from: None,
+    };
+    let mut withdrawals = WithdrawalsModel::default();
+    withdrawals.refresh(&shell);
+    withdrawals.apply(&mut shell, WithdrawalsIntent::SetConversions(vec![refused]));
+    assert_eq!(withdrawals.problem(), None);
+    let run = shell.purchases().ok_or("a run for the scenario")?;
+    run.wait();
+    let landed = run.landed().ok_or("the run lands")?;
+    let periods = landed.warnings.iter().filter(|w| w.code == "conversion_not_allowed").count();
+    assert!(periods > 1, "the refusal is said in more than one period: {periods}");
+    let found = run.warnings();
+    let kept = found.iter().filter(|w| w.code == "conversion_not_allowed").count();
+    assert_eq!(kept, 1, "and kept once: {found:?}");
+    let repeated: Vec<_> = found.iter().enumerate().filter(|(i, w)| found[..*i].contains(w)).collect();
+    assert!(repeated.is_empty(), "no warning is kept twice: {repeated:?}");
     Ok(())
 }
 
