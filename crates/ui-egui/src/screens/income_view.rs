@@ -4,7 +4,7 @@
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
     AnnuityAmount, AnnuityItem, Birth, Boundary, EntitlementItem, Escalation, EventEdge, Growth, IncomeCharacter,
-    PersonRow, StreamItem, StreamKind, Who,
+    PersonRow, StreamItem, StreamKind, TimelineItem, Who,
 };
 use super::events_view::Anchors;
 use super::fields::{
@@ -197,6 +197,8 @@ struct Drawn {
     add_stream: Option<Id>,
     add_annuity: Option<Id>,
     remove_button: Option<Id>,
+    /// The list button of the person shown.
+    person_shown: Option<Id>,
     /// The first field of the add form drawn.
     first_field: Option<Id>,
     /// The screen's first control.
@@ -270,6 +272,9 @@ pub(super) fn boundary_field(
         for (id, name) in &anchors.events {
             let from_start = trf("Months from the start of {event}", &[("event", name)]);
             entries.push(Entry::new(Pick::Event(id.clone(), EventEdge::Start), from_start));
+            if anchors.open_events.contains(id) {
+                continue;
+            }
             let from_end = trf("Months from the end of {event}", &[("event", name)]);
             entries.push(Entry::new(Pick::Event(id.clone(), EventEdge::End), from_end));
         }
@@ -599,6 +604,14 @@ fn anchors_of(model: &IncomeModel) -> Anchors {
         model.reading().map(|r| Anchors::of_household(&r.household, model.milestones())).unwrap_or_default();
     anchors.events = model.events().to_vec();
     anchors.names = model.point_names();
+    // Where the timeline is read, a debt it never clears and an event with no end give no month to date from.
+    if let Some(Ok(timeline)) = model.timeline() {
+        let cleared =
+            |id: &str| timeline.entries.iter().any(|e| matches!(&e.item, TimelineItem::DebtCleared(d) if d == id));
+        anchors.debts.retain(|(id, _)| cleared(id));
+        anchors.open_events =
+            timeline.events.iter().filter(|(_, span)| span.end.is_none()).map(|(id, _)| id.clone()).collect();
+    }
     anchors
 }
 
@@ -681,7 +694,11 @@ impl IncomeScreen {
         // for the real run, which makes the request (#212).
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
             Back::Remove(collection) => drawn.remove_button.or(drawn.add_button(collection)),
-            Back::Add(collection) => drawn.add_button(collection),
+            // The second person fills the household, so "Add a person" is gone: the focus goes to the person added.
+            Back::Add(collection) => drawn.add_button(collection).or(match collection {
+                Adding::Person => drawn.person_shown,
+                _ => None,
+            }),
             Back::Form => drawn.first_field,
         });
         if let Some(id) = back {
@@ -853,6 +870,9 @@ impl IncomeScreen {
                 .description(tr("Shows this person's dates and their retirement in the scenario."))
                 .show(ui);
             out.first = out.first.or(Some(toggle.edit.response.id));
+            if on {
+                out.person_shown = Some(toggle.edit.response.id);
+            }
             if toggle.clicks > 0 {
                 out.intents.push(IncomeIntent::Select(item));
             }

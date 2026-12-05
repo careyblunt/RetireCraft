@@ -268,10 +268,29 @@ fn time(month: Month) -> f64 {
 /// One month, as a share of a year on the timeline's axis.
 const MONTH: f64 = 1.0 / 12.0;
 
-/// Where a boundary falls: its place on the axis, and its month in words when the timeline gives one.
+/// `month` as a whole number of months, to compare months as the projection does: exactly, not on the drawn axis.
+fn month_index(month: Month) -> i32 {
+    month.year.saturating_mul(12).saturating_add(i32::try_from(month.month).unwrap_or(1)).saturating_sub(1)
+}
+
+/// The position on the timeline's axis, in years, of a month given by [`month_index`].
+fn index_time(index: i32) -> f64 {
+    f64::from(index.div_euclid(12)) + f64::from(index.rem_euclid(12)) / 12.0
+}
+
+/// Where a boundary falls: its month, its place on the axis, and its month in words when the timeline gives one.
 struct Anchor {
+    /// The month, as [`month_index`] gives it, for comparisons.
+    month: i32,
+    /// Its place on the axis, for drawing only.
     time: f64,
     words: String,
+}
+
+impl Anchor {
+    fn new(month: i32, words: String) -> Self {
+        Self { month, time: index_time(month), words }
+    }
 }
 
 impl IncomeModel {
@@ -672,20 +691,21 @@ impl IncomeModel {
         let Some(Ok(timeline)) = &self.timeline else { return None };
         let words = boundary_words(boundary, &self.point_names());
         let entry = |wanted: &TimelineItem| timeline.entries.iter().find(|e| &e.item == wanted).map(|e| e.when);
-        let at = |month: Month| Anchor {
-            time: time(month),
-            words: trf("{when} ({month})", &[("when", &words), ("month", &month_text(month))]),
+        let at = |month: Month| {
+            Anchor::new(month_index(month), trf("{when} ({month})", &[("when", &words), ("month", &month_text(month))]))
         };
-        let near = |t: f64| Anchor { time: t, words: words.clone() };
+        let near = |index: i32| Anchor::new(index, words.clone());
         match boundary {
             Boundary::PlanStart => Some(at(timeline.start)),
             Boundary::PlanEnd => Some(at(timeline.end)),
-            Boundary::Date(month) => Some(Anchor { time: time(*month), words }),
+            Boundary::Date(month) => Some(Anchor::new(month_index(*month), words)),
             Boundary::AtRetirement(who) => entry(&TimelineItem::Retirement(who.clone())).map(at),
             // The death is in the month the timeline gives; what ends at it ends the month after.
-            Boundary::AtDeath(who) => entry(&TimelineItem::Death(who.clone())).map(|m| Anchor {
-                time: time(m) + MONTH,
-                words: trf("{when} ({month})", &[("when", &words), ("month", &month_text(m))]),
+            Boundary::AtDeath(who) => entry(&TimelineItem::Death(who.clone())).map(|m| {
+                Anchor::new(
+                    month_index(m).saturating_add(1),
+                    trf("{when} ({month})", &[("when", &words), ("month", &month_text(m))]),
+                )
             }),
             Boundary::AtAge(Who::Person(who), age) => {
                 let birth = self.people().iter().find(|p| &p.id == who)?.birth;
@@ -693,20 +713,21 @@ impl IncomeModel {
                 Some(at(month))
             }
             Boundary::AtAge(Who::Dependant(_), _) => None,
-            Boundary::BeforeDeath { who, months } => {
-                entry(&TimelineItem::Death(who.clone())).map(|m| near(time(m) + MONTH - f64::from(*months) * MONTH))
-            }
+            Boundary::BeforeDeath { who, months } => entry(&TimelineItem::Death(who.clone())).map(|m| {
+                near(month_index(m).saturating_add(1).saturating_sub(i32::try_from(*months).unwrap_or(i32::MAX)))
+            }),
             Boundary::Milestone { who, code } => {
                 entry(&TimelineItem::Milestone { who: who.clone(), code: code.clone() }).map(at)
             }
             Boundary::DebtCleared(debt) => entry(&TimelineItem::DebtCleared(debt.clone())).map(at),
             Boundary::Event { id, edge, offset_months } => {
                 let span = timeline.events.get(id)?;
+                // An event with no end gives no month for its end, as in the projection.
                 let month = match edge {
                     super::data::EventEdge::Start => span.start,
-                    super::data::EventEdge::End => span.end.unwrap_or(span.start),
+                    super::data::EventEdge::End => span.end?,
                 };
-                Some(near(time(month) + f64::from(*offset_months) * MONTH))
+                Some(near(month_index(month).saturating_add(*offset_months)))
             }
         }
     }
@@ -1191,7 +1212,7 @@ impl IncomeModel {
     /// Whether `stream` ends before it starts, as the timeline places its dates: it then pays nothing.
     pub fn ends_before_start(&self, stream: &StreamItem) -> bool {
         match (self.anchor(&stream.start), self.anchor(&stream.end)) {
-            (Some(start), Some(end)) => end.time < start.time,
+            (Some(start), Some(end)) => end.month < start.month,
             _ => false,
         }
     }
@@ -1213,8 +1234,8 @@ impl IncomeModel {
             return SurvivorShare::Unknown(share);
         };
         // A stream pays in the months from its start up to, not including, its end.
-        let died = time(death);
-        if !(start.time <= died && died < end.time) {
+        let died = month_index(death);
+        if !(start.month <= died && died < end.month) {
             return SurvivorShare::NotInPayment(share);
         }
         let survivor = self.people().iter().find(|p| &p.id != owner && death_of(&p.id).is_some_and(|d| d > death));

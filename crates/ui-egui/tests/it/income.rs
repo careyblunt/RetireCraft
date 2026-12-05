@@ -13,7 +13,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{
-    Birth, Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, StreamKind,
+    Birth, Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, StreamKind, TimelineItem,
     TimelineResult,
 };
 use retirecraft_ui::screens::income::{
@@ -838,6 +838,58 @@ fn a_survivor_share_is_said_to_continue_only_for_an_income_paid_at_the_owner_s_d
 }
 
 #[test]
+fn a_share_is_said_to_continue_only_when_an_income_ending_months_from_an_event_is_paid_in_the_death_month() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
+    let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
+    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    policy.life_expectancy_age = 110;
+    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    let death = match model.timeline() {
+        Some(Ok(timeline)) => timeline.entries.iter().find_map(|e| match &e.item {
+            TimelineItem::Death(who) if *who == owner => Some(e.when),
+            _ => None,
+        }),
+        _ => None,
+    };
+    let death = death.expect("the owner's death is on the timeline");
+    // Events that start some months before the death, so that an end that many months after one falls in the death
+    // month itself. The months are compared whole, as the projection compares them, whatever the count.
+    let counts = 1..=36;
+    for count in counts.clone() {
+        let index = death.year * 12 + i32::try_from(death.month).expect("a month") - 1 - count;
+        let start = json!({ "Date": { "year": index.div_euclid(12), "month": index.rem_euclid(12) + 1 } });
+        let event = json!({
+            "id": format!("before-{count}"), "name": format!("{count} months before"), "category": "Work",
+            "about": null, "start": start, "end": null, "effects": [], "note": "",
+        });
+        let added = shell.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }));
+        assert!(added.is_ok(), "{added:?}");
+    }
+    model.refresh(&mut shell);
+    let mut stream = model.streams().into_iter().find(|s| s.name == pay).cloned().expect("the pay");
+    stream.survivor_percentage = Some(0.5);
+    for count in counts {
+        let id = format!("before-{count}");
+        // It ends in the death month, so it is not paid in it: nothing continues.
+        stream.end = Boundary::Event { id: id.clone(), edge: EventEdge::Start, offset_months: count };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        assert!(model.problem().is_none(), "{:?}", model.problem());
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        assert_eq!(model.survivor_share(&changed), SurvivorShare::NotInPayment(0.5), "ending {count} months on");
+        // A month later, it is paid in the death month and continues to the partner.
+        stream.end = Boundary::Event { id, edge: EventEdge::Start, offset_months: count + 1 };
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        model.refresh(&mut shell);
+        let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
+        let continues = SurvivorShare::Continues { share: 0.5, to: other.clone() };
+        assert_eq!(model.survivor_share(&changed), continues, "ending {} months on", count + 1);
+    }
+}
+
+#[test]
 fn an_annuity_s_survivor_waits_for_its_share_and_its_survivor_and_guarantee_are_kept() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
@@ -951,6 +1003,26 @@ fn a_person_is_added_by_keyboard_once_there_is_room() -> Got<()> {
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(focused_name(&window).starts_with("Add a person"), "the focus goes back: {}", focused_name(&window));
+
+    // Adding the second person fills the household: "Add a person" is gone, and the focus goes to the person added.
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(focused_name(&window).starts_with("Name"), "the form opens again: {}", focused_name(&window));
+    window.type_text("Robin").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Date of birth");
+    assert!(focused_name(&window).starts_with("Date of birth"), "Tab reaches the birth date: {reached:?}");
+    window.type_text("1970-02-01").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Retirement month");
+    assert!(focused_name(&window).starts_with("Retirement month"), "Tab reaches the retirement: {reached:?}");
+    window.type_text("2035-02").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Life expectancy");
+    assert!(focused_name(&window).starts_with("Life expectancy"), "Tab reaches the age: {reached:?}");
+    window.type_text("90").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Add the person");
+    assert!(focused_name(&window).starts_with("Add the person"), "Tab reaches the add button: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(6);
+    assert!(window.by_label("Add a person").is_none(), "the household is full");
+    let focused = focused_name(&window);
+    assert!(focused.starts_with("Robin"), "the focus is on the person added: {focused}");
     Ok(())
 }
 
