@@ -2,7 +2,10 @@
 //! look through its type role, but its node is a `Label` whatever the role, so a screen-reader user could not move by
 //! heading. These draw the same `Text` and then give its node the Heading role and its level in the outline.
 //!
-//! The outline is two deep: the shell's title of the screen is level 1, and every heading inside a screen is level 2.
+//! The outline is three deep: the shell's title of the screen is level 1, a section heading inside a screen is level
+//! 2, and a heading inside a section (a table within a section, a group of fields, a scenario in the list) is level 3.
+//! A screen's own title over its results (the household and the scenario) is level 2, beside its sections: it names
+//! what the results are of, and the sections are not inside it.
 
 use craft::egui::accesskit::Role;
 use craft::egui::{Response, Ui};
@@ -15,10 +18,23 @@ use craft::ui::runtime::env::Label;
 pub const SCREEN_LEVEL: usize = 1;
 /// The outline level of each heading inside a screen.
 pub const SECTION_LEVEL: usize = 2;
+/// The outline level of a heading inside a section.
+pub const SUBSECTION_LEVEL: usize = 3;
 
 /// A section heading inside a screen: heading type, outline level 2.
 pub fn heading(ui: &mut Ui, text: impl Into<Label>) -> Response {
     shown(ui, text, TypeRole::Heading, SECTION_LEVEL)
+}
+
+/// A heading inside a section that is drawn as a section heading (a table of the section): heading type, outline
+/// level 3.
+pub fn inner_heading(ui: &mut Ui, text: impl Into<Label>) -> Response {
+    shown(ui, text, TypeRole::Heading, SUBSECTION_LEVEL)
+}
+
+/// A sub-heading inside a section (a group of fields, one item of a list): strong body type, outline level 3.
+pub fn subheading(ui: &mut Ui, text: impl Into<Label>) -> Response {
+    shown(ui, text, TypeRole::BodyStrong, SUBSECTION_LEVEL)
 }
 
 /// A screen's own title over its results (the household and the scenario): title type, outline level 2, under the

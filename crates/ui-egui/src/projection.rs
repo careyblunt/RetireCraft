@@ -19,7 +19,6 @@ use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{holds, settled_by};
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
@@ -684,7 +683,7 @@ fn form(
     if output.scenario_fields.is_empty() {
         return;
     }
-    Text::new(tr("The scenario's choices under the pack")).role(TypeRole::BodyStrong).show(ui);
+    outline::subheading(ui, tr("The scenario's choices under the pack"));
     let values = values(output, draft);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for field in output.scenario_fields.iter().filter(|f| shown(f, &values)) {

@@ -22,7 +22,6 @@ use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -471,7 +470,7 @@ impl AccountsScreen {
             out.intents.push(AccountsIntent::Update(changed));
         }
 
-        Text::new(tr("Recorded balances, in the money of each month")).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, tr("Recorded balances, in the money of each month"));
         let mut observations = account.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let taxable = account.role() == Role::Taxable;
@@ -597,7 +596,7 @@ impl AccountsScreen {
         }
         add_part(ui, adding, Adding::Recurring, tr("Add a contribution"), out);
 
-        Text::new(tr("One-time contributions")).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, tr("One-time contributions"));
         for (index, item) in policy.one_time.iter().enumerate() {
             let prefix = format!("{}/{}", field_key(&base, 2), item.id);
             let changed = form(ui, &item.name, |ui| one_time_form(ui, &mut cx, &prefix, item, &currency));

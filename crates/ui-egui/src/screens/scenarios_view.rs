@@ -21,7 +21,6 @@ use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
@@ -216,7 +215,7 @@ impl ScenariosScreen {
                 } else {
                     name.clone()
                 };
-                Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+                outline::subheading(ui, heading);
                 let label = trf("Name of {scenario}", &[("scenario", name)]);
                 let renamed = ui
                     .add_enabled_ui(can_change, |ui| required_text_field(ui, &label, buffers, &field_key(id, 1), name))
@@ -545,7 +544,7 @@ fn compare_table(
     comparison: &Comparison,
     lines: &[super::scenarios::CompareLine],
 ) {
-    outline::heading(ui, heading.to_owned());
+    outline::inner_heading(ui, heading.to_owned());
     let mut headers = vec![first.to_owned()];
     headers.extend(comparison.columns.iter().cloned());
     headers.push(tr("Across the scenarios").to_owned());

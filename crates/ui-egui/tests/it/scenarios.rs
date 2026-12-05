@@ -2,6 +2,7 @@
 //! reads (C2, C3), the what-if sliders (C4), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::outline::reading_order;
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -493,6 +494,7 @@ fn headings(window: &Fixture) -> Vec<(String, Option<usize>)> {
 fn a_screen_reader_moves_by_heading_through_the_screen_and_its_sections_sit_under_its_title() {
     let (_dir, window, _shell) = window().expect("the window opens");
     let headings = headings(&window);
+    assert!(headings.iter().all(|(name, _)| !name.trim().is_empty()), "every heading has a name: {headings:?}");
     let level = |name: &str| headings.iter().find(|(n, _)| n.starts_with(name)).and_then(|(_, level)| *level);
     let title = headings.iter().find(|(n, _)| n == "Scenarios").and_then(|(_, level)| *level);
     let title = title.expect("the screen's title is a heading with a level");
@@ -501,24 +503,18 @@ fn a_screen_reader_moves_by_heading_through_the_screen_and_its_sections_sit_unde
         assert!(at.is_some_and(|at| at > title), "{section} is a heading below the title: {headings:?}");
     }
     assert!(headings.iter().all(|(_, level)| level.is_some()), "every heading has a level: {headings:?}");
+    // A heading inside a section sits a level below the section's: a table of the comparison, a scenario in the list.
+    let side_by_side = level("Scenarios side by side");
+    let key_results = level("Key results");
+    assert!(key_results > side_by_side && side_by_side.is_some(), "a table of the comparison: {headings:?}");
+    let listed = level("Retire at 67");
+    assert!(listed > level("Scenarios of this household"), "a scenario in the list: {headings:?}");
     // In reading order, each heading comes just before what it heads.
     let order = reading_order(&window);
     let at = |name: &str| order.iter().position(|n| n.starts_with(name));
     let ordered = [at("Scenarios of this household"), at("Try a change"), at("Retirement age: Ellis")];
     assert!(ordered.iter().all(Option::is_some), "all in the tree: {ordered:?}");
     assert!(ordered.windows(2).all(|w| w[0] < w[1]), "the headings sit in reading order: {ordered:?}");
-}
-
-/// The names of the window's nodes in the order a screen reader reads them.
-fn reading_order(window: &Fixture) -> Vec<String> {
-    let tree = window.tree();
-    let mut names = Vec::new();
-    let mut pending: Vec<_> = tree.root_key().into_iter().collect();
-    while let Some(key) = pending.pop() {
-        names.push(tree.name_of(key).unwrap_or_default().to_owned());
-        pending.extend(tree.seen_children_of(key).into_iter().rev());
-    }
-    names
 }
 
 #[test]

@@ -25,7 +25,6 @@ use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel};
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -272,7 +271,7 @@ impl WithdrawalsScreen {
             }
             WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(next))
         };
-        Text::new(trf("Phase {n}: {name}", &[("n", &n), ("name", &phase.name)])).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, trf("Phase {n}: {name}", &[("n", &n), ("name", &phase.name)]));
         let key = |k: u8| field_key(&format!("1/{}", phase.id), k);
         let label = trf("Name of phase {n}", &[("n", &n)]);
         if let Some(name) = required_text_field(ui, &label, &mut self.state.buffers, &key(1), &phase.name) {

@@ -30,7 +30,6 @@ use crate::pass;
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
@@ -1663,7 +1662,7 @@ pub fn event_fields(
     if let Some(end) = end_field(ui, tr("Ends"), &field_key(prefix, 3), event.end.as_ref(), true, anchors, state) {
         next.end = end;
     }
-    Text::new(tr("What it does")).role(TypeRole::BodyStrong).show(ui);
+    outline::subheading(ui, tr("What it does"));
     if event.effects.is_empty() {
         Text::new(tr("Nothing: it is a date that other things can be anchored to.")).show(ui);
     }
@@ -1681,7 +1680,7 @@ pub fn event_fields(
         let name = trf("Effect {n}", &[("n", &n)]);
         let words = effect_words(effect, anchors, currency);
         let heading = if many { trf("{effect}: {words}", &[("effect", &name), ("words", &words)]) } else { words };
-        Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, heading);
         // Keyed apart from the event's own fields, below 10, and the override's, at 90.
         let key = field_key(prefix, 10 + u8::try_from(i).unwrap_or(u8::MAX).min(79));
         if let Some(changed) = effect_fields(ui, effect, many.then_some(name.as_str()), &key, anchors, currency, state)
@@ -1722,7 +1721,7 @@ pub fn event_fields(
     match new_effect {
         Some(draft) => {
             let heading = tr("New effect");
-            Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+            outline::subheading(ui, heading);
             let kinds: Vec<NewEffect> = NewEffect::ALL.into_iter().filter(|k| *k != NewEffect::Nothing).collect();
             let key = format!("{prefix}+");
             let (changed, first) =

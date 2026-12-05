@@ -25,7 +25,6 @@ use crate::screens::withdrawals_view::WithdrawalsScreen;
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::bars::StatusProgress;
 use craft::ui::buttons::{Button, ToggleButton};
@@ -739,7 +738,7 @@ impl Shell {
                     .shade(Shade::Muted)
                     .show(ui);
                 for (title, lines) in groups {
-                    Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
+                    outline::subheading(ui, title.clone());
                     for line in lines {
                         Text::new(line.clone()).show(ui);
                     }

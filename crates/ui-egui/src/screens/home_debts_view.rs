@@ -20,7 +20,6 @@ use crate::pass;
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -790,7 +789,7 @@ impl HomeDebtsScreen {
         };
         Text::new(basis).show(ui);
 
-        Text::new(tr("Recorded values, in the money of each month")).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, tr("Recorded values, in the money of each month"));
         let mut observations = property.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let rows: Vec<Vec<String>> =
@@ -896,7 +895,7 @@ impl HomeDebtsScreen {
 
         self.schedule(ui, debt);
 
-        Text::new(tr("Recorded balances, in the money of each month")).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, tr("Recorded balances, in the money of each month"));
         let mut observations = debt.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let rows: Vec<Vec<String>> =
@@ -984,7 +983,7 @@ impl HomeDebtsScreen {
                 }
             }
             if !none {
-                Text::new(tr("Add a rate step")).role(TypeRole::BodyStrong).show(ui);
+                outline::subheading(ui, tr("Add a rate step"));
             }
             let mut next: RateDraft = draft.clone();
             if !none
@@ -1018,7 +1017,7 @@ impl HomeDebtsScreen {
     fn schedule(&mut self, ui: &mut Ui, debt: &DebtItem) {
         let currency = self.model.currency().to_owned();
         let amount = |v: f64| money(&currency, v, Style::NoMinor);
-        Text::new(tr("Schedule, in the money of each month")).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, tr("Schedule, in the money of each month"));
         let schedule = match self.model.schedule(&debt.id) {
             Some(Schedule::Ready(schedule)) => schedule.clone(),
             Some(Schedule::Failed(why)) => {

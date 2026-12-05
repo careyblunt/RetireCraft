@@ -262,7 +262,7 @@ fn inspector(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
     withdrawals(ui, &model);
     tax_lines(ui, &model);
     margins(ui, &model);
-    outline::heading(ui, tr("Bands used and remaining"));
+    outline::inner_heading(ui, tr("Bands used and remaining"));
     Text::new(tr(
         "Not shown yet: the projection gives what each line is charged on, in the table above, but not the size of each band, so what is left in a band can't be shown. The next threshold above is how much more income fits before the rate changes.",
     ))
@@ -283,7 +283,7 @@ fn amount(model: &InspectorModel, value: f64) -> String {
 /// The year's income, stream by stream.
 fn income(ui: &mut Ui, model: &InspectorModel) {
     let heading = trf("Income in tax year {year}, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    outline::heading(ui, heading.clone());
+    outline::inner_heading(ui, heading.clone());
     let mut rows: Vec<Vec<String>> =
         model.income.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
     rows.push(vec![tr("All income").to_owned(), amount(model, model.income_total)]);
@@ -302,7 +302,7 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
         "Withdrawals from accounts in tax year {year}, {basis}",
         &[("year", &model.label), ("basis", basis(model.real))],
     );
-    outline::heading(ui, heading.clone());
+    outline::inner_heading(ui, heading.clone());
     if model.withdrawals.is_empty() {
         Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
         return;
@@ -318,7 +318,7 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
 fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
     let heading =
         trf("Tax in tax year {year}, line by line, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    outline::heading(ui, heading.clone());
+    outline::inner_heading(ui, heading.clone());
     if model.lines.is_empty() {
         Text::new(tr("The tax computation has no lines for this tax year.")).show(ui);
     } else {
@@ -363,7 +363,7 @@ fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
 /// Each person's marginal rate and next threshold.
 fn margins(ui: &mut Ui, model: &InspectorModel) {
     let heading = trf("Marginal rate and next threshold, {basis}", &[("basis", basis(model.real))]);
-    outline::heading(ui, heading);
+    outline::inner_heading(ui, heading);
     if model.margins.is_empty() {
         Text::new(tr("The pack gives no marginal rate for this tax year.")).show(ui);
         return;
