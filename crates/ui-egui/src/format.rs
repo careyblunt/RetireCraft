@@ -23,6 +23,12 @@ pub fn money(code: &str, amount: f64, style: Style) -> String {
     }
 }
 
+/// The amount typed into a money field in the currency `code`, read as the region in use writes money, with or without
+/// the symbol and grouping, and rounded once, at entry, to the currency's minor unit (P8). `None` when it is no amount.
+pub fn money_typed(code: &str, text: &str) -> Option<f64> {
+    Currency::from_code(code).ok().and_then(|c| Money::entry(text, c, &region()).ok())
+}
+
 /// A month as the region writes a month and year, such as `September 2035` (docs/07 §12.3, C6). ISO `YYYY-MM` when it
 /// is no calendar month or the region can't write it.
 pub fn month_text(month: Month) -> String {

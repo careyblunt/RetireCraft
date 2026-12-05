@@ -4,12 +4,14 @@
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
 use crate::uk::measured_window;
-use crate::{RUN_TIMEOUT, wait_until};
+use crate::{RUN_TIMEOUT, RegionGuard, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use retirecraft_money::Style;
+use retirecraft_ui::format::money;
 use retirecraft_ui::screens::data::{Boundary, ConversionData, DrawdownData, PhaseStartData};
 use retirecraft_ui::screens::withdrawals::{
     ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel,
@@ -357,4 +359,64 @@ fn taking_an_account_out_of_a_phase_keeps_the_focus_in_that_phase() {
     let names = control_names(&window);
     assert!(!names.contains(&name), "the entry is gone: {names:?}");
     assert!(focused_name(&window).starts_with("Phase 1: add to the order"), "the focus: {}", focused_name(&window));
+}
+
+/// Every "keep at least" amount of the current scenario's phases, in order.
+fn floors(shell: &Rc<RefCell<Shell>>) -> Vec<f64> {
+    match screen(&shell.borrow().model).current().map(|s| s.drawdown.clone()) {
+        Some(DrawdownData::Phased(phases)) => phases.iter().flat_map(|p| p.stack.iter().map(|e| e.floor)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The window's "keep at least" fields, whichever kind of field they are: their names and the values they show.
+fn floor_fields(window: &Fixture) -> Vec<(String, String)> {
+    let tree = window.tree();
+    [AccessRole::TextInput, AccessRole::SpinButton]
+        .into_iter()
+        .flat_map(|role| tree.with_role(Role::Node(role)))
+        .filter_map(|k| {
+            let name = tree.name_of(k).filter(|n| n.contains("keep at least"))?;
+            Some((name.to_owned(), tree.value_of(k).unwrap_or_default().to_owned()))
+        })
+        .collect()
+}
+
+/// A money field shows its amount as every output writes money in the region (C6), and reads what is typed with or
+/// without the symbol and the grouping, so each form stores the same amount, rounded once (P8, #305).
+#[test]
+fn a_money_field_shows_the_region_s_money_and_stores_each_typed_form_alike() -> Got<()> {
+    let _region = RegionGuard::set("en-GB");
+    let (_dir, mut window, shell) = window()?;
+    let mut written: Vec<String> = floors(&shell).iter().map(|f| money("GBP", *f, Style::NoMinor)).collect();
+    let mut shown: Vec<String> = floor_fields(&window).into_iter().map(|(_, value)| value).collect();
+    assert!(floors(&shell).iter().any(|f| *f >= 1000.0), "the sample keeps an amount that is grouped");
+    written.sort();
+    shown.sort();
+    assert_eq!(shown, written, "the fields show the amounts as the outputs write them");
+
+    let (first, _) = floor_fields(&window).into_iter().next().ok_or("a keep at least field")?;
+    let reached = tab_to(&mut window, &first);
+    assert!(focused_name(&window).starts_with(&first), "Tab reaches it: {reached:?}");
+    let commit = |window: &mut Fixture, typed: &str| {
+        window.key(Key::A, Modifiers::COMMAND).type_text(typed).key(Key::Enter, Modifiers::NONE).idle(4);
+    };
+    for typed in ["£12,500", "12,500", "12500", "12500.00", "12,500.004"] {
+        commit(&mut window, "1");
+        assert!(!floors(&shell).contains(&12_500.0), "the field was set to another amount first");
+        commit(&mut window, typed);
+        assert!(floors(&shell).contains(&12_500.0), "{typed:?} stores the amount: {:?}", floors(&shell));
+        let tree = window.tree();
+        let value = tree.value_of(tree.focused_key()).unwrap_or_default().to_owned();
+        assert_eq!(value, money("GBP", 12_500.0, Style::NoMinor), "after {typed:?} the field shows what it stored");
+    }
+
+    let generation = shell.borrow().model.generation();
+    let before = floors(&shell);
+    commit(&mut window, "twelve pounds");
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    assert_eq!(floors(&shell), before);
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.iter().any(|t| t.contains("takes an amount of money")), "the field says why: {texts:?}");
+    Ok(())
 }

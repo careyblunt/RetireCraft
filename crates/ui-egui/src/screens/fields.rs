@@ -8,7 +8,7 @@
 use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
-use crate::format::{money, rate};
+use crate::format::{money, money_typed, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
@@ -228,6 +228,9 @@ pub fn number_field_at(
     buffers: &mut Buffers,
     input: NumberInput<'_>,
 ) -> (Option<Option<f64>>, Option<Id>) {
+    if let Number::Money(currency) = input.kind {
+        return money_field_at(ui, buffers, input, currency);
+    }
     let NumberInput { label, key, current, kind, min, max, help, required } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
@@ -284,6 +287,60 @@ pub fn number_field_at(
     }
     buffers.alerts.remove(key);
     (Some(committed.map(|v| v / scale)), id)
+}
+
+/// A money field: the amount as the region writes money, symbol, grouping and decimal mark (C6), in the interface's
+/// text face; what is typed is read with or without the symbol and the grouping, and rounded once, at entry (P8).
+///
+/// Text that is no amount, an amount outside the range and an emptied field that needs a value commit nothing: the
+/// field shows the amount in force again and says why beside it, as [`number_field`] does.
+fn money_field_at(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    input: NumberInput<'_>,
+    currency: &str,
+) -> (Option<Option<f64>>, Option<Id>) {
+    let NumberInput { label, key, current, min, max, help, required, .. } = input;
+    let written = |amount: Option<f64>| amount.map(|v| money(currency, v, Style::Entry)).unwrap_or_default();
+    let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| written(current));
+    let alert = buffers.alerts.get(key).cloned();
+    let out = labelled(label, alert.as_ref(), help)
+        .show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
+    let Some(out) = out.inner else { return (None, None) };
+    let id = Some(out.response.id);
+    let Some(typed) = out.events.committed().cloned() else { return (None, id) };
+    let amount = if typed.trim().is_empty() { Ok(None) } else { money_typed(currency, &typed).map(Some).ok_or(()) };
+    let refused = match amount {
+        Err(()) => Some(trf(
+            "{field} takes an amount of money, such as {example}. Nothing was changed.",
+            &[("field", label), ("example", &money(currency, 12_500.0, Style::Entry))],
+        )),
+        Ok(None) if required => Some(needs_value(label)),
+        Ok(Some(v)) if min.is_some_and(|low| v < low) || max.is_some_and(|high| v > high) => {
+            let shown = |v: f64| money(currency, v, Style::Entry);
+            let limits = match (min, max) {
+                (Some(low), Some(high)) => trf("from {low} to {high}", &[("low", &shown(low)), ("high", &shown(high))]),
+                (Some(low), None) => trf("of at least {low}", &[("low", &shown(low))]),
+                (None, high) => trf("of at most {high}", &[("high", &high.map(shown).unwrap_or_default())]),
+            };
+            Some(trf(
+                "{typed} is outside what {field} takes: type a value {limits}. Nothing was changed.",
+                &[("typed", &shown(v)), ("field", label), ("limits", &limits)],
+            ))
+        }
+        Ok(_) => None,
+    };
+    if let Some(refused) = refused {
+        // The field shows the amount in force again, beside why the typed one was not taken.
+        buffers.texts.insert(key.to_owned(), written(current));
+        buffers.alerts.insert(key.to_owned(), refused);
+        return (None, id);
+    }
+    let committed = amount.ok().flatten();
+    // The field shows the amount as it was taken: rounded, and in the region's form.
+    buffers.texts.insert(key.to_owned(), written(committed));
+    buffers.alerts.remove(key);
+    (Some(committed), id)
 }
 
 /// A month field labelled `label`, showing `current` until picked; the month when an edit commits.
