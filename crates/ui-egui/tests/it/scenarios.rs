@@ -16,6 +16,7 @@ use retirecraft_ui::screens::data::{Boundary, ConversionData, ConversionRuleData
 use retirecraft_ui::screens::scenarios::{Comparison, MoveDraft, ScenariosIntent, ScenariosModel};
 use retirecraft_ui::screens::scenarios_view::ScenariosScreen;
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
+use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -213,10 +214,8 @@ fn side_by_side(shell: &ShellModel) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn a_comparisons_warnings_are_kept_said_and_counted_once() {
-    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
-    // A conversion that ends before it starts: the projection sets it aside, with a warning (R15).
+/// Adds a conversion that ends before it starts: the projection sets it aside, with a warning (R15).
+pub fn add_backwards_conversion(shell: &mut ShellModel) {
     let backwards = ConversionData {
         from: "ellis-dc".to_owned(),
         to: "ellis-cash".to_owned(),
@@ -226,9 +225,15 @@ fn a_comparisons_warnings_are_kept_said_and_counted_once() {
         pay_tax_from: None,
     };
     let mut withdrawals = WithdrawalsModel::default();
-    withdrawals.refresh(&shell);
-    withdrawals.apply(&mut shell, WithdrawalsIntent::SetConversions(vec![backwards]));
+    withdrawals.refresh(shell);
+    withdrawals.apply(shell, WithdrawalsIntent::SetConversions(vec![backwards]));
     assert_eq!(withdrawals.problem(), None);
+}
+
+#[test]
+fn a_comparisons_warnings_are_kept_said_and_counted_once() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    add_backwards_conversion(&mut shell);
     let model = screen(&shell);
     let ask = CompareAsk { paths: false, ..model.ask().expect("two scenarios are compared") };
     let before = shell.warning_count().unwrap_or_default();
@@ -250,6 +255,56 @@ fn a_comparisons_warnings_are_kept_said_and_counted_once() {
     shell.poll();
     let codes = side_by_side(&shell);
     assert!(codes.iter().all(|c| !c.starts_with("conversion_")), "not again under the comparison: {codes:?}");
+}
+
+/// Runs the comparison of `ask` again as the window does after an edit: polled first, so the stale run is dropped,
+/// then asked for and polled until it lands. Gives the "N new warnings" toasts and the announcements it made.
+fn rerun_compare(shell: &mut ShellModel, ask: &CompareAsk) -> Got<(Vec<String>, Vec<String>)> {
+    shell.poll();
+    shell.take_toasts();
+    shell.take_announcements();
+    let runs = shell.compare(ask.clone()).map(|r| r.runs()).ok_or("the comparison runs again")?;
+    assert!(wait_until(RUN_TIMEOUT, || {
+        shell.poll();
+        shell.compare_run().is_some_and(|r| r.runs() > runs && !r.working())
+    }));
+    let toasts = shell.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).map(|t| t.text).collect();
+    Ok((toasts, shell.take_announcements()))
+}
+
+/// Renames the second scenario: an edit that changes no warning.
+pub fn rename(shell: &mut ShellModel, name: &str) -> Got<()> {
+    let args = json!({ "household": UK, "id": "retire-at-67", "name": name });
+    shell.command(ops_scenarios::RENAME_SCENARIO, args)?;
+    Ok(())
+}
+
+#[test]
+fn an_edit_that_changes_no_warning_does_not_say_the_comparisons_again() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    add_backwards_conversion(&mut shell);
+    let ask = CompareAsk { paths: false, ..screen(&shell).ask().ok_or("two scenarios are compared")? };
+    let (toasts, _) = rerun_compare(&mut shell, &ask)?;
+    assert!(!toasts.is_empty(), "the first comparison's warnings are new");
+    for name in ["Retire later", "Retire later still"] {
+        rename(&mut shell, name)?;
+        let (toasts, said) = rerun_compare(&mut shell, &ask)?;
+        assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
+        assert!(said.iter().all(|s| !s.contains("new warning")), "nor announced as new: {said:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_warning_an_edit_brings_is_still_said_by_the_next_comparison() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let ask = CompareAsk { paths: false, ..screen(&shell).ask().ok_or("two scenarios are compared")? };
+    rerun_compare(&mut shell, &ask)?;
+    add_backwards_conversion(&mut shell);
+    let (toasts, said) = rerun_compare(&mut shell, &ask)?;
+    assert!(!toasts.is_empty(), "the conversion's warning is toasted");
+    assert!(said.iter().any(|s| s.contains("new warning")), "and announced as new: {said:?}");
+    Ok(())
 }
 
 /// The shell over the England sample, showing the Scenarios screen, drawn until the comparison has landed.
