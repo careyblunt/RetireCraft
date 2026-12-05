@@ -527,8 +527,11 @@ fn resolve_items(
 /// (`event_ends_before_start`): its end resolves before its start, so it pays nothing. An anchor
 /// can do this (pay from `AtAge(67)` until `AtDeath`, in a scenario that dies at 65), or two fixed
 /// months the wrong way round. Compares the dates as resolved, before the end is clipped to the
-/// plan, so a stream that starts after the plan ends is not taken for one. A boundary that cannot
-/// be resolved is `resolve_stream`'s warning.
+/// plan, so a stream that starts after the plan ends is not warned about when its own end resolves
+/// after its start. One whose end resolves before its start, as a `PlanEnd` or `AtDeath` end does
+/// for a start past the plan, is warned about: it pays nothing. Such a stream
+/// gets no survivor continuation either (`survivor::continuations`). A boundary that cannot be
+/// resolved is `resolve_stream`'s warning.
 fn reversed_stream_warning(plan: &Plan, timeline: &Timeline, stream: &CashFlowStream, warnings: &mut Vec<Warning>) {
     if let (Ok(start), Ok(end)) = (timeline.resolve(plan, &stream.start), timeline.resolve(plan, &stream.end))
         && end < start

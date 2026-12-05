@@ -32,7 +32,11 @@ pub(crate) fn survivor_of<'a>(deaths: &'a [(PersonId, YearMonth)], who: &PersonI
 ///
 /// A continuation starts the month after the owner's death month (`AtDeath`) and runs to the end
 /// of the plan. It is the survivor's income, so it is taxed on them (§6.6). With no one outliving
-/// the owner there is no continuation. Its growth stays anchored where the stream's was, so a
+/// the owner there is no continuation, nor is there for a stream that was not in payment in the
+/// death month: one that starts later (or never, its end coming first) or that has already ended.
+/// A stream pays in the months `start..end`, so it is in payment when `start <= death < end`. The
+/// end here is clipped to the plan's end, which changes nothing: a death at or past it would start
+/// a continuation after the plan ends. Its growth stays anchored where the stream's was, so a
 /// defined benefit's indexation keeps counting from its first payment.
 pub(crate) fn continuations(
     streams: &mut [ResolvedStream],
@@ -44,8 +48,13 @@ pub(crate) fn continuations(
         let (Some(share), Some(owner)) = (base.stream.survivor_percentage, base.stream.owner.clone()) else {
             continue;
         };
-        let Some(died) = deaths.iter().find(|(p, _)| *p == owner).map(|(_, d)| d.add_months(1)) else { continue };
+        let Some(death) = deaths.iter().find(|(p, _)| *p == owner).map(|(_, d)| *d) else { continue };
+        let in_payment = base.start <= death && death < base.end;
+        let died = death.add_months(1);
         base.end = base.end.min(died);
+        if !in_payment {
+            continue;
+        }
         let Some(survivor) = survivor_of(deaths, &owner) else { continue };
         let mut stream = base.stream.clone();
         stream.id = format!("survivor-{}", base.stream.id);
