@@ -39,15 +39,20 @@ pub fn uk_household() -> Got<Value> {
 
 /// A data folder holding the UK household, and a shell over it with the household open.
 pub fn uk_shell() -> Got<(tempfile::TempDir, ShellModel)> {
+    sample_shell(UK)
+}
+
+/// A data folder holding the built-in sample `id`, and a shell over it with the household open.
+pub fn sample_shell(id: &str) -> Got<(tempfile::TempDir, ShellModel)> {
     set_lang(craft::i18n::Lang::EN);
     let dir = tempfile::tempdir()?;
-    let household = serde_json::from_value(uk_household()?)?;
-    Store::new(dir.path()).save(&household, None)?;
+    let found = sample::SAMPLES.iter().find(|s| s.id == id).ok_or("the sample is built in")?;
+    Store::new(dir.path()).save(&found.household()?, None)?;
     let root = dir.path().to_path_buf();
     let mut model = ShellModel::new(move || Session::new(Store::new(root.clone())));
-    model.apply(Intent::Open(Source::Stored(UK.to_owned())));
-    if model.household() != Some(UK) {
-        return Err("the UK household did not open".into());
+    model.apply(Intent::Open(Source::Stored(id.to_owned())));
+    if model.household() != Some(id) {
+        return Err("the sample household did not open".into());
     }
     Ok((dir, model))
 }
@@ -353,8 +358,12 @@ fn break_figures(dir: &tempfile::TempDir) -> Got<()> {
     Ok(())
 }
 
+/// How an announcement says that warning: by its sentence, the warning's own message, for a warning is announced
+/// without its code (#306).
+const SKIPPED_SAID: &str = "Warning: The pack's figures could not be used";
+
 fn warned(said: &[String]) -> usize {
-    said.iter().filter(|s| s.contains(SKIPPED)).count()
+    said.iter().filter(|s| s.starts_with(SKIPPED_SAID)).count()
 }
 
 #[test]
@@ -368,13 +377,15 @@ fn an_edit_that_warns_announces_the_warning_once_and_an_unrelated_edit_does_not_
     let added = said.iter().position(|s| s.contains("Rainy day"));
     assert!(added.is_some(), "the addition is announced: {said:?}");
     assert_eq!(warned(&said), 1, "and its warning, once: {said:?}");
-    assert!(added < said.iter().position(|s| s.contains(SKIPPED)), "after what the edit did: {said:?}");
+    assert!(said.iter().all(|s| !s.contains(SKIPPED)), "its code is not read out (#306): {said:?}");
+    assert!(added < said.iter().position(|s| s.starts_with(SKIPPED_SAID)), "after what the edit did: {said:?}");
 
     let mut renamed = model.accounts().iter().find(|a| a.name != "Rainy day").cloned().ok_or("another account")?;
     renamed.name = "Renamed pot".to_owned();
     model.apply(&mut shell, AccountsIntent::Update(renamed));
     assert_eq!(model.problem(), None);
-    assert!(model.warnings().iter().any(|w| w.contains(SKIPPED)), "the rename warns the same, and shows it");
+    // The code is in the warning's details line, under its sentence (#306).
+    assert!(model.warnings().iter().any(|w| w.details.contains(SKIPPED)), "the rename warns the same, and shows it");
     let said = model.take_said();
     assert!(!said.is_empty(), "the rename is announced");
     assert_eq!(warned(&said), 0, "but not the warning said already: {said:?}");

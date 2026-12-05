@@ -12,6 +12,7 @@ use super::data::{
 };
 use crate::format::{label_text, month_text};
 use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_ops::events::LIST_EVENTS;
@@ -112,7 +113,7 @@ pub struct TimelineModel {
     reading: Option<Reading>,
     span: Option<(Month, Month)>,
     lanes: Vec<Lane>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     passed: Vec<String>,
     error: Option<String>,
     scenario: Option<String>,
@@ -180,7 +181,7 @@ impl TimelineModel {
             &format!("{LIST_TIMELINE}/{household}/{scenario}"),
             timeline.warnings.iter().map(shell_warning).collect(),
         );
-        let context = warning_context(Some(&reading));
+        let context = warning_context(shell, Some(&reading));
         self.warnings = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
 
         let h = &reading.household;
@@ -325,7 +326,7 @@ impl TimelineModel {
     }
 
     /// What working out the timeline warned of, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 

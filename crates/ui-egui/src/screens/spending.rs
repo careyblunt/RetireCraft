@@ -8,7 +8,7 @@
 //! something else under the other measure), is held on the screen until each is typed, and only then committed: no
 //! value is made up (rule 15). The rule is one the user sets; the screen never suggests one (R17, §7.9).
 
-use super::common::{Names, boundary_words, scenario_names, warning_context, warning_text};
+use super::common::{Names, boundary_words, scenario_names, warning_text};
 use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, stamp};
 use super::data::{
     Boundary, Growth, GuardrailMeasureItem, IncomeCharacter, PersonRow, PutStream, RemovalPreview, RemoveStream,
@@ -16,6 +16,7 @@ use super::data::{
     StreamKind, args,
 };
 use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
 use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_SPENDING_RULE, UPDATE_STREAM};
@@ -267,7 +268,7 @@ pub struct SpendingModel {
     /// The rule's editor, while a change waits for a value.
     rule: Option<RuleDraft>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
     /// How many removal questions have been asked.
@@ -407,7 +408,7 @@ impl SpendingModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 
@@ -572,9 +573,8 @@ impl SpendingModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                let context = warning_context(self.reading.as_ref());
-                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.extend(outcome.announcements(&context));
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
+                self.said.extend(outcome.announcements());
                 self.problem = None;
                 true
             }

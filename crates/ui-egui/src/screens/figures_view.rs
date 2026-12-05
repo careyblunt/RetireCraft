@@ -99,7 +99,7 @@ impl FiguresScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         let years = self.model.years();
         if years.len() > 1 {
@@ -231,6 +231,9 @@ impl FiguresScreen {
             Ok(lines) => {
                 for line in lines {
                     Text::new(line).show(ui);
+                }
+                for warning in self.model.check_warnings() {
+                    crate::sentences::show(ui, &warning);
                 }
             }
             Err(why) => {

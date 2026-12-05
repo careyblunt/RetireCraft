@@ -1126,6 +1126,9 @@ pub struct WarningItem {
     /// Where in the household it points.
     #[serde(default)]
     pub path: Option<String>,
+    /// The account it concerns, whose name a sentence may need.
+    #[serde(default)]
+    pub account: Option<String>,
     /// Its data.
     #[serde(default)]
     pub data: Option<Value>,
