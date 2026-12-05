@@ -1,15 +1,16 @@
 //! The Accounts screen's view model (docs/07 §11.2 "Accounts", §11.7 C1): balances by role or owner over time, each
-//! account's recorded balances with a draft to record another, the contributions the current scenario makes, and the
-//! drafts that add, change and remove accounts. Plain Rust: no egui. The view turns what the user does into an
+//! account's recorded balances with a draft to record another, the contributions the current scenario makes with the
+//! drafts that add, change and remove them, and the drafts that add, change and remove accounts. Plain Rust: no egui. The view turns what the user does into an
 //! [`AccountsIntent`], and [`AccountsModel::apply`] carries it out through the shell's one command path (C4, C5).
 
 use super::common::{
-    Group, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_text, commit, new_id, people_names,
+    Group, Names, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_words, commit, new_id, people_names,
     read_household, scenario_names, stamp,
 };
 use super::data::{
-    AccountItem, Allocation, ContributionRule, KindSpec, Kinds, ObservationItem, ObservationSource, OfHousehold,
-    PutAccount, RecordBalance, RemovalPreview, Remove, Role, args, empty_object,
+    AccountItem, AccountPolicyItem, Allocation, Boundary, ContributionItem, ContributionRule, EmployerItem, Growth,
+    KindSpec, Kinds, MatchTierItem, ObservationItem, ObservationSource, OfHousehold, OneTimeItem, PolicyKind,
+    PutAccount, RecordBalance, RemovalPreview, Remove, Role, ScenarioItem, SetPolicy, args, empty_object,
 };
 use super::fields::pack_defaults;
 use crate::format::{money, month_text, rate_trimmed};
@@ -18,6 +19,7 @@ use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
 use retirecraft_ops::edit::{ADD_ACCOUNT, LIST_KINDS, RECORD_BALANCE, REMOVE_ACCOUNT, UPDATE_ACCOUNT};
+use retirecraft_ops::scenarios::SET_POLICY;
 use serde_json::{Map, Value};
 
 /// How the chart of balances groups the accounts.
@@ -64,6 +66,133 @@ pub struct BalanceDraft {
     pub cost_basis: Option<f64>,
 }
 
+/// Which of an account's contributions an add form adds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Adding {
+    /// A recurring contribution.
+    Recurring,
+    /// A one-time contribution.
+    OneTime,
+    /// A tier of the employer's matching.
+    Tier,
+}
+
+/// How a recurring contribution's amount is worked out, as its form offers it: [`ContributionRule`] without its
+/// value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleKind {
+    /// A share of the owner's earnings.
+    Share,
+    /// A yearly amount, in today's money.
+    Amount,
+    /// The most the pack's rules allow each year.
+    Most,
+}
+
+impl RuleKind {
+    /// What `rule` is.
+    pub fn of(rule: &ContributionRule) -> RuleKind {
+        match rule {
+            ContributionRule::PercentOfEarnings { .. } => RuleKind::Share,
+            ContributionRule::FlatAmount { .. } => RuleKind::Amount,
+            ContributionRule::PackMaximum => RuleKind::Most,
+        }
+    }
+
+    /// The rule of this kind with `value`: a share, or an amount that grows with prices; `None` when the kind needs a
+    /// value and has none.
+    pub fn rule(self, value: Option<f64>) -> Option<ContributionRule> {
+        match self {
+            RuleKind::Share => value.map(|percent| ContributionRule::PercentOfEarnings { percent, step_up: None }),
+            RuleKind::Amount => value.map(|amount| ContributionRule::FlatAmount {
+                amount,
+                growth: Growth::Inflation { floor: None, cap: None },
+            }),
+            RuleKind::Most => Some(ContributionRule::PackMaximum),
+        }
+    }
+}
+
+/// A new contribution, as its form holds it before it is added.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContributionDraft {
+    /// A recurring contribution.
+    Recurring {
+        /// Its name.
+        name: String,
+        /// How its amount is worked out.
+        rule: RuleKind,
+        /// The share of earnings or the yearly amount, as the rule takes.
+        value: Option<f64>,
+        /// When it starts.
+        start: Boundary,
+        /// When it ends.
+        end: Boundary,
+    },
+    /// A one-time contribution.
+    OneTime {
+        /// Its name.
+        name: String,
+        /// The amount, in today's money.
+        amount: Option<f64>,
+        /// When it is paid.
+        date: Boundary,
+    },
+    /// A tier of the employer's matching.
+    Tier {
+        /// The slice of earnings the employee pays in, as a fraction.
+        employee_percent: Option<f64>,
+        /// The share of that slice the employer matches, as a fraction.
+        match_percent: Option<f64>,
+    },
+}
+
+impl ContributionDraft {
+    /// What the draft adds.
+    pub fn adding(&self) -> Adding {
+        match self {
+            ContributionDraft::Recurring { .. } => Adding::Recurring,
+            ContributionDraft::OneTime { .. } => Adding::OneTime,
+            ContributionDraft::Tier { .. } => Adding::Tier,
+        }
+    }
+}
+
+/// One part of an account's contributions in the current scenario.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PolicyPart {
+    /// A recurring contribution, by its id.
+    Recurring(String),
+    /// A one-time contribution, by its id.
+    OneTime(String),
+    /// The employer's contributions, with every matching tier.
+    Employer,
+    /// A tier of the employer's matching, by its place in the list.
+    Tier(usize),
+}
+
+impl PolicyPart {
+    /// The add form that adds a part of this kind: the employer's share is set in its own field, beside the tiers.
+    pub fn adding(&self) -> Adding {
+        match self {
+            PolicyPart::Recurring(_) => Adding::Recurring,
+            PolicyPart::OneTime(_) => Adding::OneTime,
+            PolicyPart::Employer | PolicyPart::Tier(_) => Adding::Tier,
+        }
+    }
+}
+
+/// Where the screen says what became of the last thing the user asked: beside the list of accounts, or beside the
+/// contributions of the account shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    /// Beside the list of accounts.
+    #[default]
+    Accounts,
+    /// Beside the contributions.
+    Contributions,
+}
+
 /// Something the user asked of the Accounts screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountsIntent {
@@ -91,6 +220,19 @@ pub enum AccountsIntent {
     ConfirmRemove,
     /// Keep it.
     CancelRemove,
+    /// A contribution setting of the account shown was committed: the whole policy of the current scenario for it, as
+    /// it is to be.
+    SetContributions(AccountPolicyItem),
+    /// Open the form for a new contribution or matching tier.
+    OpenAddContribution(Adding),
+    /// Close it, dropping the draft.
+    CloseAddContribution,
+    /// The new contribution's draft changed.
+    EditContribution(ContributionDraft),
+    /// Add the new contribution to the account shown.
+    AddContribution,
+    /// Ask to remove a part of the account shown's contributions.
+    AskRemoveContribution(PolicyPart),
 }
 
 /// One recurring or one-time contribution, or an employer's, in words.
@@ -117,6 +259,12 @@ pub struct AccountsModel {
     removal: Option<PendingRemoval>,
     /// A problem with a draft, said beside it.
     problem: Option<String>,
+    /// Where the problem and the warnings are said.
+    place: Place,
+    /// The new contribution's draft, while its form is open.
+    contribution: Option<ContributionDraft>,
+    /// The part of the contributions waiting for the removal's confirmation.
+    removing: Option<PolicyPart>,
     /// The warnings the last change carried.
     warnings: Vec<String>,
     /// What to announce: what an action did, away from the focus.
@@ -245,6 +393,52 @@ impl AccountsModel {
         self.problem.as_deref()
     }
 
+    /// Where the problem and the warnings are said.
+    pub fn place(&self) -> Place {
+        self.place
+    }
+
+    /// The new contribution's draft, while its form is open.
+    pub fn new_contribution(&self) -> Option<&ContributionDraft> {
+        self.contribution.as_ref()
+    }
+
+    /// The part of the contributions waiting for the removal's confirmation.
+    pub fn removing(&self) -> Option<&PolicyPart> {
+        self.removing.as_ref()
+    }
+
+    /// The current scenario, as read.
+    fn scenario(&self, shell: &ShellModel) -> Option<&ScenarioItem> {
+        let reading = self.reading.as_ref()?;
+        reading.household.scenarios.iter().find(|s| Some(s.id.as_str()) == shell.scenario())
+    }
+
+    /// The current scenario's policy for account `id`: its contributions.
+    pub fn policy(&self, shell: &ShellModel, id: &str) -> Option<&AccountPolicyItem> {
+        self.scenario(shell)?.accounts.get(id)
+    }
+
+    /// The names a point in the plan is written with.
+    pub fn names(&self) -> Names {
+        Names::with_people(self.reading.as_ref().map(|r| people_names(&r.household)).unwrap_or_default())
+    }
+
+    /// A part of account `id`'s contributions in words: its name.
+    pub fn part_name(&self, shell: &ShellModel, id: &str, part: &PolicyPart) -> String {
+        let policy = self.policy(shell, id);
+        match part {
+            PolicyPart::Recurring(c) => policy
+                .and_then(|p| p.contributions.iter().find(|x| &x.id == c))
+                .map_or_else(|| c.clone(), |x| x.name.clone()),
+            PolicyPart::OneTime(c) => policy
+                .and_then(|p| p.one_time.iter().find(|x| &x.id == c))
+                .map_or_else(|| c.clone(), |x| x.name.clone()),
+            PolicyPart::Employer => tr("the employer's contributions").to_owned(),
+            PolicyPart::Tier(index) => trf("matching tier {n}", &[("n", &(index + 1).to_string())]),
+        }
+    }
+
     /// The warnings the last change carried, in words.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
@@ -314,18 +508,17 @@ impl AccountsModel {
 
     /// The contributions the current scenario makes to account `id`, in words; `None` with no scenario.
     pub fn contributions(&self, shell: &ShellModel, id: &str) -> Option<(String, Vec<ContributionLine>)> {
-        let reading = self.reading.as_ref()?;
-        let scenario = reading.household.scenarios.iter().find(|s| Some(s.id.as_str()) == shell.scenario())?;
-        let people = people_names(&reading.household);
-        let currency = reading.household.currency.as_str();
+        let scenario = self.scenario(shell)?;
+        let names = self.names();
+        let currency = self.currency();
         let mut lines = Vec::new();
         if let Some(policy) = scenario.accounts.get(id) {
             for c in &policy.contributions {
                 let amount = match &c.rule {
-                    ContributionRule::PercentOfEarnings { percent } => {
+                    ContributionRule::PercentOfEarnings { percent, .. } => {
                         trf("{percent} of earnings a year", &[("percent", &rate_trimmed(*percent, 1))])
                     }
-                    ContributionRule::FlatAmount { amount } => trf(
+                    ContributionRule::FlatAmount { amount, .. } => trf(
                         "{amount} a year, in today's money",
                         &[("amount", &money(currency, *amount, Style::NoMinor))],
                     ),
@@ -335,8 +528,8 @@ impl AccountsModel {
                     "{amount}, from {start} to {end}",
                     &[
                         ("amount", &amount),
-                        ("start", &boundary_text(&c.start, &people)),
-                        ("end", &boundary_text(&c.end, &people)),
+                        ("start", &boundary_words(&c.start, &names)),
+                        ("end", &boundary_words(&c.end, &names)),
                     ],
                 );
                 lines.push(ContributionLine { name: c.name.clone(), what });
@@ -346,7 +539,7 @@ impl AccountsModel {
                     "{amount} once, in today's money, at {date}",
                     &[
                         ("amount", &money(currency, c.amount, Style::NoMinor)),
-                        ("date", &boundary_text(&c.date, &people)),
+                        ("date", &boundary_words(&c.date, &names)),
                     ],
                 );
                 lines.push(ContributionLine { name: c.name.clone(), what });
@@ -391,6 +584,7 @@ impl AccountsModel {
                 if self.selected.as_deref() != Some(id.as_str()) {
                     self.selected = Some(id);
                     self.balance = None;
+                    self.contribution = None;
                     self.problem = None;
                     // The fields show the new account's values, not what was typed for the last one.
                     self.revision += 1;
@@ -419,16 +613,160 @@ impl AccountsModel {
             AccountsIntent::AskRemove(id) => self.ask_remove(&id),
             AccountsIntent::ConfirmRemove => self.confirm_remove(shell),
             AccountsIntent::CancelRemove => {
+                self.removing = None;
                 if self.removal.take().is_some() {
                     self.said.push(tr("Nothing was removed.").to_owned());
                 }
             }
+            AccountsIntent::SetContributions(policy) => {
+                let Some(account) = self.selected().cloned() else { return };
+                if self.policy(shell, &account.id) == Some(&policy) {
+                    return;
+                }
+                let done = trf("Changed the contributions to {account}.", &[("account", &account.name)]);
+                self.set_policy(shell, &account.id, &policy, &done);
+            }
+            AccountsIntent::OpenAddContribution(adding) => {
+                self.contribution = self.fresh_contribution(adding);
+                self.problem = None;
+            }
+            AccountsIntent::CloseAddContribution => {
+                self.contribution = None;
+                self.problem = None;
+            }
+            AccountsIntent::EditContribution(draft) => {
+                if self.contribution.as_ref().is_some_and(|old| old.adding() == draft.adding()) {
+                    self.contribution = Some(draft);
+                }
+            }
+            AccountsIntent::AddContribution => self.add_contribution(shell),
+            AccountsIntent::AskRemoveContribution(part) => self.ask_remove_contribution(shell, part),
         }
+    }
+
+    /// A draft for a new contribution to the account shown: a recurring one runs from the start of the plan to its
+    /// owner's retirement, and a one-time one is paid a year after the household's month.
+    fn fresh_contribution(&self, adding: Adding) -> Option<ContributionDraft> {
+        let account = self.selected()?;
+        Some(match adding {
+            Adding::Recurring => ContributionDraft::Recurring {
+                name: String::new(),
+                rule: RuleKind::Share,
+                value: None,
+                start: Boundary::PlanStart,
+                end: Boundary::AtRetirement(account.owner.clone()),
+            },
+            // A one-time contribution lands on a month: the plan's start moves each time balances are recorded.
+            Adding::OneTime => {
+                let as_of = self.reading.as_ref().map_or(Month { year: 2000, month: 1 }, |r| r.household.as_of);
+                let date = Boundary::Date(Month { year: as_of.year + 1, month: as_of.month });
+                ContributionDraft::OneTime { name: String::new(), amount: None, date }
+            }
+            Adding::Tier => ContributionDraft::Tier { employee_percent: None, match_percent: None },
+        })
+    }
+
+    /// Replaces the current scenario's policy for account `id` through `set_policy` (C2, C4); whether it was taken.
+    fn set_policy(&mut self, shell: &mut ShellModel, id: &str, policy: &AccountPolicyItem, done: &str) -> bool {
+        let (Some(household), Some(scenario)) =
+            (self.reading.as_ref().map(|r| r.household.id.clone()), shell.scenario().map(str::to_owned))
+        else {
+            return false;
+        };
+        let Ok(policy) = serde_json::to_value(policy) else { return false };
+        let request = SetPolicy { household: &household, scenario: &scenario, kind: PolicyKind::Account, id, policy };
+        let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), done);
+        self.took_at(outcome, Place::Contributions)
+    }
+
+    fn add_contribution(&mut self, shell: &mut ShellModel) {
+        let (Some(draft), Some(account)) = (self.contribution.clone(), self.selected().cloned()) else { return };
+        let Some(mut policy) = self.policy(shell, &account.id).cloned() else { return };
+        let done = match draft {
+            ContributionDraft::Recurring { name, rule, value, start, end } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return self.refuse_at(tr("Give the contribution a name.").to_owned(), Place::Contributions);
+                }
+                let Some(rule) = rule.rule(value) else {
+                    let why = match rule {
+                        RuleKind::Share => tr("Type the share of earnings to contribute."),
+                        _ => tr("Type the yearly amount to contribute."),
+                    };
+                    return self.refuse_at(why.to_owned(), Place::Contributions);
+                };
+                let id = new_id(&name, &taken(&policy));
+                let done =
+                    trf("Added the contribution {name} to {account}.", &[("name", &name), ("account", &account.name)]);
+                policy.contributions.push(ContributionItem { id, name, rule, start, end, rest: Map::new() });
+                done
+            }
+            ContributionDraft::OneTime { name, amount, date } => {
+                let name = name.trim().to_owned();
+                if name.is_empty() {
+                    return self.refuse_at(tr("Give the contribution a name.").to_owned(), Place::Contributions);
+                }
+                let Some(amount) = amount else {
+                    return self.refuse_at(tr("Type the amount to contribute.").to_owned(), Place::Contributions);
+                };
+                let id = new_id(&name, &taken(&policy));
+                let done =
+                    trf("Added the contribution {name} to {account}.", &[("name", &name), ("account", &account.name)]);
+                let growth = Growth::Inflation { floor: None, cap: None };
+                policy.one_time.push(OneTimeItem { id, name, amount, growth, date, rest: Map::new() });
+                done
+            }
+            ContributionDraft::Tier { employee_percent, match_percent } => {
+                let (Some(employee_percent), Some(match_percent)) = (employee_percent, match_percent) else {
+                    return self
+                        .refuse_at(tr("Type both shares of the matching tier.").to_owned(), Place::Contributions);
+                };
+                let employer = policy.employer.get_or_insert(EmployerItem {
+                    fixed_percent: 0.0,
+                    tiers: Vec::new(),
+                    rest: Map::new(),
+                });
+                employer.tiers.push(MatchTierItem { employee_percent, match_percent });
+                trf("Added a matching tier to {account}.", &[("account", &account.name)])
+            }
+        };
+        if self.set_policy(shell, &account.id, &policy, &done) {
+            self.contribution = None;
+        }
+    }
+
+    /// Asks before a part of the account shown's contributions is removed (C5). Nothing else refers to a
+    /// contribution, so the question says that nothing else changes.
+    fn ask_remove_contribution(&mut self, shell: &ShellModel, part: PolicyPart) {
+        let Some(account) = self.selected().cloned() else { return };
+        if self.policy(shell, &account.id).is_none_or(|p| without(p, &part).is_none()) {
+            return;
+        }
+        let name = self.part_name(shell, &account.id, &part);
+        let scenarios = self.reading.as_ref().map(|r| scenario_names(&r.household)).unwrap_or_default();
+        let mut removal = PendingRemoval::of(SET_POLICY, &account.id, &name, &[], &[], &scenarios);
+        // Only the current scenario's contributions change: the question says which, since the others keep theirs.
+        let scenario = self.scenario(shell).map_or_else(String::new, |s| s.name.clone());
+        removal.changes = vec![trf(
+            "Only {scenario} changes: the other scenarios keep their contributions.",
+            &[("scenario", &scenario)],
+        )];
+        self.asked += 1;
+        removal.serial = self.asked;
+        self.removal = Some(removal);
+        self.removing = Some(part);
+        self.problem = None;
     }
 
     /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
     /// fields show the values in force.
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+        self.took_at(outcome, Place::Accounts)
+    }
+
+    /// [`Self::took`], said at `place`.
+    fn took_at(&mut self, outcome: Result<Outcome, String>, place: Place) -> bool {
+        self.place = place;
         match outcome {
             Ok(outcome) => {
                 let context = super::common::warning_context(self.reading.as_ref());
@@ -451,6 +789,12 @@ impl AccountsModel {
     /// Shows why a draft or a removal was not sent, and announces it, since nothing else does: the shell toasts only a
     /// refusal of an operation it was sent (rule 21).
     fn refuse(&mut self, why: String) {
+        self.refuse_at(why, Place::Accounts);
+    }
+
+    /// [`Self::refuse`], said at `place`.
+    fn refuse_at(&mut self, why: String, place: Place) {
+        self.place = place;
         self.said.push(why.clone());
         self.problem = Some(why);
     }
@@ -552,6 +896,8 @@ impl AccountsModel {
                 self.asked += 1;
                 removal.serial = self.asked;
                 self.removal = Some(removal);
+                // An account's removal: no part of the contributions waits for it.
+                self.removing = None;
                 self.problem = None;
             }
             Err(error) => {
@@ -564,6 +910,13 @@ impl AccountsModel {
     }
 
     fn confirm_remove(&mut self, shell: &mut ShellModel) {
+        if self.removal.as_ref().is_some_and(|r| r.op == SET_POLICY) {
+            let (Some(removal), Some(part)) = (self.removal.take(), self.removing.take()) else { return };
+            let Some(policy) = self.policy(shell, &removal.id).and_then(|p| without(p, &part)) else { return };
+            let done = trf("Removed {name}.", &[("name", &removal.name)]);
+            self.set_policy(shell, &removal.id, &policy, &done);
+            return;
+        }
         let (Some(removal), Some(household)) =
             (self.removal.take(), self.reading.as_ref().map(|r| r.household.id.clone()))
         else {
@@ -576,4 +929,35 @@ impl AccountsModel {
             self.selected = None;
         }
     }
+}
+
+/// The ids a policy's contributions have taken.
+fn taken(policy: &AccountPolicyItem) -> Vec<&str> {
+    policy.contributions.iter().map(|c| c.id.as_str()).chain(policy.one_time.iter().map(|c| c.id.as_str())).collect()
+}
+
+/// `policy` without `part`; `None` when it has no such part.
+fn without(policy: &AccountPolicyItem, part: &PolicyPart) -> Option<AccountPolicyItem> {
+    let mut next = policy.clone();
+    match part {
+        PolicyPart::Recurring(id) => {
+            let at = next.contributions.iter().position(|c| &c.id == id)?;
+            next.contributions.remove(at);
+        }
+        PolicyPart::OneTime(id) => {
+            let at = next.one_time.iter().position(|c| &c.id == id)?;
+            next.one_time.remove(at);
+        }
+        PolicyPart::Employer => {
+            next.employer.take()?;
+        }
+        PolicyPart::Tier(index) => {
+            let tiers = &mut next.employer.as_mut()?.tiers;
+            if *index >= tiers.len() {
+                return None;
+            }
+            tiers.remove(*index);
+        }
+    }
+    Some(next)
 }

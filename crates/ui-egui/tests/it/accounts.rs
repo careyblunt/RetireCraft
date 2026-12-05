@@ -12,9 +12,11 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, households, sample};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
-use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
+use retirecraft_ui::screens::accounts::{
+    AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft, Place, PolicyPart, RuleKind,
+};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
-use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
+use retirecraft_ui::screens::data::{AccountPolicyItem, ContributionRule, HouseholdResult, Kinds};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
@@ -226,13 +228,19 @@ fn in_the_what_if_mode_an_edit_the_copy_refuses_is_not_held_and_not_announced_as
 
 /// The shell over the UK household, showing `view`, in a window drawn for a few frames.
 pub fn window(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
-    let (dir, mut model) = uk_shell()?;
+    let (dir, model) = uk_shell()?;
+    let (fixture, shell) = window_over(model, view);
+    Ok((dir, fixture, shell))
+}
+
+/// `model`, showing `view`, in a window drawn for a few frames.
+fn window_over(mut model: ShellModel, view: View) -> (Fixture, Rc<RefCell<Shell>>) {
     model.apply(Intent::Show(view));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
-    Ok((dir, fixture, shell))
+    (fixture, shell)
 }
 
 pub fn focused_name(fixture: &Fixture) -> String {
@@ -441,5 +449,274 @@ fn a_share_of_earnings_is_written_with_the_regions_decimal_separator() -> Got<()
         assert!(texts.iter().any(|t| t.contains(share)), "{share} is written with a comma: {texts:?}");
     }
     assert!(texts.iter().all(|t| !t.contains("5.5") && !t.contains("4.5")), "and never with a point: {texts:?}");
+    Ok(())
+}
+
+/// The screen's model over `shell`, showing the workplace pension: the account the sample's scenarios contribute to.
+fn on_pension(shell: &mut ShellModel) -> Got<(AccountsModel, String)> {
+    let mut model = screen(shell);
+    let id = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").map(|a| a.id.clone()).ok_or("a pension")?;
+    model.apply(shell, AccountsIntent::Select(id.clone()));
+    Ok((model, id))
+}
+
+fn policy(model: &AccountsModel, shell: &ShellModel, id: &str) -> Got<AccountPolicyItem> {
+    Ok(model.policy(shell, id).cloned().ok_or("the scenario has a policy for the account")?)
+}
+
+#[test]
+fn a_changed_share_of_earnings_goes_through_set_policy_into_the_current_scenario_only() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?;
+    let mut next = before.clone();
+    let first = next.contributions.first_mut().ok_or("the pension has a contribution")?;
+    let ContributionRule::PercentOfEarnings { percent, .. } = &mut first.rule else { return Err("a share".into()) };
+    let was = *percent;
+    *percent = was + 0.02;
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::SetContributions(next));
+    assert_eq!(model.problem(), None);
+    model.refresh(&shell);
+    let after = policy(&model, &shell, &id)?;
+    let share = |p: &AccountPolicyItem| match p.contributions.first().map(|c| &c.rule) {
+        Some(ContributionRule::PercentOfEarnings { percent, .. }) => Some(*percent),
+        _ => None,
+    };
+    assert!(share(&after) > share(&before), "the share rose: {after:?}");
+    assert_eq!(after.rest, before.rest, "what the screen does not show is kept");
+    assert!(shell.unsaved(), "the change waits to be saved");
+    assert!(!model.take_said().is_empty(), "the change is announced");
+    // The other scenario keeps its own.
+    let other =
+        model.reading().and_then(|r| r.household.scenarios.iter().find(|s| Some(s.id.as_str()) != shell.scenario()));
+    let other = other.and_then(|s| s.accounts.get(&id)).ok_or("another scenario with the pension")?;
+    assert_eq!(share(other), Some(was), "another scenario is untouched");
+    Ok(())
+}
+
+#[test]
+fn adding_a_contribution_adds_it_and_without_a_name_it_is_refused_beside_the_contributions() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?.contributions.len();
+    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::Recurring));
+    let Some(ContributionDraft::Recurring { start, end, .. }) = model.new_contribution().cloned() else {
+        return Err("the form opens with a recurring draft".into());
+    };
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::AddContribution);
+    assert!(model.problem().is_some() && model.place() == Place::Contributions, "said beside the contributions");
+    assert!(!model.take_said().is_empty(), "and announced");
+    assert!(!shell.unsaved(), "nothing changed");
+
+    let draft = ContributionDraft::Recurring {
+        name: "Top-up".to_owned(),
+        rule: RuleKind::Amount,
+        value: Some(1_200.0),
+        start,
+        end,
+    };
+    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
+    model.apply(&mut shell, AccountsIntent::AddContribution);
+    assert_eq!(model.problem(), None);
+    assert!(model.new_contribution().is_none(), "the form closes");
+    model.refresh(&shell);
+    let after = policy(&model, &shell, &id)?;
+    assert!(after.contributions.len() > before && after.contributions.iter().any(|c| c.name == "Top-up"));
+    let (_, lines) = model.contributions(&shell, &id).ok_or("a scenario")?;
+    assert!(lines.iter().any(|l| l.name == "Top-up"), "it is shown in words");
+    Ok(())
+}
+
+#[test]
+fn a_contribution_the_operation_refuses_is_said_beside_the_contributions_and_changes_nothing() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?;
+    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::Tier));
+    // A tier must cover some of the earnings: the household's checks refuse one that covers none.
+    let draft = ContributionDraft::Tier { employee_percent: Some(0.0), match_percent: Some(0.5) };
+    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
+    shell.take_toasts();
+    model.apply(&mut shell, AccountsIntent::AddContribution);
+    assert!(model.problem().is_some() && model.place() == Place::Contributions, "said beside the contributions");
+    assert_eq!(shell.take_toasts().len(), 1, "and toasted by the shell");
+    assert!(model.new_contribution().is_some(), "the draft stays to be put right");
+    model.refresh(&shell);
+    assert_eq!(policy(&model, &shell, &id)?, before, "nothing changed");
+    assert!(!shell.unsaved());
+    Ok(())
+}
+
+#[test]
+fn removing_a_contribution_asks_first_and_only_the_confirm_removes_it() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?;
+    let first = before.contributions.first().map(|c| c.id.clone()).ok_or("a contribution")?;
+    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Recurring(first.clone())));
+    assert!(model.removal().is_some(), "the question is asked");
+    model.refresh(&shell);
+    assert_eq!(policy(&model, &shell, &id)?, before, "asking removed nothing");
+    model.apply(&mut shell, AccountsIntent::CancelRemove);
+    assert!(model.removal().is_none() && model.removing().is_none());
+    assert!(!shell.unsaved(), "Keep it keeps it");
+
+    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Recurring(first.clone())));
+    model.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    model.refresh(&shell);
+    let after = policy(&model, &shell, &id)?;
+    assert!(!after.contributions.iter().any(|c| c.id == first), "the confirm removes it");
+    assert_eq!(after.employer, before.employer, "and nothing else");
+    assert!(model.accounts().iter().any(|a| a.id == id), "the account stays");
+    Ok(())
+}
+
+#[test]
+fn in_the_what_if_mode_a_contribution_change_is_held_and_never_saved() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    shell.apply(Intent::SetWhatIf(true));
+    let (mut model, id) = on_pension(&mut shell)?;
+    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Employer));
+    model.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    assert_eq!(shell.what_if_edits().len(), 1, "the edit is held");
+    assert!(!shell.unsaved());
+    model.refresh(&shell);
+    assert!(policy(&model, &shell, &id)?.employer.is_none(), "the screen shows the held edit");
+    shell.apply(Intent::SetWhatIf(false));
+    model.refresh(&shell);
+    assert!(policy(&model, &shell, &id)?.employer.is_some(), "leaving the mode drops it");
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_opens_the_contribution_form_and_cancel_gives_the_focus_back() {
+    let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
+    add_form_takes_the_focus(&mut window, "Add a contribution", "Name");
+    assert!(window.by_label("Add the contribution").is_some(), "Enter opens the form");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add the contribution").is_none(), "Cancel closes the form");
+    assert!(focused_name(&window).starts_with("Add a contribution"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn the_contribution_removal_question_gives_the_focus_back_to_its_remove_button() {
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    let reached = tab_to(&mut window, "Remove the employer's contributions");
+    let remove = focused_name(&window);
+    assert!(remove.starts_with("Remove the employer's contributions"), "Tab reaches it: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Escape keeps it");
+    assert_eq!(focused_name(&window), remove, "the focus goes back to the button that asked");
+    assert!(!shell.borrow().model.unsaved(), "nothing was removed");
+}
+
+/// The pension's policy in the current scenario, as `get_household` gives it: the stored JSON, not the screen's mirror.
+fn raw_policy(shell: &ShellModel, id: &str) -> Got<Value> {
+    let got = call(shell.session(), households::GET_HOUSEHOLD, json!({ "household": UK }))?;
+    let scenario = shell.scenario().ok_or("a current scenario")?;
+    let scenarios = got.pointer("/household/scenarios").and_then(Value::as_array).ok_or("scenarios")?;
+    let found = scenarios.iter().find(|s| s.get("id") == Some(&json!(scenario))).ok_or("the current scenario")?;
+    Ok(found.get("accounts").and_then(|a| a.get(id)).cloned().ok_or("the account's policy")?)
+}
+
+/// Gives the pension, in the current scenario, a policy with every shape a contribution can take: a share with a
+/// yearly step-up, an amount with a fixed rise, the rules' maximum, a one-time amount with a fixed rise at an age, two
+/// matching tiers and the pack's access method. Set through `set_policy` itself, as the CLI would.
+fn full_policy(shell: &ShellModel, id: &str) -> Got<Value> {
+    let policy = json!({
+        "contributions": [
+            {"id": "ellis-saving", "name": "Ellis contribution",
+             "rule": {"PercentOfEarnings": {"percent": 0.08, "step_up": {"points_per_year": 0.01, "cap": 0.12}}},
+             "start": "PlanStart", "end": {"AtRetirement": "ellis"}},
+            {"id": "top-up", "name": "Top-up",
+             "rule": {"FlatAmount": {"amount": 1200.0, "growth": {"Fixed": 0.02}}},
+             "start": "PlanStart", "end": {"AtAge": [{"Person": "ellis"}, 60]}},
+            {"id": "most", "name": "The most allowed", "rule": "PackMaximum",
+             "start": "PlanStart", "end": {"AtRetirement": "ellis"}}
+        ],
+        "one_time": [
+            {"id": "bonus", "name": "Bonus", "amount": 5000.0, "growth": {"Fixed": 0.03},
+             "date": {"AtAge": [{"Person": "ellis"}, 58]}}
+        ],
+        "employer": {"fixed_percent": 0.04, "tiers": [
+            {"employee_percent": 0.03, "match_percent": 1.0},
+            {"employee_percent": 0.02, "match_percent": 0.5}
+        ]},
+        "pack": {"access_method": "drawdown"}
+    });
+    let scenario = shell.scenario().ok_or("a current scenario")?;
+    let request = json!({"household": UK, "scenario": scenario, "kind": "account", "id": id, "policy": policy});
+    call(shell.session(), "set_policy", request)?;
+    raw_policy(shell, id)
+}
+
+#[test]
+fn a_change_through_the_screen_keeps_every_other_part_of_the_stored_policy() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let id = "ellis-dc";
+    let before = full_policy(&shell, id)?;
+    let mut model = screen(&shell);
+    model.apply(&mut shell, AccountsIntent::Select(id.to_owned()));
+    let mut next = policy(&model, &shell, id)?;
+    next.employer.as_mut().ok_or("an employer")?.fixed_percent = 0.05;
+    model.apply(&mut shell, AccountsIntent::SetContributions(next));
+    assert_eq!(model.problem(), None);
+    let after = raw_policy(&shell, id)?;
+    let mut expected = before.clone();
+    expected["employer"]["fixed_percent"] = json!(0.05);
+    assert_ne!(after, before, "the one value changed");
+    assert_eq!(after, expected, "and nothing else did");
+    Ok(())
+}
+
+#[test]
+fn a_share_typed_into_a_contribution_with_a_step_up_keeps_the_step_up() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let before = full_policy(&shell, "ellis-dc")?;
+    let (mut window, shell) = window_over(shell, View::Accounts);
+    let reached = tab_to(&mut window, "Share of earnings");
+    assert!(focused_name(&window).starts_with("Share of earnings"), "Tab reaches the share: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("10").key(Key::Enter, Modifiers::NONE).idle(4);
+    let after = raw_policy(&shell.borrow().model, "ellis-dc")?;
+    let rule = |p: &Value| p["contributions"][0]["rule"]["PercentOfEarnings"].clone();
+    assert!(rule(&after)["percent"].as_f64() > rule(&before)["percent"].as_f64(), "the share changed: {after}");
+    assert_eq!(rule(&after)["step_up"], rule(&before)["step_up"], "and its step-up is kept");
+    Ok(())
+}
+
+#[test]
+fn a_kind_switch_held_in_one_scenario_is_dropped_when_the_scenario_changes() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    // The pension's own facts have a field whose name also starts with "Amount": Tab on to the contribution's.
+    let mut reached = Vec::new();
+    for _ in 0..5 {
+        reached.extend(tab_to(&mut window, "Amount"));
+        if focused_name(&window) == "Amount" {
+            break;
+        }
+    }
+    assert_eq!(focused_name(&window), "Amount", "Tab reaches the amount's kind: {reached:?}");
+    // Open the list, move to the next kind (a yearly amount) and pick it: the switch is held until it is typed.
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let amount = "Yearly amount, in today's money";
+    assert!(window.by_label(amount).is_some(), "the switch is held, waiting for the amount");
+    let other = {
+        let model = &shell.borrow().model;
+        let reading = retirecraft_ui::screens::common::read_household(model)?;
+        let current = model.scenario().map(str::to_owned);
+        reading.household.scenarios.iter().map(|s| s.id.clone()).find(|s| Some(s) != current.as_ref())
+    };
+    shell.borrow_mut().model.apply(Intent::SelectScenario(other.ok_or("another scenario")?));
+    window.idle(4);
+    assert!(window.by_label(amount).is_none(), "the other scenario does not show the held switch");
+    assert!(window.by_label("Share of earnings").is_some(), "it shows its own share");
     Ok(())
 }

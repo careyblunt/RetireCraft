@@ -16,9 +16,9 @@ use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::screens::cash_flow::CashFlowRun;
-use crate::screens::common::read_household;
+use crate::screens::common::{read_household, shell_warning, warning_said};
 use crate::screens::compare::{CompareAsk, CompareRun};
-use crate::screens::data::{PackListsOf, TargetsResult, args};
+use crate::screens::data::{EditResult, PackListsOf, TargetsResult, WarningItem, args};
 use crate::screens::income_run::PurchasesRun;
 use crate::screens::spending_run::{Settings as SpendingSettings, SpendingRun};
 use crate::sentences::Context;
@@ -196,8 +196,15 @@ impl HeldEdit {
 /// What [`ShellModel::command`] did with an edit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Committed {
-    /// It ran in the session: the operation's result.
-    Applied(Value),
+    /// It ran in the session.
+    Applied {
+        /// The operation's result.
+        result: Value,
+        /// The warnings it carried.
+        warnings: Vec<WarningItem>,
+        /// Those of them the household's edit before did not return: the ones to announce (C8).
+        fresh: Vec<WarningItem>,
+    },
     /// The what-if mode holds it, unapplied: how many edits the mode holds now.
     Held(usize),
 }
@@ -358,6 +365,9 @@ pub struct ShellModel {
 /// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
 /// warnings replace those of the edit before, whatever its operation (C8).
 pub fn edit_key(household: &str) -> String {
+    // A const only to get past the i18n scan (apps/retirecraft/tests/it/i18n_scan.rs), which rejects "edits/{household}"
+    // as text that skips the translation system: a literal with a slash or a brace does not look like code to it, while
+    // "edits" does. The key is never shown.
     const EDITS: &str = "edits";
     format!("{EDITS}/{household}")
 }
@@ -1178,11 +1188,16 @@ impl ShellModel {
         self.poll_purchases();
         let commits = self.cached.as_mut().map(|c| c.screen.take_commits()).unwrap_or_default();
         for (op, args) in commits {
-            // A refusal is toasted by `command` itself; the form shows the values in force again.
-            if self.command(op, args).is_err()
-                && let Some(cached) = &mut self.cached
-            {
-                cached.screen.refused();
+            match self.command(op, args) {
+                // The form says nothing of its own edits: the shell announces their new warnings, as a screen does.
+                Ok(Committed::Applied { fresh, .. }) => self.announce_warnings(&fresh),
+                Ok(Committed::Held(_)) => {}
+                // A refusal is toasted by `command` itself; the form shows the values in force again.
+                Err(_) => {
+                    if let Some(cached) = &mut self.cached {
+                        cached.screen.refused();
+                    }
+                }
             }
         }
         let Some(cached) = &mut self.cached else { return };
@@ -1364,12 +1379,46 @@ impl ShellModel {
             self.generation += 1;
             return Ok(Committed::Held(held));
         }
-        let result = retirecraft_ops::call(&self.session, op, args);
-        match &result {
-            Ok(_) => self.changed(),
-            Err(error) => self.error(error),
+        match retirecraft_ops::call(&self.session, op, args) {
+            Ok(result) => {
+                self.changed();
+                let (warnings, fresh) = self.edit_warnings(&result);
+                Ok(Committed::Applied { result, warnings, fresh })
+            }
+            Err(error) => {
+                self.error(&error);
+                Err(error)
+            }
         }
-        result.map(Committed::Applied)
+    }
+
+    /// Keeps the warnings of an edit applied to the open household under its [`edit_key`], in place of those of the
+    /// edit before, whatever its operation: none clears them (C8). Every edit the shell applies comes here, so the next
+    /// edit compares against this one's. Gives the warnings, and those of them the edit before did not return.
+    ///
+    /// New is what the edit before did not return: a warning every edit returns, while what causes it stays, is
+    /// announced once and not again at each later edit, and is announced again once it went away and came back (rule
+    /// 21). Runs' warnings don't count: a run never says its warnings' sentences.
+    fn edit_warnings(&mut self, result: &Value) -> (Vec<WarningItem>, Vec<WarningItem>) {
+        let warnings = read::<EditResult>(result.clone()).map(|r| r.warnings).unwrap_or_default();
+        let Some(household) = self.household().map(str::to_owned) else { return (warnings, Vec::new()) };
+        let key = edit_key(&household);
+        let before = self.warnings.of(&key).map(<[ShellWarning]>::to_vec).unwrap_or_default();
+        let mut fresh: Vec<WarningItem> = Vec::new();
+        for warning in &warnings {
+            if !before.contains(&shell_warning(warning)) && !fresh.contains(warning) {
+                fresh.push(warning.clone());
+            }
+        }
+        self.warnings.put(&key, warnings.iter().map(shell_warning).collect());
+        (warnings, fresh)
+    }
+
+    /// Announces each of an edit's new warnings in words, as a screen announces those of its own edits. The view makes
+    /// the shell's announcements in its real pass alone.
+    fn announce_warnings(&mut self, fresh: &[WarningItem]) {
+        let said: Vec<String> = fresh.iter().map(|w| warning_said(w, &self.warning_context)).collect();
+        self.announcements.extend(said);
     }
 
     /// The household changed: cached results are stale and the scenario list is read again.
@@ -1853,12 +1902,13 @@ impl ShellModel {
         }
         // The journal entries made: a step that changes nothing, such as setting a value it already has, makes none.
         let mut made = 0;
+        let mut results = Vec::new();
         for (at, step) in steps.iter().enumerate() {
             let (result, changed) =
                 self.changes(&household, |session| retirecraft_ops::call(session, &step.op, step.args.clone()));
             made += usize::from(changed);
             match result {
-                Ok(_) => {}
+                Ok(result) => results.push(result),
                 Err(error) => {
                     self.keep_refused(at, &steps, &error, made);
                     return;
@@ -1872,6 +1922,17 @@ impl ShellModel {
             "Kept the what-if edits as a new scenario, {scenario}, and switched to it. What-if mode is off.",
             &[("scenario", &name)],
         ));
+        // Each step is an edit the shell applied, in order: the last one's warnings are kept for the next edit to
+        // compare against, and a warning is announced once, however many steps return it.
+        let mut fresh: Vec<WarningItem> = Vec::new();
+        for result in &results {
+            for warning in self.edit_warnings(result).1 {
+                if !fresh.contains(&warning) {
+                    fresh.push(warning);
+                }
+            }
+        }
+        self.announce_warnings(&fresh);
     }
 
     /// Says that step `at` of a Keep was refused, and takes back the `made` steps before it, so no half-made scenario

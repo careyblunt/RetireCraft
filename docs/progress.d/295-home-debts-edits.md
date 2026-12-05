@@ -1,0 +1,1 @@
+- Home and debts: change a property's owners, growth and cost basis, give a new property its growth and cost basis, and change a debt's owners and rate steps: add, change and remove steps (removal asks first), and set a rate on a debt with none (#295).
