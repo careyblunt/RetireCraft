@@ -7,11 +7,13 @@ use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, RegionGuard, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
+use craft::i18n::Region;
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_money::Style;
 use retirecraft_ui::format::money;
+use retirecraft_ui::i18n::set_region;
 use retirecraft_ui::screens::data::{Boundary, ConversionData, DrawdownData, PhaseStartData};
 use retirecraft_ui::screens::withdrawals::{
     ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel,
@@ -418,5 +420,35 @@ fn a_money_field_shows_the_region_s_money_and_stores_each_typed_form_alike() -> 
     assert_eq!(floors(&shell), before);
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("takes an amount of money")), "the field says why: {texts:?}");
+    Ok(())
+}
+
+/// A money field written for one region is written again for the next when the region changes, so what is edited in it
+/// is read with the marks it shows: "£10,000" kept on into de-DE and edited would read as ten pounds (#305).
+#[test]
+fn a_money_field_follows_a_change_of_region() -> Got<()> {
+    let _region = RegionGuard::set("en-GB");
+    let (_dir, mut window, shell) = window()?;
+    let (name, _) = floor_fields(&window)
+        .into_iter()
+        .find(|(_, value)| *value == money("GBP", 10_000.0, Style::NoMinor))
+        .ok_or("a field keeps £10,000")?;
+    set_region(&Region::from_setting("de-DE"));
+    window.idle(3);
+    let shown = floor_fields(&window).into_iter().find(|(n, _)| *n == name).map(|(_, value)| value);
+    assert_eq!(shown, Some(money("GBP", 10_000.0, Style::NoMinor)), "the field shows the new region's form");
+
+    let reached = tab_to(&mut window, &name);
+    assert!(focused_name(&window).starts_with(&name), "Tab reaches it: {reached:?}");
+    // An edit of the text shown: its first digit, 1, becomes 2.
+    window
+        .key(Key::Home, Modifiers::NONE)
+        .key(Key::Delete, Modifiers::NONE)
+        .type_text("2")
+        .key(Key::Enter, Modifiers::NONE)
+        .idle(4);
+    assert!(floors(&shell).contains(&20_000.0), "the edit is read in the new region: {:?}", floors(&shell));
+    let shown = floor_fields(&window).into_iter().find(|(n, _)| *n == name).map(|(_, value)| value);
+    assert_eq!(shown, Some(money("GBP", 20_000.0, Style::NoMinor)));
     Ok(())
 }

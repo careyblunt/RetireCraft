@@ -9,9 +9,10 @@ use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, money_typed, rate};
-use crate::i18n::{tr, tr_text, trf, trn};
+use crate::i18n::{region, tr, tr_text, trf, trn};
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
+use craft::i18n::Region;
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
@@ -56,6 +57,10 @@ pub struct Buffers {
     alerts: BTreeMap<String, String>,
     /// The view model's revision the buffers were filled under.
     seen: u64,
+    /// The keys of the money fields, whose text is written for a region.
+    money: BTreeSet<String>,
+    /// The region the money fields' text was written for.
+    region: Option<Region>,
 }
 
 impl Buffers {
@@ -78,6 +83,18 @@ impl Buffers {
         self.texts.retain(|key, _| !under(key));
         self.dates.retain(|key, _| !under(key));
         self.alerts.retain(|key, _| !under(key));
+    }
+
+    /// Drops what the money fields hold when the region in use is no longer the one their text was written for, so a
+    /// field never shows one region's money and reads it with another's marks (`£10,001` read in de-DE as 10.001).
+    fn follow_region(&mut self, now: &Region) {
+        if self.region.as_ref() != Some(now) {
+            for key in std::mem::take(&mut self.money) {
+                self.texts.remove(&key);
+                self.alerts.remove(&key);
+            }
+            self.region = Some(now.clone());
+        }
     }
 
     /// Puts the readout of the chart under `key` on period `index`: for a screen whose own state picks the period, such
@@ -228,9 +245,12 @@ pub fn number_field_at(
     buffers: &mut Buffers,
     input: NumberInput<'_>,
 ) -> (Option<Option<f64>>, Option<Id>) {
-    if let Number::Money(currency) = input.kind {
-        return money_field_at(ui, buffers, input, currency);
-    }
+    // The unit after the number, and whether it takes whole numbers only; money has a field of its own.
+    let (unit, whole) = match input.kind {
+        Number::Money(currency) => return money_field_at(ui, buffers, input, currency),
+        Number::Percent => (Some(tr("%")), false),
+        Number::Whole(unit) => (unit, true),
+    };
     let NumberInput { label, key, current, kind, min, max, help, required } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
@@ -239,19 +259,11 @@ pub fn number_field_at(
     let alert = buffers.alerts.get(key).cloned();
     let field = labelled(label, alert.as_ref(), help);
     let out = field.show(ui, |ui, _| {
-        let mut number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high);
-        number = match kind {
-            Number::Money(currency) => number.unit(currency.to_owned()),
-            Number::Percent => number.unit(tr("%")),
-            Number::Whole(unit) => {
-                let number = number.whole_only(true);
-                match unit {
-                    Some(unit) => number.unit(unit.to_owned()),
-                    None => number,
-                }
-            }
-        };
-        number.show(ui)
+        let number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high).whole_only(whole);
+        match unit {
+            Some(unit) => number.unit(unit.to_owned()).show(ui),
+            None => number.show(ui),
+        }
     });
     let Some(out) = out.inner else { return (None, None) };
     let id = Some(out.edit.response.id);
@@ -301,6 +313,8 @@ fn money_field_at(
     currency: &str,
 ) -> (Option<Option<f64>>, Option<Id>) {
     let NumberInput { label, key, current, min, max, help, required, .. } = input;
+    buffers.follow_region(&region());
+    buffers.money.insert(key.to_owned());
     let written = |amount: Option<f64>| amount.map(|v| money(currency, v, Style::Entry)).unwrap_or_default();
     let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| written(current));
     let alert = buffers.alerts.get(key).cloned();
