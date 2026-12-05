@@ -6,8 +6,8 @@
 //! change, and the crate can move to craft-libs as `craft-money`.
 //!
 //! Amounts are `f64`, as everywhere in RetireCraft. Rounding to the currency's minor unit (or to
-//! whole units) happens once, in [`Money::format`] (P8). Reading text back goes through
-//! [`craft::i18n::Format::parse`], so it accepts what people type and paste.
+//! whole units) happens once, in [`Money::format`] for what is shown, and in [`Money::entry`] for what is typed
+//! (P8). Reading text back goes through [`craft::i18n::Format::parse`], so it accepts what people type and paste.
 //!
 //! The decimal and grouping marks a system sets (`Region::decimal`, `Region::grouping`) apply to
 //! plain numbers in `craft-i18n`; money follows the number locale's CLDR patterns, which is what

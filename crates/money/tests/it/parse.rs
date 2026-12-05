@@ -112,3 +112,28 @@ fn a_currency_mark_inside_the_number_is_refused() {
     assert_eq!(Money::parse("12$50", Currency::USD, &region), Err(MoneyError::Currency));
     assert_eq!(Money::parse("5USD0", Currency::USD, &region), Err(MoneyError::Currency));
 }
+
+/// What a person types into a money field is one amount with or without the symbol, the grouping and the minor
+/// units written out, and a fraction of the minor unit is rounded away, once, at entry (P8).
+#[test]
+fn every_form_typed_into_a_field_is_the_same_amount() {
+    let region = Region::from_tag("en-GB");
+    let entry = |typed: &str| Money::entry(typed, Currency::GBP, &region);
+    let want = entry("12500").unwrap();
+    for typed in ["\u{a3}12,500", "12,500", "12500.00", "GBP 12,500", " \u{a3}12500 ", "12,500.004", "12499.995"] {
+        assert_eq!(entry(typed), Ok(want), "{typed:?}");
+    }
+    assert!(entry("\u{a3}12,500.01").unwrap() > want, "a minor unit is kept");
+    assert_eq!(entry("-0.005"), entry("-0.01"), "a half rounds away from zero");
+    let yen = Region::from_tag("ja-JP");
+    assert_eq!(Money::entry("1,234.5", Currency::JPY, &yen), Money::entry("1235", Currency::JPY, &yen), "to whole yen");
+}
+
+/// What is no amount is refused when typed into a field, never read as a zero.
+#[test]
+fn a_field_refuses_what_is_no_amount() {
+    let region = Region::from_tag("en-GB");
+    for typed in ["", "twelve", "\u{a3}", "12\u{a3}500", "\u{20ac}5", "$5", "1.2.3", "\u{a3}\u{a3}5"] {
+        assert!(Money::entry(typed, Currency::GBP, &region).is_err(), "{typed:?} was read");
+    }
+}

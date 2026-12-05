@@ -18,6 +18,9 @@ pub enum Style {
     /// Short, for chart axes: `$1.2M`, in the compact form CLDR gives the region, or the `Full` text
     /// when that is shorter.
     Compact,
+    /// As a field shows an amount to edit: the currency's minor units when the amount has any, else whole units
+    /// (`£10,000`, `£10,000.50`), so what is typed back reads as the amount it shows.
+    Entry,
 }
 
 /// Writing and reading money amounts. It holds no state: the functions are the API.
@@ -53,6 +56,13 @@ impl Money {
         match style {
             Style::Full => writer.plain(value, digits),
             Style::NoMinor => writer.plain(value, 0),
+            Style::Entry => {
+                let mut whole = value.clone();
+                round_half_away(&mut whole, 0);
+                let mut minor = value.clone();
+                round_half_away(&mut minor, -i16::from(digits));
+                if to_f64(&whole) == to_f64(&minor) { writer.plain(value, 0) } else { writer.plain(value, digits) }
+            }
             Style::Compact => {
                 let compact = writer.compact(value.clone())?;
                 let full = writer.plain(value, digits)?;
@@ -82,6 +92,20 @@ impl Money {
         let stripped = strip_currency(inner, currency, region)?;
         let value = Format::new(region, Digits::Locale).parse(&stripped)?;
         Ok(if negative { -value.abs() } else { value })
+    }
+
+    /// The amount typed into a field: what [`Money::parse`] reads, rounded once, here, to the currency's minor unit,
+    /// half away from zero (P8), so `£12,500`, `12,500`, `12500` and `12500.00` are the same amount.
+    ///
+    /// # Errors
+    ///
+    /// As [`Money::parse`]: an error for anything that is not an amount in this currency and region, never a zero.
+    pub fn entry(text: &str, currency: Currency, region: &Region) -> Result<f64, MoneyError> {
+        let amount = Money::parse(text, currency, region)?;
+        let mut value = Decimal::try_from_f64(amount, FloatPrecision::RoundTrip).map_err(|_| MoneyError::NotFinite)?;
+        round_half_away(&mut value, -i16::from(currency.minor_digits()));
+        let rounded = to_f64(&value);
+        Ok(if value.sign == Sign::Negative { -rounded } else { rounded })
     }
 }
 
