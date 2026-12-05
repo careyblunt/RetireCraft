@@ -34,10 +34,14 @@ pub fn screen_title(ui: &mut Ui, text: impl Into<Label>) -> Response {
 
 fn shown(ui: &mut Ui, text: impl Into<Label>, role: TypeRole, level: usize) -> Response {
     let response = Text::new(text).role(role).show(ui);
-    // AccessKit's level is zero-based (its Windows adapter adds one for UI Automation), so outline level 1 is 0.
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(Role::Heading);
-        node.set_level(level.saturating_sub(1));
-    });
+    // Only the node the text wrote in this run: a container's measuring run writes none, and a node made here would
+    // sit at the window's root, out of reading order.
+    if ui.ctx().has_accesskit_node(response.id) {
+        // AccessKit's level is zero-based (its Windows adapter adds one for UI Automation), so outline level 1 is 0.
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            node.set_role(Role::Heading);
+            node.set_level(level.saturating_sub(1));
+        });
+    }
     response
 }

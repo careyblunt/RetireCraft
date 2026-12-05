@@ -501,6 +501,24 @@ fn a_screen_reader_moves_by_heading_through_the_screen_and_its_sections_sit_unde
         assert!(at.is_some_and(|at| at > title), "{section} is a heading below the title: {headings:?}");
     }
     assert!(headings.iter().all(|(_, level)| level.is_some()), "every heading has a level: {headings:?}");
+    // In reading order, each heading comes just before what it heads.
+    let order = reading_order(&window);
+    let at = |name: &str| order.iter().position(|n| n.starts_with(name));
+    let ordered = [at("Scenarios of this household"), at("Try a change"), at("Retirement age: Ellis")];
+    assert!(ordered.iter().all(Option::is_some), "all in the tree: {ordered:?}");
+    assert!(ordered.windows(2).all(|w| w[0] < w[1]), "the headings sit in reading order: {ordered:?}");
+}
+
+/// The names of the window's nodes in the order a screen reader reads them.
+fn reading_order(window: &Fixture) -> Vec<String> {
+    let tree = window.tree();
+    let mut names = Vec::new();
+    let mut pending: Vec<_> = tree.root_key().into_iter().collect();
+    while let Some(key) = pending.pop() {
+        names.push(tree.name_of(key).unwrap_or_default().to_owned());
+        pending.extend(tree.seen_children_of(key).into_iter().rev());
+    }
+    names
 }
 
 #[test]
