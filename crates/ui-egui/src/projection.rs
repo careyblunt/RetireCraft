@@ -13,6 +13,8 @@
 use crate::i18n::{tr, tr_text, trf};
 use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
+use crate::screens::data::{CmpOp, Condition, FieldValue};
+use crate::screens::fields::{holds, settled_by};
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
 use craft::theme::TypeRole;
@@ -26,8 +28,8 @@ use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::text::NumberField;
 use retirecraft_ops::project::{
-    Args, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, FiguresOut, LaterYears, Method, Output, PeriodOut, RunControl,
-    TaxYear, TextOut, WarningOut,
+    Args, ConditionOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, FiguresOut, LaterYears, Method, Output, PeriodOut,
+    RunControl, TaxYear, TextOut, WarningOut,
 };
 use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
@@ -424,11 +426,17 @@ impl ProjectionScreen {
     }
 
     /// The pack values of the result shown, with `changes` over them: the whole pack, as `set_scenario_pack` and
-    /// `scenario_pack` replace it.
+    /// `scenario_pack` replace it. A change to `null` leaves its field out.
     fn merged(&self, changes: Map<String, Value>) -> Value {
         let mut pack = self.output.as_ref().map(|o| o.scenario_pack.clone()).unwrap_or_else(|| json!({}));
         if let Value::Object(fields) = &mut pack {
-            fields.extend(changes);
+            for (name, value) in changes {
+                if value.is_null() {
+                    fields.remove(&name);
+                } else {
+                    fields.insert(name, value);
+                }
+            }
         }
         pack
     }
@@ -542,11 +550,19 @@ impl ProjectionScreen {
         // The real run's edits, once, after it (`Inner::settle`).
         let (edits, panel) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
         self.wants_panel |= panel;
+        let edits = match &self.output {
+            Some(output) => scenario_edits(&output.scenario_fields, &values(output, &self.draft), edits),
+            None => edits,
+        };
         if edits.is_empty() {
             return;
         }
         let mut changes = Map::new();
         for (name, value) in edits {
+            if value.is_null() {
+                // An emptied field shows what the run gives it, not what was typed in it before.
+                self.inputs.remove(&name);
+            }
             changes.insert(name.clone(), value);
             let shown = self.inputs.get(&name).copied().flatten();
             self.sent.insert(name, shown);
@@ -599,30 +615,63 @@ fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
     }
 }
 
-/// The value a pack field has: the draft's, else the result's.
+/// The value a pack field has: the draft's, else the result's. A field the draft empties has none.
 fn current<'a>(name: &str, output: &'a Output, draft: &'a Map<String, Value>) -> Option<&'a Value> {
-    draft.get(name).or_else(|| output.scenario_pack.get(name))
+    match draft.get(name) {
+        Some(Value::Null) => None,
+        Some(value) => Some(value),
+        None => output.scenario_pack.get(name),
+    }
 }
 
-/// Whether a field's condition holds for the values the form has.
-fn shown(field: &FieldOut, output: &Output, draft: &Map<String, Value>) -> bool {
-    let Some(condition) = &field.shown_when else { return true };
-    let value = current(&condition.field, output, draft);
-    let number = |v: &Value| v.as_f64();
-    match condition.op.as_str() {
-        "eq" => value == Some(&condition.value),
-        "ne" => value != Some(&condition.value),
-        op => match (value.and_then(number), number(&condition.value)) {
-            (Some(a), Some(b)) => match op {
-                "lt" => a < b,
-                "le" => a <= b,
-                "gt" => a > b,
-                "ge" => a >= b,
-                _ => true,
-            },
-            _ => true,
-        },
+/// The values the form has: the result's pack with the draft over it, less the fields the draft empties.
+fn values(output: &Output, draft: &Map<String, Value>) -> Value {
+    let mut values = output.scenario_pack.as_object().cloned().unwrap_or_default();
+    for (name, value) in draft {
+        if value.is_null() {
+            values.remove(name);
+        } else {
+            values.insert(name.clone(), value.clone());
+        }
     }
+    Value::Object(values)
+}
+
+/// A field's `shown_when` as the shared forms read it. One `ops` would not write is read as no condition, so the field
+/// stays shown rather than hidden for a reason the person can't see.
+fn condition(wire: &ConditionOut) -> Option<Condition> {
+    let op = match wire.op.as_str() {
+        "eq" => CmpOp::Eq,
+        "ne" => CmpOp::Ne,
+        "lt" => CmpOp::Lt,
+        "le" => CmpOp::Le,
+        "gt" => CmpOp::Gt,
+        "ge" => CmpOp::Ge,
+        _ => return None,
+    };
+    let value = match &wire.value {
+        Value::Number(n) => FieldValue::Number(n.as_f64()?),
+        Value::Bool(b) => FieldValue::Bool(*b),
+        Value::String(code) => FieldValue::Choice(code.clone()),
+        _ => return None,
+    };
+    Some(Condition { field: wire.field.clone(), op, value })
+}
+
+/// Whether a field's condition holds for the values the form has, by the rules the other pack forms use.
+fn shown(field: &FieldOut, values: &Value) -> bool {
+    field.shown_when.as_ref().and_then(condition).is_none_or(|c| holds(&c, values))
+}
+
+/// The edits the scenario's form sends once `edits` are made to `values`, as every pack form does (#219, #262): an edit
+/// to a field the values no longer show is dropped, and a field they hide that holds a value comes back as `null`, for
+/// the pack to have no value for it.
+pub fn scenario_edits(fields: &[FieldOut], values: &Value, edits: Vec<(String, Value)>) -> Vec<(String, Value)> {
+    let conditions: Vec<(String, Option<Condition>)> =
+        fields.iter().map(|f| (f.name.clone(), f.shown_when.as_ref().and_then(condition))).collect();
+    let conditions: Vec<(&str, Option<&Condition>)> =
+        conditions.iter().map(|(name, c)| (name.as_str(), c.as_ref())).collect();
+    settled_by(&conditions, values, edits)
 }
 
 /// The scenario's pack fields, one control each, generated from the pack's field set (docs/07 §11.3).
@@ -637,8 +686,9 @@ fn form(
         return;
     }
     Text::new(tr("The scenario's choices under the pack")).role(TypeRole::BodyStrong).show(ui);
+    let values = values(output, draft);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-        for field in output.scenario_fields.iter().filter(|f| shown(f, output, draft)) {
+        for field in output.scenario_fields.iter().filter(|f| shown(f, &values)) {
             field_control(ui, field, current(&field.name, output, draft), inputs, edits);
         }
     });

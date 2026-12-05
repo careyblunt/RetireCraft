@@ -330,3 +330,79 @@ fn a_hosted_screen_hands_a_typed_rate_to_the_shell_and_shows_the_value_in_force_
     let value = window.tree().value_of(field.node).map(str::to_owned);
     assert!(value.as_deref().is_some_and(|v| !v.contains("35")), "{value:?}");
 }
+
+/// The rules of the pack's own check, `holds` in `crates/juris-uk/src/data.rs`, which the form must match or the pack
+/// refuses what the form sends (`field_not_applicable`): a missing field or one of another type holds for no comparison,
+/// `ne` included, and numbers compare as numbers (#219, #262). The UI reaches no pack directly (R1), so the cases are
+/// written out here.
+#[test]
+fn a_condition_holds_by_the_pack_s_rules() {
+    use retirecraft_ui::screens::data::{CmpOp, Condition, FieldValue};
+    use retirecraft_ui::screens::fields::holds;
+    let values = json!({ "count": 1, "on": true, "mode": "fixed" });
+    let when = |field: &str, op: CmpOp, value: FieldValue| Condition { field: field.to_owned(), op, value };
+    let ops = [CmpOp::Eq, CmpOp::Ne, CmpOp::Lt, CmpOp::Le, CmpOp::Gt, CmpOp::Ge];
+    for op in ops {
+        assert!(!holds(&when("absent", op, FieldValue::Number(1.0)), &values), "{op:?} on a missing field");
+        assert!(!holds(&when("mode", op, FieldValue::Number(1.0)), &values), "{op:?} on a value of another type");
+    }
+    // An integer 1 is the number 1.0.
+    assert!(holds(&when("count", CmpOp::Eq, FieldValue::Number(1.0)), &values));
+    assert!(!holds(&when("count", CmpOp::Ne, FieldValue::Number(1.0)), &values));
+    assert!(holds(&when("count", CmpOp::Le, FieldValue::Number(1.0)), &values));
+    assert!(holds(&when("count", CmpOp::Lt, FieldValue::Number(2.0)), &values));
+    assert!(!holds(&when("count", CmpOp::Gt, FieldValue::Number(1.0)), &values));
+    assert!(holds(&when("on", CmpOp::Eq, FieldValue::Bool(true)), &values));
+    assert!(holds(&when("mode", CmpOp::Ne, FieldValue::Choice("prices".to_owned())), &values));
+    assert!(!holds(&when("mode", CmpOp::Ne, FieldValue::Choice("fixed".to_owned())), &values));
+}
+
+/// No UK or US scenario field has a `shown_when` yet, so the scenario's form is given fields of its own here (#262).
+#[test]
+fn the_scenario_form_sends_no_value_for_a_field_an_edit_hides() {
+    use retirecraft_ops::project::{ConditionOut, FieldOut};
+    use retirecraft_ui::projection::scenario_edits;
+    let field = |name: &str, shown_when: Option<ConditionOut>| FieldOut {
+        name: name.to_owned(),
+        label: name.to_owned(),
+        kind: "rate".to_owned(),
+        min: None,
+        max: None,
+        required: false,
+        choices: Vec::new(),
+        fields: Vec::new(),
+        shown_when,
+        help: None,
+        unit: None,
+    };
+    let when = |field: &str, op: &str, value: serde_json::Value| {
+        Some(ConditionOut { field: field.to_owned(), op: op.to_owned(), value })
+    };
+    let fields = [
+        field("rise", None),
+        // Shown while the rise is fixed; held as an integer, compared with 1.0.
+        field("rate", when("rise", "eq", json!(1.0))),
+        // Shown on the rate, so it goes when the rate does.
+        field("cap", when("rate", "gt", json!(0))),
+        // Shown on a field that has no value: `ne` holds for it no more than the pack's check does.
+        field("other", when("absent", "ne", json!(1))),
+    ];
+    let values = json!({ "rise": 1, "rate": 0.02, "cap": 0.05 });
+    let edit = |edits: Vec<(&str, serde_json::Value)>| {
+        let edits = edits.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
+        let mut sent = scenario_edits(&fields, &values, edits);
+        sent.sort_by(|a, b| a.0.cmp(&b.0));
+        sent
+    };
+
+    // While the rise holds, an edit of the rate goes as it is.
+    assert_eq!(edit(vec![("rate", json!(0.03))]), [("rate".to_owned(), json!(0.03))]);
+    // A rise that hides the rate drops the rate's edit and empties the rate and the cap that hangs on it.
+    let sent = edit(vec![("rise", json!(0)), ("rate", json!(0.03))]);
+    assert!(sent.contains(&("rise".to_owned(), json!(0))), "{sent:?}");
+    assert!(sent.contains(&("rate".to_owned(), serde_json::Value::Null)), "{sent:?}");
+    assert!(sent.contains(&("cap".to_owned(), serde_json::Value::Null)), "{sent:?}");
+    assert!(!sent.contains(&("rate".to_owned(), json!(0.03))), "{sent:?}");
+    // A field whose condition is on a missing field is not shown, so its edit is not sent.
+    assert!(edit(vec![("other", json!(0.01))]).is_empty());
+}
