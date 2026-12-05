@@ -578,7 +578,7 @@ impl ScenariosModel {
             Ok(outcome) => {
                 let context = warning_context(self.reading.as_ref());
                 self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.push(outcome.said);
+                self.said.extend(outcome.announcements(&context));
                 self.problem = None;
                 true
             }
@@ -726,7 +726,7 @@ impl ScenariosModel {
             return;
         }
         let household = self.household();
-        let mut warnings = Vec::new();
+        let (mut warnings, mut fresh) = (Vec::new(), Vec::new());
         let mut said = None;
         for stream in expenses {
             // The rest of the stream is the copy's, so another held edit of it stays; one the copy no longer has is said.
@@ -746,6 +746,7 @@ impl ScenariosModel {
             match commit(shell, self.reading.as_ref(), UPDATE_STREAM, args(&request), &done) {
                 Ok(outcome) => {
                     warnings.extend(outcome.warnings);
+                    fresh.extend(outcome.fresh);
                     said = Some(outcome.said);
                 }
                 // A refusal stops the slider at the stream refused: the ones before it stay held, and are shown.
@@ -757,7 +758,7 @@ impl ScenariosModel {
         }
         // One announcement for the slider, however many streams it scaled.
         if let Some(said) = said {
-            self.took(Ok(Outcome { said, warnings }));
+            self.took(Ok(Outcome { said, warnings, fresh }));
         }
     }
 

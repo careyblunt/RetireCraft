@@ -449,7 +449,7 @@ impl WithdrawalsModel {
             Ok(outcome) => {
                 let context = warning_context(self.reading.as_ref());
                 self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.push(outcome.said);
+                self.said.extend(outcome.announcements(&context));
                 self.problem = None;
                 true
             }

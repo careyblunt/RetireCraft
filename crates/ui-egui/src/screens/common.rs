@@ -131,16 +131,25 @@ pub fn commit(
     match shell.command(op, args) {
         Ok(Committed::Applied(result)) => {
             let warnings = read::<super::data::EditResult>(result).map(|r| r.warnings).unwrap_or_default();
+            let mut fresh: Vec<WarningItem> = Vec::new();
             // The store keeps this operation's latest warnings: none clears those of the last time.
             if let Some(household) = shell.household().map(str::to_owned) {
+                // New is what no run or edit in the store holds yet: a warning every edit returns, while what causes
+                // it stays, is announced once and not again at each later edit (rule 21).
+                for warning in &warnings {
+                    if !shell.warnings().holds(&shell_warning(warning)) && !fresh.contains(warning) {
+                        fresh.push(warning.clone());
+                    }
+                }
                 let key = format!("{op}/{household}");
                 shell.put_warnings(&key, warnings.iter().map(shell_warning).collect());
             }
-            Ok(Outcome { said: done.to_owned(), warnings })
+            Ok(Outcome { said: done.to_owned(), warnings, fresh })
         }
         Ok(Committed::Held(n)) => Ok(Outcome {
             said: trf("{done} Held as what-if edit {n}, not saved.", &[("done", done), ("n", &n.to_string())]),
             warnings: Vec::new(),
+            fresh: Vec::new(),
         }),
         Err(error) => Err(words(&error)),
     }
@@ -153,6 +162,17 @@ pub struct Outcome {
     pub said: String,
     /// The warnings its result carried.
     pub warnings: Vec<WarningItem>,
+    /// Those of them the shell's store held nowhere before: the ones to announce.
+    pub fresh: Vec<WarningItem>,
+}
+
+impl Outcome {
+    /// What to announce, in order: what the edit did, then each new warning in words, away from the focus as the
+    /// notices at the top of the page are (rule 21).
+    pub fn announcements(&self, context: &Context) -> Vec<String> {
+        let warnings = self.fresh.iter().map(|w| trf("Warning: {warning}", &[("warning", &warning_text(w, context))]));
+        std::iter::once(self.said.clone()).chain(warnings).collect()
+    }
 }
 
 /// An ops warning as the shell's store keeps it.

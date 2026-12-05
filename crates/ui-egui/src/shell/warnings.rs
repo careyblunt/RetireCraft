@@ -206,6 +206,11 @@ impl WarningStore {
         self.runs.get(run).map(Vec::len)
     }
 
+    /// Whether any run holds `warning`: it was said already, and is still in force.
+    pub fn holds(&self, warning: &ShellWarning) -> bool {
+        self.runs.values().any(|found| found.contains(warning))
+    }
+
     /// The warnings of `run`, as it put them; `None` when it has not run.
     pub fn of(&self, run: &str) -> Option<&[ShellWarning]> {
         self.runs.get(run).map(Vec::as_slice)
