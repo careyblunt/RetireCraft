@@ -698,7 +698,7 @@ impl AccountsModel {
                 let id = new_id(&name, &taken(&policy));
                 let done =
                     trf("Added the contribution {name} to {account}.", &[("name", &name), ("account", &account.name)]);
-                policy.contributions.push(ContributionItem { id, name, rule, start, end });
+                policy.contributions.push(ContributionItem { id, name, rule, start, end, rest: Map::new() });
                 done
             }
             ContributionDraft::OneTime { name, amount, date } => {
@@ -713,7 +713,7 @@ impl AccountsModel {
                 let done =
                     trf("Added the contribution {name} to {account}.", &[("name", &name), ("account", &account.name)]);
                 let growth = Growth::Inflation { floor: None, cap: None };
-                policy.one_time.push(OneTimeItem { id, name, amount, growth, date });
+                policy.one_time.push(OneTimeItem { id, name, amount, growth, date, rest: Map::new() });
                 done
             }
             ContributionDraft::Tier { employee_percent, match_percent } => {
@@ -721,7 +721,11 @@ impl AccountsModel {
                     return self
                         .refuse_at(tr("Type both shares of the matching tier.").to_owned(), Place::Contributions);
                 };
-                let employer = policy.employer.get_or_insert(EmployerItem { fixed_percent: 0.0, tiers: Vec::new() });
+                let employer = policy.employer.get_or_insert(EmployerItem {
+                    fixed_percent: 0.0,
+                    tiers: Vec::new(),
+                    rest: Map::new(),
+                });
                 employer.tiers.push(MatchTierItem { employee_percent, match_percent });
                 trf("Added a matching tier to {account}.", &[("account", &account.name)])
             }
@@ -741,6 +745,12 @@ impl AccountsModel {
         let name = self.part_name(shell, &account.id, &part);
         let scenarios = self.reading.as_ref().map(|r| scenario_names(&r.household)).unwrap_or_default();
         let mut removal = PendingRemoval::of(SET_POLICY, &account.id, &name, &[], &[], &scenarios);
+        // Only the current scenario's contributions change: the question says which, since the others keep theirs.
+        let scenario = self.scenario(shell).map_or_else(String::new, |s| s.name.clone());
+        removal.changes = vec![trf(
+            "Only {scenario} changes: the other scenarios keep their contributions.",
+            &[("scenario", &scenario)],
+        )];
         self.asked += 1;
         removal.serial = self.asked;
         self.removal = Some(removal);
@@ -886,6 +896,8 @@ impl AccountsModel {
                 self.asked += 1;
                 removal.serial = self.asked;
                 self.removal = Some(removal);
+                // An account's removal: no part of the contributions waits for it.
+                self.removing = None;
                 self.problem = None;
             }
             Err(error) => {

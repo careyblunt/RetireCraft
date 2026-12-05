@@ -30,7 +30,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The Accounts screen: its view model and what its view keeps between passes.
@@ -47,6 +47,9 @@ pub struct AccountsScreen {
     held: BTreeMap<String, Held>,
     /// The contributions switched to a share or an amount, held until it is typed, by field key.
     held_rule: BTreeMap<String, RuleKind>,
+    /// The scenario the held choices were made in: another scenario has contributions of the same ids, so a choice
+    /// held in one is dropped when the scenario changes, rather than shown and committed in the other.
+    held_in: Option<String>,
 }
 
 /// The control the focus goes back to when a question or a form closes, or goes to when the form opens (C9).
@@ -217,6 +220,11 @@ impl AccountsScreen {
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         self.model.refresh(shell);
         self.buffers.sync(self.model.revision());
+        if self.held_in.as_deref() != shell.scenario() {
+            self.held_in = shell.scenario().map(str::to_owned);
+            self.held.clear();
+            self.held_rule.clear();
+        }
         let ctx = ui.ctx().clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
@@ -561,7 +569,7 @@ impl AccountsScreen {
                 .show(ui);
             return;
         };
-        Text::new(tr("How a contribution rises each year is kept as it is: it can be changed from retirecraft-cli and over MCP with set_policy. A new contribution grows with prices."))
+        Text::new(tr("How a contribution rises each year is kept as it is: it can be changed from retirecraft-cli and over MCP with set_policy. A new contribution, or one whose amount is changed to another kind, grows with prices and has no yearly step-up."))
             .shade(Shade::Muted)
             .show(ui);
         let currency = self.model.currency().to_owned();
@@ -797,8 +805,13 @@ fn employer_form(
     }
     let mut next = employer.clone();
     if let Some(Some(share)) = number_field(ui, buffers, input) {
-        let tiers = employer.as_ref().map(|e| e.tiers.clone()).unwrap_or_default();
-        next = Some(EmployerItem { fixed_percent: share, tiers });
+        next = Some(match employer.clone() {
+            Some(mut employer) => {
+                employer.fixed_percent = share;
+                employer
+            }
+            None => EmployerItem { fixed_percent: share, tiers: Vec::new(), rest: Map::new() },
+        });
     }
     if let Some(employer) = &employer {
         for (index, tier) in employer.tiers.iter().enumerate() {

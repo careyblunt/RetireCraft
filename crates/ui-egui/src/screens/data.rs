@@ -809,6 +809,9 @@ pub struct ContributionItem {
     pub start: Boundary,
     /// When it ends.
     pub end: Boundary,
+    /// Every field the screen does not name, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// How a recurring contribution's amount is worked out (docs/07 §5.3).
@@ -847,6 +850,9 @@ pub struct OneTimeItem {
     pub growth: Growth,
     /// When it is paid.
     pub date: Boundary,
+    /// Every field the screen does not name, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// What an employer pays in.
@@ -857,6 +863,9 @@ pub struct EmployerItem {
     /// Matching tiers.
     #[serde(default)]
     pub tiers: Vec<MatchTierItem>,
+    /// Every field the screen does not name, kept as it came.
+    #[serde(flatten)]
+    pub rest: Map<String, Value>,
 }
 
 /// One tier of an employer's matching.
