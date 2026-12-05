@@ -26,6 +26,10 @@ use std::time::{Duration, Instant};
 /// only a run that never lands fails the wait. A count of frames is no bound: how long a frame takes depends on the load.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Few Monte Carlo paths, for a test that waits on a projection or an Uncertainty run but tests nothing that needs the
+/// default count: a run at the default size is slow on a loaded machine and slows every test running beside it.
+pub const QUICK_PATHS: u32 = 40;
+
 /// Calls `step` until it returns `true`, with a short sleep between calls, for at most `timeout` of wall-clock time.
 /// Returns whether it did. `step` draws a frame, if the test needs one, and then checks.
 pub fn wait_until(timeout: Duration, mut step: impl FnMut() -> bool) -> bool {

@@ -22,8 +22,9 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// Few simulated paths, so the runs are quick.
-const PATHS: u32 = 40;
+/// Few simulated paths, so the runs are quick: a search runs Monte Carlo some forty times, so even 40 paths a run was
+/// slow enough on a loaded machine to miss [`RUN_TIMEOUT`] (#276). No test here depends on the count.
+const PATHS: u32 = 10;
 
 /// Draws `window` until `done` holds of the shell, within the shared bound.
 fn drawn_until(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, done: impl Fn(&mut ShellModel) -> bool) -> bool {
