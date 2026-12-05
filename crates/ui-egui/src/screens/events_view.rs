@@ -7,17 +7,19 @@
 //! what that needs (a person, a month, an age). A choice that needs a value is held, beside a line that says so, until
 //! the value is given: no person, month or age is made up ([`PointDraft`]).
 
-use super::common::{Names, boundary_words, owners_text, people_names};
+use super::common::{Names, PendingRemoval, boundary_words, owners_text, people_names};
 use super::data::{
     Boundary, EffectData, EventCategory, EventData, EventEdge, EventEndData, EventOverrideData, EventRow, EventScope,
-    HouseholdData, IncomeCharacter, MilestoneData, OverpaymentData, Role, Who,
+    Growth, HouseholdData, IncomeCharacter, MilestoneData, OverpaymentData, Role, SpendingClass, StreamDirection, Who,
 };
-use super::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect, category_name, new_effect_name};
+use super::events::{
+    EffectDraft, EventDraft, EventKey, EventsIntent, EventsModel, NewEffect, category_name, new_effect_name,
+};
 use super::fields::{
-    Buffers, Number, NumberInput, choice, field_key, form, month_field, number_field, reading_notices,
+    Buffers, Number, NumberInput, choice, choice_at, field_key, form, month_field, number_field, reading_notices,
     removal_question, required_text_field, text_field, text_field_at,
 };
-use super::income::character_words;
+use super::income::{IncomeModel, character_words};
 use crate::format::{label_text, money, rate_trimmed};
 use crate::i18n::{tr, trf};
 use crate::pass;
@@ -34,7 +36,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// What a point in the plan follows, as the editor offers it (docs/07 §5.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,6 +312,10 @@ pub struct EditorState {
     pub buffers: Buffers,
     points: BTreeMap<String, PointDraft>,
     ends: BTreeMap<String, EndKind>,
+    /// The fields of how an amount rises that wait for a fixed rate to be typed.
+    fixed: BTreeSet<String>,
+    /// The one-off amounts switched from out to in that wait for a cash or taxable account to go to.
+    incoming: BTreeSet<String>,
     seen: u64,
 }
 
@@ -320,8 +326,21 @@ impl EditorState {
         if revision != self.seen {
             self.points.clear();
             self.ends.clear();
+            self.fixed.clear();
+            self.incoming.clear();
             self.seen = revision;
         }
+    }
+
+    /// Drops what is typed and held in the fields keyed under `prefix`: for a form that closes or opens again, so it
+    /// shows its draft and not what was typed into it before.
+    pub fn forget(&mut self, prefix: &str) {
+        self.buffers.forget(prefix);
+        let under = |key: &String| key == prefix || key.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'));
+        self.points.retain(|key, _| !under(key));
+        self.ends.retain(|key, _| !under(key));
+        self.fixed.retain(|key| !under(key));
+        self.incoming.retain(|key| !under(key));
     }
 }
 
@@ -586,17 +605,418 @@ fn category_entries() -> Vec<Entry<EventCategory>> {
     EventCategory::ALL.iter().map(|c| Entry::new(*c, category_name(*c))).collect()
 }
 
-/// The fields of the event `event`, its own or shared: its name, group, whom it is about, its start and end, the
-/// amounts of its effects and its note. The whole event as it is to be, when a field commits a change. A form other
-/// screens can show over their own [`EventsModel`].
+/// A field's label within an effect: the field's own name, after the effect's (such as "Effect 2") when it has one, so
+/// that no two fields of a form share a name (rule 21).
+fn effect_label(effect: Option<&str>, field: &str) -> String {
+    match effect {
+        Some(effect) => trf("{effect}: {field}", &[("effect", effect), ("field", field)]),
+        None => field.to_owned(),
+    }
+}
+
+/// How a yearly amount rises, as a choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rise {
+    Prices,
+    Fixed,
+    Flat,
+}
+
+impl Rise {
+    fn of(growth: &Growth) -> Rise {
+        match growth {
+            Growth::Inflation { .. } => Rise::Prices,
+            Growth::Fixed(_) => Rise::Fixed,
+            Growth::None => Rise::Flat,
+        }
+    }
+}
+
+/// How a yearly amount rises: with prices, held between a lowest and a highest yearly rate when they are typed; by a
+/// fixed yearly rate; or not at all. A switch to a fixed rate is held until the rate is typed. The new growth when one
+/// is complete.
+fn rise_field(
+    ui: &mut Ui,
+    effect: Option<&str>,
+    key: &str,
+    current: &Growth,
+    state: &mut EditorState,
+) -> Option<Growth> {
+    let set = Rise::of(current);
+    let shown = if state.fixed.contains(key) { Rise::Fixed } else { set };
+    let entries = vec![
+        Entry::new(Rise::Prices, tr("With prices")),
+        Entry::new(Rise::Fixed, tr("By a fixed yearly rate")),
+        Entry::new(Rise::Flat, tr("Not at all")),
+    ];
+    let mut out = None;
+    if let Some(picked) = choice(ui, &effect_label(effect, tr("Rises")), shown, &entries)
+        && picked != shown
+    {
+        state.fixed.remove(key);
+        match picked {
+            Rise::Prices => out = Some(Growth::Inflation { floor: None, cap: None }),
+            Rise::Flat => out = Some(Growth::None),
+            Rise::Fixed if set != Rise::Fixed => {
+                state.fixed.insert(key.to_owned());
+            }
+            Rise::Fixed => {}
+        }
+    }
+    if out.is_some() {
+        return out;
+    }
+    let held = state.fixed.contains(key);
+    match current {
+        _ if held || matches!(current, Growth::Fixed(_)) => {
+            let now = match current {
+                Growth::Fixed(rate) if !held => Some(*rate),
+                _ => None,
+            };
+            if now.is_none() {
+                Text::new(tr("Type the yearly rate: how it rises changes once it is typed."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            let rate_key = field_key(key, 1);
+            let label = effect_label(effect, tr("Yearly rise"));
+            let input =
+                NumberInput::new(&label, &rate_key, now, Number::Percent).range(Some(-1.0), Some(1.0)).required();
+            if let Some(Some(rate)) = number_field(ui, &mut state.buffers, input) {
+                state.fixed.remove(key);
+                out = Some(Growth::Fixed(rate));
+            }
+        }
+        Growth::Inflation { floor, cap } => {
+            let floor_key = field_key(key, 2);
+            let label = effect_label(effect, tr("Rises at least"));
+            let input = NumberInput::new(&label, &floor_key, *floor, Number::Percent)
+                .range(Some(-1.0), Some(1.0))
+                .help(tr("A yearly rate it never rises less than, whatever prices do. Empty: no lowest rate."));
+            if let Some(floor) = number_field(ui, &mut state.buffers, input) {
+                out = Some(Growth::Inflation { floor, cap: *cap });
+            }
+            let cap_key = field_key(key, 3);
+            let label = effect_label(effect, tr("Rises at most"));
+            let input = NumberInput::new(&label, &cap_key, *cap, Number::Percent)
+                .range(Some(-1.0), Some(1.0))
+                .help(tr("A yearly rate it never rises more than, whatever prices do. Empty: no highest rate."));
+            if let Some(cap) = number_field(ui, &mut state.buffers, input) {
+                out = Some(Growth::Inflation { floor: *floor, cap });
+            }
+        }
+        Growth::Fixed(_) | Growth::None => {}
+    }
+    out
+}
+
+/// Whether spending is essential or a guardrail may cut it: the class picked when it changes.
+fn class_field(ui: &mut Ui, effect: Option<&str>, current: SpendingClass) -> Option<SpendingClass> {
+    let entries = vec![
+        Entry::new(SpendingClass::Essential, tr("Essential: never cut")),
+        Entry::new(SpendingClass::Discretionary, tr("Discretionary: a guardrail may cut it")),
+    ];
+    choice(ui, &effect_label(effect, tr("Spending is")), current, &entries).filter(|c| *c != current)
+}
+
+/// What income is, for tax, among `offered`, and the character `current` when it is not one of them, which is named as
+/// it is: the code picked when it changes.
+fn character_field(ui: &mut Ui, effect: Option<&str>, current: &str, offered: &[IncomeCharacter]) -> Option<String> {
+    let mut entries: Vec<Entry<String>> = offered.iter().map(|c| Entry::new(c.code(), character_words(*c))).collect();
+    if !offered.iter().any(|c| c.code() == current) {
+        entries.push(Entry::new(current.to_owned(), IncomeModel::character_name(current)));
+    }
+    choice(ui, &effect_label(effect, tr("What the income is")), current.to_owned(), &entries).filter(|c| c != current)
+}
+
+/// Who pays or receives an amount: no one named, or one of the household's people or dependants. The new one when it
+/// changes.
+fn counterparty_field(
+    ui: &mut Ui,
+    effect: Option<&str>,
+    current: Option<&Who>,
+    anchors: &Anchors,
+) -> Option<Option<Who>> {
+    let entries = optional(tr("No one named"), anchors.whos.iter().cloned());
+    choice(ui, &effect_label(effect, tr("Paid to or by")), current.cloned(), &entries)
+        .filter(|picked| picked.as_ref() != current)
+}
+
+/// The account an amount goes to (`incoming`: a cash or taxable account, as the core needs) or comes from (any, or the
+/// usual order of withdrawals). The account set is offered even when it is of another role, so it is never shown as
+/// something else. The new one when it changes.
+fn account_field(
+    ui: &mut Ui,
+    effect: Option<&str>,
+    incoming: bool,
+    current: Option<&str>,
+    anchors: &Anchors,
+) -> Option<Option<String>> {
+    let (label, none) = if incoming {
+        (tr("Goes to"), tr("Choose a cash or taxable account"))
+    } else {
+        (tr("Paid from"), tr("The usual order of withdrawals"))
+    };
+    let accounts: Vec<(String, String)> = anchors
+        .accounts
+        .iter()
+        .filter(|(id, _, role)| !incoming || matches!(role, Role::Cash | Role::Taxable) || Some(id.as_str()) == current)
+        .map(|(id, name, _)| (id.clone(), name.clone()))
+        .collect();
+    let mut entries = optional(none, accounts.into_iter());
+    if let Some(current) = current
+        && !anchors.accounts.iter().any(|(id, _, _)| id == current)
+    {
+        entries.push(Entry::new(Some(current.to_owned()), current.to_owned()));
+    }
+    choice(ui, &effect_label(effect, label), current.map(str::to_owned), &entries)
+        .filter(|picked| picked.as_deref() != current)
+}
+
+/// Whether a one-off amount is in today's money: the new setting when it changes.
+fn real_field(ui: &mut Ui, effect: Option<&str>, current: bool) -> Option<bool> {
+    let mut real = current;
+    let out = Checkbox::new(Bind::bound(&mut real))
+        .label(effect_label(effect, tr("In today's money")))
+        .description(tr("Raised with prices to its date. Cleared: the amount is in the money of its date."))
+        .show(ui);
+    out.events.committed().copied().filter(|on| *on != current)
+}
+
+/// Whether `account` is one money in can go to: a cash or taxable account of the household.
+fn takes_money_in(account: Option<&str>, anchors: &Anchors) -> bool {
+    anchors
+        .accounts
+        .iter()
+        .any(|(id, _, role)| Some(id.as_str()) == account && matches!(role, Role::Cash | Role::Taxable))
+}
+
+/// Sets `character` to what a one-off amount in is unless another is picked.
+fn money_in_character(character: &mut String) {
+    if let Some(first) = offered(false).first() {
+        *character = first.code();
+    }
+}
+
+/// The characters an effect in or out offers: those of yearly income for a yearly amount, those of an amount in for a
+/// one-off amount.
+fn offered(yearly: bool) -> &'static [IncomeCharacter] {
+    if yearly { NewEffect::Income.characters() } else { NewEffect::MoneyIn.characters() }
+}
+
+/// The fields of the effect `effect` of an event, labelled after `effect_name` when the event has more than one: the
+/// effect as it is to be when a field commits a change. An effect of a kind this screen can't change yet is shown in
+/// words only, and says so.
+fn effect_fields(
+    ui: &mut Ui,
+    effect: &EffectData,
+    effect_name: Option<&str>,
+    key: &str,
+    anchors: &Anchors,
+    currency: &str,
+    state: &mut EditorState,
+) -> Option<EffectData> {
+    let mut next = effect.clone();
+    let named = effect_name;
+    match &mut next {
+        EffectData::Flow { direction, annual_amount, growth, class, character, counterparty } => {
+            let ways = vec![
+                Entry::new(StreamDirection::Expense, tr("Spending each year")),
+                Entry::new(StreamDirection::Income, tr("Income each year")),
+            ];
+            if let Some(way) = choice(ui, &effect_label(named, tr("Money in or out")), *direction, &ways) {
+                *direction = way;
+            }
+            let amount_key = field_key(key, 1);
+            let label = effect_label(named, tr("Amount each year"));
+            let input = NumberInput::new(&label, &amount_key, Some(*annual_amount), Number::Money(currency))
+                .range(Some(0.0), None)
+                .help(tr("In plan-start money."))
+                .required();
+            if let Some(Some(amount)) = number_field(ui, &mut state.buffers, input) {
+                *annual_amount = amount;
+            }
+            if let Some(rise) = rise_field(ui, named, &field_key(key, 2), growth, state) {
+                *growth = rise;
+            }
+            match direction {
+                StreamDirection::Expense => {
+                    if let Some(picked) = class_field(ui, named, *class) {
+                        *class = picked;
+                    }
+                }
+                StreamDirection::Income => {
+                    if let Some(picked) = character_field(ui, named, character, offered(true)) {
+                        *character = picked;
+                    }
+                }
+            }
+            if let Some(who) = counterparty_field(ui, named, counterparty.as_ref(), anchors) {
+                *counterparty = who;
+            }
+        }
+        EffectData::LumpSum { direction, amount, real, character, account, counterparty } => {
+            let ways = vec![
+                Entry::new(StreamDirection::Expense, tr("One payment out at its start")),
+                Entry::new(StreamDirection::Income, tr("One amount in at its start")),
+            ];
+            // Money in needs a cash or taxable account to go to, which a payment out need not have: the switch is held
+            // until one is chosen, and the money-in character starts at its default, not what the payment carried.
+            let held = *direction == StreamDirection::Expense && state.incoming.contains(key);
+            let shown = if held { StreamDirection::Income } else { *direction };
+            if let Some(way) = choice(ui, &effect_label(named, tr("Money in or out")), shown, &ways)
+                && way != shown
+            {
+                state.incoming.remove(key);
+                if way == StreamDirection::Income && !takes_money_in(account.as_deref(), anchors) {
+                    state.incoming.insert(key.to_owned());
+                } else {
+                    if way == StreamDirection::Income {
+                        money_in_character(character);
+                    }
+                    *direction = way;
+                }
+            }
+            let held = *direction == StreamDirection::Expense && state.incoming.contains(key);
+            let amount_key = field_key(key, 1);
+            let label = effect_label(named, tr("Amount"));
+            let input = NumberInput::new(&label, &amount_key, Some(*amount), Number::Money(currency))
+                .range(Some(0.0), None)
+                .required();
+            if let Some(Some(value)) = number_field(ui, &mut state.buffers, input) {
+                *amount = value;
+            }
+            if let Some(on) = real_field(ui, named, *real) {
+                *real = on;
+            }
+            if held {
+                Text::new(tr("Choose the account the money goes to: it becomes money in once one is chosen."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            let incoming = *direction == StreamDirection::Income;
+            if incoming && let Some(picked) = character_field(ui, named, character, offered(false)) {
+                *character = picked;
+            }
+            if let Some(picked) = account_field(ui, named, incoming || held, account.as_deref(), anchors) {
+                if held {
+                    if takes_money_in(picked.as_deref(), anchors) {
+                        state.incoming.remove(key);
+                        *direction = StreamDirection::Income;
+                        money_in_character(character);
+                        *account = picked;
+                    }
+                } else {
+                    *account = picked;
+                }
+            }
+            if let Some(who) = counterparty_field(ui, named, counterparty.as_ref(), anchors) {
+                *counterparty = who;
+            }
+        }
+        _ => {
+            Text::new(tr("This effect can't be changed on this screen yet.")).shade(Shade::Muted).show(ui);
+        }
+    }
+    (next != *effect).then_some(next)
+}
+
+/// The fields of an effect's draft, offering `kinds`, labelled after its name when it has one and keyed under its key:
+/// the draft as it is to be, when one changes, and the id of its first field, what it does, for the focus to go to when
+/// the form opens.
+fn effect_draft_fields(
+    ui: &mut Ui,
+    draft: &EffectDraft,
+    kinds: &[NewEffect],
+    (named, key): (Option<&str>, &str),
+    anchors: &Anchors,
+    currency: &str,
+    state: &mut EditorState,
+) -> (Option<EffectDraft>, Option<Id>) {
+    let entries: Vec<Entry<NewEffect>> = kinds.iter().map(|e| Entry::new(*e, new_effect_name(*e))).collect();
+    let (picked, first) = choice_at(ui, &effect_label(named, tr("What it does")), draft.kind, &entries);
+    let mut next = match picked {
+        Some(kind) => draft.with_kind(kind),
+        None => draft.clone(),
+    };
+    if next.kind == NewEffect::Nothing {
+        return ((next != *draft).then_some(next), first);
+    }
+    let amount_key = field_key(key, 1);
+    let label = effect_label(named, if next.kind.yearly() { tr("Amount each year") } else { tr("Amount") });
+    let mut input = NumberInput::new(&label, &amount_key, next.amount, Number::Money(currency)).range(Some(0.0), None);
+    if next.kind.yearly() {
+        input = input.help(tr("In plan-start money."));
+    }
+    if let Some(amount) = number_field(ui, &mut state.buffers, input) {
+        next.amount = amount;
+    }
+    if next.kind.yearly() {
+        // The draft holds a fixed rate picked but not typed, so that it is refused until the rate is typed.
+        let rise_key = field_key(key, 2);
+        if next.rate_pending {
+            state.fixed.insert(rise_key.clone());
+        }
+        if let Some(rise) = rise_field(ui, named, &rise_key, &next.growth, state) {
+            next.growth = rise;
+        }
+        next.rate_pending = state.fixed.contains(&rise_key);
+    }
+    if next.kind == NewEffect::Spending
+        && let Some(class) = class_field(ui, named, next.class)
+    {
+        next.class = class;
+    }
+    if matches!(next.kind, NewEffect::PaymentOut | NewEffect::MoneyIn)
+        && let Some(on) = real_field(ui, named, next.real)
+    {
+        next.real = on;
+    }
+    if !next.kind.characters().is_empty()
+        && let Some(code) = character_field(ui, named, &next.character.code(), next.kind.characters())
+        && let Some(character) = IncomeCharacter::KNOWN.into_iter().find(|c| c.code() == code)
+    {
+        next.character = character;
+    }
+    if matches!(next.kind, NewEffect::PaymentOut | NewEffect::MoneyIn)
+        && let Some(account) =
+            account_field(ui, named, next.kind == NewEffect::MoneyIn, next.account.as_deref(), anchors)
+    {
+        next.account = account;
+    }
+    if let Some(who) = counterparty_field(ui, named, next.counterparty.as_ref(), anchors) {
+        next.counterparty = who;
+    }
+    ((next != *draft).then_some(next), first)
+}
+
+/// What the fields of an event drew: what the user asked, and the controls the focus can go back to.
+#[derive(Default)]
+pub struct EventOut {
+    /// What the user asked.
+    pub intents: Vec<EventsIntent>,
+    /// The "Add an effect" button.
+    pub add_effect: Option<Id>,
+    /// The first field of the new effect's form.
+    pub effect_first: Option<Id>,
+    /// Each effect's buttons, by its place: move earlier, move later, remove.
+    pub effect_buttons: Vec<[Option<Id>; 3]>,
+}
+
+/// The fields of the event `event`, its own or shared: its name, group, whom it is about, its start and end, each of
+/// its effects with every field this screen can change, buttons to move and remove each, the form for a new effect
+/// (`new_effect`, when open) or the button that opens it, and its note. A field that commits a change asks for the
+/// whole event as it is to be. A form other screens can show over their own [`EventsModel`].
 pub fn event_fields(
     ui: &mut Ui,
     event: &EventData,
+    new_effect: Option<&EffectDraft>,
     prefix: &str,
     anchors: &Anchors,
     currency: &str,
     state: &mut EditorState,
-) -> Option<EventData> {
+) -> EventOut {
+    let mut out = EventOut::default();
     let mut next = event.clone();
     if let Some(name) = required_text_field(ui, tr("Name"), &mut state.buffers, &field_key(prefix, 1), &event.name) {
         next.name = name;
@@ -617,47 +1037,101 @@ pub fn event_fields(
     if event.effects.is_empty() {
         Text::new(tr("Nothing: it is a date that other things can be anchored to.")).show(ui);
     }
-    let many = event.effects.len() > 1;
+    let count = event.effects.len();
+    let many = count > 1;
+    if many {
+        Text::new(tr(
+            "Effects of the same month take place in this order: a sale before a purchase pays for it, for one.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+    }
     for (i, effect) in event.effects.iter().enumerate() {
         let n = (i + 1).to_string();
-        Text::new(effect_words(effect, anchors, currency)).show(ui);
-        let key = field_key(prefix, 10 + u8::try_from(i).unwrap_or(u8::MAX - 10).min(u8::MAX - 10));
-        let (label, value) = match effect {
-            EffectData::Flow { annual_amount, .. } => (
-                if many {
-                    trf("Effect {n}: amount each year", &[("n", &n)])
-                } else {
-                    tr("Amount each year").to_owned()
-                },
-                *annual_amount,
-            ),
-            EffectData::LumpSum { amount, .. } => {
-                (if many { trf("Effect {n}: amount", &[("n", &n)]) } else { tr("Amount").to_owned() }, *amount)
-            }
-            _ => {
-                Text::new(tr("This effect can't be changed on this screen yet.")).shade(Shade::Muted).show(ui);
-                continue;
-            }
-        };
-        let input =
-            NumberInput::new(&label, &key, Some(value), Number::Money(currency)).range(Some(0.0), None).required();
-        if let Some(Some(amount)) = number_field(ui, &mut state.buffers, input)
+        let name = trf("Effect {n}", &[("n", &n)]);
+        let words = effect_words(effect, anchors, currency);
+        let heading = if many { trf("{effect}: {words}", &[("effect", &name), ("words", &words)]) } else { words };
+        Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+        // Keyed apart from the event's own fields, below 10, and the override's, at 90.
+        let key = field_key(prefix, 10 + u8::try_from(i).unwrap_or(u8::MAX).min(79));
+        if let Some(changed) = effect_fields(ui, effect, many.then_some(name.as_str()), &key, anchors, currency, state)
             && let Some(slot) = next.effects.get_mut(i)
         {
-            match slot {
-                EffectData::Flow { annual_amount, .. } => *annual_amount = amount,
-                EffectData::LumpSum { amount: value, .. } => *value = amount,
-                _ => {}
+            *slot = changed;
+        }
+        let mut ids = [None, None, None];
+        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+            if i > 0 {
+                let earlier = Button::new(trf("Move effect {n} earlier", &[("n", &n)]))
+                    .description(tr("Puts it before the effect above it."))
+                    .show(ui);
+                ids[0] = Some(earlier.response.id);
+                if earlier.clicks > 0 {
+                    out.intents.push(EventsIntent::MoveEffect { index: i, earlier: true });
+                }
+            }
+            if i + 1 < count {
+                let later = Button::new(trf("Move effect {n} later", &[("n", &n)]))
+                    .description(tr("Puts it after the effect below it."))
+                    .show(ui);
+                ids[1] = Some(later.response.id);
+                if later.clicks > 0 {
+                    out.intents.push(EventsIntent::MoveEffect { index: i, earlier: false });
+                }
+            }
+            let remove = Button::new(trf("Remove effect {n}…", &[("n", &n)]))
+                .description(tr("Says what removing it would change, and asks before anything is removed."))
+                .show(ui);
+            ids[2] = Some(remove.response.id);
+            if remove.clicks > 0 {
+                out.intents.push(EventsIntent::AskRemoveEffect(i));
+            }
+        });
+        out.effect_buttons.push(ids);
+    }
+    match new_effect {
+        Some(draft) => {
+            let heading = tr("New effect");
+            Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+            let kinds: Vec<NewEffect> = NewEffect::ALL.into_iter().filter(|k| *k != NewEffect::Nothing).collect();
+            let key = format!("{prefix}+");
+            let (changed, first) =
+                effect_draft_fields(ui, draft, &kinds, (Some(heading), &key), anchors, currency, state);
+            out.effect_first = first;
+            if let Some(changed) = changed {
+                out.intents.push(EventsIntent::EditEffect(changed));
+            }
+            if draft.kind.yearly() && event.end.is_none() {
+                Text::new(tr("An amount each year needs an end: choose when the event ends first."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+                if Button::new(tr("Add the effect")).show(ui).clicks > 0 {
+                    out.intents.push(EventsIntent::AddEffect);
+                }
+                if Button::new(tr("Cancel the new effect")).show(ui).clicks > 0 {
+                    out.intents.push(EventsIntent::CloseAddEffect);
+                }
+            });
+        }
+        None => {
+            let add = Button::new(tr("Add an effect"))
+                .description(tr("Opens a form for another thing the event does: an amount each year or once."))
+                .show(ui);
+            out.add_effect = Some(add.response.id);
+            if add.clicks > 0 {
+                out.intents.push(EventsIntent::OpenAddEffect);
             }
         }
     }
-    Text::new(tr("Adding or removing an effect, and changing how an amount grows, on this screen is not built yet."))
-        .shade(Shade::Muted)
-        .show(ui);
     if let Some(note) = text_field(ui, tr("Note"), &mut state.buffers, &field_key(prefix, 4), &event.note) {
         next.note = note;
     }
-    (next != *event).then_some(next)
+    if next != *event {
+        out.intents.push(EventsIntent::Update(next));
+    }
+    out
 }
 
 /// The fields of a new event's draft: the draft as it is to be, when one changes, and the id of its first field, the
@@ -671,87 +1145,39 @@ pub fn draft_fields(
     state: &mut EditorState,
 ) -> (Option<EventDraft>, Option<Id>) {
     let mut next = draft.clone();
-    let (name, first) = text_field_at(ui, tr("Name"), &mut state.buffers, &field_key(prefix, 1), &draft.name);
+    // Named apart from the fields of an event shown beside the form (rule 21).
+    let new = tr("New event");
+    let label = |field: &str| effect_label(Some(new), field);
+    let (name, first) = text_field_at(ui, &label(tr("Name")), &mut state.buffers, &field_key(prefix, 1), &draft.name);
     if let Some(name) = name {
         next.name = name;
     }
-    if let Some(category) = choice(ui, tr("Group"), draft.category, &category_entries()) {
+    if let Some(category) = choice(ui, &label(tr("Group")), draft.category, &category_entries()) {
         next.category = category;
     }
-    if let Some(about) = choice(ui, tr("About"), draft.about.clone(), &about_entries(anchors)) {
+    if let Some(about) = choice(ui, &label(tr("About")), draft.about.clone(), &about_entries(anchors)) {
         next.about = about;
     }
-    if let Some(start) = point_field(ui, tr("Starts"), &field_key(prefix, 2), Some(&draft.start), anchors, state) {
+    if let Some(start) =
+        point_field(ui, &label(tr("Starts")), &field_key(prefix, 2), Some(&draft.start), anchors, state)
+    {
         next.start = start;
     }
-    if let Some(end) = end_field(ui, tr("Ends"), &field_key(prefix, 3), draft.end.as_ref(), true, anchors, state) {
+    if let Some(end) =
+        end_field(ui, &label(tr("Ends")), &field_key(prefix, 3), draft.end.as_ref(), true, anchors, state)
+    {
         next.end = end;
     }
-    let effects: Vec<Entry<NewEffect>> = NewEffect::ALL.iter().map(|e| Entry::new(*e, new_effect_name(*e))).collect();
-    if let Some(effect) = choice(ui, tr("What it does"), draft.effect, &effects)
-        && effect != draft.effect
-    {
-        next.effect = effect;
-        // What income is starts at the first kind this effect offers, which the form shows.
-        if let Some(first) = effect.characters().first() {
-            next.character = *first;
-        }
-        next.account = None;
+    let key = field_key(prefix, 5);
+    let (effect, _) =
+        effect_draft_fields(ui, &draft.effect_draft(), &NewEffect::ALL, (Some(new), &key), anchors, currency, state);
+    if let Some(effect) = effect {
+        next = next.with_effect(effect);
     }
     if next.effect != NewEffect::Nothing {
-        let amount_key = field_key(prefix, 5);
-        let label = if next.effect.yearly() { tr("Amount each year") } else { tr("Amount") };
-        let input = NumberInput::new(label, &amount_key, draft.amount, Number::Money(currency)).range(Some(0.0), None);
-        if let Some(amount) = number_field(ui, &mut state.buffers, input) {
-            next.amount = amount;
-        }
+        Text::new(tr("More effects can be added once the event is.")).shade(Shade::Muted).show(ui);
     }
-    let characters: Vec<Entry<IncomeCharacter>> =
-        next.effect.characters().iter().map(|c| Entry::new(*c, character_words(*c))).collect();
-    if !characters.is_empty()
-        && let Some(character) = choice(ui, tr("What the income is"), next.character, &characters)
-    {
-        next.character = character;
-    }
-    match next.effect {
-        NewEffect::PaymentOut | NewEffect::MoneyIn => {
-            let mut real = next.real;
-            let out = Checkbox::new(Bind::bound(&mut real)).label(tr("In today's money")).show(ui);
-            if let Some(on) = out.events.committed() {
-                next.real = *on;
-            }
-            let (label, none, accounts): (&str, &str, Vec<(String, String)>) = if next.effect == NewEffect::MoneyIn {
-                (
-                    tr("Goes to"),
-                    tr("Choose a cash or taxable account"),
-                    anchors
-                        .accounts
-                        .iter()
-                        .filter(|(_, _, role)| matches!(role, Role::Cash | Role::Taxable))
-                        .map(|(id, name, _)| (id.clone(), name.clone()))
-                        .collect(),
-                )
-            } else {
-                (
-                    tr("Paid from"),
-                    tr("The usual order of withdrawals"),
-                    anchors.accounts.iter().map(|(id, name, _)| (id.clone(), name.clone())).collect(),
-                )
-            };
-            if let Some(account) = choice(ui, label, next.account.clone(), &optional(none, accounts.into_iter())) {
-                next.account = account;
-            }
-        }
-        NewEffect::Spending | NewEffect::Income => {
-            Text::new(tr(
-                "An amount each year grows with inflation and counts as essential spending. Changing that on this screen is not built yet.",
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
-        }
-        NewEffect::Nothing => {}
-    }
-    if let Some(note) = text_field(ui, tr("Note"), &mut state.buffers, &field_key(prefix, 6), &draft.note) {
+    if let Some(note) = text_field(ui, &label(tr("Note")), &mut state.buffers, &field_key(prefix, 6), &draft.note) {
         next.note = note;
     }
     ((next != *draft).then_some(next), first)
@@ -840,6 +1266,14 @@ enum Back {
     Add(EventScope),
     /// The first field of the new event form, just opened: the add button that opened it is no longer drawn.
     Form,
+    /// The "Add an effect" button of the event shown.
+    AddEffect,
+    /// The first field of the new effect form, just opened.
+    EffectForm,
+    /// The remove button of an effect, by its place, or "Add an effect" when it is gone.
+    RemoveEffect(usize),
+    /// The move button of an effect just moved, by its new place: the same way when it can go further, else the other.
+    Moved(usize, bool),
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes back to.
@@ -851,10 +1285,20 @@ struct Drawn {
     remove_button: Option<Id>,
     /// The first field of the new event form.
     first_field: Option<Id>,
+    /// What the event's fields drew.
+    event: EventOut,
 }
 
 /// The key prefix of the new event form's fields.
 const NEW: &str = "+";
+
+/// The key prefix of the fields of the event `key` names; its new effect's fields are under it and "+".
+fn event_prefix(key: &EventKey) -> String {
+    match key.scope {
+        EventScope::Household => format!("#{}", key.id),
+        EventScope::Scenario => format!("&{}", key.id),
+    }
+}
 
 /// What a row of the list says of an event: shared or the scenario's own, and changed or switched off there.
 fn status(row: &EventRow) -> &'static str {
@@ -887,6 +1331,13 @@ impl EventsScreen {
             Back::Add(EventScope::Household) => drawn.add_shared,
             Back::Add(EventScope::Scenario) => drawn.add_own,
             Back::Form => drawn.first_field,
+            Back::AddEffect => drawn.event.add_effect,
+            Back::EffectForm => drawn.event.effect_first,
+            Back::RemoveEffect(i) => drawn.event.effect_buttons.get(i).and_then(|b| b[2]).or(drawn.event.add_effect),
+            Back::Moved(i, earlier) => drawn.event.effect_buttons.get(i).and_then(|b| {
+                let (same, other) = if earlier { (b[0], b[1]) } else { (b[1], b[0]) };
+                same.or(other).or(b[2])
+            }),
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -901,8 +1352,47 @@ impl EventsScreen {
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, EventsIntent::CancelRemove | EventsIntent::ConfirmRemove));
         let closes_form = drawn.intents.iter().any(|i| matches!(i, EventsIntent::CloseAdd | EventsIntent::Add));
+        let opens_effect = drawn.intents.iter().any(|i| matches!(i, EventsIntent::OpenAddEffect));
+        let closes_effect =
+            drawn.intents.iter().any(|i| matches!(i, EventsIntent::CloseAddEffect | EventsIntent::AddEffect));
+        let mut effect_back = None;
+        for intent in &drawn.intents {
+            match intent {
+                EventsIntent::CancelRemoveEffect => {
+                    effect_back = self.model.effect_removal().map(|r| Back::RemoveEffect(r.index));
+                }
+                EventsIntent::ConfirmRemoveEffect => effect_back = Some(Back::AddEffect),
+                EventsIntent::MoveEffect { index, earlier } => {
+                    let to = if *earlier { index.saturating_sub(1) } else { index + 1 };
+                    effect_back = Some(Back::Moved(to, *earlier));
+                }
+                _ => {}
+            }
+        }
+        // A form that opens or closes drops what was typed into it before, which its new draft doesn't hold.
+        let shown_prefix = self.model.selected_row().map(|row| event_prefix(&EventKey::of(row)));
+        for intent in &drawn.intents {
+            match intent {
+                EventsIntent::OpenAdd(_) | EventsIntent::CloseAdd => self.state.forget(NEW),
+                EventsIntent::OpenAddEffect | EventsIntent::CloseAddEffect => {
+                    if let Some(prefix) = &shown_prefix {
+                        self.state.forget(&format!("{prefix}+"));
+                    }
+                }
+                _ => {}
+            }
+        }
         for intent in drawn.intents {
             self.model.apply(shell, intent);
+        }
+        if effect_back.is_some() {
+            self.focus_back = effect_back;
+        }
+        if opens_effect && self.model.new_effect().is_some() {
+            self.focus_back = Some(Back::EffectForm);
+        }
+        if closes_effect && self.model.new_effect().is_none() {
+            self.focus_back = Some(Back::AddEffect);
         }
         if closes_dialog {
             self.focus_back = Some(Back::Remove);
@@ -949,6 +1439,26 @@ impl EventsScreen {
             match removal_question(ui, &removal, tr("Remove the event")) {
                 Some(true) => out.intents.push(EventsIntent::ConfirmRemove),
                 Some(false) => out.intents.push(EventsIntent::CancelRemove),
+                None => {}
+            }
+        }
+        if let Some(removal) = self.model.effect_removal().cloned() {
+            let words = effect_words(&removal.effect, &anchors, self.model.currency());
+            let n = (removal.index + 1).to_string();
+            let question = PendingRemoval {
+                op: retirecraft_ops::events::UPDATE_EVENT,
+                id: removal.key.id.clone(),
+                name: trf(
+                    "effect {n} of {event} ({effect})",
+                    &[("n", &n), ("event", &removal.event), ("effect", &words)],
+                ),
+                changes: removal.changes.clone(),
+                warnings: Vec::new(),
+                serial: removal.serial,
+            };
+            match removal_question(ui, &question, tr("Remove the effect")) {
+                Some(true) => out.intents.push(EventsIntent::ConfirmRemoveEffect),
+                Some(false) => out.intents.push(EventsIntent::CancelRemoveEffect),
                 None => {}
             }
         }
@@ -1044,7 +1554,7 @@ impl EventsScreen {
         let people = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
         let shared = row.scope == EventScope::Household;
         // Keyed apart from a scenario's own copy of the same id, so the two never share what is typed.
-        let prefix = if shared { format!("#{}", event.id) } else { format!("&{}", event.id) };
+        let prefix = event_prefix(&EventKey::of(&row));
         let heading = if shared {
             trf("{name}, shared by every scenario", &[("name", &event.name)])
         } else {
@@ -1058,10 +1568,11 @@ impl EventsScreen {
             .show(ui);
         }
         let state = &mut self.state;
-        let changed = form(ui, &heading, |ui| event_fields(ui, &event, &prefix, anchors, &currency, state));
-        if let Some(next) = changed {
-            out.intents.push(EventsIntent::Update(next));
-        }
+        let new_effect = self.model.new_effect().cloned();
+        let mut drawn =
+            form(ui, &heading, |ui| event_fields(ui, &event, new_effect.as_ref(), &prefix, anchors, &currency, state));
+        out.intents.append(&mut drawn.intents);
+        out.event = drawn;
         if let Some(EffectData::BuyProperty { property, .. }) =
             event.effects.iter().find(|e| matches!(e, EffectData::BuyProperty { .. }))
         {
