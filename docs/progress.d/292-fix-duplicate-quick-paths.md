@@ -1,1 +1,1 @@
-- Fix main: remove the second \`QUICK_PATHS\` in the ui-egui shell tests, which #272 and #282 each added.
+- Fix main: remove the second `QUICK_PATHS` in the ui-egui shell tests, which #272 and #282 each added.
