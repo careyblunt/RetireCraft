@@ -246,9 +246,9 @@ fn the_disclaimer_shown_is_the_operation_s_in_english() {
 #[test]
 fn the_chart_s_name_starts_with_its_visible_heading() {
     let (window, _) = window();
-    let labels = names(&window, AccessRole::Label);
-    let heading = labels.iter().find(|l| l.starts_with("Net worth, ")).cloned();
-    let Some(heading) = heading else { panic!("the chart has a heading: {labels:?}") };
+    let headings = names(&window, AccessRole::Heading);
+    let heading = headings.iter().find(|l| l.starts_with("Net worth, ")).cloned();
+    let Some(heading) = heading else { panic!("the chart has a heading: {headings:?}") };
     let images = names(&window, AccessRole::Image);
     assert!(images.iter().any(|name| name.starts_with(&heading)), "{heading:?} then {images:?}");
 }

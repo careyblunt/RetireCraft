@@ -25,11 +25,11 @@ use super::home_debts::{HomeDebtsModel, RepaymentKind};
 use super::income::{IncomeModel, character_words};
 use crate::format::{label_text, money, rate_trimmed};
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
@@ -1636,6 +1636,9 @@ pub struct EventOut {
 /// its effects with every field this screen can change, buttons to move and remove each, the form for a new effect
 /// (`new_effect`, when open) or the button that opens it, and its note. A field that commits a change asks for the
 /// whole event as it is to be. A form other screens can show over their own [`EventsModel`].
+/// The outline level of the shown event's form, the screen's section for it; its sub-headings sit below it.
+const EVENT_FORM_LEVEL: usize = 2;
+
 pub fn event_fields(
     ui: &mut Ui,
     event: &EventData,
@@ -1662,7 +1665,7 @@ pub fn event_fields(
     if let Some(end) = end_field(ui, tr("Ends"), &field_key(prefix, 3), event.end.as_ref(), true, anchors, state) {
         next.end = end;
     }
-    Text::new(tr("What it does")).role(TypeRole::BodyStrong).show(ui);
+    outline::subheading_at(ui, tr("What it does"), EVENT_FORM_LEVEL + 1);
     if event.effects.is_empty() {
         Text::new(tr("Nothing: it is a date that other things can be anchored to.")).show(ui);
     }
@@ -1680,7 +1683,7 @@ pub fn event_fields(
         let name = trf("Effect {n}", &[("n", &n)]);
         let words = effect_words(effect, anchors, currency);
         let heading = if many { trf("{effect}: {words}", &[("effect", &name), ("words", &words)]) } else { words };
-        Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading_at(ui, heading, EVENT_FORM_LEVEL + 2);
         // Keyed apart from the event's own fields, below 10, and the override's, at 90.
         let key = field_key(prefix, 10 + u8::try_from(i).unwrap_or(u8::MAX).min(79));
         if let Some(changed) = effect_fields(ui, effect, many.then_some(name.as_str()), &key, anchors, currency, state)
@@ -1721,7 +1724,7 @@ pub fn event_fields(
     match new_effect {
         Some(draft) => {
             let heading = tr("New effect");
-            Text::new(heading).role(TypeRole::BodyStrong).show(ui);
+            outline::subheading_at(ui, heading, EVENT_FORM_LEVEL + 2);
             let kinds: Vec<NewEffect> = NewEffect::ALL.into_iter().filter(|k| *k != NewEffect::Nothing).collect();
             let key = format!("{prefix}+");
             let (changed, first) =
@@ -2098,7 +2101,7 @@ impl EventsScreen {
     fn list(&mut self, ui: &mut Ui, anchors: &Anchors, out: &mut Drawn) {
         let model = &self.model;
         let scenario = model.scenario_name();
-        Text::new(trf("Events in {scenario}", &[("scenario", &scenario)])).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, trf("Events in {scenario}", &[("scenario", &scenario)]));
         Text::new(tr(
             "A shared event is a fact every scenario holds: a change to it reaches them all. A scenario can switch it off, move it or scale its amounts in its own override, or make it its own copy. A scenario's own event is in that scenario alone.",
         ))
@@ -2161,7 +2164,7 @@ impl EventsScreen {
             EventScope::Scenario => trf("New event for {scenario} only", &[("scenario", &self.model.scenario_name())]),
         };
         let state = &mut self.state;
-        let (intents, first) = form(ui, &heading, |ui| {
+        let (intents, first) = form(ui, 3, &heading, |ui| {
             let mut intents = Vec::new();
             let (next, first) = draft_fields(ui, draft, NEW, anchors, &currency, state);
             if let Some(next) = next {
@@ -2209,8 +2212,9 @@ impl EventsScreen {
         }
         let state = &mut self.state;
         let new_effect = self.model.new_effect().cloned();
-        let mut drawn =
-            form(ui, &heading, |ui| event_fields(ui, &event, new_effect.as_ref(), &prefix, anchors, &currency, state));
+        let mut drawn = form(ui, EVENT_FORM_LEVEL, &heading, |ui| {
+            event_fields(ui, &event, new_effect.as_ref(), &prefix, anchors, &currency, state)
+        });
         out.intents.append(&mut drawn.intents);
         out.event = drawn;
         if let Some(EffectData::BuyProperty { property, .. }) =
@@ -2254,7 +2258,7 @@ impl EventsScreen {
         // Keyed apart from the event's own fields, which use numbers below 90.
         let key = field_key(prefix, 90);
         let there = InScenario { enabled: row.enabled, detached: detached(self.model.rows(), &shared.id) };
-        let changed = form(ui, &heading, |ui| override_fields(ui, shared, &over, there, &key, anchors, state));
+        let changed = form(ui, 3, &heading, |ui| override_fields(ui, shared, &over, there, &key, anchors, state));
         if let Some(next) = changed {
             out.intents.push(EventsIntent::SetOverride(next));
         }

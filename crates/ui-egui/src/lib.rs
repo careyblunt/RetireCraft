@@ -5,6 +5,7 @@
 pub mod chart;
 pub mod format;
 pub mod i18n;
+pub mod outline;
 pub mod overview;
 pub mod packs;
 pub(crate) mod pass;

@@ -21,11 +21,11 @@ use super::spending_run::{
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf};
+use crate::outline;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -242,7 +242,7 @@ impl SpendingScreen {
             "Expenses in {scenario} ({source})",
             &[("scenario", &model.scenario_name()), ("source", source(what_if))],
         );
-        Text::new(heading).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, heading);
         Text::new(tr("Amounts are yearly, in the money of the plan's start.")).shade(Shade::Muted).show(ui);
         let currency = model.currency().to_owned();
         for (class, title, empty) in [
@@ -253,7 +253,7 @@ impl SpendingScreen {
                 tr("No discretionary expenses."),
             ),
         ] {
-            Text::new(title).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, title);
             let expenses = model.expenses_of(class);
             if expenses.is_empty() {
                 Text::new(empty).shade(Shade::Muted).show(ui);
@@ -295,7 +295,7 @@ impl SpendingScreen {
         let mut cx =
             Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
         let prefix = field_key(NEW, 1);
-        let (intents, first) = form(ui, tr("New expense"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New expense"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (name, first) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name);
@@ -351,7 +351,7 @@ impl SpendingScreen {
         let prefix = format!("${}", stream.id);
         let mut cx =
             Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
-        let changed = form(ui, &stream.name, |ui| {
+        let changed = form(ui, 2, &stream.name, |ui| {
             let mut next = stream.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
                 next.name = name;
@@ -410,7 +410,7 @@ impl SpendingScreen {
         let heading = trf("Spending rule in {scenario}", &[("scenario", &self.model.scenario_name())]);
         let buffers = &mut self.buffers;
         let mut rule = None;
-        let next = form(ui, &heading, |ui| {
+        let next = form(ui, 2, &heading, |ui| {
             let mut next = draft.clone();
             let kinds = vec![
                 Entry::new(RuleKind::None, tr("No rule: nothing is cut")),
@@ -496,14 +496,14 @@ impl SpendingScreen {
     fn cuts(&mut self, ui: &mut Ui, results: &SpendingResults) {
         let what_if = results.what_if.is_some();
         let Some(years) = &results.cuts else {
-            Text::new(trf("Spending cuts ({source})", &[("source", source(what_if))])).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, trf("Spending cuts ({source})", &[("source", source(what_if))]));
             Text::new(tr("No spending rule is set in this result, so nothing is cut.")).show(ui);
             return;
         };
         if let Some(why) = &results.rule_set_aside {
             // The run went on without the rule: no chart of cuts it never made, and no "nothing cut" read as its verdict
             // (rule 15).
-            Text::new(trf("Spending cuts ({source})", &[("source", source(what_if))])).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, trf("Spending cuts ({source})", &[("source", source(what_if))]));
             crate::sentences::notice(&set_aside_text(why)).show(ui);
             return;
         }
@@ -557,13 +557,11 @@ impl SpendingScreen {
     /// The sustainable spending: the settings it runs at, the level at each share, and the plan's own.
     fn sustainable(&mut self, ui: &mut Ui, run: &SpendingRun, results: &SpendingResults, out: &mut Drawn) {
         let what_if = results.what_if.is_some();
-        Text::new(trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]));
         let settings = run.settings();
         let buffers = &mut self.buffers;
         let chosen = results.chosen();
-        let next = form(ui, tr("Settings of the search"), |ui| {
+        let next = form(ui, 3, tr("Settings of the search"), |ui| {
             let mut next = settings;
             let key = field_key(SETTINGS, 1);
             let input = NumberInput::new(
@@ -649,9 +647,10 @@ impl SpendingScreen {
 
 /// How often the rule cut across the simulated paths, in words.
 fn paths_text(ui: &mut Ui, paths: &PathsCut, what_if: bool) {
-    Text::new(trf("How often the rule cut across the simulated paths ({source})", &[("source", source(what_if))]))
-        .role(TypeRole::Heading)
-        .show(ui);
+    outline::heading(
+        ui,
+        trf("How often the rule cut across the simulated paths ({source})", &[("source", source(what_if))]),
+    );
     let lasted = trf(
         "Of {paths} simulated paths, {lasted} last to the end of the plan.",
         &[("paths", &integer(u64::from(paths.paths))), ("lasted", &integer(u64::from(paths.succeeded)))],

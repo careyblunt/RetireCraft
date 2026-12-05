@@ -9,9 +9,9 @@ use super::timeline::{MarkKind, Placed, TimelineModel, axis_time};
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::format::{decimal, month_text};
 use crate::i18n::{tr, trf, trn};
+use crate::outline;
 use crate::shell::ShellModel;
 use craft::egui::Ui;
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -79,7 +79,7 @@ impl TimelineScreen {
             "Timeline of {scenario}, from {start} to {last}, the last month of the plan",
             &[("scenario", &scenario), ("start", &month_text(start)), ("last", &month_text(last))],
         );
-        Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, heading.clone());
         Text::new(tr(
             "Each person and dependant has a lane, with their age now; the household's lane holds what is about no one in particular. A bar lasts a span; a point is one month.",
         ))

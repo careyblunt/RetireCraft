@@ -11,11 +11,11 @@ use super::fields::{Buffers, ChartKind, SeriesChart, series_chart, what_if_notic
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, integer, money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
+use crate::outline;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel, View};
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -99,12 +99,13 @@ impl CashFlowScreen {
 pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
     if let Some(landed) = run.landed() {
         let output = &landed.output;
-        Text::new(trf(
-            "{household}: {scenario}",
-            &[("household", &output.household.name), ("scenario", &output.scenario.name)],
-        ))
-        .role(TypeRole::Title)
-        .show(ui);
+        outline::title(
+            ui,
+            trf(
+                "{household}: {scenario}",
+                &[("household", &output.household.name), ("scenario", &output.scenario.name)],
+            ),
+        );
         if output.household.sample {
             Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
         }
@@ -256,12 +257,12 @@ fn inspector(ui: &mut Ui, run: &CashFlowRun, drawn: &mut Drawn) {
     } else {
         trf("Tax year {year} ({ages})", &[("year", &model.label), ("ages", &model.ages)])
     };
-    Text::new(title).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, title);
     income(ui, &model);
     withdrawals(ui, &model);
     tax_lines(ui, &model);
     margins(ui, &model);
-    Text::new(tr("Bands used and remaining")).role(TypeRole::Heading).show(ui);
+    outline::inner_heading(ui, tr("Bands used and remaining"));
     Text::new(tr(
         "Not shown yet: the projection gives what each line is charged on, in the table above, but not the size of each band, so what is left in a band can't be shown. The next threshold above is how much more income fits before the rate changes.",
     ))
@@ -282,7 +283,7 @@ fn amount(model: &InspectorModel, value: f64) -> String {
 /// The year's income, stream by stream.
 fn income(ui: &mut Ui, model: &InspectorModel) {
     let heading = trf("Income in tax year {year}, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    outline::inner_heading(ui, heading.clone());
     let mut rows: Vec<Vec<String>> =
         model.income.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
     rows.push(vec![tr("All income").to_owned(), amount(model, model.income_total)]);
@@ -301,7 +302,7 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
         "Withdrawals from accounts in tax year {year}, {basis}",
         &[("year", &model.label), ("basis", basis(model.real))],
     );
-    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    outline::inner_heading(ui, heading.clone());
     if model.withdrawals.is_empty() {
         Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
         return;
@@ -317,7 +318,7 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
 fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
     let heading =
         trf("Tax in tax year {year}, line by line, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    outline::inner_heading(ui, heading.clone());
     if model.lines.is_empty() {
         Text::new(tr("The tax computation has no lines for this tax year.")).show(ui);
     } else {
@@ -362,7 +363,7 @@ fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
 /// Each person's marginal rate and next threshold.
 fn margins(ui: &mut Ui, model: &InspectorModel) {
     let heading = trf("Marginal rate and next threshold, {basis}", &[("basis", basis(model.real))]);
-    Text::new(heading).role(TypeRole::Heading).show(ui);
+    outline::inner_heading(ui, heading);
     if model.margins.is_empty() {
         Text::new(tr("The pack gives no marginal rate for this tax year.")).show(ui);
         return;

@@ -11,6 +11,7 @@
 //! still going (§7.5 `RunControl`).
 
 use crate::i18n::{tr, tr_text, trf};
+use crate::outline;
 use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
 use crate::run_guard::CancelOnDrop;
@@ -18,7 +19,6 @@ use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{holds, settled_by};
 use crate::shell::results::{OpWarningOut, read};
 use craft::egui::{Context, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
@@ -590,12 +590,10 @@ fn running(ui: &mut Ui, done: u32, paths: u32) {
 
 /// The household and the scenario, with what kind of result this is.
 fn heading(ui: &mut Ui, output: &Output, what_if: bool) {
-    Text::new(trf(
-        "{household}: {scenario}",
-        &[("household", &output.household.name), ("scenario", &output.scenario.name)],
-    ))
-    .role(TypeRole::Title)
-    .show(ui);
+    outline::title(
+        ui,
+        trf("{household}: {scenario}", &[("household", &output.household.name), ("scenario", &output.scenario.name)]),
+    );
     if output.household.sample {
         Text::new(tr("This is a sample household, not a real one.")).shade(Shade::Muted).show(ui);
     }
@@ -685,7 +683,7 @@ fn form(
     if output.scenario_fields.is_empty() {
         return;
     }
-    Text::new(tr("The scenario's choices under the pack")).role(TypeRole::BodyStrong).show(ui);
+    outline::subheading(ui, tr("The scenario's choices under the pack"));
     let values = values(output, draft);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for field in output.scenario_fields.iter().filter(|f| shown(f, &values)) {
@@ -815,7 +813,7 @@ pub fn disclaimer_text(disclaimer: &TextOut) -> String {
 /// The figures a result rests on, with their tax years and sources, and the disclaimer (R18): every results screen
 /// shows them.
 pub fn figures_and_disclaimer(ui: &mut Ui, figures: &FiguresOut, disclaimer: &TextOut) {
-    Text::new(tr("Figures used")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Figures used"));
     for year in &figures.years {
         let sources: Vec<String> = year.sources.iter().map(|s| format!("{}, {}", s.document, s.section)).collect();
         Text::new(trf(

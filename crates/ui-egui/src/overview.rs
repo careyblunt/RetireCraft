@@ -11,6 +11,7 @@
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate, rate_trimmed};
 use crate::i18n::{tr, trf, trn};
+use crate::outline;
 use crate::screens::data::{
     Allocation, Assumptions, Birth, Correlation, DeterministicRate, HouseholdData, HouseholdResult, PersonRow, Shape,
     TargetData, TargetsResult,
@@ -488,7 +489,7 @@ pub fn gauge_text(gauge: &Gauge) -> String {
 /// The gauge: a bar filled as far as the share of paths that last, with the share in words beside it. Colour is not the
 /// only signal: the share is written out and the bar has a scale.
 pub fn show_gauge(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
-    Text::new(tr("Simulated paths that last")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Simulated paths that last"));
     let Some(gauge) = gauge else {
         let text = if running {
             tr("The simulated paths are still running.")
@@ -636,7 +637,7 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
         fan = fan.bands(&bands).median(&median);
     }
     let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
-    Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, heading.clone());
 
     let index = (selected.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
     if *as_table {
@@ -687,7 +688,7 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
 
 /// The key ages and dates, each with its month as the region writes it (C6) and the ages then.
 pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
-    Text::new(tr("Key ages and dates")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Key ages and dates"));
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for date in &model.key_dates {
             let line = if date.ages.is_empty() {
@@ -717,7 +718,7 @@ pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
 /// many the panel lists: in the shell, the scenario's projection and Uncertainty runs together.
 /// Returns whether the button was pressed.
 pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bool {
-    Text::new(tr("Top warnings")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Top warnings"));
     if model.warnings.is_empty() {
         Text::new(tr("The run raised no warnings.")).shade(Shade::Muted).show(ui);
     }
@@ -738,7 +739,7 @@ pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bo
 
 /// The assumptions the result rests on, each as "name: value".
 pub fn show_assumptions(ui: &mut Ui, model: &OverviewModel) {
-    Text::new(tr("Assumptions used")).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, tr("Assumptions used"));
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for (name, value) in &model.assumptions {
             Text::new(trf("{name}: {value}", &[("name", name), ("value", value)])).show(ui);

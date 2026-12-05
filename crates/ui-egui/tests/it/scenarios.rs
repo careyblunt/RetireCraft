@@ -2,6 +2,7 @@
 //! reads (C2, C3), the what-if sliders (C4), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::outline::reading_order;
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -478,4 +479,60 @@ fn in_the_what_if_mode_the_screen_says_what_it_cannot_do_and_those_buttons_are_o
     assert_eq!(off("Delete Retire at 60"), Some(true), "no scenario is deleted in the mode");
     assert_eq!(off("Copy Retire at 67"), Some(true), "nor another scenario copied");
     assert_eq!(off("Copy Retire at 60"), Some(false), "the scenario being tried is copied");
+}
+
+/// Each heading node's name and outline level, in the window's tree.
+fn headings(window: &Fixture) -> Vec<(String, Option<usize>)> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Heading))
+        .into_iter()
+        .map(|k| (tree.name_of(k).unwrap_or_default().to_owned(), tree.level_of(k)))
+        .collect()
+}
+
+#[test]
+fn a_screen_reader_moves_by_heading_through_the_screen_and_its_sections_sit_under_its_title() {
+    let (_dir, window, _shell) = window().expect("the window opens");
+    let headings = headings(&window);
+    assert!(headings.iter().all(|(name, _)| !name.trim().is_empty()), "every heading has a name: {headings:?}");
+    let level = |name: &str| headings.iter().find(|(n, _)| n.starts_with(name)).and_then(|(_, level)| *level);
+    let title = headings.iter().find(|(n, _)| n == "Scenarios").and_then(|(_, level)| *level);
+    let title = title.expect("the screen's title is a heading with a level");
+    for section in ["Scenarios of this household", "Try a change", "Scenarios side by side"] {
+        let at = level(section);
+        assert!(at.is_some_and(|at| at > title), "{section} is a heading below the title: {headings:?}");
+    }
+    assert!(headings.iter().all(|(_, level)| level.is_some()), "every heading has a level: {headings:?}");
+    // A heading inside a section sits a level below the section's: a table of the comparison, a scenario in the list.
+    let side_by_side = level("Scenarios side by side");
+    let key_results = level("Key results");
+    assert!(key_results > side_by_side && side_by_side.is_some(), "a table of the comparison: {headings:?}");
+    let listed = level("Retire at 67");
+    assert!(listed > level("Scenarios of this household"), "a scenario in the list: {headings:?}");
+    // In reading order, each heading comes just before what it heads.
+    let order = reading_order(&window);
+    let at = |name: &str| order.iter().position(|n| n.starts_with(name));
+    let ordered = [at("Scenarios of this household"), at("Try a change"), at("Retirement age: Ellis")];
+    assert!(ordered.iter().all(Option::is_some), "all in the tree: {ordered:?}");
+    assert!(ordered.windows(2).all(|w| w[0] < w[1]), "the headings sit in reading order: {ordered:?}");
+}
+
+#[test]
+fn each_try_a_change_slider_shows_its_value_with_its_unit_and_reports_it_in_the_tree() {
+    let (_dir, window, _shell) = window().expect("the window opens");
+    let tree = window.tree();
+    let sliders = tree.with_role(Role::Node(AccessRole::Slider));
+    let names: Vec<&str> = sliders.iter().filter_map(|k| tree.name_of(*k)).collect();
+    for wanted in ["Retirement age: Ellis", "Spending level", "Return"] {
+        assert!(names.iter().any(|n| n.starts_with(wanted)), "{wanted} is a slider: {names:?}");
+    }
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    for key in &sliders {
+        let name = tree.name_of(*key).unwrap_or_default();
+        let numeric = tree.numeric_of(*key);
+        assert!(numeric.as_ref().is_some_and(|n| n.value.is_some()), "{name} reports its number: {numeric:?}");
+        let value = tree.value_of(*key).unwrap_or_default();
+        assert!(value.chars().any(char::is_alphabetic), "{name} words its value with its unit: {value:?}");
+        assert!(texts.contains(&value), "{name}'s value {value:?} is shown on screen: {texts:?}");
+    }
 }

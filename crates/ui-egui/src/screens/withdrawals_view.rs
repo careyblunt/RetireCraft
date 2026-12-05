@@ -20,11 +20,11 @@ use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsInt
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, money};
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel};
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -195,7 +195,7 @@ impl WithdrawalsScreen {
         let numbered = drawn.as_ref().filter(|_| current);
         self.conversions(ui, &scenario.name, &scenario.conversions, numbered, out);
         if let Some(run) = run {
-            Text::new(tr("What the plan draws")).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, tr("What the plan draws"));
             out.run_again = run_status(ui, run);
             if run.failure().is_some() && run.landed().is_some() {
                 Text::new(tr(
@@ -214,9 +214,7 @@ impl WithdrawalsScreen {
 
     /// The drawdown policy: proportional, or phased with each phase's start, rule and order of accounts.
     fn policy(&mut self, ui: &mut Ui, scenario: &str, policy: &DrawdownData, out: &mut Drawn) {
-        Text::new(trf("How accounts are drawn in {scenario}", &[("scenario", scenario)]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("How accounts are drawn in {scenario}", &[("scenario", scenario)]));
         let phased = matches!(policy, DrawdownData::Phased(_));
         let entries = vec![
             Entry::new(false, tr("In proportion to each account's balance")),
@@ -273,7 +271,7 @@ impl WithdrawalsScreen {
             }
             WithdrawalsIntent::SetDrawdown(DrawdownData::Phased(next))
         };
-        Text::new(trf("Phase {n}: {name}", &[("n", &n), ("name", &phase.name)])).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, trf("Phase {n}: {name}", &[("n", &n), ("name", &phase.name)]));
         let key = |k: u8| field_key(&format!("1/{}", phase.id), k);
         let label = trf("Name of phase {n}", &[("n", &n)]);
         if let Some(name) = required_text_field(ui, &label, &mut self.state.buffers, &key(1), &phase.name) {
@@ -496,7 +494,7 @@ impl WithdrawalsScreen {
         };
         let anchors = self.anchors();
         let state = &mut self.state;
-        let (intents, field) = form(ui, tr("New phase"), |ui| {
+        let (intents, field) = form(ui, 3, tr("New phase"), |ui| {
             let mut intents = Vec::new();
             let mut next: PhaseDraft = draft.clone();
             let (name, field) =
@@ -550,7 +548,7 @@ impl WithdrawalsScreen {
                 return;
             }
         }
-        Text::new(trf("Conversions in {scenario}", &[("scenario", scenario)])).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, trf("Conversions in {scenario}", &[("scenario", scenario)]));
         let pairs: Vec<String> = self
             .model
             .pairs()
@@ -681,7 +679,7 @@ impl WithdrawalsScreen {
             draft.from.as_deref().map(|f| self.model.conversion_targets(f)).unwrap_or_default(),
         );
         let state = &mut self.state;
-        let (intents, field) = form(ui, tr("New conversion"), |ui| {
+        let (intents, field) = form(ui, 3, tr("New conversion"), |ui| {
             let mut intents = Vec::new();
             let mut next: ConversionDraft = draft.clone();
             let (from, field) = choice_at(ui, tr("Convert from"), draft.from.clone(), &sources);
@@ -783,7 +781,7 @@ impl WithdrawalsScreen {
                 .collect();
             if !rows.is_empty() {
                 let heading = trf("Conversions by tax year, {basis}", &[("basis", basis(drawn.real))]);
-                Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+                outline::heading(ui, heading.clone());
                 let headers =
                     vec![tr("Tax year").to_owned(), tr("Converted").to_owned(), tr("Extra tax it caused").to_owned()];
                 let options = TableOptions { widths: Widths::Amounts, ..TableOptions::full_height() };

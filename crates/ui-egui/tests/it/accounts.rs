@@ -2,6 +2,7 @@
 //! typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::RegionGuard;
+use crate::outline::{headings_in_order, skipped_levels};
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -729,5 +730,36 @@ fn a_kind_switch_held_in_one_scenario_is_dropped_when_the_scenario_changes() -> 
     window.idle(4);
     assert!(window.by_label(amount).is_none(), "the other scenario does not show the held switch");
     assert!(window.by_label("Share of earnings").is_some(), "it shows its own share");
+    Ok(())
+}
+
+#[test]
+fn the_accounts_headings_nest_as_the_screen_does_and_never_skip_a_level() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, _id) = on_pension(&mut shell)?;
+    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::OneTime));
+    let Some(ContributionDraft::OneTime { date, .. }) = model.new_contribution().cloned() else {
+        return Err("the form opens with a one-time draft".into());
+    };
+    let draft = ContributionDraft::OneTime { name: "Gift".to_owned(), amount: Some(5_000.0), date };
+    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
+    model.apply(&mut shell, AccountsIntent::AddContribution);
+    assert_eq!(model.problem(), None);
+    model.refresh(&shell);
+    let mut screen = AccountsScreen::default();
+    screen.model = model;
+    let window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    let headings = headings_in_order(&window);
+    // The heading straight after `name`, and whether it sits deeper.
+    let below = |name: &str| {
+        let at = headings.iter().position(|(n, _)| n.starts_with(name))?;
+        let (here, next) = (headings.get(at)?, headings.get(at + 1)?);
+        Some((next.0.clone(), next.1 > here.1))
+    };
+    let balances = below("Recorded balances, in the money of each month");
+    assert!(balances.as_ref().is_some_and(|(n, deeper)| n == "Record a balance" && *deeper), "{headings:?}");
+    let one_time = below("One-time contributions");
+    assert!(one_time.as_ref().is_some_and(|(n, deeper)| n == "Gift" && *deeper), "{headings:?}");
+    assert_eq!(skipped_levels(&headings), Vec::<String>::new(), "no level skipped: {headings:?}");
     Ok(())
 }

@@ -10,6 +10,7 @@
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
+use crate::outline;
 use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::figures_view::FiguresScreen;
@@ -25,7 +26,6 @@ use crate::sentences::{self, Said};
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::bars::StatusProgress;
 use craft::ui::buttons::{Button, ToggleButton};
@@ -439,7 +439,7 @@ impl Shell {
             let mut drawn = Drawn::default();
             Row::new().align(RowAlign::SpaceBetween).fill_width().gap(Gap::Section).show(ui, |ui, _| {
                 Stack::new().show(ui, |ui, _| {
-                    Text::new(view.title()).role(TypeRole::Title).show(ui);
+                    outline::screen_title(ui, view.title());
                     Text::new(view.subtitle()).shade(Shade::Muted).show(ui);
                 });
                 Row::new().gap(Gap::Tight).show(ui, |ui, _| {
@@ -671,12 +671,12 @@ impl Shell {
             for note in &notes {
                 Notice::new(Tone::Warn, note.clone()).show(ui);
             }
-            Text::new(tr("Your households")).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, tr("Your households"));
             Text::new(tr(
                 "The list of your households is not built yet, so none can be opened here. Listing and organizing households comes in a later release.",
             ))
             .show(ui);
-            Text::new(tr("Try a sample household")).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, tr("Try a sample household"));
             Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
                 .shade(Shade::Muted)
                 .show(ui);
@@ -691,7 +691,7 @@ impl Shell {
                     drawn.intents.push(Intent::Open(Source::Registry(id.clone())));
                 }
             }
-            Text::new(tr("Create a household")).role(TypeRole::Heading).show(ui);
+            outline::heading(ui, tr("Create a household"));
             Text::new(tr("Creating a household is not built yet.")).shade(Shade::Muted).show(ui);
             drawn
         });
@@ -719,7 +719,7 @@ impl Shell {
             .show(ui, |ui, _| {
                 let mut drawn = Drawn::default();
                 let heading = if what_if { tr("What-if warnings") } else { tr("Warnings") };
-                Text::new(heading).role(TypeRole::Heading).show(ui);
+                outline::heading(ui, heading);
                 let mut close = Button::new(tr("Close warnings"));
                 if take_focus {
                     close = close.request_focus(focus::FocusRequest::Take);
@@ -742,7 +742,7 @@ impl Shell {
                     Text::new(tr("No warnings.")).shade(Shade::Muted).show(ui);
                 }
                 for (title, warnings) in groups {
-                    Text::new(title.clone()).role(TypeRole::BodyStrong).show(ui);
+                    outline::subheading(ui, title.clone());
                     for warning in warnings {
                         sentences::show(ui, warning);
                     }

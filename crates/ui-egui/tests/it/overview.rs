@@ -174,10 +174,11 @@ fn the_uk_overview_names_every_part_and_the_runtime_finds_nothing_wrong() {
         images.iter().any(|n| n.starts_with("Simulated paths that last: ") && n.contains('%')),
         "the gauge's name starts with its visible heading and says its share: {images:?}"
     );
-    let labels = names(&window, AccessRole::Label);
+    let headings = names(&window, AccessRole::Heading);
     for heading in ["Simulated paths that last", "Key ages and dates", "Top warnings", "Assumptions used"] {
-        assert!(labels.iter().any(|l| l == heading), "{heading}: {labels:?}");
+        assert!(headings.iter().any(|l| l == heading), "{heading}: {headings:?}");
     }
+    let labels = names(&window, AccessRole::Label);
     assert!(labels.iter().any(|l| l.contains("not advice")), "the not-advice line (R17, R18)");
     assert!(labels.iter().any(|l| l.contains("Income Tax Act")), "the UK figures name their source");
 }

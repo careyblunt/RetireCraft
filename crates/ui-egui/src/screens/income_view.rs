@@ -17,10 +17,10 @@ use super::income::{
 };
 use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
@@ -819,7 +819,7 @@ impl IncomeScreen {
                 None
             }
             Some(Err(why)) => {
-                Text::new(heading).role(TypeRole::Heading).show(ui);
+                outline::heading(ui, heading);
                 Notice::new(Tone::Warn, why.clone()).show(ui);
                 None
             }
@@ -831,9 +831,10 @@ impl IncomeScreen {
                 let first = timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
                 if !warnings.is_empty() {
                     let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
-                    Text::new(trn(count, "{n} warning about these dates", "{n} warnings about these dates"))
-                        .role(TypeRole::Heading)
-                        .show(ui);
+                    outline::inner_heading(
+                        ui,
+                        trn(count, "{n} warning about these dates", "{n} warnings about these dates"),
+                    );
                     for warning in &warnings {
                         crate::sentences::notice(warning).show(ui);
                     }
@@ -853,7 +854,7 @@ impl IncomeScreen {
 
     fn people_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
-        Text::new(tr("People")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("People"));
         for person in model.people() {
             let born = birth_text(person);
             let retires = match model.person_policy(&person.id) {
@@ -898,7 +899,7 @@ impl IncomeScreen {
 
     fn entitlement_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
-        Text::new(tr("Entitlements")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Entitlements"));
         if model.entitlements().is_empty() {
             Text::new(tr("No entitlements yet.")).shade(Shade::Muted).show(ui);
         }
@@ -937,9 +938,7 @@ impl IncomeScreen {
         if model.scenario().is_none() {
             return;
         }
-        Text::new(trf("Income in {scenario}", &[("scenario", &model.scenario_name())]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("Income in {scenario}", &[("scenario", &model.scenario_name())]));
         let streams = model.streams();
         if streams.is_empty() {
             Text::new(tr("No income streams yet.")).shade(Shade::Muted).show(ui);
@@ -984,9 +983,7 @@ impl IncomeScreen {
             return;
         }
         let names = Names::with_people(model.names());
-        Text::new(trf("Annuity purchases in {scenario}", &[("scenario", &model.scenario_name())]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("Annuity purchases in {scenario}", &[("scenario", &model.scenario_name())]));
         if model.annuities().is_empty() {
             Text::new(tr("No annuity purchases yet.")).shade(Shade::Muted).show(ui);
         }
@@ -1037,7 +1034,7 @@ impl IncomeScreen {
         let scenarios = self.model.has_scenarios();
         let buffers = &mut self.buffers;
         let prefix = field_key(NEW, 4);
-        let (intents, first) = form(ui, tr("New person"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New person"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name);
@@ -1088,7 +1085,7 @@ impl IncomeScreen {
         let currency = self.model.currency().to_owned();
         let (model, buffers) = (&self.model, &mut self.buffers);
         let prefix = field_key(NEW, 1);
-        let (intents, first) = form(ui, tr("New entitlement"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New entitlement"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name);
@@ -1120,7 +1117,7 @@ impl IncomeScreen {
             if model.has_scenarios() && !decisions.fields.is_empty() {
                 let policy = Value::Object(draft.policy.clone());
                 let key = field_key(&format!("{prefix}/{}", draft.kind), 3);
-                let edits = form(ui, tr("Decisions in every scenario"), |ui| {
+                let edits = form(ui, 4, tr("Decisions in every scenario"), |ui| {
                     Text::new(tr("Each scenario is given these; change them for one scenario once it is added."))
                         .shade(Shade::Muted)
                         .show(ui);
@@ -1153,7 +1150,7 @@ impl IncomeScreen {
             anchors: Some(&anchors),
         };
         let prefix = field_key(NEW, 2);
-        let (intents, first) = form(ui, tr("New income"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New income"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (name, first) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name);
@@ -1218,7 +1215,7 @@ impl IncomeScreen {
             anchors: Some(&anchors),
         };
         let prefix = field_key(NEW, 3);
-        let (intents, first) = form(ui, tr("New annuity purchase"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New annuity purchase"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (from, first) = choice_at(ui, tr("Bought from"), draft.from.clone(), &pensions);
@@ -1311,7 +1308,7 @@ impl IncomeScreen {
         let currency = self.model.currency().to_owned();
         let fields = self.model.person_fields().clone();
         let buffers = &mut self.buffers;
-        let changed = form(ui, &person.name, |ui| {
+        let changed = form(ui, 2, &person.name, |ui| {
             let mut next = person.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &person.name) {
                 next.name = name;
@@ -1342,7 +1339,7 @@ impl IncomeScreen {
             return;
         };
         let buffers = &mut self.buffers;
-        let changed = form(ui, &heading, |ui| {
+        let changed = form(ui, 3, &heading, |ui| {
             let mut next = policy;
             if let Some(month) =
                 month_field(ui, tr("Retirement month"), buffers, &field_key(&prefix, 3), Some(policy.retirement))
@@ -1382,7 +1379,7 @@ impl IncomeScreen {
         let prefix = format!("%{}", entitlement.id);
         let spec = self.model.kind(&entitlement.kind).cloned();
         let buffers = &mut self.buffers;
-        let changed = form(ui, &entitlement.name, |ui| {
+        let changed = form(ui, 2, &entitlement.name, |ui| {
             let mut next = entitlement.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &entitlement.name)
             {
@@ -1424,7 +1421,7 @@ impl IncomeScreen {
                 trf("{name} in {scenario}", &[("name", &entitlement.name), ("scenario", &self.model.scenario_name())]);
             let policy = self.model.entitlement_policy(&entitlement.id);
             let buffers = &mut self.buffers;
-            let changed = form(ui, &heading, |ui| {
+            let changed = form(ui, 3, &heading, |ui| {
                 let edits = pack_form(ui, &field_key(&prefix, 3), &spec.policy_fields, &policy, buffers, &currency);
                 (!edits.is_empty()).then(|| merged(&policy, edits))
             });
@@ -1448,7 +1445,7 @@ impl IncomeScreen {
             held: &mut self.held,
             anchors: Some(&anchors),
         };
-        let changed = form(ui, &stream.name, |ui| {
+        let changed = form(ui, 2, &stream.name, |ui| {
             let mut next = stream.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
                 next.name = name;
@@ -1526,7 +1523,7 @@ impl IncomeScreen {
             held: &mut self.held,
             anchors: Some(&anchors),
         };
-        let changed = form(ui, &name, |ui| {
+        let changed = form(ui, 2, &name, |ui| {
             let mut next = annuity.clone();
             if let Some(Some(from)) = choice(ui, tr("Bought from"), Some(annuity.from.clone()), &pensions) {
                 next.from = from;
@@ -1600,7 +1597,7 @@ impl IncomeScreen {
     /// What the projection says the purchase shown did (#203): the pot before, what it used, the pot after and the
     /// income it buys, in nominal money. While a newer run goes, the last result stays, muted, under "Updating…" (C3).
     fn purchase_outcome(&self, ui: &mut Ui) {
-        Text::new(tr("In the projection")).role(TypeRole::Heading).show(ui);
+        outline::inner_heading(ui, tr("In the projection"));
         let Some((outcome, updating)) = &self.purchase else { return };
         if *updating {
             Text::new(tr("Updating…")).shade(Shade::Muted).show(ui);

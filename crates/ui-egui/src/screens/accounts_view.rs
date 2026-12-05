@@ -18,10 +18,10 @@ use super::income_view::{Ctx, Held, boundary_field};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -346,7 +346,7 @@ impl AccountsScreen {
 
     fn list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
-        Text::new(tr("Accounts")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Accounts"));
         if model.place() == Place::Accounts {
             said_here(ui, model);
         }
@@ -394,7 +394,7 @@ impl AccountsScreen {
     fn add_form(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let Some(draft) = self.model.new_account().cloned() else { return };
         let (model, buffers) = (&self.model, &mut self.buffers);
-        let (intents, first) = form(ui, tr("New account"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New account"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let pack = Value::Object(draft.pack.clone());
@@ -453,7 +453,7 @@ impl AccountsScreen {
         let (model, buffers) = (&self.model, &mut self.buffers);
         // A switch to a fixed rate is held here until its rate is typed.
         let mut to_fixed = self.to_fixed.as_deref() == Some(account.id.as_str());
-        let changed = form(ui, &account.name, |ui| {
+        let changed = form(ui, 2, &account.name, |ui| {
             let shape = Shape {
                 name: &account.name,
                 owner: &account.owner,
@@ -470,7 +470,7 @@ impl AccountsScreen {
             out.intents.push(AccountsIntent::Update(changed));
         }
 
-        Text::new(tr("Recorded balances, in the money of each month")).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, tr("Recorded balances, in the money of each month"));
         let mut observations = account.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let taxable = account.role() == Role::Taxable;
@@ -493,7 +493,7 @@ impl AccountsScreen {
 
         let draft = self.model.balance_draft();
         let buffers = &mut self.buffers;
-        let intents = form(ui, tr("Record a balance"), |ui| {
+        let intents = form(ui, 4, tr("Record a balance"), |ui| {
             let mut intents = Vec::new();
             let mut next: BalanceDraft = draft.clone();
             let key = field_key(&prefix, 8);
@@ -548,7 +548,7 @@ impl AccountsScreen {
                 .show(ui);
             return;
         };
-        Text::new(trf("Contributions in {scenario}", &[("scenario", &scenario)])).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, trf("Contributions in {scenario}", &[("scenario", &scenario)]));
         Text::new(tr(
             "A change here applies to this scenario only. The rules' yearly limits apply when the plan is projected.",
         ))
@@ -583,7 +583,8 @@ impl AccountsScreen {
 
         for (index, item) in policy.contributions.iter().enumerate() {
             let prefix = format!("{}/{}", field_key(&base, 1), item.id);
-            let changed = form(ui, &item.name, |ui| recurring_form(ui, &mut cx, held_rule, &prefix, item, &currency));
+            let changed =
+                form(ui, 3, &item.name, |ui| recurring_form(ui, &mut cx, held_rule, &prefix, item, &currency));
             if let Some(item) = changed {
                 let mut next = policy.clone();
                 if let Some(slot) = next.contributions.get_mut(index) {
@@ -596,10 +597,10 @@ impl AccountsScreen {
         }
         add_part(ui, adding, Adding::Recurring, tr("Add a contribution"), out);
 
-        Text::new(tr("One-time contributions")).role(TypeRole::BodyStrong).show(ui);
+        outline::subheading(ui, tr("One-time contributions"));
         for (index, item) in policy.one_time.iter().enumerate() {
             let prefix = format!("{}/{}", field_key(&base, 2), item.id);
-            let changed = form(ui, &item.name, |ui| one_time_form(ui, &mut cx, &prefix, item, &currency));
+            let changed = form(ui, 4, &item.name, |ui| one_time_form(ui, &mut cx, &prefix, item, &currency));
             if let Some(next) = changed {
                 let mut policy = policy.clone();
                 if let Some(slot) = policy.one_time.get_mut(index) {
@@ -615,7 +616,7 @@ impl AccountsScreen {
         }
         add_part(ui, adding, Adding::OneTime, tr("Add a one-time contribution"), out);
 
-        let employer = form(ui, tr("Employer contributions"), |ui| employer_form(ui, cx.buffers, &base, &policy));
+        let employer = form(ui, 3, tr("Employer contributions"), |ui| employer_form(ui, cx.buffers, &base, &policy));
         if let Some(employer) = employer {
             let mut next = policy.clone();
             next.employer = employer;
@@ -858,7 +859,7 @@ fn new_contribution_form(
         ContributionDraft::OneTime { .. } => (tr("New one-time contribution"), tr("Add the contribution")),
         ContributionDraft::Tier { .. } => (tr("New matching tier"), tr("Add the tier")),
     };
-    form(ui, title, |ui| {
+    form(ui, 3, title, |ui| {
         let mut intents = Vec::new();
         let mut next = draft.clone();
         let first;
