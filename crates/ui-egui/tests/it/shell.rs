@@ -1,7 +1,7 @@
 //! The app shell: its view model run headless (docs/07 §11.7 C11), the typed results of the operations it calls (C2),
 //! and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::QUICK_PATHS;
+use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
@@ -458,6 +458,20 @@ fn focused_name(fixture: &Fixture) -> String {
     tree.name_of(tree.focused_key()).unwrap_or_default().to_owned()
 }
 
+/// Clicks the What-if switch until `on` says the mode is on, for at most [`RUN_TIMEOUT`] (#281). The switch sits in the
+/// top bar's right-hand group, which ends with the warnings count, so it moves sideways when a run lands and the count's
+/// words change ("Warnings: not run yet" becomes "Warnings: 0"). A click is aimed where the switch was in the latest
+/// frame and played over the next frames, so a run that lands meanwhile leaves the press or the release off the switch,
+/// and the mode stays off. The switch is found again for each try. A try that missed a switch that had not moved is not
+/// made again, so a switch that does not work still fails the test's assertions.
+fn click_what_if(window: &mut Fixture, on: impl Fn() -> bool) {
+    wait_until(RUN_TIMEOUT, || {
+        let Some(switch) = window.by_label("What-if") else { return true };
+        window.click(&switch);
+        on() || window.by_label("What-if").map(|now| now.rect) == Some(switch.rect)
+    });
+}
+
 fn labels(fixture: &Fixture) -> Vec<String> {
     let tree = fixture.tree();
     tree.with_role(Role::Node(AccessRole::Label))
@@ -630,11 +644,9 @@ fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_an
     }
     window.idle(2);
     take_output(window.ctx());
-    let toggle = window.by_label("What-if");
-    assert!(toggle.is_some());
-    if let Some(toggle) = toggle {
-        window.click(&toggle).idle(2);
-    }
+    assert!(window.by_label("What-if").is_some());
+    click_what_if(&mut window, || shell.borrow().model.what_if());
+    window.idle(2);
     let said = take_output(window.ctx()).announcements;
     assert!(said.iter().any(|s| s.contains("What-if mode is on")), "{said:?}");
     let held = pack_edit(&mut shell.borrow_mut().model, 0.5);
