@@ -120,7 +120,8 @@ pub struct OneTimeInfo {
 }
 
 /// An annuity purchase as it was made (§7.11, #203). Amounts are nominal. A purchase that is
-/// refused, or whose amount comes to nothing, has none: its warning says what happened.
+/// refused has none, and its warning says why; one whose amount comes to nothing has none and no
+/// warning.
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct AnnuityPurchaseInfo {
     /// Its position in `Plan::annuities`.

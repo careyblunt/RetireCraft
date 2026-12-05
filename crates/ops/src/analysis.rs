@@ -328,8 +328,8 @@ struct PurchasesArgs {
 }
 
 /// `explain_purchases`: what each annuity purchase did on the deterministic path (§7.11, #203), as the projection
-/// recorded it. A purchase the pack refused, or whose amount came to nothing, has no row; its warning is in
-/// `warnings`. Amounts are nominal: a purchase is made in the money of its month.
+/// recorded it. A purchase the pack refused has no row, and its warning is in `warnings`; one whose amount came to
+/// nothing has no row and no warning. Amounts are nominal: a purchase is made in the money of its month.
 pub fn explain_purchases(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let PurchasesArgs { household, scenario } = parse(args)?;
     cancelled_before(control)?;

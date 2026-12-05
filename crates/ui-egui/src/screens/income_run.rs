@@ -12,10 +12,12 @@ use super::common::Reading;
 use crate::i18n::tr;
 use crate::projection::Failure;
 use crate::shell::results::{OpWarningOut, read};
+use crate::shell::warnings::ShellWarning;
 use retirecraft_ops::analysis::EXPLAIN_PURCHASES;
 use retirecraft_ops::project::{Named, RunControl};
 use retirecraft_ops::{OpError, Session};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
@@ -204,6 +206,30 @@ impl PurchasesRun {
     /// How many runs have landed, good, failed or cancelled.
     pub fn runs(&self) -> u64 {
         self.runs
+    }
+
+    /// Whether the latest run to land was cancelled.
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+
+    /// The warnings of the last result that landed, for the shell's store (C8). The result gives no tax years, so each
+    /// is kept without one; a refused purchase's warning names the purchase in its data.
+    pub fn warnings(&self) -> Vec<ShellWarning> {
+        let Some(landed) = &self.landed else { return Vec::new() };
+        landed
+            .warnings
+            .iter()
+            .map(|w| ShellWarning {
+                code: w.code.clone(),
+                issue: false,
+                tax_year: None,
+                person: w.person.clone(),
+                account: w.account.clone(),
+                path: None,
+                data: w.data.clone().unwrap_or_else(|| Value::String(w.message.clone())),
+            })
+            .collect()
     }
 
     /// The run going now, for the status bar: one path, so `(0, 0)`, with no count of paths.

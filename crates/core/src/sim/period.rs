@@ -976,6 +976,8 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
         let owner = source.owner.clone();
         let premium = funding.premium.max(0.0).min(amount);
         let cash = funding.tax_free_cash.max(0.0).min((amount - premium).max(0.0));
+        // The owner's yearly income: the stream pays it and the purchase's record reports it, from this one value.
+        let annual = premium * a.rate;
         if let Some(s) = st.accounts.get_mut(i) {
             let pot_before = s.balance;
             let bought = debit(s, premium);
@@ -993,7 +995,7 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
                     premium: bought,
                     tax_free_cash: taken,
                     pot_after: s.balance,
-                    annual_income: bought * a.rate,
+                    annual_income: annual,
                 });
             }
         }
@@ -1027,7 +1029,6 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
             growth_from: start,
             continues: None,
         };
-        let annual = premium * a.rate;
         let mut bought = vec![make(id.clone(), Some(owner.clone()), annual, start, death)];
         if guarantee > death {
             let heir = a.survivor.as_ref().map(|(p, _)| p.clone());

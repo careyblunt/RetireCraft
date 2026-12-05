@@ -1534,6 +1534,28 @@ fn a_refused_or_empty_purchase_is_not_recorded() {
     assert!(hostile.annuity_purchases.is_empty(), "{:?}", hostile.annuity_purchases);
 }
 
+/// A back-test cohort keeps only the purchases made in the years its history covers, as it keeps
+/// only those years' periods (#203): one bought after them is not reported as made.
+#[test]
+fn a_cohort_keeps_only_the_purchases_in_the_years_it_covers() {
+    use retirecraft_core::historical::{HistoricalYear, History, backtest_cohort};
+    let mut plan = annuity_plan(AnnuityAmount::Share(1.0));
+    plan.annuities[0].when = StreamBoundary::Date(ym(2027, 3));
+    let pack = annuities_from_pretax(1.0, 0.0);
+    let cohort = |years: i32| {
+        let flat = (2000..2000 + years).map(|year| HistoricalYear { year, stocks: 0.0, bonds: 0.0, inflation: 0.0 });
+        let history = History::new("a test file", flat.collect()).expect("a valid series");
+        backtest_cohort(&plan, &pack, &figures(&pack), &history, StrategyRates::default(), 2000)
+            .expect("runs")
+            .expect("2000 is in the history")
+    };
+    let whole = cohort(10);
+    assert!(!whole.projection.annuity_purchases.is_empty(), "the purchase is made in a covered year");
+    let short = cohort(1);
+    assert_eq!(short.projection.periods.len(), 1);
+    assert!(short.projection.annuity_purchases.is_empty(), "{:?}", short.projection.annuity_purchases);
+}
+
 fn cash_and(plan: &mut Plan) {
     plan.accounts.push(account("cash", "a", CASH, 100_000.0, None, AllocationRef::FixedRate(0.0)));
 }

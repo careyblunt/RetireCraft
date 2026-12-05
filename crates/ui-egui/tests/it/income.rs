@@ -537,12 +537,23 @@ fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one
 /// The shell over the England sample with half of a pension's pot used to buy an annuity, added through the screen's
 /// model, which then shows it.
 fn with_a_purchase() -> Got<(tempfile::TempDir, ShellModel, IncomeModel)> {
+    with_a_purchase_from(|_| None)
+}
+
+/// As [`with_a_purchase`], with the purchase made from the account `from` picks, if it picks one, in place of the
+/// form's first pension.
+fn with_a_purchase_from(
+    from: impl Fn(&IncomeModel) -> Option<String>,
+) -> Got<(tempfile::TempDir, ShellModel, IncomeModel)> {
     let (dir, mut shell) = uk_shell()?;
     let mut model = screen(&mut shell);
     model.apply(&mut shell, IncomeIntent::OpenAddAnnuity);
     let Some(NewItem::Annuity(mut draft)) = model.new_item().cloned() else {
         return Err("the annuity form opens".into());
     };
+    if let Some(account) = from(&model) {
+        draft.from = Some(account);
+    }
     draft.amount = Some(0.5);
     draft.rate = Some(0.06);
     draft.escalation = EscalationKind::Level;
@@ -599,5 +610,28 @@ fn the_income_screen_shows_what_the_purchase_did_once_the_run_lands() -> Got<()>
     }
     assert!(texts.iter().any(|t| t.contains("(nominal)")), "the money is named: {texts:?}");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
+/// A purchase made on Income that the pack refuses is named in the warnings once the purchases' run lands, though the
+/// projection's own run, which only Overview starts, has not run since the edit (C8).
+#[test]
+fn a_refused_purchase_s_warning_is_stored_by_the_purchases_run_with_no_overview_run() -> Got<()> {
+    let refused = "annuity_source_not_allowed";
+    let (_dir, mut shell, model) = with_a_purchase_from(|model| {
+        let pensions: Vec<&str> = model.pension_accounts().iter().map(|a| a.id.as_str()).collect();
+        model.accounts().iter().find(|a| !pensions.contains(&a.id.as_str())).map(|a| a.id.clone())
+    })?;
+    let codes = |shell: &ShellModel| -> Vec<String> {
+        let groups = shell.current_warnings().unwrap_or_default();
+        groups.iter().flat_map(|(_, warnings)| warnings.iter().map(|w| w.code.clone())).collect()
+    };
+    assert!(!codes(&shell).iter().any(|c| c == refused), "not before the run: {:?}", codes(&shell));
+    shell.purchases().ok_or("a run for the scenario")?.wait();
+    shell.poll();
+    let (index, _) = model.selected_annuity().ok_or("the purchase is shown")?;
+    assert_eq!(model.purchase_outcome(index, shell.purchases_run()), PurchaseOutcome::NotMade);
+    assert!(codes(&shell).iter().any(|c| c == refused), "{:?}", codes(&shell));
+    assert!(shell.warning_count().unwrap_or_default() > 0, "and the count has it");
     Ok(())
 }

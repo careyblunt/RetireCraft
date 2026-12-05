@@ -489,9 +489,8 @@ impl IncomeModel {
     /// it buys. Every amount is in the money of the month it is bought in (nominal, C6), and the first line says so.
     pub fn purchase_lines(&self, row: &PurchaseRow) -> Vec<String> {
         let amount = |value: f64| money(self.currency(), value, Style::NoMinor);
-        vec![
-            trf("Bought in {month}. Amounts are in the money of that month (nominal).", &[("month", &row.month)]),
-            trf("Pot before the purchase: {amount}", &[("amount", &amount(row.pot_before))]),
+        // With no tax-free cash taken, the whole of what it used buys the annuity, and no cash clause is said.
+        let used = if row.tax_free_cash > 0.0 {
             trf(
                 "Used: {amount}, of which {premium} buys the annuity and {cash} is taken as tax-free cash",
                 &[
@@ -499,7 +498,14 @@ impl IncomeModel {
                     ("premium", &amount(row.premium)),
                     ("cash", &amount(row.tax_free_cash)),
                 ],
-            ),
+            )
+        } else {
+            trf("Used: {amount}, all of which buys the annuity", &[("amount", &amount(row.used))])
+        };
+        vec![
+            trf("Bought in {month}. Amounts are in the money of that month (nominal).", &[("month", &row.month)]),
+            trf("Pot before the purchase: {amount}", &[("amount", &amount(row.pot_before))]),
+            used,
             trf("Pot after the purchase: {amount}", &[("amount", &amount(row.pot_after))]),
             trf("Income it buys: {amount} a year, in its first year", &[("amount", &amount(row.income_per_year))]),
         ]

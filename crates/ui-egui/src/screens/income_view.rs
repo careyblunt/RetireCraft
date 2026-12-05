@@ -1216,7 +1216,7 @@ impl IncomeScreen {
             PurchaseOutcome::NotMade => {
                 Notice::new(
                     Tone::Warn,
-                    tr("The projection makes no purchase here: it was refused, or the amount it uses comes to nothing. The warnings say why.")
+                    tr("The projection makes no purchase here. A refused purchase is named in the warnings; one whose amount comes to nothing is not.")
                         .to_owned(),
                 )
                 .show(ui);
