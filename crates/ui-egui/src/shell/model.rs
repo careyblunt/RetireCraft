@@ -8,6 +8,7 @@
 //! through `what_if` with that list; nothing reaches the session, its journal or a file until the edits are kept as a
 //! new scenario (C4).
 
+use super::errors::error_text;
 use super::results::{Balances, FiguresList, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
 use super::screens::View;
 use super::warnings::{ShellWarning, WarningStore, grouped};
@@ -421,11 +422,6 @@ fn spending_key(household: &str, scenario: &str, what_if: bool) -> String {
     let op = if what_if { what_if::NAME } else { analysis::SUSTAINABLE_SPENDING };
     let run = View::Spending.key();
     format!("{op}/{run}/{household}/{scenario}")
-}
-
-/// An operation's refusal or failure in words: the translated text with the stable code (C2).
-fn error_text(error: &OpError) -> String {
-    trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])
 }
 
 impl ShellModel {

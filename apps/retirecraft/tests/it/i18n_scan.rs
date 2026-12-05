@@ -96,6 +96,10 @@ const NOT_TEXT: &[&str] = &[
     "depleted",
     "stopped",
     "internal",
+    // The other codes of the operations' errors that the shell says in a sentence (#280).
+    "no_data_root",
+    "nothing_to_undo",
+    "nothing_to_redo",
     // The keys of `compare`'s results, which the Scenarios screen names in words, and the start of the codes of the
     // warnings about moves between regions; the codes of the warnings that set a conversion aside, and the field that
     // says which.
