@@ -633,9 +633,9 @@ impl ShellModel {
         retirecraft_ops::call(&self.session, history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>)
     }
 
-    /// Whether the open household has changes that are not saved, its figures' included. A sample is never saved, so
-    /// it never has. The session holds only the open household, so its changes are the household's. A status that
-    /// does not read (a bug) counts as unsaved, so nothing is dropped without asking.
+    /// Whether the open household has changes that are not saved, its figures' included, as `session_status` reports
+    /// them. A sample household is never saved, so its own changes never count, but a figures change made while it is
+    /// open does. A status that does not read (a bug) counts as unsaved, so nothing is dropped without asking.
     pub fn unsaved(&self) -> bool {
         self.open.is_some() && self.session_status().map_or(true, |status| status.dirty())
     }
@@ -1520,9 +1520,11 @@ impl ShellModel {
     /// figures year changed (#238). Never the what-if mode's edits, which are not in it. What fails is named in an
     /// error toast and stays unsaved; the rest is written.
     fn save_now(&mut self) {
-        let Some(id) = self.household().map(str::to_owned) else { return };
-        // `save` with no household saves every household and figures year the session holds unsaved. The session
-        // holds only the open household, and a sample in it is never saved.
+        if self.household().is_none() {
+            return;
+        }
+        // `save` with no household saves every household and figures year the session holds unsaved. A sample
+        // household is never written.
         let saved = retirecraft_ops::call(&self.session, history::SAVE, Value::Null).and_then(read::<Saved>);
         match saved {
             Ok(saved) => {
@@ -1536,12 +1538,10 @@ impl ShellModel {
                     self.toast(text, ToastKind::Error);
                 }
                 if saved.warnings.is_empty() {
-                    let wrote = saved.saved.iter().any(|row| row.household == id && row.written);
-                    let text = if wrote || !saved.figures.is_empty() {
-                        tr("Saved.")
-                    } else {
-                        tr("Nothing to save: the file already holds these changes.")
-                    };
+                    // Whatever was written counts, whichever household or figures year it was.
+                    let wrote = saved.saved.iter().any(|row| row.written) || !saved.figures.is_empty();
+                    let text =
+                        if wrote { tr("Saved.") } else { tr("Nothing to save: the file already holds these changes.") };
                     self.toast(text.to_owned(), ToastKind::Done);
                 }
             }

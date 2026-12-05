@@ -199,6 +199,38 @@ fn save_after_a_figures_only_change_writes_the_figures_and_leaves_the_session_cl
     assert!(toasts.iter().any(|t| t.text == "Saved."), "the save is said: {toasts:?}");
 }
 
+#[test]
+fn a_save_whose_figures_year_is_refused_names_it_and_keeps_it_unsaved() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    let listed =
+        call(model.session(), figures::LIST_FIGURES, json!({"household": "first"})).and_then(read::<FiguresList>);
+    let (pack, year) =
+        listed.ok().and_then(|l| l.years.first().map(|y| (l.pack.clone(), y.tax_year))).expect("the pack has a year");
+    rename(&mut model, "Changed");
+    let set = model.command(
+        figures::SET_FIGURES,
+        json!({"household": "first", "tax_year": year, "figures": {"zero_rate_band": 0.0}}),
+    );
+    assert!(set.is_ok(), "{set:?}");
+    // The year's file is written behind the session's back, so its save is refused (R8).
+    let by_hand = json!({"years": {year.to_string(): {"revisions": {"zero_rate_band": 1}, "zero_rate_band": 7.0}}});
+    Store::new(dir.path()).save_figures(&pack, year, Some(&by_hand)).expect("the figures file is written");
+    model.take_toasts();
+
+    model.apply(Intent::Save);
+    let toasts = model.take_toasts();
+    assert!(
+        toasts.iter().any(|t| t.kind == ToastKind::Error && t.text.contains("figures_not_saved")),
+        "the refused year is named: {toasts:?}"
+    );
+    assert!(toasts.iter().all(|t| t.text != "Saved."), "the save is not said to have worked: {toasts:?}");
+    let status = call(model.session(), history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>);
+    let unsaved = status.map(|s| s.dirty.figures.iter().any(|f| f.pack == pack && f.tax_year == year));
+    assert!(matches!(unsaved, Ok(true)), "session_status still lists the year: {unsaved:?}");
+    assert!(model.unsaved(), "the shell still says there are unsaved changes");
+}
+
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {
     ShellWarning {
         code: code.to_owned(),
