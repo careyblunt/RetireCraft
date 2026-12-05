@@ -109,12 +109,17 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
 fn screens_that_are_not_built_say_so_and_what_if_says_it_is_not_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
-    // Figures is the one screen still unbuilt.
-    let screen = "Figures";
-    let entry = window.by_label(screen);
-    assert!(entry.is_some(), "the rail has {screen}");
+    // Settings is the one screen still unbuilt: the rail's Figures holds it, beside Figures (#162).
+    let entry = window.by_label("Figures");
+    assert!(entry.is_some(), "the rail has Figures");
     if let Some(entry) = entry {
         window.click(&entry).idle(3);
+    }
+    let screen = "Settings";
+    let tab = window.by_label(screen);
+    assert!(tab.is_some(), "Figures has the tab {screen}");
+    if let Some(tab) = tab {
+        window.click(&tab).idle(3);
     }
     let shown = labels(&window);
     assert!(shown.iter().any(|label| label.contains("is not built yet")), "{screen} says it is not built: {shown:?}");

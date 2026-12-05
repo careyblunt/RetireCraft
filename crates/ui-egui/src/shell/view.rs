@@ -12,6 +12,7 @@ use super::screens::{Destination, View};
 use crate::i18n::{tr, trf, trn};
 use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
+use crate::screens::figures_view::FiguresScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
 use crate::screens::scenarios_view::ScenariosScreen;
@@ -146,6 +147,8 @@ pub struct Shell {
     scenarios: ScenariosScreen,
     /// The Withdrawals screen.
     withdrawals: WithdrawalsScreen,
+    /// The Figures screen.
+    figures: FiguresScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
     /// the window offers (#164).
     samples: Vec<(String, String)>,
@@ -172,6 +175,7 @@ impl Shell {
             timeline: TimelineScreen::default(),
             scenarios: ScenariosScreen::default(),
             withdrawals: WithdrawalsScreen::default(),
+            figures: FiguresScreen::default(),
             samples,
         }
     }
@@ -600,6 +604,10 @@ impl Shell {
                 if let Some(intent) = withdrawals.show(ui, model) {
                     drawn.intents.push(intent);
                 }
+            }
+            View::Figures => {
+                let Shell { model, figures, .. } = self;
+                figures.show(ui, model);
             }
             other => placeholder(ui, other),
         }

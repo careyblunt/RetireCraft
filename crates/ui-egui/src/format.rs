@@ -34,6 +34,19 @@ pub fn rate(value: f64) -> String {
     Format::new(&region(), Digits::Locale).percent(value, 1)
 }
 
+/// A rate as a percentage at full precision, in the region's digits: as many decimals as it has, up to six, so a figure
+/// of law such as 8.75% is never shown rounded.
+pub fn rate_full(value: f64) -> String {
+    let percent = value * 100.0;
+    let digits = (0..=6)
+        .find(|d| {
+            let scale = 10f64.powi(*d);
+            ((percent * scale).round() / scale - percent).abs() < 1e-9
+        })
+        .unwrap_or(6);
+    Format::new(&region(), Digits::Locale).percent(value, digits as usize)
+}
+
 /// A whole number in the region's digits.
 pub fn integer(n: u64) -> String {
     Format::new(&region(), Digits::Locale).integer(n)

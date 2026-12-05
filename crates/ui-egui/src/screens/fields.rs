@@ -793,6 +793,16 @@ pub fn deletion_question(ui: &mut Ui, removal: &PendingRemoval, title: &str) -> 
     question(ui, removal, title, ask, tr("Delete"))
 }
 
+/// [`removal_question`] for a reset of a tax year's figures to the built-in ones: what the preview said each changed
+/// figure goes back to, with Reset beside Keep it.
+pub fn reset_question(ui: &mut Ui, reset: &PendingRemoval, title: &str) -> Option<bool> {
+    let ask = trf(
+        "Reset the figures of {name} to the built-in ones? Each change listed is cleared. Undo takes it back.",
+        &[("name", &reset.name)],
+    );
+    question(ui, reset, title, ask, tr("Reset"))
+}
+
 /// The question of a removal or deletion: `ask`, the changes and warnings the preview gave, and `proceed` beside Keep
 /// it.
 fn question(ui: &mut Ui, removal: &PendingRemoval, title: &str, ask: String, proceed: &str) -> Option<bool> {
