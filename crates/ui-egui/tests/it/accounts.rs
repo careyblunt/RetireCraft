@@ -12,9 +12,11 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, households, sample};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
-use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft};
+use retirecraft_ui::screens::accounts::{
+    AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft, Place, PolicyPart, RuleKind,
+};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
-use retirecraft_ui::screens::data::{HouseholdResult, Kinds};
+use retirecraft_ui::screens::data::{AccountPolicyItem, ContributionRule, HouseholdResult, Kinds};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
@@ -442,4 +444,169 @@ fn a_share_of_earnings_is_written_with_the_regions_decimal_separator() -> Got<()
     }
     assert!(texts.iter().all(|t| !t.contains("5.5") && !t.contains("4.5")), "and never with a point: {texts:?}");
     Ok(())
+}
+
+/// The screen's model over `shell`, showing the workplace pension: the account the sample's scenarios contribute to.
+fn on_pension(shell: &mut ShellModel) -> Got<(AccountsModel, String)> {
+    let mut model = screen(shell);
+    let id = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").map(|a| a.id.clone()).ok_or("a pension")?;
+    model.apply(shell, AccountsIntent::Select(id.clone()));
+    Ok((model, id))
+}
+
+fn policy(model: &AccountsModel, shell: &ShellModel, id: &str) -> Got<AccountPolicyItem> {
+    Ok(model.policy(shell, id).cloned().ok_or("the scenario has a policy for the account")?)
+}
+
+#[test]
+fn a_changed_share_of_earnings_goes_through_set_policy_into_the_current_scenario_only() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?;
+    let mut next = before.clone();
+    let first = next.contributions.first_mut().ok_or("the pension has a contribution")?;
+    let ContributionRule::PercentOfEarnings { percent, .. } = &mut first.rule else { return Err("a share".into()) };
+    let was = *percent;
+    *percent = was + 0.02;
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::SetContributions(next));
+    assert_eq!(model.problem(), None);
+    model.refresh(&shell);
+    let after = policy(&model, &shell, &id)?;
+    let share = |p: &AccountPolicyItem| match p.contributions.first().map(|c| &c.rule) {
+        Some(ContributionRule::PercentOfEarnings { percent, .. }) => Some(*percent),
+        _ => None,
+    };
+    assert!(share(&after) > share(&before), "the share rose: {after:?}");
+    assert_eq!(after.rest, before.rest, "what the screen does not show is kept");
+    assert!(shell.unsaved(), "the change waits to be saved");
+    assert!(!model.take_said().is_empty(), "the change is announced");
+    // The other scenario keeps its own.
+    let other =
+        model.reading().and_then(|r| r.household.scenarios.iter().find(|s| Some(s.id.as_str()) != shell.scenario()));
+    let other = other.and_then(|s| s.accounts.get(&id)).ok_or("another scenario with the pension")?;
+    assert_eq!(share(other), Some(was), "another scenario is untouched");
+    Ok(())
+}
+
+#[test]
+fn adding_a_contribution_adds_it_and_without_a_name_it_is_refused_beside_the_contributions() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?.contributions.len();
+    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::Recurring));
+    let Some(ContributionDraft::Recurring { start, end, .. }) = model.new_contribution().cloned() else {
+        return Err("the form opens with a recurring draft".into());
+    };
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::AddContribution);
+    assert!(model.problem().is_some() && model.place() == Place::Contributions, "said beside the contributions");
+    assert!(!model.take_said().is_empty(), "and announced");
+    assert!(!shell.unsaved(), "nothing changed");
+
+    let draft = ContributionDraft::Recurring {
+        name: "Top-up".to_owned(),
+        rule: RuleKind::Amount,
+        value: Some(1_200.0),
+        start,
+        end,
+    };
+    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
+    model.apply(&mut shell, AccountsIntent::AddContribution);
+    assert_eq!(model.problem(), None);
+    assert!(model.new_contribution().is_none(), "the form closes");
+    model.refresh(&shell);
+    let after = policy(&model, &shell, &id)?;
+    assert!(after.contributions.len() > before && after.contributions.iter().any(|c| c.name == "Top-up"));
+    let (_, lines) = model.contributions(&shell, &id).ok_or("a scenario")?;
+    assert!(lines.iter().any(|l| l.name == "Top-up"), "it is shown in words");
+    Ok(())
+}
+
+#[test]
+fn a_contribution_the_operation_refuses_is_said_beside_the_contributions_and_changes_nothing() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?;
+    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::Tier));
+    // A tier must cover some of the earnings: the household's checks refuse one that covers none.
+    let draft = ContributionDraft::Tier { employee_percent: Some(0.0), match_percent: Some(0.5) };
+    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
+    shell.take_toasts();
+    model.apply(&mut shell, AccountsIntent::AddContribution);
+    assert!(model.problem().is_some() && model.place() == Place::Contributions, "said beside the contributions");
+    assert_eq!(shell.take_toasts().len(), 1, "and toasted by the shell");
+    assert!(model.new_contribution().is_some(), "the draft stays to be put right");
+    model.refresh(&shell);
+    assert_eq!(policy(&model, &shell, &id)?, before, "nothing changed");
+    assert!(!shell.unsaved());
+    Ok(())
+}
+
+#[test]
+fn removing_a_contribution_asks_first_and_only_the_confirm_removes_it() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (mut model, id) = on_pension(&mut shell)?;
+    let before = policy(&model, &shell, &id)?;
+    let first = before.contributions.first().map(|c| c.id.clone()).ok_or("a contribution")?;
+    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Recurring(first.clone())));
+    assert!(model.removal().is_some(), "the question is asked");
+    model.refresh(&shell);
+    assert_eq!(policy(&model, &shell, &id)?, before, "asking removed nothing");
+    model.apply(&mut shell, AccountsIntent::CancelRemove);
+    assert!(model.removal().is_none() && model.removing().is_none());
+    assert!(!shell.unsaved(), "Keep it keeps it");
+
+    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Recurring(first.clone())));
+    model.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    model.refresh(&shell);
+    let after = policy(&model, &shell, &id)?;
+    assert!(!after.contributions.iter().any(|c| c.id == first), "the confirm removes it");
+    assert_eq!(after.employer, before.employer, "and nothing else");
+    assert!(model.accounts().iter().any(|a| a.id == id), "the account stays");
+    Ok(())
+}
+
+#[test]
+fn in_the_what_if_mode_a_contribution_change_is_held_and_never_saved() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    shell.apply(Intent::SetWhatIf(true));
+    let (mut model, id) = on_pension(&mut shell)?;
+    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Employer));
+    model.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    assert_eq!(shell.what_if_edits().len(), 1, "the edit is held");
+    assert!(!shell.unsaved());
+    model.refresh(&shell);
+    assert!(policy(&model, &shell, &id)?.employer.is_none(), "the screen shows the held edit");
+    shell.apply(Intent::SetWhatIf(false));
+    model.refresh(&shell);
+    assert!(policy(&model, &shell, &id)?.employer.is_some(), "leaving the mode drops it");
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_opens_the_contribution_form_and_cancel_gives_the_focus_back() {
+    let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
+    add_form_takes_the_focus(&mut window, "Add a contribution", "Name");
+    assert!(window.by_label("Add the contribution").is_some(), "Enter opens the form");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add the contribution").is_none(), "Cancel closes the form");
+    assert!(focused_name(&window).starts_with("Add a contribution"), "the focus goes back: {}", focused_name(&window));
+}
+
+#[test]
+fn the_contribution_removal_question_gives_the_focus_back_to_its_remove_button() {
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    let reached = tab_to(&mut window, "Remove the employer's contributions");
+    let remove = focused_name(&window);
+    assert!(remove.starts_with("Remove the employer's contributions"), "Tab reaches it: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Escape keeps it");
+    assert_eq!(focused_name(&window), remove, "the focus goes back to the button that asked");
+    assert!(!shell.borrow().model.unsaved(), "nothing was removed");
 }
