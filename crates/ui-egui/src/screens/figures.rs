@@ -14,7 +14,7 @@ use super::common::{Outcome, PendingRemoval, Stamp, commit, shell_warning, stamp
 use super::data::{WarningItem, args};
 use crate::format::{DateOut, date_text, decimal, money, month_text, rate_full};
 use crate::i18n::{tr, tr_text, trf, trn};
-use crate::sentences::Context;
+use crate::sentences::{Context, Said};
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
@@ -339,7 +339,7 @@ pub struct FiguresModel {
     /// The figure an edit of was refused last, by id, until the next edit.
     refused: Option<String>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
     asked: u64,
@@ -670,8 +670,8 @@ impl FiguresModel {
         })
     }
 
-    /// The check of the user's changes against the built-in revisions, in words: one line for each year changed and
-    /// one for each figure the pack warns of; or why it could not run.
+    /// The check of the user's changes against the built-in revisions, in words: one line for each year changed; or why
+    /// it could not run. What the pack warns of is [`Self::check_warnings`].
     pub fn check_lines(&self) -> Result<Vec<String>, String> {
         let check = match &self.check {
             Some(Ok(check)) => check,
@@ -684,7 +684,7 @@ impl FiguresModel {
         if check.years.is_empty() {
             return Ok(vec![tr("You have changed no figures, so every figure in use is built in.").to_owned()]);
         }
-        let mut lines: Vec<String> = check
+        let lines: Vec<String> = check
             .years
             .iter()
             .map(|y| {
@@ -703,9 +703,18 @@ impl FiguresModel {
                 }
             })
             .collect();
-        let context = self.context();
-        lines.extend(check.warnings.iter().map(|w| warning_text(w, &context)));
         Ok(lines)
+    }
+
+    /// What the pack warns of in the check, each in words ([`warning_text`]); none when no figure was changed or the
+    /// check did not run.
+    pub fn check_warnings(&self) -> Vec<Said> {
+        let Some(Ok(check)) = &self.check else { return Vec::new() };
+        if check.years.is_empty() {
+            return Vec::new();
+        }
+        let context = self.context();
+        check.warnings.iter().map(|w| warning_text(w, &context)).collect()
     }
 
     /// What a warning's sentence is written with: the household's currency and the pack's names of the tax years.
@@ -728,7 +737,7 @@ impl FiguresModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 

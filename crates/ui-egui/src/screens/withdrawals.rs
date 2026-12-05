@@ -12,9 +12,7 @@
 //! it ran (R15).
 
 use super::cash_flow::{CashFlowRun, Landed};
-use super::common::{
-    Names, Outcome, Reading, Stamp, commit, new_id, read_household, stamp, warning_context, warning_text,
-};
+use super::common::{Names, Outcome, Reading, Stamp, commit, new_id, read_household, stamp, warning_text};
 use super::data::{
     Boundary, ConversionData, ConversionPairData, ConversionRuleData, DrawdownData, Growth, KindSpec, Kinds,
     MilestoneData, MilestonesResult, OfHousehold, OfScenario, PackListsOf, PairsResult, PhaseData, PhaseRuleData,
@@ -22,6 +20,7 @@ use super::data::{
 };
 use crate::format::label_text;
 use crate::i18n::{tr, tr_text, trf};
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
 use retirecraft_ops::edit::LIST_KINDS;
@@ -186,7 +185,7 @@ pub struct WithdrawalsModel {
     new_phase: Option<PhaseDraft>,
     new_conversion: Option<ConversionDraft>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
 }
@@ -317,7 +316,7 @@ impl WithdrawalsModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 
@@ -447,9 +446,8 @@ impl WithdrawalsModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                let context = warning_context(self.reading.as_ref());
-                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.extend(outcome.announcements(&context));
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
+                self.said.extend(outcome.announcements());
                 self.problem = None;
                 true
             }

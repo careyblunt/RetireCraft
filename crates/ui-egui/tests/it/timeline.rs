@@ -18,6 +18,7 @@ use retirecraft_ui::screens::data::{
 use retirecraft_ui::screens::events::{EventDraft, EventKey, EventsIntent, EventsModel, NewEffect};
 use retirecraft_ui::screens::events_view::EventsScreen;
 use retirecraft_ui::screens::timeline::{MarkKind, TimelineModel};
+use retirecraft_ui::sentences::{Context, Raised, sentence};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
@@ -448,4 +449,66 @@ fn an_event_that_lasts_36_months_from_2028_03_reads_as_ending_in_2031_02() {
         text.starts_with(&first) && text.contains(&last),
         "from its first month to its last, as the region writes them: {text}"
     );
+}
+
+#[test]
+fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_keeps_the_codes_to_the_details() -> Got<()> {
+    let session = Session::without_store();
+    session.hold(serde_json::from_value(uk_household()?)?)?;
+    let of = json!({ "household": UK, "scenario": "retire-at-60" });
+    let timeline = call(&session, queries::LIST_TIMELINE, of).and_then(read::<TimelineResult>)?;
+    let code = "uk.gia_yield_not_entered";
+    let warning = timeline.warnings.iter().find(|w| w.code == code).ok_or("the England sample's GIA has no yields")?;
+    let data = warning.data.clone().unwrap_or(Value::Null);
+    let raised = Raised { code, data: &data, account: None, context: &Context::default() };
+    let expected = sentence(&raised).ok_or("the catalogue has a sentence for it")?;
+
+    let (_dir, window, _shell) = window(View::Timeline)?;
+    let tree = window.tree();
+    let labels: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::Label))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect();
+    let shown = labels.iter().any(|l| l.contains(&expected));
+    assert!(shown, "the warning says the catalogue's sentence {expected:?}: {labels:?}");
+    assert!(labels.iter().all(|l| !(l.contains(&expected) && l.contains(code))), "the code is not in its text");
+    // The tree's labels are not in reading order, so the details line is found as a line of its own.
+    let details = labels.iter().any(|l| l.contains(code) && !l.contains(&expected));
+    assert!(details, "the code is in a details line of its own: {labels:?}");
+    Ok(())
+}
+
+#[test]
+fn no_timeline_warning_on_the_scotland_sample_is_said_as_its_code_or_its_code_in_words() -> Got<()> {
+    let id = retirecraft_ops::sample::UK_SCOTLAND_SINGLE;
+    let session = Session::without_store();
+    session.hold(retirecraft_ops::sample::household_of(id)?)?;
+    let of = json!({ "household": id, "scenario": "retire-at-63" });
+    let timeline = call(&session, queries::LIST_TIMELINE, of).and_then(read::<TimelineResult>)?;
+    let codes: Vec<&str> = timeline.warnings.iter().map(|w| w.code.as_str()).collect();
+    // The case the review found: a sentence with a tax year, which a screen's context lacked, was said as the code.
+    assert!(codes.contains(&"uk.scottish_bands_not_published"), "the sample warns of it: {codes:?}");
+
+    let (_dir, mut model) = crate::accounts::sample_shell(id)?;
+    model.apply(Intent::Show(View::Timeline));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let tree = window.tree();
+    let labels: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::Label))
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .collect();
+    for code in codes {
+        let in_words = code.replace('_', " ");
+        assert!(labels.iter().all(|l| !l.contains(&in_words)), "{code} is not said as its code in words: {labels:?}");
+        let with = labels.iter().filter(|l| l.contains(code));
+        assert!(with.clone().count() > 0, "{code} is shown, with its code in its details: {labels:?}");
+        let details = format!("code {code}");
+        assert!(with.clone().all(|l| l.contains(&details)), "{code} is only in a details line: {labels:?}");
+    }
+    Ok(())
 }

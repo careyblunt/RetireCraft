@@ -976,7 +976,8 @@ fn question(ui: &mut Ui, removal: &PendingRemoval, title: &str, ask: String, pro
         lines.push(tr("Nothing else changes.").into());
     }
     lines.extend(removal.changes.iter().map(|c| Label::from(c.clone())));
-    lines.extend(removal.warnings.iter().map(|w| Label::from(w.clone())));
+    // A prompt's lines have no details line under them: each warning is its sentence alone.
+    lines.extend(removal.warnings.iter().map(|w| Label::from(w.sentence.clone())));
     // The prompt keeps whether it is open in memory under its place in the page, and an answer closes it there for
     // good: each question gets a place of its own, so it opens afresh whatever became of the one before.
     ui.push_id(removal.serial, |ui| {
