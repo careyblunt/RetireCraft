@@ -388,9 +388,17 @@ fn headings(tree: &AccessTree) -> Vec<String> {
 
 /// The refusal of a name that is on no node of the screen.
 fn not_found(tree: &AccessTree, wanted: &str) -> String {
+    let headings = headings(tree);
+    if headings.is_empty() {
+        // The screen's headings may be drawn as labels, with no heading role to find them by.
+        return trf(
+            "RETIRECRAFT_SCROLL_TO is {name}, but nothing on the screen has that name. Use the words of a heading, a label or a control as the screen shows them.",
+            &[("name", wanted)],
+        );
+    }
     trf(
         "RETIRECRAFT_SCROLL_TO is {name}, but nothing on the screen has that name. The headings on the screen are: {headings}.",
-        &[("name", wanted), ("headings", &headings(tree).join("; "))],
+        &[("name", wanted), ("headings", &headings.join("; "))],
     )
 }
 
