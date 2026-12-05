@@ -10,9 +10,9 @@ use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
+use crate::outline;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
@@ -627,7 +627,7 @@ pub struct ChartPick {
 /// a toggle that shows the same data as a table (docs/07 §11.4, §11.5). A click on the picture puts the readout on the
 /// period under the pointer, and says which it was.
 pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) -> ChartPick {
-    Text::new(chart.heading.to_owned()).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, chart.heading.to_owned());
     let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
     if chart.labels.is_empty() || series.is_empty() {
         Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
@@ -775,7 +775,7 @@ fn year_text(time: f64) -> String {
 /// chart paints only; the slider and the table are what a keyboard and a screen reader reach. Returns the slider, the
 /// chart's first control; none when nothing is dated.
 pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) -> Option<Id> {
-    Text::new(heading.to_owned()).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, heading.to_owned());
     let items: Vec<Vec<TimelineItem<'_>>> = rows
         .iter()
         .map(|r| r.items.iter().map(|i| TimelineItem { label: &i.label, start: i.start, end: i.end }).collect())
@@ -941,7 +941,7 @@ pub fn what_if_notice(ui: &mut Ui, replayed: &Replayed) {
 ///
 /// The body may run twice in a pass (craft's measuring run, then the real run): what it returns is the real run's.
 pub fn form<R: Default>(ui: &mut Ui, name: &str, mut body: impl FnMut(&mut Ui) -> R) -> R {
-    Text::new(name.to_owned()).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, name.to_owned());
     FieldGroup::new(name.to_owned()).show(ui, |ui, _| body(ui)).inner.unwrap_or_default()
 }
 

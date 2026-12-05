@@ -17,10 +17,10 @@ use super::income::{
 };
 use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, ToggleButton};
 use craft::ui::choice::Checkbox;
@@ -816,7 +816,7 @@ impl IncomeScreen {
                 None
             }
             Some(Err(why)) => {
-                Text::new(heading).role(TypeRole::Heading).show(ui);
+                outline::heading(ui, heading);
                 Notice::new(Tone::Warn, why.clone()).show(ui);
                 None
             }
@@ -828,9 +828,7 @@ impl IncomeScreen {
                 let first = timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
                 if !warnings.is_empty() {
                     let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
-                    Text::new(trn(count, "{n} warning about these dates", "{n} warnings about these dates"))
-                        .role(TypeRole::Heading)
-                        .show(ui);
+                    outline::heading(ui, trn(count, "{n} warning about these dates", "{n} warnings about these dates"));
                     for warning in warnings {
                         Notice::new(Tone::Warn, warning).show(ui);
                     }
@@ -850,7 +848,7 @@ impl IncomeScreen {
 
     fn people_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
-        Text::new(tr("People")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("People"));
         for person in model.people() {
             let born = birth_text(person);
             let retires = match model.person_policy(&person.id) {
@@ -895,7 +893,7 @@ impl IncomeScreen {
 
     fn entitlement_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
-        Text::new(tr("Entitlements")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Entitlements"));
         if model.entitlements().is_empty() {
             Text::new(tr("No entitlements yet.")).shade(Shade::Muted).show(ui);
         }
@@ -934,9 +932,7 @@ impl IncomeScreen {
         if model.scenario().is_none() {
             return;
         }
-        Text::new(trf("Income in {scenario}", &[("scenario", &model.scenario_name())]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("Income in {scenario}", &[("scenario", &model.scenario_name())]));
         let streams = model.streams();
         if streams.is_empty() {
             Text::new(tr("No income streams yet.")).shade(Shade::Muted).show(ui);
@@ -981,9 +977,7 @@ impl IncomeScreen {
             return;
         }
         let names = Names::with_people(model.names());
-        Text::new(trf("Annuity purchases in {scenario}", &[("scenario", &model.scenario_name())]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("Annuity purchases in {scenario}", &[("scenario", &model.scenario_name())]));
         if model.annuities().is_empty() {
             Text::new(tr("No annuity purchases yet.")).shade(Shade::Muted).show(ui);
         }
@@ -1597,7 +1591,7 @@ impl IncomeScreen {
     /// What the projection says the purchase shown did (#203): the pot before, what it used, the pot after and the
     /// income it buys, in nominal money. While a newer run goes, the last result stays, muted, under "Updating…" (C3).
     fn purchase_outcome(&self, ui: &mut Ui) {
-        Text::new(tr("In the projection")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("In the projection"));
         let Some((outcome, updating)) = &self.purchase else { return };
         if *updating {
             Text::new(tr("Updating…")).shade(Shade::Muted).show(ui);

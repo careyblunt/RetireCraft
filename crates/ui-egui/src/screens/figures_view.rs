@@ -5,10 +5,10 @@ use super::fields::{Buffers, Number, NumberInput, choice, field_key, form, numbe
 use super::figures::{FigureRow, FiguresIntent, FiguresModel, Unit};
 use crate::chart::{TableData, TableOptions, table};
 use crate::i18n::{tr, trf};
+use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
-use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -133,7 +133,7 @@ impl FiguresScreen {
 
     fn figures_table(&self, ui: &mut Ui, year: &str, rows: &[FigureRow]) {
         let heading = trf("Figures in use for {year}", &[("year", year)]);
-        Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, heading.clone());
         let headers = vec![
             tr("Figure").to_owned(),
             tr("Value").to_owned(),
@@ -226,7 +226,7 @@ impl FiguresScreen {
     }
 
     fn check(&self, ui: &mut Ui) {
-        Text::new(tr("Check of your changes")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Check of your changes"));
         match self.model.check_lines() {
             Ok(lines) => {
                 for line in lines {
@@ -241,7 +241,7 @@ impl FiguresScreen {
 
     fn scheduled(&self, ui: &mut Ui) {
         let heading = tr("Changes of law already made for later years").to_owned();
-        Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, heading.clone());
         let rows: Vec<Vec<String>> =
             self.model.scheduled().into_iter().map(|r| vec![r.label, r.from_text, r.value, r.source]).collect();
         if rows.is_empty() {
@@ -259,7 +259,7 @@ impl FiguresScreen {
 
     fn sources(&self, ui: &mut Ui, year: &str) {
         let heading = trf("Sources of the figures for {year}", &[("year", year)]);
-        Text::new(heading.clone()).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, heading.clone());
         let rows: Vec<Vec<String>> = self.model.sources().into_iter().map(|s| vec![s]).collect();
         table(
             ui,

@@ -16,6 +16,7 @@ use super::scenarios::{
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::format::{basis, integer, money, month_text, percent};
 use crate::i18n::{tr, tr_text, trf};
+use crate::outline;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
@@ -188,7 +189,7 @@ impl ScenariosScreen {
 
     /// The scenarios: each one's name, which renames it, and its clone and delete buttons; then the clone form.
     fn list(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        Text::new(tr("Scenarios of this household")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Scenarios of this household"));
         Text::new(tr(
             "A scenario is a set of decisions over the household's facts. The current one is chosen in the top bar.",
         ))
@@ -271,7 +272,7 @@ impl ScenariosScreen {
     /// The what-if sliders: each person's retirement age, the spending and the return.
     fn sliders(&mut self, ui: &mut Ui, what_if: bool, out: &mut Drawn) {
         let Some(sliders) = self.model.sliders() else { return };
-        Text::new(tr("Try a change")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Try a change"));
         Text::new(if what_if {
             tr(
                 "What-if mode is on: each slider's change is held on a copy and shown on every results screen. Nothing is saved unless the edits are kept as a new scenario.",
@@ -293,6 +294,7 @@ impl ScenariosScreen {
                     .value_text(text.clone())
                     .show(ui)
             });
+            Text::new(text).show(ui);
             if let Some(age) = shown.inner.and_then(|s| s.events.committed().copied()) {
                 let age = u8::try_from(age.round().clamp(0.0, 120.0) as i64).unwrap_or(RETIRE_FROM);
                 out.intents.push(ScenariosIntent::RetirementAge { person: person.person.clone(), age });
@@ -313,6 +315,7 @@ impl ScenariosScreen {
                 .value_text(spending_text.clone())
                 .show(ui)
         });
+        Text::new(spending_text).show(ui);
         if let Some(share) = shown.inner.and_then(|s| s.events.committed().copied()) {
             out.intents.push(ScenariosIntent::Spending(share));
         }
@@ -326,15 +329,15 @@ impl ScenariosScreen {
                 .value_text(return_text.clone())
                 .show(ui)
         });
+        Text::new(return_text).show(ui);
         if let Some(shift) = shown.inner.and_then(|s| s.events.committed().copied()) {
             out.intents.push(ScenariosIntent::Return(shift));
         }
-        Text::new(trf("{spending}. {returns}.", &[("spending", &spending_text), ("returns", &return_text)])).show(ui);
     }
 
     /// The comparison: the run's state, the key results and the assumptions side by side, and what the differences are.
     fn comparison(&mut self, ui: &mut Ui, run: Option<&CompareRun>, out: &mut Drawn) {
-        Text::new(tr("Scenarios side by side")).role(TypeRole::Heading).show(ui);
+        outline::heading(ui, tr("Scenarios side by side"));
         if self.model.ask().is_none() {
             Text::new(tr(
                 "A comparison needs at least two scenarios. Copy this one, change the copy, and the two are compared here.",
@@ -440,9 +443,7 @@ impl ScenariosScreen {
     /// The current scenario's moves between regions, as a dated list, with the form for a new one.
     fn moves(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let Some(scenario) = self.model.current().map(|s| s.name.clone()) else { return };
-        Text::new(trf("Moves between regions in {scenario}", &[("scenario", &scenario)]))
-            .role(TypeRole::Heading)
-            .show(ui);
+        outline::heading(ui, trf("Moves between regions in {scenario}", &[("scenario", &scenario)]));
         let moves = self.model.moves();
         if moves.is_empty() {
             Text::new(tr("No moves: the household stays in its region.")).show(ui);
@@ -544,7 +545,7 @@ fn compare_table(
     comparison: &Comparison,
     lines: &[super::scenarios::CompareLine],
 ) {
-    Text::new(heading.to_owned()).role(TypeRole::Heading).show(ui);
+    outline::heading(ui, heading.to_owned());
     let mut headers = vec![first.to_owned()];
     headers.extend(comparison.columns.iter().cloned());
     headers.push(tr("Across the scenarios").to_owned());

@@ -115,7 +115,8 @@ fn save(path: &Path, image: &ColorImage, tree: Option<&AccessTree>) -> Result<()
     })
 }
 
-/// The accessibility tree as indented lines, one for each node a screen reader reaches: the role, the name and the state.
+/// The accessibility tree as indented lines, one for each node a screen reader reaches: the role, the name, a heading's
+/// level, the value and the state.
 /// Nodes that only group others and have no name are left out, and their children take their place.
 pub fn describe(tree: &AccessTree) -> String {
     let update = tree.update();
@@ -138,6 +139,16 @@ fn walk(nodes: &HashMap<NodeId, &Node>, id: NodeId, focus: NodeId, depth: usize,
         let _ = write!(out, "{}{:?}", "  ".repeat(depth), node.role());
         if let Some(label) = node.label() {
             let _ = write!(out, " {label:?}");
+        }
+        // AccessKit's level is zero-based; the line shows the level a screen reader announces.
+        if let Some(level) = node.level() {
+            out.push_str(" level");
+            let _ = write!(out, " {}", level.saturating_add(1));
+        }
+        // A label's words are its value too; any other node's value (a slider's, a field's) is written.
+        if let Some(value) = node.value().filter(|value| Some(*value) != node.label()) {
+            out.push_str(" value");
+            let _ = write!(out, " {value:?}");
         }
         if let Some(toggled) = node.toggled() {
             let _ = write!(out, " {toggled:?}");

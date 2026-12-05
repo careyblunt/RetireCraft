@@ -54,9 +54,12 @@ const NOT_TEXT: &[&str] = &[
     "png",
     "c",
     "posix",
+    // The words of the developer's dump of the accessibility tree.
     "selected",
     "disabled",
     "focused",
+    "level",
+    "value",
     // The operations' JSON (crates/ops): argument names, the kinds and comparisons of a pack's fields, and the stable
     // codes of errors and warnings, which the screen turns into words.
     "household",
