@@ -8,9 +8,10 @@
 //! through `what_if` with that list; nothing reaches the session, its journal or a file until the edits are kept as a
 //! new scenario (C4).
 
-use super::results::{Balances, FiguresList, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
+use super::results::{Balances, FiguresList, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
 use super::screens::View;
 use super::warnings::{ShellWarning, WarningStore, grouped};
+use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::screens::cash_flow::CashFlowRun;
@@ -222,7 +223,7 @@ struct Open {
     scenarios: Vec<ScenarioRow>,
     figures: Option<FiguresList>,
     /// The newest month a balance is recorded for.
-    balances: Option<String>,
+    balances: Option<Month>,
 }
 
 /// The run whose results the screens show, and the projection screen that holds them.
@@ -1115,7 +1116,7 @@ impl ShellModel {
         };
         let household = trf("{household}, {place}", &[("household", &open.name), ("place", place)]);
         let balances = Some(match &open.balances {
-            Some(month) => trf("Balances recorded up to {month}", &[("month", month)]),
+            Some(month) => trf("Balances recorded up to {month}", &[("month", &month_text(*month))]),
             None => tr("No balances recorded").to_owned(),
         });
         let output = self.cached.as_ref().and_then(|c| c.screen.output());
@@ -1258,8 +1259,7 @@ impl ShellModel {
         let balances = retirecraft_ops::call(&self.session, edit::LIST_BALANCES, household)
             .and_then(read::<Balances>)
             .ok()
-            .and_then(|b| b.balances.iter().map(|row| row.as_of).max())
-            .map(|month| month.iso());
+            .and_then(|b| b.balances.iter().map(|row| row.as_of).max());
         let name = self.stored_name(&id);
         match listed {
             Ok(list) => {
