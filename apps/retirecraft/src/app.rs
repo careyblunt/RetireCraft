@@ -17,6 +17,7 @@ use craft::ui::runtime::frame::FrameInput;
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::embed::CloseDecision;
 use retirecraft_ops::Session;
+use retirecraft_ui::screens::settings::{Preferences, RunChoices, Theme};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, key_overrides};
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
@@ -37,6 +38,8 @@ pub struct App {
     save_failed: bool,
     mode: ModeChoice,
     lang: Lang,
+    /// What this run uses in place of a saved setting, because a variable chose it; each until the user changes it.
+    run: RunChoices,
     /// The shell and its screens.
     shell: Shell,
     /// Set in screenshot mode: takes the picture and closes the window.
@@ -67,6 +70,11 @@ impl App {
             save_failed: false,
             mode,
             lang,
+            run: RunChoices {
+                language: launch.language.clone(),
+                region: launch.region.clone(),
+                theme: launch.mode.map(Theme::of_mode),
+            },
             shell: Shell::new(model),
             capture: None,
         }
@@ -97,6 +105,40 @@ impl App {
     /// The shell.
     pub fn shell(&mut self) -> &mut Shell {
         &mut self.shell
+    }
+
+    /// The settings as saved.
+    pub fn prefs(&self) -> &Prefs {
+        self.store.get()
+    }
+
+    /// The theme's mode in use.
+    pub fn mode(&self) -> ModeChoice {
+        self.mode
+    }
+
+    /// Saves each setting the Settings screen changed, and only those, and puts it in use from the next frame, in place
+    /// of what a variable chose for the run. A setting the user did not change is neither written nor put in use, so a
+    /// run's own choice of it stays. Each is set on its own: the language never sets the region, nor the region the
+    /// language (docs/07 §12.1, R15).
+    fn change(&mut self, changed: Preferences) {
+        let before = self.store.get().clone();
+        if !changed.language.eq_ignore_ascii_case(before.general.language.trim()) {
+            self.store.update(|prefs| prefs.general.language.clone_from(&changed.language));
+            self.lang = language_of(&changed.language);
+            set_lang(self.lang);
+            self.run.language = None;
+        }
+        if !changed.region.eq_ignore_ascii_case(before.general.region.trim()) {
+            self.store.update(|prefs| prefs.general.region.clone_from(&changed.region));
+            set_region(&Region::from_setting(&changed.region));
+            self.run.region = None;
+        }
+        if changed.theme != Theme::from_key(&before.appearance.mode) {
+            self.store.update(|prefs| prefs.appearance.mode = changed.theme.key().to_owned());
+            self.mode = changed.theme.mode();
+            self.run.theme = None;
+        }
     }
 }
 
@@ -136,7 +178,19 @@ impl ShellApp for App {
                 .push(tr("Your latest changes to the settings could not be saved. The app will try again.").to_owned());
         }
         self.shell.set_notes(notes);
+        let prefs = self.store.get();
+        self.shell.set_preferences(
+            Preferences {
+                language: prefs.general.language.clone(),
+                region: prefs.general.region.clone(),
+                theme: Theme::from_key(&prefs.appearance.mode),
+            },
+            self.run.clone(),
+        );
         self.shell.show(ui);
+        if let Some(changed) = self.shell.take_preferences() {
+            self.change(changed);
+        }
     }
 }
 

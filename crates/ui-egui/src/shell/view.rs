@@ -15,6 +15,8 @@ use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
 use crate::screens::scenarios_view::ScenariosScreen;
+use crate::screens::settings::{Preferences, RunChoices};
+use crate::screens::settings_view::SettingsScreen;
 use crate::screens::spending_view::SpendingScreen;
 use crate::screens::timeline_view::TimelineScreen;
 use crate::screens::withdrawals_view::WithdrawalsScreen;
@@ -146,6 +148,8 @@ pub struct Shell {
     scenarios: ScenariosScreen,
     /// The Withdrawals screen.
     withdrawals: WithdrawalsScreen,
+    /// The Settings screen.
+    settings: SettingsScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
     /// the window offers (#164).
     samples: Vec<(String, String)>,
@@ -172,6 +176,7 @@ impl Shell {
             timeline: TimelineScreen::default(),
             scenarios: ScenariosScreen::default(),
             withdrawals: WithdrawalsScreen::default(),
+            settings: SettingsScreen::default(),
             samples,
         }
     }
@@ -179,6 +184,17 @@ impl Shell {
     /// Sets what Start says above its content: problems the app met that the user is to know about (rule 15).
     pub fn set_notes(&mut self, notes: Vec<String>) {
         self.notes = notes;
+    }
+
+    /// Puts the app's settings as they are saved, and what this run uses in their place, for the Settings screen to show.
+    /// A change the app has not taken yet is kept.
+    pub fn set_preferences(&mut self, prefs: Preferences, run: RunChoices) {
+        self.settings.model.set(prefs, run);
+    }
+
+    /// The app's settings as the user changed them on the Settings screen, once: the app saves and applies them.
+    pub fn take_preferences(&mut self) -> Option<Preferences> {
+        self.settings.model.take_change()
     }
 
     /// Shows the window's shell and carries out what the user asked in it.
@@ -600,6 +616,10 @@ impl Shell {
                 if let Some(intent) = withdrawals.show(ui, model) {
                     drawn.intents.push(intent);
                 }
+            }
+            View::Settings => {
+                let Shell { model, settings, .. } = self;
+                settings.show(ui, model);
             }
             other => placeholder(ui, other),
         }

@@ -204,3 +204,79 @@ fn start_offers_every_sample_of_the_registry_by_name_and_each_one_opens() {
         assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     }
 }
+
+#[test]
+fn a_region_set_on_the_settings_screen_is_saved_and_used_and_the_language_is_left_alone() {
+    let _region = region_guard();
+    let (mut store, report) = open(false);
+    // Saved in a case the app would not write: a change to the region must not rewrite it.
+    store.update(|prefs| prefs.appearance.mode = "DARK".to_owned());
+    let launch = Launch { view: View::Settings, ..Launch::default() };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    let before = app.borrow().prefs().clone();
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let tag = if before.general.region == "de-DE" { "en-US" } else { "de-DE" };
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Region") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(&window).starts_with("Region"), "Tab reaches the region");
+    window.key(Key::A, Modifiers::COMMAND).type_text(tag).key(Key::Enter, Modifiers::NONE).idle(3);
+    let after = app.borrow().prefs().clone();
+    assert_eq!(after.general.region, tag, "the region is saved");
+    assert_eq!(after.general.language, before.general.language, "the language is not set from it (R15)");
+    assert_eq!(after.appearance.mode, "DARK", "a setting not changed is not written, not even normalised");
+    assert_eq!(retirecraft::i18n::region(), craft::i18n::Region::from_tag(tag), "and money is written for it");
+}
+
+/// The window on Settings for a run whose environment chose `language` and `region`, over saved settings that follow
+/// the system.
+fn settings_run(language: &str, region: &str) -> (std::rc::Rc<std::cell::RefCell<App>>, Fixture) {
+    let (store, report) = open(false);
+    let launch = Launch {
+        view: View::Settings,
+        language: Some(language.to_owned()),
+        region: Some(region.to_owned()),
+        ..Launch::default()
+    };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    (app, window)
+}
+
+#[test]
+fn a_run_that_chose_the_language_keeps_it_when_the_region_is_changed_and_says_where_it_came_from() {
+    let _region = region_guard();
+    let (app, mut window) = settings_run("en-GB", "en-US");
+    let before = app.borrow().prefs().clone();
+    let lang = retirecraft::i18n::lang();
+    let shown = labels(&window);
+    assert!(
+        shown.iter().any(|l| l.contains("This run uses en-GB") && l.contains("RETIRECRAFT_LANG")),
+        "the screen says which language this run uses and why: {shown:?}"
+    );
+    assert!(shown.iter().any(|l| l.contains("RETIRECRAFT_REGION")), "{shown:?}");
+    for _ in 0..200 {
+        if focused_name(&window).starts_with("Region") {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    window.key(Key::A, Modifiers::COMMAND).type_text("de-DE").key(Key::Enter, Modifiers::NONE).idle(3);
+    let after = app.borrow().prefs().clone();
+    assert_eq!(after.general.region, "de-DE", "the region changed is saved");
+    assert_eq!(after.general.language, before.general.language, "the saved language is not written");
+    assert_eq!(retirecraft::i18n::lang(), lang, "and the language the run chose stays in use");
+    assert_eq!(retirecraft::i18n::region(), craft::i18n::Region::from_tag("de-DE"), "the new region is in use");
+    let shown = labels(&window);
+    assert!(!shown.iter().any(|l| l.contains("RETIRECRAFT_REGION")), "the region is now the saved one: {shown:?}");
+    assert!(shown.iter().any(|l| l.contains("RETIRECRAFT_LANG")), "the language is still the run's: {shown:?}");
+}

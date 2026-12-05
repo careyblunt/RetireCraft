@@ -520,6 +520,13 @@ pub const SENTENCES: &[Sentence] = &[
          reaches a higher tax band.",
         &[("savings_allowance", Money), ("full_allowance", Money)],
     ),
+    warning_sentence(
+        "uk.scottish_relief_extension_unsettled",
+        "The household's tax this tax year is {household_tax_with_extension} on the reading that relief at source \
+         extends a Scottish taxpayer's UK tax bands as well as their Scottish bands. The law has not settled this: if \
+         it extends only the Scottish bands, the tax is {household_tax_without_extension}.",
+        &[("household_tax_with_extension", Money), ("household_tax_without_extension", Money)],
+    ),
     warning_sentence_when(
         "uk.marriage_allowance_not_applied",
         &[("reason", "giver_income_above_allowance")],

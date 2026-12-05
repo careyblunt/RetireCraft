@@ -18,6 +18,8 @@ pub mod income_run;
 pub mod income_view;
 pub mod scenarios;
 pub mod scenarios_view;
+pub mod settings;
+pub mod settings_view;
 pub mod spending;
 pub mod spending_run;
 pub mod spending_view;

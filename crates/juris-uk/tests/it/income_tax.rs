@@ -13,7 +13,7 @@ use retirecraft_core::model::account::Role;
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::{
     AccountView, Character, ContributionRequest, Date, Growth, IncomeBreakdown, Issue, Jurisdiction, PackData,
-    PackState, PeriodCtx, PersonId, Rules, TaxResult, YearMonth,
+    PackState, PeriodCtx, PersonId, Rules, TaxResult, Warning, YearMonth,
 };
 use retirecraft_juris_uk::UkPack;
 use serde_json::{Value, json};
@@ -240,6 +240,75 @@ fn relief_at_source_extends_the_basic_rate_band_and_reduces_adjusted_net_income(
     // £14,136 × 21% = £2,968.56; higher £33,092 to £37,430, £4,338 × 42% = £1,821.96. £8,542.05 in
     // all: £440 less than without, £2,000 × (1% + 21%).
     close(tax("sct", 50_000.0, 2_000.0), 8_542.05);
+}
+
+const UNSETTLED: &str = "uk.scottish_relief_extension_unsettled";
+
+/// The tax and the end-of-period warnings for "a", who pays `gross` in at source, on `parts`.
+fn with_ras(region: &str, gross: f64, parts: &[(Character, f64)]) -> Result<(TaxResult, Vec<Warning>), Vec<Issue>> {
+    let r = single(region)?;
+    let earnings = parts.iter().filter(|(c, _)| *c == Character::Earnings).map(|(_, a)| a).sum();
+    let state = after_ras(r.as_ref(), region, "a", gross, earnings);
+    let alive = ids(&["a"]);
+    let c = ctx(region, &alive, &state, 1.0);
+    let parts: Vec<_> = parts.iter().map(|(ch, a)| ("a", ch.clone(), *a)).collect();
+    let parts = income(&parts);
+    Ok((r.tax(&c, &parts), r.end_period(&c, &[], &parts).warnings))
+}
+
+#[test]
+fn a_scottish_taxpayer_is_told_when_the_uk_limits_extension_changes_their_tax() {
+    // uk.md §9 Q5, the Verifier's D5 (docs/verifier/uk-2026.md): £45,000 of earnings, £2,000 of
+    // interest, £4,000 of dividends, £5,000 gross paid at source. With the UK limits extended too,
+    // as the pack reads s.192(4), £7,127.32; with only the Scottish limits extended (s.192(4A)),
+    // £7,409.82: the savings allowance falls to £500 and £730 of dividends reach the upper rate.
+    let parts = [(Character::Earnings, 45_000.0), (Character::Interest, 2_000.0), (Character::Dividends, 4_000.0)];
+    let (result, warnings) = with_ras("sct", 5_000.0, &parts).unwrap();
+    close(result.total, 7_127.32);
+    let w = warnings.iter().find(|w| w.code == UNSETTLED).unwrap();
+    assert_eq!(w.person.as_deref(), Some("a"));
+    let num = |key: &str| w.data[key].as_f64().unwrap();
+    close(num("tax_with_extension"), result.total);
+    close(num("tax_without_extension"), 7_409.82);
+    assert!(num("difference") > 0.0);
+    assert!(num("savings_allowance_without_extension") < num("savings_allowance_with_extension"));
+}
+
+#[test]
+fn the_uk_limits_extension_warning_is_not_raised_where_it_changes_nothing() {
+    // A Scottish taxpayer whose savings and dividends sit under the UK basic rate limit either way:
+    // £30,000 of earnings, £500 of interest and £300 of dividends make £18,230 of taxable income.
+    let small = [(Character::Earnings, 30_000.0), (Character::Interest, 500.0), (Character::Dividends, 300.0)];
+    let (_, warnings) = with_ras("sct", 2_000.0, &small).unwrap();
+    assert!(warnings.iter().all(|w| w.code != UNSETTLED));
+    // An rUK taxpayer in D5's position: s.192(4) extends their limits on either reading.
+    let d5 = [(Character::Earnings, 45_000.0), (Character::Interest, 2_000.0), (Character::Dividends, 4_000.0)];
+    let (_, warnings) = with_ras("eng", 5_000.0, &d5).unwrap();
+    assert!(warnings.iter().all(|w| w.code != UNSETTLED));
+    // At the boundary: £50,500 of earnings and £300 of interest make £38,230 of taxable income,
+    // above £37,700 but under £39,700 with £2,000 paid at source. The savings allowance is £1,000
+    // with the extension and £500 without (s.12B), but either covers the £300, so the tax is the
+    // same both ways and there is nothing to warn of.
+    let edge = [(Character::Earnings, 50_500.0), (Character::Interest, 300.0)];
+    let (_, warnings) = with_ras("sct", 2_000.0, &edge).unwrap();
+    assert!(warnings.iter().all(|w| w.code != UNSETTLED));
+}
+
+#[test]
+fn the_uk_limits_extension_warning_covers_a_scottish_taxpayer_s_gains() {
+    // uk.md §9 Q37: £50,800 of earnings make £38,230 of taxable income; £2,000 is paid at source
+    // and £13,000 of gains realised. With the UK basic rate limit extended to £39,700, £1,470 of
+    // gains are at 18% and the rest at 24%, the £3,000 exempt amount against the 24% gains first:
+    // £1,470 × 18% = £264.60 and £8,530 × 24% = £2,047.20, £2,311.80. Without it no band is left:
+    // £10,000 × 24% = £2,400. The income tax is the same both ways, so the difference is £88.20
+    // (£1,470 × 6%).
+    let parts = [(Character::Earnings, 50_800.0), (Character::RealisedGain, 13_000.0)];
+    let (_, warnings) = with_ras("sct", 2_000.0, &parts).unwrap();
+    let w = warnings.iter().find(|w| w.code == UNSETTLED).unwrap();
+    let num = |key: &str| w.data[key].as_f64().unwrap();
+    assert!(num("tax_without_extension") > num("tax_with_extension"));
+    close(num("difference"), 88.2);
+    close(num("household_difference"), num("difference"));
 }
 
 #[test]
