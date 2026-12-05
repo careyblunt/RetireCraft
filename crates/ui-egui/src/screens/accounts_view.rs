@@ -577,7 +577,8 @@ impl AccountsScreen {
         let names = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
         let base = field_key(&format!("={}", account.id), 9);
         let adding = self.model.new_contribution().map(ContributionDraft::adding);
-        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let mut cx =
+            Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
         let held_rule = &mut self.held_rule;
 
         for (index, item) in policy.contributions.iter().enumerate() {
@@ -630,7 +631,8 @@ impl AccountsScreen {
         add_part(ui, adding, Adding::Tier, tr("Add a matching tier"), out);
 
         if let Some(draft) = self.model.new_contribution().cloned() {
-            let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+            let mut cx =
+                Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
             let (intents, first) = new_contribution_form(ui, &mut cx, &draft, &currency);
             out.intents.extend(intents);
             out.part_field = first;
