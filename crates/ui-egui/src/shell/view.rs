@@ -454,7 +454,7 @@ impl Shell {
                         } else if sample {
                             (tr("Save"), tr("A sample household is never saved."))
                         } else if unsaved {
-                            (tr("Save changes"), tr("The household has unsaved changes."))
+                            (tr("Save changes"), tr("There are unsaved changes, to the household or to figures."))
                         } else {
                             (tr("Save"), tr("Everything is saved."))
                         };

@@ -4,8 +4,11 @@
 use crate::accounts::{Got, focused_name, tab_to, uk_shell, window};
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::access::violations;
-use retirecraft_ops::figures::SET_FIGURES;
-use retirecraft_ui::screens::figures::{FigureRow, FiguresIntent, FiguresModel, Unit};
+use retirecraft_ops::Session;
+use retirecraft_ops::figures::{GET_FIGURES, SET_FIGURES};
+use retirecraft_store::Store;
+use retirecraft_ui::screens::figures::{FigureRow, FiguresIntent, FiguresModel, FiguresOut, Unit};
+use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, ShellModel, View};
 use serde_json::json;
 
@@ -43,8 +46,8 @@ fn get_figures_and_check_figures_read_as_the_screens_typed_results() -> Got<()> 
 }
 
 #[test]
-fn an_edit_round_trips_through_the_ops_and_back_to_the_built_in_value() -> Got<()> {
-    let (_dir, mut shell) = uk_shell()?;
+fn an_edit_round_trips_through_the_ops_and_save_and_back_to_the_built_in_value() -> Got<()> {
+    let (dir, mut shell) = uk_shell()?;
     let mut model = screen(&mut shell);
     let money = editable(&model, Unit::Money)?;
     let built = money.number.ok_or("a money figure is a number")?;
@@ -57,6 +60,14 @@ fn an_edit_round_trips_through_the_ops_and_back_to_the_built_in_value() -> Got<(
     assert!(changed.edited && changed.number.is_some_and(|n| n > built), "{changed:?}");
     assert_ne!(changed.value, money.value, "the value shown moves with it");
     assert!(shell.unsaved(), "the change waits for Save");
+    // Save writes it (#238): a new session over the data folder reads it as the screen showed it.
+    shell.apply(Intent::Save);
+    assert!(!shell.unsaved(), "Save saves the figures");
+    let fresh = Session::new(Store::new(dir.path()));
+    let got = retirecraft_ops::call(&fresh, GET_FIGURES, json!({ "household": crate::accounts::UK }))
+        .and_then(read::<FiguresOut>)?;
+    let saved = got.years.iter().find_map(|y| y.changes.as_ref()?.get(&money.id)?.as_f64());
+    assert_eq!(saved, changed.number, "the saved value is the one shown");
     // The check now names the tax year changed.
     let check = model.check_lines()?;
     assert!(check.iter().any(|l| l.contains(&changed.tax_year)), "{check:?}");

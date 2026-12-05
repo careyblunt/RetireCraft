@@ -14,6 +14,7 @@ use super::common::{Outcome, PendingRemoval, Stamp, commit, shell_warning, stamp
 use super::data::{WarningItem, args};
 use crate::format::{DateOut, decimal, money, rate_full};
 use crate::i18n::{tr, tr_text, trf, trn};
+use crate::sentences::Context;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
@@ -663,8 +664,18 @@ impl FiguresModel {
                 }
             })
             .collect();
-        lines.extend(check.warnings.iter().map(warning_text));
+        let context = self.context();
+        lines.extend(check.warnings.iter().map(|w| warning_text(w, &context)));
         Ok(lines)
+    }
+
+    /// What a warning's sentence is written with: the household's currency and the pack's names of the tax years.
+    fn context(&self) -> Context {
+        Context {
+            currency: Some(self.currency.clone()),
+            tax_years: self.years().into_iter().collect(),
+            ..Context::default()
+        }
     }
 
     /// The reset waiting for its confirmation.
@@ -763,7 +774,8 @@ impl FiguresModel {
     fn took(&mut self, outcome: Result<Outcome, String>, figure: Option<String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                self.warnings = outcome.warnings.iter().map(warning_text).collect();
+                let context = self.context();
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
                 self.said.push(outcome.said);
                 self.problem = None;
                 self.refused = None;
