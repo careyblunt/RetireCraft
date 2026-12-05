@@ -23,9 +23,25 @@ pub fn money(code: &str, amount: f64, style: Style) -> String {
     }
 }
 
-/// A month as `YYYY-MM`, the ISO fallback of C6 until dates are formatted for the locale.
+/// A month as the region writes a month and year, such as `September 2035` (docs/07 §12.3, C6). ISO `YYYY-MM` when it
+/// is no calendar month or the region can't write it.
 pub fn month_text(month: Month) -> String {
-    month.iso()
+    let Some(number) = u8::try_from(month.month).ok().filter(|m| (1..=12).contains(m)) else { return month.iso() };
+    let text = with_dates(|dates| dates.year_month(i64::from(month.year), number));
+    text.filter(|t| !t.is_empty()).unwrap_or_else(|| month.iso())
+}
+
+/// Runs `write` with the date format for the region in use, built once per region on this thread.
+fn with_dates(write: impl FnOnce(&DateFormat) -> String) -> Option<String> {
+    let region = region();
+    DATES.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if cell.as_ref().is_none_or(|(of, _)| *of != region) {
+            let dates = DateFormat::new(&region).with_digits(Digits::Locale);
+            *cell = Some((region, dates));
+        }
+        cell.as_ref().map(|(_, dates)| write(dates))
+    })
 }
 
 /// A calendar date in the region's short form, such as `21/09/1970` for en-GB, day first, and `9/21/70` for en-US,
@@ -39,15 +55,7 @@ pub fn date_text(year: i32, month: u32, day: u32) -> String {
     let Some(date) = date else { return iso() };
     let at = DateTime { date, hour: 0, minute: 0, second: 0 };
     let style = DateStyle { date: Some(DateLength::Short), time: None };
-    let region = region();
-    let text = DATES.with(|cell| {
-        let mut cell = cell.borrow_mut();
-        if cell.as_ref().is_none_or(|(of, _)| *of != region) {
-            let dates = DateFormat::new(&region).with_digits(Digits::Locale);
-            *cell = Some((region, dates));
-        }
-        cell.as_ref().map(|(_, dates)| dates.format(at, style))
-    });
+    let text = with_dates(|dates| dates.format(at, style));
     text.filter(|t| !t.is_empty()).unwrap_or_else(iso)
 }
 
