@@ -2,8 +2,11 @@
 //! and MCP; the window says it in a sentence chosen by its code (docs/07 §9.1), so it is in the language in use (rule 16).
 //!
 //! A sentence is here only for a code the window can be shown: what an edit, a save, an undo or redo, or opening a
-//! household can give, and a figure an edit asks to change. Each problem of `invalid_plan` keeps its own
-//! code. A code with no sentence is said by its English message, so nothing it says is lost.
+//! household can give. Each problem of `invalid_plan` keeps its own code. A code with no sentence is said by its English
+//! message, so nothing it says is lost. So is a code whose message carries what the person acts on and the error gives
+//! no other way, such as a file's path, its schema versions, a currency code or a figure (rule 15): `changed_on_disk`,
+//! `newer_schema`, `locked`, `unknown_currency` and `figure_not_editable` stay in English until the error carries it as
+//! data.
 
 use crate::i18n::{tr, tr_text, trf};
 use retirecraft_ops::OpError;
@@ -27,28 +30,24 @@ fn sentence(error: &OpError) -> Option<String> {
                     if issue.path.is_empty() {
                         trf("{message} ({code})", &[("message", &message), ("code", code)])
                     } else {
-                        trf("{path}: {message} ({code})", &[("path", &issue.path), ("message", &message), ("code", code)])
+                        trf(
+                            "{path}: {message} ({code})",
+                            &[("path", &issue.path), ("message", &message), ("code", code)],
+                        )
                     }
                 })
                 .collect();
-            trf("This was not done, because the plan has these problems: {problems}", &[("problems", &problems.join(" "))])
+            trf(
+                "This was not done, because the plan has these problems: {problems}",
+                &[("problems", &problems.join("; "))],
+            )
         }
         "household_not_found" => tr("The household was not found.").to_owned(),
         "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
-        "unknown_currency" => tr("This build does not know the household's currency.").to_owned(),
-        "newer_schema" => tr(
-            "The file was written by a newer version of RetireCraft, so this version can't read it. It has not been changed.",
-        )
-        .to_owned(),
-        "changed_on_disk" => tr("The file changed on disk after it was read, so nothing was written.").to_owned(),
-        "locked" => tr("Another program is writing to the data folder, so nothing was done. Try again.").to_owned(),
         "no_data_root" => tr("There is no data folder to read households from or save them to.").to_owned(),
         "nothing_to_undo" => tr("There is nothing to undo.").to_owned(),
         "nothing_to_redo" => tr("There is nothing to redo.").to_owned(),
-        "figure_not_editable" => {
-            tr("This figure can't be changed: the pack sets it, for example from other figures.").to_owned()
-        }
         _ => return None,
     };
     Some(text)
