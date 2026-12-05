@@ -526,14 +526,16 @@ impl Shell {
         }
     }
 
-    /// The content: the view's tabs, then the view itself, and the unsaved-changes question while it waits.
+    /// The content: the view's tabs, where its destination has more than one view, then the view itself, and the
+    /// unsaved-changes question while it waits.
     fn content(&mut self, ui: &mut Ui) {
         let view = self.model.view();
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
         let mut shown = Stack::new().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
-            if let Some(destination) = view.destination() {
+            // A destination of one view has no strip of one tab, which would repeat the rail's entry (rule 21).
+            if let Some(destination) = view.destination().filter(|d| d.tabbed()) {
                 Row::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
                     for tab in destination.views() {
                         let out = ToggleButton::new(tab.title(), Bind::given(*tab == view)).show(ui);
@@ -594,10 +596,13 @@ impl Shell {
             View::Income => {
                 let Shell { model, income, .. } = self;
                 income.show(ui, model);
+                // With no tab above it, F6 puts the focus on the screen's own first control.
+                drawn.first = drawn.first.or(income.first_control());
             }
             View::Spending => {
                 let Shell { model, spending, .. } = self;
                 spending.show(ui, model);
+                drawn.first = drawn.first.or(spending.first_control());
             }
             View::CashFlow | View::TaxYear => {
                 let Shell { model, cash_flow, .. } = self;

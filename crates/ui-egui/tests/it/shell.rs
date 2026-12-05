@@ -16,7 +16,9 @@ use retirecraft_ui::sentences::Context;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, SessionStatus, read};
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
-use retirecraft_ui::shell::{Committed, Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides};
+use retirecraft_ui::shell::{
+    Committed, Destination, Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -403,7 +405,7 @@ fn every_control_has_a_name_and_role_and_the_runtime_finds_nothing_wrong() {
     window.idle(3);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     // The names start with the visible labels, and the controls are buttons, not drawn shapes.
-    for name in ["Households", "Overview", "Undo", "Redo", "Warnings", "Close warnings"] {
+    for name in ["Households", "Results", "Undo", "Redo", "Warnings", "Close warnings"] {
         let found = window.by_label(name);
         assert!(found.is_some(), "a control named {name}");
     }
@@ -428,6 +430,62 @@ fn f6_cycles_rail_top_bar_content_panel_and_status_bar_and_shift_f6_goes_back() 
     }
     window.key(Key::F6, Modifiers::SHIFT).idle(2);
     assert!(focused_name(&window).starts_with("Figures"), "Shift+F6 goes back round to the status bar");
+}
+
+/// The names of the controls the window shows, which a keyboard or a screen reader reaches by name.
+fn control_names(fixture: &Fixture) -> Vec<String> {
+    let tree = fixture.tree();
+    [
+        AccessRole::Button,
+        AccessRole::ComboBox,
+        AccessRole::SpinButton,
+        AccessRole::TextInput,
+        AccessRole::Slider,
+        AccessRole::CheckBox,
+    ]
+    .into_iter()
+    .flat_map(|role| tree.with_role(Role::Node(role)))
+    .map(|k| tree.name_of(k).unwrap_or_default().to_owned())
+    .collect()
+}
+
+#[test]
+fn no_two_controls_share_a_name_on_any_built_view_rail_and_tabs_included() {
+    for destination in Destination::ALL {
+        for view in destination.views().iter().copied().filter(|view| view.built()) {
+            let (window, _shell) = window(view);
+            let mut names = control_names(&window);
+            assert!(names.contains(&destination.title().to_owned()), "the rail names {destination:?}: {names:?}");
+            // "Pick a date" is the name craft's date picker gives its calendar button whatever its field is; that is
+            // held for the project lead as a craft-libs finding, not fixed here.
+            names.retain(|name| name != "Pick a date");
+            names.sort();
+            let twice: Vec<&String> = names.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| &pair[0]).collect();
+            assert!(twice.is_empty(), "{view:?} shares {twice:?}");
+        }
+    }
+}
+
+#[test]
+fn a_destination_of_one_view_has_no_tab_and_f6_still_reaches_its_first_control() {
+    for destination in Destination::ALL.into_iter().filter(|d| !d.tabbed()) {
+        let (mut window, _shell) = window(destination.first());
+        let names = control_names(&window);
+        let entries = names.iter().filter(|name| *name == destination.title()).count();
+        assert_eq!(entries, 1, "the rail's entry, and no tab beside it: {names:?}");
+        let mut reached = Vec::new();
+        for _ in 0..3 {
+            window.key(Key::F6, Modifiers::NONE).idle(2);
+            reached.push(focused_name(&window));
+        }
+        assert!(reached[0].starts_with("Households") && reached[1].starts_with("Scenario"), "F6 order {reached:?}");
+        assert!(!reached[2].is_empty(), "F6 puts the focus on a named control of the content: {reached:?}");
+        // Tab runs rail, then content, with the panel closed: the content's first stop comes straight after the
+        // rail's last.
+        window.key(Key::Tab, Modifiers::SHIFT).idle(2);
+        let before = focused_name(&window);
+        assert_eq!(before, Destination::Figures.title(), "{destination:?}: F6 went to the first stop: {reached:?}");
+    }
 }
 
 #[test]

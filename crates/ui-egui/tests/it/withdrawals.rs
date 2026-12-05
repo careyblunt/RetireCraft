@@ -201,13 +201,11 @@ fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, 
 
 fn control_names(window: &Fixture) -> Vec<String> {
     let tree = window.tree();
-    let titles: Vec<&str> = View::ALL.iter().map(|v| v.title()).collect();
     let roles = [AccessRole::Button, AccessRole::TextInput, AccessRole::ComboBox, AccessRole::Slider];
     roles
         .into_iter()
         .flat_map(|role| tree.with_role(Role::Node(role)))
         .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .filter(|name| !titles.contains(&name.as_str()))
         .collect()
 }
 

@@ -427,10 +427,9 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The names more than one control has, but for the view's own rail and tab pair and craft's date button (as on the
-/// Income screen).
+/// The names more than one control has, but for craft's date button (as on the Income screen).
 fn shared_names(mut names: Vec<String>) -> Vec<String> {
-    names.retain(|n| n != "Spending" && n != "Pick a date");
+    names.retain(|n| n != "Pick a date");
     names.sort();
     let mut twice: Vec<String> =
         names.iter().zip(names.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
@@ -449,7 +448,6 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     for label in ["Add an expense", "Living costs", "Spending rule", "Share of simulated paths"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    assert_eq!(names.iter().filter(|n| *n == "Spending").count(), 2, "the rail and the tab: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
 
     let reached = tab_to(&mut window, "Add an expense");

@@ -90,7 +90,7 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
     for _ in 0..40 {
         window.key(Key::Tab, Modifiers::NONE).idle(1);
         let name = focused_name(&window);
-        // Round to the first control again: every stop is visited. Names repeat across regions ("Overview").
+        // Round to the first control again: every stop is visited.
         if visited.first() == Some(&name) {
             break;
         }
@@ -109,8 +109,8 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
 fn screens_that_are_not_built_say_so_and_what_if_says_it_is_not_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
-    // Figures is the one screen still unbuilt.
-    let screen = "Figures";
+    // Figures is the one screen still unbuilt; the rail's Setup holds it, and opens on it.
+    let screen = "Setup";
     let entry = window.by_label(screen);
     assert!(entry.is_some(), "the rail has {screen}");
     if let Some(entry) = entry {

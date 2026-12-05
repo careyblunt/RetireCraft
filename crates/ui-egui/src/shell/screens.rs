@@ -39,7 +39,8 @@ pub enum View {
     Settings,
 }
 
-/// One destination of the left rail: a pair of views (or one), named by its first.
+/// One destination of the left rail: a pair of views (or one). A pair is named for what its views share, so the rail's
+/// entry and the tab of its first view have names of their own (rule 21); a single view's destination takes its name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Destination {
     /// Overview and Uncertainty.
@@ -92,9 +93,23 @@ impl Destination {
         self.views().first().copied().unwrap_or(View::Start)
     }
 
-    /// The name the rail shows: its first view's title.
+    /// The name the rail shows. A destination of two views is named apart from both, since each view has a tab of its
+    /// own under the top bar; one with a single view has no tabs, and takes the view's title.
     pub fn title(self) -> &'static str {
-        self.first().title()
+        match self {
+            Destination::Overview => tr("Results"),
+            Destination::CashFlow => tr("Cash and tax"),
+            Destination::Timeline => tr("Dates"),
+            Destination::Accounts => tr("Assets and debts"),
+            Destination::Scenarios => tr("Plans"),
+            Destination::Figures => tr("Setup"),
+            Destination::Income | Destination::Spending => self.first().title(),
+        }
+    }
+
+    /// Whether the destination shows a tab for each of its views: only when it has more than one.
+    pub fn tabbed(self) -> bool {
+        self.views().len() > 1
     }
 }
 
@@ -144,7 +159,7 @@ impl View {
         View::ALL.iter().copied().find(|view| view.key().eq_ignore_ascii_case(key.trim()))
     }
 
-    /// The view's title: the top bar's heading, the rail's entry and its tab.
+    /// The view's title: the top bar's heading and the view's tab, and the rail's entry of a destination of one view.
     pub fn title(self) -> &'static str {
         match self {
             View::Start => tr("Start"),

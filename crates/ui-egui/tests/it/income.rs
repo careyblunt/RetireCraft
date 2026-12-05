@@ -359,13 +359,12 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The names that more than one control in `names` has, but for the two that are not this screen's own.
+/// The names that more than one control in `names` has, but for the one that is not this screen's own.
 fn shared_names(mut names: Vec<String>) -> Vec<String> {
-    // Two names are exempt, and only these, because neither is this screen's own. "Income" is the view's name, given
-    // once by the shell's rail entry and once by its tab: exactly that pair, which the caller checks. "Pick a date" is
-    // the name craft's date picker gives its calendar button whatever its field is; that is held for the project lead
-    // as a craft-libs finding, not fixed here.
-    names.retain(|n| n != "Income" && n != "Pick a date");
+    // One name is exempt, and only this, because it is not this screen's own: "Pick a date" is the name craft's date
+    // picker gives its calendar button whatever its field is; that is held for the project lead as a craft-libs finding,
+    // not fixed here.
+    names.retain(|n| n != "Pick a date");
     names.sort();
     let mut twice: Vec<String> =
         names.iter().zip(names.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
@@ -383,8 +382,6 @@ fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them(
     for label in ["Add an entitlement", "Add an income", "Add an annuity purchase", "Item shown", "Life expectancy"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    let views = names.iter().filter(|n| *n == "Income").count();
-    assert_eq!(views, 2, "the view is named once by the rail and once by its tab, and no control here is: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
 
     // Each add form, opened by keyboard while an item is shown: the focus goes to its first field, the names stay
