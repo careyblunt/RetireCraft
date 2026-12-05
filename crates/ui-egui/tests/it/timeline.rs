@@ -384,7 +384,7 @@ fn the_new_event_form_takes_the_focus_when_the_editor_is_measured_before_it_is_d
     let (_dir, shell) = uk_shell()?;
     let mut screen = EventsScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    add_form_takes_the_focus(&mut window, "Add a shared event", "Name");
+    add_form_takes_the_focus(&mut window, "Add a shared event", "New event: Name");
     Ok(())
 }
 
@@ -395,7 +395,11 @@ fn the_keyboard_opens_the_new_event_form_and_cancel_gives_the_focus_back() {
     assert!(focused_name(&window).starts_with("Add a shared event"), "Tab reaches the add button: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(3);
     assert!(window.by_label("Add the event").is_some(), "Enter opens the form");
-    assert!(focused_name(&window).starts_with("Name"), "the focus is on the form's name: {}", focused_name(&window));
+    assert!(
+        focused_name(&window).starts_with("New event: Name"),
+        "the focus is on the form's name: {}",
+        focused_name(&window)
+    );
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
     let reached = tab_to(&mut window, "Cancel");
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");

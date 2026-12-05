@@ -70,6 +70,16 @@ impl Buffers {
         }
     }
 
+    /// Drops what is typed in the fields keyed under `prefix` (the key `prefix` and every `prefix/…`): for a form that
+    /// closes or opens again, so it shows its draft, not what was typed into it before.
+    pub fn forget(&mut self, prefix: &str) {
+        let under = |key: &String| key == prefix || key.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'));
+        self.numbers.retain(|key, _| !under(key));
+        self.texts.retain(|key, _| !under(key));
+        self.dates.retain(|key, _| !under(key));
+        self.alerts.retain(|key, _| !under(key));
+    }
+
     /// Puts the readout of the chart under `key` on period `index`: for a screen whose own state picks the period, such
     /// as the year the Tax year inspector shows.
     pub fn set_point(&mut self, key: &str, index: usize) {
