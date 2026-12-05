@@ -19,6 +19,7 @@
 use super::common::{Reading, Replayed};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{self, Failure, warning_out};
+use crate::run_guard::CancelOnDrop;
 use crate::shell::results::{OpWarningOut, read};
 use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{Args, FiguresOut, Method, Named, Output, RunControl, TaxYear, TextOut, WarningOut};
@@ -256,7 +257,7 @@ pub(super) fn run(
 /// A run on its own thread.
 struct Job {
     handle: JoinHandle<Result<Landed, OpError>>,
-    control: Arc<RunControl>,
+    control: CancelOnDrop<RunControl>,
     /// How many tax years it reads, once `project` has said.
     total: Arc<AtomicU32>,
 }
@@ -319,9 +320,9 @@ impl CashFlowRun {
         let accounts: BTreeMap<String, String> =
             reading.household.accounts.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
         let (household, scenario) = (self.household.clone(), self.scenario.clone());
-        let control = Arc::new(RunControl::default());
+        let control = CancelOnDrop::new(RunControl::default());
         let total = Arc::new(AtomicU32::new(0));
-        let (shared, counted) = (control.clone(), total.clone());
+        let (shared, counted) = (control.share(), total.clone());
         self.job_what_if = reading.what_if.is_some();
         let handle = std::thread::spawn(move || {
             let (output, years) = run(&reading.session, &household, &scenario, &shared, &counted)?;
