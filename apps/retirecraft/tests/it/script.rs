@@ -122,3 +122,46 @@ fn a_section_or_a_form_that_is_not_there_ends_the_run_with_its_name() {
     let (outcome, _) = scripted(launch);
     assert!(matches!(&outcome, Some(Err(message)) if message.contains("new-person")), "{outcome:?}");
 }
+
+/// A page that scrolls, with a list below its fold that scrolls on its own and draws every row: the target, a row the
+/// list shows, is inside the list's region but outside the window until the page has scrolled too.
+#[test]
+fn a_section_inside_a_region_below_the_fold_is_brought_into_the_window_not_only_into_its_region() {
+    use craft::egui::ScrollArea;
+    use craft::ui::contract::{Props as _, Scroll, Show as _, ShowContainer as _};
+    use craft::ui::display::Text;
+    use craft::ui::layout_components::Stack;
+    use craft::ui::runtime::env::RootEnv;
+    use retirecraft::script::Script;
+    use retirecraft_ops::Session;
+    use retirecraft_ui::shell::ShellModel;
+    let model = ShellModel::new(Session::without_store);
+    let script =
+        Rc::new(RefCell::new(Script::new(false, false, None, Some("Row 3".to_owned())).settle(Duration::ZERO)));
+    let stepped = script.clone();
+    let mut window = Fixture::new(move |ui| {
+        stepped.borrow_mut().step(ui.ctx(), &model);
+        Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| {
+            ui.add_space(1500.0);
+            // A region whose node is as tall as the list shows, with the list's rows reaching past it.
+            Stack::new().label("List").show(ui, |ui, _| {
+                ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    Stack::new().show(ui, |ui, _| {
+                        for row in 0..40 {
+                            Text::new(format!("Row {row}")).show(ui);
+                        }
+                    });
+                });
+            });
+            ui.add_space(1500.0);
+        });
+    });
+    window.root(RootEnv::new()).window(vec2(WINDOW[0], WINDOW[1]));
+    wait_until(RUN_TIMEOUT, || {
+        window.idle(1);
+        script.borrow().outcome().is_some()
+    });
+    assert_eq!(script.borrow().outcome().cloned(), Some(Ok(())));
+    let top = window.by_label("Row 3").map(|target| target.rect.top());
+    assert!(top.is_some_and(|top| (0.0..WINDOW[1]).contains(&top)), "the row is in the window: {top:?}");
+}

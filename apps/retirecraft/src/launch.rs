@@ -69,6 +69,9 @@ pub enum LaunchError {
     UnknownWarnings(String),
     /// A `RETIRECRAFT_FORM` that names no form.
     UnknownForm(String),
+    /// A variable that only screenshot mode takes, set for a run with no `--screenshot`: it would press buttons in the
+    /// user's own window.
+    NeedsScreenshot(String),
     /// A `RETIRECRAFT_FORM` on another view than the `RETIRECRAFT_START_VIEW` asked for: the form and the view it is on.
     FormElsewhere(String, View),
 }
@@ -117,6 +120,10 @@ impl LaunchError {
                     &[("value", value), ("known", &known.join(", "))],
                 )
             }
+            LaunchError::NeedsScreenshot(name) => trf(
+                "{name} is only for screenshot mode: it presses buttons and scrolls the window before the picture. Start the app with --screenshot FILE, or unset {name}.",
+                &[("name", name)],
+            ),
             LaunchError::FormElsewhere(form, view) => trf(
                 "RETIRECRAFT_FORM is {form}, which is on the {view} screen, but RETIRECRAFT_START_VIEW asks for another. Leave RETIRECRAFT_START_VIEW out, or set it to {key}.",
                 &[("form", form), ("view", view.title()), ("key", view.key())],
@@ -187,6 +194,13 @@ pub fn parse(
                 launch.screenshot = Some(PathBuf::from(path));
             }
             _ => return Err(LaunchError::UnknownOption(arg)),
+        }
+    }
+    // These drive the window by themselves, so they act only before a picture, never in the user's own window.
+    if launch.screenshot.is_none() {
+        let scripted = ["RETIRECRAFT_WHAT_IF", "RETIRECRAFT_WARNINGS", "RETIRECRAFT_FORM", "RETIRECRAFT_SCROLL_TO"];
+        if let Some(name) = scripted.into_iter().find(|name| var(name).is_some()) {
+            return Err(LaunchError::NeedsScreenshot(name.to_owned()));
         }
     }
     Ok(launch)

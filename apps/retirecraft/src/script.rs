@@ -170,8 +170,11 @@ enum Step {
     },
     /// Press the button named so.
     Press(String),
-    /// Turn the wheel over the screen so the section named comes to the top.
-    Scroll(String),
+    /// Turn the wheel over one of the regions that scroll the section named, counted from the outermost, so that what
+    /// it holds of the section comes to its top.
+    Scroll(String, usize),
+    /// Move the pointer to the window's corner, once the wheel has settled, so no hover lands in the picture.
+    Rest,
     /// Check that the section is in view.
     Scrolled(String),
 }
@@ -202,7 +205,7 @@ impl Script {
             steps.extend([Step::Open(form), Step::Opened(form)]);
         }
         if let Some(name) = scroll_to {
-            steps.extend([Step::Scroll(name.clone()), Step::Scrolled(name)]);
+            steps.extend([Step::Scroll(name.clone(), 0), Step::Rest, Step::Scrolled(name)]);
         }
         Script { what_if, panel, steps, since: None, frames: 0, outcome: None, seeded: false, settle: SETTLE }
     }
@@ -257,7 +260,18 @@ impl Script {
             (Step::Type { field, text }, Some(tree)) => type_into(&host, tree, field, text),
             (Step::Press(button), Some(tree)) => press(&host, tree, button),
             (Step::Opened(form), Some(tree)) => opened(tree, *form),
-            (Step::Scroll(wanted), Some(tree)) => scroll(&host, tree, wanted),
+            (Step::Scroll(wanted, depth), Some(tree)) => scroll(&host, tree, wanted, *depth).map(|more| {
+                // The regions inside it move with it, so each is turned once the one around it has settled.
+                if more {
+                    self.steps.push_front(Step::Scroll(wanted.clone(), depth + 1));
+                }
+            }),
+            (Step::Rest, Some(tree)) => {
+                if let Some(window) = window(tree) {
+                    host.inject_move(ViewportId::ROOT, window.left_top(), Mods::default(), 0.0);
+                }
+                Ok(())
+            }
             (Step::Scrolled(wanted), Some(tree)) => scrolled(tree, wanted),
         };
         if let Err(message) = result {
@@ -402,56 +416,107 @@ fn not_found(tree: &AccessTree, wanted: &str) -> String {
     )
 }
 
-/// The region that scrolls the node: the nearest node above it whose content reaches past its bounds, top or bottom.
-/// AccessKit gives a scrolling region of the window no role of its own here, so it is known by what it clips: a node
-/// that only groups others is as tall as they are.
-fn scroller(tree: &AccessTree, key: NodeKey) -> Option<Rect> {
+/// The regions that scroll the node, the outermost first: each node above it whose content reaches past its bounds,
+/// top or bottom. AccessKit gives a scrolling region of the window no role of its own here, so it is known by what it
+/// clips: a node that only groups others is as tall as they are. Above a region, its content counts only as far as the
+/// region's own bounds, so the nodes around a region are not taken for regions themselves. A table that draws only the
+/// rows it shows clips nothing it draws, so it is not one.
+fn scrollers(tree: &AccessTree, key: NodeKey) -> Vec<NodeKey> {
+    let mut found = Vec::new();
     let mut at = tree.parent_of_key(key);
     while let Some(parent) = at {
         if let Some(bounds) = tree.bounds_of(parent)
-            && let Some(content) = content(tree, parent)
+            && let Some(content) = content(tree, parent, found.last().copied())
             && (content.top() < bounds.top() - 0.5 || content.bottom() > bounds.bottom() + 0.5)
         {
-            return Some(bounds);
+            found.push(parent);
         }
         at = tree.parent_of_key(parent);
+    }
+    found.reverse();
+    found
+}
+
+/// The window's bounds: those of the first node from the root that has any.
+fn window(tree: &AccessTree) -> Option<Rect> {
+    let mut at = tree.root_key();
+    while let Some(key) = at {
+        if let Some(bounds) = tree.bounds_of(key) {
+            return Some(bounds);
+        }
+        at = tree.children_of(key).into_iter().next();
     }
     None
 }
 
-/// The bounds of every node below `key`, together.
-fn content(tree: &AccessTree, key: NodeKey) -> Option<Rect> {
+/// The bounds of every node below `key`, together; below `clipped`, only its own bounds.
+fn content(tree: &AccessTree, key: NodeKey, clipped: Option<NodeKey>) -> Option<Rect> {
     let mut pending = tree.children_of(key);
     let mut all: Option<Rect> = None;
     while let Some(next) = pending.pop() {
         if let Some(rect) = tree.bounds_of(next) {
             all = Some(all.map_or(rect, |all| all.union(rect)));
         }
-        pending.extend(tree.children_of(next));
+        if Some(next) != clipped {
+            pending.extend(tree.children_of(next));
+        }
     }
     all
 }
 
-/// Turns the wheel over the region that scrolls the section named `wanted`, by as much as brings it to the top.
-fn scroll(host: &WindowHost, tree: &AccessTree, wanted: &str) -> Result<(), String> {
+/// Turns the wheel over the region `depth` of those that scroll the section named `wanted` (the outermost is 0), by as
+/// much as brings what it holds of the section, the next region in or the section itself, to its top: always for the
+/// outermost, and for a region inside it only when that is out of sight. The wheel turns
+/// at a point of the region that is in the window and outside the next region in, so that the region itself, not one
+/// inside it, takes the turn. The region stops at its end, so what it holds may stay lower. `true` when a region inside
+/// it is still to turn.
+fn scroll(host: &WindowHost, tree: &AccessTree, wanted: &str, depth: usize) -> Result<bool, String> {
     let (key, rect) = named(tree, wanted).ok_or_else(|| not_found(tree, wanted))?;
-    let Some(region) = scroller(tree, key) else {
-        // Nothing scrolls it: it is where it is, in view or not, which the next step checks.
-        return Ok(());
+    let regions = scrollers(tree, key);
+    let window = window(tree);
+    let bounds = |key: NodeKey| tree.bounds_of(key);
+    let (Some(region), Some(window)) = (regions.get(depth).copied().and_then(bounds), window) else {
+        // Nothing (more) scrolls it: it is where it is, in view or not, which the next step checks.
+        return Ok(false);
     };
-    let by = rect.top() - region.top() - MARGIN;
-    if by.abs() >= 1.0 {
-        let at = Pos2::new(region.center().x, region.center().y);
+    let inner = regions.get(depth + 1).copied().and_then(bounds);
+    let subject = inner.unwrap_or(rect);
+    let by = subject.top() - region.top() - MARGIN;
+    let seen = region.intersect(window);
+    // A region inside another turns only if what it holds is out of sight: the outermost brings it to the top.
+    let hidden = depth == 0 || !seen.y_range().contains(subject.top());
+    if hidden && by.abs() >= 1.0 && seen.is_positive() {
+        let at = wheel_at(seen, inner);
         host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -by), MouseWheelUnit::Point, Mods::default());
     }
-    Ok(())
+    Ok(depth + 1 < regions.len())
 }
 
-/// The section named `wanted` is in view: its top is inside the region that scrolls it, or the window.
+/// Where the wheel turns over the part `seen` of a region: its centre, or else the middle of the room beside or above
+/// or below the region inside it, `inner`, which would take the turn there itself.
+fn wheel_at(seen: Rect, inner: Option<Rect>) -> Pos2 {
+    let Some(inner) = inner else { return seen.center() };
+    let (x, y) = (seen.center().x, seen.center().y);
+    [
+        Pos2::new(x, y),
+        Pos2::new((seen.left() + inner.left()) / 2.0, y),
+        Pos2::new((inner.right() + seen.right()) / 2.0, y),
+        Pos2::new(x, (seen.top() + inner.top()) / 2.0),
+        Pos2::new(x, (inner.bottom() + seen.bottom()) / 2.0),
+    ]
+    .into_iter()
+    .find(|at| seen.contains(*at) && !inner.contains(*at))
+    .unwrap_or_else(|| seen.center())
+}
+
+/// The section named `wanted` is in view: its top is inside the window and inside every region that scrolls it.
 fn scrolled(tree: &AccessTree, wanted: &str) -> Result<(), String> {
     let (key, rect) = named(tree, wanted).ok_or_else(|| not_found(tree, wanted))?;
-    let view = scroller(tree, key).or_else(|| tree.root_key().and_then(|root| tree.bounds_of(root)));
-    if view.is_some_and(|view| view.y_range().contains(rect.top())) {
+    let top = rect.top();
+    let regions: Vec<Rect> = scrollers(tree, key).into_iter().filter_map(|key| tree.bounds_of(key)).collect();
+    let shown = window(tree).is_some_and(|window| window.y_range().contains(top))
+        && regions.iter().all(|region| region.y_range().contains(top));
+    if shown {
         Ok(())
     } else {
         Err(trf("RETIRECRAFT_SCROLL_TO is {name}, but it could not be scrolled into view.", &[("name", wanted)]))

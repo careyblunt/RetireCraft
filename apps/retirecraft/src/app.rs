@@ -47,8 +47,6 @@ pub struct App {
     capture: Option<Capture>,
     /// What the run asks the window to do first: open a form, scroll to a section, and check what-if and the panel.
     script: Option<Script>,
-    /// Whether the script's failure was said, in a run with no picture to end.
-    script_said: bool,
 }
 
 impl App {
@@ -94,7 +92,6 @@ impl App {
             shell,
             capture: None,
             script,
-            script_said: false,
         }
     }
 
@@ -185,14 +182,10 @@ impl ShellApp for App {
             Some(script) => script.outcome().cloned(),
             None => Some(Ok(())),
         };
-        match (&mut self.capture, ready) {
-            (Some(capture), ready) => capture.step(ctx, ready),
-            // A run with no picture shows the window as it is, and says once what the script could not do (rule 15).
-            (None, Some(Err(message))) if !self.script_said => {
-                self.script_said = true;
-                eprintln!("{}", trf("error: {message}", &[("message", &message)]));
-            }
-            (None, _) => {}
+        // A script comes only with a picture (`launch::parse` refuses its variables otherwise), whose capture ends the
+        // run with the script's failure.
+        if let Some(capture) = &mut self.capture {
+            capture.step(ctx, ready);
         }
     }
 

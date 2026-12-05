@@ -20,8 +20,9 @@ const SETTLE: Duration = Duration::from_millis(1500);
 /// The least number of frames before the picture is taken.
 const SETTLE_FRAMES: u32 = 10;
 
-/// How long the window may take to give a picture before the run is given up with an error (a window that never draws, or a
-/// platform that never answers the request, would otherwise hang a script for ever).
+/// How long the window may take to give a picture, from when the run's script is done, before the run is given up with an
+/// error (a window that never draws, or a platform that never answers the request, would otherwise hang a script for
+/// ever). The script's own steps are not counted: each ends in its own time, and a slow build takes longer over them.
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// What came of the capture: `None` until it ends.
@@ -63,7 +64,7 @@ impl Capture {
         )
     }
 
-    /// The same capture with another time limit, measured from the first frame.
+    /// The same capture with another time limit, measured from when the script is done.
     #[must_use]
     pub fn limit(mut self, limit: Duration) -> Self {
         self.limit = limit;
@@ -73,7 +74,7 @@ impl Capture {
     /// Called every frame, before it is drawn, with how the run's script ended: `None` while it runs.
     pub fn step(&mut self, ctx: &Context, script: Option<Result<(), String>>) {
         ctx.request_repaint();
-        let started = *self.started.get_or_insert_with(|| {
+        self.started.get_or_insert_with(|| {
             // The tree is kept from the first pass after this, which the settling time covers.
             WindowHost::of(ctx).keep_access_trees();
             Instant::now()
@@ -87,10 +88,15 @@ impl Capture {
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
-        if script.is_some() && self.ready.is_none() {
-            self.ready = Some(Instant::now());
-            self.frames = 0;
-        }
+        let ready = match (script, self.ready) {
+            (_, Some(ready)) => ready,
+            (Some(_), None) => {
+                self.frames = 0;
+                *self.ready.insert(Instant::now())
+            }
+            // The script is still running.
+            (None, None) => return,
+        };
         // The frame the picture was asked in has been drawn when this frame starts, and its tree is the one kept: it is
         // taken now, so the tree written is of the frame in the picture, not of a later one (#309).
         let frame = ctx.cumulative_frame_nr();
@@ -102,17 +108,14 @@ impl Capture {
             let result = save(&self.path, &image, self.tree.as_deref());
             *self.outcome.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
             ctx.send_viewport_cmd(ViewportCommand::Close);
-        } else if started.elapsed() >= self.limit {
+        } else if ready.elapsed() >= self.limit {
             let seconds = self.limit.as_secs().to_string();
             let mut outcome = self.outcome.lock().unwrap_or_else(PoisonError::into_inner);
             if outcome.is_none() {
                 *outcome = Some(Err(trf("No picture was taken within {seconds} seconds.", &[("seconds", &seconds)])));
             }
             ctx.send_viewport_cmd(ViewportCommand::Close);
-        } else if self.requested.is_none()
-            && self.frames >= SETTLE_FRAMES
-            && self.ready.is_some_and(|ready| ready.elapsed() >= SETTLE)
-        {
+        } else if self.requested.is_none() && self.frames >= SETTLE_FRAMES && ready.elapsed() >= SETTLE {
             self.requested = Some(frame);
             let (slot, wake) = (self.image.clone(), ctx.clone());
             ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(move |image| {
@@ -201,5 +204,17 @@ mod tests {
         let ended = outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
         assert!(matches!(ended, Some(Err(message)) if message.contains('0')), "an error is left, not a silent success");
         assert!(!Path::new("never-written.png").exists());
+    }
+
+    #[test]
+    fn a_script_that_failed_ends_the_run_with_its_reason_and_no_picture() {
+        let (mut capture, outcome) = Capture::new(PathBuf::from("script-failed.png"));
+        capture.step(&Context::default(), Some(Err("the form x did not open".to_owned())));
+        let ended = outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
+        assert!(
+            matches!(ended, Some(Err(message)) if message.contains("the form x")),
+            "the script's reason is the run's"
+        );
+        assert!(!Path::new("script-failed.png").exists());
     }
 }
