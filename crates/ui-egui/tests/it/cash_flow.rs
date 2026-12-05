@@ -3,6 +3,7 @@
 //! reader reach in them (C9, rule 21).
 
 use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell, window};
+use crate::scenarios::{add_backwards_conversion, rename};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
 use craft::ui::contract::Role;
@@ -12,6 +13,7 @@ use retirecraft_ops::analysis::EXPLAIN_YEAR;
 use retirecraft_ops::project::{self, Output};
 use retirecraft_ops::{households, scenarios};
 use retirecraft_ui::screens::cash_flow::{CashFlowRun, ExplainOut, Flow, InspectorModel, LineRow};
+use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use serde_json::{Value, json};
@@ -186,6 +188,28 @@ fn in_the_what_if_mode_the_cash_flow_shows_the_held_edit_and_says_so() -> Got<()
     Ok(())
 }
 
+/// The "N new warnings" toasts of the Cash flow run, made again after a poll as the window makes it.
+fn cash_flow_toasts(model: &mut ShellModel) -> Got<Vec<String>> {
+    model.poll();
+    model.take_toasts();
+    run_of(model)?;
+    model.poll();
+    Ok(model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).map(|t| t.text).collect())
+}
+
+#[test]
+fn an_edit_that_changes_no_warning_does_not_say_the_cash_flows_again() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    add_backwards_conversion(&mut model);
+    assert!(!cash_flow_toasts(&mut model)?.is_empty(), "the first run's warnings are new");
+    for name in ["Retire later", "Retire later still"] {
+        rename(&mut model, name)?;
+        let toasts = cash_flow_toasts(&mut model)?;
+        assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_run_that_finishes_behind_another_view_is_taken_and_announced() -> Got<()> {
     let (_dir, mut model) = uk_shell()?;
@@ -229,11 +253,9 @@ fn names(window: &Fixture, role: AccessRole) -> Vec<String> {
     tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
 }
 
-/// The names that more than one control of `roles` carries, besides the shell's own: a destination of the rail and its
-/// first view's tab share their view's title.
+/// The names that more than one control of `roles` carries.
 fn duplicates(window: &Fixture, roles: &[AccessRole]) -> Vec<String> {
-    let shell = |name: &String| View::ALL.iter().any(|view| view.title() == name);
-    let mut all: Vec<String> = roles.iter().flat_map(|role| names(window, *role)).filter(|name| !shell(name)).collect();
+    let mut all: Vec<String> = roles.iter().flat_map(|role| names(window, *role)).collect();
     all.sort();
     let mut twice: Vec<String> =
         all.iter().zip(all.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();

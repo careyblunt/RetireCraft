@@ -90,7 +90,7 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
     for _ in 0..40 {
         window.key(Key::Tab, Modifiers::NONE).idle(1);
         let name = focused_name(&window);
-        // Round to the first control again: every stop is visited. Names repeat across regions ("Overview").
+        // Round to the first control again: every stop is visited.
         if visited.first() == Some(&name) {
             break;
         }

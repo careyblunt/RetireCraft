@@ -1,23 +1,27 @@
 //! The app shell: its view model run headless (docs/07 §11.7 C11), the typed results of the operations it calls (C2),
 //! and what a keyboard and a screen reader reach in it (C9, rule 21).
 
+use crate::QUICK_PATHS;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::project::Output;
+use retirecraft_ops::project::{MAX_PATHS, Output};
 use retirecraft_ops::{Session, edit, figures, history, project, sample, scenarios, what_if};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
 use retirecraft_ui::projection::read_what_if;
 use retirecraft_ui::screens::common::commit;
+use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
 use retirecraft_ui::sentences::Context;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, SessionStatus, read};
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
-use retirecraft_ui::shell::{Committed, Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides};
+use retirecraft_ui::shell::{
+    Committed, Destination, Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides,
+};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -70,6 +74,7 @@ fn switching_the_scenario_makes_the_cached_results_stale_and_they_are_made_again
     let said = model.take_announcements();
     assert!(said.iter().any(|s| s.contains("Other")), "the switch is announced: {said:?}");
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     assert_eq!(model.cached_key().map(|(_, s, _)| s.to_owned()), Some("other".to_owned()), "made again for it");
@@ -232,6 +237,39 @@ fn a_save_whose_figures_year_is_refused_names_it_and_keeps_it_unsaved() {
     assert!(model.unsaved(), "the shell still says there are unsaved changes");
 }
 
+#[test]
+fn a_save_that_saves_nothing_names_every_failure_in_its_toast() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    let listed =
+        call(model.session(), figures::LIST_FIGURES, json!({"household": "first"})).and_then(read::<FiguresList>);
+    let (pack, year) =
+        listed.ok().and_then(|l| l.years.first().map(|y| (l.pack.clone(), y.tax_year))).expect("the pack has a year");
+    rename(&mut model, "Changed");
+    let set = model.command(
+        figures::SET_FIGURES,
+        json!({"household": "first", "tax_year": year, "figures": {"zero_rate_band": 0.0}}),
+    );
+    assert!(set.is_ok(), "{set:?}");
+    // The household's file and the year's file are both written behind the session's back, so both saves are refused.
+    let store = Store::new(dir.path());
+    let mut elsewhere = sample::household().expect("the sample");
+    elsewhere.id = "first".to_owned();
+    elsewhere.name = "Changed in another program".to_owned();
+    let hash = store.load("first").expect("the household reads").hash;
+    store.save(&elsewhere, Some(&hash)).expect("the household is written");
+    let by_hand = json!({"years": {year.to_string(): {"revisions": {"zero_rate_band": 1}, "zero_rate_band": 7.0}}});
+    store.save_figures(&pack, year, Some(&by_hand)).expect("the figures file is written");
+    model.take_toasts();
+
+    model.apply(Intent::Save);
+    let toasts = model.take_toasts();
+    let error = toasts.iter().find(|t| t.kind == ToastKind::Error).map(|t| t.text.clone()).unwrap_or_default();
+    assert!(error.contains("first"), "the household is named: {toasts:?}");
+    assert!(error.contains(&pack) && error.contains(&year.to_string()), "the figures year is named: {toasts:?}");
+    assert!(toasts.iter().all(|t| t.text != "Saved."), "the save is not said to have worked: {toasts:?}");
+}
+
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {
     ShellWarning {
         code: code.to_owned(),
@@ -286,6 +324,7 @@ fn warnings_group_issues_first_then_by_tax_year_person_and_account() {
 fn a_finished_run_puts_its_warnings_in_the_store_and_says_how_many_are_new() {
     let mut model = with_sample();
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     model.poll();
@@ -295,9 +334,10 @@ fn a_finished_run_puts_its_warnings_in_the_store_and_says_how_many_are_new() {
     assert_eq!(new > 0, model.warnings().count() > 0, "a new-warnings toast exactly when there are warnings");
 }
 
-/// Runs the current scenario's projection to its end and takes its warnings.
+/// Runs the current scenario's projection, with few paths, to its end and takes its warnings.
 fn run_to_end(model: &mut ShellModel) {
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     model.poll();
@@ -436,7 +476,7 @@ fn every_control_has_a_name_and_role_and_the_runtime_finds_nothing_wrong() {
     window.idle(3);
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     // The names start with the visible labels, and the controls are buttons, not drawn shapes.
-    for name in ["Households", "Overview", "Undo", "Redo", "Warnings", "Close warnings"] {
+    for name in ["Households", "Results", "Undo", "Redo", "Warnings", "Close warnings"] {
         let found = window.by_label(name);
         assert!(found.is_some(), "a control named {name}");
     }
@@ -462,6 +502,108 @@ fn f6_cycles_rail_top_bar_content_panel_and_status_bar_and_shift_f6_goes_back() 
     assert!(focused_name(&window).starts_with("Figures"), "Shift+F6 goes back round to the status bar");
 }
 
+/// The names of the controls the window shows, which a keyboard or a screen reader reaches by name.
+fn control_names(fixture: &Fixture) -> Vec<String> {
+    let tree = fixture.tree();
+    [
+        AccessRole::Button,
+        AccessRole::ComboBox,
+        AccessRole::SpinButton,
+        AccessRole::TextInput,
+        AccessRole::Slider,
+        AccessRole::CheckBox,
+    ]
+    .into_iter()
+    .flat_map(|role| tree.with_role(Role::Node(role)))
+    .map(|k| tree.name_of(k).unwrap_or_default().to_owned())
+    .collect()
+}
+
+/// The shell with the sample open on `view`, drawn once the runs the view shows have landed, so the controls of their
+/// results are in the tree too. The simulated runs ask for few paths, so they are quick.
+fn landed_window(view: View) -> (Fixture, Rc<RefCell<Shell>>) {
+    let mut model = with_sample();
+    model.set_spending_settings(SpendingSettings { paths: Some(QUICK_PATHS), ..SpendingSettings::default() });
+    model.apply(Intent::Show(view));
+    let (mut fixture, shell) = window_of(model);
+    {
+        let model = &mut shell.borrow_mut().model;
+        match view {
+            View::Overview => {
+                if let Some(screen) = model.projection() {
+                    screen.set_paths(QUICK_PATHS);
+                    screen.wait();
+                }
+            }
+            View::Uncertainty => {
+                if let Some(screen) = model.uncertainty() {
+                    screen.set_paths(QUICK_PATHS);
+                    screen.wait();
+                }
+            }
+            View::CashFlow | View::TaxYear | View::Withdrawals => {
+                if let Some(run) = model.cash_flow() {
+                    run.wait();
+                }
+            }
+            View::Spending => {
+                if let Some(run) = model.spending() {
+                    run.wait();
+                }
+            }
+            _ => {}
+        }
+    }
+    fixture.idle(6);
+    (fixture, shell)
+}
+
+/// Few simulated paths, so the runs the shell tests wait for are quick.
+const QUICK_PATHS: u32 = 40;
+
+#[test]
+fn no_two_controls_share_a_name_on_any_view_rail_and_tabs_included() {
+    for destination in Destination::ALL {
+        for view in destination.views().iter().copied() {
+            let (window, _shell) = landed_window(view);
+            if matches!(view, View::Overview | View::Uncertainty | View::CashFlow) {
+                let charts = window.tree().with_role(Role::Node(AccessRole::Image)).len();
+                assert!(charts > 0, "{view:?} is read with its results drawn");
+            }
+            let mut names = control_names(&window);
+            assert!(names.contains(&destination.title().to_owned()), "the rail names {destination:?}: {names:?}");
+            // "Pick a date" is the name craft's date picker gives its calendar button whatever its field is; that is
+            // held for the project lead as a craft-libs finding, not fixed here.
+            names.retain(|name| name != "Pick a date");
+            names.sort();
+            let twice: Vec<&String> = names.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| &pair[0]).collect();
+            assert!(twice.is_empty(), "{view:?} shares {twice:?}");
+        }
+    }
+}
+
+#[test]
+fn a_destination_of_one_view_has_no_tab_and_f6_still_reaches_its_first_control() {
+    for destination in Destination::ALL.into_iter().filter(|d| !d.tabbed()) {
+        let (mut window, _shell) = window(destination.first());
+        let names = control_names(&window);
+        let entries = names.iter().filter(|name| *name == destination.title()).count();
+        assert_eq!(entries, 1, "the rail's entry, and no tab beside it: {names:?}");
+        let mut reached = Vec::new();
+        for _ in 0..3 {
+            window.key(Key::F6, Modifiers::NONE).idle(2);
+            reached.push(focused_name(&window));
+        }
+        assert!(reached[0].starts_with("Households") && reached[1].starts_with("Scenario"), "F6 order {reached:?}");
+        assert!(!reached[2].is_empty(), "F6 puts the focus on a named control of the content: {reached:?}");
+        // Tab runs rail, then content, with the panel closed: the content's first stop comes straight after the
+        // rail's last.
+        window.key(Key::Tab, Modifiers::SHIFT).idle(2);
+        let before = focused_name(&window);
+        assert_eq!(before, Destination::Figures.title(), "{destination:?}: F6 went to the first stop: {reached:?}");
+    }
+}
+
 #[test]
 fn escape_closes_the_panel_and_gives_the_focus_back_to_the_warnings_button() {
     // Start starts no run, so the button does not change its label or move while the test clicks it.
@@ -485,6 +627,12 @@ fn escape_closes_the_panel_and_gives_the_focus_back_to_the_warnings_button() {
 #[test]
 fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_announced() {
     let (mut window, shell) = window(View::Uncertainty);
+    // The longest run there is, so the what-if run cannot land before the count is read: with less load a run at the
+    // default size sometimes did (#276).
+    if let Some(screen) = shell.borrow_mut().model.uncertainty() {
+        screen.set_paths(MAX_PATHS);
+    }
+    window.idle(2);
     take_output(window.ctx());
     let toggle = window.by_label("What-if");
     assert!(toggle.is_some());
@@ -510,6 +658,8 @@ fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_an
     let why = selector.and_then(|s| window.tree().description_of(s.node).map(str::to_owned));
     assert!(why.as_deref().is_some_and(|d| d.contains("Finish or discard")), "{why:?}");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    // The longest run is not left going after the test.
+    shell.borrow_mut().model.apply(Intent::CancelRun);
 }
 
 #[test]
@@ -575,7 +725,13 @@ fn f6_keeps_the_focus_inside_the_unsaved_changes_question() {
 
 #[test]
 fn the_new_warnings_toasts_show_warnings_opens_the_panel() {
-    let (mut window, shell) = window(View::Overview);
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Overview));
+    // Few paths from the first: the run at the default size is cancelled at once.
+    if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
+    }
+    let (mut window, shell) = window_of(model);
     // The projection runs on its own thread while the window keeps drawing: wait for it, then let the window take it.
     if let Some(screen) = shell.borrow_mut().model.projection() {
         screen.wait();
@@ -661,7 +817,7 @@ fn stored() -> Result<(tempfile::TempDir, ShellModel), Box<dyn std::error::Error
 /// Runs the current scenario's screen to its end, with few Monte Carlo paths.
 fn run_quick(model: &mut ShellModel) {
     if let Some(screen) = model.projection() {
-        screen.set_paths(40);
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
     }
     model.poll();
@@ -916,6 +1072,7 @@ fn save_in_the_open_question_saves_the_household_in_the_what_if_mode_and_the_mod
 fn set_field_on_the_hosted_screen_goes_through_the_command_path() {
     let (_dir, mut model) = stored().expect("a stored household open");
     if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
         screen.wait();
         screen.set_field("rate", json!(0.33));
     }
@@ -949,6 +1106,10 @@ type Opened = (tempfile::TempDir, Fixture, Rc<RefCell<Shell>>);
 fn overview_window() -> Result<Opened, Box<dyn std::error::Error>> {
     let (dir, mut model) = stored()?;
     model.apply(Intent::Show(View::Overview));
+    // Few paths from the first: the run at the default size is cancelled at once.
+    if let Some(screen) = model.projection() {
+        screen.set_paths(QUICK_PATHS);
+    }
     let (mut window, shell) = window_of(model);
     if let Some(screen) = shell.borrow_mut().model.projection() {
         screen.wait();

@@ -1,6 +1,7 @@
 //! The Overview screen on a UK household: its view model run headless (docs/07 §11.7 C11), and what a keyboard and a
 //! screen reader reach in it (C9, rule 21).
 
+use crate::QUICK_PATHS;
 use crate::uk::{self, scrolled};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -20,17 +21,18 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-/// The Overview of the UK household, its first run landed.
+/// The Overview of the UK household, its first run, of few paths, landed.
 fn screen(session: Session) -> ProjectionScreen {
     set_lang(craft::i18n::Lang::EN);
     let mut screen = ProjectionScreen::new(session, uk::ID, sample::SCENARIO);
+    screen.set_paths(QUICK_PATHS);
     screen.wait();
     screen
 }
 
-/// The success rate `monte_carlo` gives for the UK household's scenario, run on its own.
+/// The success rate `monte_carlo` gives for the UK household's scenario, run on its own with the screen's paths.
 fn monte_carlo_rate(session: &Session) -> Option<f64> {
-    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO });
+    let args = json!({ "household": uk::ID, "scenario": sample::SCENARIO, "paths": QUICK_PATHS });
     retirecraft_ops::call(session, MONTE_CARLO, args)
         .and_then(read::<MonteCarloOut>)
         .ok()
@@ -44,7 +46,11 @@ fn the_gauge_is_a_share_of_paths_and_matches_monte_carlo() {
     let gauge = screen.overview().and_then(|m| m.gauge);
     let Some(gauge) = gauge else { panic!("the first run lands with its simulated paths") };
     assert!((0.0..=1.0).contains(&gauge.success_rate), "{}", gauge.success_rate);
-    assert_eq!(Some(gauge.success_rate), monte_carlo_rate(&session), "the gauge is monte_carlo's rate, same seed");
+    assert_eq!(
+        Some(gauge.success_rate),
+        monte_carlo_rate(&session),
+        "the gauge is monte_carlo's rate, same seed and paths"
+    );
 }
 
 #[test]

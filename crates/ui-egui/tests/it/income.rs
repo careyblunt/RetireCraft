@@ -2,6 +2,7 @@
 //! reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell, window};
+use crate::scenarios::rename;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers};
@@ -361,13 +362,12 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
-/// The names that more than one control in `names` has, but for the two that are not this screen's own.
+/// The names that more than one control in `names` has, but for the one that is not this screen's own.
 fn shared_names(mut names: Vec<String>) -> Vec<String> {
-    // Two names are exempt, and only these, because neither is this screen's own. "Income" is the view's name, given
-    // once by the shell's rail entry and once by its tab: exactly that pair, which the caller checks. "Pick a date" is
-    // the name craft's date picker gives its calendar button whatever its field is; that is held for the project lead
-    // as a craft-libs finding, not fixed here.
-    names.retain(|n| n != "Income" && n != "Pick a date");
+    // One name is exempt, and only this, because it is not this screen's own: "Pick a date" is the name craft's date
+    // picker gives its calendar button whatever its field is; that is held for the project lead as a craft-libs finding,
+    // not fixed here.
+    names.retain(|n| n != "Pick a date");
     names.sort();
     let mut twice: Vec<String> =
         names.iter().zip(names.iter().skip(1)).filter(|(a, b)| a == b).map(|(a, _)| a.clone()).collect();
@@ -385,8 +385,6 @@ fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them(
     for label in ["Add an entitlement", "Add an income", "Add an annuity purchase", "Item shown", "Life expectancy"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
-    let views = names.iter().filter(|n| *n == "Income").count();
-    assert_eq!(views, 2, "the view is named once by the rail and once by its tab, and no control here is: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
 
     // Each add form, opened by keyboard while an item is shown: the focus goes to its first field, the names stay
@@ -633,6 +631,35 @@ fn a_refused_purchase_s_warning_is_stored_by_the_purchases_run_with_no_overview_
     assert_eq!(model.purchase_outcome(index, shell.purchases_run()), PurchaseOutcome::NotMade);
     assert!(codes(&shell).iter().any(|c| c == refused), "{:?}", codes(&shell));
     assert!(shell.warning_count().unwrap_or_default() > 0, "and the count has it");
+    Ok(())
+}
+
+/// The "N new warnings" toasts and the announcements of the purchases run, made again after a poll as the window
+/// makes it.
+fn purchases_said(shell: &mut ShellModel) -> Got<(Vec<String>, Vec<String>)> {
+    shell.poll();
+    shell.take_toasts();
+    shell.take_announcements();
+    shell.purchases().ok_or("a run for the scenario")?.wait();
+    shell.poll();
+    let toasts = shell.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Warnings).map(|t| t.text).collect();
+    Ok((toasts, shell.take_announcements()))
+}
+
+#[test]
+fn an_edit_that_changes_no_warning_does_not_say_the_purchases_again() -> Got<()> {
+    let (_dir, mut shell, _) = with_a_purchase_from(|model| {
+        let pensions: Vec<&str> = model.pension_accounts().iter().map(|a| a.id.as_str()).collect();
+        model.accounts().iter().find(|a| !pensions.contains(&a.id.as_str())).map(|a| a.id.clone())
+    })?;
+    let (toasts, _) = purchases_said(&mut shell)?;
+    assert!(!toasts.is_empty(), "the refused purchase's warning is new");
+    for name in ["Retire later", "Retire later still"] {
+        rename(&mut shell, name)?;
+        let (toasts, said) = purchases_said(&mut shell)?;
+        assert!(toasts.is_empty(), "after renaming to {name}, nothing is toasted: {toasts:?}");
+        assert!(said.iter().all(|s| !s.contains("new warning")), "nor announced as new: {said:?}");
+    }
     Ok(())
 }
 
