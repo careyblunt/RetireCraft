@@ -3,16 +3,17 @@
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
-    AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, Growth, IncomeCharacter, PersonRow, StreamItem,
-    StreamKind, Who,
+    AnnuityAmount, AnnuityItem, Birth, Boundary, EntitlementItem, Escalation, EventEdge, Growth, IncomeCharacter,
+    PersonRow, StreamItem, StreamKind, TimelineItem, Who,
 };
+use super::events_view::Anchors;
 use super::fields::{
     Buffers, Number, NumberInput, choice, choice_at, day_field, field_key, form, month_field, number_field, pack_form,
     reading_notices, removal_question, required_text_field, text_field_at, timeline_chart,
 };
 use super::income::{
-    AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome,
-    StreamDraft, character_words,
+    AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PersonDraft,
+    PurchaseOutcome, StreamDraft, character_words,
 };
 use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
@@ -29,6 +30,7 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
+use retirecraft_ops::edit::REMOVE_PERSON;
 use retirecraft_ops::scenarios::{REMOVE_STREAM, SET_ANNUITY_PURCHASES};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -57,6 +59,7 @@ pub struct IncomeScreen {
 /// Which add form is open, or which collection a removal is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding {
+    Person,
     Entitlement,
     Stream,
     Annuity,
@@ -66,6 +69,7 @@ impl Adding {
     /// The collection the removal `op` removes from.
     fn of_removal(op: &str) -> Adding {
         match op {
+            REMOVE_PERSON => Adding::Person,
             REMOVE_STREAM => Adding::Stream,
             SET_ANNUITY_PURCHASES => Adding::Annuity,
             _ => Adding::Entitlement,
@@ -75,6 +79,7 @@ impl Adding {
     /// The title of the question that asks before removing from this collection.
     fn removal_title(self) -> &'static str {
         match self {
+            Adding::Person => tr("Remove the person"),
             Adding::Entitlement => tr("Remove the entitlement"),
             Adding::Stream => tr("Remove the income"),
             Adding::Annuity => tr("Remove the annuity purchase"),
@@ -102,6 +107,8 @@ pub(super) enum Held {
     FixedRate,
     /// An annuity's amount switched between a share and a fixed amount, waiting for it: `true` for a share.
     Amount(bool),
+    /// An annuity's income set to continue to a person after the owner's death, waiting for the share.
+    Survivor(String),
 }
 
 /// What a date in a plan is, as its field offers it.
@@ -113,6 +120,14 @@ pub(super) enum Pick {
     Retirement(String),
     Death(String),
     Age(String),
+    /// Months before a person's death.
+    BeforeDeath(String),
+    /// A milestone the pack sets for a person: the person and the code.
+    Milestone(String, String),
+    /// When a debt is cleared.
+    DebtCleared(String),
+    /// Months from an event's start or end.
+    Event(String, EventEdge),
     /// A kind of date this screen shows but can't set.
     Other,
 }
@@ -127,8 +142,18 @@ impl Pick {
             Boundary::AtRetirement(who) => Pick::Retirement(who.clone()),
             Boundary::AtDeath(who) => Pick::Death(who.clone()),
             Boundary::AtAge(Who::Person(who), _) => Pick::Age(who.clone()),
-            _ => Pick::Other,
+            Boundary::BeforeDeath { who, .. } => Pick::BeforeDeath(who.clone()),
+            Boundary::Milestone { who, code } => Pick::Milestone(who.clone(), code.clone()),
+            Boundary::DebtCleared(debt) => Pick::DebtCleared(debt.clone()),
+            Boundary::Event { id, edge, .. } => Pick::Event(id.clone(), *edge),
+            Boundary::AtAge(Who::Dependant(_), _) => Pick::Other,
         }
+    }
+
+    /// Whether this is a date anchored to a death before it, a milestone, a debt or an event: one a field offers only
+    /// with the names of what it can be anchored to.
+    fn anchored(&self) -> bool {
+        matches!(self, Pick::BeforeDeath(_) | Pick::Milestone(..) | Pick::DebtCleared(_) | Pick::Event(..))
     }
 
     /// The boundary a pick that needs no value is.
@@ -138,7 +163,9 @@ impl Pick {
             Pick::PlanEnd => Some(Boundary::PlanEnd),
             Pick::Retirement(who) => Some(Boundary::AtRetirement(who.clone())),
             Pick::Death(who) => Some(Boundary::AtDeath(who.clone())),
-            Pick::Date | Pick::Age(_) | Pick::Other => None,
+            Pick::Milestone(who, code) => Some(Boundary::Milestone { who: who.clone(), code: code.clone() }),
+            Pick::DebtCleared(debt) => Some(Boundary::DebtCleared(debt.clone())),
+            Pick::Date | Pick::Age(_) | Pick::BeforeDeath(_) | Pick::Event(..) | Pick::Other => None,
         }
     }
 }
@@ -165,10 +192,13 @@ impl Rise {
 #[derive(Default)]
 struct Drawn {
     intents: Vec<IncomeIntent>,
+    add_person: Option<Id>,
     add_entitlement: Option<Id>,
     add_stream: Option<Id>,
     add_annuity: Option<Id>,
     remove_button: Option<Id>,
+    /// The list button of the person shown.
+    person_shown: Option<Id>,
     /// The first field of the add form drawn.
     first_field: Option<Id>,
     /// The screen's first control.
@@ -179,6 +209,7 @@ impl Drawn {
     /// The add button of `collection`, as this pass drew it.
     fn add_button(&self, collection: Adding) -> Option<Id> {
         match collection {
+            Adding::Person => self.add_person,
             Adding::Entitlement => self.add_entitlement,
             Adding::Stream => self.add_stream,
             Adding::Annuity => self.add_annuity,
@@ -196,11 +227,15 @@ pub(super) struct Ctx<'a> {
     pub(super) names: &'a BTreeMap<String, String>,
     pub(super) buffers: &'a mut Buffers,
     pub(super) held: &'a mut BTreeMap<String, Held>,
+    /// What a date can be anchored to besides the plan and the people: months before a death, the pack's milestones,
+    /// debts cleared and events. `None` where the screen doesn't offer them: such a date is then shown in words.
+    pub(super) anchors: Option<&'a Anchors>,
 }
 
-/// A date in a plan, labelled `label`: the start or the end of the plan, a person's retirement or death, a month or a
-/// person's age. A switch to a month or an age is held until it is typed. A kind of date the field can't set is shown
-/// in words. The new date when one is complete.
+/// A date in a plan, labelled `label`: the start or the end of the plan, a month, or a person's retirement, age or
+/// death. Where the screen gives `cx.anchors`, also months before a person's death, a milestone the pack sets, a debt
+/// cleared, or months from an event's start or end. A switch to a date that needs a value is held until it is typed. A
+/// kind of date the field can't set is shown in words. The new date when one is complete.
 pub(super) fn boundary_field(
     ui: &mut Ui,
     cx: &mut Ctx<'_>,
@@ -222,11 +257,39 @@ pub(super) fn boundary_field(
         entries.push(Entry::new(Pick::Retirement(person.id.clone()), retires));
         entries.push(Entry::new(Pick::Age(person.id.clone()), trf("{person} at an age", &[("person", name)])));
         entries.push(Entry::new(Pick::Death(person.id.clone()), trf("{person}'s death", &[("person", name)])));
+        if cx.anchors.is_some() {
+            let before = trf("Months before {person}'s death", &[("person", name)]);
+            entries.push(Entry::new(Pick::BeforeDeath(person.id.clone()), before));
+        }
+    }
+    if let Some(anchors) = cx.anchors {
+        for ((who, code), words) in &anchors.milestones {
+            entries.push(Entry::new(Pick::Milestone(who.clone(), code.clone()), words.clone()));
+        }
+        for (id, name) in &anchors.debts {
+            entries.push(Entry::new(Pick::DebtCleared(id.clone()), trf("When {debt} is cleared", &[("debt", name)])));
+        }
+        for (id, name) in &anchors.events {
+            let from_start = trf("Months from the start of {event}", &[("event", name)]);
+            entries.push(Entry::new(Pick::Event(id.clone(), EventEdge::Start), from_start));
+            if anchors.open_events.contains(id) {
+                continue;
+            }
+            let from_end = trf("Months from the end of {event}", &[("event", name)]);
+            entries.push(Entry::new(Pick::Event(id.clone(), EventEdge::End), from_end));
+        }
     }
     entries.push(Entry::new(Pick::PlanEnd, tr("The end of the plan")));
-    if set == Pick::Other {
-        entries.push(Entry::new(Pick::Other, boundary_words(current, &Names::with_people(cx.names.clone()))));
+    // A date set to what the household no longer offers, or that this field can't set, is still shown, in words.
+    if !entries.iter().any(|e| e.value() == Some(&set)) {
+        let names = match cx.anchors {
+            Some(anchors) => anchors.names.clone(),
+            None => Names::with_people(cx.names.clone()),
+        };
+        entries.push(Entry::new(set.clone(), boundary_words(current, &names)));
     }
+    // Without the anchors the field can show such a date but not set one.
+    let settable = |pick: &Pick| *pick != Pick::Other && (cx.anchors.is_some() || !pick.anchored());
     let mut out = None;
     if let Some(picked) = choice(ui, label, shown.clone(), &entries)
         && picked != shown
@@ -234,13 +297,14 @@ pub(super) fn boundary_field(
         cx.held.remove(key);
         match picked.whole() {
             Some(boundary) => out = Some(boundary),
-            None if picked != set && picked != Pick::Other => {
+            None if picked != set && settable(&picked) => {
                 cx.held.insert(key.to_owned(), Held::Boundary(picked));
             }
             None => {}
         }
     }
-    match held(cx.held) {
+    let now = held(cx.held);
+    match now {
         Pick::Date => {
             let now = match current {
                 Boundary::Date(month) => Some(*month),
@@ -277,7 +341,51 @@ pub(super) fn boundary_field(
                 out = Some(Boundary::AtAge(Who::Person(who), age.round().clamp(0.0, 120.0) as u8));
             }
         }
-        Pick::Other => {
+        Pick::BeforeDeath(who) if settable(&Pick::BeforeDeath(who.clone())) => {
+            let now = match current {
+                Boundary::BeforeDeath { who: was, months } if *was == who => Some(f64::from(*months)),
+                _ => None,
+            };
+            if now.is_none() {
+                Text::new(trf("Type the months: {field} changes once they are typed.", &[("field", label)]))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            let field = trf("{field}: months before the death", &[("field", label)]);
+            let months_key = field_key(key, 6);
+            let input = NumberInput::new(&field, &months_key, now, Number::Whole(Some(tr("months"))))
+                .range(Some(1.0), Some(1200.0))
+                .required();
+            if let Some(Some(months)) = number_field(ui, cx.buffers, input) {
+                cx.held.remove(key);
+                out = Some(Boundary::BeforeDeath { who, months: months.round().clamp(1.0, 1200.0) as u32 });
+            }
+        }
+        Pick::Event(id, edge) if settable(&Pick::Event(id.clone(), edge)) => {
+            let now = match current {
+                Boundary::Event { id: was, edge: was_edge, offset_months } if *was == id && *was_edge == edge => {
+                    Some(f64::from(*offset_months))
+                }
+                _ => None,
+            };
+            if now.is_none() {
+                Text::new(trf("Type the months: {field} changes once they are typed.", &[("field", label)]))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            let field = trf("{field}: months from the event", &[("field", label)]);
+            let offset_key = field_key(key, 7);
+            let input = NumberInput::new(&field, &offset_key, now, Number::Whole(Some(tr("months"))))
+                .range(Some(-1200.0), Some(1200.0))
+                .help(tr("A negative number is months before."))
+                .required();
+            if let Some(Some(offset)) = number_field(ui, cx.buffers, input) {
+                cx.held.remove(key);
+                let offset_months = offset.round().clamp(-1200.0, 1200.0) as i32;
+                out = Some(Boundary::Event { id, edge, offset_months });
+            }
+        }
+        pick if !settable(&pick) => {
             Text::new(tr("This kind of date can't be changed on this screen yet.")).shade(Shade::Muted).show(ui);
         }
         _ => {}
@@ -384,6 +492,129 @@ fn share_entries() -> Vec<Entry<bool>> {
     vec![Entry::new(true, tr("A share of the pot")), Entry::new(false, tr("A fixed amount"))]
 }
 
+/// What a stream's amount stands for, as a choice.
+fn kind_entries() -> Vec<Entry<StreamKind>> {
+    vec![
+        Entry::new(StreamKind::General, tr("A yearly amount in the money of the plan's start")),
+        Entry::new(StreamKind::DefinedBenefit, tr("A pension's first yearly payment, in the money of when it is paid")),
+    ]
+}
+
+/// The share of a stream that continues after its owner's death, labelled "Share that continues after the owner's
+/// death", with none when it is empty. A stream that belongs to the household has no one owner, so the field is not
+/// offered and a line says why. `Some` with the new share when one is committed.
+fn stream_survivor_field(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    key: &str,
+    owner: Option<&str>,
+    current: Option<f64>,
+) -> Option<Option<f64>> {
+    if owner.is_none() {
+        Text::new(tr("A share that continues after a death needs an income that belongs to one person."))
+            .shade(Shade::Muted)
+            .show(ui);
+        return None;
+    }
+    let input = NumberInput::new(tr("Share that continues after the owner's death"), key, current, Number::Percent)
+        .range(Some(0.0), Some(1.0))
+        .help(tr(
+            "Leave it empty for none. It is paid to whoever outlives the owner, and only if the income is being paid in the month the owner dies.",
+        ));
+    number_field(ui, buffers, input)
+}
+
+/// Who an annuity's income can continue to after its owner's death: no one, or another person of the household; and
+/// `current` when it is not among them.
+fn heir_entries(model: &IncomeModel, from: Option<&str>, current: Option<&str>) -> Vec<Entry<Option<String>>> {
+    let owner = from.and_then(|id| model.accounts().iter().find(|a| a.id == id)).map(|a| a.owner.as_str());
+    let mut entries = vec![Entry::new(None, tr("No one"))];
+    for person in model.people().iter().filter(|p| Some(p.id.as_str()) != owner) {
+        entries.push(Entry::new(Some(person.id.clone()), person.name.clone()));
+    }
+    if let Some(id) = current
+        && !entries.iter().any(|e| e.value() == Some(&Some(id.to_owned())))
+    {
+        entries.push(Entry::new(Some(id.to_owned()), model.person_name(id)));
+    }
+    entries
+}
+
+/// Who an annuity's income continues to after the owner's death, and the share, labelled "Continues after the owner's
+/// death to" and "Share that continues". A switch from no one to a person is held until the share is typed. `Some`
+/// with the new survivor when one is complete.
+fn annuity_survivor_field(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    key: &str,
+    current: Option<&(String, f64)>,
+    heirs: &[Entry<Option<String>>],
+) -> Option<Option<(String, f64)>> {
+    let set = current.map(|(who, _)| who.clone());
+    let held_person = |held: &BTreeMap<String, Held>| match held.get(key) {
+        Some(Held::Survivor(who)) => Some(who.clone()),
+        _ => None,
+    };
+    let shown = held_person(cx.held).or_else(|| set.clone());
+    let mut out = None;
+    if let Some(picked) = choice(ui, tr("Continues after the owner's death to"), shown.clone(), heirs)
+        && picked != shown
+    {
+        cx.held.remove(key);
+        match (picked, current) {
+            (None, _) => out = Some(None),
+            (Some(who), Some((_, share))) => out = Some(Some((who, *share))),
+            (Some(who), None) => {
+                cx.held.insert(key.to_owned(), Held::Survivor(who));
+            }
+        }
+    }
+    let waiting = held_person(cx.held);
+    let Some(who) = waiting.clone().or(set) else { return out };
+    let now = if waiting.is_some() { None } else { current.map(|(_, share)| *share) };
+    if now.is_none() {
+        Text::new(tr("Type the share: who the income continues to changes once it is typed."))
+            .shade(Shade::Muted)
+            .show(ui);
+    }
+    let share_key = field_key(key, 1);
+    let input =
+        NumberInput::new(tr("Share that continues"), &share_key, now, Number::Percent).range(Some(0.0), Some(1.0));
+    if let Some(Some(share)) = number_field(ui, cx.buffers, input.required()) {
+        cx.held.remove(key);
+        out = Some(Some((who, share)));
+    }
+    out
+}
+
+/// The years an annuity's income is paid even if its owner dies first, labelled "Guaranteed period", with none when it
+/// is empty. `Some` with the new period when one is committed.
+fn guarantee_field(ui: &mut Ui, buffers: &mut Buffers, key: &str, current: Option<u8>) -> Option<Option<u8>> {
+    let input =
+        NumberInput::new(tr("Guaranteed period"), key, current.map(f64::from), Number::Whole(Some(tr("years"))))
+            .range(Some(0.0), Some(50.0))
+            .help(tr("The years the income is paid even if the owner dies first. Leave it empty for none."));
+    number_field(ui, buffers, input).map(|years| years.map(|y| y.round().clamp(0.0, 50.0) as u8))
+}
+
+/// What a date can be anchored to on this screen: the household's people, debts and events and the pack's milestones,
+/// each with its name.
+fn anchors_of(model: &IncomeModel) -> Anchors {
+    let mut anchors =
+        model.reading().map(|r| Anchors::of_household(&r.household, model.milestones())).unwrap_or_default();
+    anchors.events = model.events().to_vec();
+    anchors.names = model.point_names();
+    // An event with no end gives no month to date from its end; where the timeline is read, nor does a debt it never
+    // clears.
+    anchors.open_events = model.open_events();
+    if let Some(Ok(timeline)) = model.timeline() {
+        let cleared =
+            |id: &str| timeline.entries.iter().any(|e| matches!(&e.item, TimelineItem::DebtCleared(d) if d == id));
+        anchors.debts.retain(|(id, _)| cleared(id));
+    }
+    anchors
+}
+
 fn character_entries(current: &str) -> Vec<Entry<String>> {
     let mut entries: Vec<Entry<String>> =
         IncomeCharacter::ALL.into_iter().map(|c| Entry::new(c.code(), character_words(c))).collect();
@@ -463,7 +694,11 @@ impl IncomeScreen {
         // for the real run, which makes the request (#212).
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
             Back::Remove(collection) => drawn.remove_button.or(drawn.add_button(collection)),
-            Back::Add(collection) => drawn.add_button(collection),
+            // The second person fills the household, so "Add a person" is gone: the focus goes to the person added.
+            Back::Add(collection) => drawn.add_button(collection).or(match collection {
+                Adding::Person => drawn.person_shown,
+                _ => None,
+            }),
             Back::Form => drawn.first_field,
         });
         if let Some(id) = back {
@@ -472,6 +707,7 @@ impl IncomeScreen {
         let mut opens_form = false;
         for intent in &drawn.intents {
             match intent {
+                IncomeIntent::OpenAddPerson => self.adding = Some(Adding::Person),
                 IncomeIntent::OpenAddEntitlement => self.adding = Some(Adding::Entitlement),
                 IncomeIntent::OpenAddStream => self.adding = Some(Adding::Stream),
                 IncomeIntent::OpenAddAnnuity => self.adding = Some(Adding::Annuity),
@@ -480,7 +716,10 @@ impl IncomeScreen {
             }
             opens_form |= matches!(
                 intent,
-                IncomeIntent::OpenAddEntitlement | IncomeIntent::OpenAddStream | IncomeIntent::OpenAddAnnuity
+                IncomeIntent::OpenAddPerson
+                    | IncomeIntent::OpenAddEntitlement
+                    | IncomeIntent::OpenAddStream
+                    | IncomeIntent::OpenAddAnnuity
             );
         }
         let closes_dialog =
@@ -537,6 +776,7 @@ impl IncomeScreen {
         // screen share a name (a new income's "Name" beside the shown one's).
         let adding = self.model.new_item().cloned();
         match adding {
+            Some(NewItem::Person(draft)) => self.add_person(ui, &draft, out),
             Some(NewItem::Entitlement(draft)) => self.add_entitlement(ui, &draft, out),
             Some(NewItem::Stream(draft)) => self.add_stream(ui, &draft, out),
             Some(NewItem::Annuity(draft)) => self.add_annuity(ui, &draft, out),
@@ -630,11 +870,27 @@ impl IncomeScreen {
                 .description(tr("Shows this person's dates and their retirement in the scenario."))
                 .show(ui);
             out.first = out.first.or(Some(toggle.edit.response.id));
+            if on {
+                out.person_shown = Some(toggle.edit.response.id);
+            }
             if toggle.clicks > 0 {
                 out.intents.push(IncomeIntent::Select(item));
             }
         }
-        Text::new(tr("Adding or removing a person on this screen is not built yet.")).shade(Shade::Muted).show(ui);
+        if model.new_item().is_some() {
+            return;
+        }
+        if model.can_add_person() {
+            let add = Button::new(tr("Add a person")).show(ui);
+            out.add_person = Some(add.response.id);
+            if add.clicks > 0 {
+                out.intents.push(IncomeIntent::OpenAddPerson);
+            }
+        } else {
+            Text::new(tr("A household has one or two people, so no one else can be added."))
+                .shade(Shade::Muted)
+                .show(ui);
+        }
     }
 
     fn entitlement_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
@@ -772,6 +1028,59 @@ impl IncomeScreen {
         });
     }
 
+    fn add_person(&mut self, ui: &mut Ui, draft: &PersonDraft, out: &mut Drawn) {
+        let currency = self.model.currency().to_owned();
+        let fields = self.model.person_fields().clone();
+        let scenarios = self.model.has_scenarios();
+        let buffers = &mut self.buffers;
+        let prefix = field_key(NEW, 4);
+        let (intents, first) = form(ui, tr("New person"), |ui| {
+            let mut intents = Vec::new();
+            let mut next = draft.clone();
+            let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name);
+            if let Some(name) = name {
+                next.name = name;
+            }
+            let born = draft.birth.map(|b| (b.year, b.month, b.day));
+            if let Some((year, month, day)) = day_field(ui, tr("Date of birth"), buffers, &field_key(&prefix, 2), born)
+            {
+                next.birth = Some(Birth { year, month, day });
+            }
+            if scenarios {
+                Text::new(tr("Each scenario is given this retirement and life expectancy; change them for one scenario once the person is added."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                if let Some(month) =
+                    month_field(ui, tr("Retirement month"), buffers, &field_key(&prefix, 3), draft.retirement)
+                {
+                    next.retirement = Some(month);
+                }
+                let key = field_key(&prefix, 4);
+                let age = draft.life_expectancy.map(f64::from);
+                let input = NumberInput::new(tr("Life expectancy"), &key, age, Number::Whole(Some(tr("years"))))
+                    .range(Some(1.0), Some(120.0))
+                    .help(tr("The age the plan assumes they live to."));
+                if let Some(age) = number_field(ui, buffers, input) {
+                    next.life_expectancy = age.map(|a| a.round().clamp(1.0, 120.0) as u8);
+                }
+            }
+            // The pack's facts about them, from its person fields (§11.3).
+            let pack = Value::Object(draft.pack.clone());
+            if let Value::Object(pack) =
+                merged(&pack, pack_form(ui, &field_key(&prefix, 5), &fields, &pack, buffers, &currency))
+            {
+                next.pack = pack;
+            }
+            if next != *draft {
+                intents.push(IncomeIntent::EditNew(NewItem::Person(next)));
+            }
+            Self::form_buttons(ui, tr("Add the person"), &mut intents);
+            (intents, first)
+        });
+        out.intents.extend(intents);
+        out.first_field = first;
+    }
+
     fn add_entitlement(&mut self, ui: &mut Ui, draft: &EntitlementDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let (model, buffers) = (&self.model, &mut self.buffers);
@@ -832,7 +1141,14 @@ impl IncomeScreen {
         let currency = self.model.currency().to_owned();
         let names = self.model.names();
         let people = self.model.people().to_vec();
-        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let anchors = anchors_of(&self.model);
+        let mut cx = Ctx {
+            people: &people,
+            names: &names,
+            buffers: &mut self.buffers,
+            held: &mut self.held,
+            anchors: Some(&anchors),
+        };
         let prefix = field_key(NEW, 2);
         let (intents, first) = form(ui, tr("New income"), |ui| {
             let mut intents = Vec::new();
@@ -844,10 +1160,13 @@ impl IncomeScreen {
             if let Some(owner) = choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)) {
                 next.owner = owner;
             }
+            if let Some(kind) = choice(ui, tr("Amount is"), draft.kind, &kind_entries()) {
+                next.kind = kind;
+            }
             let amount_key = field_key(&prefix, 2);
             let input = NumberInput::new(tr("Yearly amount"), &amount_key, draft.amount, Number::Money(&currency))
                 .range(Some(0.0), None)
-                .help(tr("In the money of the plan's start."));
+                .help(amount_help(draft.kind));
             if let Some(amount) = number_field(ui, cx.buffers, input) {
                 next.amount = amount;
             }
@@ -865,6 +1184,12 @@ impl IncomeScreen {
             {
                 next.character = character;
             }
+            let share_key = field_key(&prefix, 6);
+            if let Some(share) =
+                stream_survivor_field(ui, cx.buffers, &share_key, draft.owner.as_deref(), draft.survivor)
+            {
+                next.survivor = share;
+            }
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Stream(next)));
             }
@@ -880,7 +1205,15 @@ impl IncomeScreen {
         let names = self.model.names();
         let people = self.model.people().to_vec();
         let pensions = pension_entries(&self.model, draft.from.as_deref());
-        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let heirs = heir_entries(&self.model, draft.from.as_deref(), draft.survivor.as_deref());
+        let anchors = anchors_of(&self.model);
+        let mut cx = Ctx {
+            people: &people,
+            names: &names,
+            buffers: &mut self.buffers,
+            held: &mut self.held,
+            anchors: Some(&anchors),
+        };
         let prefix = field_key(NEW, 3);
         let (intents, first) = form(ui, tr("New annuity purchase"), |ui| {
             let mut intents = Vec::new();
@@ -930,6 +1263,22 @@ impl IncomeScreen {
                 if let Some(rate) = number_field(ui, cx.buffers, input) {
                     next.escalation_rate = rate;
                 }
+            }
+            if let Some(survivor) =
+                choice(ui, tr("Continues after the owner's death to"), draft.survivor.clone(), &heirs)
+            {
+                next.survivor = survivor;
+            }
+            if draft.survivor.is_some() {
+                let key = field_key(&prefix, 6);
+                let input = NumberInput::new(tr("Share that continues"), &key, draft.survivor_share, Number::Percent)
+                    .range(Some(0.0), Some(1.0));
+                if let Some(share) = number_field(ui, cx.buffers, input) {
+                    next.survivor_share = share;
+                }
+            }
+            if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(&prefix, 7), draft.guarantee_years) {
+                next.guarantee_years = years;
             }
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Annuity(next)));
@@ -986,6 +1335,7 @@ impl IncomeScreen {
         let Some(policy) = self.model.person_policy(&person.id) else {
             Text::new(trf("No retirement month or life expectancy is set in {scenario}.", &[("scenario", &scenario)]))
                 .show(ui);
+            self.person_remove(ui, person, out);
             return;
         };
         let buffers = &mut self.buffers;
@@ -1009,6 +1359,18 @@ impl IncomeScreen {
         });
         if let Some(next) = changed {
             out.intents.push(IncomeIntent::SetPersonPolicy(person.id.clone(), next));
+        }
+        self.person_remove(ui, person, out);
+    }
+
+    /// The remove button of the person shown, or why they can't be removed.
+    fn person_remove(&self, ui: &mut Ui, person: &PersonRow, out: &mut Drawn) {
+        if self.model.can_remove_person() {
+            Self::remove_button(ui, tr("Remove the person…"), Item::Person(person.id.clone()), out);
+        } else {
+            Text::new(tr("The household's only person can't be removed: a household has one or two people."))
+                .shade(Shade::Muted)
+                .show(ui);
         }
     }
 
@@ -1075,19 +1437,30 @@ impl IncomeScreen {
         let names = self.model.names();
         let people = self.model.people().to_vec();
         let prefix = format!("~{}", stream.id);
-        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let anchors = anchors_of(&self.model);
+        let mut cx = Ctx {
+            people: &people,
+            names: &names,
+            buffers: &mut self.buffers,
+            held: &mut self.held,
+            anchors: Some(&anchors),
+        };
         let changed = form(ui, &stream.name, |ui| {
             let mut next = stream.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
                 next.name = name;
             }
             if let Some(owner) = choice(ui, tr("Belongs to"), stream.owner.clone(), &owner_entries(cx.people)) {
+                // A share continues only after the death of the one person the income belongs to.
+                if owner.is_none() {
+                    next.survivor_percentage = None;
+                }
                 next.owner = owner;
             }
-            let help = match stream.kind {
-                StreamKind::General => tr("In the money of the plan's start."),
-                StreamKind::DefinedBenefit => tr("The first payment, in the money of the month it is paid."),
-            };
+            if let Some(kind) = choice(ui, tr("Amount is"), stream.kind, &kind_entries()) {
+                next.kind = kind;
+            }
+            let help = amount_help(stream.kind);
             let amount_key = field_key(&prefix, 2);
             let input = NumberInput::new(
                 tr("Yearly amount"),
@@ -1115,6 +1488,11 @@ impl IncomeScreen {
             {
                 next.character = character;
             }
+            let share_key = field_key(&prefix, 6);
+            let owner = stream.owner.as_deref();
+            if let Some(share) = stream_survivor_field(ui, cx.buffers, &share_key, owner, stream.survivor_percentage) {
+                next.survivor_percentage = share;
+            }
             (next != *stream).then_some(next)
         });
         if let Some(next) = changed {
@@ -1124,16 +1502,8 @@ impl IncomeScreen {
             StreamKind::General => tr("an amount in the money of the plan's start"),
             StreamKind::DefinedBenefit => tr("a pension whose amount is its first payment"),
         };
-        let survivor = match stream.survivor_percentage {
-            Some(share) => {
-                trf("{share} continues to the household after the owner's death", &[("share", &rate(share))])
-            }
-            None => tr("nothing continues after the owner's death").to_owned(),
-        };
+        let survivor = self.model.survivor_words(stream);
         Text::new(trf("It is {kind}; {survivor}.", &[("kind", kind), ("survivor", &survivor)])).show(ui);
-        Text::new(tr("Changing what continues after a death on this screen is not built yet."))
-            .shade(Shade::Muted)
-            .show(ui);
         Self::remove_button(ui, tr("Remove the income…"), Item::Stream(stream.id.clone()), out);
     }
 
@@ -1143,8 +1513,16 @@ impl IncomeScreen {
         let people = self.model.people().to_vec();
         let name = self.model.annuity_name(annuity);
         let pensions = pension_entries(&self.model, Some(&annuity.from));
+        let heirs = heir_entries(&self.model, Some(&annuity.from), annuity.survivor.as_ref().map(|(w, _)| w.as_str()));
         let prefix = format!("#{index}");
-        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let anchors = anchors_of(&self.model);
+        let mut cx = Ctx {
+            people: &people,
+            names: &names,
+            buffers: &mut self.buffers,
+            held: &mut self.held,
+            anchors: Some(&anchors),
+        };
         let changed = form(ui, &name, |ui| {
             let mut next = annuity.clone();
             if let Some(Some(from)) = choice(ui, tr("Bought from"), Some(annuity.from.clone()), &pensions) {
@@ -1170,6 +1548,15 @@ impl IncomeScreen {
             if let Some(escalation) = escalation_field(ui, &mut cx, &field_key(&prefix, 5), annuity.escalation) {
                 next.escalation = escalation;
             }
+            let survivor_key = field_key(&prefix, 6);
+            if let Some(survivor) =
+                annuity_survivor_field(ui, &mut cx, &survivor_key, annuity.survivor.as_ref(), &heirs)
+            {
+                next.survivor = survivor;
+            }
+            if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(&prefix, 7), annuity.guarantee_years) {
+                next.guarantee_years = years;
+            }
             (next != *annuity).then_some(next)
         });
         if let Some(next) = changed {
@@ -1194,11 +1581,6 @@ impl IncomeScreen {
                 ("guarantee", &guarantee),
             ],
         ))
-        .show(ui);
-        Text::new(tr(
-            "Changing what continues after a death and the guaranteed period on this screen is not built yet.",
-        ))
-        .shade(Shade::Muted)
         .show(ui);
         self.purchase_outcome(ui);
         Notice::new(
@@ -1293,6 +1675,14 @@ fn annuity_amount(
     let Some(Some(value)) = number_field(ui, cx.buffers, input.required()) else { return None };
     cx.held.remove(&key);
     Some(if share { AnnuityAmount::Share(value) } else { AnnuityAmount::Fixed(value) })
+}
+
+/// What a stream's yearly amount is in, as its field's help says, by what the amount stands for.
+fn amount_help(kind: StreamKind) -> &'static str {
+    match kind {
+        StreamKind::General => tr("In the money of the plan's start."),
+        StreamKind::DefinedBenefit => tr("The first payment, in the money of the month it is paid."),
+    }
 }
 
 /// A date of birth in the region's short form: day first in en-GB, month first in en-US.

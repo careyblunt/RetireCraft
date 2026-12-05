@@ -1280,13 +1280,17 @@ pub struct Remove<'a> {
     pub confirm: bool,
 }
 
-/// `update_person`.
+/// `add_person`, `update_person`.
 #[derive(Clone, Debug, Serialize)]
 pub struct PutPerson<'a> {
     /// The household's id.
     pub household: &'a str,
     /// The whole person.
     pub person: &'a PersonRow,
+    /// The retirement month and life expectancy every scenario gives a new person (`add_person` only;
+    /// `update_person` refuses it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<&'a PersonPolicyItem>,
 }
 
 /// `add_entitlement`, `update_entitlement`.

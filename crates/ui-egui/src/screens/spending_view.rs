@@ -292,7 +292,8 @@ impl SpendingScreen {
         let currency = self.model.currency().to_owned();
         let names = self.model.names();
         let people = self.model.people().to_vec();
-        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let mut cx =
+            Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
         let prefix = field_key(NEW, 1);
         let (intents, first) = form(ui, tr("New expense"), |ui| {
             let mut intents = Vec::new();
@@ -348,7 +349,8 @@ impl SpendingScreen {
         let people = self.model.people().to_vec();
         // Keyed by the expense's id, so two expenses never share what is typed.
         let prefix = format!("${}", stream.id);
-        let mut cx = Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held };
+        let mut cx =
+            Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
         let changed = form(ui, &stream.name, |ui| {
             let mut next = stream.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
