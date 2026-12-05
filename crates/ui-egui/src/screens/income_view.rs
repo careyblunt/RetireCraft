@@ -54,6 +54,8 @@ pub struct IncomeScreen {
     first: Option<Id>,
     /// What the projection says the annuity purchase shown did, and whether a newer run is going.
     purchase: Option<(PurchaseOutcome, bool)>,
+    /// What the warnings' sentences name, read at the start of each pass.
+    warning_context: crate::sentences::Context,
 }
 
 /// Which add form is open, or which collection a removal is from.
@@ -670,6 +672,7 @@ impl IncomeScreen {
             self.held.clear();
             self.seen = self.model.revision();
         }
+        self.warning_context = warning_context(shell, self.model.reading());
         let ctx = ui.ctx().clone();
         // What each annuity purchase did needs the projection, a long run on the worker thread (C3). It is asked for
         // only when the scenario has a purchase, and only in a real run (C9): a measuring run changes nothing.
@@ -765,7 +768,7 @@ impl IncomeScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         out.first = self.timeline(ui);
         self.people_list(ui, out);
@@ -822,15 +825,15 @@ impl IncomeScreen {
             }
             Some(Ok(timeline)) => {
                 // What working out the dates warned of: shown here, where the dates are (C8, rule 15).
-                let context = warning_context(self.model.reading());
-                let warnings: Vec<String> = timeline.warnings.iter().map(|w| warning_text(w, &context)).collect();
+                let warnings: Vec<_> =
+                    timeline.warnings.iter().map(|w| warning_text(w, &self.warning_context)).collect();
                 let rows = self.model.timeline_rows();
                 let first = timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
                 if !warnings.is_empty() {
                     let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
                     outline::heading(ui, trn(count, "{n} warning about these dates", "{n} warnings about these dates"));
-                    for warning in warnings {
-                        Notice::new(Tone::Warn, warning).show(ui);
+                    for warning in &warnings {
+                        crate::sentences::notice(warning).show(ui);
                     }
                 }
                 for line in self.model.undated() {

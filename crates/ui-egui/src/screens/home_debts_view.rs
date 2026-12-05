@@ -45,6 +45,8 @@ pub struct HomeDebtsScreen {
     to_payment: Option<String>,
     /// The growth fields switched to a fixed yearly rate, held until the rate is typed: their keys.
     to_fixed: BTreeSet<String>,
+    /// What the warnings' sentences name, read at the start of each pass.
+    warning_context: crate::sentences::Context,
 }
 
 /// Which add form is open.
@@ -332,6 +334,7 @@ impl HomeDebtsScreen {
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         self.model.refresh(shell);
         self.buffers.sync(self.model.revision());
+        self.warning_context = super::common::warning_context(shell, self.model.reading());
         let ctx = ui.ctx().clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
@@ -418,7 +421,7 @@ impl HomeDebtsScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         self.property_list(ui, out);
         self.debt_list(ui, out);
@@ -1051,9 +1054,8 @@ impl HomeDebtsScreen {
                 .shade(Shade::Muted)
                 .show(ui);
         }
-        let context = super::common::warning_context(self.model.reading());
         for warning in &schedule.warnings {
-            Notice::new(Tone::Warn, super::common::warning_text(warning, &context)).show(ui);
+            crate::sentences::notice(&super::common::warning_text(warning, &self.warning_context)).show(ui);
         }
         let labels: Vec<String> = years.iter().map(|y| y.year.to_string()).collect();
         let series =

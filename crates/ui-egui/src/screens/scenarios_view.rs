@@ -171,7 +171,7 @@ impl ScenariosScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         self.list(ui, out);
         if let Some(removal) = self.model.removal().cloned() {
@@ -434,7 +434,7 @@ impl ScenariosScreen {
         })
         .show(ui);
         for warning in &comparison.warnings {
-            Text::new(warning.clone()).shade(Shade::Muted).show(ui);
+            crate::sentences::show(ui, warning);
         }
         figures_and_disclaimer(ui, &landed.result.figures, &landed.result.disclaimer);
     }
@@ -473,7 +473,7 @@ impl ScenariosScreen {
             });
         }
         for warning in self.model.moves_warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         Text::new(tr(
             "Regions are named by the pack's codes: the list of a pack's regions is not available on this screen yet.",

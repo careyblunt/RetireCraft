@@ -14,7 +14,9 @@ use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::screens::data::{
     Allocation, Assumptions, Birth, Correlation, DeterministicRate, HouseholdData, HouseholdResult, PersonRow, Shape,
+    TargetData, TargetsResult,
 };
+use crate::sentences::{self, Context, Raised, Said, said};
 use crate::shell::results::{Month, read};
 use craft::egui::Ui;
 use craft::theme::TypeRole;
@@ -28,7 +30,8 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Tier};
 use retirecraft_money::Style;
-use retirecraft_ops::project::{Method, Output, PeriodOut};
+use retirecraft_ops::pack_lists::LIST_TARGETS;
+use retirecraft_ops::project::{Method, Output, PeriodOut, WarningOut};
 use retirecraft_ops::{OpError, Session, households, queries};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -112,6 +115,8 @@ pub struct Facts {
     pub timeline: Vec<EntryOut>,
     /// The pack's milestones; empty when they could not be read.
     pub milestones: Vec<MilestoneOut>,
+    /// The pack's targets, for the warnings' sentences that name one; empty when they could not be read.
+    pub targets: Vec<TargetData>,
     /// The scenario the facts are of.
     pub scenario: String,
     /// Why the timeline or the milestones could not be read, each an error in words; empty when both were.
@@ -136,6 +141,11 @@ impl Facts {
                 unread.push(trf("The timeline could not be read: {error}", &[("error", &e.to_string())]));
                 Vec::new()
             });
+        // A warning whose sentence names a target is said without it when they cannot be read, as in the panel.
+        let targets = retirecraft_ops::call(session, LIST_TARGETS, of.clone())
+            .and_then(read::<TargetsResult>)
+            .map(|t| t.targets)
+            .unwrap_or_default();
         let milestones = retirecraft_ops::call(session, queries::LIST_MILESTONES, of)
             .and_then(read::<MilestonesOut>)
             .map(|m| m.milestones)
@@ -143,7 +153,7 @@ impl Facts {
                 unread.push(trf("The pack's milestones could not be read: {error}", &[("error", &e.to_string())]));
                 Vec::new()
             });
-        Ok(Facts { household: got.household, timeline, milestones, scenario: scenario.to_owned(), unread })
+        Ok(Facts { household: got.household, timeline, milestones, targets, scenario: scenario.to_owned(), unread })
     }
 }
 
@@ -177,17 +187,6 @@ pub struct KeyDate {
     pub ages: String,
 }
 
-/// One warning code of the run, as the Overview lists it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TopWarning {
-    /// The stable code.
-    pub code: String,
-    /// The first tax year it arose in, if it names one.
-    pub from: Option<String>,
-    /// How many times the run raised it.
-    pub count: usize,
-}
-
 /// What the Overview shows, built from a result (C1).
 #[derive(Clone, Debug, PartialEq)]
 pub struct OverviewModel {
@@ -200,8 +199,9 @@ pub struct OverviewModel {
     /// Whether the dates from the timeline and the pack's milestones are left out, for they are of the household as
     /// saved and the result is not.
     pub timeline_left_out: bool,
-    /// The run's warnings by code, the most pressing first, at most [`TOP_WARNINGS`].
-    pub warnings: Vec<TopWarning>,
+    /// The run's warnings by code, the most pressing first, at most [`TOP_WARNINGS`]: each code's first warning in
+    /// words, with when it first arose, how many times and its code in the details.
+    pub warnings: Vec<Said>,
     /// How many warnings the run raised in all.
     pub warning_total: usize,
     /// The assumptions used, each a name and its value.
@@ -269,7 +269,12 @@ impl OverviewModel {
             }),
             _ => None,
         };
-        let (warnings, warning_total) = top_warnings(output);
+        let mut context = Context::of_output(output);
+        if let Some(facts) = facts {
+            context.add_names(&facts.household);
+            context.add_targets(&facts.targets);
+        }
+        let (warnings, warning_total) = top_warnings(output, &context);
         let facts = facts.filter(|f| f.scenario == output.scenario.id);
         OverviewModel {
             gauge,
@@ -285,22 +290,37 @@ impl OverviewModel {
     }
 }
 
-/// The run's warnings by code: `depleted` first, then the rest in the order they arose.
-fn top_warnings(output: &Output) -> (Vec<TopWarning>, usize) {
-    let mut by_code: Vec<TopWarning> = Vec::new();
+/// The run's warnings by code: `depleted` first, then the rest in the order they arose. Each is said as its first
+/// warning is, its names and amounts from `context`.
+fn top_warnings(output: &Output, context: &Context) -> (Vec<Said>, usize) {
+    // Each code's first warning and how many times the run raised the code.
+    let mut by_code: Vec<(&WarningOut, usize)> = Vec::new();
     for warning in &output.warnings {
-        match by_code.iter_mut().find(|w| w.code == warning.code) {
-            Some(seen) => seen.count += 1,
-            None => by_code.push(TopWarning {
-                code: warning.code.clone(),
-                from: warning.tax_year.as_ref().map(|y| y.label.clone()),
-                count: 1,
-            }),
+        match by_code.iter_mut().find(|(first, _)| first.code == warning.code) {
+            Some((_, count)) => *count += 1,
+            None => by_code.push((warning, 1)),
         }
     }
-    by_code.sort_by_key(|w| w.code != "depleted");
+    by_code.sort_by_key(|(first, _)| first.code != "depleted");
     by_code.truncate(TOP_WARNINGS);
-    (by_code, output.warnings.len())
+    let top = by_code.into_iter().map(|(first, count)| top_warning(first, count, context)).collect();
+    (top, output.warnings.len())
+}
+
+/// A code's line on the Overview: its first warning's sentence, with when it first arose and how many times in the
+/// details before the code.
+fn top_warning(first: &WarningOut, count: usize, context: &Context) -> Said {
+    let mut concerns = Vec::new();
+    match first.tax_year.as_ref().map(|y| &y.label) {
+        Some(year) if first.code == "depleted" => {
+            concerns.push(trf("on the single path, from tax year {year}", &[("year", year)]));
+        }
+        Some(year) => concerns.push(trf("from tax year {year}", &[("year", year)])),
+        None => {}
+    }
+    concerns.push(trn(u64::try_from(count).unwrap_or(u64::MAX), "{n} time", "{n} times"));
+    let raised = Raised { code: &first.code, data: &first.data, account: first.account.as_deref(), context };
+    said(&raised, None, concerns)
 }
 
 /// The key ages and dates, in date order: the first shortfall on the single path, and, for a result of the household
@@ -693,8 +713,9 @@ pub fn show_key_dates(ui: &mut Ui, model: &OverviewModel) {
     }
 }
 
-/// The run's top warnings by code, each with its count, and a button to the panel with them all. A code's warnings
-/// differ in their amounts, so their sentences are in the panel. `total` is how many the panel lists: in the shell, the scenario's projection and Uncertainty runs together.
+/// The run's top warnings by code, each as its first warning's sentence with when it first arose, its count and its
+/// code in the details line under it ([`sentences::said`]), and a button to the panel with them all. `total` is how
+/// many the panel lists: in the shell, the scenario's projection and Uncertainty runs together.
 /// Returns whether the button was pressed.
 pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bool {
     outline::heading(ui, tr("Top warnings"));
@@ -706,20 +727,7 @@ pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bo
     }
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for warning in &model.warnings {
-            let count = u64::try_from(warning.count).unwrap_or(u64::MAX);
-            let times = trn(count, "{n} time", "{n} times");
-            let text = match &warning.from {
-                Some(year) if warning.code == "depleted" => trf(
-                    "{code}: on the single path the savings run out from tax year {year}, {times}",
-                    &[("code", &warning.code), ("year", year), ("times", &times)],
-                ),
-                Some(year) => trf(
-                    "{code}: from tax year {year}, {times}",
-                    &[("code", &warning.code), ("year", year), ("times", &times)],
-                ),
-                None => trf("{code}: {times}", &[("code", &warning.code), ("times", &times)]),
-            };
-            Text::new(text).show(ui);
+            sentences::show(ui, warning);
         }
     });
     let all = trf("Show all warnings ({n})", &[("n", &integer(u64::try_from(total).unwrap_or(u64::MAX)))]);

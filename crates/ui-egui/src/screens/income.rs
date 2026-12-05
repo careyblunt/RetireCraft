@@ -9,7 +9,7 @@
 
 use super::common::{
     Dated, DatedRow, Names, Outcome, PendingRemoval, Reading, Stamp, boundary_words, commit, new_id, people_names,
-    read_household, scenario_names, stamp, warning_context, warning_text,
+    read_household, scenario_names, stamp, warning_text,
 };
 use super::data::{
     AccountItem, AnnuityAmount, AnnuityItem, Birth, Boundary, EntitlementItem, EntitlementPolicyItem, EntitlementSpec,
@@ -23,6 +23,7 @@ use super::income_run::{PurchaseRow, PurchasesRun};
 use crate::format::{label_text, money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf};
 use crate::overview::month_of;
+use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
@@ -255,7 +256,7 @@ pub struct IncomeModel {
     new: Option<NewItem>,
     removal: Option<PendingRemoval>,
     problem: Option<String>,
-    warnings: Vec<String>,
+    warnings: Vec<Said>,
     said: Vec<String>,
     revision: u64,
     /// How many removal questions have been asked.
@@ -622,7 +623,7 @@ impl IncomeModel {
     }
 
     /// The warnings the last change carried, in words.
-    pub fn warnings(&self) -> &[String] {
+    pub fn warnings(&self) -> &[Said] {
         &self.warnings
     }
 
@@ -1047,9 +1048,8 @@ impl IncomeModel {
     fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
-                let context = warning_context(self.reading.as_ref());
-                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &context)).collect();
-                self.said.extend(outcome.announcements(&context));
+                self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
+                self.said.extend(outcome.announcements());
                 self.problem = None;
                 true
             }

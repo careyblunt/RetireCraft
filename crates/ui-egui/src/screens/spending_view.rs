@@ -198,7 +198,7 @@ impl SpendingScreen {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         // How far the run has gone, and a cancelled or failed run with the way to run again, at the top as on the Cash
         // flow screen: the results it is about sit below the expenses and the rule, often past the window's foot.
@@ -504,7 +504,7 @@ impl SpendingScreen {
             // The run went on without the rule: no chart of cuts it never made, and no "nothing cut" read as its verdict
             // (rule 15).
             outline::heading(ui, trf("Spending cuts ({source})", &[("source", source(what_if))]));
-            Notice::new(Tone::Warn, set_aside_text(why)).show(ui);
+            crate::sentences::notice(&set_aside_text(why)).show(ui);
             return;
         }
         let labels: Vec<String> = years.iter().map(|y| y.label.clone()).collect();

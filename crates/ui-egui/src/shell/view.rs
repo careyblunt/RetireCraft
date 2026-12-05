@@ -22,6 +22,7 @@ use crate::screens::settings_view::SettingsScreen;
 use crate::screens::spending_view::SpendingScreen;
 use crate::screens::timeline_view::TimelineScreen;
 use crate::screens::withdrawals_view::WithdrawalsScreen;
+use crate::sentences::{self, Said};
 use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -692,13 +693,13 @@ impl Shell {
     }
 
     /// The warnings panel: Issues first, then by tax year, person and account (§11.1, C8), each warning as its sentence
-    /// from the catalogue, or as its code and data where it has none.
+    /// with what it concerns and its code in a details line under it ([`sentences::said`]).
     fn panel(&mut self, ui: &mut Ui) {
         let context = self.model.warning_context();
-        let groups: Option<Vec<(String, Vec<String>)>> = self.model.current_warnings().map(|groups| {
+        let groups: Option<Vec<(String, Vec<Said>)>> = self.model.current_warnings().map(|groups| {
             groups
                 .into_iter()
-                .map(|(title, warnings)| (title, warnings.iter().map(|w| w.text(context)).collect()))
+                .map(|(title, warnings)| (title, warnings.iter().map(|w| w.said(context)).collect()))
                 .collect()
         });
         // Kept until the panel's real run has drawn: a slot sized by its content is measured first.
@@ -734,13 +735,10 @@ impl Shell {
                 if groups.is_empty() {
                     Text::new(tr("No warnings.")).shade(Shade::Muted).show(ui);
                 }
-                Text::new(tr("Each warning shows its code and data: the sentences for warnings are not written yet."))
-                    .shade(Shade::Muted)
-                    .show(ui);
-                for (title, lines) in groups {
+                for (title, warnings) in groups {
                     outline::subheading(ui, title.clone());
-                    for line in lines {
-                        Text::new(line.clone()).show(ui);
+                    for warning in warnings {
+                        sentences::show(ui, warning);
                     }
                 }
                 drawn

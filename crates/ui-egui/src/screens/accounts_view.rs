@@ -646,7 +646,7 @@ fn said_here(ui: &mut Ui, model: &AccountsModel) {
         Notice::new(Tone::Warn, problem.to_owned()).show(ui);
     }
     for warning in model.warnings() {
-        Notice::new(Tone::Warn, warning.clone()).show(ui);
+        crate::sentences::notice(warning).show(ui);
     }
 }
 

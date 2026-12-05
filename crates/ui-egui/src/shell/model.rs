@@ -341,8 +341,11 @@ pub struct ShellModel {
     /// Moves on with every change that makes cached results stale: a scenario switch, an edit, an undo or redo.
     generation: u64,
     warnings: WarningStore,
-    /// What the warnings' sentences name, read when the projection last landed.
+    /// What the warnings' sentences name, read when the projection last landed or a screen last asked for it.
     warning_context: Context,
+    /// What [`Self::warning_context`] was read for: the household, the scenario, the generation and whether a
+    /// projection had landed. A screen that asks for it again under another reads it again.
+    warning_context_of: Option<(Option<String>, Option<String>, u64, bool)>,
     toasts: Vec<ToastMsg>,
     announcements: Vec<String>,
     pending: Option<PendingOpen>,
@@ -449,6 +452,7 @@ impl ShellModel {
             generation: 0,
             warnings: WarningStore::default(),
             warning_context: Context::default(),
+            warning_context_of: None,
             toasts: Vec::new(),
             announcements: Vec::new(),
             pending: None,
@@ -550,20 +554,40 @@ impl ShellModel {
         &self.warning_context
     }
 
-    /// Reads what the warnings' sentences name from the projection that landed and, through ops, the household's names
-    /// and the pack's targets. What cannot be read is left out, and a sentence that needs it is not used.
+    /// What a screen's warnings' sentences name: as the panel's ([`Self::warning_context`]), read again first when the
+    /// household, the scenario or the household's contents changed since it was read, so a screen's sentences are
+    /// filled as the panel's are.
+    pub fn screen_warning_context(&mut self) -> Context {
+        if self.warning_context_of != Some(self.warning_context_key()) {
+            self.read_warning_context();
+        }
+        self.warning_context.clone()
+    }
+
+    fn warning_context_key(&self) -> (Option<String>, Option<String>, u64, bool) {
+        let landed = self.cached.as_ref().is_some_and(|c| c.screen.output().is_some());
+        (self.household().map(str::to_owned), self.scenario.clone(), self.generation, landed)
+    }
+
+    /// Reads what the warnings' sentences name: the currency and the tax years' labels from the projection that
+    /// landed, if one has, and through ops the household's names and currency and the pack's targets. What cannot be
+    /// read is left out, and a sentence that needs it is not used.
     fn read_warning_context(&mut self) {
-        let Some(cached) = &self.cached else { return };
-        let Some(output) = cached.screen.output() else { return };
-        let mut context = Context::of_output(output);
-        let of = args(&PackListsOf { household: &cached.household, scenario: &cached.scenario });
-        if let Ok(targets) = retirecraft_ops::call(&self.session, LIST_TARGETS, of).and_then(read::<TargetsResult>) {
-            context.add_targets(&targets.targets);
+        let output = self.cached.as_ref().and_then(|cached| cached.screen.output());
+        let mut context = output.map(Context::of_output).unwrap_or_default();
+        if let (Some(household), Some(scenario)) = (self.household(), self.scenario.as_deref()) {
+            let of = args(&PackListsOf { household, scenario });
+            if let Ok(targets) = retirecraft_ops::call(&self.session, LIST_TARGETS, of).and_then(read::<TargetsResult>)
+            {
+                context.add_targets(&targets.targets);
+            }
         }
         if let Ok(reading) = read_household(self) {
+            context.currency.get_or_insert_with(|| reading.household.currency.clone());
             context.add_names(&reading.household);
         }
         self.warning_context = context;
+        self.warning_context_of = Some(self.warning_context_key());
     }
 
     /// The warnings and Issues of the current scenario's latest runs, each under its heading in words: the
@@ -1417,7 +1441,8 @@ impl ShellModel {
     /// Announces each of an edit's new warnings in words, as a screen announces those of its own edits. The view makes
     /// the shell's announcements in its real pass alone.
     fn announce_warnings(&mut self, fresh: &[WarningItem]) {
-        let said: Vec<String> = fresh.iter().map(|w| warning_said(w, &self.warning_context)).collect();
+        let context = self.screen_warning_context();
+        let said: Vec<String> = fresh.iter().map(|w| warning_said(w, &context)).collect();
         self.announcements.extend(said);
     }
 

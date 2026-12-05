@@ -72,7 +72,7 @@ impl TimelineScreen {
         }
         let (start, last) = self.model.months()?;
         for warning in self.model.warnings() {
-            Notice::new(Tone::Warn, warning.clone()).show(ui);
+            crate::sentences::notice(warning).show(ui);
         }
         let scenario = self.model.scenario_name();
         let heading = trf(

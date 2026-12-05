@@ -8,11 +8,12 @@
 use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
-use crate::format::{money, rate};
-use crate::i18n::{tr, tr_text, trf, trn};
+use crate::format::{money, money_typed, rate};
+use crate::i18n::{region, tr, tr_text, trf, trn};
 use crate::outline;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
+use craft::i18n::Region;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
@@ -56,6 +57,10 @@ pub struct Buffers {
     alerts: BTreeMap<String, String>,
     /// The view model's revision the buffers were filled under.
     seen: u64,
+    /// The keys of the money fields, whose text is written for a region.
+    money: BTreeSet<String>,
+    /// The region the money fields' text was written for.
+    region: Option<Region>,
 }
 
 impl Buffers {
@@ -78,6 +83,18 @@ impl Buffers {
         self.texts.retain(|key, _| !under(key));
         self.dates.retain(|key, _| !under(key));
         self.alerts.retain(|key, _| !under(key));
+    }
+
+    /// Drops what the money fields hold when the region in use is no longer the one their text was written for, so a
+    /// field never shows one region's money and reads it with another's marks (`£10,001` read in de-DE as 10.001).
+    fn follow_region(&mut self, now: &Region) {
+        if self.region.as_ref() != Some(now) {
+            for key in std::mem::take(&mut self.money) {
+                self.texts.remove(&key);
+                self.alerts.remove(&key);
+            }
+            self.region = Some(now.clone());
+        }
     }
 
     /// Puts the readout of the chart under `key` on period `index`: for a screen whose own state picks the period, such
@@ -228,6 +245,12 @@ pub fn number_field_at(
     buffers: &mut Buffers,
     input: NumberInput<'_>,
 ) -> (Option<Option<f64>>, Option<Id>) {
+    // The unit after the number, and whether it takes whole numbers only; money has a field of its own.
+    let (unit, whole) = match input.kind {
+        Number::Money(currency) => return money_field_at(ui, buffers, input, currency),
+        Number::Percent => (Some(tr("%")), false),
+        Number::Whole(unit) => (unit, true),
+    };
     let NumberInput { label, key, current, kind, min, max, help, required } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
@@ -236,19 +259,11 @@ pub fn number_field_at(
     let alert = buffers.alerts.get(key).cloned();
     let field = labelled(label, alert.as_ref(), help);
     let out = field.show(ui, |ui, _| {
-        let mut number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high);
-        number = match kind {
-            Number::Money(currency) => number.unit(currency.to_owned()),
-            Number::Percent => number.unit(tr("%")),
-            Number::Whole(unit) => {
-                let number = number.whole_only(true);
-                match unit {
-                    Some(unit) => number.unit(unit.to_owned()),
-                    None => number,
-                }
-            }
-        };
-        number.show(ui)
+        let number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high).whole_only(whole);
+        match unit {
+            Some(unit) => number.unit(unit.to_owned()).show(ui),
+            None => number.show(ui),
+        }
     });
     let Some(out) = out.inner else { return (None, None) };
     let id = Some(out.edit.response.id);
@@ -284,6 +299,62 @@ pub fn number_field_at(
     }
     buffers.alerts.remove(key);
     (Some(committed.map(|v| v / scale)), id)
+}
+
+/// A money field: the amount as the region writes money, symbol, grouping and decimal mark (C6), in the interface's
+/// text face; what is typed is read with or without the symbol and the grouping, and rounded once, at entry (P8).
+///
+/// Text that is no amount, an amount outside the range and an emptied field that needs a value commit nothing: the
+/// field shows the amount in force again and says why beside it, as [`number_field`] does.
+fn money_field_at(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    input: NumberInput<'_>,
+    currency: &str,
+) -> (Option<Option<f64>>, Option<Id>) {
+    let NumberInput { label, key, current, min, max, help, required, .. } = input;
+    buffers.follow_region(&region());
+    buffers.money.insert(key.to_owned());
+    let written = |amount: Option<f64>| amount.map(|v| money(currency, v, Style::Entry)).unwrap_or_default();
+    let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| written(current));
+    let alert = buffers.alerts.get(key).cloned();
+    let out = labelled(label, alert.as_ref(), help)
+        .show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
+    let Some(out) = out.inner else { return (None, None) };
+    let id = Some(out.response.id);
+    let Some(typed) = out.events.committed().cloned() else { return (None, id) };
+    let amount = if typed.trim().is_empty() { Ok(None) } else { money_typed(currency, &typed).map(Some).ok_or(()) };
+    let refused = match amount {
+        Err(()) => Some(trf(
+            "{field} takes an amount of money, such as {example}. Nothing was changed.",
+            &[("field", label), ("example", &money(currency, 12_500.0, Style::Entry))],
+        )),
+        Ok(None) if required => Some(needs_value(label)),
+        Ok(Some(v)) if min.is_some_and(|low| v < low) || max.is_some_and(|high| v > high) => {
+            let shown = |v: f64| money(currency, v, Style::Entry);
+            let limits = match (min, max) {
+                (Some(low), Some(high)) => trf("from {low} to {high}", &[("low", &shown(low)), ("high", &shown(high))]),
+                (Some(low), None) => trf("of at least {low}", &[("low", &shown(low))]),
+                (None, high) => trf("of at most {high}", &[("high", &high.map(shown).unwrap_or_default())]),
+            };
+            Some(trf(
+                "{typed} is outside what {field} takes: type a value {limits}. Nothing was changed.",
+                &[("typed", &shown(v)), ("field", label), ("limits", &limits)],
+            ))
+        }
+        Ok(_) => None,
+    };
+    if let Some(refused) = refused {
+        // The field shows the amount in force again, beside why the typed one was not taken.
+        buffers.texts.insert(key.to_owned(), written(current));
+        buffers.alerts.insert(key.to_owned(), refused);
+        return (None, id);
+    }
+    let committed = amount.ok().flatten();
+    // The field shows the amount as it was taken: rounded, and in the region's form.
+    buffers.texts.insert(key.to_owned(), written(committed));
+    buffers.alerts.remove(key);
+    (Some(committed), id)
 }
 
 /// A month field labelled `label`, showing `current` until picked; the month when an edit commits.
@@ -905,7 +976,8 @@ fn question(ui: &mut Ui, removal: &PendingRemoval, title: &str, ask: String, pro
         lines.push(tr("Nothing else changes.").into());
     }
     lines.extend(removal.changes.iter().map(|c| Label::from(c.clone())));
-    lines.extend(removal.warnings.iter().map(|w| Label::from(w.clone())));
+    // A prompt's lines have no details line under them: each warning is its sentence alone.
+    lines.extend(removal.warnings.iter().map(|w| Label::from(w.sentence.clone())));
     // The prompt keeps whether it is open in memory under its place in the page, and an answer closes it there for
     // good: each question gets a place of its own, so it opens afresh whatever became of the one before.
     ui.push_id(removal.serial, |ui| {

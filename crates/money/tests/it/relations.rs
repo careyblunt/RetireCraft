@@ -262,3 +262,21 @@ fn compact_thousands_round_once() {
     assert_eq!(compact(13_499.995), compact(13_000.0));
     assert_eq!(compact(13_500.0), compact(14_000.0));
 }
+
+/// A field writes the minor units only when the amount has any, and what it writes reads back as the amount it holds.
+#[test]
+fn entry_writes_the_minor_units_only_when_the_amount_has_them() {
+    for region in regions() {
+        for currency in currencies() {
+            for &amount in AMOUNTS {
+                let text = Money::format(amount, currency, &region, Style::Entry).unwrap();
+                let full = Money::format(amount, currency, &region, Style::Full).unwrap();
+                let held = Money::entry(&full, currency, &region).unwrap();
+                assert_eq!(Money::entry(&text, currency, &region), Ok(held), "{text:?} in {}", region.numbers);
+                let whole = held.fract() == 0.0;
+                let other = Money::format(amount, currency, &region, if whole { Style::NoMinor } else { Style::Full });
+                assert_eq!(Ok(text), other, "{currency} {amount} in {}", region.numbers);
+            }
+        }
+    }
+}
