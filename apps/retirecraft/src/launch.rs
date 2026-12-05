@@ -1,6 +1,7 @@
 //! What the command line and the environment ask for (docs/07 §11.6).
 
 use crate::i18n::{language_named, region_is_readable, trf};
+use crate::script::Form;
 use craft::theme::ModeChoice;
 use retirecraft_ops::sample::{SAMPLES, sample};
 use retirecraft_ui::packs::offered;
@@ -24,6 +25,22 @@ pub struct Launch {
     pub view: View,
     /// The id of the built-in sample to draw instead of the flat one (`RETIRECRAFT_SAMPLE`).
     pub sample: Option<String>,
+    /// Whether what-if mode is turned on (`RETIRECRAFT_WHAT_IF`).
+    pub what_if: bool,
+    /// Whether the warnings panel is opened (`RETIRECRAFT_WARNINGS`).
+    pub warnings: bool,
+    /// The form to open, on its own view (`RETIRECRAFT_FORM`).
+    pub form: Option<Form>,
+    /// The name of the section, or control, to scroll to the top of the screen (`RETIRECRAFT_SCROLL_TO`).
+    pub scroll_to: Option<String>,
+}
+
+impl Launch {
+    /// Whether the run opens a household: on a view other than Start, for a named sample, or for what-if mode, which
+    /// works on one.
+    pub fn opens_household(&self) -> bool {
+        self.view != View::Start || self.sample.is_some() || self.what_if
+    }
 }
 
 /// A request the app refuses, with the reason.
@@ -46,6 +63,14 @@ pub enum LaunchError {
     UnknownRegion(String),
     /// A `--screenshot` file that is not a `.png`.
     NotPng(String),
+    /// A `RETIRECRAFT_WHAT_IF` that is not `on` or `off`.
+    UnknownWhatIf(String),
+    /// A `RETIRECRAFT_WARNINGS` that is not `open` or `closed`.
+    UnknownWarnings(String),
+    /// A `RETIRECRAFT_FORM` that names no form.
+    UnknownForm(String),
+    /// A `RETIRECRAFT_FORM` on another view than the `RETIRECRAFT_START_VIEW` asked for: the form and the view it is on.
+    FormElsewhere(String, View),
 }
 
 impl LaunchError {
@@ -79,6 +104,23 @@ impl LaunchError {
                     &[("value", value), ("known", &known.join(", "))],
                 )
             }
+            LaunchError::UnknownWhatIf(value) => {
+                trf("RETIRECRAFT_WHAT_IF is {value}, but it must be on or off.", &[("value", value)])
+            }
+            LaunchError::UnknownWarnings(value) => {
+                trf("RETIRECRAFT_WARNINGS is {value}, but it must be open or closed.", &[("value", value)])
+            }
+            LaunchError::UnknownForm(value) => {
+                let known: Vec<&str> = Form::ALL.iter().map(|form| form.key()).collect();
+                trf(
+                    "RETIRECRAFT_FORM is {value}, but the forms are: {known}.",
+                    &[("value", value), ("known", &known.join(", "))],
+                )
+            }
+            LaunchError::FormElsewhere(form, view) => trf(
+                "RETIRECRAFT_FORM is {form}, which is on the {view} screen, but RETIRECRAFT_START_VIEW asks for another. Leave RETIRECRAFT_START_VIEW out, or set it to {key}.",
+                &[("form", form), ("view", view.title()), ("key", view.key())],
+            ),
             LaunchError::UnknownView(value) => {
                 let known: Vec<&str> = View::ALL.iter().map(|view| view.key()).collect();
                 trf(
@@ -117,6 +159,22 @@ pub fn parse(
         sample(&id).filter(|found| offered(found.pack)).ok_or_else(|| LaunchError::UnknownSample(id.clone()))?;
         launch.sample = Some(id);
     }
+    if let Some(value) = var("RETIRECRAFT_WHAT_IF") {
+        launch.what_if = switch(&value, "on", "off").ok_or(LaunchError::UnknownWhatIf(value))?;
+    }
+    if let Some(value) = var("RETIRECRAFT_WARNINGS") {
+        launch.warnings = switch(&value, "open", "closed").ok_or(LaunchError::UnknownWarnings(value))?;
+    }
+    if let Some(key) = var("RETIRECRAFT_FORM") {
+        let form = Form::from_key(&key).ok_or_else(|| LaunchError::UnknownForm(key.clone()))?;
+        // The form chooses its view; a view chosen apart must be the same one.
+        if var("RETIRECRAFT_START_VIEW").is_some() && launch.view != form.view() {
+            return Err(LaunchError::FormElsewhere(key, form.view()));
+        }
+        launch.view = form.view();
+        launch.form = Some(form);
+    }
+    launch.scroll_to = var("RETIRECRAFT_SCROLL_TO");
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -132,4 +190,15 @@ pub fn parse(
         }
     }
     Ok(launch)
+}
+
+/// `Some(true)` for `on`, `Some(false)` for `off`, in any case; `None` for anything else.
+fn switch(value: &str, on: &str, off: &str) -> Option<bool> {
+    if value.eq_ignore_ascii_case(on) {
+        Some(true)
+    } else if value.eq_ignore_ascii_case(off) {
+        Some(false)
+    } else {
+        None
+    }
 }

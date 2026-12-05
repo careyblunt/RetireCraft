@@ -1,0 +1,459 @@
+//! What a run asks the window to do before its picture is taken (docs/07 §11.6, #309): turn what-if on, open the warnings
+//! panel, open a form, and scroll a section into view. Each is done the way a user or the automation interface does it:
+//! the shell's intents for the mode and the panel, a press of the form's own button through its AccessKit node, and a
+//! turn of the mouse wheel over the screen. Each is then checked, and one that did not happen ends the run with the
+//! reason instead of a picture of something else (AGENTS.md rule 15).
+//!
+//! The new effect form needs an event to add the effect to. When the event editor shows none, the script first adds a
+//! shared event as a user would: it opens the new event form, types a name and presses its add button. The household is
+//! a sample held in memory, so nothing is saved.
+
+use crate::i18n::{tr, trf};
+use crate::launch::View;
+use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::{Context, MouseWheelUnit, Pos2, Rect, Vec2, ViewportId};
+use craft::keymap::{Key, Mods};
+use craft::ui::contract::Role;
+use craft::ui::runtime::egui::access::{AccessTree, Declared, NodeKey, is_interactive, name};
+use craft::ui::runtime::windows::WindowHost;
+use retirecraft_ui::shell::ShellModel;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+/// How long the window draws after each step before the next one, so that runs land and the layout has settled.
+const SETTLE: Duration = Duration::from_millis(1000);
+/// The least number of frames between two steps.
+const SETTLE_FRAMES: u32 = 10;
+/// The room left above a section scrolled to, in points, so its heading is not cut by the edge of the screen.
+const MARGIN: f32 = 8.0;
+
+/// A form a run can open (`RETIRECRAFT_FORM`), by the button a user presses to open it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// Accounts: a new account.
+    Account,
+    /// Home and debts: a new property.
+    Property,
+    /// Home and debts: a new debt.
+    Debt,
+    /// Income: a new person.
+    Person,
+    /// Income: a new entitlement.
+    Entitlement,
+    /// Income: a new income.
+    Income,
+    /// Income: a new annuity purchase.
+    Annuity,
+    /// Spending: a new expense.
+    Expense,
+    /// Scenarios: a new move.
+    Move,
+    /// Withdrawals: a new phase.
+    Phase,
+    /// Withdrawals: a new conversion.
+    Conversion,
+    /// The event editor: a new shared event.
+    Event,
+    /// The event editor: a new effect on the event shown.
+    Effect,
+}
+
+impl Form {
+    /// Every form, in the order the rail lists their screens.
+    pub const ALL: [Form; 13] = [
+        Form::Account,
+        Form::Property,
+        Form::Debt,
+        Form::Person,
+        Form::Entitlement,
+        Form::Income,
+        Form::Annuity,
+        Form::Expense,
+        Form::Move,
+        Form::Phase,
+        Form::Conversion,
+        Form::Event,
+        Form::Effect,
+    ];
+
+    /// The form's key, which `RETIRECRAFT_FORM` takes.
+    pub fn key(self) -> &'static str {
+        match self {
+            Form::Account => "new-account",
+            Form::Property => "new-property",
+            Form::Debt => "new-debt",
+            Form::Person => "new-person",
+            Form::Entitlement => "new-entitlement",
+            Form::Income => "new-income",
+            Form::Annuity => "new-annuity",
+            Form::Expense => "new-expense",
+            Form::Move => "new-move",
+            Form::Phase => "new-phase",
+            Form::Conversion => "new-conversion",
+            Form::Event => "new-event",
+            Form::Effect => "new-effect",
+        }
+    }
+
+    /// The form a key names, in any case.
+    pub fn from_key(key: &str) -> Option<Form> {
+        Form::ALL.iter().copied().find(|form| form.key().eq_ignore_ascii_case(key.trim()))
+    }
+
+    /// The view the form is on.
+    pub fn view(self) -> View {
+        match self {
+            Form::Account => View::Accounts,
+            Form::Property | Form::Debt => View::HomeAndDebts,
+            Form::Person | Form::Entitlement | Form::Income | Form::Annuity => View::Income,
+            Form::Expense => View::Spending,
+            Form::Move => View::Scenarios,
+            Form::Phase | Form::Conversion => View::Withdrawals,
+            Form::Event | Form::Effect => View::Events,
+        }
+    }
+
+    /// The button that opens the form, in the language in use.
+    pub fn opener(self) -> &'static str {
+        match self {
+            Form::Account => tr("Add an account"),
+            Form::Property => tr("Add a property"),
+            Form::Debt => tr("Add a debt"),
+            Form::Person => tr("Add a person"),
+            Form::Entitlement => tr("Add an entitlement"),
+            Form::Income => tr("Add an income"),
+            Form::Annuity => tr("Add an annuity purchase"),
+            Form::Expense => tr("Add an expense"),
+            Form::Move => tr("Add a move"),
+            Form::Phase => tr("Add a phase"),
+            Form::Conversion => tr("Add a conversion"),
+            Form::Event => tr("Add a shared event"),
+            Form::Effect => tr("Add an effect"),
+        }
+    }
+
+    /// The button that adds what the form holds, in the language in use: it is drawn only while the form is open.
+    pub fn submit(self) -> &'static str {
+        match self {
+            Form::Account => tr("Add the account"),
+            Form::Property => tr("Add the property"),
+            Form::Debt => tr("Add the debt"),
+            Form::Person => tr("Add the person"),
+            Form::Entitlement => tr("Add the entitlement"),
+            Form::Income => tr("Add the income"),
+            Form::Annuity => tr("Add the annuity purchase"),
+            Form::Expense => tr("Add the expense"),
+            Form::Move => tr("Add the move"),
+            Form::Phase => tr("Add the phase"),
+            Form::Conversion => tr("Add the conversion"),
+            Form::Event => tr("Add the event"),
+            Form::Effect => tr("Add the effect"),
+        }
+    }
+}
+
+/// One step of a script.
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    /// Check that what-if is on and the panel open, as asked.
+    Check,
+    /// Press the button that opens the form.
+    Open(Form),
+    /// Check that the form opened.
+    Opened(Form),
+    /// Type `text` into the field named `field`.
+    Type {
+        /// The field's name.
+        field: String,
+        /// What is typed.
+        text: String,
+    },
+    /// Press the button named so.
+    Press(String),
+    /// Turn the wheel over the screen so the section named comes to the top.
+    Scroll(String),
+    /// Check that the section is in view.
+    Scrolled(String),
+}
+
+/// What a run asks of the window before its picture, step by step, each after the window has settled.
+pub struct Script {
+    what_if: bool,
+    panel: bool,
+    steps: VecDeque<Step>,
+    since: Option<Instant>,
+    frames: u32,
+    outcome: Option<Result<(), String>>,
+    /// Whether an event was added for the new effect form.
+    seeded: bool,
+    /// How long the window draws between two steps.
+    settle: Duration,
+}
+
+impl Script {
+    /// The script of a run: `what_if` and `panel` are asked of the shell at its start; the form is opened, then the
+    /// section scrolled to.
+    pub fn new(what_if: bool, panel: bool, form: Option<Form>, scroll_to: Option<String>) -> Self {
+        let mut steps = VecDeque::new();
+        if what_if || panel {
+            steps.push_back(Step::Check);
+        }
+        if let Some(form) = form {
+            steps.extend([Step::Open(form), Step::Opened(form)]);
+        }
+        if let Some(name) = scroll_to {
+            steps.extend([Step::Scroll(name.clone()), Step::Scrolled(name)]);
+        }
+        Script { what_if, panel, steps, since: None, frames: 0, outcome: None, seeded: false, settle: SETTLE }
+    }
+
+    /// The same script with another time between two steps.
+    #[must_use]
+    pub fn settle(mut self, settle: Duration) -> Self {
+        self.settle = settle;
+        self
+    }
+
+    /// How the script ended: `None` while it runs, else whether every step did what it was to do.
+    pub fn outcome(&self) -> Option<&Result<(), String>> {
+        self.outcome.as_ref()
+    }
+
+    /// Called every frame, before it is drawn: takes the next step once the window has settled since the last one.
+    pub fn step(&mut self, ctx: &Context, shell: &ShellModel) {
+        if self.outcome.is_some() {
+            return;
+        }
+        ctx.request_repaint();
+        let since = *self.since.get_or_insert_with(|| {
+            // The steps find what they press and check in the tree of the last frame.
+            WindowHost::of(ctx).keep_access_trees();
+            Instant::now()
+        });
+        self.frames += 1;
+        if self.frames < SETTLE_FRAMES || since.elapsed() < self.settle {
+            return;
+        }
+        (self.since, self.frames) = (None, 0);
+        let Some(step) = self.steps.pop_front() else {
+            self.outcome = Some(Ok(()));
+            return;
+        };
+        let host = WindowHost::of(ctx);
+        let tree = host.access_tree(ViewportId::ROOT);
+        let result = match (&step, tree.as_deref()) {
+            (Step::Check, _) => self.check(shell),
+            (_, None) => Err(tr("The window gave no accessibility tree.").to_owned()),
+            (Step::Open(Form::Effect), Some(tree))
+                if !self.seeded
+                    && control(tree, Form::Effect.opener()).is_none()
+                    && control(tree, Form::Event.opener()).is_some() =>
+            {
+                self.seeded = true;
+                self.seed();
+                Ok(())
+            }
+            (Step::Open(form), Some(tree)) => open(&host, tree, *form),
+            (Step::Type { field, text }, Some(tree)) => type_into(&host, tree, field, text),
+            (Step::Press(button), Some(tree)) => press(&host, tree, button),
+            (Step::Opened(form), Some(tree)) => opened(tree, *form),
+            (Step::Scroll(wanted), Some(tree)) => scroll(&host, tree, wanted),
+            (Step::Scrolled(wanted), Some(tree)) => scrolled(tree, wanted),
+        };
+        if let Err(message) = result {
+            self.outcome = Some(Err(message));
+        }
+    }
+
+    /// Puts first the steps that add a shared event, as a user adds one, and then open the new effect form on it.
+    fn seed(&mut self) {
+        let field = trf("{effect}: {field}", &[("effect", tr("New event")), ("field", tr("Name"))]);
+        let steps = [
+            Step::Open(Form::Event),
+            Step::Opened(Form::Event),
+            Step::Type { field, text: tr("Example event").to_owned() },
+            Step::Press(Form::Event.submit().to_owned()),
+            Step::Open(Form::Effect),
+        ];
+        for step in steps.into_iter().rev() {
+            self.steps.push_front(step);
+        }
+    }
+
+    /// What-if is on and the panel open, if they were asked for.
+    fn check(&self, shell: &ShellModel) -> Result<(), String> {
+        if self.what_if && !shell.what_if() {
+            return Err(tr(
+                "RETIRECRAFT_WHAT_IF is on, but what-if mode did not turn on. What-if mode needs a household with a scenario.",
+            )
+            .to_owned());
+        }
+        if self.panel && !shell.panel() {
+            return Err(tr("RETIRECRAFT_WARNINGS is open, but the warnings panel did not open.").to_owned());
+        }
+        Ok(())
+    }
+}
+
+/// The nodes of the tree in reading order: depth first from the root, the children in their order, the hidden left out.
+fn in_order(tree: &AccessTree) -> Vec<NodeKey> {
+    let mut ordered = Vec::new();
+    let mut pending: Vec<NodeKey> = tree.root_key().into_iter().collect();
+    while let Some(key) = pending.pop() {
+        if tree.is_hidden(key) {
+            continue;
+        }
+        ordered.push(key);
+        pending.extend(tree.children_of(key).into_iter().rev());
+    }
+    ordered
+}
+
+/// The first control named `label`.
+fn control(tree: &AccessTree, label: &str) -> Option<NodeKey> {
+    in_order(tree).into_iter().find(|key| name(tree, *key) == Some(label) && is_interactive(tree, *key))
+}
+
+/// Presses the button that opens `form`, through its AccessKit node, as an assistive technology or the automation
+/// interface presses it.
+fn open(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> {
+    let button = form.opener();
+    let key = control(tree, button).ok_or_else(|| {
+        trf(
+            "RETIRECRAFT_FORM is {form}, but the screen has no “{button}” button to open it. The household may not have what the form needs, such as an event for an effect.",
+            &[("form", form.key()), ("button", button)],
+        )
+    })?;
+    if tree.is_disabled_key(key) {
+        return Err(trf(
+            "RETIRECRAFT_FORM is {form}, but its “{button}” button is disabled.",
+            &[("form", form.key()), ("button", button)],
+        ));
+    }
+    host.inject_access(ViewportId::ROOT, key, Declared::Click);
+    Ok(())
+}
+
+/// Clicks into the field named `field` and types `text` there, as a user types it.
+fn type_into(host: &WindowHost, tree: &AccessTree, field: &str, text: &str) -> Result<(), String> {
+    let key = control(tree, field).ok_or_else(|| {
+        trf("The field “{field}” is not on the screen, so nothing could be typed into it.", &[("field", field)])
+    })?;
+    host.inject_access(ViewportId::ROOT, key, Declared::Click);
+    host.inject_text(ViewportId::ROOT, text);
+    // Enter commits the field, as it does for a user (§11.7 C5).
+    host.inject_key(ViewportId::ROOT, Key::Enter, Mods::default(), false);
+    Ok(())
+}
+
+/// Presses the button named `button`.
+fn press(host: &WindowHost, tree: &AccessTree, button: &str) -> Result<(), String> {
+    match control(tree, button) {
+        Some(key) if !tree.is_disabled_key(key) => {
+            host.inject_access(ViewportId::ROOT, key, Declared::Click);
+            Ok(())
+        }
+        _ => Err(trf("The button “{button}” is not on the screen, or is disabled.", &[("button", button)])),
+    }
+}
+
+/// The form is open: its add button is on the screen.
+fn opened(tree: &AccessTree, form: Form) -> Result<(), String> {
+    match control(tree, form.submit()) {
+        Some(_) => Ok(()),
+        None => Err(trf(
+            "RETIRECRAFT_FORM is {form}: “{button}” was pressed, but the form did not open.",
+            &[("form", form.key()), ("button", form.opener())],
+        )),
+    }
+}
+
+/// The first node whose name is `wanted`, in any case, and its bounds.
+fn named(tree: &AccessTree, wanted: &str) -> Option<(NodeKey, Rect)> {
+    let wanted = wanted.trim();
+    in_order(tree).into_iter().find_map(|key| {
+        let found = tree.name_of(key).is_some_and(|label| label.trim().eq_ignore_ascii_case(wanted));
+        found.then(|| tree.bounds_of(key).map(|rect| (key, rect))).flatten()
+    })
+}
+
+/// The headings on the screen, for the message that says a name was not found.
+fn headings(tree: &AccessTree) -> Vec<String> {
+    in_order(tree)
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::Heading)))
+        .filter_map(|key| tree.name_of(key).map(str::to_owned))
+        .collect()
+}
+
+/// The refusal of a name that is on no node of the screen.
+fn not_found(tree: &AccessTree, wanted: &str) -> String {
+    let headings = headings(tree);
+    if headings.is_empty() {
+        // The screen's headings may be drawn as labels, with no heading role to find them by.
+        return trf(
+            "RETIRECRAFT_SCROLL_TO is {name}, but nothing on the screen has that name. Use the words of a heading, a label or a control as the screen shows them.",
+            &[("name", wanted)],
+        );
+    }
+    trf(
+        "RETIRECRAFT_SCROLL_TO is {name}, but nothing on the screen has that name. The headings on the screen are: {headings}.",
+        &[("name", wanted), ("headings", &headings.join("; "))],
+    )
+}
+
+/// The region that scrolls the node: the nearest node above it whose content reaches past its bounds, top or bottom.
+/// AccessKit gives a scrolling region of the window no role of its own here, so it is known by what it clips: a node
+/// that only groups others is as tall as they are.
+fn scroller(tree: &AccessTree, key: NodeKey) -> Option<Rect> {
+    let mut at = tree.parent_of_key(key);
+    while let Some(parent) = at {
+        if let Some(bounds) = tree.bounds_of(parent)
+            && let Some(content) = content(tree, parent)
+            && (content.top() < bounds.top() - 0.5 || content.bottom() > bounds.bottom() + 0.5)
+        {
+            return Some(bounds);
+        }
+        at = tree.parent_of_key(parent);
+    }
+    None
+}
+
+/// The bounds of every node below `key`, together.
+fn content(tree: &AccessTree, key: NodeKey) -> Option<Rect> {
+    let mut pending = tree.children_of(key);
+    let mut all: Option<Rect> = None;
+    while let Some(next) = pending.pop() {
+        if let Some(rect) = tree.bounds_of(next) {
+            all = Some(all.map_or(rect, |all| all.union(rect)));
+        }
+        pending.extend(tree.children_of(next));
+    }
+    all
+}
+
+/// Turns the wheel over the region that scrolls the section named `wanted`, by as much as brings it to the top.
+fn scroll(host: &WindowHost, tree: &AccessTree, wanted: &str) -> Result<(), String> {
+    let (key, rect) = named(tree, wanted).ok_or_else(|| not_found(tree, wanted))?;
+    let Some(region) = scroller(tree, key) else {
+        // Nothing scrolls it: it is where it is, in view or not, which the next step checks.
+        return Ok(());
+    };
+    let by = rect.top() - region.top() - MARGIN;
+    if by.abs() >= 1.0 {
+        let at = Pos2::new(region.center().x, region.center().y);
+        host.inject_wheel(ViewportId::ROOT, at, Vec2::new(0.0, -by), MouseWheelUnit::Point, Mods::default());
+    }
+    Ok(())
+}
+
+/// The section named `wanted` is in view: its top is inside the region that scrolls it, or the window.
+fn scrolled(tree: &AccessTree, wanted: &str) -> Result<(), String> {
+    let (key, rect) = named(tree, wanted).ok_or_else(|| not_found(tree, wanted))?;
+    let view = scroller(tree, key).or_else(|| tree.root_key().and_then(|root| tree.bounds_of(root)));
+    if view.is_some_and(|view| view.y_range().contains(rect.top())) {
+        Ok(())
+    } else {
+        Err(trf("RETIRECRAFT_SCROLL_TO is {name}, but it could not be scrolled into view.", &[("name", wanted)]))
+    }
+}

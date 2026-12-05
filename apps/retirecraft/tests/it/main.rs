@@ -4,6 +4,7 @@ mod formats;
 mod i18n_scan;
 mod language;
 mod launch;
+mod script;
 mod settings;
 mod shell;
 
