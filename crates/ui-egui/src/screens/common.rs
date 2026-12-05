@@ -14,6 +14,7 @@ use super::data::{
 use crate::format::{month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::{Context, Raised, sentence};
+use crate::shell::errors::error_text;
 use crate::shell::model::{HeldEdit, edit_key};
 use crate::shell::results::{Month, read};
 use crate::shell::warnings::ShellWarning;
@@ -118,15 +119,12 @@ pub fn commit(
     args: Value,
     done: &str,
 ) -> Result<Outcome, String> {
-    let words = |error: &OpError| {
-        trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])
-    };
     if shell.what_if()
         && let Some(copy) = reading.filter(|r| r.what_if.is_some()).map(|r| &r.session)
         && let Err(error) = retirecraft_ops::call(copy, op, args.clone())
     {
         shell.refused(&error);
-        return Err(words(&error));
+        return Err(error_text(&error));
     }
     match shell.command(op, args) {
         Ok(Committed::Applied(result)) => {
@@ -154,7 +152,7 @@ pub fn commit(
             warnings: Vec::new(),
             fresh: Vec::new(),
         }),
-        Err(error) => Err(words(&error)),
+        Err(error) => Err(error_text(&error)),
     }
 }
 

@@ -231,6 +231,39 @@ fn a_save_whose_figures_year_is_refused_names_it_and_keeps_it_unsaved() {
     assert!(model.unsaved(), "the shell still says there are unsaved changes");
 }
 
+/// The error toast of a refused edit, and the error itself.
+fn refused_toast(
+    model: &mut ShellModel,
+    scenario: &str,
+) -> Result<(String, retirecraft_ops::OpError), Box<dyn std::error::Error>> {
+    let household = model.household().unwrap_or_default().to_owned();
+    model.take_toasts();
+    let renamed =
+        model.command(scenarios::RENAME_SCENARIO, json!({ "household": household, "id": scenario, "name": "Renamed" }));
+    let error = renamed.err().ok_or("a scenario the household does not have is refused")?;
+    let toasts: Vec<String> =
+        model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).map(|t| t.text).collect();
+    assert_eq!(toasts.len(), 1, "one error toast: {toasts:?}");
+    Ok((toasts.concat(), error))
+}
+
+#[test]
+fn an_error_toast_is_the_sentence_for_its_code_not_the_english_message() -> Result<(), Box<dyn std::error::Error>> {
+    // docs/07 §9.1: the window says an error by its code, in the language in use, not by the English the operations
+    // write for the CLI and MCP, which no catalogue can key on once it holds an id.
+    let mut model = with_sample();
+    let (first, first_error) = refused_toast(&mut model, "no-such-scenario")?;
+    let (second, second_error) = refused_toast(&mut model, "another-missing-one")?;
+    assert_eq!(first_error.code(), second_error.code());
+    assert_ne!(first_error.to_string(), second_error.to_string(), "the two English messages differ");
+    assert_eq!(first, second, "the same code is said in the same sentence, whatever the message");
+    for (toast, error) in [(&first, &first_error), (&second, &second_error)] {
+        assert!(!toast.contains(&error.to_string()), "the toast is not the English message: {toast}");
+        assert!(toast.contains(error.code()), "the toast still gives the stable code: {toast}");
+    }
+    Ok(())
+}
+
 fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<&str>) -> ShellWarning {
     ShellWarning {
         code: code.to_owned(),

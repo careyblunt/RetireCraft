@@ -1,0 +1,1 @@
+- **Error toasts by code (#280).** The shell says an operation's error in a sentence chosen by its code (docs/07 §9.1), through the translation system, for the codes an edit, a save, an undo or redo, or opening a household can give; a code with no sentence still shows its English message. A screen's refused edit returns the same words.
