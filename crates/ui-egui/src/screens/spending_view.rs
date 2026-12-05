@@ -462,6 +462,9 @@ impl SpendingScreen {
                 .shade(Shade::Muted)
                 .show(ui);
         }
+        if let Some(text) = self.model.dropped_until_text(&draft) {
+            Notice::new(Tone::Warn, text).show(ui);
+        }
         if self.model.rule_held()
             && let Some(text) = draft.held_text()
         {

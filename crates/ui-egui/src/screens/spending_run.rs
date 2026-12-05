@@ -390,10 +390,17 @@ impl SpendingRun {
         self.land(job.handle.join());
         if !self.cancelled {
             self.said = Some(match (&self.failure, self.model()) {
-                (None, Some(model)) => trf(
-                    "Spending results updated. {level}",
-                    &[("level", &level_text(&model.chosen(), &model.currency))],
-                ),
+                (None, Some(model)) => {
+                    let level = level_text(&model.chosen(), &model.currency);
+                    // A rule the core set aside is said on the page, so the run's announcement says it too (rule 21).
+                    match &model.rule_set_aside {
+                        Some(why) => trf(
+                            "Spending results updated. {level} {set_aside}",
+                            &[("level", &level), ("set_aside", &set_aside_text(why))],
+                        ),
+                        None => trf("Spending results updated. {level}", &[("level", &level)]),
+                    }
+                }
                 _ => tr("The spending results could not be worked out.").to_owned(),
             });
         }
