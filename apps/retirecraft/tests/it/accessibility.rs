@@ -4,7 +4,7 @@
 //! (`accesskit_winit`) that gives it to a screen reader. craft-ui-shell leaves the feature off, and this app's manifest
 //! turns it on. Without it the window builds and runs, and every other test passes, yet a screen reader finds nothing
 //! in it. Cargo writes an optional dependency into `Cargo.lock` only while some crate turns it on, so this reads the
-//! lock.
+//! lock. The lock covers every target; `src/main.rs` also fails to compile on Windows and macOS without the adapter.
 
 #[test]
 fn the_window_builds_the_platform_accessibility_adapter() {

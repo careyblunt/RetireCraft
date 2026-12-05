@@ -66,9 +66,11 @@ craft-testkit = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b
 craft-theme = { git = "https://github.com/storytold/craft-libs", rev = "58cc5b81edbfaaea017e72936f219cb3be603657" }
 # egui itself, for `retirecraft-charts`: the storytold fork through `[patch.crates-io]` below.
 egui = { version = "0.37", default-features = false }
-# eframe, named by `apps/retirecraft` only to turn on its `accesskit` feature for the eframe craft-ui-shell builds (#319).
-# No defaults, so nothing else (glow, wayland, the TCP inspection port) comes in by accident. The fork, patched below.
+# eframe, named by `apps/retirecraft` on Windows and macOS only to turn on its `accesskit` feature for the eframe
+# craft-ui-shell builds (#319), and egui-winit, named there only so the build fails if that feature is off. No defaults,
+# so nothing else (glow, wayland, the TCP inspection port) comes in by accident. The forks, patched below.
 eframe = { version = "0.37", default-features = false }
+egui-winit = { version = "0.37", default-features = false }
 # Settings types (apps/retirecraft); the household model (crates/core).
 serde = { version = "1", features = ["derive"] }
 # Household files (crates/store): YAML (enums as one-key maps), errors that name the YAML path, a hash of each file for
