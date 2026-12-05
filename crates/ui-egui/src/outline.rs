@@ -2,10 +2,16 @@
 //! look through its type role, but its node is a `Label` whatever the role, so a screen-reader user could not move by
 //! heading. These draw the same `Text` and then give its node the Heading role and its level in the outline.
 //!
-//! The outline is three deep: the shell's title of the screen is level 1, a section heading inside a screen is level
-//! 2, and a heading inside a section (a table within a section, a group of fields, a scenario in the list) is level 3.
-//! A screen's own title over its results (the household and the scenario) is level 2, beside its sections: it names
-//! what the results are of, and the sections are not inside it.
+//! The levels follow what the screen shows inside what:
+//! - level 1: the shell's title of the screen;
+//! - level 2: a section of the screen, the selected item's form (its own section), and a screen's own title over its
+//!   results (the household and the scenario), which sits beside its sections rather than over them;
+//! - one level below its section or form: a table of a section, a sub-heading, an item's form inside a section, a form
+//!   opened to add an item to a list;
+//! - one level deeper again: a form or sub-heading under such a sub-heading or inside such a form (level 4, the
+//!   deepest any screen goes).
+//!
+//! A screen's forms say their level through [`crate::screens::fields::form`].
 
 use craft::egui::accesskit::Role;
 use craft::egui::{Response, Ui};
@@ -41,6 +47,16 @@ pub fn subheading(ui: &mut Ui, text: impl Into<Label>) -> Response {
 /// shell's title of the screen.
 pub fn title(ui: &mut Ui, text: impl Into<Label>) -> Response {
     shown(ui, text, TypeRole::Title, SECTION_LEVEL)
+}
+
+/// A heading in heading type at outline `level`: a form's name, at the level of where the form sits.
+pub fn heading_at(ui: &mut Ui, text: impl Into<Label>, level: usize) -> Response {
+    shown(ui, text, TypeRole::Heading, level)
+}
+
+/// A sub-heading in strong body type at outline `level`: one inside a form, a level below the form's name.
+pub fn subheading_at(ui: &mut Ui, text: impl Into<Label>, level: usize) -> Response {
+    shown(ui, text, TypeRole::BodyStrong, level)
 }
 
 /// The shell's title of the screen: title type, outline level 1.

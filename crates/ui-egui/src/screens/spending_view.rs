@@ -295,7 +295,7 @@ impl SpendingScreen {
         let mut cx =
             Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
         let prefix = field_key(NEW, 1);
-        let (intents, first) = form(ui, tr("New expense"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New expense"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (name, first) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name);
@@ -351,7 +351,7 @@ impl SpendingScreen {
         let prefix = format!("${}", stream.id);
         let mut cx =
             Ctx { people: &people, names: &names, buffers: &mut self.buffers, held: &mut self.held, anchors: None };
-        let changed = form(ui, &stream.name, |ui| {
+        let changed = form(ui, 2, &stream.name, |ui| {
             let mut next = stream.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
                 next.name = name;
@@ -410,7 +410,7 @@ impl SpendingScreen {
         let heading = trf("Spending rule in {scenario}", &[("scenario", &self.model.scenario_name())]);
         let buffers = &mut self.buffers;
         let mut rule = None;
-        let next = form(ui, &heading, |ui| {
+        let next = form(ui, 2, &heading, |ui| {
             let mut next = draft.clone();
             let kinds = vec![
                 Entry::new(RuleKind::None, tr("No rule: nothing is cut")),
@@ -561,7 +561,7 @@ impl SpendingScreen {
         let settings = run.settings();
         let buffers = &mut self.buffers;
         let chosen = results.chosen();
-        let next = form(ui, tr("Settings of the search"), |ui| {
+        let next = form(ui, 3, tr("Settings of the search"), |ui| {
             let mut next = settings;
             let key = field_key(SETTINGS, 1);
             let input = NumberInput::new(

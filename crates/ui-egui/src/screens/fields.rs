@@ -1023,11 +1023,12 @@ pub fn what_if_notice(ui: &mut Ui, replayed: &Replayed) {
 }
 
 /// A form under a heading that names it, as a group of that name, so two forms' fields of the same label (the add form's
-/// Name and the shown item's Name) are told apart by a screen reader.
+/// Name and the shown item's Name) are told apart by a screen reader. The heading is at outline `level`: 2 for the
+/// selected item's form, one below its section's heading for a form inside a section ([`crate::outline`]).
 ///
 /// The body may run twice in a pass (craft's measuring run, then the real run): what it returns is the real run's.
-pub fn form<R: Default>(ui: &mut Ui, name: &str, mut body: impl FnMut(&mut Ui) -> R) -> R {
-    outline::heading(ui, name.to_owned());
+pub fn form<R: Default>(ui: &mut Ui, level: usize, name: &str, mut body: impl FnMut(&mut Ui) -> R) -> R {
+    outline::heading_at(ui, name.to_owned(), level);
     FieldGroup::new(name.to_owned()).show(ui, |ui, _| body(ui)).inner.unwrap_or_default()
 }
 

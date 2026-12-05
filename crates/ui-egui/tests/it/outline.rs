@@ -21,6 +21,31 @@ pub fn reading_order(window: &Fixture) -> Vec<String> {
     names
 }
 
+/// Each heading of the window in reading order: its name and its outline level (AccessKit's level, plus one).
+pub fn headings_in_order(window: &Fixture) -> Vec<(String, Option<usize>)> {
+    let tree = window.tree();
+    let mut headings = Vec::new();
+    let mut pending: Vec<_> = tree.root_key().into_iter().collect();
+    while let Some(key) = pending.pop() {
+        if tree.role_of(key) == Some(Role::Node(AccessRole::Heading)) {
+            let name = tree.name_of(key).unwrap_or_default().to_owned();
+            headings.push((name, tree.level_of(key).map(|level| level + 1)));
+        }
+        pending.extend(tree.seen_children_of(key).into_iter().rev());
+    }
+    headings
+}
+
+/// Where a heading in `headings` goes deeper than the one before it by more than one level: a level skipped.
+pub fn skipped_levels(headings: &[(String, Option<usize>)]) -> Vec<String> {
+    headings
+        .iter()
+        .zip(headings.iter().skip(1))
+        .filter(|(before, after)| after.1.unwrap_or(0) > before.1.unwrap_or(0) + 1)
+        .map(|(before, after)| format!("{before:?} then {after:?}"))
+        .collect()
+}
+
 #[test]
 fn a_heading_measured_before_it_is_drawn_is_one_node_in_its_place() {
     let mut window = Fixture::new(|ui| {

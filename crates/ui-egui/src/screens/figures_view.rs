@@ -171,7 +171,7 @@ impl FiguresScreen {
         let currency = self.model.currency().to_owned();
         let name = trf("Change a figure of {year}", &[("year", year)]);
         let buffers = &mut self.buffers;
-        let (intents, value_field) = form(ui, &name, |ui| {
+        let (intents, value_field) = form(ui, 3, &name, |ui| {
             let mut intents = Vec::new();
             let mut value_field = None;
             match &picked {

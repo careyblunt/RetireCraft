@@ -494,7 +494,7 @@ impl WithdrawalsScreen {
         };
         let anchors = self.anchors();
         let state = &mut self.state;
-        let (intents, field) = form(ui, tr("New phase"), |ui| {
+        let (intents, field) = form(ui, 3, tr("New phase"), |ui| {
             let mut intents = Vec::new();
             let mut next: PhaseDraft = draft.clone();
             let (name, field) =
@@ -679,7 +679,7 @@ impl WithdrawalsScreen {
             draft.from.as_deref().map(|f| self.model.conversion_targets(f)).unwrap_or_default(),
         );
         let state = &mut self.state;
-        let (intents, field) = form(ui, tr("New conversion"), |ui| {
+        let (intents, field) = form(ui, 3, tr("New conversion"), |ui| {
             let mut intents = Vec::new();
             let mut next: ConversionDraft = draft.clone();
             let (from, field) = choice_at(ui, tr("Convert from"), draft.from.clone(), &sources);

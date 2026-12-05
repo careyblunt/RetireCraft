@@ -99,6 +99,9 @@ struct Owning {
     one_left: bool,
 }
 
+/// The outline level of a debt's rates form, inside the debt's form; its sub-heading sits below it.
+const RATES_LEVEL: usize = 3;
+
 /// The owner choices of a new item: each person, and every person in equal shares.
 fn owner_entries(model: &HomeDebtsModel) -> Vec<Entry<Option<String>>> {
     let mut entries: Vec<Entry<Option<String>>> = model
@@ -577,7 +580,7 @@ impl HomeDebtsScreen {
     fn add_property(&mut self, ui: &mut Ui, draft: &PropertyDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let (model, buffers, held) = (&self.model, &mut self.buffers, &mut self.to_fixed);
-        let (intents, first) = form(ui, tr("New property"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New property"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(NEW, 1), &draft.name);
@@ -636,7 +639,7 @@ impl HomeDebtsScreen {
     fn add_debt(&mut self, ui: &mut Ui, draft: &DebtDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let (model, buffers) = (&self.model, &mut self.buffers);
-        let (intents, first) = form(ui, tr("New debt"), |ui| {
+        let (intents, first) = form(ui, 3, tr("New debt"), |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(NEW, 11), &draft.name);
@@ -713,7 +716,7 @@ impl HomeDebtsScreen {
         let currency = self.model.currency().to_owned();
         let draft = self.model.amount_draft();
         let buffers = &mut self.buffers;
-        let intents = form(ui, record.heading, |ui| {
+        let intents = form(ui, 4, record.heading, |ui| {
             let mut intents = Vec::new();
             let mut next: AmountDraft = draft.clone();
             if let Some(month) =
@@ -745,7 +748,7 @@ impl HomeDebtsScreen {
         // Keyed apart from a debt's fields, so a property and a debt of the same id never share what is typed.
         let prefix = format!("#{}", property.id);
         let (model, buffers, held) = (&self.model, &mut self.buffers, &mut self.to_fixed);
-        let changed = form(ui, &property.name, |ui| {
+        let changed = form(ui, 2, &property.name, |ui| {
             let mut next = property.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &property.name) {
                 next.name = name;
@@ -825,7 +828,7 @@ impl HomeDebtsScreen {
         // A switch to a fixed monthly payment is held here until its amount is typed: no payment is made up.
         let pending = &mut self.to_payment;
         let held = pending.as_deref() == Some(debt.id.as_str());
-        let changed = form(ui, &debt.name, |ui| {
+        let changed = form(ui, 2, &debt.name, |ui| {
             let mut next = debt.clone();
             if let Some(name) = required_text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &debt.name) {
                 next.name = name;
@@ -931,7 +934,7 @@ impl HomeDebtsScreen {
         let buffers = &mut self.buffers;
         let none = steps.is_empty();
         let heading = if none { tr("Set the interest rate") } else { tr("Interest rates") };
-        let (intents, removes, add) = form(ui, heading, |ui| {
+        let (intents, removes, add) = form(ui, RATES_LEVEL, heading, |ui| {
             let mut intents = Vec::new();
             let mut removes = Vec::new();
             if none {
@@ -986,7 +989,7 @@ impl HomeDebtsScreen {
                 }
             }
             if !none {
-                outline::subheading(ui, tr("Add a rate step"));
+                outline::subheading_at(ui, tr("Add a rate step"), RATES_LEVEL + 1);
             }
             let mut next: RateDraft = draft.clone();
             if !none

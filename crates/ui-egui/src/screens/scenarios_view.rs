@@ -246,7 +246,7 @@ impl ScenariosScreen {
         if let Some(draft) = self.model.clone_draft().cloned() {
             let heading = trf("New copy of {scenario}", &[("scenario", &self.model.name_of(&draft.from))]);
             let buffers = &mut self.buffers;
-            let (intents, first) = form(ui, &heading, |ui| {
+            let (intents, first) = form(ui, 3, &heading, |ui| {
                 let mut intents = Vec::new();
                 let (name, first) =
                     text_field_at(ui, tr("New scenario's name"), buffers, &field_key(CLONE, 1), &draft.name);
@@ -503,7 +503,7 @@ impl ScenariosScreen {
         };
         let heading = trf("New move in {scenario}", &[("scenario", &scenario)]);
         let state = &mut self.state;
-        let (intents, first) = form(ui, &heading, |ui| {
+        let (intents, first) = form(ui, 3, &heading, |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
             let (region, first) =
