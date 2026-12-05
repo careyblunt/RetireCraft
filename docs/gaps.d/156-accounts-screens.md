@@ -5,7 +5,6 @@ headless: yes. Every item below can be changed through ops from retirecraft-cli 
 ---
 
 - An account's contributions in a scenario are shown, not changed, on the Accounts screen. It says so beside them.
-- A property's owners, growth and cost basis, and a debt's owners and its rate steps after the first, are shown, not changed. A debt with no rate step says so, and none can be set. A new property grows with inflation. The screens say so beside each.
 - A pack field of type Group in an account kind or the property schema says it can't be changed on the screen. No built-in pack has one yet.
 - Months are shown and typed as `YYYY-MM`, not in the locale's own form.
 - The warnings a change or a debt schedule carries are kept in the shell's warnings store under their own keys (C8) and shown on the screen, but the warnings panel lists only the current scenario's projection run, so it does not show them.
