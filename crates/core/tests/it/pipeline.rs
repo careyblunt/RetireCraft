@@ -515,6 +515,53 @@ fn mid_year_death_splits_the_period() {
     assert_close(p2.balances["pot"], 61_750.0, "2028 pot");
 }
 
+/// `death_plan` with `a`'s pension paid from `start` until `end` instead: `a` dies in June 2027.
+fn death_plan_paying(start: StreamBoundary, end: StreamBoundary) -> Plan {
+    let mut plan = death_plan();
+    if let Some(pension) = plan.streams.iter_mut().find(|s| s.id == "pension") {
+        pension.start = start;
+        pension.end = end;
+    }
+    plan
+}
+
+/// What `b` is paid from the continuation of `a`'s pension over the whole plan.
+fn survivor_share_paid(projection: &Projection) -> f64 {
+    projection.periods.iter().filter_map(|p| p.income_by_stream.get("survivor-pension")).sum()
+}
+
+#[test]
+fn a_pension_in_payment_at_the_death_continues() {
+    // In payment in the death month: from the death month itself, or to it (the end is the month
+    // after the last paid).
+    let cases = [
+        ("whole plan", StreamBoundary::PlanStart, StreamBoundary::PlanEnd),
+        ("starts in the death month", StreamBoundary::Date(ym(2027, 6)), StreamBoundary::PlanEnd),
+        ("last paid in the death month", StreamBoundary::PlanStart, StreamBoundary::Date(ym(2027, 7))),
+    ];
+    for (label, start, end) in cases {
+        let projection = run(&FlatPack::new(), &death_plan_paying(start, end)).expect("the plan runs");
+        assert!(survivor_share_paid(&projection) > 0.0, "{label}: b is paid a share");
+    }
+}
+
+#[test]
+fn a_pension_not_in_payment_at_the_death_does_not_continue() {
+    let at_70 = StreamBoundary::AtAge(Who::Person("a".into()), 70);
+    let cases = [
+        // Reversed: from 70 until a's death at 67, so a was never paid.
+        ("reversed", at_70, StreamBoundary::AtDeath("a".into())),
+        ("starts after the death", StreamBoundary::Date(ym(2029, 1)), StreamBoundary::PlanEnd),
+        ("starts the month after the death", StreamBoundary::Date(ym(2027, 7)), StreamBoundary::PlanEnd),
+        ("ended before the death", StreamBoundary::PlanStart, StreamBoundary::Date(ym(2026, 6))),
+        ("last paid the month before the death", StreamBoundary::PlanStart, StreamBoundary::Date(ym(2027, 6))),
+    ];
+    for (label, start, end) in cases {
+        let projection = run(&FlatPack::new(), &death_plan_paying(start, end)).expect("the plan runs");
+        assert!(survivor_share_paid(&projection) == 0.0, "{label}: b is paid no share");
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Invariants
 // ---------------------------------------------------------------------------------------------
