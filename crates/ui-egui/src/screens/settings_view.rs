@@ -2,9 +2,10 @@
 //! theme, updates and agents, one section each. It reads the [`SettingsModel`] and turns what the user does into
 //! [`SettingsIntent`]s; it changes nothing itself.
 
-use super::settings::{AUTO, SettingsIntent, SettingsModel, Theme};
+use super::settings::{AUTO, LANGUAGE_VARIABLE, REGION_VARIABLE, SettingsIntent, SettingsModel, THEME_VARIABLE, Theme};
 use crate::format::money;
 use crate::i18n::{tr, trf};
+use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::Ui;
 use craft::theme::TypeRole;
@@ -16,7 +17,6 @@ use craft::ui::form::{Field, Help};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::pickers::Select;
-use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::text::TextField;
 use retirecraft_money::Style;
 
@@ -37,6 +37,7 @@ pub struct SettingsScreen {
 impl SettingsScreen {
     /// Shows the screen over the shell's household, and carries out what the user asked.
     pub fn show(&mut self, ui: &mut Ui, shell: &ShellModel) {
+        self.model.refresh(shell);
         let saved = self.model.prefs().region.clone();
         // A region saved since the field was filled, by this screen or another way, replaces what the field shows,
         // unless the field holds text that was refused, which stays until it is typed again.
@@ -54,16 +55,15 @@ impl SettingsScreen {
         for intent in intents {
             self.model.apply(intent, shell);
         }
-        for text in self.model.take_announcements() {
-            announce(ui.ctx(), &text, Politeness::Polite);
-        }
+        // A measuring run makes no announcement and leaves them for the real run.
+        pass::announce(ui.ctx(), || self.model.take_announcements());
     }
 
     /// The page; what the user asked.
     fn page(&mut self, ui: &mut Ui, shell: &ShellModel) -> Vec<SettingsIntent> {
         let mut intents = Vec::new();
         self.language_and_region(ui, &mut intents);
-        currency(ui, shell);
+        currency(ui, &self.model);
         self.theme(ui, &mut intents);
         self.updates(ui, shell, &mut intents);
         agents(ui);
@@ -78,13 +78,17 @@ impl SettingsScreen {
             .show(ui);
         let entries: Vec<Entry<String>> =
             self.model.languages().into_iter().map(|(tag, name)| Entry::new(tag, name)).collect();
-        let mut language = self.model.prefs().language.clone();
+        let mut language = self.model.language_key();
         let label = tr("Language");
         let out = Field::new(label)
             .help(Help::Text(tr("The words of the interface. Amounts and dates are not changed.").into()))
             .show(ui, |ui, _| Select::new(label, Bind::bound(&mut language), &entries).show(ui));
         if let Some(tag) = out.inner.and_then(|o| o.events.committed().cloned()) {
             intents.push(SettingsIntent::SetLanguage(tag));
+        }
+        let run = self.model.run().clone();
+        if let Some(used) = &run.language {
+            run_note(ui, used, LANGUAGE_VARIABLE);
         }
 
         let label = tr("Region");
@@ -103,6 +107,9 @@ impl SettingsScreen {
         if let Some(typed) = out.inner.and_then(|o| o.events.committed().cloned()) {
             intents.push(SettingsIntent::SetRegion(typed));
         }
+        if let Some(used) = &run.region {
+            run_note(ui, used, REGION_VARIABLE);
+        }
         Text::new(trf("A number in this region: {example}", &[("example", &self.model.number_example())])).show(ui);
     }
 
@@ -117,6 +124,9 @@ impl SettingsScreen {
             .show(ui, |ui, _| Select::new(label, Bind::bound(&mut theme), &entries).show(ui));
         if let Some(theme) = out.inner.and_then(|o| o.events.committed().copied()) {
             intents.push(SettingsIntent::SetTheme(theme));
+        }
+        if let Some(used) = self.model.run().theme {
+            run_note(ui, used.title(), THEME_VARIABLE);
         }
     }
 
@@ -152,10 +162,20 @@ impl SettingsScreen {
     }
 }
 
+/// Says that this run uses `used` in place of the saved setting above, because `variable` chose it.
+fn run_note(ui: &mut Ui, used: &str, variable: &str) {
+    Text::new(trf(
+        "This run uses {value}, set by {variable} when the app started. The setting above is the saved one; changing it here uses it from now on.",
+        &[("value", used), ("variable", variable)],
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+}
+
 /// The household's currency: shown, not changed, for it belongs to the household (§12.1).
-fn currency(ui: &mut Ui, shell: &ShellModel) {
+fn currency(ui: &mut Ui, model: &SettingsModel) {
     Text::new(tr("Currency")).role(TypeRole::Heading).show(ui);
-    match SettingsModel::currency(shell) {
+    match model.currency() {
         None => {
             Text::new(tr("No household is open, so there is no currency to show.")).show(ui);
         }
@@ -176,7 +196,7 @@ fn currency(ui: &mut Ui, shell: &ShellModel) {
             .show(ui);
         }
         Some(Err(why)) => {
-            Notice::new(Tone::Bad, trf("The household's currency could not be read: {why}", &[("why", &why)])).show(ui);
+            Notice::new(Tone::Bad, trf("The household's currency could not be read: {why}", &[("why", why)])).show(ui);
         }
     }
 }

@@ -8,7 +8,7 @@
 //! no operation changes a household's currency once it is created. The update check is the `updates` operation, the
 //! only network use the app may make (R16), and it is asked for, never run on its own.
 
-use super::common::read_household;
+use super::common::{Stamp, read_household, stamp};
 use crate::i18n::{catalogues, language_named, region_is_readable, tr, tr_text, trf};
 use crate::shell::ShellModel;
 use crate::shell::results::read;
@@ -92,6 +92,36 @@ impl Default for Preferences {
     }
 }
 
+/// What this run uses in place of a saved setting, because a variable chose it when the app started (docs/07 §11.6). A
+/// setting the user changes on the screen is used from then on, in place of the variable's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunChoices {
+    /// The language `RETIRECRAFT_LANG` chose.
+    pub language: Option<String>,
+    /// The region `RETIRECRAFT_REGION` chose.
+    pub region: Option<String>,
+    /// The theme `RETIRECRAFT_THEME` chose.
+    pub theme: Option<Theme>,
+}
+
+/// The variable that chose the language for this run.
+pub const LANGUAGE_VARIABLE: &str = "RETIRECRAFT_LANG";
+/// The variable that chose the region for this run.
+pub const REGION_VARIABLE: &str = "RETIRECRAFT_REGION";
+/// The variable that chose the theme for this run.
+pub const THEME_VARIABLE: &str = "RETIRECRAFT_THEME";
+
+impl Theme {
+    /// The theme a window mode is.
+    pub fn of_mode(mode: ModeChoice) -> Theme {
+        match mode {
+            ModeChoice::Light => Theme::Light,
+            ModeChoice::Dark => Theme::Dark,
+            ModeChoice::System => Theme::System,
+        }
+    }
+}
+
 /// What the user asks of the screen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SettingsIntent {
@@ -128,6 +158,8 @@ pub struct HouseholdCurrency {
 pub struct SettingsModel {
     /// The settings as saved, with the user's latest change on top.
     prefs: Preferences,
+    /// What this run uses in place of a saved setting.
+    run: RunChoices,
     /// Whether the user changed a setting the app has not yet taken.
     changed: bool,
     /// Why the region last typed was not taken.
@@ -138,14 +170,36 @@ pub struct SettingsModel {
     announcements: Vec<String>,
     /// `about`, read once: this build's version, or why it could not be read.
     about: Option<Result<AboutResult, String>>,
+    /// The open household's currency, or why it could not be read, as last read; `None` with no household open.
+    currency: Option<Result<HouseholdCurrency, String>>,
+    /// What the currency was read for: it is read again when the household or its generation moves on.
+    read_for: Option<Stamp>,
 }
 
 impl SettingsModel {
-    /// Puts the settings as the app has them. A change the app has not taken yet is kept.
-    pub fn set(&mut self, prefs: Preferences) {
+    /// Puts the settings as the app has them saved, and what this run uses in their place. A change the app has not
+    /// taken yet is kept.
+    pub fn set(&mut self, prefs: Preferences, run: RunChoices) {
         if !self.changed {
             self.prefs = prefs;
+            self.run = run;
         }
+    }
+
+    /// What this run uses in place of a saved setting.
+    pub fn run(&self) -> &RunChoices {
+        &self.run
+    }
+
+    /// The key of the language list's entry that is the saved language: tags are matched without regard to case, so a
+    /// saved `en-GB` or `AUTO` is the entry `en-gb` or `auto`.
+    pub fn language_key(&self) -> String {
+        let saved = &self.prefs.language;
+        self.languages()
+            .into_iter()
+            .map(|(tag, _)| tag)
+            .find(|tag| tag.eq_ignore_ascii_case(saved.trim()))
+            .unwrap_or_else(|| saved.clone())
     }
 
     /// The settings shown.
@@ -178,9 +232,10 @@ impl SettingsModel {
         match intent {
             SettingsIntent::SetLanguage(tag) => {
                 let tag = tag.trim();
-                let tag = if tag.is_empty() { AUTO } else { tag };
-                // Only a language a catalogue offers is taken; the list offers no other.
-                if language_named(tag).is_some() && tag != self.prefs.language {
+                let tag = if tag.is_empty() || tag.eq_ignore_ascii_case(AUTO) { AUTO } else { tag };
+                // Only a language a catalogue offers is taken; the list offers no other. Tags that differ only in case name
+                // the same language.
+                if language_named(tag).is_some() && !tag.eq_ignore_ascii_case(self.prefs.language.trim()) {
                     self.prefs.language = tag.to_owned();
                     self.changed = true;
                 }
@@ -189,16 +244,19 @@ impl SettingsModel {
                 let typed = typed.trim();
                 let tag = if typed.is_empty() { AUTO } else { typed };
                 if !region_is_readable(tag) {
-                    self.region_problem = Some(trf(
+                    let problem = trf(
                         "{value} is not a locale tag such as en-GB, so the region was not changed. Type auto to follow the system.",
                         &[("value", typed)],
-                    ));
+                    );
+                    // Said as well as shown: the help line under the field is no live region (rule 21).
+                    self.announcements.push(problem.clone());
+                    self.region_problem = Some(problem);
                     return;
                 }
                 self.region_problem = None;
                 // `AUTO` in any case is the one setting.
                 let tag = if tag.eq_ignore_ascii_case(AUTO) { AUTO } else { tag };
-                if tag != self.prefs.region {
+                if !tag.eq_ignore_ascii_case(self.prefs.region.trim()) {
                     self.prefs.region = tag.to_owned();
                     self.changed = true;
                 }
@@ -236,16 +294,17 @@ impl SettingsModel {
         let system = i18n.name(i18n.system_lang());
         let mut out = vec![(AUTO.to_owned(), trf("Follow the system ({language})", &[("language", system)]))];
         out.extend(i18n.languages().into_iter().map(|lang| (i18n.code(lang).to_owned(), i18n.name(lang).to_owned())));
-        let saved = &self.prefs.language;
+        let saved = self.prefs.language.trim();
         if !out.iter().any(|(tag, _)| tag.eq_ignore_ascii_case(saved)) {
-            out.push((saved.clone(), trf("{tag} (not installed, so English is shown)", &[("tag", saved)])));
+            out.push((saved.to_owned(), trf("{tag} (not installed, so English is shown)", &[("tag", saved)])));
         }
         out
     }
 
-    /// The region the setting names: the system's for `auto`.
+    /// The region this run writes numbers and dates for: the one a variable chose for the run, else the setting's, the
+    /// system's for `auto`.
     pub fn region(&self) -> Region {
-        Region::from_setting(&self.prefs.region)
+        Region::from_setting(self.run.region.as_deref().unwrap_or(&self.prefs.region))
     }
 
     /// The locale tag the system's region is, which `auto` follows.
@@ -258,8 +317,23 @@ impl SettingsModel {
         Format::new(&self.region(), Digits::Locale).number(1_234_567.89, 2)
     }
 
-    /// The open household's currency, or why it could not be read; `None` with no household open.
-    pub fn currency(shell: &ShellModel) -> Option<Result<HouseholdCurrency, String>> {
+    /// Reads the open household's currency again when the household or its generation has moved on since it was last
+    /// read (C4: read lazily, when the screen is shown).
+    pub fn refresh(&mut self, shell: &ShellModel) {
+        let now = stamp(shell);
+        if now != self.read_for || (now.is_none() && self.currency.is_some()) {
+            self.currency = Self::read_currency(shell);
+            self.read_for = now;
+        }
+    }
+
+    /// The open household's currency, as last read, or why it could not be read; `None` with no household open.
+    pub fn currency(&self) -> Option<&Result<HouseholdCurrency, String>> {
+        self.currency.as_ref()
+    }
+
+    /// Reads the open household's currency; `None` with no household open.
+    fn read_currency(shell: &ShellModel) -> Option<Result<HouseholdCurrency, String>> {
         shell.household()?;
         Some(
             read_household(shell)

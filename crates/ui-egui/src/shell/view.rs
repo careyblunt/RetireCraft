@@ -15,7 +15,7 @@ use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
 use crate::screens::scenarios_view::ScenariosScreen;
-use crate::screens::settings::Preferences;
+use crate::screens::settings::{Preferences, RunChoices};
 use crate::screens::settings_view::SettingsScreen;
 use crate::screens::spending_view::SpendingScreen;
 use crate::screens::timeline_view::TimelineScreen;
@@ -186,10 +186,10 @@ impl Shell {
         self.notes = notes;
     }
 
-    /// Puts the app's settings as they are saved, for the Settings screen to show. A change the app has not taken yet is
-    /// kept.
-    pub fn set_preferences(&mut self, prefs: Preferences) {
-        self.settings.model.set(prefs);
+    /// Puts the app's settings as they are saved, and what this run uses in their place, for the Settings screen to show.
+    /// A change the app has not taken yet is kept.
+    pub fn set_preferences(&mut self, prefs: Preferences, run: RunChoices) {
+        self.settings.model.set(prefs, run);
     }
 
     /// The app's settings as the user changed them on the Settings screen, once: the app saves and applies them.
