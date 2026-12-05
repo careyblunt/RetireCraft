@@ -558,9 +558,6 @@ fn landed_window(view: View) -> (Fixture, Rc<RefCell<Shell>>) {
     (fixture, shell)
 }
 
-/// Few simulated paths, so the runs the shell tests wait for are quick.
-const QUICK_PATHS: u32 = 40;
-
 #[test]
 fn no_two_controls_share_a_name_on_any_view_rail_and_tabs_included() {
     for destination in Destination::ALL {
