@@ -5,11 +5,14 @@ use crate::accounts::{Got, focused_name, tab_to, uk_shell};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
+use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::app::ABOUT;
 use retirecraft_ops::households::GET_HOUSEHOLD;
-use retirecraft_ui::screens::settings::{AUTO, AboutResult, Preferences, SettingsIntent, SettingsModel, Theme};
+use retirecraft_ui::screens::settings::{
+    AUTO, AboutResult, Preferences, RunChoices, SettingsIntent, SettingsModel, Theme,
+};
 use retirecraft_ui::shell::results::read;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
@@ -19,7 +22,7 @@ use std::rc::Rc;
 /// The screen's model over saved settings that follow the system.
 fn model() -> SettingsModel {
     let mut model = SettingsModel::default();
-    model.set(Preferences::default());
+    model.set(Preferences::default(), RunChoices::default());
     model
 }
 
@@ -40,7 +43,7 @@ fn setting_the_language_leaves_the_region_alone_and_the_other_way_round() -> Got
     let changed = model.take_change().ok_or("the language change is given to the app")?;
     assert_eq!((changed.language.as_str(), changed.region.as_str()), (other.as_str(), AUTO), "the region stays");
 
-    model.set(changed);
+    model.set(changed, RunChoices::default());
     model.apply(SettingsIntent::SetRegion("de-DE".to_owned()), &shell);
     let changed = model.take_change().ok_or("the region change is given to the app")?;
     assert_eq!((changed.language.as_str(), changed.region.as_str()), (other.as_str(), "de-DE"), "the language stays");
@@ -57,9 +60,43 @@ fn a_region_that_is_not_a_locale_tag_is_refused_and_says_why_until_one_is_taken(
     assert!(model.take_change().is_none(), "nothing is saved");
     assert_eq!(model.prefs(), &Preferences::default());
     assert!(model.region_problem().is_some_and(|why| why.contains("not a region!")), "the field says why");
+    let said = model.take_announcements();
+    assert!(said.iter().any(|s| s.contains("not a region!")), "and announces it: {said:?}");
     model.apply(SettingsIntent::SetRegion("en-GB".to_owned()), &shell);
     assert!(model.region_problem().is_none(), "a tag clears it");
     assert!(model.take_change().is_some_and(|p| p.region == "en-GB"));
+    Ok(())
+}
+
+#[test]
+fn a_saved_tag_in_another_case_is_the_list_entry_and_choosing_it_changes_nothing() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = SettingsModel::default();
+    let entry = model.languages().into_iter().map(|(tag, _)| tag).find(|tag| tag != AUTO && tag.contains('-'));
+    let entry = entry.ok_or("a regional language such as en-gb")?;
+    // Saved as a person or another app writes it, in another case than the catalogue's key.
+    let saved = entry.to_ascii_uppercase();
+    model.set(Preferences { language: saved.clone(), ..Preferences::default() }, RunChoices::default());
+    assert_eq!(model.language_key(), entry, "the list shows the saved language as its entry");
+    let listed = model.languages().iter().filter(|(tag, _)| tag.eq_ignore_ascii_case(&saved)).count();
+    assert_eq!(listed, 1, "and lists it once, not again as a language that is not installed");
+    model.apply(SettingsIntent::SetLanguage(entry), &shell);
+    assert!(model.take_change().is_none(), "choosing the entry it already is saves nothing");
+    model.set(Preferences { language: "AUTO".to_owned(), ..Preferences::default() }, RunChoices::default());
+    assert_eq!(model.language_key(), AUTO);
+    Ok(())
+}
+
+#[test]
+fn the_number_example_follows_the_region_this_run_uses() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let mut model = model();
+    model.apply(SettingsIntent::SetRegion("en-US".to_owned()), &shell);
+    let saved = model.take_change().ok_or("a change")?;
+    model.set(saved.clone(), RunChoices::default());
+    let us = model.number_example();
+    model.set(saved, RunChoices { region: Some("de-DE".to_owned()), ..RunChoices::default() });
+    assert_ne!(model.number_example(), us, "a region a variable chose for the run is the one the example uses");
     Ok(())
 }
 
@@ -80,9 +117,9 @@ fn a_change_not_yet_taken_survives_the_saved_settings_being_put_again() -> Got<(
     let mut model = model();
     model.apply(SettingsIntent::SetTheme(Theme::Dark), &shell);
     // The app puts the saved settings every frame, before it takes the change.
-    model.set(Preferences::default());
+    model.set(Preferences::default(), RunChoices::default());
     assert_eq!(model.take_change().map(|p| p.theme), Some(Theme::Dark));
-    model.set(Preferences::default());
+    model.set(Preferences::default(), RunChoices::default());
     assert_eq!(model.prefs().theme, Theme::System, "once taken, the saved settings are shown again");
     Ok(())
 }
@@ -94,13 +131,17 @@ fn the_currency_is_the_households_own_and_no_setting_changes_it() -> Got<()> {
     let got: Value = retirecraft_ops::call(shell.session(), GET_HOUSEHOLD, json!({ "household": household }))?;
     let stored = got.pointer("/household/currency").and_then(Value::as_str).ok_or("a currency")?.to_owned();
     let mut model = model();
-    let shown = || SettingsModel::currency(&shell).and_then(Result::ok).map(|c| c.code);
-    assert_eq!(shown().as_deref(), Some(stored.as_str()), "the household's currency, as get_household gives it");
+    let shown = |model: &SettingsModel| model.currency().and_then(|c| c.as_ref().ok()).map(|c| c.code.clone());
+    assert!(shown(&model).is_none(), "nothing is read until the screen is refreshed");
+    model.refresh(&shell);
+    assert_eq!(shown(&model).as_deref(), Some(stored.as_str()), "the household's currency, as get_household gives it");
     model.apply(SettingsIntent::SetRegion("en-US".to_owned()), &shell);
     model.apply(SettingsIntent::SetLanguage(AUTO.to_owned()), &shell);
-    assert_eq!(shown().as_deref(), Some(stored.as_str()), "neither the region nor the language sets it");
+    model.refresh(&shell);
+    assert_eq!(shown(&model).as_deref(), Some(stored.as_str()), "neither the region nor the language sets it");
     let none = ShellModel::new(retirecraft_ops::Session::without_store);
-    assert!(SettingsModel::currency(&none).is_none(), "with no household open there is none to show");
+    model.refresh(&none);
+    assert!(model.currency().is_none(), "with no household open there is none to show");
     Ok(())
 }
 
@@ -126,7 +167,7 @@ fn window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
     model.apply(Intent::Show(View::Settings));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
-    shell.borrow_mut().set_preferences(Preferences::default());
+    shell.borrow_mut().set_preferences(Preferences::default(), RunChoices::default());
     let shown = shell.clone();
     let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
@@ -179,4 +220,23 @@ fn a_region_typed_and_entered_is_given_to_the_app_and_the_language_is_left_alone
     window.key(Key::Enter, Modifiers::NONE).idle(2);
     let changed = shell.borrow_mut().take_preferences();
     assert_eq!(changed.map(|p| (p.region, p.language)), Some(("de-DE".to_owned(), AUTO.to_owned())));
+}
+
+#[test]
+fn a_refused_region_is_announced_and_the_focus_stays_in_the_field() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    let reached = tab_to(&mut window, "Region");
+    assert!(focused_name(&window).starts_with("Region"), "{reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("no such place!").idle(1);
+    take_output(window.ctx());
+    window.key(Key::Enter, Modifiers::NONE);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..4 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert!(said.iter().any(|s| s.contains("no such place!")), "the refusal is announced: {said:?}");
+    assert_eq!(said.iter().filter(|s| s.contains("no such place!")).count(), 1, "once: {said:?}");
+    assert!(focused_name(&window).starts_with("Region"), "the focus stays in the field to type again");
+    assert!(shell.borrow_mut().take_preferences().is_none(), "and nothing is saved");
 }
