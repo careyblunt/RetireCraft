@@ -1,0 +1,1 @@
+- **Settings: a padded saved value no longer counts as changed (#257).** The Settings screen trims both the saved and the shown language and region before comparing them, so changing only the region keeps a hand-padded saved language as it is and keeps the language `RETIRECRAFT_LANG` chose for the run.

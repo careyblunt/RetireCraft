@@ -120,16 +120,16 @@ impl App {
     /// Saves each setting the Settings screen changed, and only those, and puts it in use from the next frame, in place
     /// of what a variable chose for the run. A setting the user did not change is neither written nor put in use, so a
     /// run's own choice of it stays. Each is set on its own: the language never sets the region, nor the region the
-    /// language (docs/07 §12.1, R15).
+    /// language (docs/07 §12.1, R15). Both sides are compared trimmed: the screen holds a hand-padded saved value as it is.
     fn change(&mut self, changed: Preferences) {
         let before = self.store.get().clone();
-        if !changed.language.eq_ignore_ascii_case(before.general.language.trim()) {
+        if !changed.language.trim().eq_ignore_ascii_case(before.general.language.trim()) {
             self.store.update(|prefs| prefs.general.language.clone_from(&changed.language));
             self.lang = language_of(&changed.language);
             set_lang(self.lang);
             self.run.language = None;
         }
-        if !changed.region.eq_ignore_ascii_case(before.general.region.trim()) {
+        if !changed.region.trim().eq_ignore_ascii_case(before.general.region.trim()) {
             self.store.update(|prefs| prefs.general.region.clone_from(&changed.region));
             set_region(&Region::from_setting(&changed.region));
             self.run.region = None;
@@ -214,5 +214,29 @@ pub fn run(launch: Launch) -> Result<(), String> {
             ended.unwrap_or_else(|| Err(trf("The window closed before the picture was taken.", &[])))
         }
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_only_the_region_leaves_a_padded_saved_language_and_the_runs_language_alone() {
+        let (mut store, report) = crate::settings::open(false);
+        store.update(|prefs| prefs.general.language = " en-GB ".to_owned());
+        let launch = Launch { language: Some("en-US".to_owned()), ..Launch::default() };
+        let mut app = App::new(store, &report, &launch);
+        let saved = app.prefs().general.clone();
+        let (lang, run) = (app.lang, app.run.language.clone());
+        // What the screen hands back when only the region was changed: the saved language as it was shown, padded.
+        app.change(Preferences {
+            language: saved.language.clone(),
+            region: "de-DE".to_owned(),
+            theme: Theme::from_key(&app.prefs().appearance.mode),
+        });
+        assert_ne!(app.prefs().general.region, saved.region, "the region changed");
+        assert_eq!(app.prefs().general.language, saved.language, "the saved language is not rewritten");
+        assert_eq!((app.lang, &app.run.language), (lang, &run), "the run keeps the language its variable chose");
     }
 }
