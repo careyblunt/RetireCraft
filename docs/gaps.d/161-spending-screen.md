@@ -5,5 +5,5 @@ headless: yes. `sustainable_spending` takes `band` from retirecraft-cli and over
 ---
 
 - The sustainable spending search uses the default band of shares beside the chosen one. The chosen share, the spending scaled and the paths are settings on the screen; the band's shares are not. The screen says so.
-- A guardrail that measures the withdrawal rate can stop at a boundary (`until`). The screen shows the boundary in words and keeps it, but can't set or change it. It says so.
+- A guardrail that measures the withdrawal rate can stop at a boundary (`until`). The screen shows the boundary in words and keeps it through a switch of measure and back, but can't set or change it. It says so. A rule committed under the portfolio against the plan has no end, so it drops the boundary; the screen says so before the rule changes.
 - An expense's start or end set as months before a death, a pack milestone, a debt cleared or an event is shown in words and can't be changed to another such date on the screen, as on the Income screen.

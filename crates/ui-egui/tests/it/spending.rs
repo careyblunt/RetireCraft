@@ -258,6 +258,10 @@ fn a_switch_of_measure_keeps_when_the_rule_stops_applying() -> Got<()> {
     let mut draft = model.rule_draft();
     draft.measure = MeasureKind::WithdrawalRate;
     model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    assert!(
+        model.dropped_until_text(&model.rule_draft()).is_none(),
+        "back under the withdrawal rate, nothing is dropped"
+    );
     let mut draft = model.rule_draft();
     draft.trigger = Some(1.3);
     draft.release = Some(1.1);
@@ -269,6 +273,44 @@ fn a_switch_of_measure_keeps_when_the_rule_stops_applying() -> Got<()> {
         SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::WithdrawalRate { until: Some(_) }, .. }
     );
     assert!(kept, "the end set from outside survives the switch away and back: {:?}", model.rule());
+    Ok(())
+}
+
+#[test]
+fn a_switch_to_a_measure_with_no_end_says_the_end_is_dropped_before_it_is_committed() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    let rule = SpendingRuleItem::Guardrail {
+        measure: GuardrailMeasureItem::WithdrawalRate { until: Some(Boundary::PlanEnd) },
+        trigger: 1.2,
+        release: 1.0,
+        cut: 0.1,
+        restore: Default::default(),
+    };
+    let args = json!({ "household": UK, "scenario": scenario, "spending_rule": rule });
+    shell.command(SET_SPENDING_RULE, args)?;
+    let mut model = screen(&mut shell);
+    let mut draft = model.rule_draft();
+    draft.measure = MeasureKind::PlannedPath;
+    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    assert!(model.rule_held(), "the switch waits for its trigger and release");
+    let warning = model.dropped_until_text(&model.rule_draft()).ok_or("the screen says the end will be dropped")?;
+    assert!(model.take_said().contains(&warning), "and announces it, before anything is committed");
+    model.refresh(&shell);
+    assert_eq!(model.rule(), rule, "nothing is committed yet");
+
+    let mut draft = model.rule_draft();
+    draft.trigger = Some(0.8);
+    draft.release = Some(0.9);
+    model.apply(&mut shell, SpendingIntent::EditRule(draft));
+    assert!(!model.rule_held(), "{:?}", model.problem());
+    let said = model.take_said();
+    assert!(!said.contains(&warning), "said once, not again at the commit: {said:?}");
+    assert!(said.iter().any(|s| s.contains("no longer stops applying")), "the commit says what it dropped: {said:?}");
+    model.refresh(&shell);
+    let planned =
+        matches!(model.rule(), SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. });
+    assert!(planned, "{:?}", model.rule());
     Ok(())
 }
 
@@ -337,11 +379,16 @@ fn a_guardrail_with_no_discretionary_spending_to_cut_says_it_did_not_act() -> Go
     assert!(model.expenses_of(SpendingClass::Discretionary).is_empty(), "the sample has none");
     turn_on_guardrail(&mut model, &mut shell);
     assert!(!model.rule_held(), "{:?}", model.problem());
-    let results = finished(&mut shell)?.model().ok_or("a result")?;
+    shell.take_announcements();
+    assert!(polled_until(&mut shell, |s| s.spending().is_some_and(|r| !r.running())), "the run lands");
+    let said = shell.take_announcements();
+    let results = shell.spending().and_then(|run| run.model()).ok_or("a result")?;
     let why = results.rule_set_aside.as_ref().ok_or("the rule was set aside, and the results say so")?;
     assert_eq!(why.code, "spending_rule_nothing_to_cut");
     let text = set_aside_text(why);
     assert!(text.contains("did not act") && text.contains("discretionary"), "{text}");
+    let run = said.iter().find(|s| s.starts_with("Spending results updated")).ok_or("the run is announced")?;
+    assert!(run.contains(&text), "and its announcement says what the page says of the rule: {run:?}");
     Ok(())
 }
 

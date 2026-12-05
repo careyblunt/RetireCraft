@@ -8,8 +8,8 @@
 //! something else under the other measure), is held on the screen until each is typed, and only then committed: no
 //! value is made up (rule 15). The rule is one the user sets; the screen never suggests one (R17, §7.9).
 
+use super::common::{Names, boundary_words, scenario_names, warning_context, warning_text};
 use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, stamp};
-use super::common::{scenario_names, warning_context, warning_text};
 use super::data::{
     Boundary, Growth, GuardrailMeasureItem, IncomeCharacter, PersonRow, PutStream, RemovalPreview, RemoveStream,
     RestoreItem, ScenarioItem, SetSpendingRule, SpendingClass, SpendingRuleItem, StreamDirection, StreamItem,
@@ -183,6 +183,15 @@ impl RuleDraft {
             MeasureKind::WithdrawalRate if release > trigger => Some(tr(
                 "The release has to be at or below the trigger when the rule measures the withdrawal rate, or the rule would not act. Nothing was changed.",
             )),
+            _ => None,
+        }
+    }
+
+    /// The end the rule would drop if committed as it stands: one set under the withdrawal rate, held through a switch
+    /// to the portfolio against the plan, which has no end.
+    pub fn dropped_until(&self) -> Option<&Boundary> {
+        match (self.kind, self.measure) {
+            (RuleKind::Guardrail, MeasureKind::PlannedPath) => self.until.as_ref(),
             _ => None,
         }
     }
@@ -462,8 +471,10 @@ impl SpendingModel {
 
     /// Takes the editor's new draft: committed when it is complete and differs from the rule in force, held while it
     /// waits for a value. A switch of what the rule measures asks for its trigger and release again: the old values
-    /// mean something else under the other measure. When the rule stops applying (`until`) is kept: the core reads it
-    /// only under the withdrawal rate, so a switch away and back loses nothing set from the command line.
+    /// mean something else under the other measure. When the rule stops applying (`until`) is held through a switch,
+    /// and a rule committed under the withdrawal rate carries it, so a switch away and back keeps an end set from the
+    /// command line. The portfolio against the plan has no end, so a rule committed under it drops one: the screen
+    /// says so while the switch is held, before anything is committed, and again in what the commit announces.
     fn edit_rule(&mut self, shell: &mut ShellModel, mut draft: RuleDraft) {
         let before = self.rule_draft();
         if draft.kind == RuleKind::Guardrail && draft.measure != before.measure {
@@ -490,6 +501,10 @@ impl SpendingModel {
             {
                 self.said.push(text);
             }
+            let warned = self.rule.as_ref().is_some_and(|held| held.dropped_until().is_some());
+            if !warned && let Some(text) = self.dropped_until_text(&draft) {
+                self.said.push(text);
+            }
             self.rule = Some(draft);
             self.problem = None;
             return;
@@ -510,9 +525,13 @@ impl SpendingModel {
             SpendingRuleItem::None => {
                 trf("The spending rule of {scenario} is off: nothing is cut.", &[("scenario", &self.scenario_name())])
             }
-            SpendingRuleItem::Guardrail { .. } => {
-                trf("Changed the spending rule of {scenario}.", &[("scenario", &self.scenario_name())])
-            }
+            SpendingRuleItem::Guardrail { .. } => match draft.dropped_until() {
+                Some(until) => trf(
+                    "Changed the spending rule of {scenario}. It no longer stops applying at {when}: measured against the plan, it applies to the end of the plan.",
+                    &[("scenario", &self.scenario_name()), ("when", &self.boundary_text(until))],
+                ),
+                None => trf("Changed the spending rule of {scenario}.", &[("scenario", &self.scenario_name())]),
+            },
         };
         let (household, scenario) = (self.household(), self.scenario_id());
         let request = args(&SetSpendingRule { household: &household, scenario: &scenario, spending_rule: &rule });
@@ -520,6 +539,20 @@ impl SpendingModel {
         if self.took(outcome) {
             self.rule = None;
         }
+    }
+
+    /// What the screen says, before anything is committed, of the end that `draft` would drop.
+    pub fn dropped_until_text(&self, draft: &RuleDraft) -> Option<String> {
+        let until = draft.dropped_until()?;
+        Some(trf(
+            "Measured against the plan, the rule has no end: once it changes, it no longer stops applying at {when} and applies to the end of the plan.",
+            &[("when", &self.boundary_text(until))],
+        ))
+    }
+
+    /// `boundary` in words, with the household's people by name.
+    fn boundary_text(&self, boundary: &Boundary) -> String {
+        boundary_words(boundary, &Names::with_people(self.names()))
     }
 
     /// The open household's id.
