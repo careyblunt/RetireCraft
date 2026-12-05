@@ -7,11 +7,16 @@ use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::events;
+use retirecraft_ops::{Session, call, edit, events, households};
+use retirecraft_store::Store;
 use retirecraft_ui::screens::data::{
-    Boundary, EffectData, EventData, EventEndData, EventScope, Growth, SpendingClass, StreamDirection, Who,
+    Boundary, EffectData, EventData, EventEndData, EventScope, FieldSet, Growth, Kinds, PropertyUse, SpendingClass,
+    StreamDirection, Who,
 };
-use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, NewEffect};
+use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect};
+use retirecraft_ui::screens::events_view::{Anchors, EditorState, event_fields};
+use retirecraft_ui::screens::home_debts::RepaymentKind;
+use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -78,7 +83,7 @@ fn an_effect_added_to_an_event_goes_after_its_others_and_one_missing_its_amount_
 
     let mut draft = draft.with_kind(NewEffect::PaymentOut);
     draft.amount = Some(1_200.0);
-    model.apply(&mut shell, EventsIntent::EditEffect(draft));
+    model.apply(&mut shell, EventsIntent::EditEffect(Box::new(draft)));
     model.apply(&mut shell, EventsIntent::AddEffect);
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&mut shell);
@@ -241,6 +246,240 @@ fn each_effects_fields_and_buttons_have_names_of_their_own_and_the_keyboard_adds
     assert!(focused_name(&window).starts_with("Remove effect 1"), "after Escape: {}", focused_name(&window));
 }
 
+/// Adds the effect `draft` to the event shown, through its form; the problem it was refused with, if it was.
+fn add_effect(model: &mut EventsModel, shell: &mut ShellModel, draft: EffectDraft) -> Result<(), String> {
+    model.apply(shell, EventsIntent::OpenAddEffect);
+    model.apply(shell, EventsIntent::EditEffect(Box::new(draft)));
+    model.apply(shell, EventsIntent::AddEffect);
+    match model.problem() {
+        Some(problem) => Err(problem.to_owned()),
+        None => {
+            model.refresh(shell);
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn every_kind_of_effect_can_be_added_and_a_purchase_plans_a_new_property_and_loan_of_its_own() {
+    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+    let mut scale = EffectDraft::new(NewEffect::ScaleStream);
+    scale.stream = Some("ellis-pay".to_owned());
+    scale.factor = Some(0.5);
+    let mut pause = EffectDraft::new(NewEffect::ScaleContribution);
+    pause.account = Some("ellis-dc".to_owned());
+    pause.factor = Some(0.0);
+    let mut sale = EffectDraft::new(NewEffect::SellProperty);
+    sale.property = Some("home".to_owned());
+    sale.share = Some(1.0);
+    sale.costs = Some(8_000.0);
+    sale.account = Some("ellis-cash".to_owned());
+    let mut purchase = EffectDraft::new(NewEffect::BuyProperty);
+    purchase.name = "Home".to_owned();
+    purchase.usage = PropertyUse::MainHome;
+    purchase.amount = Some(300_000.0);
+    purchase.costs = Some(12_000.0);
+    let mut loan = LoanDraft::new("Mortgage".to_owned());
+    loan.amount = Some(100_000.0);
+    loan.rate = Some(0.05);
+    loan.repayment = RepaymentKind::Term;
+    loan.ends = Some(Month { year: 2045, month: 1 });
+    purchase.loan = Some(loan);
+    for draft in [scale, pause, sale, purchase] {
+        add_effect(&mut model, &mut shell, draft).expect("the effect is added");
+    }
+    let planned = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let Some(EffectData::BuyProperty { property, loan: Some(loan), .. }) = planned.last().cloned() else {
+        panic!("the purchase is last, with its loan: {planned:?}");
+    };
+    let mut overpay = EffectDraft::new(NewEffect::Overpay);
+    overpay.liability = Some(loan.id.clone());
+    overpay.clear_in_full = false;
+    overpay.amount = Some(5_000.0);
+    add_effect(&mut model, &mut shell, overpay).expect("an overpayment of the planned loan is added");
+
+    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let kinds: Vec<&str> = effects
+        .iter()
+        .map(|e| match e {
+            EffectData::ScaleStream { .. } => "scale stream",
+            EffectData::ScaleContribution { .. } => "scale contribution",
+            EffectData::SellProperty { .. } => "sell",
+            EffectData::BuyProperty { .. } => "buy",
+            EffectData::Overpay { .. } => "overpay",
+            _ => "other",
+        })
+        .collect();
+    assert_eq!(kinds, ["scale stream", "scale contribution", "sell", "buy", "overpay"], "each in the order added");
+    assert_ne!(
+        property.id, "home",
+        "the new property gets an id of its own, not that of the home it shares a name with"
+    );
+    let shares: f64 = property.owners.iter().map(|(_, share)| share).sum();
+    assert!((shares - 1.0).abs() < 1e-9 && property.owners.len() > 1, "owned by everyone: {:?}", property.owners);
+}
+
+#[test]
+fn a_scaling_without_its_stream_is_not_added_and_the_screen_says_why() {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
+    let generation = shell.generation();
+    let mut scale = EffectDraft::new(NewEffect::ScaleStream);
+    scale.factor = Some(0.5);
+    let refused = add_effect(&mut model, &mut shell, scale);
+    assert!(refused.is_err(), "it is refused");
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+}
+
+/// The shell over the England sample with a shared event that scales Ellis's pay and buys a property with a loan,
+/// showing the event editor, in a window drawn for a few frames.
+fn window_of_kinds() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut model) = uk_shell()?;
+    let mut event = event("move", &[]);
+    let effects = json!([
+        { "ScaleStream": { "stream": "ellis-pay", "factor": 0.5 } },
+        { "BuyProperty": {
+            "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [[ELLIS, 1.0]],
+                "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+            "price": 200000.0, "costs": 5000.0, "from": null,
+            "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 100000.0, "annual_rate": 0.05,
+                "repayment": { "Term": { "ends": { "year": 2045, "month": 1 } } } },
+        } },
+    ]);
+    if let Some(slot) = event.get_mut("effects") {
+        *slot = effects;
+    }
+    model.command(events::ADD_EVENT, json!({ "household": UK, "scope": "household", "event": event }))?;
+    model.apply(Intent::Show(View::Events));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    Ok((dir, fixture, shell))
+}
+
+#[test]
+fn the_other_kinds_fields_have_names_of_their_own_and_the_keyboard_reaches_the_loan() {
+    let (_dir, mut window, _shell) = window_of_kinds().expect("the window opens");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
+    for name in ["Effect 1: Stream", "Effect 1: Multiplied by", "Effect 2: Price", "Effect 2: Loan name"] {
+        assert!(window.by_label(name).is_some(), "{name} is drawn");
+    }
+    assert!(window.by_label("This effect can't be changed on this screen yet.").is_none());
+    let reached = tab_to(&mut window, "Effect 2: Remove the loan");
+    assert!(focused_name(&window).starts_with("Effect 2: Remove the loan"), "Tab reaches it: {reached:?}");
+}
+
+/// A purchase of `name` with a loan of `name` and " loan", as a new effect's draft.
+fn purchase_of(name: &str) -> EffectDraft {
+    let mut purchase = EffectDraft::new(NewEffect::BuyProperty);
+    purchase.name = name.to_owned();
+    purchase.amount = Some(200_000.0);
+    purchase.costs = Some(5_000.0);
+    let mut loan = LoanDraft::new(format!("{name} loan"));
+    loan.amount = Some(100_000.0);
+    loan.rate = Some(0.05);
+    loan.ends = Some(Month { year: 2045, month: 1 });
+    purchase.loan = Some(loan);
+    purchase
+}
+
+#[test]
+fn a_purchase_takes_no_id_another_scenarios_own_event_already_plans() {
+    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+    let current = shell.scenario().map(str::to_owned).expect("a scenario");
+    let other = shell.scenarios().iter().find(|s| s.id != current).map(|s| s.id.clone()).expect("a second scenario");
+    // The other scenario's own event buys a "Flat", with a "Flat loan": ids `flat` and `flat-loan`.
+    let mut own = event("their-move", &[]);
+    let bought = json!([{ "BuyProperty": {
+        "property": { "id": "flat", "name": "Flat", "usage": "Other", "owners": [[ELLIS, 1.0]],
+            "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {} },
+        "price": 150000.0, "costs": 3000.0, "from": null,
+        "loan": { "id": "flat-loan", "name": "Flat loan", "amount": 50000.0, "annual_rate": 0.05,
+            "repayment": { "Term": { "ends": { "year": 2040, "month": 1 } } } },
+    } }]);
+    if let Some(slot) = own.get_mut("effects") {
+        *slot = bought;
+    }
+    let added = json!({ "household": UK, "scope": "scenario", "scenario": other, "event": own });
+    shell.command(events::ADD_EVENT, added).expect("the other scenario's own event is added");
+    model.refresh(&mut shell);
+
+    // In the current scenario, the shared event buys a "Flat" too.
+    add_effect(&mut model, &mut shell, purchase_of("Flat")).expect("the purchase is taken");
+    let effects = model.editable().map(|e| e.effects.clone()).unwrap_or_default();
+    let Some(EffectData::BuyProperty { property, loan: Some(loan), .. }) = effects.last() else {
+        panic!("the purchase, with its loan: {effects:?}");
+    };
+    assert_ne!(property.id, "flat", "the property's id is not the other scenario's");
+    assert_ne!(loan.id, "flat-loan", "nor the loan's");
+}
+
+#[test]
+fn a_shared_event_offers_only_the_streams_every_scenario_that_has_it_holds() {
+    let (_dir, mut shell, mut model) = with_event("fees", &[5_000.0]).expect("the event is shown");
+    model.refresh(&mut shell);
+    let mut household = model.reading().map(|r| r.household.clone()).expect("the household is read");
+    let anchors = Anchors::of(&model);
+    let all = anchors.for_shared(&household, Some("fees")).streams;
+    assert!(all.iter().any(|(id, _)| id == "ellis-pay"), "a stream every scenario has is offered: {all:?}");
+
+    // One scenario drops Ellis's pay: the stream is no longer offered for the shared event.
+    let last = household.scenarios.last_mut().expect("a second scenario");
+    last.streams.retain(|s| s.id != "ellis-pay");
+    let fewer = anchors.for_shared(&household, Some("fees")).streams;
+    assert!(!fewer.iter().any(|(id, _)| id == "ellis-pay") && fewer.len() < all.len(), "{fewer:?}");
+
+    // Unless that scenario switches the event off.
+    if let Some(last) = household.scenarios.last_mut() {
+        last.event_overrides.insert("fees".to_owned(), json!({ "enabled": false }));
+    }
+    let off = anchors.for_shared(&household, Some("fees")).streams;
+    assert!(off.iter().any(|(id, _)| id == "ellis-pay"), "a scenario without the event doesn't count: {off:?}");
+}
+
+#[test]
+fn two_purchases_pack_facts_have_names_of_their_own() -> Got<()> {
+    // A US household, whose pack has property facts, read through the operations as the editor reads them.
+    let dir = tempfile::tempdir()?;
+    let session = Session::new(Store::new(dir.path()));
+    let us = json!({
+        "id": "abroad", "name": "Ann's plan", "pack": "us", "region": "oh", "currency": "USD",
+        "as_of": { "year": 2026, "month": 1 },
+        "people": [{ "id": "ann", "name": "Ann", "birth": { "year": 1961, "month": 5, "day": 20 }, "pack": {} }],
+    });
+    call(&session, households::CREATE_HOUSEHOLD, us)?;
+    let kinds: Kinds = read(call(&session, edit::LIST_KINDS, json!({ "household": "abroad" }))?)?;
+    assert!(!kinds.property_fields.is_empty(), "the US pack has property facts");
+    let anchors = Anchors {
+        people: vec![("ann".to_owned(), "Ann".to_owned())],
+        property_fields: FieldSet { fields: kinds.property_fields },
+        ..Anchors::default()
+    };
+    let buy = |id: &str| {
+        json!({ "BuyProperty": {
+            "property": { "id": id, "name": id, "usage": "Other", "owners": [["ann", 1.0]],
+                "growth": "None", "pack": {} },
+            "price": 100000.0, "costs": 0.0, "from": null, "loan": null,
+        } })
+    };
+    let mut planned = event("move", &[]);
+    if let Some(slot) = planned.get_mut("effects") {
+        *slot = json!([buy("flat"), buy("cabin")]);
+    }
+    let planned: EventData = serde_json::from_value(planned)?;
+    let mut draft = EffectDraft::new(NewEffect::BuyProperty);
+    draft.name = "Barn".to_owned();
+    let mut state = EditorState::default();
+    let mut window = Fixture::new(move |ui| {
+        event_fields(ui, &planned, Some(&draft), "#move", &anchors, "USD", &mut state);
+    });
+    window.window(vec2(1280.0, 4000.0)).idle(3);
+    assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
 /// The shared event `id` as stored, read afresh.
 fn stored(shell: &Rc<RefCell<Shell>>, id: &str) -> Option<EventData> {
     let mut model = EventsModel::default();
@@ -283,7 +522,7 @@ fn a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
     let mut draft = model.new_effect().cloned().expect("the form opens with a draft").with_kind(NewEffect::Spending);
     draft.amount = Some(1_000.0);
     draft.rate_pending = true;
-    model.apply(&mut shell, EventsIntent::EditEffect(draft));
+    model.apply(&mut shell, EventsIntent::EditEffect(Box::new(draft)));
     let generation = shell.generation();
     model.apply(&mut shell, EventsIntent::AddEffect);
     assert_eq!(shell.generation(), generation, "nothing was sent");
@@ -300,6 +539,84 @@ fn a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
     model.apply(&mut shell, EventsIntent::Add);
     assert_eq!(shell.generation(), generation, "nothing was sent");
     assert!(model.problem().is_some() && model.new_event().is_some(), "the form stays open and says why");
+}
+
+#[test]
+fn a_purchase_with_a_fixed_rate_picked_but_not_typed_is_refused_not_added_rising_with_prices() {
+    let (_dir, mut shell, mut model) = with_event("move", &[]).expect("the event is shown");
+    let purchase = || {
+        let mut purchase = EffectDraft::new(NewEffect::BuyProperty);
+        purchase.name = "Flat".to_owned();
+        purchase.amount = Some(200_000.0);
+        purchase.costs = Some(5_000.0);
+        purchase.rate_pending = true;
+        purchase
+    };
+    let generation = shell.generation();
+    let refused = add_effect(&mut model, &mut shell, purchase());
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+    assert!(refused.is_err_and(|why| why.contains("yearly rate")), "the form says the rate is missing");
+
+    model.apply(&mut shell, EventsIntent::OpenAdd(EventScope::Household));
+    let mut draft = model.new_event().cloned().expect("a draft").with_effect(purchase());
+    draft.name = "Move".to_owned();
+    model.apply(&mut shell, EventsIntent::EditNew(draft));
+    model.apply(&mut shell, EventsIntent::Add);
+    assert_eq!(shell.generation(), generation, "nothing was sent");
+    assert!(
+        model.problem().is_some_and(|why| why.contains("yearly rate")) && model.new_event().is_some(),
+        "the form stays open and says why: {:?}",
+        model.problem()
+    );
+}
+
+/// Types `text` into the field named `name`, in place of what it holds, and leaves it with Tab.
+fn type_into(window: &mut Fixture, name: &str, text: &str) -> Got<()> {
+    let field = window.by_label(name).ok_or(format!("{name} is drawn"))?;
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Tab, Modifiers::NONE).idle(2);
+    Ok(())
+}
+
+/// Opens the new-effect form on the event shown in `window`, tall enough that each choice's list opens inside it.
+fn open_new_effect(window: &mut Fixture) -> Got<()> {
+    window.window(vec2(1280.0, 2400.0)).idle(4);
+    let add = window.by_label("Add an effect").ok_or("Add an effect is drawn")?;
+    window.click(&add).idle(4);
+    window.by_label("Add the effect").map(|_| ()).ok_or_else(|| "the form opens".into())
+}
+
+/// Presses "Add the effect": whether the shell's household changed, and whether the form says the rate is missing.
+fn press_add_effect(window: &mut Fixture, shell: &Rc<RefCell<Shell>>) -> Got<(bool, bool)> {
+    let generation = shell.borrow().model.generation();
+    let add = window.by_label("Add the effect").ok_or("Add the effect is drawn")?;
+    window.click(&add).idle(4);
+    Ok((shell.borrow().model.generation() != generation, window.by_label("Type the yearly rate.").is_some()))
+}
+
+#[test]
+fn a_fixed_rate_picked_in_the_form_but_not_typed_keeps_the_new_effect_from_being_added() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    open_new_effect(&mut window).expect("the form opens");
+    type_into(&mut window, "New effect: Amount each year", "1000").expect("the amount is typed");
+    pick(&mut window, "New effect: Rises", "By a fixed yearly rate").expect("the choice is picked");
+    let (changed, says) = press_add_effect(&mut window, &shell).expect("Add is pressed");
+    assert!(!changed, "nothing was added");
+    assert!(says, "the form says the rate is missing");
+}
+
+#[test]
+fn a_fixed_rate_picked_for_a_purchase_but_not_typed_keeps_it_from_being_added() {
+    let (_dir, mut window, shell) = window().expect("the window opens");
+    open_new_effect(&mut window).expect("the form opens");
+    pick(&mut window, "New effect: What it does", "Buys a property").expect("the kind is picked");
+    type_into(&mut window, "New effect: Property name", "Flat").expect("the name is typed");
+    type_into(&mut window, "New effect: Price", "200000").expect("the price is typed");
+    type_into(&mut window, "New effect: Buying costs", "5000").expect("the costs are typed");
+    pick(&mut window, "New effect: Rises", "By a fixed yearly rate").expect("the choice is picked");
+    let (changed, says) = press_add_effect(&mut window, &shell).expect("Add is pressed");
+    assert!(!changed, "nothing was added");
+    assert!(says, "the form says the rate is missing");
 }
 
 #[test]
