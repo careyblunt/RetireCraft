@@ -43,6 +43,7 @@ pub const ADVICE_GUARD: &str = "Results are projections of the user's own assump
 pub const PROJECTING: &[&str] = &[
     "project",
     "explain_year",
+    "explain_purchases",
     "monte_carlo",
     "backtest",
     "compare",
@@ -59,6 +60,7 @@ const READ_ONLY: &[&str] = &[
     "list_snapshots",
     "project",
     "explain_year",
+    "explain_purchases",
     "monte_carlo",
     "backtest",
     "compare",

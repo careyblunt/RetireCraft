@@ -407,6 +407,7 @@ pub fn backtest_cohort(
     projection.periods.truncate(covered);
     projection.warnings.retain(|w| w.period.is_none_or(|p| p < covered));
     projection.one_time.retain(|o| o.period < covered);
+    projection.annuity_purchases.retain(|a| a.period < covered);
     let market = cohort
         .iter()
         .take(covered)

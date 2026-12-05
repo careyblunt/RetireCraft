@@ -212,7 +212,7 @@ pub struct OverviewModel {
 }
 
 /// A month from `YYYY-MM`.
-fn month_of(text: &str) -> Option<Month> {
+pub(crate) fn month_of(text: &str) -> Option<Month> {
     let (year, month) = text.split_once('-')?;
     Some(Month { year: year.parse().ok()?, month: month.get(..2).unwrap_or(month).parse().ok()? })
 }
