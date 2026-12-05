@@ -1,5 +1,5 @@
-//! The projection group beyond `project` (docs/07 §9.2 "Projection"): `explain_year`, `monte_carlo`, `backtest`,
-//! `compare` and `sustainable_spending`. Each prepares the run as `project` does, from a snapshot of the household
+//! The projection group beyond `project` (docs/07 §9.2 "Projection"): `explain_year`, `explain_purchases`,
+//! `monte_carlo`, `backtest`, `compare` and `sustainable_spending`. Each prepares the run as `project` does, from a snapshot of the household
 //! taken once and released, so no session lock is held while a run goes on and an edit does not wait for it (§9.1).
 //! Each long one stops when its [`RunControl`] is cancelled and then returns `cancelled`, never a part of a result
 //! (rule 15).
@@ -33,6 +33,8 @@ use crate::warning::{OpWarning, with_warnings};
 
 /// `explain_year`.
 pub const EXPLAIN_YEAR: &str = "explain_year";
+/// `explain_purchases`.
+pub const EXPLAIN_PURCHASES: &str = "explain_purchases";
 /// `monte_carlo`.
 pub const MONTE_CARLO: &str = "monte_carlo";
 /// `backtest`.
@@ -307,6 +309,74 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
         "events_active": p.events_active,
         "pack_state": pack_state,
         "pack_state_real": false,
+        "figures": ctx.figures_out(),
+        "disclaimer": disclaimer(),
+    });
+    Ok(with_warnings(result, warnings))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// explain_purchases
+// ---------------------------------------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PurchasesArgs {
+    household: String,
+    #[serde(default)]
+    scenario: Option<String>,
+}
+
+/// `explain_purchases`: what each annuity purchase did on the deterministic path (§7.11, #203), as the projection
+/// recorded it. A purchase the pack refused, or whose amount came to nothing, has no row; its warning is in
+/// `warnings`. Amounts are nominal: a purchase is made in the money of its month.
+pub fn explain_purchases(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
+    let PurchasesArgs { household, scenario } = parse(args)?;
+    cancelled_before(control)?;
+    let snapshot = Snapshot::take(session, &household)?;
+    let scenario = match scenario {
+        Some(id) => id,
+        None => snapshot
+            .household
+            .scenarios
+            .first()
+            .map(|s| s.id.clone())
+            .ok_or_else(|| crate::scenarios::no_scenario(&snapshot.household, ""))?,
+    };
+    let ctx = snapshot.ctx(&scenario)?;
+    let projection = ctx.deterministic();
+    cancelled_before(control)?;
+    let digits = ctx.digits;
+    let purchases = projection
+        .annuity_purchases
+        .iter()
+        .map(|a| {
+            let tax_year = projection.periods.get(a.period).map_or(a.month.year, |p| p.tax_year);
+            let amount = |v: f64| Ok::<f64, OpError>(round(finite(v, At::TaxYear(tax_year))?, digits));
+            Ok(json!({
+                "event": a.index,
+                "account": a.account,
+                "month": a.month.to_string(),
+                "tax_year": {"tax_year": tax_year, "label": ctx.label(tax_year)},
+                "pot_before": amount(a.pot_before)?,
+                "used": amount(a.premium + a.tax_free_cash)?,
+                "premium": amount(a.premium)?,
+                "tax_free_cash": amount(a.tax_free_cash)?,
+                "pot_after": amount(a.pot_after)?,
+                "income_per_year": amount(a.annual_income)?,
+                "money": "nominal",
+            }))
+        })
+        .collect::<Result<Vec<_>, OpError>>()?;
+    let mut warnings: Vec<OpWarning> = ctx.figs.warnings.iter().map(OpWarning::from).collect();
+    warnings.extend(projection.warnings.iter().map(OpWarning::from));
+    let result = json!({
+        "household": ctx.household_id,
+        "scenario": {"id": scenario, "name": ctx.scenario_name},
+        "currency": ctx.prepared.currency.code(),
+        "real": false,
+        "method": Method::Deterministic,
+        "purchases": purchases,
         "figures": ctx.figures_out(),
         "disclaimer": disclaimer(),
     });
@@ -848,6 +918,16 @@ pub fn explain_year_schema() -> Value {
             "real": {"type": "boolean", "description": "Amounts in today's money (true) or nominal (false); the scenario's own setting when left out."},
         }),
     )
+}
+
+/// The schema of `explain_purchases`.
+pub fn explain_purchases_schema() -> Value {
+    let mut properties = base_properties();
+    properties.insert(
+        "scenario".to_owned(),
+        json!({"type": "string", "description": "The scenario's id; the household's first scenario when left out."}),
+    );
+    json!({"type": "object", "additionalProperties": false, "required": ["household"], "properties": properties})
 }
 
 /// The schema of `monte_carlo`.

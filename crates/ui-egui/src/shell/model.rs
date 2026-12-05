@@ -17,6 +17,7 @@ use crate::screens::cash_flow::CashFlowRun;
 use crate::screens::common::read_household;
 use crate::screens::compare::{CompareAsk, CompareRun};
 use crate::screens::data::{PackListsOf, TargetsResult, args};
+use crate::screens::income_run::PurchasesRun;
 use crate::screens::spending_run::{Settings as SpendingSettings, SpendingRun};
 use crate::sentences::Context;
 use crate::uncertainty::UncertaintyScreen;
@@ -288,6 +289,16 @@ struct CachedSpending {
     seen: u64,
 }
 
+/// The Income screen's run of `explain_purchases`, cached as the Cash flow run is.
+struct CachedPurchases {
+    household: String,
+    scenario: String,
+    generation: u64,
+    /// Whether it reads a what-if copy.
+    what_if: bool,
+    run: PurchasesRun,
+}
+
 /// What the status bar shows (docs/07 §11.1), in words.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -333,6 +344,8 @@ pub struct ShellModel {
     compare: Option<CachedCompare>,
     /// The Spending screen's run, made when Spending is first shown.
     spending: Option<CachedSpending>,
+    /// The Income screen's run of what each annuity purchase did, made when it is first asked for.
+    purchases: Option<CachedPurchases>,
     /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across the
     /// scenarios of one household, reset when a household is opened, and never saved.
     spending_settings: SpendingSettings,
@@ -412,6 +425,7 @@ impl ShellModel {
             cash_flow: None,
             compare: None,
             spending: None,
+            purchases: None,
             spending_settings: SpendingSettings::default(),
         }
     }
@@ -772,6 +786,59 @@ impl ShellModel {
         self.cash_flow.as_mut().map(|c| &mut c.run)
     }
 
+    /// The Income screen's run of `explain_purchases` for the current scenario, made, or run again, as
+    /// [`ShellModel::cash_flow`] makes its run. In the what-if mode it reads a copy of the household with the held edits
+    /// applied. `None` with no household or scenario.
+    pub fn purchases(&mut self) -> Option<&mut PurchasesRun> {
+        let (household, scenario) = (self.household()?.to_owned(), self.scenario.clone()?);
+        let (generation, what_if) = (self.generation, self.what_if());
+        let same = self.purchases.as_ref().is_some_and(|c| c.household == household && c.scenario == scenario);
+        let stale = !same || self.purchases.as_ref().is_some_and(|c| c.generation != generation);
+        if stale {
+            let reading = read_household(self);
+            match &mut self.purchases {
+                Some(c) if same => {
+                    c.what_if = what_if;
+                    c.generation = generation;
+                    c.run.rerun(reading);
+                }
+                cached => {
+                    if let Some(old) = cached {
+                        old.run.cancel();
+                    }
+                    let run = PurchasesRun::new(reading, household.clone(), scenario.clone());
+                    *cached = Some(CachedPurchases { household, scenario, generation, what_if, run });
+                }
+            }
+        }
+        self.purchases.as_mut().map(|c| &mut c.run)
+    }
+
+    /// The purchases' run as it stands, without starting one; `None` when it is of another household or scenario, or of
+    /// an earlier state of the household.
+    pub fn purchases_run(&self) -> Option<&PurchasesRun> {
+        let (household, scenario) = (self.household()?, self.scenario.as_deref()?);
+        self.purchases
+            .as_ref()
+            .filter(|c| c.household == household && c.scenario == scenario && c.generation == self.generation)
+            .map(|c| &c.run)
+    }
+
+    /// Takes a purchases run that has finished, whatever view is shown, and its announcement. A run started before a
+    /// change of the household, the edits or the mode is dropped unseen and unsaid; the screen asks again when next
+    /// shown. Its warnings are the deterministic projection's, which the projection's own run puts in the store.
+    fn poll_purchases(&mut self) {
+        let Some(cached) = &mut self.purchases else { return };
+        if cached.generation != self.generation {
+            cached.run.discard();
+            return;
+        }
+        cached.run.poll_job();
+        if let Some(text) = cached.run.take_announcement() {
+            self.announcements.push(text);
+        }
+    }
+
     /// The comparison of `ask` for the open household, made, or run again, as [`ShellModel::cash_flow`] makes its run: a
     /// change since the last run, or another ask, runs it again, keeping the last result shown until the new one lands.
     /// In the what-if mode it reads a copy of the household with the held edits applied. `None` with no household open,
@@ -1037,6 +1104,7 @@ impl ShellModel {
         self.poll_cash_flow();
         self.poll_spending();
         self.poll_compare();
+        self.poll_purchases();
         let commits = self.cached.as_mut().map(|c| c.screen.take_commits()).unwrap_or_default();
         for (op, args) in commits {
             // A refusal is toasted by `command` itself; the form shows the values in force again.
@@ -1143,7 +1211,8 @@ impl ShellModel {
             .or_else(|| self.uncertainty.as_ref().and_then(|c| c.screen.progress()))
             .or_else(|| self.cash_flow.as_ref().and_then(|c| c.run.progress()))
             .or_else(|| self.spending.as_ref().and_then(|c| c.run.progress()).map(|p| (p.done, p.total)))
-            .or_else(|| self.compare.as_ref().and_then(|c| c.run.progress()));
+            .or_else(|| self.compare.as_ref().and_then(|c| c.run.progress()))
+            .or_else(|| self.purchases.as_ref().and_then(|c| c.run.progress()));
         Status { household: Some(household), balances, figures, run_mode, progress, hint }
     }
 
@@ -1326,6 +1395,12 @@ impl ShellModel {
                     cached.run.cancel();
                     stopped.push(cached.run.landed().is_some());
                 }
+                if let Some(cached) = &mut self.purchases
+                    && cached.run.working()
+                {
+                    cached.run.cancel();
+                    stopped.push(cached.run.landed().is_some());
+                }
                 if !stopped.is_empty() {
                     let text = if stopped.iter().all(|shown| *shown) {
                         tr("The run was cancelled. The last result stays shown.")
@@ -1461,12 +1536,16 @@ impl ShellModel {
         if let Some(old) = &mut self.compare {
             old.run.cancel();
         }
+        if let Some(old) = &mut self.purchases {
+            old.run.cancel();
+        }
         self.session = session;
         self.cached = None;
         self.uncertainty = None;
         self.cash_flow = None;
         self.compare = None;
         self.spending = None;
+        self.purchases = None;
         // A household opened starts from the default share and scope, not the last household's.
         self.spending_settings = SpendingSettings::default();
         self.warnings.clear();
@@ -1636,6 +1715,11 @@ impl ShellModel {
         }
         if self.compare.as_ref().is_some_and(|c| c.what_if)
             && let Some(mut old) = self.compare.take()
+        {
+            old.run.cancel();
+        }
+        if self.purchases.as_ref().is_some_and(|c| c.what_if)
+            && let Some(mut old) = self.purchases.take()
         {
             old.run.cancel();
         }

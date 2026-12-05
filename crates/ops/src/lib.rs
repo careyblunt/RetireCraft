@@ -121,6 +121,12 @@ pub const OPERATIONS: &[Op] = &[
         run: analysis::explain_year,
     },
     Op {
+        name: analysis::EXPLAIN_PURCHASES,
+        description: "Explain each annuity purchase of a scenario on the deterministic path: the month, the pension pot before it, the amount used (the premium and any tax-free cash), the pot after it and the income per year it buys, all in nominal money. A purchase that is refused, or whose amount comes to nothing, has no row and is named in the warnings. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        schema: analysis::explain_purchases_schema,
+        run: analysis::explain_purchases,
+    },
+    Op {
         name: analysis::MONTE_CARLO,
         description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year, and what the failed paths had in common. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::monte_carlo_schema,

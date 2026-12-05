@@ -119,6 +119,31 @@ pub struct OneTimeInfo {
     pub amount: f64,
 }
 
+/// An annuity purchase as it was made (§7.11, #203). Amounts are nominal. A purchase that is
+/// refused, or whose amount comes to nothing, has none: its warning says what happened.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct AnnuityPurchaseInfo {
+    /// Its position in `Plan::annuities`.
+    pub index: usize,
+    /// The account the money comes from.
+    pub account: AccountId,
+    /// The month it is bought in.
+    pub month: YearMonth,
+    /// The period it is bought in.
+    pub period: usize,
+    /// The account's balance just before the purchase.
+    pub pot_before: f64,
+    /// What buys the annuity.
+    pub premium: f64,
+    /// The tax-free cash taken with it.
+    pub tax_free_cash: f64,
+    /// The account's balance just after the purchase.
+    pub pot_after: f64,
+    /// The owner's income in the first year, `premium × rate`; a survivor's or a guarantee's
+    /// stream is not in it.
+    pub annual_income: f64,
+}
+
 /// A whole run of one scenario on one path (§7.3).
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Projection {
@@ -138,6 +163,8 @@ pub struct Projection {
     pub streams: Vec<StreamInfo>,
     /// One-time contributions.
     pub one_time: Vec<OneTimeInfo>,
+    /// Annuity purchases made, in the order they were made.
+    pub annuity_purchases: Vec<AnnuityPurchaseInfo>,
 }
 
 impl Projection {

@@ -14,6 +14,7 @@ pub mod fields;
 pub mod home_debts;
 pub mod home_debts_view;
 pub mod income;
+pub mod income_run;
 pub mod income_view;
 pub mod scenarios;
 pub mod scenarios_view;

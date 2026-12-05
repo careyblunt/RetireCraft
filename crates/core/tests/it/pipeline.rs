@@ -1495,6 +1495,45 @@ fn hostile_annuity_values_are_refused_without_a_panic() {
     }
 }
 
+/// Each purchase the run makes is recorded, and its pot after is its pot before less what it used:
+/// the premium and the tax-free cash taken with it (#203). A purchase used something buys income.
+#[test]
+fn a_recorded_purchase_takes_what_it_used_from_its_pot_and_buys_income() {
+    for (premium, cash) in [(1.0, 0.0), (0.75, 0.25)] {
+        for amount in [AnnuityAmount::Share(1.0), AnnuityAmount::Share(0.4), AnnuityAmount::Fixed(30_000.0)] {
+            let label = format!("premium {premium}, cash {cash}, amount {amount:?}");
+            let plan = annuity_plan(amount);
+            let projection = run(&annuities_from_pretax(premium, cash), &plan).expect("the plan runs");
+            assert_eq!(projection.annuity_purchases.len(), plan.annuities.len(), "{label}: one row per purchase");
+            for a in &projection.annuity_purchases {
+                let used = a.premium + a.tax_free_cash;
+                assert!(used > 0.0, "{label}: {a:?}");
+                assert!((a.pot_before - used - a.pot_after).abs() < 1e-6, "{label}: {a:?}");
+                assert!(a.pot_after < a.pot_before, "{label}: {a:?}");
+                assert!(a.annual_income > 0.0, "{label}: {a:?}");
+                assert!(a.tax_free_cash <= used, "{label}: {a:?}");
+            }
+        }
+    }
+}
+
+/// A purchase that is refused, or whose amount comes to nothing, is not recorded; its warning or
+/// its silence says so (#203).
+#[test]
+fn a_refused_or_empty_purchase_is_not_recorded() {
+    // No knobs: the ledger allows no annuity source, so the pension can't buy one.
+    let refused = run(&with_knobs(Knobs::default()), &annuity_plan(AnnuityAmount::Share(1.0))).expect("the plan runs");
+    assert!(codes(&refused).contains(&"annuity_source_not_allowed"), "{:?}", codes(&refused));
+    assert!(refused.annuity_purchases.is_empty(), "{:?}", refused.annuity_purchases);
+
+    let empty = run(&annuities_from_pretax(1.0, 0.0), &annuity_plan(AnnuityAmount::Fixed(0.0))).expect("the plan runs");
+    assert!(empty.annuity_purchases.is_empty(), "{:?}", empty.annuity_purchases);
+
+    let hostile =
+        run(&annuities_from_pretax(f64::NAN, 0.0), &annuity_plan(AnnuityAmount::Share(1.0))).expect("the plan runs");
+    assert!(hostile.annuity_purchases.is_empty(), "{:?}", hostile.annuity_purchases);
+}
+
 fn cash_and(plan: &mut Plan) {
     plan.accounts.push(account("cash", "a", CASH, 100_000.0, None, AllocationRef::FixedRate(0.0)));
 }
