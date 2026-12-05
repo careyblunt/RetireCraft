@@ -25,5 +25,17 @@ retirecraft-ops = { workspace = true, features = ["flat"] }
 retirecraft-ui.workspace = true
 serde.workspace = true
 
+# The desktop window hands the accessibility tree egui builds each frame to the screen reader (#319). craft-ui-shell takes
+# eframe without its `accesskit` feature; naming eframe here with it turns it on for the shell's eframe, as Cargo unifies
+# features, so eframe builds the platform adapter (`accesskit_winit`, with AccessKit's Windows or macOS adapter). It is
+# for the desktop window only: the CLI does not depend on eframe. Windows and macOS only for now: on Linux
+# `accesskit_winit`'s default features, which the egui fork keeps, turn on winit's Wayland backend and with it
+# `wayland-protocols-plasma`, whose bundled protocol files are partly LGPL-2.1-or-later (docs/gaps.d/319-linux-at-spi.md).
+# egui-winit is named only for the `use` in `src/main.rs` that fails to compile if the feature is off; the lock test in
+# `tests/it/accessibility.rs` checks the same.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+eframe = { workspace = true, features = ["accesskit"] }
+egui-winit.workspace = true
+
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
