@@ -11,7 +11,7 @@
 use super::data::{
     Boundary, ChangeRow, EventEdge, HouseholdData, HouseholdResult, OfHousehold, WarningItem, Who, args,
 };
-use crate::format::month_text;
+use crate::format::{month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::{Context, Raised, sentence};
 use crate::shell::model::{HeldEdit, edit_key};
@@ -452,10 +452,7 @@ pub fn owners_text(owners: &[(String, f64)], people: &BTreeMap<String, String>) 
         [(one, _)] => name(one),
         many => many
             .iter()
-            .map(|(id, share)| {
-                let percent = (share * 100.0).round().to_string();
-                trf("{person} ({share}%)", &[("person", &name(id)), ("share", &percent)])
-            })
+            .map(|(id, share)| trf("{person} ({share})", &[("person", &name(id)), ("share", &rate_trimmed(*share, 0))]))
             .collect::<Vec<_>>()
             .join(", "),
     }

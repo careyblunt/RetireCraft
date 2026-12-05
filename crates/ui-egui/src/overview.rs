@@ -9,7 +9,7 @@
 //! Everything here describes outcomes in numbers. Nothing ranks, recommends or says what to do (R17, §15.1).
 
 use crate::chart::{TableData, TableOptions, table, table_toggle};
-use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate};
+use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate, rate_trimmed};
 use crate::i18n::{tr, trf, trn};
 use crate::screens::data::{
     Allocation, Assumptions, Birth, Correlation, DeterministicRate, HouseholdData, HouseholdResult, PersonRow, Shape,
@@ -488,7 +488,7 @@ pub fn show_gauge(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
         move |cx: &ContentPainterCx<'_>, rect| {
             let style = ChartStyle::from_tokens(cx.style_cx().tokens);
             let tiers = [Tier { label, from: 0.0, to: 100.0 }];
-            let axis = |v: f64| trf("{n}%", &[("n", &format!("{v:.0}"))]);
+            let axis = |v: f64| rate_trimmed(v / 100.0, 0);
             BandBar::new(&tiers, share).paint(&cx.painter, rect, &style, &axis, None);
         },
     )

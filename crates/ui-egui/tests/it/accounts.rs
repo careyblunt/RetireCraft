@@ -1,6 +1,7 @@
 //! The Accounts screen: its view model run headless over a UK household built through ops (docs/07 §11.7 C11), the
 //! typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
+use crate::RegionGuard;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -414,5 +415,31 @@ fn a_warning_that_went_away_and_came_back_is_announced_again() -> Got<()> {
     add(&mut model, &mut shell, "Second pot", 500.0)?;
     let said = model.take_said();
     assert_eq!(warned(&said), 1, "the warning is announced again: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_share_of_earnings_is_written_with_the_regions_decimal_separator() -> Got<()> {
+    set_lang(craft::i18n::Lang::EN);
+    let mut household = uk_household()?;
+    for scenario in household["scenarios"].as_array_mut().ok_or("the sample has scenarios")? {
+        let Some(policy) = scenario["accounts"].get_mut("ellis-dc") else { continue };
+        policy["contributions"][0]["rule"]["PercentOfEarnings"]["percent"] = json!(0.055);
+        policy["employer"]["fixed_percent"] = json!(0.045);
+    }
+    let dir = tempfile::tempdir()?;
+    Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    shell.apply(Intent::Open(Source::Stored(UK.to_owned())));
+    let model = screen(&shell);
+
+    let _region = RegionGuard::set("de-DE");
+    let (_, lines) = model.contributions(&shell, "ellis-dc").ok_or("the scenario has contributions")?;
+    let texts: Vec<&str> = lines.iter().map(|l| l.what.as_str()).collect();
+    for share in ["5,5", "4,5"] {
+        assert!(texts.iter().any(|t| t.contains(share)), "{share} is written with a comma: {texts:?}");
+    }
+    assert!(texts.iter().all(|t| !t.contains("5.5") && !t.contains("4.5")), "and never with a point: {texts:?}");
     Ok(())
 }
