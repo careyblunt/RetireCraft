@@ -1872,7 +1872,7 @@ fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size
     }
 }
 
-// The rail's rows at 13 pt in rows about 32 px high, as FigCraft has them (#397, craft-libs CL-23).
+// The rail's rows at 13 pt in rows about 32 px high, as FigCraft has them (#397, craft-libs CL-24).
 
 /// Each rail row as painted in `mode` and the `density` size set, with Income open and the window's accent from
 /// [`SEED`]: its name, its rect, and the text painted in it; with what the window painted, and its tokens.
@@ -1910,7 +1910,7 @@ fn painted_rail(mode: Mode, density: Size) -> (Vec<PaintedRow>, Vec<Shape>, UiTo
 }
 
 #[test]
-fn rail_rows_name_their_screens_at_the_title_size_in_regular_weight_in_rows_a_rail_button_high() {
+fn rail_rows_name_their_screens_at_the_title_size_in_regular_weight_in_32_px_rows() {
     for density in [Size::Compact, Size::Comfortable] {
         for mode in [Mode::Light, Mode::Dark] {
             let (rows, shapes, tokens) = painted_rail(mode, density);
@@ -1921,12 +1921,12 @@ fn rail_rows_name_their_screens_at_the_title_size_in_regular_weight_in_rows_a_ra
             }
             let type_size = &tokens.typography;
             for (name, rect, texts) in &rows {
-                // A row stands a rail button high (`size.rail.button`), not the side menu's padded 40 px.
+                // A row stands 32 px high in the compact set (`size.bar.tab_large`), not the side menu's padded 40 px.
                 assert!(
-                    (rect.height() - tokens.size.rail.button).abs() < 0.5,
-                    "{at}: {name} is {} high, a rail button is {}",
+                    (rect.height() - tokens.size.bar.tab_large).abs() < 0.5,
+                    "{at}: {name} is {} high, a large bar tab is {}",
                     rect.height(),
-                    tokens.size.rail.button
+                    tokens.size.bar.tab_large
                 );
                 let Some(label) = texts.iter().find(|text| text.galley.text() == name.as_str()) else {
                     panic!("{at}: {name} is painted in its row: {texts:?}");

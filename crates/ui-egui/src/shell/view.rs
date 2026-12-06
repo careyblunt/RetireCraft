@@ -1011,7 +1011,7 @@ pub fn rail_tone(seed: Rgba, mode: Mode) -> Rgba {
 }
 
 /// A row of the rail: a destination's name and icon, `selected` while its screen is open and `enabled` as given. The
-/// row is a craft-ui button that the app paints the face of (craft-libs CL-23).
+/// row is a craft-ui button that the app paints the face of (craft-libs CL-24).
 struct RailRow {
     /// The name, shown and given to the button as its accessible name.
     label: String,
@@ -1057,13 +1057,13 @@ const RAIL_SHOWN_ALPHA: u8 = 46;
 /// A disabled row's name and icon: the ink at a little under half.
 const RAIL_DISABLED_ALPHA: u8 = 110;
 
-/// Shows a rail row: a line `size.rail.button` high, filled by the row's button, with its face painted over it. `None`
+/// Shows a rail row: a line `size.bar.tab_large` high, filled by the row's button, with its face painted over it. `None`
 /// where the row did not show in this pass.
 ///
-/// craft-libs CL-23: craft-ui's side-menu row sets its name in the large body role (`TypeRole::BodyLarge`, 15 pt in the
+/// craft-libs CL-24: craft-ui's side-menu row sets its name in the large body role (`TypeRole::BodyLarge`, 15 pt in the
 /// compact size set) and pads it `space.pad.segment` above and below, so it stands 40 px high, and neither can be set.
 /// The rail's rows are 13 pt in about 32 px, as FigCraft has them (#397): the name in `typography.title`'s size at
-/// regular weight, the row `size.rail.button` high. So the button is a plain one with no label or icon painted, and
+/// regular weight, the row `size.bar.tab_large` high. So the button is a plain one with no label or icon painted, and
 /// this paints the side-menu row's face on it as craft-ui does: the icon (`size.icon.lg`) at `space.pad.roomy` from the
 /// reading start, the name a section gap after it, the chord after the name, in the rail's ink, dimmed while disabled;
 /// the band under the pointer, of a press and of the open row; and, craft-libs CL-16, the light tone of the accent
@@ -1073,7 +1073,9 @@ const RAIL_DISABLED_ALPHA: u8 = 110;
 /// [`rail_row_look`].
 // The tone assumes standard contrast: gate it on the contrast if a high-contrast setting is ever wired (CL-16).
 fn show_rail_row(ui: &mut Ui, row: &RailRow) -> Option<ButtonOutput> {
-    let height = Env::of(ui).tokens.size.rail.button;
+    // A bar's large tab is the theme's 32 px control height (38 px comfortable), the height of FigCraft's rows; the
+    // rail and list row tokens are 30 px or less.
+    let height = Env::of(ui).tokens.size.bar.tab_large;
     let mut shown = None;
     Row::new().fill_width().least_height(height).show(ui, |ui, _| {
         // A place in the paint order before the row's own shapes, filled once the row's rect is known.
@@ -1167,7 +1169,7 @@ fn paint_rail_row(ui: &Ui, row: &RailRow, out: &ButtonOutput, behind: craft::egu
 /// The variant of a rail row: a ghost with the control's small corners (`radius.control`), so the focus ring is a
 /// rounded rectangle, not a pill (#386), and with no fill or edge in any state, as [`show_rail_row`] paints the row's
 /// plates.
-// craft-libs CL-16: the ghost's corners are the button's, a pill in the suite's size sets. craft-libs CL-23: the row's
+// craft-libs CL-16: the ghost's corners are the button's, a pill in the suite's size sets. craft-libs CL-24: the row's
 // plates are painted by the app. Undo: show the rows as `Variant::GHOST` once craft-ui's side-menu look has small
 // corners and its row takes the app's type role and height.
 const RAIL_ROW: Variant =
