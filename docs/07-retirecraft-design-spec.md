@@ -1334,7 +1334,7 @@ Every M3 screen follows these conventions, and a screen brief cites them by numb
 - **Real or nominal:** every amount on screen carries which it is, in the chart axis or the column header. The status bar shows the run's mode (§11.1).
 
 #### C7. Theme and layout (AGENTS rule 14)
-- **Colours, sizes, spacing and fonts come only from craft-theme tokens.** No `Color32::from_rgb` in screens (unlike CashCraft's `pal()`). A test greps `ui-egui` and `charts` for colour literals.
+- **Colours, sizes, spacing and fonts come only from craft-theme tokens.** No `Color32::from_rgb` in screens (unlike CashCraft's `pal()`). `cargo xtask colours`, run by `cargo xtask ci`, scans `crates/ui-egui/src` and `crates/charts/src` for colour literals: constructors of egui's or craft-theme's colour types with a literal channel, `from_black_alpha` and `from_white_alpha`, named colour constants other than `TRANSPARENT`, tuple or struct forms with literal channels, and hex colour strings. Colours derived from a token pass, and so does transparent (all zero with a zero alpha given). Reviewed exceptions are listed with a reason and a count in `xtask/src/colours.rs`. Sizes are not scanned yet (#328).
 - **The shell is the craft-ui shell** wherever it provides the parts §11.1 lists; a part it lacks is added in RetireCraft (or offered to craft-libs), not copied from another app.
 - **Screens fit 1280×720 without horizontal scroll.** Tables scroll vertically within the screen.
 
