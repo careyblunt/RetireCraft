@@ -4,7 +4,9 @@
 
 use craft::behavior::IconId;
 use craft::egui::Ui;
-use craft::theme::{CustomVariant, RadiusStep, Tokens, Variant, VariantLook};
+use craft::theme::{
+    Contrast, CustomVariant, RadiusStep, Tokens, Variant, VariantLook, contrast_ratio, non_text_contrast_min,
+};
 use craft::ui::buttons::button::ButtonStyleKey;
 use craft::ui::buttons::{Button, ControlPlace, FILLED};
 use craft::ui::contract::Props as _;
@@ -68,18 +70,27 @@ pub fn icon_button<'a>(label: impl Into<Label>, icon: IconId) -> Button<'a> {
 /// The flat variant, for a button outside the content (the warnings panel, the status bar) that stays flat.
 pub const GHOST: Variant = Variant::GHOST;
 
-/// The variant of a push button in the content (#387): craft-ui's filled neutral tile (`surface.control`, no edge at
-/// rest, the pointer's and the press's fills by state) with the control's small corners (`radius.control`), not a pill,
-/// so the content's buttons are rounded rectangles as the rail's rows are (#386).
+/// The variant of a push button in the content (#387), with the control's small corners (`radius.control`), not a pill,
+/// so the content's buttons are rounded rectangles as the rail's rows are (#386). Where the focus ring reads on the
+/// filled tile it is craft-ui's filled neutral tile (`surface.control`, no edge at rest, the pointer's and the press's
+/// fills by state): light grey on the content's surface. Where it doesn't, as in dark mode, the button is flat (the
+/// ghost face), so its ring lies on the surface.
 // craft-libs CL-22: craft-ui's filled push button (`PushButtonLook::Filled`) takes `radius.button`, a pill in the
 // suite's size sets, and offers no corners of its own. It shares #386's `CustomVariant` approach. Undo: show content
 // buttons as craft-ui's filled push button once it can have small corners, and delete `content_look`.
 pub const CONTENT: Variant =
     Variant::Custom(CustomVariant::new::<ButtonStyleKey>("retirecraft.content-button", content_look));
 
-/// The look of [`CONTENT`]: craft-ui's filled neutral look with control corners.
+/// The look of [`CONTENT`] in `tokens`: craft-ui's filled neutral look where the focus ring (`line.focus`) reaches the
+/// non-text minimum on its fill (`surface.control`), else the ghost's; with control corners either way.
+// craft-libs CL-17: craft-ui draws a button's focus ring on its edge, inside the fill, and craft-theme doesn't check
+// `line.focus` against `surface.control`. In dark mode the ring is 2.83:1 on the filled tile, so the lead ruled dark
+// content buttons flat until it reaches 3:1 there (#387). Undo: always use `FILLED`'s look.
 fn content_look(tokens: &Tokens) -> VariantLook {
-    FILLED.resolve(tokens).radius(RadiusStep::Control)
+    let colour = &tokens.color;
+    let ring = contrast_ratio(colour.line.focus, colour.surface.control);
+    let base = if ring >= non_text_contrast_min(Contrast::Standard) { FILLED } else { Variant::GHOST };
+    base.resolve(tokens).radius(RadiusStep::Control)
 }
 
 /// Runs `body` with craft-ui's flat look for the buttons and toggles in it. craft-ui gives a labelled toggle button no

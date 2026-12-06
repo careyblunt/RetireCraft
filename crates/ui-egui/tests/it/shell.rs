@@ -1835,9 +1835,9 @@ fn largest(fixture: &Fixture, name: &str, role: AccessRole) -> Option<Rect> {
 }
 
 #[test]
-fn the_rail_and_the_content_share_one_surface_and_a_content_button_is_filled_apart_from_it_in_light_and_dark_with_small_corners()
- {
-    for (mode, density) in [(Mode::Light, Size::Compact), (Mode::Dark, Size::Comfortable)] {
+fn the_rail_and_the_content_share_one_surface_and_content_buttons_are_small_cornered_tiles_in_light_and_flat_in_dark() {
+    for (mode, density) in [(Mode::Light, Size::Compact), (Mode::Light, Size::Comfortable), (Mode::Dark, Size::Compact)]
+    {
         let mut model = with_sample();
         model.apply(Intent::Show(View::Start));
         let shell = Rc::new(RefCell::new(Shell::new(model)));
@@ -1870,6 +1870,14 @@ fn the_rail_and_the_content_share_one_surface_and_a_content_button_is_filled_apa
             rail.to_hex(),
             content.to_hex()
         );
+        if mode == Mode::Dark {
+            // Flat in dark (the lead, #387): the focus ring lies on the surface, where it reads, not on a grey tile.
+            assert_eq!(button, content, "{mode:?}: the button {} is flat on the surface", button.to_hex());
+            let focus = Env::of_root(window.ctx()).tokens.color.line.focus;
+            let ring = contrast_ratio(focus, content);
+            assert!(ring >= 3.0, "{mode:?}: the focus ring is {ring:.2}:1 on the surface {}", content.to_hex());
+            continue;
+        }
         // A rounded rectangle, as the rail's rows are, not a pill (#346, #386): the fill in the button's rect.
         let round = shapes.iter().find_map(|shape| match shape {
             Shape::Rect(rect)

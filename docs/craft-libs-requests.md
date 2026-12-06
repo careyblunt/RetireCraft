@@ -35,12 +35,12 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-14 | craft-ui `ui-shell`: `AppShell` | A focus-order setting (#151, held by the lead) | The shell runs its own F6 cycle | Medium |
 | CL-15 | craft-ui `ui-shell` | Take eframe with its `accesskit` feature | The app turns it on by feature unification | Low |
 | CL-16 | craft-ui side menu; craft-theme | A selected row drawn in a light tone of the accent | The app paints a ramp step of the seed behind the selected rail row (`show_rail_row`, #375) | Medium |
-| CL-17 | craft-theme: contrast `RULES` | Check the accent against the hover (control) fill, and the selected fill where it can | None | Accessibility gap |
+| CL-17 | craft-theme: contrast `RULES`; craft-ui focus ring | Check the accent against the hover (control) fill, and the selected fill where it can; a ring that reaches 3:1 on a filled button | Dark-mode content buttons stay flat (`content_look`, #387); otherwise none | Accessibility gap |
 | CL-18 | craft-theme: `accent.soft` | A light-mode tint that shows on the panel | None | Visible gap |
 | CL-19 | craft-ui `Env` | Read the resolved accent seed, or the accent ramp | The app sets the seed a second time, as the app value `AccentSeed` | Low |
 | CL-20 | craft-theme / craft-ui: wells | A text field filled with `surface.control`, light grey on a white page | None; fields stay white wells | Visible gap |
 | CL-21 | craft-ui `ui-shell`: `AppShell` | Choose the body's and the slots' surface, and turn a slot's rule off | The content is shown in a chrome-surface `Stack` that fills the body (`one_surface`, #387) | Low |
-| CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom filled variant with control corners (`flat::CONTENT`, #387) | Low |
+| CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom variant with control corners, filled in light and flat in dark (`flat::CONTENT`, #387) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -245,7 +245,9 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   1. Add `state.hover` to the fills that `accent.text`, `accent.solid` and `line.focus` are checked against. It covers `surface.control` too.
   2. Separately, check them against `state.selected` where that can be done. craft-theme leaves the selected fills out on purpose (the comment on `MARK_BGS`): no single colour reaches the minimum on both a light panel and Classic's dark selection fill. So this may need a per-theme rule, or a separate on-selected accent token.
 - **Workaround:** none.
-- **Since #387** every push button in the content is filled with `surface.control` (CL-22), so this shortfall shows at rest, not only under the pointer. In dark mode the focus ring (`line.focus`, #ce9bff) is 2.83:1 on a filled button's fill (#626262), short of 3:1. craft-ui draws a button's ring on its edge (`StyleCx::focus_look`, offset 0), and neither a custom variant nor the app can set `FocusLook`'s offset, so the ring can't be moved out onto the surface (3.57:1). The lead decides whether to accept this until craft-theme checks `line.focus` against `state.hover`.
+- **Since #387 (the lead's ruling):** dark-mode content buttons stay flat, because on a filled button (`surface.control`, #626262) the focus ring (`line.focus`, #ce9bff) would be 2.83:1. craft-ui draws a button's ring on its edge, inside the fill (`StyleCx::focus_look`, offset 0), and the app can't move it out. On the flat button the ring lies on the content's surface at 3.57:1. `content_look` in `crates/ui-egui/src/flat.rs` picks the filled look only where the ring reaches 3:1 on `surface.control`, which is light mode in the default theme; its comment cites CL-17.
+  - **We also ask for:** a focus ring that can sit outside a control's edge, or a `line.focus` that reaches 3:1 on `surface.control`.
+  - **Undo:** use `CONTENT`'s filled look in dark too (always `FILLED` in `content_look`).
 
 ### CL-18: the light-mode accent tint barely shows
 
@@ -269,7 +271,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** the lead's look (#387) is FigCraft's: one white surface for the rail and the content, with editable fields as a light grey fill on it, and the same convention in dark, with fields a step lighter. In craft-ui a well's fill is always `surface.sunken`, which in `craft.artcraft` is the theme's only white (#ffffff in light; #454545 in dark, darker than the panel). So a white page would make fields the page's own colour, and on any other surface fields are white in light and darker in dark: the opposite of the look.
   - Theme references can't swap them: `settle_references` repeats until values settle, so a page referring to `surface.sunken` while `surface.sunken` refers to `surface.control` ends on the control grey.
   - Pinning colours would be the app picking its own shades (docs/07 C7; the lead's ruling under CL-18).
-- **The lead's choice (2026-12-06):** keep `craft.artcraft`, put everything on `surface.chrome` (CL-21), fill the content's buttons with `surface.control` (CL-22), and ask for this.
+- **The lead's choice (2026-12-06):** keep `craft.artcraft`, put everything on `surface.chrome` (CL-21), fill the content's buttons with `surface.control` in light mode (CL-22; flat in dark, CL-17), and ask for this.
 - **We ask for:** a way for an app (or a theme) to fill wells with `surface.control`, or a page surface lighter than the well fill, so a page can be white with grey fields in light mode and fields a step lighter than the page in dark.
 - **Workaround:** none. Fields stay craft-ui's white wells, with their edge (CL-5).
 - **Undo:** nothing to remove. When it lands, consider moving the shared surface to the white one.
@@ -288,7 +290,8 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Part:** craft-ui `ui-widgets` push buttons, and craft-theme's `Emphasis::Filled` look.
 - **Problem:** craft-ui's filled neutral push button (`PushButtonLook::Filled`, the `FILLED` variant) takes `radius.button` (`RadiusStep::Button`), which the suite's size sets make a pill (`full`). The lead asked for rounded rectangles, not pills (#346, #386), and a push button has no corners of its own to choose.
 - **We ask for:** a filled push button with the control's corners (`radius.control`), or a button-corner setting an app can choose.
-- **Workaround (#387):** `CONTENT` in `crates/ui-egui/src/flat.rs` is a custom button variant, `retirecraft.content-button`: `FILLED`'s look with `RadiusStep::Control` (3 pt compact, 6 pt comfortable). `flat::button` and `flat::icon_button` give it to every push button in the content. It shares #386's `CustomVariant` approach for the rail's rows (CL-16). The constant cites CL-22.
+- **Workaround (#387):** `CONTENT` in `crates/ui-egui/src/flat.rs` is a custom button variant, `retirecraft.content-button`, with `RadiusStep::Control` (3 pt compact, 6 pt comfortable). `flat::button` and `flat::icon_button` give it to every push button in the content. It shares #386's `CustomVariant` approach for the rail's rows (CL-16). The constant cites CL-22.
+  - Its look is `FILLED`'s where the focus ring reaches 3:1 on `surface.control`, and the ghost's elsewhere: filled in light mode and flat in dark in the default theme, by the lead's ruling under CL-17. The small corners hold in both, so a dark button's hover plate is a rounded rectangle too.
   - The warnings panel's Close button and the status bar's figures link stay flat (`flat::GHOST`), and the top bar's buttons are flat in its row of tools (CL-3).
 - **Undo:** show content buttons as craft-ui's filled push button once it has small corners, and delete `content_look`.
 
