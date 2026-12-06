@@ -18,6 +18,7 @@ use super::fields::{
 };
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
 use crate::chart::{TableData, TableOptions, Widths, table};
+use crate::flat;
 use crate::format::{basis, money};
 use crate::i18n::{tr, trf};
 use crate::outline;
@@ -26,7 +27,6 @@ use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
 use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -300,9 +300,10 @@ impl WithdrawalsScreen {
         self.rule(ui, phase, &n, &|rule| with(&|p| p.rule = rule.clone()), out);
         self.stack(ui, phase, &n, &|stack| with(&|p| p.stack = stack.clone()), out);
         if i > 0 {
-            let remove = Button::new(trf("Remove phase {n} ({name})", &[("n", &n), ("name", &phase.name)]))
-                .description(tr("Removes the phase: the phase before it runs on in its place. Undo puts it back."))
-                .show(ui);
+            let remove =
+                flat::icon_button(trf("Remove phase {n} ({name})", &[("n", &n), ("name", &phase.name)]), flat::REMOVE)
+                    .description(tr("Removes the phase: the phase before it runs on in its place. Undo puts it back."))
+                    .show(ui);
             if remove.clicks > 0 {
                 let mut next = phases.to_vec();
                 next.remove(i);
@@ -409,19 +410,24 @@ impl WithdrawalsScreen {
                 }
                 Row::new().gap(Gap::Tight).show(ui, |ui, _| {
                     if j > 0 {
-                        let up =
-                            Button::new(trf("Draw {source} sooner in phase {n}", &[("source", &source), ("n", n)]))
-                                .description(tr("Moves it one place up the order."))
-                                .show(ui);
+                        let up = flat::icon_button(
+                            trf("Draw {source} sooner in phase {n}", &[("source", &source), ("n", n)]),
+                            flat::EARLIER,
+                        )
+                        .description(tr("Moves it one place up the order."))
+                        .show(ui);
                         if up.clicks > 0 {
                             let mut next = phase.stack.clone();
                             next.swap(j - 1, j);
                             out.intents.push(with(&next));
                         }
                     }
-                    let remove = Button::new(trf("Take {source} out of phase {n}", &[("source", &source), ("n", n)]))
-                        .description(tr("Takes it out of the phase's order. Undo puts it back."))
-                        .show(ui);
+                    let remove = flat::icon_button(
+                        trf("Take {source} out of phase {n}", &[("source", &source), ("n", n)]),
+                        flat::REMOVE,
+                    )
+                    .description(tr("Takes it out of the phase's order. Undo puts it back."))
+                    .show(ui);
                     if remove.clicks > 0 {
                         let mut next = phase.stack.clone();
                         next.remove(j);
@@ -483,7 +489,7 @@ impl WithdrawalsScreen {
     /// The add-a-phase button, or the form for a new phase.
     fn phase_form(&mut self, ui: &mut Ui, first: bool, out: &mut Drawn) {
         let Some(draft) = self.model.new_phase().cloned() else {
-            let add = Button::new(tr("Add a phase"))
+            let add = flat::icon_button(tr("Add a phase"), flat::ADD)
                 .description(tr("Adds a phase, from a point in the plan, with an order of accounts of its own."))
                 .show(ui);
             out.add_phase = Some(add.response.id);
@@ -519,10 +525,10 @@ impl WithdrawalsScreen {
                 intents.push(WithdrawalsIntent::EditPhase(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the phase")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the phase"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(WithdrawalsIntent::AddPhase);
                 }
-                if Button::new(tr("Cancel adding the phase")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel adding the phase"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(WithdrawalsIntent::ClosePhase);
                 }
             });
@@ -614,10 +620,10 @@ impl WithdrawalsScreen {
                         out.intents.push(WithdrawalsIntent::SetConversions(next));
                     }
                 }
-                let remove = Button::new(trf(
+                let remove = flat::icon_button(trf(
                     "Remove conversion {n} ({from} to {to})",
                     &[("n", &n), ("from", &from), ("to", &to)],
-                ))
+                ), flat::REMOVE)
                 .description(tr("Removes the conversion from this scenario. Undo puts it back."))
                 .show(ui);
                 out.conversion_removes.push(remove.response.id);
@@ -658,7 +664,7 @@ impl WithdrawalsScreen {
     /// The add-a-conversion button, or the form for a new conversion.
     fn conversion_form(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let Some(draft) = self.model.new_conversion().cloned() else {
-            let add = Button::new(tr("Add a conversion"))
+            let add = flat::icon_button(tr("Add a conversion"), flat::ADD)
                 .description(tr("Adds a yearly move of money from one account to another, as the plan's rules allow."))
                 .show(ui);
             out.add_conversion = Some(add.response.id);
@@ -709,10 +715,10 @@ impl WithdrawalsScreen {
                 intents.push(WithdrawalsIntent::EditConversion(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the conversion")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the conversion"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(WithdrawalsIntent::AddConversion);
                 }
-                if Button::new(tr("Cancel adding the conversion")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel adding the conversion"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(WithdrawalsIntent::CloseConversion);
                 }
             });

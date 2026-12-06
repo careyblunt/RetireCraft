@@ -8,6 +8,7 @@
 use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
+use crate::flat::flat;
 use crate::format::{money, money_typed, rate};
 use crate::i18n::{region, tr, tr_text, trf, trn};
 use crate::outline;
@@ -841,7 +842,7 @@ pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &m
     let as_table = buffers.tables.contains(key);
     // Named with the chart's heading as well, so two charts' toggles are told apart by a screen reader.
     let toggle = trf("Show as table: {heading}", &[("heading", chart.heading)]);
-    if ToggleButton::new(toggle, Bind::given(as_table)).show(ui).clicks > 0 {
+    if flat(ui, |ui| ToggleButton::new(toggle, Bind::given(as_table)).show(ui)).clicks > 0 {
         if as_table {
             buffers.tables.remove(key);
         } else {
@@ -936,7 +937,7 @@ pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], 
     Text::new(current).show(ui);
     let as_table = buffers.tables.contains(key);
     let toggle = trf("Show as table: {heading}", &[("heading", heading)]);
-    if ToggleButton::new(toggle, Bind::given(as_table)).show(ui).clicks > 0 {
+    if flat(ui, |ui| ToggleButton::new(toggle, Bind::given(as_table)).show(ui)).clicks > 0 {
         if as_table {
             buffers.tables.remove(key);
         } else {

@@ -97,7 +97,8 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
         visited.push(name);
     }
     let at = |start: &str| visited.iter().position(|name| name.starts_with(start));
-    let (top, status, rail, content) = (at("Scenario"), at("Figures:"), at("Households"), at("Uncertainty"));
+    // The content's first stop is the view tabs: one stop, on the tab shown, which opens on Overview.
+    let (top, status, rail, content) = (at("Scenario"), at("Figures:"), at("Households"), at("Overview"));
     assert!([top, status, rail, content].iter().all(Option::is_some), "Tab reaches every region: {visited:?}");
     // Not the reading order C9 asks for (rail, top bar, content, panel, status bar): craft-ui's AppShell draws its
     // slots top, bottom, start, end and then the body, and Tab follows the drawing. The departure is recorded in the

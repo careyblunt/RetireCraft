@@ -3,6 +3,7 @@
 //! `retirecraft-ops` (R1).
 
 pub mod chart;
+pub mod flat;
 pub mod format;
 pub mod i18n;
 pub mod outline;

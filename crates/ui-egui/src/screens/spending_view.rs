@@ -19,6 +19,7 @@ use super::spending_run::{
     Outcome, PathsCut, Scope, Settings, SpendingResults, SpendingRun, Step, level_text, set_aside_text,
 };
 use crate::chart::{TableData, TableOptions, table};
+use crate::flat::{self, flat};
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
@@ -27,7 +28,7 @@ use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -271,9 +272,11 @@ impl SpendingScreen {
                     ],
                 );
                 let on = model.selected_id() == Some(stream.id.as_str());
-                let toggle = ToggleButton::new(label, Bind::given(on))
-                    .description(tr("Shows this expense's amount, dates, how it rises and whether it may be cut."))
-                    .show(ui);
+                let toggle = flat(ui, |ui| {
+                    ToggleButton::new(label, Bind::given(on))
+                        .description(tr("Shows this expense's amount, dates, how it rises and whether it may be cut."))
+                        .show(ui)
+                });
                 out.first = out.first.or(Some(toggle.edit.response.id));
                 if toggle.clicks > 0 {
                     out.intents.push(SpendingIntent::Select(stream.id.clone()));
@@ -281,7 +284,7 @@ impl SpendingScreen {
             }
         }
         if model.new_item().is_none() {
-            let add = Button::new(tr("Add an expense")).show(ui);
+            let add = flat::icon_button(tr("Add an expense"), flat::ADD).show(ui);
             out.add = Some(add.response.id);
             out.first = out.first.or(out.add);
             if add.clicks > 0 {
@@ -330,10 +333,10 @@ impl SpendingScreen {
                 intents.push(SpendingIntent::EditNew(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the expense")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the expense"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(SpendingIntent::Add);
                 }
-                if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(SpendingIntent::CloseAdd);
                 }
             });
@@ -395,7 +398,7 @@ impl SpendingScreen {
         // the next expense's button once this one is removed.
         let remove = ui
             .push_id(&stream.id, |ui| {
-                Button::new(tr("Remove the expense…"))
+                flat::icon_button(tr("Remove the expense…"), flat::REMOVE)
                     .description(tr("Shows what removing it would change, and asks before anything is removed."))
                     .show(ui)
             })
@@ -779,7 +782,7 @@ fn run_status(ui: &mut Ui, run: &SpendingRun, out: &mut Drawn) {
         Notice::new(Tone::Warn, text).show(ui);
     }
     if (run.cancelled() || run.failure().is_some()) && !run.running() {
-        let again = Button::new(tr("Run again"))
+        let again = flat::icon_button(tr("Run again"), flat::AGAIN)
             .description(tr("Works out the cuts and the sustainable spending again."))
             .show(ui);
         out.first = out.first.or(Some(again.response.id));

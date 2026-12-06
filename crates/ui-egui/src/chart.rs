@@ -4,6 +4,7 @@
 //! A chart of `retirecraft-charts` paints only. The screen shows it in a `Picture` named by a sentence of its numbers,
 //! a slider steps through its points and speaks each one, and this toggle puts the same numbers in a table.
 
+use crate::flat::flat;
 use crate::i18n::tr;
 use craft::behavior::{ColumnKey, ColumnWidth, DisplayOrder, ItemSource};
 use craft::egui::Ui;
@@ -129,7 +130,8 @@ pub fn table_toggle(ui: &mut Ui, on: &mut bool) {
     } else {
         tr("Shows the chart's numbers as a table, in place of the picture.")
     };
-    let toggle = ToggleButton::new(tr("Show as table"), Bind::given(*on)).description(description).show(ui);
+    let toggle =
+        flat(ui, |ui| ToggleButton::new(tr("Show as table"), Bind::given(*on)).description(description).show(ui));
     if toggle.clicks > 0 {
         *on = !*on;
     }

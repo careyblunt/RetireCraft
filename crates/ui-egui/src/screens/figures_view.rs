@@ -4,13 +4,13 @@
 use super::fields::{Buffers, Number, NumberInput, choice, field_key, form, number_field_at, reset_question};
 use super::figures::{FigureRow, FiguresIntent, FiguresModel, Unit};
 use crate::chart::{TableData, TableOptions, Widths, table};
+use crate::flat;
 use crate::i18n::{tr, trf};
 use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
 use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
@@ -112,7 +112,7 @@ impl FiguresScreen {
         self.figures_table(ui, &year.label, &rows);
         if !self.model.what_if() {
             self.change_form(ui, &year.label, year.tax_year, out);
-            let reset = Button::new(tr("Reset to built-in"))
+            let reset = flat::icon_button(tr("Reset to built-in"), flat::RESET)
                 .description(tr("Shows which of your changes to this tax year would be cleared, then asks."))
                 .show(ui);
             if reset.clicks > 0 {
@@ -205,7 +205,7 @@ impl FiguresScreen {
                         intents.push(FiguresIntent::SetValue { figure: picked.id.clone(), value });
                     }
                     if picked.edited
-                        && Button::new(tr("Back to the built-in value"))
+                        && flat::icon_button(tr("Back to the built-in value"), flat::RESET)
                             .description(tr("Clears your change to this figure."))
                             .show(ui)
                             .clicks
@@ -217,7 +217,12 @@ impl FiguresScreen {
             }
             for other in &others {
                 let label = trf("Back to the built-in value: {figure}", &[("figure", &other.label)]);
-                if Button::new(label).description(tr("Clears your change to this figure.")).show(ui).clicks > 0 {
+                if flat::icon_button(label, flat::RESET)
+                    .description(tr("Clears your change to this figure."))
+                    .show(ui)
+                    .clicks
+                    > 0
+                {
                     intents.push(FiguresIntent::ClearValue(other.id.clone()));
                 }
             }

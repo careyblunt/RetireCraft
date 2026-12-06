@@ -550,7 +550,8 @@ fn f6_cycles_rail_top_bar_content_panel_and_status_bar_and_shift_f6_goes_back() 
         assert!(window.focused().is_some(), "egui's own focus moves with F6");
         reached.push(focused_name(&window));
     }
-    let starts = ["Households", "Scenario", "Overview", "Close warnings", "Figures", "Households"];
+    // The content's first stop is the view tabs, where the focus lands on the tab shown, as in any tab list.
+    let starts = ["Households", "Scenario", "Uncertainty", "Close warnings", "Figures", "Households"];
     for (name, start) in reached.iter().zip(starts) {
         assert!(name.starts_with(start), "F6 order {reached:?}");
     }
@@ -563,6 +564,7 @@ fn control_names(fixture: &Fixture) -> Vec<String> {
     let tree = fixture.tree();
     [
         AccessRole::Button,
+        AccessRole::Tab,
         AccessRole::ComboBox,
         AccessRole::SpinButton,
         AccessRole::TextInput,
@@ -655,6 +657,65 @@ fn a_destination_of_one_view_has_no_tab_and_f6_still_reaches_its_first_control()
         let before = focused_name(&window);
         assert_eq!(before, Destination::Preferences.title(), "{destination:?}: F6 went to the first stop: {reached:?}");
     }
+}
+
+/// The view tabs the window shows, each with whether it says it is selected, in reading order.
+fn view_tabs(fixture: &Fixture) -> Vec<(String, Option<bool>)> {
+    let tree = fixture.tree();
+    let mut tabs: Vec<_> = tree
+        .with_role(Role::Node(AccessRole::Tab))
+        .into_iter()
+        .map(|k| {
+            let left = tree.bounds_of(k).map_or(f32::NAN, |r| r.left());
+            (left, tree.name_of(k).unwrap_or_default().to_owned(), tree.selected_of(k))
+        })
+        .collect();
+    tabs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    tabs.into_iter().map(|(_, name, selected)| (name, selected)).collect()
+}
+
+#[test]
+fn paired_views_are_tabs_that_say_which_is_shown_and_the_keyboard_switches_them() {
+    let (mut window, shell) = window(View::Uncertainty);
+    // Tabs, not buttons: each says it is a tab, and the shown one, only it, says it is selected.
+    let tabs = view_tabs(&window);
+    let expected = [(tr("Overview").to_owned(), Some(false)), (tr("Uncertainty").to_owned(), Some(true))];
+    assert_eq!(tabs, expected, "the Results tabs");
+    // F6 to the content lands on the shown tab; Left moves along the strip and Enter shows the tab there.
+    for _ in 0..3 {
+        window.key(Key::F6, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(focused_name(&window), tr("Uncertainty"), "F6 reaches the strip on the shown tab");
+    window.key(Key::ArrowLeft, Modifiers::NONE).idle(2);
+    assert_eq!(shell.borrow().model.view(), View::Uncertainty, "an arrow moves along the strip, and shows nothing yet");
+    window.key(Key::Enter, Modifiers::NONE).idle(3);
+    assert_eq!(shell.borrow().model.view(), View::Overview, "Enter shows the tab the arrow went to");
+    let expected = [(tr("Overview").to_owned(), Some(true)), (tr("Uncertainty").to_owned(), Some(false))];
+    assert_eq!(view_tabs(&window), expected, "the selected state follows the view shown");
+    // The keyboard stays in the strip, on the tab it showed, and Tab leaves it for the view.
+    assert_eq!(focused_name(&window), tr("Overview"));
+    window.key(Key::Tab, Modifiers::NONE).idle(2);
+    let after = focused_name(&window);
+    assert!(
+        !after.is_empty() && after != tr("Overview") && after != tr("Uncertainty"),
+        "Tab leaves the strip: {after}"
+    );
+}
+
+#[test]
+fn the_what_if_switch_is_a_toggle_that_says_whether_it_is_on() {
+    let (mut window, shell) = window(View::Start);
+    let toggled = |window: &Fixture| {
+        let found = window.by_label(tr("What-if"));
+        found.and_then(|switch| window.tree().toggled_of(switch.node))
+    };
+    assert_eq!(toggled(&window), Some(craft::behavior::Mixed::Same(false)), "a toggle, off");
+    shell.borrow_mut().model.apply(Intent::SetWhatIf(true));
+    window.idle(3);
+    assert_eq!(toggled(&window), Some(craft::behavior::Mixed::Same(true)), "the toggle says it is on");
+    shell.borrow_mut().model.apply(Intent::DiscardWhatIf);
+    window.idle(3);
+    assert_eq!(toggled(&window), Some(craft::behavior::Mixed::Same(false)), "and off again");
 }
 
 /// The rail's headings and buttons in reading order, each with its node: what a screen reader reads down the rail.

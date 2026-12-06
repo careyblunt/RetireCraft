@@ -7,13 +7,13 @@ use super::events_view::EventsScreen;
 use super::fields::reading_notices;
 use super::timeline::{MarkKind, Placed, TimelineModel, axis_time};
 use crate::chart::{TableData, TableOptions, table, table_toggle};
+use crate::flat;
 use crate::format::{decimal, month_text};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
@@ -173,7 +173,7 @@ impl TimelineScreen {
         let mut open = None;
         if let Some(Placed { mark, .. }) = entries.get(index)
             && let MarkKind::Event(id) = &mark.kind
-            && Button::new(trf("Open {event} in the event editor", &[("event", &mark.label)]))
+            && flat::icon_button(trf("Open {event} in the event editor", &[("event", &mark.label)]), flat::OPEN)
                 .description(tr("Shows the event's dates and effects, where you can change them."))
                 .show(ui)
                 .clicks
