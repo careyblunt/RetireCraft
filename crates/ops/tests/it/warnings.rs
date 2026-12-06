@@ -239,7 +239,7 @@ fn every_argument_a_text_uses_is_in_its_codes_data() {
             if !literals_seen.contains(entry.code) {
                 wrong.push(format!("{}: {name} has a text for it but does not have this code", entry.code));
             }
-            if entry.code.starts_with("uk.") && by_code.get(entry.code).is_none() {
+            if entry.code.starts_with("uk.") && !by_code.contains_key(entry.code) {
                 wrong.push(format!("{}: no UK warning has this code", entry.code));
             }
             for site in by_code.get(entry.code).map(Vec::as_slice).unwrap_or_default() {

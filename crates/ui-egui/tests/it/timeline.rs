@@ -460,8 +460,10 @@ fn the_timeline_says_its_warnings_in_the_catalogue_s_sentences_and_keeps_the_cod
     let code = "uk.gia_yield_not_entered";
     let warning = timeline.warnings.iter().find(|w| w.code == code).ok_or("the England sample's GIA has no yields")?;
     let data = warning.data.clone().unwrap_or(Value::Null);
-    let raised = Raised { code, data: &data, account: None, context: &Context::default() };
-    let expected = sentence(&raised).ok_or("the catalogue has a sentence for it")?;
+    // The texts come from the core and the pack, read through ops as the shell reads them (#110).
+    let context = Context { texts: retirecraft_ui::sentences::read_texts(&session, "uk"), ..Context::default() };
+    let raised = Raised { code, data: &data, account: None, context: &context };
+    let expected = sentence(&raised).ok_or("the pack has a text for it")?;
 
     let (_dir, window, _shell) = window(View::Timeline)?;
     let tree = window.tree();
