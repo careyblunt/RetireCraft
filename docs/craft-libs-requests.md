@@ -34,7 +34,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-13 | craft-ui: `Text` | A heading component, or a heading role on `Text` | `outline.rs` rewrites the node after drawing | Medium |
 | CL-14 | craft-ui `ui-shell`: `AppShell` | A focus-order setting (#151, held by the lead) | The shell runs its own F6 cycle | Medium |
 | CL-15 | craft-ui `ui-shell` | Take eframe with its `accesskit` feature | The app turns it on by feature unification | Low |
-| CL-16 | craft-ui side menu; craft-theme | A selected row drawn in a light tone of the accent | The app paints a ramp step of the seed behind the selected rail row (`show_rail_row`, #375) | Medium |
+| CL-16 | craft-ui side menu; craft-theme | A selected row drawn in a light tone of the accent, with small corners | The app paints a ramp step of the seed behind the selected rail row (`show_rail_row`, #375); the rows take a ghost variant with control corners (`RAIL_ROW`, #386) | Medium |
 | CL-17 | craft-theme: contrast `RULES` | Check the accent against the hover (control) fill, and the selected fill where it can | None | Accessibility gap |
 | CL-18 | craft-theme: `accent.soft` | A light-mode tint that shows on the panel | None | Visible gap |
 | CL-19 | craft-ui `Env` | Read the resolved accent seed, or the accent ramp | The app sets the seed a second time, as the app value `AccentSeed` | Low |
@@ -218,14 +218,16 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 
 - **Part:** craft-ui's side-menu button (`ControlPlace::SideMenu`) and the craft-theme token it would use.
 - **Problem:** the selected row's plate is the surface's ink (`text.normal`) at alpha 46, a neutral grey, and never uses the accent. The only built-in switch, making the surface's ink `Ink::Accent`, turns every rail label purple.
-- **The look (lead, 2026-12-06):** a light tone of the accent on the selected row, with the strong accent kept for small marks, as FigCraft does.
-- **We ask for:** a side-menu selected look built on a light accent token that shows on the rail in both modes (see CL-18).
+- **The look (lead, 2026-12-06):** a light tone of the accent on the selected row, with the strong accent kept for small marks, as FigCraft does. The row is a rounded rectangle with small corners, not a pill, also as FigCraft has it (#386).
+- **Corners:** the side-menu place sets no corners of its own; the row takes its variant's. The ghost's are `radius.button`, which the suite's size sets make a pill (`full`).
+- **We ask for:** a side-menu selected look built on a light accent token that shows on the rail in both modes (see CL-18), with the control's corners (`radius.control`) on its band and hover plate.
 - **Workaround (#375):** in `crates/ui-egui/src/shell/view.rs`:
   - `rail_tone` takes a step of craft-theme's own ramp of the accent seed, `Ramp::from_seed(seed, mode, RampKind::Chromatic)`: step 5 in light mode, step 3 in dark. The seed comes from `AccentSeed` (CL-19).
   - `show_rail_row` reserves a shape slot (`Shape::Noop`) before the selected row draws, and fills it with the tone, in the row's rect and with its variant's corners. craft-ui's grey band still lies over it, so the plate as shown is the band over the tone: `#c1b0d5` in light and `#4b3c59` in dark. The label reaches 9.16:1 and 8.66:1 on it, and the focus ring 4.32:1 and 4.67:1.
   - The label, icon, hover, focus ring, selected state, role and name are still craft-ui's. The comment cites CL-16.
+  - **Corners (#386):** `RAIL_ROW` is a custom button variant, `retirecraft.rail-row`: the ghost's look with `RadiusStep::Control` and no edge, so the band, the hover plate, the tone and the focus ring all take `radius.control` (3 pt compact, 6 pt comfortable) and no clear edge traces a rim. The tone reads its corners from the same variant, so the two keep one shape. The constant cites CL-16.
   - **The tone assumes standard contrast.** The app has no high-contrast setting yet; if one is wired, gate the tone on it, or check its ratios under high contrast.
-- **Undo:** use the side-menu look; then delete `show_rail_row` (show the rows directly again), `rail_tone` and its two step constants, and CL-19's `AccentSeed` if nothing else reads it.
+- **Undo:** use the side-menu look; then delete `show_rail_row` (show the rows directly again), `rail_tone` and its two step constants, and CL-19's `AccentSeed` if nothing else reads it. Once that look has small corners, set `RAIL_ROW` back to `Variant::GHOST` and delete `rail_row_look`.
 
 ### CL-17: the accent isn't checked against the hover and selected fills
 
