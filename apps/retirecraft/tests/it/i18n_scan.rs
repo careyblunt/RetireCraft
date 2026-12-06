@@ -106,6 +106,8 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.figures_used_open",
     "assumptions_used",
     "figures_used",
+    // The id of the rail rows' custom button variant (#386).
+    "retirecraft.rail-row",
     // The keys of the shell's slots.
     "rail",
     "top",
