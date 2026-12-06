@@ -432,6 +432,10 @@ pub(crate) struct Ran {
     pub(crate) run: PreparedRun,
     /// The Monte Carlo result, when `method` is `monte_carlo`.
     pub(crate) monte_carlo: Option<MonteCarloResult>,
+    /// The household's pack.
+    pub(crate) pack: &'static dyn Jurisdiction,
+    /// The currency's minor digits, to which amounts are rounded.
+    pub(crate) digits: i32,
 }
 
 /// Runs the operation as [`run_with`] does, and keeps what the run was made from.
@@ -501,7 +505,7 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
     if let Some(mc) = &mut out.monte_carlo {
         mc.spending_rule = !matches!(scenario.spending_rule, SpendingRule::None);
     }
-    Ok(Ran { output: out, warnings, projection, run, monte_carlo: result })
+    Ok(Ran { output: out, warnings, projection, run, monte_carlo: result, pack: jurisdiction, digits })
 }
 
 /// The Monte Carlo result in the output's money, rounded once (P8). Its periods are the deterministic path's, so

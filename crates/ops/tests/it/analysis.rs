@@ -515,3 +515,43 @@ fn a_sustainable_level_the_search_could_not_name_has_no_factor_and_no_amount() {
     assert_ne!(chosen["outcome"], json!("found"), "the input must not reach the target: {chosen}");
     assert!(chosen["factor"].is_null() && chosen["annual_spending"].is_null(), "{chosen}");
 }
+
+#[test]
+fn the_diagnostics_name_each_tax_year_and_the_retirement_by_the_projection_s_own_periods() {
+    let session = Session::without_store();
+    let household = sample::household_of(sample::UK_ENGLAND_COUPLE).unwrap();
+    let scenario = household.scenarios[0].id.clone();
+    session.hold(household).unwrap();
+    let of = json!({"household": sample::UK_ENGLAND_COUPLE, "scenario": scenario});
+    let mut run = of.clone();
+    run["method"] = json!("deterministic");
+    let periods = call(&session, "project", run).unwrap()["periods"].as_array().unwrap().clone();
+    let mut mc = of;
+    mc["paths"] = json!(20);
+    let diagnostics = call(&session, "monte_carlo", mc).unwrap()["result"]["diagnostics"].clone();
+
+    // Each bucket of the depletion histogram is the projection's period of the same index.
+    let depletion = diagnostics["depletion_by_tax_year"].as_array().unwrap();
+    assert_eq!(depletion.len(), periods.len());
+    for (bucket, period) in depletion.iter().zip(&periods) {
+        assert_eq!(bucket["tax_year"], period["tax_year"]);
+    }
+
+    // `retirement` is the first period that starts at or after the first person's retirement.
+    let stored = call(&session, "get_household", json!({"household": sample::UK_ENGLAND_COUPLE})).unwrap();
+    let first_retirement = stored["household"]["scenarios"][0]["people"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|p| {
+            format!(
+                "{:04}-{:02}",
+                p["retirement"]["year"].as_i64().unwrap(),
+                p["retirement"]["month"].as_i64().unwrap()
+            )
+        })
+        .min()
+        .unwrap();
+    let expected = periods.iter().find(|p| p["start"].as_str().unwrap() >= first_retirement.as_str()).unwrap();
+    assert_eq!(diagnostics["retirement"]["tax_year"], expected["tax_year"], "first retirement {first_retirement}");
+}

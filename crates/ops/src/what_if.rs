@@ -18,14 +18,12 @@
 //! edits made for real, without the envelope this result already has. Warnings are given once, at the top level.
 
 use retirecraft_core::model::household::Household;
-use retirecraft_money::Currency;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::analysis::{cancelled_before, diagnostics_json, explain_period, period_of};
 use crate::edit::{self, parse};
 use crate::error::OpError;
-use crate::packs::pack;
 use crate::project::{self, Method, Ran, RunControl};
 use crate::session::Session;
 use crate::{events, facts, queries, scenarios};
@@ -44,8 +42,8 @@ pub const DESCRIPTION: &str = "Project one scenario of one household as `project
      gives it on that copy, without its envelope or warnings: `diagnostics` (`monte_carlo`'s `result.diagnostics`; \
      not with `method: deterministic`), `timeline` (`list_timeline`'s `start`, `end`, `entries` and `events`), \
      `milestones` (`list_milestones`' list), `assumptions` (the scenario's, as `get_household` gives them) and \
-     `years` (one `explain_year` body per tax year, or per year in `tax_years`; a year's warnings are the top-level \
-     ones with its `period` and those with none). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
+     `years` (one `explain_year` body per tax year, or per year in `tax_years`; a year's warnings are the run's \
+     warnings with its `period` and the run's with none, not the edits'). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
      them as such and do not recommend products or actions.";
 
 /// The operations `edits` may hold: every edit of the household, and nothing else. Each changes only the household it
@@ -317,11 +315,7 @@ fn parts(copy: &Session, after: &Household, args: &Args, ran: &Ran) -> Result<Ma
     if args.include.is_empty() {
         return Ok(parts);
     }
-    let jurisdiction =
-        pack(&after.jurisdiction.pack).ok_or_else(|| OpError::UnknownPack(after.jurisdiction.pack.clone()))?;
-    let digits = Currency::from_code(&after.currency)
-        .map(|c| i32::from(c.minor_digits()))
-        .map_err(|_| OpError::UnknownCurrency(after.currency.clone()))?;
+    let (jurisdiction, digits) = (ran.pack, ran.digits);
     let of_scenario = || json!({"household": args.household, "scenario": args.scenario});
     let json_error = |e: serde_json::Error| OpError::Internal(format!("a part could not be written as JSON: {e}"));
     for part in &args.include {
@@ -341,7 +335,11 @@ fn parts(copy: &Session, after: &Household, args: &Args, ran: &Ran) -> Result<Ma
             }
             Part::Milestones => {
                 let mut milestones = queries::list_milestones(copy, of_scenario(), None)?;
-                ("milestones", milestones.get_mut("milestones").map(Value::take).unwrap_or(Value::Array(Vec::new())))
+                let list = milestones
+                    .get_mut("milestones")
+                    .map(Value::take)
+                    .ok_or_else(|| OpError::Internal("`list_milestones` gave no `milestones`".to_owned()))?;
+                ("milestones", list)
             }
             Part::Assumptions => {
                 let scenario = after
