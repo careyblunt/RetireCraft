@@ -30,7 +30,7 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::sections::Section;
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Tier};
+use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Palette, Tier};
 use retirecraft_money::Style;
 use retirecraft_ops::pack_lists::LIST_TARGETS;
 use retirecraft_ops::project::{Method, Output, PeriodOut};
@@ -528,7 +528,8 @@ fn gauge_body(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
         trf("Simulated paths that last: {text}", &[("text", &text)]),
         ThumbAspect::new(10, 1),
         move |cx: &ContentPainterCx<'_>, rect| {
-            let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+            // In the accent's purple, as the net worth fan is (#411).
+            let style = ChartStyle::from_tokens_in(cx.style_cx().tokens, Palette::Accent);
             let tiers = [Tier { label, from: 0.0, to: 100.0 }];
             let axis = |v: f64| rate_trimmed(v / 100.0, 0);
             BandBar::new(&tiers, share).paint(&cx.painter, rect, &style, &axis, None);
@@ -683,9 +684,10 @@ fn fan_body(
             chart_summary(heading, output, fan),
             ThumbAspect::new(3, 1),
             |cx: &ContentPainterCx<'_>, rect| {
-                // The shell body draws on the window's background, so the lines are picked to hold 3:1 there.
+                // The shell body draws on the window's background, so the lines are picked to hold 3:1 there, in the
+                // accent's purple (#411).
                 let style = ChartStyle::from_tokens(cx.style_cx().tokens);
-                let colours = FanColours::from_tokens(cx.style_cx().tokens);
+                let colours = FanColours::from_tokens_in(cx.style_cx().tokens, Palette::Accent);
                 fan.paint(&cx.painter, rect, &style, &colours, &axis, Some(index));
             },
         )

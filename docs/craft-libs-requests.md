@@ -41,6 +41,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-20 | craft-theme / craft-ui: wells | A text field filled with `surface.control`, light grey on a white page | None; fields stay white wells | Visible gap |
 | CL-21 | craft-ui `ui-shell`: `AppShell` | Choose the body's and the slots' surface, and turn a slot's rule off | The content is shown in a chrome-surface `Stack` that fills the body (`one_surface`, #387) | Low |
 | CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom variant with control corners, filled in light and flat in dark (`flat::CONTENT`, #387) | Low |
+| CL-25 | craft-theme: `data` colours | An accent-based data ramp: strong marks and light fills in the accent's hue | `retirecraft-charts` builds an accent palette from the accent tokens (`Palette::Accent`, #411) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -296,6 +297,15 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   - Its look is `FILLED`'s where the focus ring reaches 3:1 on `surface.control`, and the ghost's elsewhere: filled in light mode and flat in dark in the default theme, by the lead's ruling under CL-17. The small corners hold in both, so a dark button's hover plate is a rounded rectangle too.
   - The warnings panel's Close button and the status bar's figures link stay flat (`flat::GHOST`), and the top bar's buttons are flat in its row of tools (CL-3).
 - **Undo:** show content buttons as craft-ui's filled push button once it has small corners, and delete `content_look`.
+
+### CL-25: no data ramp in the accent's hue
+
+- **Part:** craft-theme's data colours (`ColorTokens::data`, `tokens/color.rs`).
+- **Problem:** the data tokens are eight categorical series (`data.series`), the first a red in `craft.artcraft`. The lead asked for the Results screens' net worth fan and the "Simulated paths that last" bar in purple tones that match the app's accent (#411), with the strong accent on small marks and light tints on large areas (#359). craft-theme has no ramp of chart colours in the accent's hue, and the accent family (`accent.*`) is made for controls, so it gives no tint fit for a chart's fill.
+- **We ask for:** an accent-based data ramp, derived from the accent seed in light and dark: a mark tone that holds 3:1 against the surfaces (the seed itself where it can), and a few lighter fill tones that leave it 3:1 over them.
+- **Workaround (#411):** `retirecraft-charts` has a `Palette` choice. `Palette::Accent` (`accent_tones` in `crates/charts/src/style.rs`, used by `FanColours::on_surface_in` and `ChartStyle::on_surface_in`) takes the marks from `accent.strong`, else the lighter `accent.solid`, `accent.border`, `accent.on_soft` and `accent.text` where the strong one falls short of 3:1 (dark mode), and fades the chosen tone for the fills. Only the fan and the gauge in `crates/ui-egui/src/overview.rs` opt in; every other chart keeps `Palette::Data`. `accent_tones` cites CL-25.
+  - With the app's purple in the default theme: light mode puts the strong #7409b1 on the edges and median (6.71:1 on the background, 3.48 over the fills); dark mode's strong accent (#9260bf) is 2.22:1 on the background, so the fan takes `accent.on_soft` (#d3a7ff) or `accent.text` (#e5ceff), 3.16 to 3.37 over the fills, and the bar `accent.solid` (#ce9bff) or `accent.text`.
+- **Undo:** make `Palette::Accent` take craft-theme's accent data ramp, and delete `accent_tones` and the fill-floor search (`ACCENT_FILL_FLOOR`) in `fan.rs` and `style.rs`.
 
 ## Smaller notes
 

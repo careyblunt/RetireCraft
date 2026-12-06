@@ -7,6 +7,27 @@ use egui::{Color32, FontId, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::fan::{PICK_CONTRAST, color, family, least_contrast, painted, pick, readable};
 
+/// Where a chart takes its series colours from. Every chart takes the theme's data series unless its caller opts into
+/// another palette, so choosing one for a chart leaves the others as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Palette {
+    /// The theme's categorical data series (`data.series`), one colour a series.
+    #[default]
+    Data,
+    /// Tones of the app's accent: the strong accent on the marks, where it holds its contrast, and light tints of it on
+    /// the fills. One hue, so series differ by pattern, dash and marker alone.
+    Accent,
+}
+
+/// The accent tones a mark may take, the strong one first: `accent.strong` (the strong accent the lead chose for small
+/// marks, #359), then the lighter tones a dark theme gives its accent, for a surface the strong one is too close to.
+// craft-libs CL-25: craft-theme has no accent-based data ramp, so the accent palette is built here from the accent
+// tokens, its fills by fading them.
+pub fn accent_tones(tokens: &Tokens) -> [Rgba; 5] {
+    let a = &tokens.color.accent;
+    [a.strong, a.solid, a.border, a.on_soft, a.text]
+}
+
 /// The fill pattern of a series, drawn as lines in the series' edge colour, so two series differ by more than colour.
 /// Eight, as many as the theme has data series; a ninth series repeats the first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -124,6 +145,10 @@ pub struct ChartStyle {
 /// The fill opacities to try, the strongest first. A fainter fill leaves the edges more contrast.
 const FILL_STEPS: [f32; 8] = [0.40, 0.32, 0.25, 0.18, 0.13, 0.09, 0.06, 0.03];
 
+/// The faintest of [`FILL_STEPS`] an accent tone's fill is first tried at, so the fill shows as a tint and not as the
+/// bare surface.
+const ACCENT_FILL_FLOOR: usize = 3;
+
 /// The colours a mark is drawn over: `surface`, then each of `fills` over it. (The charts here never lay one fill over
 /// another; the fan's `backdrops` is for bands that do.)
 pub fn fill_backdrops(surface: Rgba, fills: &[Rgba]) -> Vec<Rgba> {
@@ -147,14 +172,35 @@ impl ChartStyle {
     /// The grid is the divider and the text is in the caption role, muted text else normal text, whichever first holds
     /// [`TEXT_CONTRAST`] on the surface.
     pub fn on_surface(tokens: &Tokens, surface: Rgba) -> ChartStyle {
-        let data = &tokens.color.data.series;
+        ChartStyle::on_surface_in(tokens, surface, Palette::Data)
+    }
+
+    /// [`ChartStyle::on_surface_in`] on the window's background.
+    pub fn from_tokens_in(tokens: &Tokens, palette: Palette) -> ChartStyle {
+        ChartStyle::on_surface_in(tokens, tokens.color.surface.background, palette)
+    }
+
+    /// [`ChartStyle::on_surface`] with the series colours taken from `palette`. With [`Palette::Accent`] there is one
+    /// series colour, which every series takes: the first [`accent_tones`] tone (the strong accent first) that holds
+    /// 3:1 over the surface and a tint of itself that still shows, the tint as the fill; other accent tones, not the
+    /// data series, where a mark needs another colour. The grid, text, widths, patterns and font don't change with the
+    /// palette.
+    pub fn on_surface_in(tokens: &Tokens, surface: Rgba, palette: Palette) -> ChartStyle {
         let text = &tokens.color.text;
+        let (data, spare): (Vec<Rgba>, Vec<Rgba>) = match palette {
+            Palette::Data => (tokens.color.data.series.to_vec(), tokens.color.data.series.to_vec()),
+            Palette::Accent => {
+                let tones = accent_tones(tokens);
+                (vec![pick(&tones, &[surface])], tones.to_vec())
+            }
+        };
+        let data = &data;
         let candidates = |i: usize| -> Vec<Rgba> {
             data.get(i)
                 .copied()
                 .into_iter()
                 .chain([text.normal])
-                .chain(data.iter().copied().filter(|c| Some(c) != data.get(i)))
+                .chain(spare.iter().copied().filter(|c| Some(c) != data.get(i)))
                 .collect()
         };
         let choose = |step: f32| -> (Vec<Rgba>, Vec<Rgba>, f64) {
@@ -164,22 +210,45 @@ impl ChartStyle {
             let score = edges.iter().map(|e| least_contrast(*e, &under)).fold(f64::INFINITY, f64::min);
             (fills, edges, score)
         };
-        let mut best: Option<(Vec<Rgba>, Vec<Rgba>, f64)> = None;
-        for step in FILL_STEPS {
-            let option = choose(step);
-            if option.2 >= PICK_CONTRAST {
-                best = Some(option);
-                break;
+        // The accent palette keeps its own tone on the edges and fades the fill until that tone holds: the strong
+        // accent on the small marks, a light tint on the area (#359). Only where no fill lets it does an edge take
+        // another colour.
+        let own = |tones: &[Rgba], step: f32| -> (Vec<Rgba>, Vec<Rgba>, f64) {
+            let fills: Vec<Rgba> = tones.iter().map(|s| painted(s.faded(step))).collect();
+            let under = fill_backdrops(surface, &fills);
+            let score = tones.iter().map(|e| least_contrast(*e, &under)).fold(f64::INFINITY, f64::min);
+            (fills, tones.to_vec(), score)
+        };
+        let mut best: Option<(Vec<Rgba>, Vec<Rgba>, f64)> = match palette {
+            Palette::Data => None,
+            Palette::Accent => {
+                // Each tone at fills that still show, the strong accent first; then the tone that holds on the
+                // surface, at any fill.
+                let firm = FILL_STEPS.get(..=ACCENT_FILL_FLOOR).unwrap_or(&FILL_STEPS);
+                let tones = accent_tones(tokens);
+                let firm = tones.iter().flat_map(|t| firm.iter().map(move |s| (*t, *s)));
+                firm.map(|(tone, step)| own(&[tone], step))
+                    .chain(FILL_STEPS.iter().map(|s| own(data, *s)))
+                    .find(|o| o.2 >= PICK_CONTRAST)
             }
-            if best.as_ref().is_none_or(|b| option.2 > b.2) {
-                best = Some(option);
+        };
+        if best.is_none() {
+            for step in FILL_STEPS {
+                let option = choose(step);
+                if option.2 >= PICK_CONTRAST {
+                    best = Some(option);
+                    break;
+                }
+                if best.as_ref().is_none_or(|b| option.2 > b.2) {
+                    best = Some(option);
+                }
             }
         }
         let (fills, edges, _) = best.unwrap_or_default();
         let alone = [surface];
         let lines: Vec<Color32> = (0..data.len()).map(|i| color(pick(&candidates(i), &alone))).collect();
         let others =
-            |first: Rgba| -> Vec<Rgba> { [first, text.normal].into_iter().chain(data.iter().copied()).collect() };
+            |first: Rgba| -> Vec<Rgba> { [first, text.normal].into_iter().chain(spare.iter().copied()).collect() };
         let under = fill_backdrops(surface, &fills);
         let caption = tokens.typography.caption;
         ChartStyle {
