@@ -225,7 +225,8 @@ impl View {
         View::ALL.iter().copied().find(|view| view.key().eq_ignore_ascii_case(key.trim()))
     }
 
-    /// The view's title: the top bar's heading and the view's tab, and the rail's entry of a destination of one view.
+    /// The view's title: the content's heading, the content's name, the view's tab, and the rail's entry of a destination
+    /// of one view.
     pub fn title(self) -> &'static str {
         match self {
             View::Start => tr("Start"),
@@ -243,27 +244,6 @@ impl View {
             View::Spending => tr("Spending"),
             View::Figures => tr("Figures"),
             View::Settings => tr("Settings"),
-        }
-    }
-
-    /// What the view is for, under its title in the top bar.
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            View::Start => tr("Open a household, or try a sample"),
-            View::Overview => tr("The open scenario's projection"),
-            View::Uncertainty => tr("Simulated paths, back-tests and stress tests"),
-            View::CashFlow => tr("Income against spending, tax and withdrawals, by tax year"),
-            View::TaxYear => tr("One tax year's income and tax, line by line"),
-            View::Timeline => tr("Everything dated, from today to the end of the plan"),
-            View::Events => tr("Dates, anchors and effects of one event"),
-            View::Accounts => tr("Balances by role and owner over time"),
-            View::HomeAndDebts => tr("Property values and debt schedules"),
-            View::Income => tr("People, entitlements and income streams"),
-            View::Scenarios => tr("The household's scenarios, side by side"),
-            View::Withdrawals => tr("Which accounts are drawn each year"),
-            View::Spending => tr("Expenses and the spending rule"),
-            View::Figures => tr("The figures in use, with their sources"),
-            View::Settings => tr("Language, region, currency, theme, updates and agents"),
         }
     }
 

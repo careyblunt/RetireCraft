@@ -37,7 +37,7 @@ fn the_start_view_says_what_is_not_built_yet_and_offers_the_sample() {
     let _region = region_guard();
     let window = window("en-US");
     let shown = labels(&window);
-    assert!(shown.iter().any(|label| label.contains("not built yet") && label.contains("households")), "{shown:?}");
+    assert!(shown.iter().any(|label| label.contains("later release") && label.contains("households")), "{shown:?}");
     assert!(window.by_label("Open the sample household").is_some(), "Start offers the sample");
 }
 
@@ -164,7 +164,11 @@ fn the_sample_opens_on_overview_with_the_projection() {
     let images = window.tree().with_role(Role::Node(AccessRole::Image));
     assert!(!images.is_empty(), "Overview shows the projection's chart");
     assert!(labels(&window).iter().any(|label| label.contains("not advice")), "with the disclaimer (R18)");
-    assert!(window.by_label(View::Overview.title()).is_some(), "the top bar names the view");
+    // The top bar shows no title (#388): the content's heading names the view.
+    let tree = window.tree();
+    let headings = tree.with_role(Role::Node(AccessRole::Heading));
+    let named = headings.iter().any(|key| tree.name_of(*key) == Some(View::Overview.title()));
+    assert!(named, "a heading names the view");
 }
 
 #[test]

@@ -1845,6 +1845,86 @@ fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and
     }
 }
 
+/// A control's role, name and bounds.
+type Control = (AccessRole, String, Rect);
+
+/// The top bar's bounds, and each control in it.
+fn top_bar_controls(fixture: &Fixture) -> Option<(Rect, Vec<Control>)> {
+    let tree = fixture.tree();
+    let bar = tree.keys().into_iter().find(|k| tree.name_of(*k) == Some(Region::TopBar.title()))?;
+    let controls = [AccessRole::Button, AccessRole::ComboBox, AccessRole::CheckBox, AccessRole::Switch];
+    let mut found = Vec::new();
+    let mut pending = tree.children_of(bar);
+    while let Some(key) = pending.pop() {
+        if let (Some(Role::Node(role)), Some(rect)) = (tree.role_of(key), tree.bounds_of(key))
+            && controls.contains(&role)
+        {
+            found.push((role, tree.name_of(key).unwrap_or_default().to_owned(), rect));
+        }
+        pending.extend(tree.children_of(key));
+    }
+    Some((tree.bounds_of(bar)?, found))
+}
+
+#[test]
+fn the_top_bar_is_as_tall_as_its_controls_and_grows_only_for_the_what_if_banner() {
+    let (mut window, shell) = window(View::Income);
+    let (bar, controls) = top_bar_controls(&window).expect("the top bar and its controls are in the tree");
+    assert!(controls.len() >= 5, "the selector, What-if, Save, Undo, Redo and the warnings button: {controls:?}");
+    let band = controls.iter().map(|(_, _, rect)| *rect).reduce(Rect::union).expect("some control");
+    // The bar pads its controls by the same room on every edge, so its room past the last control at the end edge is
+    // that padding: the bar is the controls' height and that padding above and below, and nothing more.
+    let pad = bar.right() - band.right();
+    assert!(pad >= 0.0, "the controls are inside the bar: {bar:?} {band:?}");
+    assert!(
+        bar.right() - band.right() <= band.left() - bar.left(),
+        "the controls sit at the end edge: {bar:?} {band:?}"
+    );
+    assert!(
+        bar.height() <= band.height() + 2.0 * pad + 0.5,
+        "nothing but the controls sets its height: {bar:?} {band:?}"
+    );
+    shell.borrow_mut().model.apply(Intent::SetWhatIf(true));
+    window.idle(3);
+    let (on, _) = top_bar_controls(&window).expect("the top bar in what-if mode");
+    assert!(on.height() > bar.height(), "the what-if banner shows in the bar: {on:?} {bar:?}");
+}
+
+#[test]
+fn each_screen_is_named_by_a_level_one_heading_that_heads_its_content() {
+    let views = Destination::ALL.into_iter().flat_map(|d| d.views().iter().copied());
+    for view in views {
+        let (window, _shell) = window(view);
+        let headings = crate::outline::headings_in_order(&window);
+        let titled: Vec<usize> = headings
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
+        // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
+        let after = &headings[titled[0]..];
+        assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
+        assert!(heads_the_content(&window, view), "{view:?}: the content region starts with its heading");
+    }
+    // Start, with nothing open, is named too.
+    set_lang(craft::i18n::Lang::EN);
+    let (window, _shell) = window_of(ShellModel::new(Session::without_store));
+    assert!(heads_the_content(&window, View::Start), "Start: the content region starts with its heading");
+}
+
+/// Whether the content region, the group named by `view`'s title, has as its first child the level-1 heading named so.
+fn heads_the_content(window: &Fixture, view: View) -> bool {
+    let tree = window.tree();
+    let named = |key| tree.name_of(key) == Some(view.title());
+    let content = tree.with_role(Role::GROUP).into_iter().find(|key| named(*key));
+    let first = content.and_then(|key| tree.seen_children_of(key).into_iter().next());
+    first.is_some_and(|key| {
+        named(key) && tree.role_of(key) == Some(Role::Node(AccessRole::Heading)) && tree.level_of(key) == Some(0)
+    })
+}
+
 #[test]
 fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size_sets() {
     // FigCraft's selected row is a rounded rectangle, not a pill (#386); the tone and craft-ui's band lie one on the
@@ -1969,5 +2049,96 @@ fn rail_rows_name_their_screens_at_the_title_size_in_regular_weight_in_32_px_row
             let ratio = contrast_ratio(ink, plate);
             assert!(ratio >= 4.5, "{at}: Income's name is {ratio:.2}:1 on its plate {}", plate.to_hex());
         }
+    }
+}
+
+// One surface for the rail and the content, with filled buttons on it (#387).
+
+/// The colour painted at `point`: every rectangle filled over it, in paint order.
+fn paint_at(shapes: &[Shape], point: craft::egui::Pos2) -> Rgba {
+    let plate = shapes.iter().fold(Color32::TRANSPARENT, |plate, shape| match shape {
+        Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.contains(point) => blend(rect.fill, plate),
+        _ => plate,
+    });
+    rgba(plate)
+}
+
+/// The bounds of the largest node named `name` with `role`.
+fn largest(fixture: &Fixture, name: &str, role: AccessRole) -> Option<Rect> {
+    let tree = fixture.tree();
+    tree.keys()
+        .into_iter()
+        .filter(|k| tree.name_of(*k) == Some(name) && tree.role_of(*k) == Some(Role::Node(role)))
+        .filter_map(|k| tree.bounds_of(k))
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+}
+
+#[test]
+fn the_rail_and_the_content_share_one_surface_and_content_buttons_are_small_cornered_tiles_in_light_and_flat_in_dark() {
+    for (mode, density) in [(Mode::Light, Size::Compact), (Mode::Light, Size::Comfortable), (Mode::Dark, Size::Compact)]
+    {
+        let mut model = with_sample();
+        model.apply(Intent::Show(View::Start));
+        let shell = Rc::new(RefCell::new(Shell::new(model)));
+        let shown = shell.clone();
+        let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+        window
+            .overrides(key_overrides())
+            .window(vec2(1280.0, 720.0))
+            .root(RootEnv::new().mode(mode).density(density))
+            .idle(4);
+        let inset = vec2(4.0, 4.0);
+        let rail = largest(&window, Region::Rail.title(), AccessRole::Group).map(|r| r.min + inset);
+        let content = largest(&window, View::Start.title(), AccessRole::Group).map(|r| r.min + inset);
+        let button = largest(&window, "Open the sample household", AccessRole::Button)
+            .filter(|b| Rect::from_min_size(craft::egui::Pos2::ZERO, vec2(1280.0, 720.0)).contains_rect(*b));
+        let (Some(rail), Some(content), Some(button)) = (rail, content, button) else {
+            panic!(
+                "{mode:?}: the window shows the rail, the content and its Open the sample household button, in sight"
+            );
+        };
+        let shapes = window.frame_shapes();
+        let (rail, content) = (paint_at(&shapes, rail), paint_at(&shapes, content));
+        // Everything painted at the button's middle, in paint order: its fill shows over the surface, not under it.
+        let bounds = button;
+        let button = paint_at(&shapes, bounds.center());
+        assert_eq!(
+            rail,
+            content,
+            "{mode:?}: the rail {} and the content {} are one surface",
+            rail.to_hex(),
+            content.to_hex()
+        );
+        if mode == Mode::Dark {
+            // Flat in dark (the lead, #387): the focus ring lies on the surface, where it reads, not on a grey tile.
+            assert_eq!(button, content, "{mode:?}: the button {} is flat on the surface", button.to_hex());
+            let focus = Env::of_root(window.ctx()).tokens.color.line.focus;
+            let ring = contrast_ratio(focus, content);
+            assert!(ring >= 3.0, "{mode:?}: the focus ring is {ring:.2}:1 on the surface {}", content.to_hex());
+            continue;
+        }
+        // A rounded rectangle, as the rail's rows are, not a pill (#346, #386): the fill in the button's rect.
+        let round = shapes.iter().find_map(|shape| match shape {
+            Shape::Rect(rect)
+                if rect.fill.a() > 0
+                    && rect.rect.expand(0.5).contains_rect(bounds)
+                    && bounds.expand(1.0).contains_rect(rect.rect) =>
+            {
+                let c = rect.corner_radius;
+                Some(f32::from(c.nw.max(c.ne).max(c.sw).max(c.se)))
+            }
+            _ => None,
+        });
+        assert!(
+            round.is_some_and(|round| round > 0.0 && round < bounds.height() / 2.0),
+            "{mode:?} {density:?}: the button's corners {round:?} are well short of a pill's"
+        );
+        let apart = contrast_ratio(button, content);
+        assert!(
+            apart > 1.05,
+            "{mode:?}: the button {} stands apart from the surface {} ({apart:.2}:1)",
+            button.to_hex(),
+            content.to_hex()
+        );
     }
 }

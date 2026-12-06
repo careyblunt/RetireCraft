@@ -127,3 +127,28 @@ fn a_household_of_a_pack_the_app_does_not_know_is_the_unknown_pack_error_not_a_r
     assert!(!toasts.iter().any(|t| t.contains("does not offer")), "not that the pack is merely not offered");
     Ok(())
 }
+
+#[test]
+fn start_lists_a_household_of_a_pack_the_build_hides_and_says_it_cant_open_it() -> Got<()> {
+    set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let session = Session::new(Store::new(dir.path()));
+    call(&session, households::CREATE_SAMPLE, json!({ "sample": sample::UK_ENGLAND_COUPLE, "id": "uk-home" }))?;
+    let abroad = json!({
+        "id": "abroad", "name": "Ann's plan", "pack": "us", "region": "oh", "currency": "USD",
+        "as_of": { "year": 2026, "month": 1 },
+        "people": [{ "id": "ann", "name": "Ann", "birth": { "year": 1961, "month": 5, "day": 20 }, "pack": {} }],
+    });
+    call(&session, households::CREATE_HOUSEHOLD, abroad)?;
+    let root = dir.path().to_path_buf();
+    let model = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    let rows = model.start_rows().unwrap_or_default();
+    let (home, abroad) = (
+        rows.iter().find(|row| row.id == "uk-home").ok_or("the UK household is listed")?,
+        rows.iter().find(|row| row.id == "abroad").ok_or("the US household is listed, not left out")?,
+    );
+    assert!(home.opens(), "{home:?}");
+    let why = abroad.reason.as_deref().ok_or("the US household can't be opened here")?;
+    assert!(why.contains("US pack"), "the reason names the pack: {why}");
+    Ok(())
+}

@@ -10,6 +10,7 @@
 use super::commands::ShellCommand;
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
+use super::start::{self, NotListed, StartList};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
@@ -36,15 +37,15 @@ use craft::theme::{Mode, Ramp, RampKind, Rgba, TypeRole};
 use craft::ui::bars::StatusProgress;
 use craft::ui::buttons::{Button, ButtonOutput, ToggleButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign, Scroll,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign,
+    Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::dialog::UnsavedChangesDialog;
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::layout::measure_slot;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{List, ListRow, RowInk, ThumbSize};
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::textures::Revision;
@@ -57,7 +58,7 @@ use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
-use craft::ui::style::{DataColor, Ink, StyleColor, StyleCx};
+use craft::ui::style::{DataColor, Ink, StyleColor, StyleCx, SurfaceKind};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use retirecraft_ops::sample;
 use std::borrow::Cow;
@@ -266,7 +267,7 @@ impl Shell {
             )
             .body(|ui, cx, s: &mut Shell| {
                 s.keep.rtl = cx.env.direction().is_rtl();
-                s.content(ui);
+                one_surface(ui, |ui| s.content(ui));
             })
             .show(ui, self);
         let mut rects = BTreeMap::new();
@@ -467,11 +468,11 @@ impl Shell {
         }
     }
 
-    /// The top bar: the view's title and subtitle, then the scenario selector, what-if, Save, Undo, Redo and the warnings
-    /// button; the what-if banner under them while the mode is on, with Keep and Discard (C4).
+    /// The top bar: the scenario selector, what-if, Save, Undo, Redo and the warnings button, at the end edge; the what-if
+    /// banner under them while the mode is on, with Keep and Discard (C4). It shows no title: the content's heading
+    /// names the screen (#388).
     fn top_bar(&mut self, ui: &mut Ui) {
         let model = &self.model;
-        let view = model.view();
         let open = model.household().is_some();
         let unsaved = model.unsaved();
         let sample = model.is_sample();
@@ -501,92 +502,88 @@ impl Shell {
         let saves = [tr("Save").to_owned(), tr("Save changes").to_owned()];
         let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).fill_width().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
-            Row::new().align(RowAlign::SpaceBetween).fill_width().gap(Gap::Section).show(ui, |ui, _| {
-                Stack::new().show(ui, |ui, _| {
-                    outline::screen_title(ui, view.title());
-                    Text::new(view.subtitle()).shade(Shade::Muted).show(ui);
-                });
-                Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                    if open {
-                        // The what-if mode works on one scenario, so the selector waits until it ends, and says why.
-                        let mut select = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries);
-                        if what_if {
-                            select = select
-                                .enabled(false)
-                                .description(tr("Finish or discard the what-if edits to change scenario."));
-                        }
-                        let picked = select.show(ui);
-                        // F6 lands on a control it can focus: the What-if switch while the selector is disabled.
-                        if !what_if {
-                            drawn.first = Some(picked.response.id);
-                        }
-                        if let Some(id) = picked.events.committed() {
-                            drawn.intents.push(Intent::SelectScenario(id.clone()));
-                        }
-                        // A flat toggle with words and an icon: on, the switch in the icon turns over and the toggle
-                        // stands on the accent's plate, so the state shows in shape as well as colour (rule 21). The
-                        // toggle measures with its on icon, so turning it over moves nothing.
-                        let mode = flat(ui, |ui| {
-                            ToggleButton::new(tr("What-if"), Bind::given(what_if))
-                                .icon(flat::WHAT_IF_OFF)
-                                .on_icon(flat::WHAT_IF_ON)
-                                .description(if what_if {
-                                    tr("Turning what-if mode off discards the edits it holds.")
-                                } else {
-                                    tr("Holds edits on a copy of the household, without saving them, and shows what they would do.")
-                                })
-                                .show(ui)
-                        });
-                        drawn.what_if = Some(mode.edit.response.id);
-                        drawn.first = drawn.first.or(Some(mode.edit.response.id));
-                        if mode.clicks > 0 {
-                            drawn.intents.push(Intent::SetWhatIf(!what_if));
-                        }
-                        // The unsaved state shows in the button's words, not in a colour alone (C9).
-                        let (label, why) = if what_if {
-                            (tr("Save"), tr("Nothing is saved in what-if mode."))
-                        } else if sample {
-                            (tr("Save"), tr("A sample household is never saved."))
-                        } else if unsaved {
-                            (tr("Save changes"), tr("There are unsaved changes to the household or its figures."))
-                        } else {
-                            (tr("Save"), tr("Everything is saved."))
-                        };
-                        let save = Button::new(label)
-                            .icon(flat::SAVE)
-                            .room_for(widest(ui, &saves).to_owned())
-                            .description(why)
-                            .enabled(unsaved && !what_if);
-                        if flat(ui, |ui| save.show(ui)).clicks > 0 {
-                            drawn.intents.push(Intent::Save);
-                        }
-                        // In the what-if mode Undo and Redo take back and make again the held edits.
-                        let (undo, redo) = if what_if {
-                            (tr("Undoes the latest what-if edit."), tr("Makes the what-if edit last undone again."))
-                        } else {
-                            (tr("Undoes the latest change."), tr("Makes the change last undone again."))
-                        };
-                        let undo = Button::new(tr("Undo")).icon(flat::UNDO).description(undo).enabled(can_undo);
-                        if flat(ui, |ui| undo.show(ui)).clicks > 0 {
-                            drawn.intents.push(Intent::Undo);
-                        }
-                        let redo = Button::new(tr("Redo")).icon(flat::REDO).description(redo).enabled(can_redo);
-                        if flat(ui, |ui| redo.show(ui)).clicks > 0 {
-                            drawn.intents.push(Intent::Redo);
-                        }
+            // The controls stay at the end edge, where they were beside the title, and the warnings button stays next to
+            // the panel it opens.
+            Row::new().align(RowAlign::End).fill_width().gap(Gap::Tight).show(ui, |ui, _| {
+                if open {
+                    // The what-if mode works on one scenario, so the selector waits until it ends, and says why.
+                    let mut select = Select::new(tr("Scenario"), Bind::bound(&mut scenario), &entries);
+                    if what_if {
+                        select = select
+                            .enabled(false)
+                            .description(tr("Finish or discard the what-if edits to change scenario."));
                     }
-                    let warnings = Button::new(count.clone())
-                        .icon(flat::WARNINGS)
-                        .room_for(widest(ui, &counts).to_owned())
-                        .description(tr("Shows or hides the warnings panel."))
-                        .selected(panel);
-                    let warnings = flat(ui, |ui| warnings.show(ui));
-                    drawn.first = drawn.first.or(Some(warnings.response.id));
-                    drawn.warnings = Some(warnings.response.id);
-                    if warnings.clicks > 0 {
-                        drawn.intents.push(Intent::SetPanel(!panel));
+                    let picked = select.show(ui);
+                    // F6 lands on a control it can focus: the What-if switch while the selector is disabled.
+                    if !what_if {
+                        drawn.first = Some(picked.response.id);
                     }
-                });
+                    if let Some(id) = picked.events.committed() {
+                        drawn.intents.push(Intent::SelectScenario(id.clone()));
+                    }
+                    // A flat toggle with words and an icon: on, the switch in the icon turns over and the toggle
+                    // stands on the accent's plate, so the state shows in shape as well as colour (rule 21). The
+                    // toggle measures with its on icon, so turning it over moves nothing.
+                    let mode = flat(ui, |ui| {
+                        ToggleButton::new(tr("What-if"), Bind::given(what_if))
+                            .icon(flat::WHAT_IF_OFF)
+                            .on_icon(flat::WHAT_IF_ON)
+                            .description(if what_if {
+                                tr("Turning what-if mode off discards the edits it holds.")
+                            } else {
+                                tr("Holds edits on a copy of the household, without saving them, and shows what they would do.")
+                            })
+                            .show(ui)
+                    });
+                    drawn.what_if = Some(mode.edit.response.id);
+                    drawn.first = drawn.first.or(Some(mode.edit.response.id));
+                    if mode.clicks > 0 {
+                        drawn.intents.push(Intent::SetWhatIf(!what_if));
+                    }
+                    // The unsaved state shows in the button's words, not in a colour alone (C9).
+                    let (label, why) = if what_if {
+                        (tr("Save"), tr("Nothing is saved in what-if mode."))
+                    } else if sample {
+                        (tr("Save"), tr("A sample household is never saved."))
+                    } else if unsaved {
+                        (tr("Save changes"), tr("There are unsaved changes to the household or its figures."))
+                    } else {
+                        (tr("Save"), tr("Everything is saved."))
+                    };
+                    let save = Button::new(label)
+                        .icon(flat::SAVE)
+                        .room_for(widest(ui, &saves).to_owned())
+                        .description(why)
+                        .enabled(unsaved && !what_if);
+                    if flat(ui, |ui| save.show(ui)).clicks > 0 {
+                        drawn.intents.push(Intent::Save);
+                    }
+                    // In the what-if mode Undo and Redo take back and make again the held edits.
+                    let (undo, redo) = if what_if {
+                        (tr("Undoes the latest what-if edit."), tr("Makes the what-if edit last undone again."))
+                    } else {
+                        (tr("Undoes the latest change."), tr("Makes the change last undone again."))
+                    };
+                    let undo = Button::new(tr("Undo")).icon(flat::UNDO).description(undo).enabled(can_undo);
+                    if flat(ui, |ui| undo.show(ui)).clicks > 0 {
+                        drawn.intents.push(Intent::Undo);
+                    }
+                    let redo = Button::new(tr("Redo")).icon(flat::REDO).description(redo).enabled(can_redo);
+                    if flat(ui, |ui| redo.show(ui)).clicks > 0 {
+                        drawn.intents.push(Intent::Redo);
+                    }
+                }
+                let warnings = Button::new(count.clone())
+                    .icon(flat::WARNINGS)
+                    .room_for(widest(ui, &counts).to_owned())
+                    .description(tr("Shows or hides the warnings panel."))
+                    .selected(panel);
+                let warnings = flat(ui, |ui| warnings.show(ui));
+                drawn.first = drawn.first.or(Some(warnings.response.id));
+                drawn.warnings = Some(warnings.response.id);
+                if warnings.clicks > 0 {
+                    drawn.intents.push(Intent::SetPanel(!panel));
+                }
             });
             if what_if {
                 // The banner says the mode in words, so it is not colour alone (C4). Each action is its own Tab stop.
@@ -617,12 +614,14 @@ impl Shell {
         }
     }
 
-    /// The content: the view's tabs, where its destination has more than one view, then the view itself, and the
-    /// unsaved-changes question while it waits.
+    /// The content: the screen's name as its heading, which is not drawn, the view's tabs, where its destination has
+    /// more than one view, then the view itself, and the unsaved-changes question while it waits.
     fn content(&mut self, ui: &mut Ui) {
         let view = self.model.view();
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
+        // The screen's name heads the content for a screen reader; the top bar no longer shows it (#388).
+        outline::screen_heading(ui, view.title());
         let mut shown = Stack::new().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             // A destination of one view has no strip of one tab, which would repeat the rail's entry (rule 21).
@@ -741,26 +740,77 @@ impl Shell {
         self.drawn(Region::Content, drawn);
     }
 
-    /// Start: the households, the samples and create (§11.2), each saying plainly what is not built yet.
+    /// Start: the households of the data folder, the samples and create (§11.2), each saying plainly what is not built
+    /// yet. The households are a list, one Tab stop whose arrows move along the rows; a click or Enter opens one, through
+    /// the same path as any open, so unsaved changes are asked about first (#389).
     fn start(&mut self, ui: &mut Ui) -> Drawn {
         let notes = self.notes.clone();
         let samples = self.samples.clone();
+        let listed = self.model.start_rows();
+        let open = self.model.household().map(str::to_owned);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             for note in &notes {
                 Notice::new(Tone::Warn, note.clone()).show(ui);
             }
             outline::heading(ui, tr("Your households"));
-            Text::new(tr(
-                "The list of your households is not built yet, so none can be opened here. Listing and organizing households comes in a later release.",
-            ))
-            .show(ui);
+            match &listed {
+                // No data folder on purpose: said plainly.
+                Err(NotListed::Unread(line)) => {
+                    Text::new(line.clone()).shade(Shade::Muted).show(ui);
+                }
+                // The list could not be read: why, in words (rule 15).
+                Err(NotListed::Failed(error)) => {
+                    Notice::new(Tone::Warn, error.clone()).show(ui);
+                }
+                Ok(rows) if rows.is_empty() => {
+                    Text::new(start::empty_line()).show(ui);
+                }
+                Ok(rows) => {
+                    let list = List::<String>::new(tr("Your households"))
+                        .activate(ActivateOn::Click)
+                        .current(open.clone())
+                        .sizing(Sizing::FillWidth)
+                        .natural_height(true)
+                        .show_items(ui, &StartList(rows), &mut |key, _| {
+                            let Some(row) = rows.iter().find(|row| row.id == *key) else { return ListRow::spacer() };
+                            let (icon, tone, ink) = if row.opens() {
+                                (HOUSEHOLDS_ICON, Tone::Neutral, RowInk::Normal)
+                            } else {
+                                (flat::WARNINGS, Tone::Warn, RowInk::Muted)
+                            };
+                            let line = ListRow::new(row.name.clone())
+                                .detail(row.details.clone())
+                                .icon(IconSpec::svg(icon))
+                                .tone(tone)
+                                .ink(ink);
+                            match &row.reason {
+                                Some(reason) => line.lines(reason.clone()).line_limit(4),
+                                None => line,
+                            }
+                        });
+                    drawn.first = Some(list.response.id);
+                    for event in list.events {
+                        let CollectionEvent::Activate(id) = event else { continue };
+                        // The open household is already open: choosing it goes to it.
+                        let intent = if open.as_deref() == Some(id.as_str()) {
+                            Intent::Show(View::Overview)
+                        } else {
+                            Intent::Open(Source::Stored(id))
+                        };
+                        drawn.intents.push(intent);
+                    }
+                }
+            }
+            Text::new(tr("Renaming, copying, deleting and otherwise organizing households comes in a later release."))
+                .shade(Shade::Muted)
+                .show(ui);
             outline::heading(ui, tr("Try a sample household"));
             Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
                 .shade(Shade::Muted)
                 .show(ui);
             let sample = flat::icon_button(tr("Open the sample household"), flat::OPEN_HOUSEHOLD).show(ui);
-            drawn.first = Some(sample.response.id);
+            drawn.first = drawn.first.or(Some(sample.response.id));
             if sample.clicks > 0 {
                 drawn.intents.push(Intent::Open(Source::Sample));
             }
@@ -799,7 +849,7 @@ impl Shell {
                 let mut drawn = Drawn::default();
                 let heading = if what_if { tr("What-if warnings") } else { tr("Warnings") };
                 outline::heading(ui, heading);
-                let mut close = flat::icon_button(tr("Close warnings"), flat::CLOSE);
+                let mut close = flat::icon_button(tr("Close warnings"), flat::CLOSE).variant(flat::GHOST);
                 if take_focus {
                     close = close.request_focus(focus::FocusRequest::Take);
                 }
@@ -848,7 +898,10 @@ impl Shell {
                     Text::new(balances.clone()).show(ui);
                 }
                 if let Some(figures) = &status.figures {
-                    let link = flat::button(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
+                    let link = flat::button(figures.clone())
+                        .variant(flat::GHOST)
+                        .description(tr("Opens the Figures screen."))
+                        .show(ui);
                     drawn.first = Some(link.response.id);
                     if link.clicks > 0 {
                         drawn.intents.push(Intent::Show(View::Figures));
@@ -972,6 +1025,21 @@ fn app_icon(pixels: u32) -> ColorImage {
         // The artwork is built in; should it not decode, the banner shows the name alone.
         Err(_) => ColorImage::default(),
     }
+}
+
+/// The surface the content shares with the rail and the bars (#387): the chrome, which craft-ui paints under every
+/// slot, so the window reads as one surface with the slots' rules between its regions.
+pub const CONTENT_SURFACE: SurfaceKind = SurfaceKind::Chrome;
+
+/// Shows `body`, the content, in a container of [`CONTENT_SURFACE`] that fills the body, as craft-ui's own chrome panes
+/// are: the container paints the surface and gives it to everything inside, so the scroll fades, list rows and other
+/// parts that read the surface under them take the chrome, not the window's background.
+///
+/// craft-libs CL-21: the shell's body pane takes no surface the app can set (a slot's is always the chrome), so the
+/// window's `surface.background` showed under the content. Undo: set the body's surface through craft-ui and show
+/// `body` directly.
+fn one_surface(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+    Stack::new().surface(CONTENT_SURFACE).sizing(Sizing::Fill).show(ui, |ui, _| body(ui));
 }
 
 /// The accent seed the window's theme derives its accent from (`RootEnv::accent`), set beside it at the root: the rail

@@ -1,8 +1,9 @@
 //! What the command line and the environment can ask for (docs/07 §11.6).
 
-use retirecraft::launch::{Launch, LaunchError, View, parse};
+use retirecraft::launch::{DataFolder, Launch, LaunchError, View, parse};
 use retirecraft::script::Form;
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 fn env(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     let map: HashMap<String, String> = pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
@@ -161,4 +162,33 @@ fn the_variables_that_drive_the_window_are_refused_without_a_screenshot() {
             "{name} is taken with a picture"
         );
     }
+}
+
+#[test]
+fn the_window_reads_the_data_folder_and_a_picture_only_one_that_is_named_for_it() {
+    let window = parse(args(&[]), env(&[])).unwrap_or_default();
+    assert_eq!(window.data, DataFolder::Root(None), "the window lists and saves households in the data folder");
+    // A picture goes in a pull request: it never shows the user's own households, even with the variable the
+    // command-line tool reads set.
+    let picture =
+        parse(args(&["--screenshot", "out.png"]), env(&[("RETIRECRAFT_DATA_DIR", "mine")])).unwrap_or_default();
+    assert_eq!(picture.data, DataFolder::None);
+    let named = parse(args(&["--screenshot", "out.png"]), env(&[("RETIRECRAFT_SCREENSHOT_DATA_DIR", "folder")]));
+    assert_eq!(named.map(|l| l.data), Ok(DataFolder::Root(Some(PathBuf::from("folder")))));
+}
+
+#[test]
+fn data_dir_comes_before_the_variable_as_the_command_line_tool_takes_them() {
+    let both = parse(args(&["--data-dir", "flag"]), env(&[("RETIRECRAFT_DATA_DIR", "variable")]));
+    assert_eq!(both.map(|l| l.data), Ok(DataFolder::Root(Some(PathBuf::from("flag")))));
+    let variable = parse(args(&[]), env(&[("RETIRECRAFT_DATA_DIR", "variable")]));
+    assert_eq!(variable.map(|l| l.data), Ok(DataFolder::Root(Some(PathBuf::from("variable")))));
+    assert_eq!(parse(args(&["--data-dir"]), env(&[])).err(), Some(LaunchError::MissingValue("--data-dir".to_owned())));
+    let blank =
+        parse(args(&["--screenshot", "out.png", "--data-dir", " "]), env(&[("RETIRECRAFT_DATA_DIR", "variable")]));
+    assert_eq!(
+        blank.err(),
+        Some(LaunchError::MissingValue("--data-dir".to_owned())),
+        "a blank folder must not fall back to the user's own"
+    );
 }
