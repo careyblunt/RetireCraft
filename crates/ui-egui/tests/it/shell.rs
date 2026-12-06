@@ -271,6 +271,27 @@ fn an_error_toast_is_the_sentence_for_its_code_not_the_english_message() -> Resu
 }
 
 #[test]
+fn a_save_with_only_housekeeping_notes_says_saved_and_shows_each_note_as_no_error() {
+    let (dir, mut model) = two_households().expect("two households in a data folder");
+    // As many snapshots as are kept, the oldest a folder: the save makes one more, and the oldest can't be removed.
+    let history = dir.path().join(".history").join("first");
+    std::fs::create_dir_all(history.join("0000000001-1.yaml")).expect("the folder is made");
+    for n in 2..=retirecraft_store::HISTORY_KEPT {
+        std::fs::write(history.join(format!("{n:010}-1.yaml")), "old").expect("a snapshot is written");
+    }
+    model.apply(Intent::Open(Source::Stored("first".to_owned())));
+    rename(&mut model, "Changed");
+    model.take_toasts();
+
+    model.apply(Intent::Save);
+    let toasts = model.take_toasts();
+    assert!(toasts.iter().any(|t| t.text == "Saved." && t.kind == ToastKind::Done), "the save worked: {toasts:?}");
+    assert!(toasts.iter().all(|t| t.kind != ToastKind::Error), "a note is not an error: {toasts:?}");
+    let note = toasts.iter().find(|t| t.text.contains("0000000001-1.yaml")).map(|t| t.text.clone()).unwrap_or_default();
+    assert!(note.starts_with("An old snapshot could not be removed"), "the note in words of its own: {toasts:?}");
+}
+
+#[test]
 fn a_save_that_saves_nothing_names_every_failure_in_its_toast() {
     let (dir, mut model) = two_households().expect("two households in a data folder");
     model.apply(Intent::Open(Source::Stored("first".to_owned())));
@@ -312,6 +333,7 @@ fn warning(code: &str, year: Option<i32>, person: Option<&str>, account: Option<
         account: account.map(str::to_owned),
         path: None,
         data: json!({ "amount": 1200 }),
+        message: None,
     }
 }
 

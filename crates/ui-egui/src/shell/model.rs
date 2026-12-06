@@ -569,9 +569,10 @@ impl ShellModel {
         (self.household().map(str::to_owned), self.scenario.clone(), self.generation, landed)
     }
 
-    /// Reads what the warnings' sentences name: the currency and the tax years' labels from the projection that
-    /// landed, if one has, and through ops the household's names and currency and the pack's targets. What cannot be
-    /// read is left out, and a sentence that needs it is not used.
+    /// Reads what the warnings' sentences are and name: the currency and the tax years' labels from the projection
+    /// that landed, if one has, and through ops the household's names and currency, the pack's targets and the texts
+    /// of the core's and the pack's warnings. What cannot be read is left out, and a sentence that needs it is not
+    /// used.
     fn read_warning_context(&mut self) {
         let output = self.cached.as_ref().and_then(|cached| cached.screen.output());
         let mut context = output.map(Context::of_output).unwrap_or_default();
@@ -585,6 +586,7 @@ impl ShellModel {
         if let Ok(reading) = read_household(self) {
             context.currency.get_or_insert_with(|| reading.household.currency.clone());
             context.add_names(&reading.household);
+            context.add_texts(crate::sentences::read_texts(&self.session, &reading.household.jurisdiction.pack));
         }
         self.warning_context = context;
         self.warning_context_of = Some(self.warning_context_key());
@@ -1752,7 +1754,23 @@ impl ShellModel {
         match saved {
             Ok(saved) => {
                 for warning in &saved.warnings {
-                    // A partial save: the failed data goes into the error toast (C4).
+                    // Housekeeping that failed after a save that worked is a note, in words of its own (#110); a
+                    // partial save is an error, its data in the toast (C4).
+                    let file = warning.data.as_ref().and_then(|d| d.get("file")).and_then(Value::as_str);
+                    let note = match (warning.code.as_str(), file) {
+                        ("snapshot_not_removed", Some(file)) => {
+                            Some(trf("An old snapshot could not be removed: {file}", &[("file", file)]))
+                        }
+                        ("staging_not_swept", Some(file)) => Some(trf(
+                            "Files an interrupted save left could not be removed from {file}",
+                            &[("file", file)],
+                        )),
+                        _ => None,
+                    };
+                    if let Some(note) = note {
+                        self.toast(note, ToastKind::Done);
+                        continue;
+                    }
                     let data = warning.data.as_ref().map(Value::to_string).unwrap_or_default();
                     let text = trf(
                         "{message} ({code}) {data}",
@@ -1760,7 +1778,8 @@ impl ShellModel {
                     );
                     self.toast(text, ToastKind::Error);
                 }
-                if saved.warnings.is_empty() {
+                let failed = |code: &str| matches!(code, "household_not_saved" | "figures_not_saved");
+                if !saved.warnings.iter().any(|w| failed(&w.code)) {
                     // Whatever was written counts, whichever household or figures year it was.
                     let wrote = saved.saved.iter().any(|row| row.written) || !saved.figures.is_empty();
                     let text =

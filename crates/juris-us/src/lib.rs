@@ -29,6 +29,7 @@ pub mod social_security;
 pub mod sources;
 pub mod state;
 pub mod state_figures;
+pub mod warning_texts;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -517,6 +518,10 @@ impl UsPack {
 impl Jurisdiction for UsPack {
     fn id(&self) -> &'static str {
         PACK_ID
+    }
+
+    fn warning_texts(&self) -> &'static [retirecraft_core::WarningText] {
+        warning_texts::WARNING_TEXTS
     }
 
     fn regions(&self) -> &[RegionSpec] {

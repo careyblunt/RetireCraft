@@ -23,6 +23,7 @@ use crate::pack_data::{PackData, PackEffects, PackState};
 use crate::property::PropertyUse;
 use crate::schema::{EntitlementSpec, FieldSet, FieldSpec, KindSpec};
 use crate::time::{Date, FiscalYear, YearMonth};
+use crate::warning_text::WarningText;
 
 /// A region a pack lists, such as a state or a nation (§6.1). Defined in the seam PR (#23).
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
@@ -439,6 +440,12 @@ pub trait Jurisdiction: Send + Sync {
     fn conversion_pairs(&self, tax_year: i32) -> Vec<ConversionSpec> {
         let _ = tax_year;
         Vec::new()
+    }
+    /// The English texts of the pack's own warnings (§7.6, #110), from which ops renders each
+    /// warning's message and the interface its sentence. A code with no text is said to have no
+    /// description. Empty, the default, for none.
+    fn warning_texts(&self) -> &'static [WarningText] {
+        &[]
     }
     /// Dated ages the law sets for each person, for the timeline (§5.9). Pure; reads births and
     /// figures only.

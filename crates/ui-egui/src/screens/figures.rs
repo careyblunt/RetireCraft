@@ -21,6 +21,7 @@ use retirecraft_money::Style;
 use retirecraft_ops::Session;
 use retirecraft_ops::figures::{CHECK_FIGURES, GET_FIGURES, RESET_FIGURES, SET_FIGURES};
 use retirecraft_ops::households::GET_HOUSEHOLD;
+use retirecraft_ops::warning::WarningTextOut;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -329,6 +330,8 @@ pub struct FiguresModel {
     stamp: Option<Stamp>,
     household: String,
     currency: String,
+    /// The texts of the core's and the pack's warnings, from `list_warning_texts`.
+    texts: Vec<WarningTextOut>,
     figures: Option<FiguresOut>,
     check: Option<Result<CheckOut, String>>,
     error: Option<String>,
@@ -445,6 +448,7 @@ impl FiguresModel {
         match (currency, figures) {
             (Ok(got), Ok(figures)) => {
                 self.currency = got.household.currency;
+                self.texts = crate::sentences::read_texts(&session, &figures.pack);
                 if !self.year.is_some_and(|y| figures.years.iter().any(|f| f.tax_year == y)) {
                     self.year = figures.years.last().map(|y| y.tax_year);
                 }
@@ -717,9 +721,11 @@ impl FiguresModel {
         check.warnings.iter().map(|w| warning_text(w, &context)).collect()
     }
 
-    /// What a warning's sentence is written with: the household's currency and the pack's names of the tax years.
+    /// What a warning's sentence is written with: the warnings' texts, the household's currency and the pack's names of
+    /// the tax years.
     fn context(&self) -> Context {
         Context {
+            texts: self.texts.clone(),
             currency: Some(self.currency.clone()),
             tax_years: self.years().into_iter().collect(),
             ..Context::default()

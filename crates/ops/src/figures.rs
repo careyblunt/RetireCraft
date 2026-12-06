@@ -21,7 +21,7 @@ use crate::error::OpError;
 use crate::packs::{self, pack};
 use crate::project::RunControl;
 use crate::session::Session;
-use crate::warning::{OpWarning, with_warnings};
+use crate::warning::{Words, with_warnings};
 
 /// `get_figures`.
 pub const GET_FIGURES: &str = "get_figures";
@@ -136,7 +136,7 @@ pub fn get_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Re
         "later_years": timeline.later_years,
         "scheduled": &timeline.scheduled,
     });
-    Ok(with_warnings(result, found.iter().map(OpWarning::from).collect()))
+    Ok(with_warnings(result, Words::new(jurisdiction).all(&found)))
 }
 
 fn join(years: &[i32]) -> String {
@@ -450,7 +450,7 @@ pub fn check_figures(session: &Session, args: Value, _: Option<&RunControl>) -> 
             }))
         })
         .collect();
-    Ok(with_warnings(json!({ "pack": pack_id, "years": years }), found.iter().map(OpWarning::from).collect()))
+    Ok(with_warnings(json!({ "pack": pack_id, "years": years }), Words::new(jurisdiction).all(&found)))
 }
 
 /// The schema of `get_figures`.

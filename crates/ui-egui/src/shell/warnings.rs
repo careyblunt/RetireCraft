@@ -7,7 +7,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::sentences::{Context, Raised, Said, said};
-use retirecraft_ops::project::WarningOut;
+use retirecraft_ops::warning::OpWarning;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -28,11 +28,14 @@ pub struct ShellWarning {
     pub path: Option<String>,
     /// The amounts and names it carries.
     pub data: Value,
+    /// Its English message as ops gave it, said when it has no sentence here (#110): a run's warning with no text in
+    /// the context in use is said in ops's English rather than as having no description.
+    pub message: Option<String>,
 }
 
 impl ShellWarning {
-    /// A run's warning, from the `project` result.
-    pub fn of_run(warning: &WarningOut) -> Self {
+    /// A run's warning, from the `project` result, with its English message, which is said when it has no sentence.
+    pub fn of_run(warning: &OpWarning) -> Self {
         ShellWarning {
             code: warning.code.clone(),
             issue: false,
@@ -40,7 +43,8 @@ impl ShellWarning {
             person: warning.person.clone(),
             account: warning.account.clone(),
             path: None,
-            data: warning.data.clone(),
+            data: warning.data.clone().unwrap_or(Value::Null),
+            message: Some(warning.message.clone()),
         }
     }
 
@@ -54,6 +58,7 @@ impl ShellWarning {
             account: None,
             path: (!path.is_empty()).then(|| path.to_owned()),
             data: Value::String(message.to_owned()),
+            message: None,
         }
     }
 
@@ -75,9 +80,9 @@ impl ShellWarning {
     /// The warning in words, its names and amounts from `context` ([`said`]): its sentence, or an Issue's message;
     /// then what it concerns and its code in the details.
     pub fn said(&self, context: &Context) -> Said {
-        // An Issue's data is its message, as is a screen's warning's that carries no data of its own.
-        let message = self.data.as_str();
-        let data = if message.is_some() { &Value::Null } else { &self.data };
+        // An Issue's data is its message; a run's or a screen's warning carries its own.
+        let message = self.message.as_deref().or(self.data.as_str());
+        let data = if self.data.is_string() { &Value::Null } else { &self.data };
         let raised = Raised { code: &self.code, data, account: self.account.as_deref(), context };
         said(&raised, message, self.concerns())
     }

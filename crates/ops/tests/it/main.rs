@@ -19,4 +19,6 @@ mod uk;
 #[cfg(test)]
 mod us;
 #[cfg(test)]
+mod warnings;
+#[cfg(test)]
 mod what_if;

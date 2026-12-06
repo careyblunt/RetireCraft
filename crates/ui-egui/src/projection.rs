@@ -17,7 +17,7 @@ use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{Buffers, Number, NumberInput, Typed, holds, number_field_at, settled_by};
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
@@ -28,7 +28,7 @@ use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
 use retirecraft_ops::project::{
     Args, ConditionOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, FiguresOut, LaterYears, Method, Output, PeriodOut,
-    RunControl, TaxYear, TextOut, WarningOut,
+    RunControl, TaxYear, TextOut,
 };
 use retirecraft_ops::scenarios::SET_SCENARIO_PACK;
 use retirecraft_ops::{OpError, Session};
@@ -117,34 +117,25 @@ pub(crate) fn call(
     read_what_if(retirecraft_ops::call_with(session, retirecraft_ops::what_if::NAME, request, control)?)
 }
 
-/// Reads a `what_if` result as `project`'s: its warnings, in the shape every ops result shares, become the run's
-/// warnings, each period by its tax year. An edit's warning, which has no period and no data, carries its message.
+/// Reads a `what_if` result as `project`'s: its warnings, the edits' then the run's, are in `project`'s shape.
 ///
 /// # Errors
 /// The result does not have the shape of `what_if`'s: a bug, reported as `internal`.
 pub fn read_what_if(result: Value) -> Result<Output, OpError> {
     let mut fields: Map<String, Value> = read(result)?;
-    let warnings: Vec<OpWarningOut> = read(fields.remove("warnings").unwrap_or(Value::Array(Vec::new())))?;
     fields.remove("changed");
-    fields.insert("warnings".to_owned(), Value::Array(Vec::new()));
-    let mut output: Output = read(Value::Object(fields))?;
-    output.warnings = warnings.into_iter().map(|warning| warning_out(warning, &output.periods)).collect();
-    Ok(output)
+    read(Value::Object(fields))
 }
 
-/// A warning in the shape every ops result shares, as `project`'s: its period by its tax year. A warning with no period
-/// and no data carries its message.
-pub fn warning_out(warning: OpWarningOut, periods: &[PeriodOut]) -> WarningOut {
-    WarningOut {
-        tax_year: warning
+/// A warning of a result about the run of `periods`, with its period's tax year where the result did not give it.
+pub fn warning_out(mut warning: OpWarning, periods: &[PeriodOut]) -> OpWarning {
+    if warning.tax_year.is_none() {
+        warning.tax_year = warning
             .period
             .and_then(|period| periods.get(period))
-            .map(|p| TaxYear { tax_year: p.tax_year, label: p.label.clone() }),
-        person: warning.person,
-        account: warning.account,
-        data: warning.data.unwrap_or(Value::String(warning.message)),
-        code: warning.code,
+            .map(|p| TaxYear { tax_year: p.tax_year, label: p.label.clone() });
     }
+    warning
 }
 
 /// The projection screen of one scenario of one household.

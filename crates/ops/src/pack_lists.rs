@@ -3,6 +3,9 @@
 //! form can offer them before anything is projected; a plan may change them (a US couple filing jointly fills each
 //! target as a household). Asked with a household and a scenario, they are what that scenario's prepared rules give.
 //! They change nothing.
+//!
+//! `list_warning_texts` gives the English text of every warning the core and a pack can raise (#110), from which the
+//! interface writes each warning in the language in use; ops renders the same English in each warning's `message`.
 
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::{ConversionSpec, Jurisdiction, TargetSpec};
@@ -15,11 +18,14 @@ use crate::packs::pack;
 use crate::project::RunControl;
 use crate::queries::{Figs, prepare_in};
 use crate::session::Session;
+use crate::warning::{WarningTextOut, WarningTextsOut, texts};
 
 /// `list_targets`.
 pub const LIST_TARGETS: &str = "list_targets";
 /// `list_conversion_pairs`.
 pub const LIST_CONVERSION_PAIRS: &str = "list_conversion_pairs";
+/// `list_warning_texts`.
+pub const LIST_WARNING_TEXTS: &str = "list_warning_texts";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +110,30 @@ pub fn of_pack_schema() -> Value {
             "tax_year": {"type": "integer", "description": "The year the tax year starts in; the pack's latest year of built-in figures when left out. Not used with `household` and `scenario`, whose lists come from the whole plan."},
             "household": {"type": "string", "description": "A household's id, with `scenario`: the list that scenario's plan gives."},
             "scenario": {"type": "string", "description": "The scenario's id, with `household`."}
+        }
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfPack {
+    pack: String,
+}
+
+/// `list_warning_texts`: the English text of each warning the core and the pack can raise, the core's first (§7.6).
+pub fn list_warning_texts(_: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
+    let OfPack { pack: id } = parse(args)?;
+    let found = pack(&id).ok_or(OpError::UnknownPack(id))?;
+    let out = WarningTextsOut { pack: found.id().to_owned(), texts: texts(found).map(WarningTextOut::from).collect() };
+    serde_json::to_value(out).map_err(|e| OpError::Internal(format!("the result could not be written as JSON: {e}")))
+}
+
+/// The schema of `list_warning_texts`.
+pub fn warning_texts_schema() -> Value {
+    json!({
+        "type": "object", "additionalProperties": false, "required": ["pack"],
+        "properties": {
+            "pack": {"type": "string", "description": "The pack's id."}
         }
     })
 }

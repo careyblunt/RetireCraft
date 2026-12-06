@@ -1058,3 +1058,42 @@ fn a_bought_property_s_pack_facts_are_checked_against_the_property_schema() {
     assert_eq!(household(&session), before);
     run(&session, "add_event", json!({"scope": "household", "event": buy(json!({"gain_exempt_share": 0.5}))})).unwrap();
 }
+
+#[test]
+fn the_timeline_the_milestones_and_a_debt_schedule_say_what_the_users_figures_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = retirecraft_store::Store::new(dir.path());
+    store.save(&rich(), None).unwrap();
+    let session = Session::new(store);
+    let reads = [
+        ("list_timeline", json!({"scenario": "base"})),
+        ("list_milestones", json!({"scenario": "base"})),
+        ("debt_schedule", json!({"scenario": "base", "liability": "mortgage"})),
+    ];
+    let revised = |session: &Session, op: &str, args: &Value| {
+        let result = run(session, op, args.clone()).unwrap();
+        result["warnings"].as_array().into_iter().flatten().any(|w| w["code"] == "flat.figures_revised")
+    };
+    for (op, args) in &reads {
+        assert!(!revised(&session, op, args), "{op}: no figures file, nothing to say");
+    }
+    // A change made against another revision of the built-in figures keeps the user's value and says so (§8.2).
+    let projected = run(&session, "project", json!({"scenario": "base", "method": "deterministic"})).unwrap();
+    let year = &projected["figures"]["years"][0];
+    let (tax_year, revision) = (year["tax_year"].as_i64().unwrap(), year["revision"].as_u64().unwrap());
+    let figures = dir.path().join("figures");
+    std::fs::create_dir_all(&figures).unwrap();
+    let text = format!(
+        "schema_version: 1
+years:
+  {tax_year}:
+    revision: {}
+    zero_rate_band: 0
+",
+        revision + 1
+    );
+    std::fs::write(figures.join(format!("flat-{tax_year}.yaml")), text).unwrap();
+    for (op, args) in &reads {
+        assert!(revised(&session, op, args), "{op}: the figures' warning is reported");
+    }
+}

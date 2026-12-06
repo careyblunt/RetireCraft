@@ -74,6 +74,7 @@ const READ_ONLY: &[&str] = &[
     "list_scenarios",
     "list_targets",
     "list_conversion_pairs",
+    "list_warning_texts",
     "list_milestones",
     "list_timeline",
     "get_figures",

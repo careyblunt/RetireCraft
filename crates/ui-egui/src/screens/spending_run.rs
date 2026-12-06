@@ -26,11 +26,11 @@ use crate::i18n::{tr, trf};
 use crate::projection::{Failure, warning_out};
 use crate::run_guard::{Cancel, CancelOnDrop};
 use crate::sentences::Said;
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use crate::uncertainty::{MonteCarloOut, SpreadOut};
 use retirecraft_money::Style;
 use retirecraft_ops::analysis::{MONTE_CARLO, SUSTAINABLE_SPENDING};
-use retirecraft_ops::project::{DEFAULT_PATHS, FiguresOut, Named, Output, RunControl, TextOut, WarningOut};
+use retirecraft_ops::project::{DEFAULT_PATHS, FiguresOut, Named, Output, RunControl, TextOut};
 use retirecraft_ops::{OpError, Session};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -123,7 +123,7 @@ pub struct SustainableOut {
     pub disclaimer: TextOut,
     /// What preparing the run noted, in the shape every ops result shares.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// The arguments of `sustainable_spending` the screen sends.
@@ -508,11 +508,11 @@ impl SpendingRun {
 
     /// The warnings of the last run that landed, each by its tax year where it has one, for the shell's store (C8):
     /// each step's, once.
-    pub fn warnings(&self) -> Vec<WarningOut> {
+    pub fn warnings(&self) -> Vec<OpWarning> {
         let Some(landed) = &self.landed else { return Vec::new() };
         let periods = landed.cuts.as_ref().map(|(output, _)| output.periods.as_slice()).unwrap_or_default();
-        let mut all: Vec<WarningOut> = Vec::new();
-        let mut add = |warning: WarningOut| {
+        let mut all: Vec<OpWarning> = Vec::new();
+        let mut add = |warning: OpWarning| {
             if !all.contains(&warning) {
                 all.push(warning);
             }
@@ -689,8 +689,10 @@ impl SpendingResults {
                 .filter(|years| !years.is_empty()),
         });
         // The core sets aside a rule that cannot act, warns, and runs without it: either step says so.
-        let single =
-            landed.cuts.iter().flat_map(|(output, _)| output.warnings.iter().map(|w| (w.code.as_str(), Some(&w.data))));
+        let single = landed
+            .cuts
+            .iter()
+            .flat_map(|(output, _)| output.warnings.iter().map(|w| (w.code.as_str(), w.data.as_ref())));
         let simulated =
             landed.monte_carlo.iter().flat_map(|mc| mc.warnings.iter().map(|w| (w.code.as_str(), w.data.as_ref())));
         let rule_set_aside =
