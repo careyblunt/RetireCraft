@@ -342,11 +342,46 @@ fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() {
     let generation = shell.borrow().model.generation();
     let reached = tab_to(&mut window, "Yearly fee");
     assert!(focused_name(&window).starts_with("Yearly fee"), "Tab reaches the fee: {reached:?}");
-    window.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(4);
+    window.key(Key::A, Modifiers::COMMAND).type_text("150");
+    let said = said_after(&mut window, 4, |window| {
+        window.key(Key::Enter, Modifiers::NONE);
+    });
     assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
     assert!(!shell.borrow().model.unsaved());
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("outside what Yearly fee takes")), "the field says why: {texts:?}");
+    assert!(said.iter().any(|s| s.contains("outside what Yearly fee takes")), "and announces it (#317): {said:?}");
+}
+
+/// What the window announces over `frames` frames from now, after `act`.
+pub fn said_after(window: &mut Fixture, frames: usize, act: impl FnOnce(&mut Fixture)) -> Vec<String> {
+    take_output(window.ctx());
+    act(window);
+    let mut said = take_output(window.ctx()).announcements;
+    for _ in 0..frames {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    said
+}
+
+/// A refused value is announced as well as shown beside the field, for the help line is only the field's description:
+/// left with Tab, the field reverts and a screen reader would never hear why (#317). Once, not every frame.
+#[test]
+fn a_fee_outside_its_range_left_with_tab_is_announced_once() {
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    let generation = shell.borrow().model.generation();
+    let reached = tab_to(&mut window, "Yearly fee");
+    assert!(focused_name(&window).starts_with("Yearly fee"), "Tab reaches the fee: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("150");
+    let said = said_after(&mut window, 6, |window| {
+        window.key(Key::Tab, Modifiers::NONE);
+    });
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    let refused: Vec<&String> = said.iter().filter(|s| s.contains("outside what Yearly fee takes")).collect();
+    assert_eq!(refused.len(), 1, "the refusal is announced, once: {said:?}");
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
 }
 
 /// The code an edit warns with when the pack's figures could not be used, so its checks did not run.

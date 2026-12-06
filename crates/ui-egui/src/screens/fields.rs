@@ -11,6 +11,7 @@ use crate::chart::{TableData, TableOptions, table};
 use crate::format::{money, money_typed, rate};
 use crate::i18n::{region, tr, tr_text, trf, trn};
 use crate::outline;
+use crate::pass;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
 use craft::i18n::Region;
@@ -104,6 +105,14 @@ impl Buffers {
     }
 }
 
+/// Refuses what was typed into the field under `key`: says `why` beside it until it is typed in again, and announces
+/// it once, politely. The help line is only the field's description, which a screen reader does not read out once the
+/// focus has moved on with Tab, so the refusal would go unheard (C9, #317).
+fn refuse(ui: &Ui, buffers: &mut Buffers, key: &str, why: String) {
+    pass::announce(ui.ctx(), || [why.as_str()]);
+    buffers.alerts.insert(key.to_owned(), why);
+}
+
 /// A field labelled `label` with its help line: why the last typed value was not taken, when it was not, else `help`.
 fn labelled(label: &str, alert: Option<&String>, help: Option<&str>) -> Field {
     let field = Field::new(label.to_owned());
@@ -153,7 +162,7 @@ pub fn required_text_field(
     let committed = out.inner.and_then(|o| o.events.committed().cloned())?;
     let trimmed = committed.trim();
     if trimmed.is_empty() {
-        buffers.alerts.insert(key.to_owned(), needs_value(label));
+        refuse(ui, buffers, key, needs_value(label));
         return None;
     }
     buffers.alerts.remove(key);
@@ -294,7 +303,7 @@ pub fn number_field_at(
     if let Some(refused) = refused {
         // The field shows the value in force again, beside why the typed one was not taken.
         buffers.numbers.insert(key.to_owned(), current.map(|v| v * scale));
-        buffers.alerts.insert(key.to_owned(), refused);
+        refuse(ui, buffers, key, refused);
         return (None, id);
     }
     buffers.alerts.remove(key);
@@ -347,7 +356,7 @@ fn money_field_at(
     if let Some(refused) = refused {
         // The field shows the amount in force again, beside why the typed one was not taken.
         buffers.texts.insert(key.to_owned(), written(current));
-        buffers.alerts.insert(key.to_owned(), refused);
+        refuse(ui, buffers, key, refused);
         return (None, id);
     }
     let committed = amount.ok().flatten();

@@ -2,7 +2,7 @@
 //! reads (C2), what the Cash flow run says was drawn and converted, and what a keyboard and a screen reader reach in it
 //! (C9, rule 21).
 
-use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell};
+use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell};
 use crate::uk::measured_window;
 use crate::{RUN_TIMEOUT, RegionGuard, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -420,6 +420,26 @@ fn a_money_field_shows_the_region_s_money_and_stores_each_typed_form_alike() -> 
     assert_eq!(floors(&shell), before);
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("takes an amount of money")), "the field says why: {texts:?}");
+    Ok(())
+}
+
+/// Text that is no amount, typed into a money field and left with Tab, is announced as well as shown beside the field,
+/// once: the field reverts as the focus moves on, and the help line alone would go unheard (#317).
+#[test]
+fn a_money_field_left_with_tab_on_text_that_is_no_amount_announces_why_once() -> Got<()> {
+    let _region = RegionGuard::set("en-GB");
+    let (_dir, mut window, shell) = window()?;
+    let (first, _) = floor_fields(&window).into_iter().next().ok_or("a keep at least field")?;
+    let reached = tab_to(&mut window, &first);
+    assert!(focused_name(&window).starts_with(&first), "Tab reaches it: {reached:?}");
+    let generation = shell.borrow().model.generation();
+    window.key(Key::A, Modifiers::COMMAND).type_text("twelve pounds");
+    let said = said_after(&mut window, 6, |window| {
+        window.key(Key::Tab, Modifiers::NONE);
+    });
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    let refused = said.iter().filter(|s| s.contains("takes an amount of money")).count();
+    assert_eq!(refused, 1, "the refusal is announced, once: {said:?}");
     Ok(())
 }
 
