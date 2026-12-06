@@ -1071,3 +1071,82 @@ fn an_end_a_file_sets_to_its_own_end_is_named_and_said() -> Got<()> {
     assert!(said, "and a line says why it can't be");
     Ok(())
 }
+
+/// [`with_own_ends`] with a fourth shared event, "Gap year", from 2032 with no end, which, with `ended_here`, the
+/// scenario gives an end, and the start of "Own plan", and of "Move abroad" as stored, at `edge` of it, as a file can
+/// hold it.
+fn with_open_event(edge: &str, ended_here: bool) -> Got<(tempfile::TempDir, ShellModel)> {
+    let mut household = own_ends()?;
+    if ended_here {
+        let overrides = household.pointer_mut("/scenarios/0/event_overrides").and_then(Value::as_object_mut);
+        overrides.ok_or("the overrides")?.insert("gap".to_owned(), json!({ "end": { "For": { "months": 12 } } }));
+    }
+    let mut gap = plain_event("gap", "Gap year", json!({ "Date": { "year": 2032, "month": 1 } }));
+    *gap.pointer_mut("/end").ok_or("the gap year's end")? = Value::Null;
+    household.pointer_mut("/events").and_then(Value::as_array_mut).ok_or("the events")?.push(gap);
+    let from_gap = json!({ "Event": { "id": "gap", "edge": edge, "offset_months": 0 } });
+    *household.pointer_mut("/events/1/start").ok_or("the move")? = from_gap.clone();
+    *household.pointer_mut("/scenarios/0/events/0/start").ok_or("the own plan")? = from_gap;
+    opened(household)
+}
+
+/// Whether the current scenario projects; not when the core finds a date from the end of an event with no end.
+fn projects(shell: &ShellModel) -> Got<bool> {
+    let scenario = shell.scenario().ok_or("a scenario")?;
+    let args = json!({ "household": UK, "scenario": scenario, "method": "deterministic" });
+    match call(shell.session(), retirecraft_ops::project::NAME, args) {
+        Ok(_) => Ok(true),
+        Err(error) if error.issues().iter().any(|i| i.code == "event_has_no_end") => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[test]
+fn nothing_is_offered_the_end_of_an_event_with_no_end_and_what_is_offered_is_taken() -> Got<()> {
+    // A scenario's own event follows the events on in it; a shared event, the shared events as stored. The core takes
+    // the edit of a date from such an end, but can't project it.
+    assert!(!projects(&with_open_event("End", false)?.1)?, "the core refuses a date from the end of the gap year");
+    for (id, scope) in [("own", EventScope::Scenario), ("move", EventScope::Household)] {
+        let (_dir, shell) = with_open_event("Start", false)?;
+        let mut window = editor_on(shell, id)?;
+        assert_eq!(value_shown(&window, "Starts: event")?, "Gap year", "{id} starts from the gap year");
+        let edges = offered_by(&mut window, "Starts: from")?;
+        assert!(edges.contains(&"Its start".to_owned()), "{id} is offered its start: {edges:?}");
+        assert!(!edges.contains(&"Its end".to_owned()), "{id} is not offered the end it lacks: {edges:?}");
+        let (_dir, mut shell) = with_open_event("Start", false)?;
+        let mut model = EventsModel::default();
+        model.refresh(&mut shell);
+        model.apply(&mut shell, EventsIntent::Select(EventKey { scope, id: id.to_owned() }));
+        assert!(
+            start_after(&mut model, &mut shell, "gap", false)?,
+            "{id} from its start is taken: {:?}",
+            model.problem()
+        );
+        assert!(projects(&shell)?, "and projects");
+    }
+    // An event with an end is still offered its end.
+    let (_dir, shell) = with_own_ends()?;
+    let mut window = editor_on(shell, "move")?;
+    let edges = offered_by(&mut window, "Starts: from")?;
+    assert!(edges.contains(&"Its end".to_owned()), "the trip, which ends, is offered its end: {edges:?}");
+    // Given an end in the scenario, the gap year's end is offered there, but not to a shared event, which other
+    // scenarios date.
+    for (id, ended) in [("own", true), ("move", false)] {
+        let (_dir, shell) = with_open_event("Start", true)?;
+        let mut window = editor_on(shell, id)?;
+        let edges = offered_by(&mut window, "Starts: from")?;
+        assert_eq!(edges.contains(&"Its end".to_owned()), ended, "{id} is offered the end: {edges:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_start_a_file_sets_to_the_end_of_an_event_with_no_end_is_named_and_said() -> Got<()> {
+    let (_dir, shell) = with_open_event("End", false)?;
+    let window = editor_on(shell, "own")?;
+    assert_eq!(value_shown(&window, "Starts: event")?, "Gap year", "the event held is named");
+    assert_eq!(value_shown(&window, "Starts: from")?, "Its end", "the edge held is named, not left empty");
+    let said = window.texts().iter().any(|t| t.text.starts_with("Gap year has no end"));
+    assert!(said, "and a line says why it can't be");
+    Ok(())
+}
