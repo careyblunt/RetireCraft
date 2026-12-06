@@ -4,6 +4,8 @@
 
 use std::sync::atomic::Ordering;
 
+use retirecraft_core::model::stream::SpendingClass;
+use retirecraft_core::spending::{GuardrailMeasure, Restore, SpendingRule};
 use retirecraft_ops::project::{Output, RunControl};
 use retirecraft_ops::{OpError, Session, call, call_with, sample};
 use serde_json::{Value, json};
@@ -149,6 +151,49 @@ fn monte_carlo_is_reproducible_from_its_seed_and_its_bands_are_ordered() {
     let paths = a["result"]["paths"].as_u64().unwrap();
     let succeeded = a["result"]["succeeded"].as_u64().unwrap();
     assert_eq!(failed + succeeded, paths, "every path either lasted or ran short in one tax year");
+}
+
+/// The sample with its living costs discretionary and a guardrail on the planned path, which cuts on the paths that
+/// fall behind it.
+fn with_a_guardrail() -> Session {
+    let mut h = sample::household().unwrap();
+    let scenario = &mut h.scenarios[0];
+    for stream in scenario.streams.iter_mut().filter(|s| s.id == "living") {
+        stream.class = SpendingClass::Discretionary;
+    }
+    scenario.spending_rule = SpendingRule::Guardrail {
+        measure: GuardrailMeasure::PlannedPath,
+        trigger: 0.9,
+        release: 1.0,
+        cut: 0.2,
+        restore: Restore::AtOnce,
+    };
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    session
+}
+
+#[test]
+fn each_tax_year_carries_the_share_of_paths_cut_only_when_a_spending_rule_acts() {
+    // #216. Without a rule, no tax year carries a share.
+    let plain = call(&session(), "monte_carlo", args(json!({"paths": 40, "seed": 3}))).unwrap();
+    for band in plain["result"]["bands"].as_array().unwrap() {
+        assert!(band.get("cut_share").is_none(), "{band}");
+    }
+    let session = with_a_guardrail();
+    let run = || call(&session, "monte_carlo", args(json!({"paths": 40, "seed": 3}))).unwrap();
+    let out = run();
+    let paths = num(&out["result"]["paths"]);
+    let bands = out["result"]["bands"].as_array().unwrap();
+    for band in bands {
+        let share = num(&band["cut_share"]);
+        assert!((0.0..=1.0).contains(&share), "{band}");
+        assert!(band["tax_year"].is_i64() && band["label"].is_string(), "under its tax year: {band}");
+        let cut = share * paths;
+        assert!((cut - cut.round()).abs() < 1e-9, "a count of all the paths that ran: {band}");
+    }
+    assert!(bands.iter().any(|b| num(&b["cut_share"]) > 0.0), "some paths were cut");
+    assert_eq!(out, run(), "the same seed gives the same shares (R6)");
 }
 
 fn shares(share: f64) -> Value {

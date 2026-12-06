@@ -88,6 +88,8 @@ const RULE: &str = "!";
 const SETTINGS: &str = "?";
 /// The key the cuts chart's readout is kept under.
 const CUTS: &str = "#";
+/// The key the chart of paths cut by tax year keeps its readout under.
+const PATHS_CUT: &str = "%";
 
 /// Whose numbers a part of the screen shows, in words: the what-if copy's, or the household's own (C4).
 fn source(what_if: bool) -> &'static str {
@@ -551,7 +553,38 @@ impl SpendingScreen {
         }
         if let Some(paths) = &results.paths {
             paths_text(ui, paths, what_if);
+            self.paths_cut_chart(ui, paths, &results.currency, what_if);
         }
+    }
+
+    /// The share of all the simulated paths the rule cut spending in, by tax year.
+    fn paths_cut_chart(&mut self, ui: &mut Ui, paths: &PathsCut, currency: &str, what_if: bool) {
+        let heading =
+            trf("Share of simulated paths with spending cut, by tax year ({source})", &[("source", source(what_if))]);
+        let Some(years) = &paths.by_tax_year else {
+            outline::heading(ui, heading);
+            Text::new(tr("This result does not say which tax years the simulated paths were cut in, so there is no chart of them."))
+                .shade(Shade::Muted)
+                .show(ui);
+            return;
+        };
+        let labels: Vec<String> = years.iter().map(|y| y.label.clone()).collect();
+        let series = vec![(tr("Paths cut").to_owned(), years.iter().map(|y| y.share).collect())];
+        let chart = SeriesChart {
+            heading: &heading,
+            labels: &labels,
+            series: &series,
+            kind: ChartKind::Lines,
+            currency,
+            shares: true,
+            point: tr("Tax year on the paths cut chart"),
+        };
+        series_chart(ui, PATHS_CUT, &chart, &mut self.buffers);
+        Text::new(tr(
+            "Each tax year's share is of all the simulated paths, those that run short included, so it does not change with the share that last.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
     }
 
     /// The sustainable spending: the settings it runs at, the level at each share, and the plan's own.
@@ -675,11 +708,6 @@ fn paths_text(ui: &mut Ui, paths: &PathsCut, what_if: bool) {
         ))
         .show(ui);
     }
-    Text::new(tr(
-        "Which tax years the simulated paths were cut in is not reported yet, so the chart above is of the single path alone.",
-    ))
-    .shade(Shade::Muted)
-    .show(ui);
 }
 
 /// How far the run has gone, why the last one failed or that it was cancelled, with the way to run again.

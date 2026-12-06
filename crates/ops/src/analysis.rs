@@ -415,10 +415,15 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
             let tax_year = ctx.run().periods().get(p.period).map_or(0, |period| period.tax_year);
             let scale = if real && p.deflator_end > 0.0 { p.deflator_end } else { 1.0 };
             let at = |v: f64| finite(v / scale, At::TaxYear(tax_year)).map(|v| round(v, digits));
-            Ok(json!({
+            let mut band = json!({
                 "tax_year": tax_year, "label": ctx.label(tax_year),
                 "p10": at(p.p10)?, "p25": at(p.p25)?, "p50": at(p.p50)?, "p75": at(p.p75)?, "p90": at(p.p90)?,
-            }))
+            });
+            // Present only when a spending rule acts, as in the core (§7.9).
+            if let (Some(share), Some(map)) = (p.cut_share, band.as_object_mut()) {
+                map.insert("cut_share".to_owned(), json!(finite(share, At::TaxYear(tax_year))?));
+            }
+            Ok(band)
         })
         .collect::<Result<Vec<_>, OpError>>()?;
     let d = &result.diagnostics;
@@ -471,8 +476,8 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
     }))
 }
 
-/// `monte_carlo`: the share of simulated paths that last to the end of the plan, the net-worth percentiles and what the
-/// failed paths had in common (§7.5, §7.7). The same seed and input give the same result (R6).
+/// `monte_carlo`: the share of simulated paths that last to the end of the plan, the net-worth percentiles, the share of
+/// paths cut in each tax year by the spending rule, and what the failed paths had in common (§7.5, §7.7, §7.9). The same seed and input give the same result (R6).
 pub fn monte_carlo(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let MonteCarloArgs { household, scenario, real, paths, seed } = parse(args)?;
     check_paths_and_seed(paths, seed)?;

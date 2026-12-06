@@ -101,9 +101,21 @@ pub struct MonteCarloResultOut {
     /// Whether the bands are in today's money.
     pub real: bool,
     /// Net-worth percentiles, one entry a period.
-    pub bands: Vec<BandOut>,
+    pub bands: Vec<MonteCarloBandOut>,
     /// What the failed paths had in common.
     pub diagnostics: DiagnosticsOut,
+}
+
+/// One tax year of `monte_carlo`'s bands: `project`'s band, and the share of paths cut in it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MonteCarloBandOut {
+    /// The tax year and its net-worth percentiles.
+    #[serde(flatten)]
+    pub band: BandOut,
+    /// The share of all the paths that ran in which the spending rule cut spending this tax year; `None` when no
+    /// rule acts (docs/07 §7.9).
+    #[serde(default)]
+    pub cut_share: Option<f64>,
 }
 
 /// `monte_carlo`.
@@ -297,7 +309,8 @@ impl UncertaintyModel {
                     window_years: d.early_window_years,
                     retirement: d.retirement.as_ref().map(|y| y.label.clone()),
                 };
-                (gauge, r.bands.as_slice(), mc.currency.clone(), r.real, Some(depletion))
+                let bands: Vec<BandOut> = r.bands.iter().map(|b| b.band.clone()).collect();
+                (gauge, bands, mc.currency.clone(), r.real, Some(depletion))
             }
             None => {
                 let mc = output.monte_carlo.as_ref()?;
@@ -308,11 +321,11 @@ impl UncertaintyModel {
                     cut_share: mc.cut_share,
                     spending_rule: mc.spending_rule,
                 };
-                (gauge, mc.bands.as_slice(), output.currency.clone(), output.real, None)
+                (gauge, mc.bands.clone(), output.currency.clone(), output.real, None)
             }
         };
         let retirement = depletion.as_ref().and_then(|d| d.retirement.clone());
-        let spread = spread_rows(output, bands, retirement.as_deref());
+        let spread = spread_rows(output, &bands, retirement.as_deref());
         Some(UncertaintyModel { what_if: landed.what_if, gauge, currency, real, depletion, spread })
     }
 }
