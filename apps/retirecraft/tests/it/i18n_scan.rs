@@ -62,6 +62,10 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_FORM",
     "RETIRECRAFT_SCROLL_TO",
     "RETIRECRAFT_FOLDS",
+    // The data folder the window reads households from (#389).
+    "RETIRECRAFT_DATA_DIR",
+    "RETIRECRAFT_SCREENSHOT_DATA_DIR",
+    "--data-dir",
     // The command that starts the MCP server, which the Settings screen quotes.
     "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>",
     // The values those variables and `config.toml` take: the views' keys, the themes, a setting that follows the system.
@@ -171,6 +175,12 @@ const NOT_TEXT: &[&str] = &[
     "no_data_root",
     "nothing_to_undo",
     "nothing_to_redo",
+    // Start's list (#389): the warning of a file that does not read, the data name of its error's code, and the codes
+    // whose reason Start says in a sentence.
+    "household_unreadable",
+    "code",
+    "newer_schema",
+    "store",
     // The codes of `save`'s warnings that something was not saved, as against a note of what failed after a save (#110).
     "household_not_saved",
     "figures_not_saved",

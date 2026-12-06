@@ -60,9 +60,7 @@ fn the_language_is_not_taken_from_the_region_nor_the_region_from_the_language() 
         set_region(&Region::from_tag(region));
         set_lang(language_of(language));
         (
-            tr(
-                "The list of your households is not built yet, so none can be opened here. Listing and organizing households comes in a later release.",
-            ),
+            tr("Renaming, copying, deleting and otherwise organizing households comes in a later release."),
             trn(1_234_567, "{n} household", "{n} households"),
         )
     };
