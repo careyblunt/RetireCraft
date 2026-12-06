@@ -3,9 +3,13 @@
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell, window};
 use crate::uk::measured_window;
+use craft::egui::vec2;
 use craft::egui::{Key, Modifiers};
+use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use retirecraft_money::Style;
 use retirecraft_ops::facts::ADD_LIABILITY;
+use retirecraft_ui::format::money;
 use retirecraft_ui::screens::data::{DebtItem, Growth, PropertyItem, PropertyUse, RateStep};
 use retirecraft_ui::screens::home_debts::{
     AmountDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, RateDraft, RepaymentKind, Schedule,
@@ -13,7 +17,10 @@ use retirecraft_ui::screens::home_debts::{
 use retirecraft_ui::screens::home_debts_view::HomeDebtsScreen;
 use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Intent, ShellModel, View};
+use retirecraft_ui::shell::{Shell, key_overrides};
 use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn screen(shell: &mut ShellModel) -> HomeDebtsModel {
     let mut model = HomeDebtsModel::default();
@@ -433,4 +440,30 @@ fn a_lowest_yearly_growth_above_the_highest_is_refused_before_it_is_sent() {
     model.apply(&mut shell, HomeDebtsIntent::UpdateProperty(PropertyItem { growth, ..home }));
     assert!(model.problem().is_some(), "the screen says why");
     assert_eq!(shell.generation(), generation, "nothing was sent");
+}
+
+#[test]
+fn the_net_worth_table_shows_its_heading_and_amounts_in_full() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    let screen = screen(&mut model);
+    let worth = screen.net_worth();
+    let amounts: Vec<String> = [worth.accounts, worth.property, -worth.debts, worth.net]
+        .iter()
+        .map(|v| money(screen.currency(), *v, Style::NoMinor))
+        .collect();
+    model.apply(Intent::Show(View::HomeAndDebts));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    // As wide as the screenshots' window, and tall enough that the table is painted.
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 6000.0)).idle(4);
+    let heading = "Amount, in the money of the month recorded";
+    for text in std::iter::once(heading).chain(amounts.iter().map(String::as_str)) {
+        let painted: Vec<_> = window.texts().iter().filter(|t| t.text == text).collect();
+        assert!(!painted.is_empty(), "{text} is painted");
+        for t in painted {
+            assert!(!t.elided && t.clip.contains_rect(t.rect), "{text} is painted in full: {t:?}");
+        }
+    }
+    Ok(())
 }

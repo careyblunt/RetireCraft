@@ -3,7 +3,7 @@
 
 use super::fields::{Buffers, Number, NumberInput, choice, field_key, form, number_field_at, reset_question};
 use super::figures::{FigureRow, FiguresIntent, FiguresModel, Unit};
-use crate::chart::{TableData, TableOptions, table};
+use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::i18n::{tr, trf};
 use crate::outline;
 use crate::pass;
@@ -157,7 +157,9 @@ impl FiguresScreen {
                 ]
             })
             .collect();
-        table(ui, &TableData { label: heading, headers, rows: cells }, &TableOptions::full_height());
+        // The names, values and short columns take their full width; the source and why a figure is locked wrap.
+        let options = TableOptions { widths: Widths::Text { wrap: &[3, 5] }, ..TableOptions::full_height() };
+        table(ui, &TableData { label: heading, headers, rows: cells }, &options);
     }
 
     /// The form that changes one figure of the tax year shown: the figure, its value, and its way back to the built-in
@@ -257,7 +259,8 @@ impl FiguresScreen {
             tr("Value").to_owned(),
             tr("Source").to_owned(),
         ];
-        table(ui, &TableData { label: heading, headers, rows }, &TableOptions::full_height());
+        let options = TableOptions { widths: Widths::Text { wrap: &[3] }, ..TableOptions::full_height() };
+        table(ui, &TableData { label: heading, headers, rows }, &options);
     }
 
     fn sources(&self, ui: &mut Ui, year: &str) {

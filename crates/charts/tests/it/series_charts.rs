@@ -4,7 +4,7 @@
 use craft_theme::{Appearance, Contrast, Mode, Size, TextSize, builtins, resolve};
 use egui::{Context, LayerId, Painter, RawInput, Rect, pos2};
 use retirecraft_charts::{
-    ChartStyle, Histogram, Line, PlotLayout, Series, StackedArea, StackedBar, bin_values, stack_at,
+    ChartStyle, Histogram, Line, PlotLayout, Series, StackedArea, StackedBar, bin_values, column_span, stack_at,
 };
 
 pub fn tokens(mode: Mode) -> craft_theme::Tokens {
@@ -241,5 +241,60 @@ fn a_huge_bin_count_is_capped_and_whole_counts_get_whole_ticks() {
         assert!(layout.high >= 2.0);
         assert_eq!(h.readout(1).unwrap().count, 2.0);
         assert!(h.readout(3).is_none());
+    });
+}
+
+#[test]
+fn a_single_period_draws_a_column_narrower_than_the_plot() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let values = [425.0, 62.0];
+    let series = [Series { label: "a", values: &values[..1] }, Series { label: "b", values: &values[1..] }];
+    let names = labels(1);
+    with_painter(|p| {
+        let layout = StackedBar::new(&names, &series).layout(p, rect(), &style, &|v| format!("{v}"));
+        let (left, right) = column_span(&layout, 0, &style);
+        assert!(right > left, "the column is drawn: {left}..{right}");
+        assert!(
+            right - left < layout.plot.width() / 2.0,
+            "narrower than the plot: {left}..{right} in {:?}",
+            layout.plot
+        );
+        assert!(left > layout.plot.left() && right < layout.plot.right(), "inside the plot");
+        // Many periods keep the columns they had: each its slot less the gap.
+        let many = labels(40);
+        let lots: Vec<f64> = (0..40).map(f64::from).collect();
+        let crowded = [Series { label: "a", values: &lots }];
+        let layout = StackedBar::new(&many, &crowded).layout(p, rect(), &style, &|v| format!("{v}"));
+        let (l, r) = column_span(&layout, 3, &style);
+        let (sl, sr) = layout.slot(3);
+        assert!(r - l > (sr - sl) / 2.0, "a crowded column still fills most of its slot");
+    });
+}
+
+#[test]
+fn a_single_point_on_a_line_chart_stays_clear_of_the_value_axis() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let values = [420_000.0];
+    let series = [Series { label: "home", values: &values }];
+    let names = labels(1);
+    let fmt = |v: f64| format!("£{:.0}k", v / 1000.0);
+    with_painter(|p| {
+        let layout = Line::new(&names, &series).layout(p, rect(), &style, &fmt);
+        // The value axis's text runs from the rect's left, as wide as its widest label; the selected point's ring is
+        // the widest mark on a point.
+        let widest_label = layout
+            .ticks
+            .iter()
+            .map(|t| p.layout_no_wrap(fmt(*t), style.font.clone(), style.text).size().x)
+            .fold(0.0, f32::max);
+        let labels_right = rect().left() + widest_label;
+        let ring = style.marker_radius() + style.marker_width * 1.5;
+        let x = layout.x(0);
+        assert!(
+            x - ring > labels_right,
+            "the marker at {x} (ring {ring}) is clear of the axis text ending at {labels_right}"
+        );
+        assert!(x - ring > layout.plot.left() && x + ring < layout.plot.right(), "the marker is inside the plot");
+        assert!(layout.low <= 0.0, "the money axis starts at zero");
     });
 }

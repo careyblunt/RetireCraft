@@ -112,6 +112,9 @@ pub struct ChartStyle {
     pub pattern_gap: f32,
     /// The thickness of the band bar's bar.
     pub bar_height: f32,
+    /// The widest a stacked bar's column is drawn. A period with more room than this, one of a few, keeps a column
+    /// this wide in the middle of its slot, so one period does not fill the plot.
+    pub bar_width: f32,
     /// The axes' and legend's font.
     pub font: FontId,
     /// Half the room between the axes' text and the plot; also the gap between bars.
@@ -192,6 +195,7 @@ impl ChartStyle {
             dash: (tokens.stroke.dash, tokens.stroke.dash_gap),
             pattern_gap: tokens.space.gap.item.max(tokens.stroke.dash),
             bar_height: tokens.size.control.md,
+            bar_width: tokens.size.control.md * 2.0,
             font: FontId::new(caption.size, family(caption.font)),
             gap: tokens.space.gap.tight,
         }

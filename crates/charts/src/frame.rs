@@ -28,9 +28,10 @@ pub struct PlotLayout {
 
 impl PlotLayout {
     /// The x of period `index`: the centre of its slot for bars; for points, the plot's left for the first and its
-    /// right for the last. Rises with `index`.
+    /// right for the last, and the plot's middle for a single point, clear of the value axis's text. Rises with
+    /// `index`.
     pub fn x(&self, index: usize) -> f32 {
-        if self.slots {
+        if self.slots || self.periods == 1 {
             let n = self.periods.max(1) as f32;
             self.plot.left() + self.plot.width() * ((index as f32 + 0.5) / n)
         } else {
