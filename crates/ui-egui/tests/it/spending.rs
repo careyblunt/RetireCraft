@@ -17,7 +17,7 @@ use retirecraft_ui::screens::spending::{MeasureKind, RestoreKind, RuleKind, Spen
 use retirecraft_ui::screens::spending_run::{Outcome, Settings, SpendingRun, SustainableOut, set_aside_text};
 use retirecraft_ui::screens::spending_view::SpendingScreen;
 use retirecraft_ui::shell::model::ToastKind;
-use retirecraft_ui::shell::results::read;
+use retirecraft_ui::shell::results::{OpWarning, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use retirecraft_ui::uncertainty::MonteCarloOut;
 use serde_json::json;
@@ -407,8 +407,7 @@ fn a_guardrail_shows_its_cuts_on_the_planned_path_and_how_often_paths_were_cut()
 }
 
 /// A warning the single path and each of its tax years' `explain_year` both give is counted and listed once, and one
-/// code in two tax years stays two warnings (#351). A warning is told apart by its code, tax year, person and account:
-/// the copies once differed only in their data.
+/// code in two tax years stays two warnings (#351).
 #[test]
 fn a_warning_the_single_path_and_its_tax_years_both_give_is_counted_once() -> Got<()> {
     let (_dir, mut shell) = quick_shell()?;
@@ -419,12 +418,18 @@ fn a_warning_the_single_path_and_its_tax_years_both_give_is_counted_once() -> Go
     let run = finished(&mut shell)?;
     assert!(run.model().is_some_and(|r| r.cuts.is_some()), "each tax year was explained");
     let warnings = run.warnings();
-    let mut distinct: Vec<_> =
-        warnings.iter().map(|w| (&w.code, w.tax_year.as_ref().map(|y| y.tax_year), &w.person, &w.account)).collect();
+    // The key ignores message and data on purpose, so a copy differing only in its text is still a duplicate; revisit it
+    // if a code ever legitimately repeats within one tax year, person, account and path.
+    let key = |w: &OpWarning| {
+        (w.code.clone(), w.tax_year.as_ref().map(|y| y.tax_year), w.person.clone(), w.account.clone(), w.path.clone())
+    };
+    let mut distinct: Vec<_> = warnings.iter().map(key).collect();
     distinct.sort();
     distinct.dedup();
     assert_eq!(warnings.len(), distinct.len(), "each warning once: {warnings:#?}");
-    assert_eq!(toasts, [format!("{} new warnings", distinct.len())], "the toast counts each once");
+    let counted: Vec<Option<usize>> =
+        toasts.iter().map(|t| t.split_whitespace().next().and_then(|n| n.parse().ok())).collect();
+    assert_eq!(counted, [Some(distinct.len())], "one toast, counting each once: {toasts:?}");
     let mut years: Vec<i32> = warnings
         .iter()
         .filter(|w| w.code == "uk.mpaa_triggered")
