@@ -21,6 +21,14 @@ pub const WARNINGS: IconId = IconId::new("warning");
 pub const WHAT_IF_OFF: IconId = IconId::new("toggle_left");
 /// What-if while it is on: the switch to the right, so the on state shows in the icon's shape, not its colour alone.
 pub const WHAT_IF_ON: IconId = IconId::new("toggle_right");
+/// A row of a list whose details are not shown: pressing it shows them.
+pub const ROW_CLOSED: IconId = IconId::new("chevron_right");
+/// The row of a list whose details are shown below: the chevron turns down, so the state shows in its shape.
+pub const ROW_OPEN: IconId = IconId::new("chevron_down");
+/// A chart's numbers shown as a picture: the toggle puts them in a table.
+pub const TABLE_OFF: IconId = IconId::new("grid");
+/// A chart's numbers shown as a table: a check mark, so the on state shows in the icon's shape.
+pub const TABLE_ON: IconId = IconId::new("check");
 /// Adds something, or opens the form that adds it.
 pub const ADD: IconId = IconId::new("plus");
 /// Removes or deletes something.

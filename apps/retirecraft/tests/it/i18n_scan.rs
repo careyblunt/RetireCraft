@@ -45,6 +45,9 @@ const NOT_TEXT: &[&str] = &[
     "folder_open",
     "check",
     "search",
+    "chevron_right",
+    "chevron_down",
+    "grid",
     // The command line and the environment.
     "--screenshot",
     "RETIRECRAFT_LANG",

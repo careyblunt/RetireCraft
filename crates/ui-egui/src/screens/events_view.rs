@@ -2158,6 +2158,8 @@ impl EventsScreen {
             let on = model.selected() == Some(&key);
             let shown = flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this event's dates and effects, and lets you change them."))
                     .show(ui)
             });

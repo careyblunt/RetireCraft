@@ -376,6 +376,8 @@ impl AccountsScreen {
             let on = selected.as_deref() == Some(account.id.as_str());
             if flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this account's balances, contributions and settings."))
                     .show(ui)
             })

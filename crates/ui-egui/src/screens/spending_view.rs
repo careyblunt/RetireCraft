@@ -274,6 +274,8 @@ impl SpendingScreen {
                 let on = model.selected_id() == Some(stream.id.as_str());
                 let toggle = flat(ui, |ui| {
                     ToggleButton::new(label, Bind::given(on))
+                        .icon(flat::ROW_CLOSED)
+                        .on_icon(flat::ROW_OPEN)
                         .description(tr("Shows this expense's amount, dates, how it rises and whether it may be cut."))
                         .show(ui)
                 });

@@ -873,6 +873,8 @@ impl IncomeScreen {
             let on = model.selected() == Some(&item);
             let toggle = flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this person's dates and their retirement in the scenario."))
                     .show(ui)
             });
@@ -919,6 +921,8 @@ impl IncomeScreen {
             let on = model.selected() == Some(&item);
             if flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this entitlement's facts and the scenario's decisions about it."))
                     .show(ui)
             })
@@ -961,6 +965,8 @@ impl IncomeScreen {
             let on = model.selected() == Some(&item);
             if flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this income's amount, dates and how it rises."))
                     .show(ui)
             })
@@ -1007,6 +1013,8 @@ impl IncomeScreen {
             let on = model.selected() == Some(&item);
             if flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this purchase: the pot it uses, its rate and how its income rises."))
                     .show(ui)
             })

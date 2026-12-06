@@ -510,6 +510,8 @@ impl HomeDebtsScreen {
             let on = model.selected() == Some(&item);
             if flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this property's values and settings."))
                     .show(ui)
             })
@@ -564,6 +566,8 @@ impl HomeDebtsScreen {
             let on = model.selected() == Some(&item);
             if flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
                     .description(tr("Shows this debt's schedule, balances and settings."))
                     .show(ui)
             })
