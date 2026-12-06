@@ -1,6 +1,7 @@
 //! The projection screen: the result it shows, the form that changes it, and what a keyboard and a screen reader reach
 //! (docs/07 §11.2, §11.4; rules 15, 21).
 
+use crate::accounts::said_after;
 use crate::uk::scrolled;
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -268,6 +269,29 @@ fn a_value_typed_and_tabbed_away_from_is_the_one_projected() {
     assert!(value.as_deref().is_some_and(|v| v.contains("42")), "{value:?}");
 }
 
+/// A rate typed above the pack's range and left with Tab is refused as every other form refuses it: nothing is committed
+/// or run, and the field says why beside it and announces it, once (C9, #327). It used to be held to the range and
+/// committed with no word, so the plan held a rate nobody typed.
+#[test]
+fn a_rate_above_its_range_left_with_tab_is_refused_said_and_announced_once() {
+    let (mut window, screen) = window();
+    let before = rate(&screen);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("150");
+    let said = said_after(&mut window, 6, |window| {
+        window.key(Key::Tab, Modifiers::NONE);
+    });
+    assert!(!screen.borrow().running(), "nothing is committed, so nothing runs");
+    // Bounded: a run, had one started, ends at its few paths.
+    screen.borrow_mut().wait();
+    assert_eq!(rate(&screen), before, "the scenario keeps its rate");
+    let refused: Vec<&String> = said.iter().filter(|s| s.contains("outside what Flat tax rate takes")).collect();
+    assert_eq!(refused.len(), 1, "the refusal is announced, once: {said:?}");
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
+}
+
 /// Whether the chart's name, the readout of the year slider or any label speaks of where the simulated paths are,
 /// which only a fan has (the progress line names the paths too, and is not that).
 fn speaks_of_simulated_paths(window: &Fixture) -> bool {
@@ -344,6 +368,56 @@ fn a_hosted_screen_hands_a_typed_rate_to_the_shell_and_shows_the_value_in_force_
     let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
     let value = window.tree().value_of(field.node).map(str::to_owned);
     assert!(value.as_deref().is_some_and(|v| !v.contains("35")), "{value:?}");
+}
+
+/// What the Flat tax rate field shows.
+fn rate_shown(window: &Fixture) -> Option<String> {
+    let field = window.by_label("Flat tax rate")?;
+    window.tree().value_of(field.node).map(str::to_owned)
+}
+
+/// An optional choice emptied on a hosted screen shows what the run used once it lands, with no value left from before:
+/// the pack has no rate, so the field must not still say 35 % (#327, AGENTS 15).
+#[test]
+fn a_hosted_screen_s_emptied_choice_shows_no_old_value_once_the_run_lands() {
+    set_lang(craft::i18n::Lang::EN);
+    let session = Session::without_store();
+    if let Ok(household) = sample::household() {
+        let _ = session.hold(household);
+    }
+    let mut hosted = ProjectionScreen::hosted(session.clone(), sample::ID, sample::SCENARIO, None);
+    hosted.set_paths(QUICK_PATHS);
+    hosted.wait();
+    let screen = Rc::new(RefCell::new(hosted));
+    let shown = screen.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.window(vec2(1000.0, 1400.0)).idle(4);
+    // What the shell does with the screen's commands: sends them to the session, then has the screen run again.
+    let apply = |window: &mut Fixture| {
+        let commits = screen.borrow_mut().take_commits();
+        assert_eq!(commits.len(), 1, "one command for the shell");
+        for (name, args) in commits {
+            let done = retirecraft_ops::call(&session, name, args);
+            assert!(done.is_ok(), "the session takes the command: {done:?}");
+        }
+        screen.borrow_mut().rerun(None);
+        // Bounded: the run is a few paths.
+        screen.borrow_mut().wait();
+        window.idle(3);
+    };
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE).idle(2);
+    apply(&mut window);
+    assert_eq!(rate(&screen), Some(json!(0.35)));
+    assert!(rate_shown(&window).is_some_and(|v| v.contains("35")), "{:?}", rate_shown(&window));
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).key(Key::Backspace, Modifiers::NONE).key(Key::Tab, Modifiers::NONE).idle(2);
+    apply(&mut window);
+    assert_eq!(rate(&screen), None, "the pack has no rate");
+    let value = rate_shown(&window);
+    assert!(value.as_deref().is_some_and(|v| !v.contains("35")), "the field shows no old rate: {value:?}");
 }
 
 /// The rules of the pack's own check, `holds` in `crates/juris-uk/src/data.rs`, which the form must match or the pack

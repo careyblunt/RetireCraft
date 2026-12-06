@@ -103,7 +103,17 @@ impl Buffers {
     pub fn set_point(&mut self, key: &str, index: usize) {
         self.points.insert(key.to_owned(), index as f64);
     }
+
+    /// What the field under `key` holds as typed: for a screen that shows the value in force again once an edit it
+    /// sent lands, unless the field was typed in since ([`Buffers::forget`] it when this has not moved).
+    pub fn typed(&self, key: &str) -> Typed {
+        Typed(self.numbers.get(key).copied(), self.texts.get(key).cloned())
+    }
 }
+
+/// What a field holds as typed, a number or a text, compared to see whether it was typed in since ([`Buffers::typed`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Typed(Option<Option<f64>>, Option<String>);
 
 /// Refuses what was typed into the field under `key`: says `why` beside it until it is typed in again, and announces
 /// it once, politely. The help line is only the field's description, which a screen reader does not read out once the
