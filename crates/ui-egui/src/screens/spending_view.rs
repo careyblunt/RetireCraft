@@ -245,7 +245,7 @@ impl SpendingScreen {
                 out.go = needs::show(ui, needs, View::Spending);
             } else {
                 Text::new(tr(
-                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet. Add an expense above.",
+                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add an expense to add some.",
                 ))
                 .show(ui);
             }

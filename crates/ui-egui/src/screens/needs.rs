@@ -117,8 +117,14 @@ pub fn of(household: &HouseholdData, scenario: &str) -> Vec<Need> {
 /// it is drawn on, which has its own "Add …" buttons. When the plan has nothing to project it is an empty state in
 /// place of the results; otherwise a notice above them. The form whose button was pressed.
 pub fn show(ui: &mut Ui, needs: &[Need], here: View) -> Option<AddForm> {
+    notice(ui, tr("What the plan still needs"), needs, here, blocks(needs))
+}
+
+/// [`show`] under `title`, such as what one of several scenarios still needs. `replaces`: whether it stands in place of
+/// the results, or sits above results worked out without what is missing.
+pub fn notice(ui: &mut Ui, title: &str, needs: &[Need], here: View, replaces: bool) -> Option<AddForm> {
     let mut message: Vec<&str> = needs.iter().map(|need| need.text()).collect();
-    let layout = if blocks(needs) {
+    let layout = if replaces {
         message.push(tr("Its results would show only what is missing, so none are shown until it has these."));
         NoticeLayout::Centred
     } else {
@@ -127,8 +133,7 @@ pub fn show(ui: &mut Ui, needs: &[Need], here: View) -> Option<AddForm> {
     };
     let links: Vec<(&str, AddForm)> =
         needs.iter().flat_map(|need| need.links()).filter(|(_, form)| form.view() != here).collect();
-    let mut notice =
-        Notice::new(Tone::Neutral, message.join(" ")).layout(layout).title(tr("What the plan still needs"));
+    let mut notice = Notice::new(Tone::Neutral, message.join(" ")).layout(layout).title(title.to_owned());
     for (label, _) in &links {
         notice = notice.action(NoticeAction::new(*label));
     }

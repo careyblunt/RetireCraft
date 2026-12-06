@@ -860,7 +860,7 @@ pub fn points_text(shift: f64) -> String {
 }
 
 /// A key result's value in words: a share as a percentage, an amount in the currency.
-fn result_text(key: &str, value: f64, currency: &str) -> String {
+pub(super) fn result_text(key: &str, value: f64, currency: &str) -> String {
     if is_share(key) { percent(value) } else { money(currency, value, Style::NoMinor) }
 }
 

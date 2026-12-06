@@ -12,7 +12,7 @@ use super::fields::{
 use super::needs::{self, AddForm, Need};
 use super::scenarios::{
     Comparison, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent, ScenariosModel,
-    points_text,
+    points_text, result_text,
 };
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -311,13 +311,18 @@ impl ScenariosScreen {
         }
         let currency = self.model.currency().to_owned();
         let mut share = sliders.spending.clamp(SPENDING_FROM, SPENDING_TO);
-        let spending_text = trf(
-            "{share} of the saved spending: {amount} a year in plan-start money",
-            &[
-                ("share", &percent(sliders.spending)),
-                ("amount", &money(&currency, sliders.saved_spending * sliders.spending, Style::NoMinor)),
-            ],
-        );
+        // A plan with no spending yet has no amount to scale: £0 a year would read as a level it was set to (#392).
+        let spending_text = if sliders.saved_spending > 0.0 {
+            trf(
+                "{share} of the saved spending: {amount} a year in plan-start money",
+                &[
+                    ("share", &percent(sliders.spending)),
+                    ("amount", &money(&currency, sliders.saved_spending * sliders.spending, Style::NoMinor)),
+                ],
+            )
+        } else {
+            trf("{share} of the saved spending: the plan has no spending yet", &[("share", &percent(sliders.spending))])
+        };
         let shown = Field::new(tr("Spending level")).show(ui, |ui, _| {
             Slider::new(Bind::bound(&mut share), SPENDING_FROM..=SPENDING_TO)
                 .step(0.05)
@@ -418,26 +423,42 @@ impl ScenariosScreen {
     /// spending are left out. The form a button of it asked for.
     fn landed_comparison(&self, ui: &mut Ui, landed: &Landed) -> Option<AddForm> {
         let mut comparison = self.model.comparison(landed);
-        let mut needs: Vec<Need> = Vec::new();
-        for row in &landed.result.scenarios {
-            for need in needs::of(&landed.household, &row.scenario.id) {
-                if !needs.contains(&need) {
-                    needs.push(need);
-                }
-            }
+        // Each scenario's own needs, in the order of the columns: a scenario is judged on what it has, not its siblings.
+        let scenarios = &landed.result.scenarios;
+        let needs: Vec<Vec<Need>> =
+            scenarios.iter().map(|row| needs::of(&landed.household, &row.scenario.id)).collect();
+        if !needs.is_empty() && needs.iter().all(|n| needs::blocks(n)) {
+            outline::heading(ui, trf("Key results, {basis}", &[("basis", basis(comparison.real))]));
+            return needs.first().and_then(|n| needs::show(ui, n, View::Scenarios));
         }
         let mut form = None;
-        if needs::blocks(&needs) {
-            outline::heading(ui, trf("Key results, {basis}", &[("basis", basis(comparison.real))]));
-            return needs::show(ui, &needs, View::Scenarios);
+        for (row, need) in scenarios.iter().zip(&needs).filter(|(_, n)| !n.is_empty()) {
+            let title = trf("What {scenario} still needs", &[("scenario", &row.scenario.name)]);
+            form = form.or(needs::notice(ui, &title, need, View::Scenarios, false));
         }
-        if !needs.is_empty() {
-            form = needs::show(ui, &needs, View::Scenarios);
-        }
-        if needs::no_spending(&needs) {
-            let measured: Vec<String> = SPENDING_MEASURED.iter().map(|key| result_name(key)).collect();
-            comparison.results.retain(|line| !measured.contains(&line.label));
-            needs::needs_spending(ui);
+        // What is measured against spending means nothing for a scenario with none: its cells say so, and a difference
+        // from a first scenario with none is no difference.
+        let unmeasured: Vec<bool> = needs.iter().map(|n| needs::no_spending(n)).collect();
+        if unmeasured.contains(&true) {
+            for key in SPENDING_MEASURED {
+                let label = result_name(key);
+                let Some(line) = comparison.results.iter_mut().find(|line| line.label == label) else { continue };
+                for (at, cell) in line.cells.iter_mut().enumerate() {
+                    if unmeasured.get(at).copied().unwrap_or(false) {
+                        *cell = tr("not measured: no spending yet").to_owned();
+                        if let Some(value) = line.values.get_mut(at) {
+                            *value = None;
+                        }
+                    } else if unmeasured.first().copied().unwrap_or(false)
+                        && let Some(Some(value)) = line.values.get(at)
+                    {
+                        *cell = result_text(key, *value, &comparison.currency);
+                    }
+                }
+                if unmeasured.first().copied().unwrap_or(false) || unmeasured.iter().skip(1).all(|u| *u) {
+                    line.differs = false;
+                }
+            }
         }
         let first = comparison.columns.first().cloned().unwrap_or_default();
         Text::new(trf(

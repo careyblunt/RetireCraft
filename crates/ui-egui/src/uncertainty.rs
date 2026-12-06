@@ -631,7 +631,6 @@ impl UncertaintyScreen {
         pass::announce(ctx, || self.take_announcement());
     }
 
-    /// Shows the screen.
     /// Sets what the plan still needs, so the screen says it above the results (#392).
     pub fn set_needs(&mut self, needs: Vec<Need>) {
         self.needs = needs;
@@ -642,13 +641,13 @@ impl UncertaintyScreen {
         self.wants_form.take()
     }
 
+    /// Shows the screen.
     pub fn show(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
         let progress = self.progress();
         let model = self.model();
         let spending = !needs::no_spending(&self.needs);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
-
             if let Some(landed) = &self.landed {
                 let output = &landed.output;
                 outline::title(ui, trf(

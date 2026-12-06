@@ -9,7 +9,8 @@ use retirecraft_money::Style;
 use retirecraft_ops::{edit, events, households, scenarios};
 use retirecraft_store::Store;
 use retirecraft_ui::format::money;
-use retirecraft_ui::i18n::{set_lang, tr};
+use retirecraft_ui::i18n::{set_lang, tr, trf};
+use retirecraft_ui::screens::compare::result_name;
 use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::{Destination, Intent, Shell, ShellModel, Source, View, key_overrides};
@@ -168,15 +169,13 @@ fn settle(fixture: &mut Fixture, shell: &Rc<RefCell<Shell>>) {
     fixture.idle(6);
 }
 
-/// Every name the window's tree gives, but the values of its sliders: a slider says what is set, not a result.
+/// Every name the window's tree gives, but its sliders': a slider's value says what is set, not a result.
 fn names(fixture: &Fixture) -> Vec<String> {
     let tree = fixture.tree();
-    let set: Vec<&str> =
-        tree.with_role(Role::Node(AccessRole::Slider)).into_iter().filter_map(|k| tree.value_of(k)).collect();
     tree.keys()
         .into_iter()
+        .filter(|k| tree.role_of(*k) != Some(Role::Node(AccessRole::Slider)))
         .filter_map(|k| tree.name_of(k).map(str::to_owned))
-        .filter(|name| !set.contains(&name.as_str()))
         .collect()
 }
 
@@ -229,6 +228,7 @@ fn every_view_of_a_new_household_says_what_is_missing_and_offers_to_add_it_and_d
                 }
             })
             .expect("the empty household in a data folder");
+            crate::shell::named_by_its_heading(&window, view);
             let said = names(&window);
             for line in lines.iter().copied() {
                 assert!(said.iter().any(|name| name.starts_with(tr(line))), "{view:?} says {line:?}: {said:?}");
@@ -314,11 +314,11 @@ fn a_plan_missing_one_thing_shows_its_results_under_what_it_still_needs() {
 
 #[test]
 fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
-    for (from, button, to, form) in [
-        (View::Overview, "Add spending", View::Spending, "Add the expense"),
-        (View::CashFlow, "Add an account", View::Accounts, "Add the account"),
-        (View::Uncertainty, "Add income", View::Income, "Add the income"),
-        (View::Timeline, "Add an event", View::Events, "Add the event"),
+    for (from, button, to, form, first) in [
+        (View::Overview, "Add spending", View::Spending, "Add the expense", "Name"),
+        (View::CashFlow, "Add an account", View::Accounts, "Add the account", "Name"),
+        (View::Uncertainty, "Add income", View::Income, "Add the income", "Name"),
+        (View::Timeline, "Add an event", View::Events, "Add the event", "New event: Name"),
     ] {
         let (_dir, mut window, shell) = shown(from).expect("the empty household in a data folder");
         let found = window.by_label(tr(button));
@@ -328,5 +328,29 @@ fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
         }
         assert_eq!(shell.borrow().model.view(), to, "{button:?} on {from:?}");
         assert!(window.by_label(tr(form)).is_some(), "{button:?} opens the form: {:?}", names(&window));
+        let focused = crate::accounts::focused_name(&window);
+        assert!(focused.starts_with(tr(first)), "{button:?} puts the focus on the form's first field: {focused:?}");
     }
+}
+
+#[test]
+fn a_comparison_judges_each_scenario_on_what_it_has() {
+    // Other, copied while the plan was empty, has nothing; Plan then gets spending, and nothing to pay for it from.
+    let (_dir, window, _shell) = shown_with(View::Scenarios, |model| {
+        let args = json!({ "household": ID, "from": "plan", "id": "other", "name": "Other" });
+        command(model, scenarios::CLONE_SCENARIO, args);
+        add_expense(model);
+    })
+    .expect("the empty household in a data folder");
+    let said = names(&window);
+    let key = |name: &str| said.iter().any(|n| n.starts_with(name));
+    assert!(key(&trf("What {scenario} still needs", &[("scenario", "Other")])), "Other's needs are named: {said:?}");
+    assert!(key(&trf("What {scenario} still needs", &[("scenario", "Plan")])), "and Plan's: {said:?}");
+    assert!(!key(tr(NEEDS)), "Plan has results of its own, so they are not replaced: {said:?}");
+    assert!(
+        key(tr("not measured: no spending yet")),
+        "Other's spending-measured cells say why they are empty: {said:?}"
+    );
+    let shortfall = result_name("shortfall_total");
+    assert!(key(&shortfall), "the comparison's results show: {said:?}");
 }
