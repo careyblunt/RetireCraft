@@ -33,7 +33,7 @@ use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::theme::{Mode, Ramp, RampKind, Rgba, TypeRole};
 use craft::ui::bars::StatusProgress;
-use craft::ui::buttons::{Button, ButtonChord, ButtonOutput, ControlPlace, ToggleButton};
+use craft::ui::buttons::{Button, ButtonChord, ButtonOutput, ControlPlace, PushButtonLook, ToggleButton};
 use craft::ui::contract::{
     Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign, Scroll,
     Show as _, ShowCollection as _, ShowContainer as _, Sizing,
@@ -56,7 +56,7 @@ use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
-use craft::ui::style::{DataColor, StyleCx};
+use craft::ui::style::{DataColor, StyleCx, SurfaceKind};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use retirecraft_ops::sample;
 use std::borrow::Cow;
@@ -265,7 +265,7 @@ impl Shell {
             )
             .body(|ui, cx, s: &mut Shell| {
                 s.keep.rtl = cx.env.direction().is_rtl();
-                s.content(ui);
+                one_surface(ui, |ui| s.content(ui));
             })
             .show(ui, self);
         let mut rects = BTreeMap::new();
@@ -798,7 +798,7 @@ impl Shell {
                 let mut drawn = Drawn::default();
                 let heading = if what_if { tr("What-if warnings") } else { tr("Warnings") };
                 outline::heading(ui, heading);
-                let mut close = flat::icon_button(tr("Close warnings"), flat::CLOSE);
+                let mut close = flat::icon_button(tr("Close warnings"), flat::CLOSE).variant(flat::GHOST);
                 if take_focus {
                     close = close.request_focus(focus::FocusRequest::Take);
                 }
@@ -847,7 +847,10 @@ impl Shell {
                     Text::new(balances.clone()).show(ui);
                 }
                 if let Some(figures) = &status.figures {
-                    let link = flat::button(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
+                    let link = flat::button(figures.clone())
+                        .variant(flat::GHOST)
+                        .description(tr("Opens the Figures screen."))
+                        .show(ui);
                     drawn.first = Some(link.response.id);
                     if link.clicks > 0 {
                         drawn.intents.push(Intent::Show(View::Figures));
@@ -983,6 +986,31 @@ fn app_icon(pixels: u32) -> ColorImage {
         // The artwork is built in; should it not decode, the banner shows the name alone.
         Err(_) => ColorImage::default(),
     }
+}
+
+/// The surface the content shares with the rail and the bars (#387): the chrome, which craft-ui paints under every
+/// slot, so the window reads as one surface with the slots' rules between its regions.
+pub const CONTENT_SURFACE: SurfaceKind = SurfaceKind::Chrome;
+
+/// Runs `body`, the content, on [`CONTENT_SURFACE`], with its push buttons filled (#387): craft-ui's filled neutral
+/// tile (`PushButtonLook::Filled`, `surface.control` with no edge at rest), so a button stands out from the surface as a
+/// light grey tile. Buttons that ask for a variant keep it, and the flat ones (`flat`, a ribbon place) stay flat.
+///
+/// craft-libs CL-22: the shell's body pane paints no surface of its own, and an app can't give it one (or give a slot
+/// another than `surface.chrome`), so the window's `surface.background` showed under the content. Until craft-ui lets
+/// an app choose the body's surface, the chrome surface's fill, as craft-ui resolves it, is painted under the body's
+/// rect before the content draws. Undo: set the body's surface through craft-ui and drop the painting here.
+fn one_surface<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let env = Env::of(ui);
+    let fill = StyleCx::of_env(ui.ctx(), &env).surface(CONTENT_SURFACE).fill;
+    ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(PushButtonLook::Filled);
+        },
+        body,
+    )
 }
 
 /// Runs `body` with craft-ui's side-menu look for its buttons (`ControlPlace::SideMenu`): flat rows with their icon, the

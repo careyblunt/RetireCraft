@@ -1812,3 +1812,61 @@ fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and
         assert!(ring >= 3.0, "{mode:?}: the focus ring is {ring:.2}:1 on the plate {}", plate.to_hex());
     }
 }
+
+// One surface for the rail and the content, with filled buttons on it (#387).
+
+/// The colour painted at `point`: every rectangle filled over it, in paint order.
+fn paint_at(shapes: &[Shape], point: craft::egui::Pos2) -> Rgba {
+    let plate = shapes.iter().fold(Color32::TRANSPARENT, |plate, shape| match shape {
+        Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.contains(point) => blend(rect.fill, plate),
+        _ => plate,
+    });
+    rgba(plate)
+}
+
+/// The bounds of the largest node named `name` with `role`.
+fn largest(fixture: &Fixture, name: &str, role: AccessRole) -> Option<Rect> {
+    let tree = fixture.tree();
+    tree.keys()
+        .into_iter()
+        .filter(|k| tree.name_of(*k) == Some(name) && tree.role_of(*k) == Some(Role::Node(role)))
+        .filter_map(|k| tree.bounds_of(k))
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+}
+
+#[test]
+fn the_rail_and_the_content_share_one_surface_and_a_content_button_is_filled_apart_from_it_in_light_and_dark() {
+    for mode in [Mode::Light, Mode::Dark] {
+        let mut model = with_sample();
+        model.apply(Intent::Show(View::Accounts));
+        let shell = Rc::new(RefCell::new(Shell::new(model)));
+        let shown = shell.clone();
+        let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+        window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).root(RootEnv::new().mode(mode)).idle(4);
+        let inset = vec2(4.0, 4.0);
+        let rail = largest(&window, Region::Rail.title(), AccessRole::Group).map(|r| r.min + inset);
+        let content = largest(&window, View::Accounts.title(), AccessRole::Group).map(|r| r.min + inset);
+        let button = largest(&window, "Add an account", AccessRole::Button);
+        let (Some(rail), Some(content), Some(button)) = (rail, content, button) else {
+            panic!("{mode:?}: the window shows the rail, the content and its Add an account button");
+        };
+        let shapes = window.frame_shapes();
+        let (rail, content) = (paint_at(&shapes, rail), paint_at(&shapes, content));
+        // The button's own fills, in its rect, over the surface it stands on.
+        let button = plate_of(&shapes, button, content).0;
+        assert_eq!(
+            rail,
+            content,
+            "{mode:?}: the rail {} and the content {} are one surface",
+            rail.to_hex(),
+            content.to_hex()
+        );
+        let apart = contrast_ratio(button, content);
+        assert!(
+            apart > 1.05,
+            "{mode:?}: the button {} stands apart from the surface {} ({apart:.2}:1)",
+            button.to_hex(),
+            content.to_hex()
+        );
+    }
+}

@@ -38,6 +38,8 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-17 | craft-theme: contrast `RULES` | Check the accent against the hover (control) fill, and the selected fill where it can | None | Accessibility gap |
 | CL-18 | craft-theme: `accent.soft` | A light-mode tint that shows on the panel | None | Visible gap |
 | CL-19 | craft-ui `Env` | Read the resolved accent seed, or the accent ramp | The app sets the seed a second time, as the app value `AccentSeed` | Low |
+| CL-21 | craft-theme / craft-ui: wells | A text field filled with `surface.control`, light grey on a white page | None; fields stay white wells | Visible gap |
+| CL-22 | craft-ui `ui-shell`: `AppShell` | Choose the body's and the slots' surface | The shell paints the chrome surface under the body (`one_surface`, #387) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -84,6 +86,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** a panel-edge token clearly distinct from the page in both modes, at least as visible as FigCraft's, and a non-zero `radius.panel`.
 - **Workaround:** the app panel (`crates/ui-egui/src/panel.rs`, #347) draws its edge in `line.frame` ("the frame around a picture") at `stroke.thin`, with corners of `radius.window` (6 in compact, 12 in comfortable). Its comment cites CL-2. Against `surface.background`, `line.frame` is 1.50:1 in light and 1.93:1 in dark in the default theme, which meets the lead's bar.
 - **Watch:** in most other built-in dark themes `line.frame` almost disappears against the page: for example vectorcraft-modern-dark 1.00, studio-dark 1.03, graphite-dark 1.11, breeze-dark 1.15, pro-dark 1.17, vectorcraft-modern-medium-dark 1.18, solarized-dark 1.21 and adwaita-dark 1.23. Some light themes are low too, such as adwaita-light at 1.17. `line.control_edge` is at least 1.51 in every dark theme. The app offers only light and dark of the default theme today, so no one sees this yet. A theme picker would need it fixed first (AGENTS rule 14). The panel-edge token asked for above would settle it.
+- **Since #387** the content stands on `surface.chrome` (CL-22), not `surface.background`. `line.frame` against it is 1.70:1 in light and 2.53:1 in dark (was 1.50 and 1.93); `line.border` 1.28 and 1.31 (was 1.12 and 1.00).
 - **Undo:** with CL-1, move to `GroupBox` and drop the token choice.
 
 ### CL-3: a flat toggle button
@@ -124,6 +127,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** the edge is 1.38 to 1.94 against the surfaces a field sits on, in both modes. High contrast doesn't lift it. Details: `docs/gaps.d/304-text-field-edge-contrast.md`.
 - **We ask for:** `line.control_edge` at 3:1 against `surface.panel`, `surface.background` and `surface.sunken`.
 - **Workaround:** none. The app sets no colours of its own (docs/07 C7).
+- **Since #387** fields stand on `surface.chrome` (CL-22). The edge is 1.70:1 against it in light (was 1.50 on `surface.background`) and 1.38:1 in dark (was 1.80). A field is still told apart by more than colour: its well's fill differs from the page (white on #f0f0f0 in light, 1.14:1; #454545 on #535353 in dark, 1.25:1), it has its edge and rounded corners, and its visible label names it.
 
 ### CL-6: light-mode stripes and hover don't show
 
@@ -131,6 +135,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** in light mode `state.hover` is the same grey as `surface.background`, where the app's tables sit. Striped rows and row hover show only in dark mode. Details: `docs/gaps.d/307-light-table-stripes.md`.
 - **We ask for:** a light `state.hover` distinct from `surface.background`.
 - **Workaround:** none.
+- **Since #387** tables stand on `surface.chrome` (CL-22). A stripe is 1.04:1 against it in light (was 1.00) and 1.06:1 in dark (was 1.13), and the row hover 1.14:1 and 1.26:1 (was 1.00 and 1.65). The light stripe still barely shows, and the dark one shows less than before.
 
 ### CL-7: tabular figures measured as proportional
 
@@ -255,6 +260,30 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** the resolved accent seed, or the resolved accent ramp (craft-theme's `Ramps::accent`), readable from `Env`.
 - **Workaround (#375):** the app value `AccentSeed` (`crates/ui-egui/src/shell/view.rs`), which `App::root` (`apps/retirecraft/src/app.rs`) sets with the same `ACCENT` it gives `RootEnv::accent`. Both places cite CL-19.
 - **Undo:** drop `AccentSeed` and its `root.values.set` in `App::root`, and read the seed (or the ramp) from `Env` in `show_rail_row`.
+
+### CL-21: a text field filled with `surface.control`
+
+The number may shift at merge: CL-20 may be taken by #386, and other open PRs may add entries.
+
+- **Part:** craft-theme's surfaces, and craft-ui's wells (`SurfaceKind::Well`, `StyleCx::text_well`).
+- **Problem:** the lead's look (#387) is FigCraft's: one white surface for the rail and the content, with editable fields as a light grey fill on it, and the same convention in dark, with fields a step lighter. In craft-ui a well's fill is always `surface.sunken`, which in `craft.artcraft` is the theme's only white (#ffffff in light; #454545 in dark, darker than the panel). So a white page would make fields the page's own colour, and on any other surface fields are white in light and darker in dark: the opposite of the look.
+  - Theme references can't swap them: `settle_references` repeats until values settle, so a page referring to `surface.sunken` while `surface.sunken` refers to `surface.control` ends on the control grey.
+  - Pinning colours would be the app picking its own shades (docs/07 C7; the lead's ruling under CL-18).
+- **The lead's choice (2026-12-06):** keep `craft.artcraft`, put everything on `surface.chrome` (CL-22), fill the content's buttons with `surface.control`, and ask for this.
+- **We ask for:** a way for an app (or a theme) to fill wells with `surface.control`, or a page surface lighter than the well fill, so a page can be white with grey fields in light mode and fields a step lighter than the page in dark.
+- **Workaround:** none. Fields stay craft-ui's white wells, with their edge (CL-5).
+- **Undo:** nothing to remove. When it lands, consider moving the shared surface to the white one.
+
+### CL-22: an app can't choose the shell body's surface or a slot's
+
+The number may shift at merge, as CL-21's.
+
+- **Part:** craft-ui `ui-shell`: `AppShell` (`shell/app_shell.rs`).
+- **Problem:** every slot is a `ShellRegion::chrome` pane, which always paints `surface.chrome` and a divider (`line.divider`) along its inner edge. The body pane paints no surface, so the window's `surface.background` shows under the content. An app can set neither, and Env overrides carry no colour tokens, so a region can't be given other tokens either. #387 wants the rail, the bars and the content on one surface.
+- **We ask for:** a surface setting on the body (and on a slot), and a way to turn a slot's edge rule off.
+- **Workaround (#387):** `one_surface` in `crates/ui-egui/src/shell/view.rs` paints the chrome surface's fill, as craft-ui resolves it (`StyleCx::surface(SurfaceKind::Chrome)`), over the body's rect before the content draws. Its comment cites CL-22.
+  - The slots' rules still show between the rail, the bars and the content (`line.divider`, 1.28:1 in light and 1.39:1 in dark on the chrome). With one surface they are the only thing that marks where the rail and bars end. The app can't turn them off, and #387 leaves them.
+- **Undo:** set the body's surface through craft-ui and delete `one_surface`'s painting (keep its `PushButtonLook::Filled`).
 
 ## Smaller notes
 

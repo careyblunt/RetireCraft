@@ -1,12 +1,11 @@
-//! Flat controls (#346): craft-ui's buttons with no edge or fill at rest, which show their surface under the pointer
-//! and the press, each with an icon where one helps, as other Craft apps draw theirs. The icons the app's buttons show
+//! The app's buttons (#346, #387): craft-ui's buttons, each with an icon where one helps, flat (no edge or fill at
+//! rest) in rows of tools and filled in the content, as other Craft apps draw theirs. The icons the app's buttons show
 //! are named here, so one meaning has one icon wherever it is shown.
 
 use craft::behavior::IconId;
 use craft::egui::Ui;
 use craft::theme::Variant;
 use craft::ui::buttons::{Button, ControlPlace};
-use craft::ui::contract::Props as _;
 use craft::ui::runtime::env::{Label, with_env};
 
 /// Save.
@@ -54,10 +53,16 @@ pub const CONFIRM: IconId = IconId::new("check");
 /// Looks at something in detail.
 pub const INSPECT: IconId = IconId::new("search");
 
-/// A flat push button named `label`: craft-ui's ghost variant, with no edge or fill until the pointer is over it.
+/// A push button named `label`, with the look of the place it is shown in, as craft-ui gives a button that asks for no
+/// variant: in the content, craft-ui's filled neutral tile (`PushButtonLook::Filled`, which the shell sets there, #387);
+/// in a row of tools ([`flat`]), the ghost face, with no edge or fill until the pointer is over it. Where neither is set
+/// it is craft-ui's outline; a button that must stay flat there asks for [`GHOST`] itself.
 pub fn button<'a>(label: impl Into<Label>) -> Button<'a> {
-    Button::new(label).variant(Variant::GHOST)
+    Button::new(label)
 }
+
+/// The flat variant, for a button shown outside the content and outside a row of tools that must still be flat.
+pub const GHOST: Variant = Variant::GHOST;
 
 /// A flat push button named `label` with `icon` before its words.
 pub fn icon_button<'a>(label: impl Into<Label>, icon: IconId) -> Button<'a> {
