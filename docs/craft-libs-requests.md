@@ -19,8 +19,8 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 
 | ID | Part | What we need | Workaround in the app | Debt |
 |---|---|---|---|---|
-| CL-1 | craft-ui `ui-panels`: `Section`, `GroupBox`, `Panel` | Correct zero-based heading levels, and a level setting on a titled container | None for `Section` (#356); an app panel planned in #347 | Medium |
-| CL-2 | craft-theme: `line.border`, `radius.panel` | A panel edge that can be seen on the page in both modes, and rounded panel corners | The planned #347 app panel uses another line token and radius | Low |
+| CL-1 | craft-ui `ui-panels`: `Section`, `GroupBox`, `Panel` | Correct zero-based heading levels, and a level setting on a titled container | None for `Section` (#356); an app panel (`crates/ui-egui/src/panel.rs`, #347) | Medium |
+| CL-2 | craft-theme: `line.border`, `radius.panel` | A panel edge that can be seen on the page in both modes, and rounded panel corners | The app panel uses `line.frame` and `radius.window` | Low |
 | CL-3 | craft-ui `ui-widgets`: `ToggleButton`, `ControlPlace` | A flat (ghost) toggle style | Flat controls drawn as ribbon controls | Medium |
 | CL-4 | craft-theme: `accent.border` | 3:1 against the surfaces it sits on | The on state is shown by an icon's shape | Low |
 | CL-5 | craft-theme: `line.control_edge` | 3:1 for a text field's edge | None | Accessibility gap |
@@ -62,7 +62,8 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Also:** `Panel::new` always sets `Sizing::Fill`, a vertical scroll area and an F6 pane stop (`panel.rs`), and a caller can't turn them off. A panel used only to frame a chart needs none of them, so we ask for all three to be optional.
 - **Workaround:**
   - `Section`, used for the fold-away "Assumptions used" and "Figures used" (#344): none. The skipped level is an accepted gap until this lands (#356).
-  - Chart and table panels: #347 plans an app-local panel drawn from theme tokens. Its title goes through the app's outline at the right level. It is not on `main` yet. It departs from AGENTS rule 9 (no app copies of widgets), and its comment will cite CL-1.
+  - Chart and table panels: an app-local panel, `crates/ui-egui/src/panel.rs` (#347), drawn from theme tokens. Its title goes through the app's outline at the right level. It departs from AGENTS rule 9 (no app copies of widgets), and its comment cites CL-1.
+  - A titled panel is a group named by its title, holding a heading of the same name. A table inside it is named the same again, so a screen reader can hear a table's name three times: group, heading, table. craft-ui's titled containers do the same. A level setting, or a way to name a group by its heading, would let this be said once.
 - **Undo:**
   - Replace the app panel with `GroupBox` or `Panel` at the right level, then delete it.
   - Close #356.
@@ -80,7 +81,8 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   | `surface.raised` | 1.34 | 1.55 |
 - **The bar (lead, 2026-12-06):** a panel's border must be **visible, like FigCraft's**; it need not reach 3:1. A border that only groups things is decoration, so WCAG 1.4.11 doesn't apply to it. FigCraft's panel edges are about 1.25:1 in light and 1.44:1 in dark. The dark-mode 1.00 above fails even this bar.
 - **We ask for:** a panel-edge token clearly distinct from the page in both modes, at least as visible as FigCraft's, and a non-zero `radius.panel`.
-- **Workaround (planned in #347; not on `main` yet):** the app panel draws its edge with the line token that best meets the bar in both modes, and its corners with an existing non-zero radius token. Its PR records which tokens it uses and their ratios, and its comment cites CL-2. When it merges, this entry gets the tokens.
+- **Workaround:** the app panel (`crates/ui-egui/src/panel.rs`, #347) draws its edge in `line.frame` ("the frame around a picture") at `stroke.thin`, with corners of `radius.window` (6 in compact, 12 in comfortable). Its comment cites CL-2. Against `surface.background`, `line.frame` is 1.50:1 in light and 1.93:1 in dark in the default theme, which meets the lead's bar.
+- **Watch:** in other built-in dark themes `line.frame` almost disappears against the page: studio-dark 1.03, vectorcraft-modern-dark 1.00, graphite-dark 1.11, breeze-dark 1.15. `line.control_edge` is at least 1.51 in every dark theme. The app offers only light and dark of the default theme today, so no one sees this yet. A theme picker would need it fixed first (AGENTS rule 14). The panel-edge token asked for above would settle it.
 - **Undo:** with CL-1, move to `GroupBox` and drop the token choice.
 
 ### CL-3: a flat toggle button
