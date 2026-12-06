@@ -124,6 +124,22 @@ fn the_folded_sections_are_opened_for_a_picture_that_asks_and_left_closed_for_on
 }
 
 #[test]
+fn a_screen_with_a_date_field_and_no_folded_section_presses_nothing_and_says_so() {
+    let _region = region_guard();
+    // Accounts has date pickers, whose buttons open and close too, but no folded section: they are not pressed.
+    let launch = Launch { view: View::Accounts, folds: true, ..sample("uk-england-couple") };
+    let (outcome, window) = scripted(launch);
+    assert!(
+        matches!(&outcome, Some(Err(message)) if message.contains("no folded section")),
+        "the run ends with the reason: {outcome:?}"
+    );
+    let tree = window.tree();
+    let opening: Vec<_> = tree.keys().into_iter().filter(|key| tree.expanded_of(*key).is_some()).collect();
+    assert!(!opening.is_empty(), "the screen has a control that opens, which the script must leave alone");
+    assert!(opening.iter().all(|key| tree.expanded_of(*key) == Some(false)), "nothing was opened");
+}
+
+#[test]
 fn a_section_below_the_fold_is_scrolled_into_view() {
     let _region = region_guard();
     // The bottom of the event editor, once a form and an event fill it, is below the fold of a 1280×720 window.

@@ -1,8 +1,9 @@
-//! What a run asks the window to do before its picture is taken (docs/07 §11.6, #309): turn what-if on, open the warnings
-//! panel, open a form, open the folded sections (#344), and scroll a section into view. Each is done the way a user or the
-//! automation interface does it: the shell's intents for the mode and the panel, a press of the form's own button or of
-//! a section's disclosure through its AccessKit node, and a turn of the mouse wheel over the screen. Each is then checked, and one that did not happen ends the run with the
-//! reason instead of a picture of something else (AGENTS.md rule 15).
+//! What a run asks the window to do before its picture is taken (docs/07 §11.6, #309): turn what-if on, open the
+//! warnings panel, open a form, open the folded sections (#344), and scroll a section into view. Each is done the way a
+//! user or the automation interface does it: the shell's intents for the mode and the panel, a press of the form's own
+//! button or of a section's disclosure through its AccessKit node, and a turn of the mouse wheel over the screen. Each
+//! is then checked, and one that did not happen ends the run with the reason instead of a picture of something else
+//! (AGENTS.md rule 15).
 //!
 //! The new effect form needs an event to add the effect to. When the event editor shows none, the script first adds a
 //! shared event as a user would: it opens the new event form, types a name and presses its add button. The household is
@@ -396,14 +397,34 @@ fn press(host: &WindowHost, tree: &AccessTree, button: &str) -> Result<(), Strin
     }
 }
 
-/// The disclosures of the screen's folded sections, closed or open: the buttons with an expanded state that open no
-/// popup (a list or a menu has one).
+/// The disclosures of the screen's folded sections, closed or open. A section's disclosure is the button with an expanded
+/// state inside its title, a heading, inside the section's group; another control that opens something, such as a date
+/// picker's button, sits in no such place.
 fn disclosures(tree: &AccessTree) -> Vec<NodeKey> {
+    let is =
+        |key: Option<NodeKey>, role: AccessRole| key.is_some_and(|key| tree.role_of(key) == Some(Role::Node(role)));
     in_order(tree)
         .into_iter()
-        .filter(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::Button)))
-        .filter(|key| tree.expanded_of(*key).is_some() && tree.has_popup_of(*key).is_none())
+        .filter(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::Button)) && tree.expanded_of(*key).is_some())
+        .filter(|key| {
+            let heading = above(tree, *key);
+            is(heading, AccessRole::Heading) && is(heading.and_then(|h| above(tree, h)), AccessRole::Group)
+        })
         .collect()
+}
+
+/// The nearest node above `key` that is more than a box around others: one with a role of its own.
+fn above(tree: &AccessTree, key: NodeKey) -> Option<NodeKey> {
+    let mut at = tree.parent_of_key(key);
+    while let Some(parent) = at {
+        let plain =
+            matches!(tree.role_of(parent), Some(Role::Node(AccessRole::GenericContainer | AccessRole::Unknown)));
+        if !plain {
+            return Some(parent);
+        }
+        at = tree.parent_of_key(parent);
+    }
+    None
 }
 
 /// Presses the disclosure of each folded section that is closed, through its AccessKit node, as an assistive technology
