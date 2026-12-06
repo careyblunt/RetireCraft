@@ -218,7 +218,9 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **The look (lead, 2026-12-06):** a light tone of the accent on the selected row, with the strong accent kept for small marks, as FigCraft does.
 - **We ask for:** a side-menu selected look built on a light accent token that shows on the rail in both modes (see CL-18).
 - **Workaround (planned in #375; not on `main` yet):** the app defines a light selected-row tone for each mode next to its accent seed, taken from craft-theme's ramp of the seed, and paints the selected rail row's plate with it. Its comment will cite CL-16.
-- **Undo:** use the side-menu look, then delete the app's to### CL-17: the accent isn't checked against the hover and selected fills
+- **Undo:** use the side-menu look, then delete the app's tone and its painting.
+
+### CL-17: the accent isn't checked against the hover and selected fills
 
 - **Part:** craft-theme's contrast rules, `RULES` in `theme/src/values.rs`. `ThemeDef::with_accent` holds no rules of its own: it sets the seed and lets the normal pass fit the accent tokens.
 - **Problem:** `accent.solid` and `accent.text` are checked only against `CONTROL_BGS` (`surface.panel`, `surface.raised`, `surface.sunken`). `line.focus` is checked only against `FOCUS_BGS`, which adds `surface.background` and `surface.chrome`. Neither list includes `state.hover`, which is also `surface.control` (`Same(state.hover)`), or `state.selected`. The rules are the same in both modes. Light mode passes only because the light purple has room to spare. With the app's purple (#374), in dark mode:
@@ -230,8 +232,6 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   1. Add `state.hover` to the fills that `accent.text`, `accent.solid` and `line.focus` are checked against. It covers `surface.control` too.
   2. Separately, check them against `state.selected` where that can be done. craft-theme leaves the selected fills out on purpose (the comment on `MARK_BGS`): no single colour reaches the minimum on both a light panel and Classic's dark selection fill. So this may need a per-theme rule, or a separate on-selected accent token.
 - **Workaround:** none.
-
-*Workaround:** none.
 
 ### CL-18: the light-mode accent tint barely shows
 
