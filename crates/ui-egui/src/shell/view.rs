@@ -430,18 +430,23 @@ impl Shell {
         let (what_if, panel) = (model.what_if(), model.panel());
         let held = model.what_if_edits().len();
         // In the what-if mode the count is the what-if run's, and says so.
-        let count_of = |count: Option<usize>, what_if: bool| match (count, what_if) {
-            (Some(n), false) => trf("Warnings: {n}", &[("n", &n.to_string())]),
-            (Some(n), true) => trf("What-if warnings: {n}", &[("n", &n.to_string())]),
+        let count_of = |count: Option<&str>, what_if: bool| match (count, what_if) {
+            (Some(n), false) => trf("Warnings: {n}", &[("n", n)]),
+            (Some(n), true) => trf("What-if warnings: {n}", &[("n", n)]),
             // Before the scenario has run, nothing is known about its warnings: "0" would claim there are none.
             (None, false) => tr("Warnings: not run yet").to_owned(),
             (None, true) => tr("What-if warnings: not run yet").to_owned(),
         };
-        let known = model.warning_count();
-        let count = count_of(known, what_if);
-        // Every state the count can be in while this count stands, in the language in use: the button keeps the
-        // widest one's room, so the controls before it stay still when a run lands or the mode changes (#301).
-        let states = [count_of(known, !what_if), count_of(None, false), count_of(None, true)];
+        let known = model.warning_count().map(|n| n.to_string());
+        let count = count_of(known.as_deref(), what_if);
+        // Every state the count can be in, in the language in use: the button keeps the widest one's room, so the
+        // controls before it stay still when a run lands or the mode changes (#301). A count is given room for two more
+        // digits than the one shown (three before any run), so a count that grows does not move them either.
+        let more = "9".repeat(known.as_ref().map_or(1, String::len) + 2);
+        let counts =
+            [count_of(Some(&more), false), count_of(Some(&more), true), count_of(None, false), count_of(None, true)];
+        // Save's words change with an edit, and back with the what-if mode, so it keeps the room of the wider too.
+        let saves = [tr("Save").to_owned(), tr("Save changes").to_owned()];
         let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).fill_width().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             Row::new().align(RowAlign::SpaceBetween).fill_width().gap(Gap::Section).show(ui, |ui, _| {
@@ -488,7 +493,8 @@ impl Shell {
                         } else {
                             (tr("Save"), tr("Everything is saved."))
                         };
-                        if Button::new(label).description(why).enabled(unsaved && !what_if).show(ui).clicks > 0 {
+                        let save = Button::new(label).room_for(widest(ui, &saves).to_owned()).description(why);
+                        if save.enabled(unsaved && !what_if).show(ui).clicks > 0 {
                             drawn.intents.push(Intent::Save);
                         }
                         // In the what-if mode Undo and Redo take back and make again the held edits.
@@ -505,7 +511,7 @@ impl Shell {
                         }
                     }
                     let warnings = Button::new(count.clone())
-                        .room_for(widest(ui, &states).to_owned())
+                        .room_for(widest(ui, &counts).to_owned())
                         .description(tr("Shows or hides the warnings panel."))
                         .selected(panel)
                         .show(ui);
