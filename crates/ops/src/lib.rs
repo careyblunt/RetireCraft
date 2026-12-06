@@ -128,7 +128,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: analysis::MONTE_CARLO,
-        description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year, and what the failed paths had in common. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year (each with `cut_share`, the share of all paths in which the scenario's spending rule cut spending that tax year, present only when a rule acts), and what the failed paths had in common. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::monte_carlo_schema,
         run: analysis::monte_carlo,
     },
