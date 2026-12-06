@@ -56,7 +56,7 @@ use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
-use craft::ui::style::{DataColor, StyleCx};
+use craft::ui::style::{DataColor, StyleCx, SurfaceKind};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use retirecraft_ops::sample;
 use std::borrow::Cow;
@@ -265,7 +265,7 @@ impl Shell {
             )
             .body(|ui, cx, s: &mut Shell| {
                 s.keep.rtl = cx.env.direction().is_rtl();
-                s.content(ui);
+                one_surface(ui, |ui| s.content(ui));
             })
             .show(ui, self);
         let mut rects = BTreeMap::new();
@@ -796,7 +796,7 @@ impl Shell {
                 let mut drawn = Drawn::default();
                 let heading = if what_if { tr("What-if warnings") } else { tr("Warnings") };
                 outline::heading(ui, heading);
-                let mut close = flat::icon_button(tr("Close warnings"), flat::CLOSE);
+                let mut close = flat::icon_button(tr("Close warnings"), flat::CLOSE).variant(flat::GHOST);
                 if take_focus {
                     close = close.request_focus(focus::FocusRequest::Take);
                 }
@@ -845,7 +845,10 @@ impl Shell {
                     Text::new(balances.clone()).show(ui);
                 }
                 if let Some(figures) = &status.figures {
-                    let link = flat::button(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
+                    let link = flat::button(figures.clone())
+                        .variant(flat::GHOST)
+                        .description(tr("Opens the Figures screen."))
+                        .show(ui);
                     drawn.first = Some(link.response.id);
                     if link.clicks > 0 {
                         drawn.intents.push(Intent::Show(View::Figures));
@@ -981,6 +984,21 @@ fn app_icon(pixels: u32) -> ColorImage {
         // The artwork is built in; should it not decode, the banner shows the name alone.
         Err(_) => ColorImage::default(),
     }
+}
+
+/// The surface the content shares with the rail and the bars (#387): the chrome, which craft-ui paints under every
+/// slot, so the window reads as one surface with the slots' rules between its regions.
+pub const CONTENT_SURFACE: SurfaceKind = SurfaceKind::Chrome;
+
+/// Shows `body`, the content, in a container of [`CONTENT_SURFACE`] that fills the body, as craft-ui's own chrome panes
+/// are: the container paints the surface and gives it to everything inside, so the scroll fades, list rows and other
+/// parts that read the surface under them take the chrome, not the window's background.
+///
+/// craft-libs CL-21: the shell's body pane takes no surface the app can set (a slot's is always the chrome), so the
+/// window's `surface.background` showed under the content. Undo: set the body's surface through craft-ui and show
+/// `body` directly.
+fn one_surface(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+    Stack::new().surface(CONTENT_SURFACE).sizing(Sizing::Fill).show(ui, |ui, _| body(ui));
 }
 
 /// Runs `body` with craft-ui's side-menu look for its buttons (`ControlPlace::SideMenu`): flat rows with their icon, the

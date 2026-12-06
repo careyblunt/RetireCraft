@@ -1951,3 +1951,94 @@ fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size
         }
     }
 }
+
+// One surface for the rail and the content, with filled buttons on it (#387).
+
+/// The colour painted at `point`: every rectangle filled over it, in paint order.
+fn paint_at(shapes: &[Shape], point: craft::egui::Pos2) -> Rgba {
+    let plate = shapes.iter().fold(Color32::TRANSPARENT, |plate, shape| match shape {
+        Shape::Rect(rect) if rect.fill.a() > 0 && rect.rect.contains(point) => blend(rect.fill, plate),
+        _ => plate,
+    });
+    rgba(plate)
+}
+
+/// The bounds of the largest node named `name` with `role`.
+fn largest(fixture: &Fixture, name: &str, role: AccessRole) -> Option<Rect> {
+    let tree = fixture.tree();
+    tree.keys()
+        .into_iter()
+        .filter(|k| tree.name_of(*k) == Some(name) && tree.role_of(*k) == Some(Role::Node(role)))
+        .filter_map(|k| tree.bounds_of(k))
+        .max_by(|a, b| a.area().total_cmp(&b.area()))
+}
+
+#[test]
+fn the_rail_and_the_content_share_one_surface_and_content_buttons_are_small_cornered_tiles_in_light_and_flat_in_dark() {
+    for (mode, density) in [(Mode::Light, Size::Compact), (Mode::Light, Size::Comfortable), (Mode::Dark, Size::Compact)]
+    {
+        let mut model = with_sample();
+        model.apply(Intent::Show(View::Start));
+        let shell = Rc::new(RefCell::new(Shell::new(model)));
+        let shown = shell.clone();
+        let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+        window
+            .overrides(key_overrides())
+            .window(vec2(1280.0, 720.0))
+            .root(RootEnv::new().mode(mode).density(density))
+            .idle(4);
+        let inset = vec2(4.0, 4.0);
+        let rail = largest(&window, Region::Rail.title(), AccessRole::Group).map(|r| r.min + inset);
+        let content = largest(&window, View::Start.title(), AccessRole::Group).map(|r| r.min + inset);
+        let button = largest(&window, "Open the sample household", AccessRole::Button)
+            .filter(|b| Rect::from_min_size(craft::egui::Pos2::ZERO, vec2(1280.0, 720.0)).contains_rect(*b));
+        let (Some(rail), Some(content), Some(button)) = (rail, content, button) else {
+            panic!(
+                "{mode:?}: the window shows the rail, the content and its Open the sample household button, in sight"
+            );
+        };
+        let shapes = window.frame_shapes();
+        let (rail, content) = (paint_at(&shapes, rail), paint_at(&shapes, content));
+        // Everything painted at the button's middle, in paint order: its fill shows over the surface, not under it.
+        let bounds = button;
+        let button = paint_at(&shapes, bounds.center());
+        assert_eq!(
+            rail,
+            content,
+            "{mode:?}: the rail {} and the content {} are one surface",
+            rail.to_hex(),
+            content.to_hex()
+        );
+        if mode == Mode::Dark {
+            // Flat in dark (the lead, #387): the focus ring lies on the surface, where it reads, not on a grey tile.
+            assert_eq!(button, content, "{mode:?}: the button {} is flat on the surface", button.to_hex());
+            let focus = Env::of_root(window.ctx()).tokens.color.line.focus;
+            let ring = contrast_ratio(focus, content);
+            assert!(ring >= 3.0, "{mode:?}: the focus ring is {ring:.2}:1 on the surface {}", content.to_hex());
+            continue;
+        }
+        // A rounded rectangle, as the rail's rows are, not a pill (#346, #386): the fill in the button's rect.
+        let round = shapes.iter().find_map(|shape| match shape {
+            Shape::Rect(rect)
+                if rect.fill.a() > 0
+                    && rect.rect.expand(0.5).contains_rect(bounds)
+                    && bounds.expand(1.0).contains_rect(rect.rect) =>
+            {
+                let c = rect.corner_radius;
+                Some(f32::from(c.nw.max(c.ne).max(c.sw).max(c.se)))
+            }
+            _ => None,
+        });
+        assert!(
+            round.is_some_and(|round| round > 0.0 && round < bounds.height() / 2.0),
+            "{mode:?} {density:?}: the button's corners {round:?} are well short of a pill's"
+        );
+        let apart = contrast_ratio(button, content);
+        assert!(
+            apart > 1.05,
+            "{mode:?}: the button {} stands apart from the surface {} ({apart:.2}:1)",
+            button.to_hex(),
+            content.to_hex()
+        );
+    }
+}
