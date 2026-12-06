@@ -18,6 +18,7 @@ use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::figures_view::FiguresScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
+use crate::screens::needs;
 use crate::screens::scenarios_view::ScenariosScreen;
 use crate::screens::settings::{Preferences, RunChoices};
 use crate::screens::settings_view::SettingsScreen;
@@ -637,7 +638,12 @@ impl Shell {
         if let Some(header) = shown.settle(|_, drawn| std::mem::take(drawn)) {
             drawn = header;
         }
+        // A plan with nothing to project shows what it still needs, not a result of zeros (#392, rule 15).
+        let needs = if matches!(view, View::Overview | View::Uncertainty) { self.model.needs() } else { Vec::new() };
         match view {
+            View::Overview | View::Uncertainty if !needs.is_empty() => {
+                drawn.intents.extend(needs::page(ui, &needs, view).map(Intent::Show));
+            }
             View::Start => {
                 let start = self.start(ui);
                 drawn.first = drawn.first.or(start.first);

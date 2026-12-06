@@ -16,10 +16,11 @@ use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::screens::cash_flow::CashFlowRun;
-use crate::screens::common::{read_household, shell_warning, warning_said};
+use crate::screens::common::{Stamp, read_household, shell_warning, stamp, warning_said};
 use crate::screens::compare::{CompareAsk, CompareRun};
 use crate::screens::data::{EditResult, PackListsOf, TargetsResult, WarningItem, args};
 use crate::screens::income_run::PurchasesRun;
+use crate::screens::needs::{self, Need};
 use crate::screens::spending_run::{Settings as SpendingSettings, SpendingRun};
 use crate::sentences::Context;
 use crate::uncertainty::UncertaintyScreen;
@@ -365,6 +366,9 @@ pub struct ShellModel {
     /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across the
     /// scenarios of one household, reset when a household is opened, and never saved.
     spending_settings: SpendingSettings,
+    /// What the current scenario still needs before its results mean anything (#392), and what it was read for: the
+    /// household, the generation and the scenario, and whether the what-if mode was on.
+    needs: Option<((Stamp, bool), Vec<Need>)>,
 }
 
 /// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
@@ -465,7 +469,26 @@ impl ShellModel {
             spending: None,
             purchases: None,
             spending_settings: SpendingSettings::default(),
+            needs: None,
         }
+    }
+
+    /// What the current scenario still needs before its results mean anything (#392, rule 15): read from the household
+    /// as the screens show it, the what-if copy in the what-if mode, again whenever the household, the scenario or the
+    /// mode changes. Nothing with no household open, or when the household can't be read: the screens say why.
+    pub fn needs(&mut self) -> Vec<Need> {
+        let Some(key) = stamp(self).map(|stamp| (stamp, self.what_if())) else { return Vec::new() };
+        if let Some((of, needs)) = &self.needs
+            && *of == key
+        {
+            return needs.clone();
+        }
+        let needs = match (read_household(self), &key.0.2) {
+            (Ok(reading), Some(scenario)) => needs::of(&reading.household, scenario),
+            _ => Vec::new(),
+        };
+        self.needs = Some((key, needs.clone()));
+        needs
     }
 
     /// The session the open household lives in: a screen calls the operations in it.

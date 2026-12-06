@@ -12,6 +12,7 @@ use super::fields::{
 };
 use super::income::IncomeModel;
 use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries};
+use super::needs::{self, Need};
 use super::spending::{
     ExpenseDraft, MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,
 };
@@ -26,7 +27,7 @@ use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::ShellModel;
+use crate::shell::{Intent, ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
@@ -80,6 +81,8 @@ struct Drawn {
     run_again: bool,
     /// The screen's first control.
     first: Option<Id>,
+    /// The screen a button of what the plan still needs goes to.
+    go: Option<View>,
 }
 
 /// The key prefix of the new expense form's fields.
@@ -116,14 +119,16 @@ impl SpendingScreen {
             self.seen = self.model.revision();
         }
         let ctx = ui.ctx().clone();
-        let run = shell.spending();
+        // A plan with nothing to project has no results to show: it says what it still needs instead (#392).
+        let needs = shell.needs();
+        let run = if needs.is_empty() { shell.spending() } else { None };
         if run.as_ref().is_some_and(|r| r.running()) {
             ctx.request_repaint_after(PROGRESS_REPAINT);
         }
         let run = run.map(|r| &*r);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
-            self.page(ui, run, &mut out);
+            self.page(ui, run, &needs, &mut out);
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
@@ -159,6 +164,9 @@ impl SpendingScreen {
         if drawn.run_again {
             shell.rerun_spending();
         }
+        if let Some(view) = drawn.go {
+            shell.apply(Intent::Show(view));
+        }
         if keeps {
             self.focus_back = Some(Back::Remove);
         }
@@ -187,7 +195,7 @@ impl SpendingScreen {
         self.first
     }
 
-    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, out: &mut Drawn) {
+    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, needs: &[Need], out: &mut Drawn) {
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return;
@@ -226,6 +234,11 @@ impl SpendingScreen {
             }
         }
         self.rule_editor(ui, out);
+        if !needs.is_empty() {
+            outline::heading(ui, tr("Spending cuts and sustainable spending"));
+            out.go = needs::show(ui, needs, View::Spending);
+            return;
+        }
         let Some(run) = run else { return };
         let Some(results) = run.model() else { return };
         if let Some(replayed) = &results.what_if

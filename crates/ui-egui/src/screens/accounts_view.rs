@@ -339,10 +339,13 @@ impl AccountsScreen {
             point: tr("Month shown"),
         };
         let total = money(&currency, self.model.total(), Style::NoMinor);
-        // The total is what the chart adds up to: in its panel.
+        // The total is what the chart adds up to: in its panel, once there is something to add up (#392, rule 15).
+        let charted = !labels.is_empty() && !recorded.series.is_empty();
         series_chart_with(ui, "accounts", &chart, &mut self.buffers, |ui, _| {
-            Text::new(trf("All accounts: {amount}, each at its latest recorded balance.", &[("amount", &total)]))
-                .show(ui);
+            if charted {
+                Text::new(trf("All accounts: {amount}, each at its latest recorded balance.", &[("amount", &total)]))
+                    .show(ui);
+            }
         });
     }
 

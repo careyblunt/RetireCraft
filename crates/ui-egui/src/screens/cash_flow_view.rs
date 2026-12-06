@@ -8,6 +8,7 @@
 
 use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
 use super::fields::{Buffers, ChartKind, SeriesChart, series_chart_with, what_if_notice};
+use super::needs;
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
 use crate::format::{basis, integer, money, rate};
@@ -53,6 +54,11 @@ impl CashFlowScreen {
     /// for: the inspector, or another run.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel, view: View) -> Option<Intent> {
         let ctx = ui.ctx().clone();
+        // A plan with nothing to project shows what it still needs, not a year of zeros (#392, rule 15).
+        let needs = shell.needs();
+        if !needs.is_empty() {
+            return needs::page(ui, &needs, view).map(Intent::Show);
+        }
         let run = shell.cash_flow()?;
         if run.running() {
             ctx.request_repaint_after(PROGRESS_REPAINT);
