@@ -1397,43 +1397,69 @@ Each M3 screen issue cites:
   - its view-model tests.
 
 ### 11.8 Creating and managing households (#393)
-Testers and users need to make their own household, keep it, and come back to it. Start is where they do this. Everything here goes through the Households and Scenarios operations of §9.2 (R1, C2), so the CLI and MCP can do the same (AGENTS rule 14). Nothing here adds an operation, apart from the defaults operation below.
+Testers and users need to make their own household, keep it, and come back to it. Start is where they do this. Everything here goes through `retirecraft-ops` (R1, C2), so the CLI and MCP can do the same (AGENTS rule 14). It uses the Households and Scenarios operations of §9.2, plus the contract change below. Start's actions that write or rename a household (Create, Rename, Duplicate and Delete) are not offered in What-if mode, and the reason is shown (C4).
 
 **Start, top to bottom.**
-1. **Your households** (#389). The households in the data folder (`list_households`), each by its name, then its country and region. Choosing one opens it, through the unsaved-changes question when another household has changes. The open household is marked, and a household with unsaved changes in this session says so in words (C9).
-   - A file that doesn't read is listed by its file name with its reason and can't be opened. It is never left out (rule 15).
+1. **Your households** (#389). The households `list_households` gives, each by its name, then its country and region. Choosing one opens it, through the unsaved-changes question when another household has changes. The open household is marked. A household with unsaved changes in this session says so in words (C9).
+   - The operation leaves a file it can't read out of `households` and names it in a `household_unreadable` warning. Start lists a row for each such warning, by its id, with the reason translated from the warning's code. The row can't be opened, but it can be deleted (AGENTS rule 15).
    - A file from a newer version says it needs a newer RetireCraft.
    - A household whose pack this build hides (#164) is listed, and says this build can't open it.
    - With none, a line says so and points to Create and the samples.
 2. **Manage** (#390). Each household offers Rename, Duplicate and Delete. Snapshots (list and restore) come later, in their own issue.
-   - Rename is an edit: it is journalled, so Undo takes it back.
-   - Duplicate asks for a name, and says that unsaved changes are copied too.
-   - Delete shows `delete_household`'s preview in a confirmation dialog, then sends the file to the trash folder. It shows any warning the operation gives.
-3. **Try a sample household.** As now. Samples are labelled as samples and never saved.
-4. **Create a household** (#391), in four steps on one form, each step under its own heading. Moving to a step moves the focus to its heading and announces it. The form keeps everything typed until it is created or cancelled.
+   - **Rename** is an edit: it changes the session's copy, is journalled (so Undo takes it back), and Save writes it. Renaming a household that isn't open says that it now has an unsaved change.
+   - **Duplicate** asks for a name, and says that unsaved changes are copied too.
+   - **Delete** shows `delete_household`'s preview in a confirmation dialog: the name, whether it has unsaved changes (deleting it then needs `discard_unsaved`, which the dialog asks for in words), and that the file goes to the trash folder. Confirming deletes it and shows any warning the operation gives. Deleting the open household opens what the preview's `next` names.
+3. **Try a sample household.** Samples are labelled as samples and never saved.
+4. **Create a household** (#391), in four steps on one form, each under its own heading. Moving to a step moves the focus to its heading and announces it. The form keeps everything typed until it is created or cancelled.
    1. **The household:**
       - its name;
-      - its country (the pack), from the packs the build offers (#164);
+      - its country, from the packs the build offers for creation (#164). The flat test pack is not offered here; it stays for the samples and tests. The country matching the Settings region is preselected when the build has it (§12.1);
       - its region, where the pack has regions;
-      - its currency, defaulting to the pack's own and editable;
-      - the plan's start month, defaulting to the current month (`chrono`).
-   2. **People:** one or two, each with a name, a date of birth, and the pack's per-person fields, from its `FieldSet` (§11.3).
+      - its currency, preselected as the pack's own and editable;
+      - the plan's start month (`as_of`), defaulting to the current month (`chrono`). Balances entered later are dated against it.
+   2. **People:** one or two, each with a name, a date of birth, and the pack's per-person fields (`person_fields`, §11.3).
    3. **Dependants**, if any: each with a name and a date of birth. This step can be skipped.
    4. **The first plan:**
-      - each person's retirement month and life expectancy age, with no default; the user enters them;
-      - the scenario's assumptions, prefilled with the pack's cited defaults (below).
+      - its name, prefilled "My plan";
+      - for each person, a retirement month and a life expectancy age. **Decided by the Orchestrator (#393):** neither has a default. A suggested retirement date would read as a recommendation (R17). For life expectancy, the lead is asked whether a cited public table is wanted, as the assumptions have;
+      - for a couple, the share of spending that continues after the first death (`survivor_expense_factor`). There's no default, since it's the household's own choice;
+      - the pack's scenario decisions (`scenario_fields`, §11.3), each with its field's own default where it has one;
+      - the assumptions, as below.
 
-   **Create** calls `create_household`, then `create_scenario` with a policy for every person. It then opens the household on Income, the first of "Your details" (§11.1).
-   - If `create_scenario` fails after `create_household` has written the file, the user is told plainly. The household opens with what it has, and Plans can add the scenario.
-   - Each error shows beside its field, in words, translated from its code.
+   Everything else in the scenario starts empty or at the core's own default:
+   - no streams, events, moves, annuities, conversions or stress tests;
+   - no spending rule;
+   - drawdown `Proportional`, the ported default;
+   - the display defaults.
 
-**Default assumptions (§19 q12, decided by the lead 2026-12-06).** A new plan's assumptions are prefilled from a public, citable source for each pack, recorded with its citation in `docs/rules/<pack>.md`. The UK source is #394; the US source follows it.
-- Each default is shown beside its input with its source. The user can change any of them, and Overview's "Assumptions used" names them as the source's figures until they are changed.
-- An assumption with no citable source has no default. The user enters it, and the plan can't be created until they do.
-- The defaults are never presented as advice or a recommendation (R17, §15.1).
-- How ops gives the defaults to the interface is a contract change (R22). The Orchestrator writes it once #394 has the figures.
+   A policy is given for every person. The household has no accounts or entitlements yet, so that is a policy for every person, account and entitlement, as `create_scenario` requires.
 
-**A new, empty household** (#392). A household made here has no accounts, income, expenses, debts, property or events. Every screen says what isn't there yet, with a button that opens the form that adds it. The projection screens say what the plan still needs before its results mean anything, and link to where it is added. None draws an empty or zero chart as if it were a result (P6, rule 15).
+   **Create** writes the household and its first plan together, and only once both pass every check (below). It then opens the household on Income, the first of "Your details" (§11.1). Each error shows beside its field, in words, translated from its code, and nothing is written.
+
+**Default assumptions (§19 q12, decided by the lead 2026-12-06).** A new plan's assumptions come from a cited public source for each pack, recorded with its citation in `docs/rules/<pack>.md`. Each default is shown beside its input with its source, and the user can change any of them. They are never presented as advice (R17, §15.1).
+- **UK (#394; the lead's choices, 2026-12-06):**
+  - inflation: the Bank of England's 2.0% CPI target;
+  - the moderate tier's return: the FCA's 5% intermediate projection rate (COBS 13 Annex 2);
+  - every other tier's return, all volatility and the correlation: no default.
+  - Where a source's material is under the Open Government Licence, it is used with its attribution (R24).
+- **US:** after the UK.
+- **The deterministic line** of a plan created with cited return defaults grows at the rate as entered (`Arithmetic`, §7.5). That is the rate the sources describe, and the form says so.
+- **An assumption with no default is "not entered".** The plan can be created without it.
+  - A projection that needs it is refused, naming the assumption and linking to where it is entered (AGENTS rule 15). The single projection needs inflation and the return of every tier an account uses. Monte Carlo also needs those tiers' volatility and the correlation.
+  - Until then, Overview, Uncertainty and the other Monte Carlo results say what is missing, and the single-projection screens work.
+- **"Assumptions used"** names each assumption's source: the cited figure, the user's own figure, or not entered.
+
+**The contract change (R22, written by the Orchestrator as its own issue before #391 starts).**
+- **A pack catalogue read.** For one pack, before any household exists, it gives:
+  - its regions with their translated names;
+  - its currency;
+  - `person_fields`;
+  - `scenario_fields`;
+  - its default assumptions, each with its source.
+- **The scenario's assumptions can be "not entered"** and record each one's source, so the projection can refuse honestly and "Assumptions used" can say where each figure came from.
+- **`create_household` optionally takes the first scenario.** It checks both, including the people's pack fields, and writes nothing unless both pass. So an error found in a person's fields is shown beside the field, not after a half-made household is written.
+
+**A new, empty household** (#392). A household made here has no accounts, income, expenses, debts, property or events. Every screen says what isn't there yet, with a button that opens the form that adds it. The projection screens say what the plan still needs before its results mean anything, and link to where it is added. None draws an empty or zero chart as if it were a result (P6, AGENTS rule 15).
 
 **Done means (#393).** A tester can do all of this in the GUI alone, by keyboard and screen reader as well as by mouse:
 - create a UK household;
@@ -1883,7 +1909,7 @@ The port is taken at `9fa123d`, and eelozano will go on fixing bugs and updating
     - **If storytold rules against it:** the marked rows list everything to remove or rewrite. Rates and thresholds are facts and stay, with their citations.
     - The same ruling settles ONS data for back-testing (q6).
 12. **Default assumptions.** **Decided by the lead, 2026-12-06: cited defaults.** For each pack, a Rule Researcher finds a public, citable source for each assumption: returns, volatility, correlation and inflation. The figure is shown beside its input with that source, and the user can change any of them. An assumption with no citable source has no default (§11.8).
-    - UK: #394. Candidates are the FCA's prescribed projection rates, and the Bank of England's target or the OBR's forecast for inflation.
+    - UK (#394), chosen by the lead the same day: inflation at the Bank of England's 2.0% target; the moderate tier's return at the FCA's 5% intermediate rate; no default for the other tiers' returns, for volatility or for correlation (§11.8).
     - US: after the UK. Candidates include the Social Security Trustees' assumptions for inflation.
 13. **UK wording review.** Who the qualified reviewer is, what it costs, and when it is booked. It is a release gate with no owner (§15.1). Ask the reviewer too whether the FCA's newer rules on guidance and targeted support change anything for a free tool that gives no recommendations.
 14. **Merges.** May the Orchestrator merge a named low-risk class of PR on a standing approval (§16.3)?
