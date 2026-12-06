@@ -7,7 +7,8 @@
 //! 1. when the scenario has a guardrail, the single path's tax years, each with the share of discretionary spending
 //!    the rule cut in it (`project`, then `explain_year` of each year, as the Cash flow screen reads them);
 //! 2. when the scenario has a guardrail, `monte_carlo`, for how often the rule cut spending across the simulated
-//!    paths: the share of the paths that lasted with a cut, and how many tax years were cut in them;
+//!    paths: the share of the paths that lasted with a cut, how many tax years were cut in them, and the share of all
+//!    the paths cut in each tax year;
 //! 3. `sustainable_spending`, at the share, band and scope the screen's settings give.
 //!
 //! A newer run cancels an older one, and a cancelled run leaves the last result shown.
@@ -16,9 +17,7 @@
 //! household with the held edits applied, as the Cash flow screen does ([`super::common::read_household`]), and the
 //! screen says so (C4).
 //!
-//! **What is not shown.** `monte_carlo` reports how often spending was cut across all the paths, not in which tax
-//! years, so the chart of cuts by tax year is of the single path alone (rule 15; gap `161-cuts-by-year`). Nothing here
-//! ranks or recommends a level (R17): each is what happens at a share the user chose.
+//! Nothing here ranks or recommends a level (R17): each is what happens at a share the user chose.
 
 use super::cash_flow::{self, ExplainOut};
 use super::common::{Reading, Replayed};
@@ -559,6 +558,18 @@ pub struct PathsCut {
     pub cut_share: Option<f64>,
     /// Of those with a cut, how many tax years spending was cut in.
     pub periods_cut: Option<SpreadOut>,
+    /// Each tax year with the share of all the paths that ran in which the rule cut spending in it; `None` when the
+    /// result carries no such share (docs/07 §7.9).
+    pub by_tax_year: Option<Vec<PathsCutYear>>,
+}
+
+/// One tax year of the simulated paths, with the share of them the rule cut spending in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathsCutYear {
+    /// The pack's label for the tax year.
+    pub label: String,
+    /// The share of all the paths that ran, 0 to 1.
+    pub share: f64,
 }
 
 /// The warning codes with which the core sets aside a rule that cannot act and runs without it (docs/07 §7.9).
@@ -669,6 +680,13 @@ impl SpendingResults {
             succeeded: mc.result.succeeded,
             cut_share: mc.result.cut_share,
             periods_cut: mc.result.periods_cut,
+            by_tax_year: mc
+                .result
+                .bands
+                .iter()
+                .map(|b| b.cut_share.map(|share| PathsCutYear { label: b.band.label.clone(), share }))
+                .collect::<Option<Vec<_>>>()
+                .filter(|years| !years.is_empty()),
         });
         // The core sets aside a rule that cannot act, warns, and runs without it: either step says so.
         let single =

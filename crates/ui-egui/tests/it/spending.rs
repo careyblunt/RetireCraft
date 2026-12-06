@@ -400,6 +400,53 @@ fn a_guardrail_shows_its_cuts_on_the_planned_path_and_how_often_paths_were_cut()
     let paths = results.paths.as_ref().ok_or("how often paths were cut")?;
     assert_eq!(paths.paths, PATHS);
     assert!(paths.cut_share.is_some_and(|share| (0.0..=1.0).contains(&share)), "{paths:?}");
+    let by_year = paths.by_tax_year.as_ref().ok_or("the share of paths cut in each tax year (#216)")?;
+    assert_eq!(by_year.len(), cuts.len(), "one share for each tax year the single path has");
+    assert!(by_year.iter().all(|y| (0.0..=1.0).contains(&y.share)), "{by_year:?}");
+    Ok(())
+}
+
+/// The names of the nodes of `role` in `window`.
+fn names_of(window: &Fixture, role: AccessRole) -> Vec<String> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(role)).into_iter().filter_map(|key| tree.name_of(key).map(str::to_owned)).collect()
+}
+
+const PATHS_CUT: &str = "Share of simulated paths with spending cut, by tax year";
+
+#[test]
+fn the_share_of_paths_cut_in_each_tax_year_is_charted_with_a_name_a_readout_and_a_table() -> Got<()> {
+    let (_dir, mut window, shell) = spending_window()?;
+    assert!(drawn_until(&mut window, &shell, landed), "the run lands");
+    window.idle(2);
+    let images = names_of(&window, AccessRole::Image);
+    assert!(!images.iter().any(|n| n.starts_with(PATHS_CUT)), "with no rule, no chart of paths cut: {images:?}");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("No spending rule is set")), "and the page says why: {texts:?}");
+
+    {
+        let model = &mut shell.borrow_mut().model;
+        let mut screen = screen(model);
+        add_discretionary(&mut screen, model, "Holidays", 8_000.0);
+        turn_on_guardrail(&mut screen, model);
+    }
+    let charted = |m: &mut ShellModel| {
+        landed(m)
+            && m.spending().and_then(|r| r.model()).is_some_and(|r| r.paths.is_some_and(|p| p.by_tax_year.is_some()))
+    };
+    assert!(drawn_until(&mut window, &shell, charted), "the run with the rule lands");
+    window.idle(4);
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let images = names_of(&window, AccessRole::Image);
+    let chart = images.iter().find(|n| n.starts_with(PATHS_CUT)).ok_or(format!("the chart is named: {images:?}"))?;
+    assert!(chart.contains("Paths cut from"), "its name sums up the series: {chart}");
+    let sliders = names_of(&window, AccessRole::Slider);
+    assert!(sliders.iter().any(|n| n.starts_with("Tax year on the paths cut chart")), "a readout: {sliders:?}");
+    let buttons = names_of(&window, AccessRole::Button);
+    assert!(
+        buttons.iter().any(|n| n.starts_with(&format!("Show as table: {PATHS_CUT}"))),
+        "a table of the same data: {buttons:?}"
+    );
     Ok(())
 }
 
