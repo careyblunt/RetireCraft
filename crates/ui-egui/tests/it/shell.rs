@@ -4,9 +4,12 @@
 use crate::overview::{expanded, open_fold};
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Color32, Key, Modifiers, Rect, Shape, vec2};
+use craft::theme::{Mode, Rgba, contrast_ratio};
 use craft::ui::contract::Role;
+use craft::ui::runtime::env::{Env, RootEnv};
 use craft::ui::runtime::frame::take_output;
+use craft::ui::style::UiTokens;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::project::{MAX_PATHS, Output};
@@ -22,7 +25,7 @@ use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Sce
 use retirecraft_ui::shell::screens::Group as RailGroup;
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
 use retirecraft_ui::shell::{
-    Committed, Destination, Intent, OpenAnswer, Region, Shell, ShellModel, Source, View, key_overrides,
+    AccentSeed, Committed, Destination, Intent, OpenAnswer, Region, Shell, ShellModel, Source, View, key_overrides,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -1693,4 +1696,119 @@ fn a_fold_opened_on_one_results_screen_is_open_on_the_next_and_closed_ones_stay_
     shell.borrow_mut().model.apply(Intent::Show(View::Overview));
     window.idle(6);
     assert_eq!(expanded(&window, "Assumptions used"), Some(false), "a section not opened stays closed");
+}
+
+// The selected rail row's tone (#375, craft-libs CL-16).
+
+/// A seed for the window's accent: a purple, as the app's.
+const SEED: Rgba = Rgba::rgb(0x74, 0x09, 0xB1);
+
+/// `top` laid over `under` as the renderer blends them: egui's colours are premultiplied, in gamma space.
+fn blend(top: Color32, under: Color32) -> Color32 {
+    let keep = 1.0 - f32::from(top.a()) / 255.0;
+    let channel = |t: u8, u: u8| (f32::from(t) + f32::from(u) * keep).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgba_premultiplied(
+        channel(top.r(), under.r()),
+        channel(top.g(), under.g()),
+        channel(top.b(), under.b()),
+        channel(top.a(), under.a()),
+    )
+}
+
+fn rgba(colour: Color32) -> Rgba {
+    Rgba::rgb(colour.r(), colour.g(), colour.b())
+}
+
+/// What a rail row stands on as painted: every fill painted in the row's rect, in paint order, over the rail's surface;
+/// and where in the paint order the last of them is.
+fn plate_of(shapes: &[Shape], row: Rect, rail: Rgba) -> (Rgba, Option<usize>) {
+    let [r, g, b, _] = rail.0;
+    let mut plate = Color32::from_rgb(r, g, b);
+    let mut last = None;
+    for (at, shape) in shapes.iter().enumerate() {
+        if let Shape::Rect(rect) = shape
+            && rect.fill.a() > 0
+            && rect.rect.expand(0.5).contains_rect(row)
+            && row.expand(1.0).contains_rect(rect.rect)
+        {
+            plate = blend(rect.fill, plate);
+            last = Some(at);
+        }
+    }
+    (rgba(plate), last)
+}
+
+/// What the rail paints under its rows.
+struct RailPlates {
+    /// The open row's plate, and where in the paint order its last fill is.
+    open: (Rgba, Option<usize>),
+    /// A closed row's plate.
+    closed: Rgba,
+    /// Where in the paint order the open row's label is.
+    label: Option<usize>,
+    tokens: UiTokens,
+}
+
+/// The rail in `mode` with Income open and the window's accent from [`SEED`], given to the rail too when `seeded`.
+fn rail_plates(mode: Mode, seeded: bool) -> Option<RailPlates> {
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Income));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).root(RootEnv::new().mode(mode).accent(Some(SEED)));
+    if seeded {
+        window.root_value(AccentSeed(Some(SEED)));
+    }
+    window.idle(4);
+    let tree = window.tree();
+    let bounds = |name: &str| {
+        let nodes = rail_nodes(&window);
+        nodes.iter().find(|(n, _)| n == name).and_then(|(_, key)| tree.bounds_of(*key))
+    };
+    let (open, closed) = (bounds(Destination::Income.title())?, bounds(Destination::Accounts.title())?);
+    let tokens = (*Env::of_root(window.ctx()).tokens).clone();
+    let rail = tokens.color.surface.chrome;
+    let shapes = window.frame_shapes();
+    let label = shapes.iter().rposition(|shape| match shape {
+        Shape::Text(text) => {
+            open.contains(text.visual_bounding_rect().center()) && text.galley.text().contains("Income")
+        }
+        _ => false,
+    });
+    Some(RailPlates { open: plate_of(&shapes, open, rail), closed: plate_of(&shapes, closed, rail).0, label, tokens })
+}
+
+#[test]
+fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and_dark() {
+    let hue = |colour: Rgba| colour.to_oklch().h;
+    for mode in [Mode::Light, Mode::Dark] {
+        let Some(RailPlates { open: (plate, plate_at), closed, label: label_at, tokens }) = rail_plates(mode, true)
+        else {
+            panic!("{mode:?}: the rail shows Income and Accounts");
+        };
+        let Some(RailPlates { open: (grey, _), .. }) = rail_plates(mode, false) else {
+            panic!("{mode:?}: the rail without a seed")
+        };
+        let colour = &tokens.color;
+        // The open row stands apart from a closed one, and from craft-ui's grey band alone, by the accent's hue.
+        assert_ne!(plate, closed, "{mode:?}: the open row has a plate");
+        assert!(
+            plate.to_oklch().c > grey.to_oklch().c,
+            "{mode:?}: the plate {} is more coloured than the grey band {}",
+            plate.to_hex(),
+            grey.to_hex()
+        );
+        let apart = (hue(plate) - hue(SEED)).rem_euclid(360.0);
+        assert!(apart.min(360.0 - apart) < 20.0, "{mode:?}: the plate {} has the seed's hue", plate.to_hex());
+        // Painted behind the row: its label is painted after it, and reads on it; its focus ring shows on it.
+        assert!(
+            plate_at.zip(label_at).is_some_and(|(plate, label)| plate < label),
+            "{mode:?}: the label is over the plate"
+        );
+        let text = contrast_ratio(colour.text.normal, plate);
+        assert!(text >= 4.5, "{mode:?}: the label is {text:.2}:1 on the plate {}", plate.to_hex());
+        let ring = contrast_ratio(colour.line.focus, plate);
+        assert!(ring >= 3.0, "{mode:?}: the focus ring is {ring:.2}:1 on the plate {}", plate.to_hex());
+    }
 }

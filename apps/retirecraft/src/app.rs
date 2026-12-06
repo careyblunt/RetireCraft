@@ -20,7 +20,7 @@ use craft::ui::shell::embed::CloseDecision;
 use craft::ui::tabs::TextTabLook;
 use retirecraft_ops::Session;
 use retirecraft_ui::screens::settings::{Preferences, RunChoices, Theme};
-use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, key_overrides};
+use retirecraft_ui::shell::{AccentSeed, Intent, Shell, ShellModel, Source, key_overrides};
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
@@ -111,12 +111,15 @@ impl App {
         }
     }
 
-    /// The root values of every frame: the theme's mode, the app's accent and look of text tabs, and the text direction
-    /// of the language.
+    /// The root values of every frame: the theme's mode, the app's accent (for the theme and for the rail's selected row)
+    /// and look of text tabs, and the text direction of the language.
     pub fn root(&self) -> RootEnv {
         let direction = if catalogues().rtl(self.lang) { Direction::Rtl } else { Direction::Ltr };
         let mut root = RootEnv::new().mode(self.mode).accent(Some(ACCENT)).direction(direction);
         root.values.set(TEXT_TABS);
+        // The same seed again for the rail, whose selected row takes a light tone of it from the theme's ramp (#375).
+        // craft-libs CL-19: craft-ui keeps the seed `accent` sets private, so it is given a second time.
+        root.values.set(AccentSeed(Some(ACCENT)));
         root
     }
 

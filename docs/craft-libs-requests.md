@@ -34,9 +34,10 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-13 | craft-ui: `Text` | A heading component, or a heading role on `Text` | `outline.rs` rewrites the node after drawing | Medium |
 | CL-14 | craft-ui `ui-shell`: `AppShell` | A focus-order setting (#151, held by the lead) | The shell runs its own F6 cycle | Medium |
 | CL-15 | craft-ui `ui-shell` | Take eframe with its `accesskit` feature | The app turns it on by feature unification | Low |
-| CL-16 | craft-ui side menu; craft-theme | A selected row drawn in a light tone of the accent | The app paints the selected rail row itself (planned in #375) | Medium |
+| CL-16 | craft-ui side menu; craft-theme | A selected row drawn in a light tone of the accent | The app paints a ramp step of the seed behind the selected rail row (`show_rail_row`, #375) | Medium |
 | CL-17 | craft-theme: contrast `RULES` | Check the accent against the hover (control) fill, and the selected fill where it can | None | Accessibility gap |
 | CL-18 | craft-theme: `accent.soft` | A light-mode tint that shows on the panel | None | Visible gap |
+| CL-19 | craft-ui `Env` | Read the resolved accent seed, or the accent ramp | The app sets the seed a second time, as the app value `AccentSeed` | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -219,8 +220,12 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** the selected row's plate is the surface's ink (`text.normal`) at alpha 46, a neutral grey, and never uses the accent. The only built-in switch, making the surface's ink `Ink::Accent`, turns every rail label purple.
 - **The look (lead, 2026-12-06):** a light tone of the accent on the selected row, with the strong accent kept for small marks, as FigCraft does.
 - **We ask for:** a side-menu selected look built on a light accent token that shows on the rail in both modes (see CL-18).
-- **Workaround (planned in #375; not on `main` yet):** the app defines a light selected-row tone for each mode next to its accent seed, taken from craft-theme's ramp of the seed, and paints the selected rail row's plate with it. Its comment will cite CL-16.
-- **Undo:** use the side-menu look, then delete the app's tone and its painting.
+- **Workaround (#375):** in `crates/ui-egui/src/shell/view.rs`:
+  - `rail_tone` takes a step of craft-theme's own ramp of the accent seed, `Ramp::from_seed(seed, mode, RampKind::Chromatic)`: step 5 in light mode, step 3 in dark. The seed comes from `AccentSeed` (CL-19).
+  - `show_rail_row` reserves a shape slot (`Shape::Noop`) before the selected row draws, and fills it with the tone, in the row's rect and with its variant's corners. craft-ui's grey band still lies over it, so the plate as shown is the band over the tone: `#c1b0d5` in light and `#4b3c59` in dark. The label reaches 9.16:1 and 8.66:1 on it, and the focus ring 4.32:1 and 4.67:1.
+  - The label, icon, hover, focus ring, selected state, role and name are still craft-ui's. The comment cites CL-16.
+  - **The tone assumes standard contrast.** The app has no high-contrast setting yet; if one is wired, gate the tone on it, or check its ratios under high contrast.
+- **Undo:** use the side-menu look; then delete `show_rail_row` (show the rows directly again), `rail_tone` and its two step constants, and CL-19's `AccentSeed` if nothing else reads it.
 
 ### CL-17: the accent isn't checked against the hover and selected fills
 
@@ -242,6 +247,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **The lead's ruling, 2026-12-06:** accept craft-theme's derived tint, and ask craft-libs. The app picks no shade of its own for plates, except the rail (CL-16).
 - **We ask for:** a light-mode `accent.soft` from a deeper step, so it shows on the panel, as FigCraft's selected-row tint does.
 - **Workaround:** none for plates. CL-4's shape-changing icons carry the state.
+
+### CL-19: craft-ui keeps the resolved accent seed private
+
+- **Part:** craft-ui `Env` (`ui-contract`, `runtime/env/root.rs` and `runtime/env/tokens.rs`).
+- **Problem:** the accent seed a root sets with `RootEnv::accent` is kept in `RootEnv.accent` and `TokenInputs.accent`, both `pub(super)` at rev 58cc5b81. A component can read the resolved tokens and the mode from `Env`, but not the seed, so it can't take another step of the accent ramp than the tokens give (CL-16 needs one).
+- **We ask for:** the resolved accent seed, or the resolved accent ramp (craft-theme's `Ramps::accent`), readable from `Env`.
+- **Workaround (#375):** the app value `AccentSeed` (`crates/ui-egui/src/shell/view.rs`), which `App::root` (`apps/retirecraft/src/app.rs`) sets with the same `ACCENT` it gives `RootEnv::accent`. Both places cite CL-19.
+- **Undo:** drop `AccentSeed` and its `root.values.set` in `App::root`, and read the seed (or the ramp) from `Env` in `show_rail_row`.
 
 ## Smaller notes
 

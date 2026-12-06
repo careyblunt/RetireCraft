@@ -26,30 +26,31 @@ use crate::screens::timeline_view::TimelineScreen;
 use crate::screens::withdrawals_view::WithdrawalsScreen;
 use crate::sentences::{self, Said};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
-use craft::egui::{ColorImage, Context, Id, Key, Modifiers, Rect, Ui, vec2};
+use craft::egui::{ColorImage, Context, Id, Key, Modifiers, Rect, Shape, Ui, vec2};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
-use craft::theme::TypeRole;
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
+use craft::theme::{Mode, Ramp, RampKind, Rgba, TypeRole};
 use craft::ui::bars::StatusProgress;
-use craft::ui::buttons::{Button, ButtonChord, ControlPlace, ToggleButton};
+use craft::ui::buttons::{Button, ButtonChord, ButtonOutput, ControlPlace, ToggleButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, Gap, LeastWidth, Pad, PadEdges, Props as _, RowAlign, Scroll, Show as _,
-    ShowCollection as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign, Scroll,
+    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::dialog::UnsavedChangesDialog;
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::layout::measure_slot;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{ThumbPoints, ThumbSize};
+use craft::ui::list::ThumbSize;
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::textures::Revision;
 use craft::ui::primitives::{DocRun, HAlign};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{self, CommandSet as _, FireSource, Fired, NavCommand};
-use craft::ui::runtime::env::{Env, Label, WindowKey, with_env};
+use craft::ui::runtime::env::{Env, EnvValue, Label, WindowKey, with_env};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
@@ -882,9 +883,10 @@ impl Shell {
 fn rail_rows(ui: &mut Ui, view: View, open: bool) -> Drawn {
     side_menu(ui, |ui| {
         let mut drawn = Drawn::default();
-        let households = rail_row(Button::new(tr("Households")), HOUSEHOLDS_ICON, view == View::Start, true)
-            .description(tr("Opens Start, where a household is opened or a sample tried."))
-            .show(ui);
+        let start = view == View::Start;
+        let households = rail_row(Button::new(tr("Households")), HOUSEHOLDS_ICON, start, true)
+            .description(tr("Opens Start, where a household is opened or a sample tried."));
+        let households = show_rail_row(ui, households, start);
         drawn.first = Some(households.response.id);
         if households.clicks > 0 {
             drawn.intents.push(Intent::Show(View::Start));
@@ -897,7 +899,8 @@ fn rail_rows(ui: &mut Ui, view: View, open: bool) -> Drawn {
             });
             for destination in group.destinations().iter().copied() {
                 let on = view.destination() == Some(destination);
-                let row = rail_row(Button::new(destination.title()), destination.icon(), on, open).show(ui);
+                let row =
+                    show_rail_row(ui, rail_row(Button::new(destination.title()), destination.icon(), on, open), on);
                 if row.clicks > 0 {
                     drawn.intents.push(Intent::Show(destination.first()));
                 }
@@ -919,25 +922,30 @@ fn preferences_row(ui: &mut Ui, view: View, open: bool) {
             Some(chord) => format!("{label} {chord}"),
             None => label.to_owned(),
         };
-        rail_row(Button::new(label), Destination::Preferences.icon(), on, open)
+        let row = rail_row(Button::new(label), Destination::Preferences.icon(), on, open)
             .room_for(room)
             .command(ShellCommand::Preferences)
-            .chord(ButtonChord::Trailing)
-            .show(ui);
+            .chord(ButtonChord::Trailing);
+        show_rail_row(ui, row, on);
     });
 }
 
 /// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. The name is set in
-/// the heading's type, a step larger than the rows' names under it, and the icon is as high as its line. It is
-/// decoration and the app's name, so it is one label, "RetireCraft", and no tab stop.
+/// the heading's type, a step larger than the rows' names under it, and the icon is a medium thumbnail high
+/// (`size.thumb.md`). It is decoration and the app's name, so it is one label, "RetireCraft", and no tab stop.
 fn banner(ui: &mut Ui) {
     let env = Env::of(ui);
     let face = env.tokens.typography.heading;
-    // A thumbnail's side is whole points.
-    let side = ThumbPoints::new(face.line_height.round() as u16);
     Row::new().gap(Gap::Tight).pad(Pad::Control).show(ui, |ui, _| {
-        // The icon is decoration: the name beside it says what it shows.
-        Picture::new(Label::Empty, ICON_KEY, &app_icon).extent(PictureSize::Thumb(ThumbSize::Custom(side))).show(ui);
+        // The icon is decoration: the name beside it says what it shows. Its image is made at the pixels it is shown
+        // at, so the display draws it one texel to a pixel; a change of scale or size set makes it again, at the new
+        // size, under the same key.
+        let pixels = icon_pixels(env.tokens.size.thumb.md, ui.ctx().pixels_per_point());
+        let image = move || app_icon(pixels);
+        Picture::new(Label::Empty, ICON_KEY, &image)
+            .extent(PictureSize::Thumb(ThumbSize::Medium))
+            .revision(Revision::new(u64::from(pixels)))
+            .show(ui);
         let style = StyleCx::of_env(ui.ctx(), &env);
         let tokens = &env.tokens;
         let run = |text: &str, colour| {
@@ -958,12 +966,16 @@ fn banner(ui: &mut Ui) {
 /// The key the app icon's texture is stored under.
 const ICON_KEY: u64 = 0x5245_5449_5245;
 
-/// The app icon's side in pixels: room for the banner's picture on a display at twice the density.
-const ICON_PIXELS: u32 = 128;
+/// The pixels on a side of an icon `side` points high at `pixels_per_point`: at least one.
+fn icon_pixels(side: f32, pixels_per_point: f32) -> u32 {
+    let pixels = (side * pixels_per_point).round();
+    if pixels.is_finite() && pixels >= 1.0 { pixels as u32 } else { 1 }
+}
 
-/// The app icon as the banner shows it, made once: its texture is kept under [`ICON_KEY`].
-fn app_icon() -> ColorImage {
-    match retirecraft_icon::render(ICON_PIXELS) {
+/// The app icon `pixels` on a side, as the banner shows it: its texture is kept under [`ICON_KEY`], at the revision of
+/// its side, so it is made again only when that changes.
+fn app_icon(pixels: u32) -> ColorImage {
+    match retirecraft_icon::render(pixels) {
         Ok(image) => {
             let side = [image.width() as usize, image.height() as usize];
             ColorImage::from_rgba_unmultiplied(side, image.as_raw())
@@ -985,12 +997,73 @@ fn side_menu<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     )
 }
 
+/// The accent seed the window's theme derives its accent from (`RootEnv::accent`), set beside it at the root: the rail
+/// takes its selected row's tone from the same ramp (craft-libs CL-16). `None`, where nothing sets it, leaves the rail
+/// craft-ui's own selected row.
+// craft-libs CL-19: craft-ui keeps the root's accent seed private, so the app gives it again as this value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccentSeed(pub Option<Rgba>);
+
+impl EnvValue for AccentSeed {
+    fn root() -> Self {
+        AccentSeed(None)
+    }
+}
+
+impl MemoProps for AccentSeed {
+    fn key(&self, key: &mut MemoKey) {
+        let [r, g, b, a] = self.0.map_or([0; 4], |seed| seed.0);
+        key.write(&[u8::from(self.0.is_some()), r, g, b, a]);
+    }
+}
+
+/// The step of craft-theme's ramp of the accent seed (`Ramp::from_seed`, chromatic; 1 is the lightest in light mode and
+/// the darkest in dark) that the selected rail row is toned with, in light mode. craft-ui lays its grey band over it.
+const RAIL_TONE_LIGHT: usize = 5;
+/// The same in dark mode.
+const RAIL_TONE_DARK: usize = 3;
+
+/// The light tone of the accent the selected rail row stands on in `mode` (#375): a step of craft-theme's own ramp of
+/// `seed`, so it follows the seed and the theme's ramp rather than a colour picked here.
+pub fn rail_tone(seed: Rgba, mode: Mode) -> Rgba {
+    let step = match mode {
+        Mode::Light => RAIL_TONE_LIGHT,
+        Mode::Dark => RAIL_TONE_DARK,
+    };
+    Ramp::from_seed(seed, mode, RampKind::Chromatic).step(step)
+}
+
+/// Shows a rail row, and under the `selected` one the light tone of the accent.
+///
+/// craft-libs CL-16: craft-ui's side-menu row marks the selected row with a band of the rail's ink (`text.normal`, at a
+/// low alpha), a neutral grey, and offers no way to give it another fill. Until it offers a side-menu selected look on a
+/// light accent token, the tone is painted behind the row, in its rect and with its corners, and the band lies over it
+/// as before: the row's label, icon, hover, focus ring, selected state and name are craft-ui's, unchanged. Undo: use the
+/// side-menu look, then drop [`AccentSeed`], [`rail_tone`] and this painting.
+// The tone assumes standard contrast: gate it on the contrast if a high-contrast setting is ever wired (CL-16).
+fn show_rail_row(ui: &mut Ui, row: Button<'static>, selected: bool) -> ButtonOutput {
+    // A place in the paint order before the row's own shapes, filled once the row's rect is known.
+    let behind = selected.then(|| ui.painter().add(Shape::Noop));
+    let shown = row.show(ui);
+    let env = Env::of(ui);
+    if let (Some(behind), AccentSeed(Some(seed))) = (behind, env.get::<AccentSeed>()) {
+        // The row's corners, as its face takes them from its variant.
+        let style = StyleCx::of_env(ui.ctx(), &env).with_variant(RAIL_ROW);
+        let tone = style.color(rail_tone(seed, env.view().mode())).egui();
+        ui.painter().set(behind, Shape::rect_filled(shown.response.rect, style.variant_look().radius, tone));
+    }
+    shown
+}
+
+/// The variant of a rail row: a ghost, flat on the rail.
+const RAIL_ROW: Variant = Variant::GHOST;
+
 /// A row of the rail: `button` with `icon`, full width, its name at the reading start, `selected` while its screen is
 /// open and `enabled` as given.
 fn rail_row(button: Button<'static>, icon: IconId, selected: bool, enabled: bool) -> Button<'static> {
     button
         .icon(icon)
-        .variant(Variant::GHOST)
+        .variant(RAIL_ROW)
         .sizing(Sizing::FillWidth)
         .align(HAlign::Start)
         .selected(selected)
