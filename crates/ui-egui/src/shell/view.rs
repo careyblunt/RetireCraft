@@ -43,7 +43,7 @@ use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::layout::measure_slot;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{DocRun, HAlign};
@@ -927,16 +927,19 @@ fn preferences_row(ui: &mut Ui, view: View, open: bool) {
     });
 }
 
-/// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. It is decoration and
-/// the app's name, so it is one label, "RetireCraft", and no tab stop.
+/// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. The name is set in
+/// the heading's type, a step larger than the rows' names under it, and the icon is as high as its line. It is
+/// decoration and the app's name, so it is one label, "RetireCraft", and no tab stop.
 fn banner(ui: &mut Ui) {
+    let env = Env::of(ui);
+    let face = env.tokens.typography.heading;
+    // A thumbnail's side is whole points.
+    let side = ThumbPoints::new(face.line_height.round() as u16);
     Row::new().gap(Gap::Tight).pad(Pad::Control).show(ui, |ui, _| {
         // The icon is decoration: the name beside it says what it shows.
-        Picture::new(Label::Empty, ICON_KEY, &app_icon).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
-        let env = Env::of(ui);
+        Picture::new(Label::Empty, ICON_KEY, &app_icon).extent(PictureSize::Thumb(ThumbSize::Custom(side))).show(ui);
         let style = StyleCx::of_env(ui.ctx(), &env);
         let tokens = &env.tokens;
-        let face = tokens.typography.title;
         let run = |text: &str, colour| {
             DocRun::new(text.to_owned(), FontRef::proportional(), face.size, DataColor::new(style.color(colour).egui()))
                 .bold()
