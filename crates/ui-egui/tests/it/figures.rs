@@ -335,10 +335,13 @@ fn no_figure_name_or_other_cell_is_cut_short_and_each_cell_is_named_in_full() ->
     for name in &names {
         let painted: Vec<_> = texts.iter().filter(|t| t.text == *name).collect();
         assert!(!painted.is_empty(), "{name} is painted");
-        assert!(painted.iter().all(|t| !t.elided), "{name} is painted in full");
+        assert!(painted.iter().all(|t| !t.elided && t.clip.contains_rect(t.rect)), "{name} is painted in full");
     }
-    let cut: Vec<&str> =
-        texts.iter().filter(|t| t.elided && reasons.contains(&t.text.as_str())).map(|t| t.text.as_str()).collect();
+    let cut: Vec<&str> = texts
+        .iter()
+        .filter(|t| (t.elided || !t.clip.contains_rect(t.rect)) && reasons.contains(&t.text.as_str()))
+        .map(|t| t.text.as_str())
+        .collect();
     assert!(cut.is_empty(), "no other cell is cut short: {cut:?}");
     // The columns are sized from a measure of the rows: they hold still over more frames, nothing creeping or cut late.
     let placed = |window: &Fixture| -> Vec<(String, craft::egui::Rect, bool)> {
