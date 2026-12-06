@@ -4,8 +4,8 @@
 use crate::overview::{expanded, open_fold};
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Color32, Key, Modifiers, Rect, Shape, vec2};
-use craft::theme::{Mode, Rgba, contrast_ratio};
+use craft::egui::{Color32, CornerRadius, Key, Modifiers, Rect, Shape, vec2};
+use craft::theme::{Mode, Rgba, Size, contrast_ratio};
 use craft::ui::contract::Role;
 use craft::ui::runtime::env::{Env, RootEnv};
 use craft::ui::runtime::frame::take_output;
@@ -1738,6 +1738,23 @@ fn plate_of(shapes: &[Shape], row: Rect, rail: Rgba) -> (Rgba, Option<usize>) {
     (rgba(plate), last)
 }
 
+/// The corners of every fill [`plate_of`] counts in `row`, in paint order.
+fn corners_of(shapes: &[Shape], row: Rect) -> Vec<CornerRadius> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect)
+                if rect.fill.a() > 0
+                    && rect.rect.expand(0.5).contains_rect(row)
+                    && row.expand(1.0).contains_rect(rect.rect) =>
+            {
+                Some(rect.corner_radius)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// What the rail paints under its rows.
 struct RailPlates {
     /// The open row's plate, and where in the paint order its last fill is.
@@ -1746,17 +1763,24 @@ struct RailPlates {
     closed: Rgba,
     /// Where in the paint order the open row's label is.
     label: Option<usize>,
+    /// The open row's rect, and the corners of each fill painted in it.
+    row: Rect,
+    corners: Vec<CornerRadius>,
     tokens: UiTokens,
 }
 
-/// The rail in `mode` with Income open and the window's accent from [`SEED`], given to the rail too when `seeded`.
-fn rail_plates(mode: Mode, seeded: bool) -> Option<RailPlates> {
+/// The rail in `mode` and the `density` size set with Income open and the window's accent from [`SEED`], given to the
+/// rail too when `seeded`.
+fn rail_plates(mode: Mode, density: Size, seeded: bool) -> Option<RailPlates> {
     let mut model = with_sample();
     model.apply(Intent::Show(View::Income));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).root(RootEnv::new().mode(mode).accent(Some(SEED)));
+    window
+        .overrides(key_overrides())
+        .window(vec2(1280.0, 720.0))
+        .root(RootEnv::new().mode(mode).density(density).accent(Some(SEED)));
     if seeded {
         window.root_value(AccentSeed(Some(SEED)));
     }
@@ -1776,18 +1800,26 @@ fn rail_plates(mode: Mode, seeded: bool) -> Option<RailPlates> {
         }
         _ => false,
     });
-    Some(RailPlates { open: plate_of(&shapes, open, rail), closed: plate_of(&shapes, closed, rail).0, label, tokens })
+    Some(RailPlates {
+        open: plate_of(&shapes, open, rail),
+        closed: plate_of(&shapes, closed, rail).0,
+        label,
+        row: open,
+        corners: corners_of(&shapes, open),
+        tokens,
+    })
 }
 
 #[test]
 fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and_dark() {
     let hue = |colour: Rgba| colour.to_oklch().h;
     for mode in [Mode::Light, Mode::Dark] {
-        let Some(RailPlates { open: (plate, plate_at), closed, label: label_at, tokens }) = rail_plates(mode, true)
+        let Some(RailPlates { open: (plate, plate_at), closed, label: label_at, tokens, .. }) =
+            rail_plates(mode, Size::Compact, true)
         else {
             panic!("{mode:?}: the rail shows Income and Accounts");
         };
-        let Some(RailPlates { open: (grey, _), .. }) = rail_plates(mode, false) else {
+        let Some(RailPlates { open: (grey, _), .. }) = rail_plates(mode, Size::Compact, false) else {
             panic!("{mode:?}: the rail without a seed")
         };
         let colour = &tokens.color;
@@ -1810,5 +1842,112 @@ fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and
         assert!(text >= 4.5, "{mode:?}: the label is {text:.2}:1 on the plate {}", plate.to_hex());
         let ring = contrast_ratio(colour.line.focus, plate);
         assert!(ring >= 3.0, "{mode:?}: the focus ring is {ring:.2}:1 on the plate {}", plate.to_hex());
+    }
+}
+
+/// A control's role, name and bounds.
+type Control = (AccessRole, String, Rect);
+
+/// The top bar's bounds, and each control in it.
+fn top_bar_controls(fixture: &Fixture) -> Option<(Rect, Vec<Control>)> {
+    let tree = fixture.tree();
+    let bar = tree.keys().into_iter().find(|k| tree.name_of(*k) == Some(Region::TopBar.title()))?;
+    let controls = [AccessRole::Button, AccessRole::ComboBox, AccessRole::CheckBox, AccessRole::Switch];
+    let mut found = Vec::new();
+    let mut pending = tree.children_of(bar);
+    while let Some(key) = pending.pop() {
+        if let (Some(Role::Node(role)), Some(rect)) = (tree.role_of(key), tree.bounds_of(key))
+            && controls.contains(&role)
+        {
+            found.push((role, tree.name_of(key).unwrap_or_default().to_owned(), rect));
+        }
+        pending.extend(tree.children_of(key));
+    }
+    Some((tree.bounds_of(bar)?, found))
+}
+
+#[test]
+fn the_top_bar_is_as_tall_as_its_controls_and_grows_only_for_the_what_if_banner() {
+    let (mut window, shell) = window(View::Income);
+    let (bar, controls) = top_bar_controls(&window).expect("the top bar and its controls are in the tree");
+    assert!(controls.len() >= 5, "the selector, What-if, Save, Undo, Redo and the warnings button: {controls:?}");
+    let band = controls.iter().map(|(_, _, rect)| *rect).reduce(Rect::union).expect("some control");
+    // The bar pads its controls by the same room on every edge, so its room past the last control at the end edge is
+    // that padding: the bar is the controls' height and that padding above and below, and nothing more.
+    let pad = bar.right() - band.right();
+    assert!(pad >= 0.0, "the controls are inside the bar: {bar:?} {band:?}");
+    assert!(
+        bar.right() - band.right() <= band.left() - bar.left(),
+        "the controls sit at the end edge: {bar:?} {band:?}"
+    );
+    assert!(
+        bar.height() <= band.height() + 2.0 * pad + 0.5,
+        "nothing but the controls sets its height: {bar:?} {band:?}"
+    );
+    shell.borrow_mut().model.apply(Intent::SetWhatIf(true));
+    window.idle(3);
+    let (on, _) = top_bar_controls(&window).expect("the top bar in what-if mode");
+    assert!(on.height() > bar.height(), "the what-if banner shows in the bar: {on:?} {bar:?}");
+}
+
+#[test]
+fn each_screen_is_named_by_a_level_one_heading_that_heads_its_content() {
+    let views = Destination::ALL.into_iter().flat_map(|d| d.views().iter().copied());
+    for view in views {
+        let (window, _shell) = window(view);
+        let headings = crate::outline::headings_in_order(&window);
+        let titled: Vec<usize> = headings
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
+        // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
+        let after = &headings[titled[0]..];
+        assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
+        assert!(heads_the_content(&window, view), "{view:?}: the content region starts with its heading");
+    }
+    // Start, with nothing open, is named too.
+    set_lang(craft::i18n::Lang::EN);
+    let (window, _shell) = window_of(ShellModel::new(Session::without_store));
+    assert!(heads_the_content(&window, View::Start), "Start: the content region starts with its heading");
+}
+
+/// Whether the content region, the group named by `view`'s title, has as its first child the level-1 heading named so.
+fn heads_the_content(window: &Fixture, view: View) -> bool {
+    let tree = window.tree();
+    let named = |key| tree.name_of(key) == Some(view.title());
+    let content = tree.with_role(Role::GROUP).into_iter().find(|key| named(*key));
+    let first = content.and_then(|key| tree.seen_children_of(key).into_iter().next());
+    first.is_some_and(|key| {
+        named(key) && tree.role_of(key) == Some(Role::Node(AccessRole::Heading)) && tree.level_of(key) == Some(0)
+    })
+}
+
+#[test]
+fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size_sets() {
+    // FigCraft's selected row is a rounded rectangle, not a pill (#386); the tone and craft-ui's band lie one on the
+    // other, so a corner of one that the other doesn't fill would show as a rim.
+    for density in [Size::Compact, Size::Comfortable] {
+        for mode in [Mode::Light, Mode::Dark] {
+            let Some(RailPlates { row, corners, .. }) = rail_plates(mode, density, true) else {
+                panic!("{density:?} {mode:?}: the rail shows Income and Accounts");
+            };
+            let [tone, band @ ..] = corners.as_slice() else {
+                panic!("{density:?} {mode:?}: the open row has a plate")
+            };
+            assert!(!band.is_empty(), "{density:?} {mode:?}: craft-ui's band lies over the tone");
+            assert!(
+                band.iter().all(|band| band == tone),
+                "{density:?} {mode:?}: the band {band:?} has the tone's corners {tone:?}"
+            );
+            let pill = row.height() / 2.0;
+            let round = f32::from(tone.nw.max(tone.ne).max(tone.sw).max(tone.se));
+            assert!(
+                round > 0.0 && round < pill,
+                "{density:?} {mode:?}: corners of {round} are rounded but well short of a pill's {pill}"
+            );
+        }
     }
 }
