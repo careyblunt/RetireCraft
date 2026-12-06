@@ -11,7 +11,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::project::{MAX_PATHS, Output};
 use retirecraft_ops::{Session, edit, figures, history, project, sample, scenarios, what_if};
 use retirecraft_store::Store;
-use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::i18n::{set_lang, tr, trf};
 use retirecraft_ui::projection::read_what_if;
 use retirecraft_ui::screens::common::commit;
 use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
@@ -492,20 +492,6 @@ fn focused_name(fixture: &Fixture) -> String {
     tree.name_of(tree.focused_key()).unwrap_or_default().to_owned()
 }
 
-/// Clicks the What-if switch until `on` says the mode is on, for at most [`RUN_TIMEOUT`] (#281). The switch sits in the
-/// top bar's right-hand group, which ends with the warnings count, so it moves sideways when a run lands and the count's
-/// words change ("Warnings: not run yet" becomes "Warnings: 0"). A click is aimed where the switch was in the latest
-/// frame and played over the next frames, so a run that lands meanwhile leaves the press or the release off the switch,
-/// and the mode stays off. The switch is found again for each try. A try that missed a switch that had not moved is not
-/// made again, so a switch that does not work still fails the test's assertions.
-fn click_what_if(window: &mut Fixture, on: impl Fn() -> bool) {
-    wait_until(RUN_TIMEOUT, || {
-        let Some(switch) = window.by_label("What-if") else { return true };
-        window.click(&switch);
-        on() || window.by_label("What-if").map(|now| now.rect) == Some(switch.rect)
-    });
-}
-
 fn labels(fixture: &Fixture) -> Vec<String> {
     let tree = fixture.tree();
     tree.with_role(Role::Node(AccessRole::Label))
@@ -678,8 +664,10 @@ fn the_what_if_banner_is_named_in_words_with_keep_and_discard_and_the_mode_is_an
     }
     window.idle(2);
     take_output(window.ctx());
-    assert!(window.by_label("What-if").is_some());
-    click_what_if(&mut window, || shell.borrow().model.what_if());
+    // One click: the switch stays where it is when a run lands, so a click aimed at it lands on it (#301).
+    let switch = window.by_label("What-if").expect("the top bar has the what-if switch");
+    window.click(&switch);
+    assert!(shell.borrow().model.what_if(), "the click turns the mode on");
     window.idle(2);
     let said = take_output(window.ctx()).announcements;
     assert!(said.iter().any(|s| s.contains("What-if mode is on")), "{said:?}");
@@ -731,6 +719,91 @@ fn the_keyboard_reaches_keep_and_discard_and_discard_gives_the_focus_back_to_the
     take_output(window.ctx());
     assert!(!shell.borrow().model.what_if(), "Discard, taken from the keyboard, ends the mode");
     assert!(focused_name(&window).starts_with("What-if"), "the focus goes to the switch: {}", focused_name(&window));
+}
+
+/// The warnings count's words for what `shell`'s model knows now, in the language in use.
+fn count_words(shell: &RefCell<Shell>) -> String {
+    let model = &shell.borrow().model;
+    match (model.warning_count(), model.what_if()) {
+        (Some(n), false) => trf("Warnings: {n}", &[("n", &n.to_string())]),
+        (Some(n), true) => trf("What-if warnings: {n}", &[("n", &n.to_string())]),
+        (None, false) => tr("Warnings: not run yet").to_owned(),
+        (None, true) => tr("What-if warnings: not run yet").to_owned(),
+    }
+}
+
+/// Draws frames until the warnings count shows `done`'s state, for at most [`RUN_TIMEOUT`].
+fn draw_until_counted(window: &mut Fixture, shell: &RefCell<Shell>, done: impl Fn(&ShellModel) -> bool) -> bool {
+    wait_until(RUN_TIMEOUT, || {
+        window.idle(1);
+        done(&shell.borrow().model) && window.by_label(&count_words(shell)).is_some()
+    })
+}
+
+/// Draws frames until a control named `name` is shown, for at most [`RUN_TIMEOUT`].
+fn draw_until_shown(window: &mut Fixture, name: &str) -> bool {
+    wait_until(RUN_TIMEOUT, || {
+        window.idle(1);
+        window.by_label(name).is_some()
+    })
+}
+
+#[test]
+fn the_what_if_switch_stays_still_as_runs_land_an_edit_is_made_and_the_mode_changes_in_english_and_longer_words() {
+    // The count and Save, after the switch, change their words when a run lands, an edit is made and the mode turns
+    // on; a pointer aimed at the switch just before must still find it there (#301). The pseudo locale's words are
+    // longer than English, as many languages' are. A stored household, as the sample's Save never changes its words.
+    for lang in [craft::i18n::Lang::EN, craft::i18n::Lang::PSEUDO] {
+        let (_dir, mut model) = stored().expect("a stored household open");
+        set_lang(lang);
+        model.set_spending_settings(SpendingSettings { paths: Some(QUICK_PATHS), ..SpendingSettings::default() });
+        // Start starts no run, so the count is surely "not run yet" when the switch is measured.
+        model.apply(Intent::Show(View::Start));
+        let (mut window, shell) = window_of(model);
+        let not_run = tr("Warnings: not run yet");
+        if lang == craft::i18n::Lang::PSEUDO {
+            assert_ne!(not_run, "Warnings: not run yet", "the pseudo locale's words are its own");
+        }
+        assert!(window.by_label(not_run).is_some(), "{lang:?}: no run has landed yet, and the count says so");
+        assert!(window.by_label(tr("Save")).is_some(), "{lang:?}: nothing is unsaved yet");
+        let before = window.by_label(tr("What-if")).map(|switch| switch.rect);
+        assert!(before.is_some(), "the top bar has the what-if switch");
+        let switch = |window: &Fixture| window.by_label(tr("What-if")).map(|switch| switch.rect);
+
+        // A run lands: the count changes from "not run yet" to a number.
+        {
+            let model = &mut shell.borrow_mut().model;
+            model.apply(Intent::Show(View::Uncertainty));
+            if let Some(screen) = model.uncertainty() {
+                screen.set_paths(QUICK_PATHS);
+            }
+        }
+        let landed = draw_until_counted(&mut window, &shell, |model| model.warning_count().is_some());
+        assert!(landed, "{lang:?}: the run lands and the count says how many");
+        assert_eq!(switch(&window), before, "{lang:?}: the switch is where it was before the run landed");
+
+        // An edit: Save says there are changes.
+        let edited = pack_edit(&mut shell.borrow_mut().model, 0.5);
+        assert!(matches!(edited, Ok(Committed::Applied { .. })), "{edited:?}");
+        assert!(draw_until_shown(&mut window, tr("Save changes")), "{lang:?}: Save says there are unsaved changes");
+        assert_eq!(switch(&window), before, "{lang:?}: the switch is where it was before the edit");
+
+        // The mode turns on with the edit unsaved: Save goes back to "Save", and the count is the what-if run's, read
+        // while that run, the longest there is, has not landed.
+        {
+            let model = &mut shell.borrow_mut().model;
+            if let Some(screen) = model.uncertainty() {
+                screen.set_paths(MAX_PATHS);
+            }
+            model.apply(Intent::SetWhatIf(true));
+        }
+        let what_if_not_run = tr("What-if warnings: not run yet");
+        assert!(draw_until_shown(&mut window, what_if_not_run), "{lang:?}: the count says it is the what-if run's");
+        assert!(window.by_label(what_if_not_run).is_some() && window.by_label(tr("Save")).is_some(), "{lang:?}");
+        assert_eq!(switch(&window), before, "{lang:?}: the switch is where it was before the mode changed");
+        shell.borrow_mut().model.apply(Intent::CancelRun);
+    }
+    set_lang(craft::i18n::Lang::EN);
 }
 
 #[test]

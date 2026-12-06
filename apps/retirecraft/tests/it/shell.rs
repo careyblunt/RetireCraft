@@ -105,30 +105,13 @@ fn tab_visits_the_regions_in_the_order_the_craft_shell_draws_them() {
     assert!(top < status && status < rail && rail < content, "Tab order {visited:?}");
 }
 
-/// Clicks the What-if switch until the window shows the what-if banner, for at most [`RUN_TIMEOUT`] (#281). The switch
-/// moves sideways when a run lands and the warnings count beside it changes its words, so a click aimed where it was a
-/// frame before can miss it. The switch is found again for each try; a try that missed a switch that had not moved is
-/// not made again, so a switch that does not work still fails the test's assertions.
-fn click_what_if(window: &mut Fixture) {
-    wait_until(RUN_TIMEOUT, || {
-        let Some(switch) = window.by_label("What-if") else { return true };
-        window.click(&switch);
-        let on = window
-            .tree()
-            .update()
-            .nodes
-            .iter()
-            .any(|(_, node)| node.label().is_some_and(|l| l.contains("What-if: not saved")));
-        on || window.by_label("What-if").map(|now| now.rect) == Some(switch.rect)
-    });
-}
-
 #[test]
 fn what_if_says_in_words_that_nothing_in_it_is_saved() {
     let _region = region_guard();
     let mut window = with_sample("en-US");
-    assert!(window.by_label("What-if").is_some(), "the top bar has the what-if switch");
-    click_what_if(&mut window);
+    // One click: the switch stays where it is when a run lands, so a click aimed at it lands on it (#301).
+    let switch = window.by_label("What-if").expect("the top bar has the what-if switch");
+    window.click(&switch);
     window.idle(3);
     // The what-if mode works now (#152); its banner says in words that nothing in it is saved.
     let tree = window.tree();
