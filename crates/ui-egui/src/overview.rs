@@ -9,6 +9,7 @@
 //! Everything here describes outcomes in numbers. Nothing ranks, recommends or says what to do (R17, §15.1).
 
 use crate::chart::{TableData, TableOptions, table, table_toggle};
+use crate::flat;
 use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate, rate_trimmed};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
@@ -20,7 +21,6 @@ use crate::sentences::{self, Context, Raised, Said, said};
 use crate::shell::results::{Month, OpWarning, read};
 use craft::egui::Ui;
 use craft::theme::TypeRole;
-use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Gap, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
@@ -750,7 +750,7 @@ pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bo
     let description = tr(
         "Opens the warnings panel, with every warning of this scenario's runs: the projection and the simulated paths on Uncertainty.",
     );
-    Button::new(all).description(description).show(ui).clicks > 0
+    flat::icon_button(all, flat::WARNINGS).description(description).show(ui).clicks > 0
 }
 
 /// Where the open state of "Assumptions used" is kept across runs: one key for the section, whichever screen shows it.
