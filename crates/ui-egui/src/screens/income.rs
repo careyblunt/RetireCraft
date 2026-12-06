@@ -247,7 +247,10 @@ pub struct IncomeModel {
     kinds: Vec<EntitlementSpec>,
     person_fields: FieldSet,
     milestones: Vec<MilestoneData>,
+    /// The events on in the current scenario, by id and name: those a date can follow.
     events: Vec<(String, String)>,
+    /// The shared events the current scenario switches off, by id and name: a date already set to one is still named.
+    off_events: Vec<(String, String)>,
     /// Each event's start and end as stored, by id, to undo the timeline's cut of its span to the plan.
     event_dates: BTreeMap<String, (Boundary, Option<EventEndData>)>,
     timeline: Option<Result<TimelineResult, String>>,
@@ -371,12 +374,23 @@ impl IncomeModel {
                 .and_then(read::<EventsResult>)
                 .map(|listed| listed.events)
                 .unwrap_or_default();
-                self.events = listed.iter().map(|row| (row.event.id.clone(), row.event.name.clone())).collect();
-                // A shared event the scenario switches off has no dates in it.
-                self.event_dates = listed
+                // A shared event the scenario switches off is left out of its plan, so nothing can be dated from it
+                // there (#313). A scenario's own event may take its id only then, as a detached copy, and the plan
+                // holds that copy; were an id twice among those on, the first is kept, as the core keeps it.
+                let (on, off): (Vec<_>, Vec<_>) = listed.into_iter().partition(|row| row.enabled);
+                self.events.clear();
+                self.event_dates.clear();
+                for row in on {
+                    if self.event_dates.contains_key(&row.event.id) {
+                        continue;
+                    }
+                    self.events.push((row.event.id.clone(), row.event.name));
+                    self.event_dates.insert(row.event.id, (row.event.start, row.event.end));
+                }
+                self.off_events = off
                     .into_iter()
-                    .filter(|row| row.enabled)
-                    .map(|row| (row.event.id, (row.event.start, row.event.end)))
+                    .filter(|row| !self.event_dates.contains_key(&row.event.id))
+                    .map(|row| (row.event.id, row.event.name))
                     .collect();
                 self.reading = Some(reading);
                 if !self.selected.as_ref().is_some_and(|item| self.exists(item)) {
@@ -434,7 +448,8 @@ impl IncomeModel {
         &self.milestones
     }
 
-    /// The events of the current scenario, shared and its own, by id and name; none when they could not be read.
+    /// The events on in the current scenario, shared and its own, by id and name: those a date can follow. A shared
+    /// event the scenario switches off is not among them. None when they could not be read.
     pub fn events(&self) -> &[(String, String)] {
         &self.events
     }
@@ -481,6 +496,8 @@ impl IncomeModel {
             names.people.extend(h.dependants.iter().map(|d| (d.id.clone(), d.name.clone())));
             names.debts.extend(h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())));
         }
+        // A date set to an event the scenario switches off is still named; one on in it is named as it is there.
+        names.events.extend(self.off_events.iter().cloned());
         names.events.extend(self.events.iter().cloned());
         let currency = self.currency().to_owned();
         names
