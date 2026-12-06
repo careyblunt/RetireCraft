@@ -39,7 +39,7 @@ Notation: steps are the docs/07 §7.1 pipeline as amended (step 3 now holds infl
 
 **2. The MPAA, then a contribution.** *Expressible after C2.*
 - Year 1: a UFPLS in settle. `characterise` returns the effect `mpaa_triggered = Some(m)`, where *m* is the period's first month in which the account is open and the owner has retired (uk.md §3.7; withdrawals have no month of their own). Applied at once (C1).
-- Year 1, `end_period`: the year's money purchase inputs in months after *m*, from the contributions recorded in state with their months (C2), are compared with £10,000.
+- Year 1, `end_period`: the year's money purchase inputs in *m* and later months (#348; uk.md §3.7), from the contributions recorded in state with their months (C2), are compared with £10,000.
 - Year 2, step 2: `contribute` records the gross inputs (employee and employer) by tax year. `end_period` finds `mpaa_triggered` set and the year's inputs above £10,000, and raises `uk.mpaa_exceeded`. Part 2 of the UK spec adds the annual allowance charge. 1.0 raises a warning and computes no charge until then.
 - Tax lines: none from the test itself.
 
