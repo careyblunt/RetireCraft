@@ -7,12 +7,13 @@
 //! change is announced. The picker changes the year there.
 
 use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
-use super::fields::{Buffers, ChartKind, SeriesChart, series_chart, what_if_notice};
+use super::fields::{Buffers, ChartKind, SeriesChart, series_chart_with, what_if_notice};
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
 use crate::format::{basis, integer, money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
-use crate::outline;
+use crate::outline::{self, SUBSECTION_LEVEL};
+use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel, View};
@@ -188,24 +189,27 @@ fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, drawn: &mut 
         shares: false,
         point: tr("Year on the chart"),
     };
-    let pick = series_chart(ui, CHART, &chart, buffers);
-    Text::new(tr("Above zero: income, stream by stream, and withdrawals from accounts. Below zero: spending and tax."))
+    // The key, the way into the inspector and the shortfalls are the chart's own: in its panel.
+    let mut inspect = false;
+    let pick = series_chart_with(ui, CHART, &chart, buffers, |ui, pick| {
+        Text::new(tr(
+            "Above zero: income, stream by stream, and withdrawals from accounts. Below zero: spending and tax.",
+        ))
         .shade(Shade::Muted)
         .show(ui);
+        let year = labels.get(pick.index).cloned().unwrap_or_default();
+        let button = flat::icon_button(trf("Inspect tax year {year}", &[("year", &year)]), flat::INSPECT)
+            .description(tr(
+                "Opens the Tax year inspector on the year the chart's slider is on. Selecting a bar of the chart does the same.",
+            ))
+            .show(ui);
+        inspect |= button.clicks > 0;
+        shortfalls(ui, &model);
+    });
     drawn.select = Some(pick.clicked.unwrap_or(pick.index));
-    if pick.clicked.is_some() {
+    if pick.clicked.is_some() || inspect {
         drawn.inspect = true;
     }
-    let year = labels.get(pick.index).cloned().unwrap_or_default();
-    let inspect = flat::icon_button(trf("Inspect tax year {year}", &[("year", &year)]), flat::INSPECT)
-        .description(tr(
-            "Opens the Tax year inspector on the year the chart's slider is on. Selecting a bar of the chart does the same.",
-        ))
-        .show(ui);
-    if inspect.clicks > 0 {
-        drawn.inspect = true;
-    }
-    shortfalls(ui, &model);
 }
 
 /// How many tax years could not pay their spending in full, if any did not.
@@ -284,17 +288,19 @@ fn amount(model: &InspectorModel, value: f64) -> String {
 /// The year's income, stream by stream.
 fn income(ui: &mut Ui, model: &InspectorModel) {
     let heading = trf("Income in tax year {year}, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    outline::inner_heading(ui, heading.clone());
     let mut rows: Vec<Vec<String>> =
         model.income.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
     rows.push(vec![tr("All income").to_owned(), amount(model, model.income_total)]);
     let headers = vec![tr("Stream").to_owned(), tr("Amount").to_owned()];
-    table(ui, &TableData { label: heading, headers, rows }, &inspector_table());
-    Text::new(tr(
-        "Income by character and by person is not shown yet: the projection gives each stream's amount, but not its character or whose it is.",
-    ))
-    .shade(Shade::Muted)
-    .show(ui);
+    let data = TableData { label: heading.clone(), headers, rows };
+    Panel::at(heading, SUBSECTION_LEVEL).show(ui, |ui| {
+        table(ui, &data, &inspector_table());
+        Text::new(tr(
+            "Income by character and by person is not shown yet: the projection gives each stream's amount, but not its character or whose it is.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+    });
 }
 
 /// What the year took out of accounts, account by account.
@@ -303,23 +309,29 @@ fn withdrawals(ui: &mut Ui, model: &InspectorModel) {
         "Withdrawals from accounts in tax year {year}, {basis}",
         &[("year", &model.label), ("basis", basis(model.real))],
     );
-    outline::inner_heading(ui, heading.clone());
-    if model.withdrawals.is_empty() {
-        Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
-        return;
-    }
     let mut rows: Vec<Vec<String>> =
         model.withdrawals.iter().map(|(name, value)| vec![name.clone(), amount(model, *value)]).collect();
     rows.push(vec![tr("All withdrawals").to_owned(), amount(model, model.withdrawals_total)]);
     let headers = vec![tr("Account").to_owned(), tr("Amount").to_owned()];
-    table(ui, &TableData { label: heading, headers, rows }, &inspector_table());
+    let data = TableData { label: heading.clone(), headers, rows };
+    Panel::at(heading, SUBSECTION_LEVEL).show(ui, |ui| {
+        if model.withdrawals.is_empty() {
+            Text::new(tr("Nothing was taken out of accounts in this tax year.")).show(ui);
+        } else {
+            table(ui, &data, &inspector_table());
+        }
+    });
 }
 
 /// The tax computation, line by line, with the year's tax beside what the lines add up to.
 fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
     let heading =
         trf("Tax in tax year {year}, line by line, {basis}", &[("year", &model.label), ("basis", basis(model.real))]);
-    outline::inner_heading(ui, heading.clone());
+    Panel::at(heading.clone(), SUBSECTION_LEVEL).show(ui, |ui| tax_lines_body(ui, model, &heading));
+}
+
+/// What the tax computation's panel holds under its title: the lines as a table, and the year's tax in words.
+fn tax_lines_body(ui: &mut Ui, model: &InspectorModel, heading: &str) {
     if model.lines.is_empty() {
         Text::new(tr("The tax computation has no lines for this tax year.")).show(ui);
     } else {
@@ -333,7 +345,7 @@ fn tax_lines(ui: &mut Ui, model: &InspectorModel) {
             .collect();
         let headers =
             vec![tr("Line").to_owned(), tr("Person").to_owned(), tr("Charged on").to_owned(), tr("Tax").to_owned()];
-        table(ui, &TableData { label: heading, headers, rows }, &inspector_table());
+        table(ui, &TableData { label: heading.to_owned(), headers, rows }, &inspector_table());
         Text::new(tr("Lines that charge nothing and show nothing are left out.")).shade(Shade::Muted).show(ui);
     }
     let tax = amount(model, model.tax);

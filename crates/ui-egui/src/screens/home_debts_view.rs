@@ -16,7 +16,8 @@ use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, trf};
-use crate::outline;
+use crate::outline::{self, SUBSECTION_LEVEL};
+use crate::panel::Panel;
 use crate::pass;
 use crate::shell::ShellModel;
 use crate::shell::results::Month;
@@ -457,7 +458,6 @@ impl HomeDebtsScreen {
         let currency = self.model.currency();
         let worth = self.model.net_worth();
         let amount = |v: f64| money(currency, v, Style::NoMinor);
-        outline::heading(ui, tr("Net worth"));
         let rows = vec![
             vec![tr("Accounts").to_owned(), amount(worth.accounts)],
             vec![tr("Property").to_owned(), amount(worth.property)],
@@ -466,13 +466,15 @@ impl HomeDebtsScreen {
         ];
         let headers = vec![tr("Part").to_owned(), tr("Amount, in the money of the month recorded").to_owned()];
         let label = tr("Net worth: accounts plus property minus debts").to_owned();
-        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
-        Text::new(trf(
+        let data = TableData { label, headers, rows };
+        let note = trf(
             "Net worth is accounts plus property minus debts: {net}. Each is its latest recorded amount, in the money of the month it was recorded.",
             &[("net", &amount(worth.net))],
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
+        );
+        Panel::new(tr("Net worth")).show(ui, |ui| {
+            table(ui, &data, &TableOptions::amounts());
+            Text::new(note.clone()).shade(Shade::Muted).show(ui);
+        });
     }
 
     fn property_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
@@ -804,14 +806,15 @@ impl HomeDebtsScreen {
         };
         Text::new(basis).show(ui);
 
-        outline::subheading(ui, tr("Recorded values, in the money of each month"));
         let mut observations = property.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let rows: Vec<Vec<String>> =
             observations.iter().map(|o| vec![month_text(o.as_of), money(&currency, o.value, Style::Full)]).collect();
         let headers = vec![tr("Month").to_owned(), tr("Value").to_owned()];
         let label = trf("Recorded values of {property}", &[("property", &property.name)]);
-        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
+        let data = TableData { label, headers, rows };
+        Panel::sub_at(tr("Recorded values, in the money of each month"), SUBSECTION_LEVEL)
+            .show(ui, |ui| table(ui, &data, &TableOptions::amounts()));
         let record = Record {
             heading: tr("Record a value"),
             prefix: &prefix,
@@ -910,14 +913,15 @@ impl HomeDebtsScreen {
 
         self.schedule(ui, debt);
 
-        outline::subheading(ui, tr("Recorded balances, in the money of each month"));
         let mut observations = debt.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let rows: Vec<Vec<String>> =
             observations.iter().map(|o| vec![month_text(o.as_of), money(&currency, o.balance, Style::Full)]).collect();
         let headers = vec![tr("Month").to_owned(), tr("Balance").to_owned()];
         let label = trf("Recorded balances of {debt}", &[("debt", &debt.name)]);
-        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
+        let data = TableData { label, headers, rows };
+        Panel::sub_at(tr("Recorded balances, in the money of each month"), SUBSECTION_LEVEL)
+            .show(ui, |ui| table(ui, &data, &TableOptions::amounts()));
         let record = Record {
             heading: tr("Record a balance"),
             prefix: &prefix,
@@ -1096,6 +1100,8 @@ impl HomeDebtsScreen {
             .map(|y| vec![y.year.to_string(), amount(y.payments), amount(y.interest), amount(y.balance)])
             .collect();
         let label = trf("Schedule of {debt} by year", &[("debt", &debt.name)]);
-        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
+        let data = TableData { label, headers, rows };
+        // The schedule's own heading is above the lines that sum it up, so the table's panel has no title of its own.
+        Panel::untitled().show(ui, |ui| table(ui, &data, &TableOptions::amounts()));
     }
 }
