@@ -136,3 +136,31 @@ fn assumptions_read_without_sources_take_them_from_the_values() {
         assert_eq!(*read.source(assumption), expected, "{}", assumption.path());
     }
 }
+
+#[test]
+fn a_key_left_out_at_any_level_reads_as_not_entered_as_null_does() {
+    let mut json = serde_json::to_value(entered()).expect("assumptions write as JSON");
+    let map = json.as_object_mut().expect("an object");
+    map.remove("sources");
+    map.remove("inflation");
+    map.remove("correlation");
+    map["returns"].as_object_mut().expect("returns by tier").remove("aggressive");
+    map["volatility"].as_object_mut().expect("volatility by tier").remove("moderate");
+    let left_out: Assumptions = serde_json::from_value(json).expect("assumptions with keys left out read");
+
+    let mut nulls = entered();
+    nulls.inflation = None;
+    nulls.correlation = None;
+    nulls.returns.aggressive = None;
+    nulls.volatility.moderate = None;
+    nulls.sources = nulls.sources_from_values();
+    assert_eq!(left_out, nulls);
+    for assumption in [
+        Assumption::Inflation,
+        Assumption::Correlation,
+        Assumption::Return(Tier::Aggressive),
+        Assumption::Volatility(Tier::Moderate),
+    ] {
+        assert_eq!(*left_out.source(assumption), AssumptionSource::NotEntered, "{}", assumption.path());
+    }
+}

@@ -389,7 +389,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: scenarios::SET_ASSUMPTIONS,
-        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, and the correlation may be null, meaning not entered; a missing `inflation` or `correlation` key is read as null, and every tier of `returns` and `volatility` must be given. Each records its source: a value that changes becomes `Entered`, and one that does not keeps its source. Can be undone.",
+        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, and the correlation may be null, meaning not entered; a key left out, at any level (`inflation`, `correlation`, or a tier under `returns` or `volatility`), is read as null. Each records its source: a value that changes becomes `Entered`, and one that does not keeps its source. Can be undone.",
         schema: scenarios::set_assumptions_schema,
         run: scenarios::set_assumptions,
     },
