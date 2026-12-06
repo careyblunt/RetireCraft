@@ -1,0 +1,1 @@
+- docs/rules/uk.md §22 records the ONS sources (S153–S162) for a new UK plan's life expectancy default, and the lead's decision of 2026-12-06: the simple average of ONS's 2024-based male and female cohort expected age at death for the person's age in the figures year, rounded to the nearest year, with no sex field (#398).
