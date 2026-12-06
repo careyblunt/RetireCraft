@@ -13,8 +13,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// The tokens the window draws with in `mode`, as the running app resolves them.
-fn tokens(mode: ModeChoice) -> Arc<Tokens> {
+/// The tokens the window draws with in `mode`, as the running app resolves them; `None` if it drew no frame.
+fn tokens(mode: ModeChoice) -> Option<Arc<Tokens>> {
     let (store, report) = open(false);
     let launch = Launch { mode: Some(mode), ..Launch::default() };
     let mut app = App::new(store, &report, &launch);
@@ -26,8 +26,7 @@ fn tokens(mode: ModeChoice) -> Arc<Tokens> {
         app.ui(ui);
     });
     fixture.root(root).host(host).window(vec2(1280.0, 720.0)).idle(2);
-    let tokens = seen.borrow().clone();
-    tokens.unwrap_or_else(|| panic!("the window drew no frame in {mode:?}"))
+    seen.borrow().clone()
 }
 
 /// The distance between two OKLCH hues, in degrees.
@@ -43,12 +42,17 @@ fn the_window_s_accent_has_the_app_s_hue_in_light_and_dark() {
     let _region = region_guard();
     let seed = ACCENT.to_oklch().h;
     for mode in [ModeChoice::Light, ModeChoice::Dark] {
-        let tokens = tokens(mode);
+        let tokens = tokens(mode).expect("the window draws a frame");
         let accent = &tokens.color.accent;
-        for (name, colour) in [("accent.solid", accent.solid), ("accent.text", accent.text), ("line.focus", tokens.color.line.focus)] {
+        for (name, colour) in
+            [("accent.solid", accent.solid), ("accent.text", accent.text), ("line.focus", tokens.color.line.focus)]
+        {
             let hue = colour.to_oklch().h;
-            assert!(hue_distance(hue, seed) < 20.0, "{mode:?} {name} {} has hue {hue:.0}, the seed {seed:.0}", colour.to_hex());
+            assert!(
+                hue_distance(hue, seed) < 20.0,
+                "{mode:?} {name} {} has hue {hue:.0}, the seed {seed:.0}",
+                colour.to_hex()
+            );
         }
     }
 }
-
