@@ -235,8 +235,12 @@ pub struct Anchors {
     pub events: Vec<(String, String)>,
     /// The shared events, as stored, by id and name: those a shared event can follow.
     pub shared_events: Vec<(String, String)>,
-    /// The events known to have no end, so that nothing can be dated from their end.
+    /// The events known to have no end, so that nothing can be dated from their end: of [`Anchors::events`], as the
+    /// scenario has them; for a shared event, of the shared events as stored ([`Anchors::for_shared`]). The core
+    /// refuses a date from the end of one (#384).
     pub open_events: Vec<String>,
+    /// The shared events, as stored, that have no end.
+    pub shared_open_events: Vec<String>,
     /// The event whose start and end are being chosen, if any: its start can't follow it, and its end can follow only
     /// its start, since any other way is a cycle (#357).
     pub own: Option<String>,
@@ -301,12 +305,17 @@ impl Anchors {
         // A shared event the scenario switches off is left out of its plan, so nothing there can follow it (#337). A
         // detached copy takes its id, and the plan holds the copy; were an id twice among those on, the first is
         // kept, as the core keeps it.
+        // A row's event has the scenario's change applied, so its end is the one in force there.
         for row in model.rows().iter().filter(|r| r.enabled) {
             if !anchors.events.iter().any(|(id, _)| *id == row.event.id) {
                 anchors.events.push((row.event.id.clone(), row.event.name.clone()));
+                if row.event.end.is_none() {
+                    anchors.open_events.push(row.event.id.clone());
+                }
             }
         }
         anchors.shared_events = model.shared().iter().map(|e| (e.id.clone(), e.name.clone())).collect();
+        anchors.shared_open_events = model.shared().iter().filter(|e| e.end.is_none()).map(|e| e.id.clone()).collect();
         anchors.names = names;
         anchors
     }
@@ -343,6 +352,7 @@ impl Anchors {
             events: Vec::new(),
             shared_events: Vec::new(),
             open_events: Vec::new(),
+            shared_open_events: Vec::new(),
             own: None,
             accounts: h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect(),
             streams: Vec::new(),
@@ -385,7 +395,13 @@ impl Anchors {
             }
             None => Vec::new(),
         };
-        Anchors { streams, shared_streams: true, events: self.shared_events.clone(), ..self.clone() }
+        Anchors {
+            streams,
+            shared_streams: true,
+            events: self.shared_events.clone(),
+            open_events: self.shared_open_events.clone(),
+            ..self.clone()
+        }
     }
 }
 
@@ -458,7 +474,7 @@ pub fn point_field(
 }
 
 /// [`point_field`] for the `side` of the event [`Anchors::own`] names: its start is offered every event but itself, and
-/// its end only the start of itself (#357).
+/// its end only the start of itself (#357). Nothing is offered the end of an event known to have no end (#384).
 fn point_of(
     ui: &mut Ui,
     label: &str,
@@ -552,8 +568,10 @@ fn point_of(
                 events.push(Entry::new(Some(id.clone()), name));
             }
             if let Some(event) = choice(ui, &sub(tr("event")), next.event.clone(), &events) {
-                // An end set to follow its own event follows its start, the one edge offered with it.
-                if event.is_some() && event.as_deref() == own {
+                // An end set to follow its own event, or a point set to follow an event with no end, follows its
+                // start, the one edge offered with it.
+                let open = event.as_ref().is_some_and(|id| anchors.open_events.contains(id));
+                if event.is_some() && (event.as_deref() == own || open) {
                     next.edge = EventEdge::Start;
                 }
                 next.event = event;
@@ -568,10 +586,11 @@ fn point_of(
                 .show(ui);
             }
             let itself = own.is_some() && next.event.as_deref() == own;
-            // An end already set to its own end, as a file can hold it, is still shown by name, beside a line that says
-            // why it can't be.
+            let open = next.event.as_ref().is_some_and(|id| anchors.open_events.contains(id));
+            // An end already set to its own end, or a point to the end of an event with no end, as a file can hold
+            // it, is still shown by name, beside a line that says why it can't be.
             let mut edges = vec![Entry::new(EventEdge::Start, tr("Its start"))];
-            if !itself || next.edge == EventEdge::End {
+            if !(itself || open) || next.edge == EventEdge::End {
                 edges.push(Entry::new(EventEdge::End, tr("Its end")));
             }
             if let Some(edge) = choice(ui, &sub(tr("from")), next.edge, &edges) {
@@ -579,6 +598,14 @@ fn point_of(
             }
             if itself && next.edge == EventEdge::End {
                 Text::new(tr("An event can't end at its own end. Choose its start.")).shade(Shade::Muted).show(ui);
+            } else if let Some(id) = next.event.as_ref().filter(|_| open && next.edge == EventEdge::End) {
+                let name = anchors.names.events.get(id).cloned().unwrap_or_else(|| id.clone());
+                Text::new(trf(
+                    "{event} has no end, so nothing can be dated from its end. Choose its start.",
+                    &[("event", &name)],
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
             }
             let offset_key = field_key(key, 4);
             let label = sub(tr("months after"));
