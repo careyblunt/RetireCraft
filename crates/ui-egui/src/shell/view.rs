@@ -10,6 +10,7 @@
 use super::commands::ShellCommand;
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
+use crate::flat::{self, flat};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::screens::accounts_view::AccountsScreen;
@@ -24,7 +25,7 @@ use crate::screens::spending_view::SpendingScreen;
 use crate::screens::timeline_view::TimelineScreen;
 use crate::screens::withdrawals_view::WithdrawalsScreen;
 use crate::sentences::{self, Said};
-use craft::behavior::IconId;
+use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::egui::{ColorImage, Context, Id, Key, Modifiers, Rect, Ui, vec2};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
@@ -34,7 +35,8 @@ use craft::theme::variant::Tone;
 use craft::ui::bars::StatusProgress;
 use craft::ui::buttons::{Button, ButtonChord, ControlPlace, ToggleButton};
 use craft::ui::contract::{
-    Bind, Entry, Gap, LeastWidth, Pad, PadEdges, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing,
+    Bind, CollectionEvent, Entry, Gap, LeastWidth, Pad, PadEdges, Props as _, RowAlign, Scroll, Show as _,
+    ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::dialog::UnsavedChangesDialog;
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
@@ -54,7 +56,9 @@ use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
 use craft::ui::style::{DataColor, StyleCx};
+use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use retirecraft_ops::sample;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -495,13 +499,20 @@ impl Shell {
                         if let Some(id) = picked.events.committed() {
                             drawn.intents.push(Intent::SelectScenario(id.clone()));
                         }
-                        let mode = ToggleButton::new(tr("What-if"), Bind::given(what_if))
-                            .description(if what_if {
-                                tr("Turning what-if mode off discards the edits it holds.")
-                            } else {
-                                tr("Holds edits on a copy of the household, without saving them, and shows what they would do.")
-                            })
-                            .show(ui);
+                        // A flat toggle with words and an icon: on, the switch in the icon turns over and the toggle
+                        // stands on the accent's plate, so the state shows in shape as well as colour (rule 21). The
+                        // toggle measures with its on icon, so turning it over moves nothing.
+                        let mode = flat(ui, |ui| {
+                            ToggleButton::new(tr("What-if"), Bind::given(what_if))
+                                .icon(flat::WHAT_IF_OFF)
+                                .on_icon(flat::WHAT_IF_ON)
+                                .description(if what_if {
+                                    tr("Turning what-if mode off discards the edits it holds.")
+                                } else {
+                                    tr("Holds edits on a copy of the household, without saving them, and shows what they would do.")
+                                })
+                                .show(ui)
+                        });
                         drawn.what_if = Some(mode.edit.response.id);
                         drawn.first = drawn.first.or(Some(mode.edit.response.id));
                         if mode.clicks > 0 {
@@ -517,8 +528,12 @@ impl Shell {
                         } else {
                             (tr("Save"), tr("Everything is saved."))
                         };
-                        let save = Button::new(label).room_for(widest(ui, &saves).to_owned()).description(why);
-                        if save.enabled(unsaved && !what_if).show(ui).clicks > 0 {
+                        let save = Button::new(label)
+                            .icon(flat::SAVE)
+                            .room_for(widest(ui, &saves).to_owned())
+                            .description(why)
+                            .enabled(unsaved && !what_if);
+                        if flat(ui, |ui| save.show(ui)).clicks > 0 {
                             drawn.intents.push(Intent::Save);
                         }
                         // In the what-if mode Undo and Redo take back and make again the held edits.
@@ -527,18 +542,21 @@ impl Shell {
                         } else {
                             (tr("Undoes the latest change."), tr("Makes the change last undone again."))
                         };
-                        if Button::new(tr("Undo")).description(undo).enabled(can_undo).show(ui).clicks > 0 {
+                        let undo = Button::new(tr("Undo")).icon(flat::UNDO).description(undo).enabled(can_undo);
+                        if flat(ui, |ui| undo.show(ui)).clicks > 0 {
                             drawn.intents.push(Intent::Undo);
                         }
-                        if Button::new(tr("Redo")).description(redo).enabled(can_redo).show(ui).clicks > 0 {
+                        let redo = Button::new(tr("Redo")).icon(flat::REDO).description(redo).enabled(can_redo);
+                        if flat(ui, |ui| redo.show(ui)).clicks > 0 {
                             drawn.intents.push(Intent::Redo);
                         }
                     }
                     let warnings = Button::new(count.clone())
+                        .icon(flat::WARNINGS)
                         .room_for(widest(ui, &counts).to_owned())
                         .description(tr("Shows or hides the warnings panel."))
-                        .selected(panel)
-                        .show(ui);
+                        .selected(panel);
+                    let warnings = flat(ui, |ui| warnings.show(ui));
                     drawn.first = drawn.first.or(Some(warnings.response.id));
                     drawn.warnings = Some(warnings.response.id);
                     if warnings.clicks > 0 {
@@ -585,14 +603,10 @@ impl Shell {
             let mut drawn = Drawn::default();
             // A destination of one view has no strip of one tab, which would repeat the rail's entry (rule 21).
             if let Some(destination) = view.destination().filter(|d| d.tabbed()) {
-                Row::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
-                    for tab in destination.views() {
-                        let out = ToggleButton::new(tab.title(), Bind::given(*tab == view)).show(ui);
-                        drawn.first = drawn.first.or(Some(out.edit.response.id));
-                        if out.clicks > 0 {
-                            drawn.intents.push(Intent::Show(*tab));
-                        }
-                    }
+                Stack::new().pad(Pad::Control).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
+                    let picked = view_tabs(ui, destination, view);
+                    drawn.first = Some(picked.id);
+                    drawn.intents.extend(picked.view.map(Intent::Show));
                 });
             }
             drawn
@@ -721,14 +735,14 @@ impl Shell {
             Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
                 .shade(Shade::Muted)
                 .show(ui);
-            let sample = Button::new(tr("Open the sample household")).show(ui);
+            let sample = flat::icon_button(tr("Open the sample household"), flat::OPEN_HOUSEHOLD).show(ui);
             drawn.first = Some(sample.response.id);
             if sample.clicks > 0 {
                 drawn.intents.push(Intent::Open(Source::Sample));
             }
             // The other samples of the registry, one button each, named as the sample is (#164 redesigns Start).
             for (id, name) in &samples {
-                if Button::new(name.clone()).show(ui).clicks > 0 {
+                if flat::icon_button(name.clone(), flat::OPEN_HOUSEHOLD).show(ui).clicks > 0 {
                     drawn.intents.push(Intent::Open(Source::Registry(id.clone())));
                 }
             }
@@ -761,7 +775,7 @@ impl Shell {
                 let mut drawn = Drawn::default();
                 let heading = if what_if { tr("What-if warnings") } else { tr("Warnings") };
                 outline::heading(ui, heading);
-                let mut close = Button::new(tr("Close warnings"));
+                let mut close = flat::icon_button(tr("Close warnings"), flat::CLOSE);
                 if take_focus {
                     close = close.request_focus(focus::FocusRequest::Take);
                 }
@@ -810,7 +824,7 @@ impl Shell {
                     Text::new(balances.clone()).show(ui);
                 }
                 if let Some(figures) = &status.figures {
-                    let link = Button::new(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
+                    let link = flat::button(figures.clone()).description(tr("Opens the Figures screen.")).show(ui);
                     drawn.first = Some(link.response.id);
                     if link.clicks > 0 {
                         drawn.intents.push(Intent::Show(View::Figures));
@@ -955,6 +969,49 @@ fn rail_row(button: Button<'static>, icon: IconId, selected: bool, enabled: bool
         .align(HAlign::Start)
         .selected(selected)
         .enabled(enabled)
+}
+
+/// The views of a destination, in the order its tabs show them.
+struct ViewTabs(&'static [View]);
+
+impl DisplayOrder<View> for ViewTabs {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn key(&self, at: usize) -> View {
+        self.0.get(at).copied().unwrap_or_default()
+    }
+
+    fn text(&self, at: usize) -> Option<Cow<'_, str>> {
+        self.0.get(at).map(|view| Cow::Borrowed(view.title()))
+    }
+}
+
+impl ItemSource<View> for ViewTabs {}
+
+/// What the view tabs drew: the strip, where F6 puts the focus, and the view picked this pass.
+struct PickedTab {
+    id: Id,
+    view: Option<View>,
+}
+
+/// The tabs of `destination`'s views with `view` shown: craft-ui's strip of text tabs, the shown one underlined. The
+/// strip is one Tab stop; the arrows move along it and Space or Enter shows the tab, as a strip does, and a tab says
+/// it is a tab and whether it is the one shown.
+fn view_tabs(ui: &mut Ui, destination: Destination, view: View) -> PickedTab {
+    let name = trf("{destination} views", &[("destination", destination.title())]);
+    let strip = TabStrip::new(name).id_salt(destination).kind(TabKind::Text).shown(view).show_items(
+        ui,
+        &ViewTabs(destination.views()),
+        &mut |tab, _| Tab::new(tab.title()).id_salt(*tab),
+    );
+    let selected = strip.response.events.iter().find_map(|event| match event {
+        CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => keys.last().copied(),
+        _ => None,
+    });
+    let view = strip.picked.or(selected).filter(|picked| *picked != view);
+    PickedTab { id: strip.response.response.id, view }
 }
 
 /// The widest of `texts` set as a button's label is in `ui`: the text a button whose words change keeps room for.

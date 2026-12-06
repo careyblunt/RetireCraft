@@ -23,6 +23,7 @@ use super::fields::{
 };
 use super::home_debts::{HomeDebtsModel, RepaymentKind};
 use super::income::{IncomeModel, character_words};
+use crate::flat::{self, flat};
 use crate::format::{label_text, money, rate_trimmed};
 use crate::i18n::{tr, trf};
 use crate::outline;
@@ -31,7 +32,7 @@ use crate::shell::ShellModel;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
@@ -1103,7 +1104,7 @@ fn planned_loan(
 ) -> Option<Option<PlannedLoanData>> {
     let held = state.loans.get(key).cloned();
     let Some(draft) = held.or_else(|| current.map(LoanDraft::of)) else {
-        let add = Button::new(effect_label(effect, tr("Add a loan")))
+        let add = flat::icon_button(effect_label(effect, tr("Add a loan")), flat::ADD)
             .description(tr("Adds a loan that starts with the purchase."))
             .show(ui);
         if add.clicks > 0 {
@@ -1129,7 +1130,7 @@ fn planned_loan(
             state.loans.insert(key.to_owned(), next);
         }
     }
-    let remove = Button::new(effect_label(effect, tr("Remove the loan")))
+    let remove = flat::icon_button(effect_label(effect, tr("Remove the loan")), flat::REMOVE)
         .description(tr("The purchase then starts no loan. Undo puts it back."))
         .show(ui);
     if remove.clicks > 0 {
@@ -1716,7 +1717,7 @@ pub fn event_fields(
         let mut ids = [None, None, None];
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
             if i > 0 {
-                let earlier = Button::new(trf("Move effect {n} earlier", &[("n", &n)]))
+                let earlier = flat::icon_button(trf("Move effect {n} earlier", &[("n", &n)]), flat::EARLIER)
                     .description(tr("Puts it before the effect above it."))
                     .show(ui);
                 ids[0] = Some(earlier.response.id);
@@ -1725,7 +1726,7 @@ pub fn event_fields(
                 }
             }
             if i + 1 < count {
-                let later = Button::new(trf("Move effect {n} later", &[("n", &n)]))
+                let later = flat::icon_button(trf("Move effect {n} later", &[("n", &n)]), flat::LATER)
                     .description(tr("Puts it after the effect below it."))
                     .show(ui);
                 ids[1] = Some(later.response.id);
@@ -1733,7 +1734,7 @@ pub fn event_fields(
                     out.intents.push(EventsIntent::MoveEffect { index: i, earlier: false });
                 }
             }
-            let remove = Button::new(trf("Remove effect {n}…", &[("n", &n)]))
+            let remove = flat::icon_button(trf("Remove effect {n}…", &[("n", &n)]), flat::REMOVE)
                 .description(tr("Says what removing it would change, and asks before anything is removed."))
                 .show(ui);
             ids[2] = Some(remove.response.id);
@@ -1761,16 +1762,16 @@ pub fn event_fields(
                     .show(ui);
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the effect")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the effect"), flat::CONFIRM).show(ui).clicks > 0 {
                     out.intents.push(EventsIntent::AddEffect);
                 }
-                if Button::new(tr("Cancel the new effect")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel the new effect"), flat::CLOSE).show(ui).clicks > 0 {
                     out.intents.push(EventsIntent::CloseAddEffect);
                 }
             });
         }
         None => {
-            let add = Button::new(tr("Add an effect"))
+            let add = flat::icon_button(tr("Add an effect"), flat::ADD)
                 .description(tr(
                     "Opens a form for another thing the event does: an amount each year or once, a scaling, an overpayment, a sale or a purchase.",
                 ))
@@ -2155,9 +2156,13 @@ impl EventsScreen {
             );
             let key = EventKey::of(row);
             let on = model.selected() == Some(&key);
-            let shown = ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this event's dates and effects, and lets you change them."))
-                .show(ui);
+            let shown = flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this event's dates and effects, and lets you change them."))
+                    .show(ui)
+            });
             out.first = out.first.or(Some(shown.edit.response.id));
             if shown.clicks > 0 {
                 out.intents.push(EventsIntent::Select(key));
@@ -2165,7 +2170,7 @@ impl EventsScreen {
         }
         if model.new_event().is_none() {
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                let add = Button::new(tr("Add a shared event"))
+                let add = flat::icon_button(tr("Add a shared event"), flat::ADD)
                     .description(tr("Adds an event every scenario shares."))
                     .show(ui);
                 out.add_shared = Some(add.response.id);
@@ -2173,9 +2178,12 @@ impl EventsScreen {
                     out.intents.push(EventsIntent::OpenAdd(EventScope::Household));
                 }
                 if model.scenario().is_some() {
-                    let own = Button::new(trf("Add an event to {scenario} only", &[("scenario", &scenario)]))
-                        .description(tr("Adds an event that only this scenario has."))
-                        .show(ui);
+                    let own = flat::icon_button(
+                        trf("Add an event to {scenario} only", &[("scenario", &scenario)]),
+                        flat::ADD,
+                    )
+                    .description(tr("Adds an event that only this scenario has."))
+                    .show(ui);
                     out.add_own = Some(own.response.id);
                     if own.clicks > 0 {
                         out.intents.push(EventsIntent::OpenAdd(EventScope::Scenario));
@@ -2204,10 +2212,10 @@ impl EventsScreen {
                 intents.push(EventsIntent::EditNew(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the event")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the event"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(EventsIntent::Add);
                 }
-                if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(EventsIntent::CloseAdd);
                 }
             });
@@ -2265,7 +2273,7 @@ impl EventsScreen {
         if shared {
             self.override_section(ui, &row, &event, in_scenario, &prefix, out);
         }
-        let remove = Button::new(tr("Remove the event…"))
+        let remove = flat::icon_button(tr("Remove the event…"), flat::REMOVE)
             .description(tr("Shows what removing it would change, and asks before anything is removed."))
             .show(ui);
         out.remove_button = Some(remove.response.id);
@@ -2305,7 +2313,7 @@ impl EventsScreen {
         };
         Text::new(state_text).show(ui);
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            let reset = Button::new(tr("Reset"))
+            let reset = flat::icon_button(tr("Reset"), flat::RESET)
                 .description(if there.detached {
                     tr("This scenario has its own copy of the event: remove that copy to have the shared event again.")
                 } else {
@@ -2316,7 +2324,7 @@ impl EventsScreen {
             if reset.clicks > 0 {
                 out.intents.push(EventsIntent::ClearOverride);
             }
-            let detach = Button::new(tr("Make this scenario's own"))
+            let detach = flat::icon_button(tr("Make this scenario's own"), flat::COPY)
                 .description(tr(
                     "Copies the event, with this scenario's changes, into this scenario alone. Later changes to the shared event don't reach the copy.",
                 ))

@@ -3,6 +3,7 @@
 //! [`SettingsIntent`]s; it changes nothing itself.
 
 use super::settings::{AUTO, LANGUAGE_VARIABLE, REGION_VARIABLE, SettingsIntent, SettingsModel, THEME_VARIABLE, Theme};
+use crate::flat;
 use crate::format::money;
 use crate::i18n::{tr, trf};
 use crate::outline;
@@ -10,7 +11,6 @@ use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::Ui;
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::form::{Field, Help};
@@ -150,7 +150,7 @@ impl SettingsScreen {
         ))
         .shade(Shade::Muted)
         .show(ui);
-        let check = Button::new(tr("Check for updates"))
+        let check = flat::icon_button(tr("Check for updates"), flat::AGAIN)
             .description(tr("Asks whether a newer release of RetireCraft exists."))
             .show(ui);
         if check.clicks > 0 {

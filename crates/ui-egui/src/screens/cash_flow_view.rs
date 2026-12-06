@@ -9,6 +9,7 @@
 use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
 use super::fields::{Buffers, ChartKind, SeriesChart, series_chart, what_if_notice};
 use crate::chart::{TableData, TableOptions, Widths, table};
+use crate::flat;
 use crate::format::{basis, integer, money, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::outline;
@@ -17,7 +18,6 @@ use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::form::Field;
@@ -164,8 +164,9 @@ pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
         Notice::new(Tone::Warn, text).show(ui);
     }
     if (run.cancelled() || run.failure().is_some()) && !run.running() {
-        let again =
-            Button::new(tr("Run again")).description(tr("Runs the projection and reads its tax years again.")).show(ui);
+        let again = flat::icon_button(tr("Run again"), flat::AGAIN)
+            .description(tr("Runs the projection and reads its tax years again."))
+            .show(ui);
         return again.clicks > 0;
     }
     false
@@ -196,7 +197,7 @@ fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, drawn: &mut 
         drawn.inspect = true;
     }
     let year = labels.get(pick.index).cloned().unwrap_or_default();
-    let inspect = Button::new(trf("Inspect tax year {year}", &[("year", &year)]))
+    let inspect = flat::icon_button(trf("Inspect tax year {year}", &[("year", &year)]), flat::INSPECT)
         .description(tr(
             "Opens the Tax year inspector on the year the chart's slider is on. Selecting a bar of the chart does the same.",
         ))

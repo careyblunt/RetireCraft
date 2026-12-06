@@ -16,6 +16,7 @@ use super::fields::{
 };
 use super::income_view::{Ctx, Held, boundary_field};
 use crate::chart::{TableData, TableOptions, table};
+use crate::flat::{self, flat};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
 use crate::outline;
@@ -23,7 +24,7 @@ use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -373,17 +374,21 @@ impl AccountsScreen {
                 ],
             );
             let on = selected.as_deref() == Some(account.id.as_str());
-            if ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this account's balances, contributions and settings."))
-                .show(ui)
-                .clicks
+            if flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this account's balances, contributions and settings."))
+                    .show(ui)
+            })
+            .clicks
                 > 0
             {
                 out.intents.push(AccountsIntent::Select(account.id.clone()));
             }
         }
         if model.new_account().is_none() {
-            let add = Button::new(tr("Add an account")).show(ui);
+            let add = flat::icon_button(tr("Add an account"), flat::ADD).show(ui);
             out.add_button = Some(add.response.id);
             if add.clicks > 0 {
                 out.intents.push(AccountsIntent::OpenAdd);
@@ -434,10 +439,10 @@ impl AccountsScreen {
                 intents.push(AccountsIntent::EditNew(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the account")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the account"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(AccountsIntent::Add);
                 }
-                if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(AccountsIntent::CloseAdd);
                 }
             });
@@ -518,7 +523,7 @@ impl AccountsScreen {
             if next != draft {
                 intents.push(AccountsIntent::EditBalance(next));
             }
-            if Button::new(tr("Record the balance")).show(ui).clicks > 0 {
+            if flat::icon_button(tr("Record the balance"), flat::CONFIRM).show(ui).clicks > 0 {
                 intents.push(AccountsIntent::Record);
             }
             intents
@@ -527,7 +532,7 @@ impl AccountsScreen {
 
         self.contributions(ui, shell, account, out);
 
-        let remove = Button::new(tr("Remove the account…"))
+        let remove = flat::icon_button(tr("Remove the account…"), flat::REMOVE)
             .description(tr("Shows what removing it would change, and asks before anything is removed."))
             .show(ui);
         out.remove_button = Some(remove.response.id);
@@ -653,7 +658,7 @@ fn said_here(ui: &mut Ui, model: &AccountsModel) {
 
 /// A button that asks to remove `part`, labelled `label`.
 fn remove_part(ui: &mut Ui, label: &str, part: PolicyPart, out: &mut Drawn) {
-    let shown = Button::new(label.to_owned())
+    let shown = flat::icon_button(label.to_owned(), flat::REMOVE)
         .description(tr("Asks before anything is removed from this scenario's contributions."))
         .show(ui);
     out.part_removes.push((part.clone(), shown.response.id));
@@ -667,7 +672,7 @@ fn add_part(ui: &mut Ui, open: Option<Adding>, kind: Adding, label: &str, out: &
     if open.is_some() {
         return;
     }
-    let shown = Button::new(label.to_owned()).show(ui);
+    let shown = flat::icon_button(label.to_owned(), flat::ADD).show(ui);
     out.part_adds.push((kind, shown.response.id));
     if shown.clicks > 0 {
         out.intents.push(AccountsIntent::OpenAddContribution(kind));
@@ -932,10 +937,10 @@ fn new_contribution_form(
             intents.push(AccountsIntent::EditContribution(next));
         }
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            if Button::new(add).show(ui).clicks > 0 {
+            if flat::icon_button(add, flat::CONFIRM).show(ui).clicks > 0 {
                 intents.push(AccountsIntent::AddContribution);
             }
-            if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+            if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                 intents.push(AccountsIntent::CloseAddContribution);
             }
         });

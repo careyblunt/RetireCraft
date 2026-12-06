@@ -14,6 +14,7 @@ use super::scenarios::{
     points_text,
 };
 use crate::chart::{TableData, TableOptions, Widths, table};
+use crate::flat;
 use crate::format::{basis, integer, money, month_text, percent};
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
@@ -22,7 +23,6 @@ use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
@@ -224,7 +224,7 @@ impl ScenariosScreen {
                     out.intents.push(ScenariosIntent::Rename { id: id.clone(), name: next });
                 }
                 Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                    let clone = Button::new(trf("Copy {scenario}…", &[("scenario", name)]))
+                    let clone = flat::icon_button(trf("Copy {scenario}…", &[("scenario", name)]), flat::COPY)
                         .description(tr("Makes a new scenario with every decision of this one, under a name you give."))
                         .enabled(can_change)
                         .show(ui);
@@ -232,7 +232,7 @@ impl ScenariosScreen {
                     if clone.clicks > 0 {
                         out.intents.push(ScenariosIntent::OpenClone(id.clone()));
                     }
-                    let delete = Button::new(trf("Delete {scenario}…", &[("scenario", name)]))
+                    let delete = flat::icon_button(trf("Delete {scenario}…", &[("scenario", name)]), flat::REMOVE)
                         .description(tr("Shows what deleting it would change, and asks before anything is deleted."))
                         .enabled(can_delete)
                         .show(ui);
@@ -254,10 +254,10 @@ impl ScenariosScreen {
                     intents.push(ScenariosIntent::EditClone(name));
                 }
                 Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                    if Button::new(tr("Make the copy")).show(ui).clicks > 0 {
+                    if flat::icon_button(tr("Make the copy"), flat::CONFIRM).show(ui).clicks > 0 {
                         intents.push(ScenariosIntent::Clone);
                     }
-                    if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                    if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                         intents.push(ScenariosIntent::CloseClone);
                     }
                 });
@@ -461,10 +461,10 @@ impl ScenariosScreen {
                     ))
                     .show(ui);
                 }
-                let remove = Button::new(trf(
-                    "Remove the move to {region} ({when})",
-                    &[("region", &row.region), ("when", &when)],
-                ))
+                let remove = flat::icon_button(
+                    trf("Remove the move to {region} ({when})", &[("region", &row.region), ("when", &when)]),
+                    flat::REMOVE,
+                )
                 .description(tr("Removes the move from this scenario. Undo puts it back."))
                 .show(ui);
                 if remove.clicks > 0 {
@@ -481,7 +481,7 @@ impl ScenariosScreen {
         .shade(Shade::Muted)
         .show(ui);
         let Some(draft) = self.model.new_move().cloned() else {
-            let add = Button::new(tr("Add a move"))
+            let add = flat::icon_button(tr("Add a move"), flat::ADD)
                 .description(tr("Adds a dated move to another region to this scenario."))
                 .show(ui);
             out.add_move = Some(add.response.id);
@@ -521,10 +521,10 @@ impl ScenariosScreen {
                 intents.push(ScenariosIntent::EditMove(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the move")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the move"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(ScenariosIntent::AddMove);
                 }
-                if Button::new(tr("Cancel adding the move")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel adding the move"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(ScenariosIntent::CloseMove);
                 }
             });

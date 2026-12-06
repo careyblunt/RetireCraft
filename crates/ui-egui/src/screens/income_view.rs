@@ -15,6 +15,7 @@ use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PersonDraft,
     PurchaseOutcome, StreamDraft, character_words,
 };
+use crate::flat::{self, flat};
 use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
@@ -22,7 +23,7 @@ use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
@@ -870,9 +871,13 @@ impl IncomeScreen {
             );
             let item = Item::Person(person.id.clone());
             let on = model.selected() == Some(&item);
-            let toggle = ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this person's dates and their retirement in the scenario."))
-                .show(ui);
+            let toggle = flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this person's dates and their retirement in the scenario."))
+                    .show(ui)
+            });
             out.first = out.first.or(Some(toggle.edit.response.id));
             if on {
                 out.person_shown = Some(toggle.edit.response.id);
@@ -885,7 +890,7 @@ impl IncomeScreen {
             return;
         }
         if model.can_add_person() {
-            let add = Button::new(tr("Add a person")).show(ui);
+            let add = flat::icon_button(tr("Add a person"), flat::ADD).show(ui);
             out.add_person = Some(add.response.id);
             if add.clicks > 0 {
                 out.intents.push(IncomeIntent::OpenAddPerson);
@@ -914,17 +919,21 @@ impl IncomeScreen {
             );
             let item = Item::Entitlement(entitlement.id.clone());
             let on = model.selected() == Some(&item);
-            if ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this entitlement's facts and the scenario's decisions about it."))
-                .show(ui)
-                .clicks
+            if flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this entitlement's facts and the scenario's decisions about it."))
+                    .show(ui)
+            })
+            .clicks
                 > 0
             {
                 out.intents.push(IncomeIntent::Select(item));
             }
         }
         if model.new_item().is_none() && !model.kinds().is_empty() {
-            let add = Button::new(tr("Add an entitlement")).show(ui);
+            let add = flat::icon_button(tr("Add an entitlement"), flat::ADD).show(ui);
             out.add_entitlement = Some(add.response.id);
             if add.clicks > 0 {
                 out.intents.push(IncomeIntent::OpenAddEntitlement);
@@ -954,10 +963,14 @@ impl IncomeScreen {
             );
             let item = Item::Stream(stream.id.clone());
             let on = model.selected() == Some(&item);
-            if ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this income's amount, dates and how it rises."))
-                .show(ui)
-                .clicks
+            if flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this income's amount, dates and how it rises."))
+                    .show(ui)
+            })
+            .clicks
                 > 0
             {
                 out.intents.push(IncomeIntent::Select(item));
@@ -969,7 +982,7 @@ impl IncomeScreen {
         .shade(Shade::Muted)
         .show(ui);
         if model.new_item().is_none() {
-            let add = Button::new(tr("Add an income")).show(ui);
+            let add = flat::icon_button(tr("Add an income"), flat::ADD).show(ui);
             out.add_stream = Some(add.response.id);
             if add.clicks > 0 {
                 out.intents.push(IncomeIntent::OpenAddStream);
@@ -998,17 +1011,21 @@ impl IncomeScreen {
             );
             let item = Item::Annuity(index);
             let on = model.selected() == Some(&item);
-            if ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this purchase: the pot it uses, its rate and how its income rises."))
-                .show(ui)
-                .clicks
+            if flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this purchase: the pot it uses, its rate and how its income rises."))
+                    .show(ui)
+            })
+            .clicks
                 > 0
             {
                 out.intents.push(IncomeIntent::Select(item));
             }
         }
         if model.new_item().is_none() {
-            let add = Button::new(tr("Add an annuity purchase")).show(ui);
+            let add = flat::icon_button(tr("Add an annuity purchase"), flat::ADD).show(ui);
             out.add_annuity = Some(add.response.id);
             if add.clicks > 0 {
                 out.intents.push(IncomeIntent::OpenAddAnnuity);
@@ -1019,10 +1036,10 @@ impl IncomeScreen {
     /// The buttons that close an add form: add it, or cancel.
     fn form_buttons(ui: &mut Ui, add: &str, intents: &mut Vec<IncomeIntent>) {
         Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            if Button::new(add.to_owned()).show(ui).clicks > 0 {
+            if flat::icon_button(add.to_owned(), flat::CONFIRM).show(ui).clicks > 0 {
                 intents.push(IncomeIntent::Add);
             }
-            if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+            if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                 intents.push(IncomeIntent::CloseAdd);
             }
         });
@@ -1292,7 +1309,7 @@ impl IncomeScreen {
 
     /// The remove button of the item shown, which asks first.
     fn remove_button(ui: &mut Ui, label: &str, item: Item, out: &mut Drawn) {
-        let remove = Button::new(label.to_owned())
+        let remove = flat::icon_button(label.to_owned(), flat::REMOVE)
             .description(tr("Shows what removing it would change, and asks before anything is removed."))
             .show(ui);
         out.remove_button = Some(remove.response.id);

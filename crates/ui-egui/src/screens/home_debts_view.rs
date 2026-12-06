@@ -13,6 +13,7 @@ use super::home_debts::{
     Schedule,
 };
 use crate::chart::{TableData, TableOptions, table};
+use crate::flat::{self, flat};
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, trf};
 use crate::outline;
@@ -21,7 +22,7 @@ use crate::shell::ShellModel;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -507,17 +508,21 @@ impl HomeDebtsScreen {
             );
             let item = Item::Property(property.id.clone());
             let on = model.selected() == Some(&item);
-            if ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this property's values and settings."))
-                .show(ui)
-                .clicks
+            if flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this property's values and settings."))
+                    .show(ui)
+            })
+            .clicks
                 > 0
             {
                 out.intents.push(HomeDebtsIntent::Select(item));
             }
         }
         if model.new_item().is_none() {
-            let add = Button::new(tr("Add a property")).show(ui);
+            let add = flat::icon_button(tr("Add a property"), flat::ADD).show(ui);
             out.add_property = Some(add.response.id);
             if add.clicks > 0 {
                 out.intents.push(HomeDebtsIntent::OpenAddProperty);
@@ -559,17 +564,21 @@ impl HomeDebtsScreen {
             );
             let item = Item::Debt(debt.id.clone());
             let on = model.selected() == Some(&item);
-            if ToggleButton::new(label, Bind::given(on))
-                .description(tr("Shows this debt's schedule, balances and settings."))
-                .show(ui)
-                .clicks
+            if flat(ui, |ui| {
+                ToggleButton::new(label, Bind::given(on))
+                    .icon(flat::ROW_CLOSED)
+                    .on_icon(flat::ROW_OPEN)
+                    .description(tr("Shows this debt's schedule, balances and settings."))
+                    .show(ui)
+            })
+            .clicks
                 > 0
             {
                 out.intents.push(HomeDebtsIntent::Select(item));
             }
         }
         if model.new_item().is_none() {
-            let add = Button::new(tr("Add a debt")).show(ui);
+            let add = flat::icon_button(tr("Add a debt"), flat::ADD).show(ui);
             out.add_debt = Some(add.response.id);
             if add.clicks > 0 {
                 out.intents.push(HomeDebtsIntent::OpenAddDebt);
@@ -623,10 +632,10 @@ impl HomeDebtsScreen {
                 intents.push(HomeDebtsIntent::EditNewProperty(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the property")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the property"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(HomeDebtsIntent::AddProperty);
                 }
-                if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(HomeDebtsIntent::CloseAdd);
                 }
             });
@@ -698,10 +707,10 @@ impl HomeDebtsScreen {
                 intents.push(HomeDebtsIntent::EditNewDebt(next));
             }
             Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-                if Button::new(tr("Add the debt")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Add the debt"), flat::CONFIRM).show(ui).clicks > 0 {
                     intents.push(HomeDebtsIntent::AddDebt);
                 }
-                if Button::new(tr("Cancel")).show(ui).clicks > 0 {
+                if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
                     intents.push(HomeDebtsIntent::CloseAdd);
                 }
             });
@@ -734,7 +743,7 @@ impl HomeDebtsScreen {
             if next != draft {
                 intents.push(HomeDebtsIntent::EditAmount(next));
             }
-            if Button::new(record.button.to_owned()).show(ui).clicks > 0 {
+            if flat::icon_button(record.button.to_owned(), flat::CONFIRM).show(ui).clicks > 0 {
                 intents.push(HomeDebtsIntent::Record);
             }
             intents
@@ -810,7 +819,7 @@ impl HomeDebtsScreen {
             button: tr("Record the value"),
         };
         self.record_form(ui, &record, out);
-        let remove = Button::new(tr("Remove the property…"))
+        let remove = flat::icon_button(tr("Remove the property…"), flat::REMOVE)
             .description(tr("Shows what removing it would change, and asks before anything is removed."))
             .show(ui);
         out.remove_button = Some(remove.response.id);
@@ -916,7 +925,7 @@ impl HomeDebtsScreen {
             button: tr("Record the balance"),
         };
         self.record_form(ui, &record, out);
-        let remove = Button::new(tr("Remove the debt…"))
+        let remove = flat::icon_button(tr("Remove the debt…"), flat::REMOVE)
             .description(tr("Shows what removing it would change, and asks before anything is removed."))
             .show(ui);
         out.remove_button = Some(remove.response.id);
@@ -977,10 +986,13 @@ impl HomeDebtsScreen {
                         ));
                     }
                 }
-                let remove = Button::new(trf(
-                    "Remove the rate of {rate} {when}…",
-                    &[("rate", &rate_trimmed(step.annual_rate, 2)), ("when", &when)],
-                ))
+                let remove = flat::icon_button(
+                    trf(
+                        "Remove the rate of {rate} {when}…",
+                        &[("rate", &rate_trimmed(step.annual_rate, 2)), ("when", &when)],
+                    ),
+                    flat::REMOVE,
+                )
                 .description(tr("Says which rate applies in its place, and asks before anything is removed."))
                 .show(ui);
                 removes.push((step.clone(), remove.response.id));
@@ -1008,7 +1020,7 @@ impl HomeDebtsScreen {
                 intents.push(HomeDebtsIntent::EditRateDraft(next));
             }
             let button = if none { tr("Set the rate") } else { tr("Add the rate step") };
-            let add = Button::new(button).show(ui);
+            let add = flat::icon_button(button, flat::CONFIRM).show(ui);
             if add.clicks > 0 {
                 intents.push(HomeDebtsIntent::AddRateStep);
             }
