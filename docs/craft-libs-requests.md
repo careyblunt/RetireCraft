@@ -35,7 +35,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-14 | craft-ui `ui-shell`: `AppShell` | A focus-order setting (#151, held by the lead) | The shell runs its own F6 cycle | Medium |
 | CL-15 | craft-ui `ui-shell` | Take eframe with its `accesskit` feature | The app turns it on by feature unification | Low |
 | CL-16 | craft-ui side menu; craft-theme | A selected row drawn in a light tone of the accent | The app paints the selected rail row itself (planned in #375) | Medium |
-| CL-17 | craft-theme: dark accent rules | Check the accent against the control, hover and selected fills | None | Accessibility gap |
+| CL-17 | craft-theme: contrast `RULES` | Check the accent against the hover (control) fill, and the selected fill where it can | None | Accessibility gap |
 | CL-18 | craft-theme: `accent.soft` | A light-mode tint that shows on the panel | None | Visible gap |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
@@ -218,18 +218,20 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **The look (lead, 2026-12-06):** a light tone of the accent on the selected row, with the strong accent kept for small marks, as FigCraft does.
 - **We ask for:** a side-menu selected look built on a light accent token that shows on the rail in both modes (see CL-18).
 - **Workaround (planned in #375; not on `main` yet):** the app defines a light selected-row tone for each mode next to its accent seed, taken from craft-theme's ramp of the seed, and paints the selected rail row's plate with it. Its comment will cite CL-16.
-- **Undo:** use the side-menu look, then delete the app's tone and its painting.
+- **Undo:** use the side-menu look, then delete the app's to### CL-17: the accent isn't checked against the hover and selected fills
 
-### CL-17: dark-mode accent rules miss the control, hover and selected fills
-
-- **Part:** craft-theme's contrast pass for the accent, in `ThemeDef::with_accent`.
-- **Problem:** in dark mode the pass checks the accent against the surfaces but not against the fills a control can sit on. With the app's purple (#374):
-  - `accent.text` is 4.24:1 on the control and hover fill (#626262) and 3.71:1 on `state.selected`, short of 4.5;
+- **Part:** craft-theme's contrast rules, `RULES` in `theme/src/values.rs`. `ThemeDef::with_accent` holds no rules of its own: it sets the seed and lets the normal pass fit the accent tokens.
+- **Problem:** `accent.solid` and `accent.text` are checked only against `CONTROL_BGS` (`surface.panel`, `surface.raised`, `surface.sunken`). `line.focus` is checked only against `FOCUS_BGS`, which adds `surface.background` and `surface.chrome`. Neither list includes `state.hover`, which is also `surface.control` (`Same(state.hover)`), or `state.selected`. The rules are the same in both modes. Light mode passes only because the light purple has room to spare. With the app's purple (#374), in dark mode:
+  - `accent.text` is 4.24:1 on the hover and control fill (#626262) and 3.71:1 on `state.selected` (#6b6b6b), short of 4.5;
   - `accent.solid`, which is also `line.focus`, is 2.83:1 and 2.48:1 on those fills, short of 3.
   
-  The default blue fails the same pairs by about the same margin, so the gap is in the rules, not in the colour chosen.
-- **We ask for:** include `surface.control`, `state.hover` and `state.selected` in the dark accent rules.
+  The default theme's blue `accent.text` fails the same pairs by the same margin (4.24 and 3.70). Its `accent.solid` is pinned (#378ef0), and fails worse: 1.83 and 1.60 on these fills, and 2.30 even on the panel.
+- **We ask for:**
+  1. Add `state.hover` to the fills that `accent.text`, `accent.solid` and `line.focus` are checked against. It covers `surface.control` too.
+  2. Separately, check them against `state.selected` where that can be done. craft-theme leaves the selected fills out on purpose (the comment on `MARK_BGS`): no single colour reaches the minimum on both a light panel and Classic's dark selection fill. So this may need a per-theme rule, or a separate on-selected accent token.
 - **Workaround:** none.
+
+*Workaround:** none.
 
 ### CL-18: the light-mode accent tint barely shows
 
