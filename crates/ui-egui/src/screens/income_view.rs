@@ -599,8 +599,8 @@ fn guarantee_field(ui: &mut Ui, buffers: &mut Buffers, key: &str, current: Optio
     number_field(ui, buffers, input).map(|years| years.map(|y| y.round().clamp(0.0, 50.0) as u8))
 }
 
-/// What a date can be anchored to on this screen: the household's people, debts and events and the pack's milestones,
-/// each with its name.
+/// What a date can be anchored to on this screen: the household's people and debts, the events on in the current
+/// scenario and the pack's milestones, each with its name.
 fn anchors_of(model: &IncomeModel) -> Anchors {
     let mut anchors =
         model.reading().map(|r| Anchors::of_household(&r.household, model.milestones())).unwrap_or_default();
@@ -1583,12 +1583,6 @@ impl IncomeScreen {
         ))
         .show(ui);
         self.purchase_outcome(ui);
-        Notice::new(
-            Tone::Info,
-            tr("The pack is not yet told which annuity is being bought, so a rule that depends on the annuity bought is decided from the pension's settings and its other purchases; the income itself rises as set here. The projection's warnings say when this applies.")
-                .to_owned(),
-        )
-        .show(ui);
         Self::remove_button(ui, tr("Remove the annuity purchase…"), Item::Annuity(index), out);
     }
 }

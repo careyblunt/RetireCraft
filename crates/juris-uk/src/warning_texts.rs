@@ -96,12 +96,6 @@ pub const WARNING_TEXTS: &[WarningText] = &[
         &[("from_tax_year", TaxYear)],
     ),
     WarningText::new(
-        "uk.annuity_mpaa_assumed",
-        "This pension funds several annuities and only some of them start the money purchase annual allowance, so \
-         every purchase from it is taken to start it.",
-        &[],
-    ),
-    WarningText::new(
         "uk.annuity_fall_not_entered",
         "How far a price-linked annuity from {account} can fall was not entered, so buying it was taken to start the \
          money purchase annual allowance.",

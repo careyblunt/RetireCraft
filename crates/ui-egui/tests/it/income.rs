@@ -1104,3 +1104,135 @@ fn remove_what_they_own(shell: &mut ShellModel, who: &str) -> Got<()> {
     }
     Ok(())
 }
+
+/// A shared event, as stored: a year from the start of 2030.
+fn shared_event(id: &str, name: &str) -> serde_json::Value {
+    json!({
+        "id": id, "name": name, "category": "Work", "about": null,
+        "start": { "Date": { "year": 2030, "month": 1 } }, "end": { "For": { "months": 12 } }, "effects": [], "note": "",
+    })
+}
+
+/// The England sample, open, with two shared events, "Long trip" and "Move abroad", the scenario it opens on switching
+/// the trip off. With `set`, its first income already starts with the trip, as a file can hold it: the core refuses to
+/// set such a date, or to switch off an event a date is set to. The income's id is returned too.
+fn with_a_switched_off_event(set: bool) -> Got<(tempfile::TempDir, ShellModel, String)> {
+    let mut household = uk_household()?;
+    let events = json!([shared_event("trip", "Long trip"), shared_event("move", "Move abroad")]);
+    household.as_object_mut().ok_or("a household")?.insert("events".to_owned(), events);
+    let scenario = household.pointer_mut("/scenarios/0").ok_or("a scenario")?;
+    scenario["event_overrides"] = json!({ "trip": { "enabled": false } });
+    let first = scenario["id"].as_str().ok_or("a scenario")?.to_owned();
+    let stream = scenario.pointer_mut("/streams/0").ok_or("an income")?;
+    let income = stream["id"].as_str().ok_or("an income")?.to_owned();
+    if set {
+        stream["start"] = json!({ "Event": { "id": "trip", "edge": "Start", "offset_months": 0 } });
+        stream["end"] = json!("PlanEnd");
+    }
+    let dir = tempfile::tempdir()?;
+    retirecraft_store::Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(retirecraft_store::Store::new(root.clone())));
+    shell.apply(Intent::Open(retirecraft_ui::shell::Source::Stored(UK.to_owned())));
+    if shell.scenario() != Some(first.as_str()) {
+        return Err(format!("the household opens on {first}: {:?}", shell.scenario()).into());
+    }
+    Ok((dir, shell, income))
+}
+
+#[test]
+fn only_events_on_in_the_scenario_are_offered_and_each_gives_a_projection_with_every_reference_found() -> Got<()> {
+    let (_dir, mut shell, income) = with_a_switched_off_event(false)?;
+    let mut model = screen(&mut shell);
+    let offered: Vec<String> = model.events().iter().map(|(id, _)| id.clone()).collect();
+    assert!(offered.contains(&"move".to_owned()), "an event on in the scenario is offered: {offered:?}");
+    assert!(!offered.contains(&"trip".to_owned()), "one it switches off is not: {offered:?}");
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    for id in offered {
+        let mut stream = model.streams().into_iter().find(|s| s.id == income).cloned().ok_or("the income")?;
+        stream.start = Boundary::Event { id: id.clone(), edge: EventEdge::Start, offset_months: 0 };
+        stream.end = Boundary::PlanEnd;
+        model.apply(&mut shell, IncomeIntent::UpdateStream(stream));
+        assert!(model.problem().is_none(), "starting with {id} is taken: {:?}", model.problem());
+        let args = json!({ "household": UK, "scenario": scenario, "method": "deterministic" });
+        let projected = call(shell.session(), retirecraft_ops::project::NAME, args)?;
+        let warnings = projected["warnings"].as_array().ok_or("the projection's warnings")?;
+        let unknown =
+            |w: &&serde_json::Value| w["code"] == "unknown_reference" || w["data"]["code"] == "unknown_reference";
+        let found: Vec<_> = warnings.iter().filter(unknown).collect();
+        assert!(found.is_empty(), "starting with {id}, every reference is found: {found:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_date_set_to_an_event_the_scenario_switches_off_is_named_and_said_but_not_offered() -> Got<()> {
+    let (_dir, mut shell, income) = with_a_switched_off_event(true)?;
+    let name = screen(&mut shell).streams().into_iter().find(|s| s.id == income).map(|s| s.name.clone());
+    let name = name.ok_or("the income")?;
+    let mut screen = IncomeScreen::default();
+    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    let reached = tab_to(&mut window, &name);
+    assert!(focused_name(&window).starts_with(&name), "Tab reaches it: {reached:?}");
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    let reached = tab_to(&mut window, "Starts");
+    assert!(focused_name(&window).starts_with("Starts"), "Tab reaches its start: {reached:?}");
+    let tree = window.tree();
+    let value = tree.value_of(tree.focused_key()).map(str::to_owned).unwrap_or_default();
+    assert!(value.contains("Long trip"), "the date is shown in words, naming the event: {value:?}");
+    // What the projection says of it is shown with the income.
+    let texts = shown_text(&window);
+    let said = |part: &str| texts.iter().any(|t| t.contains(part));
+    assert!(said(&format!("{name}: no date within the plan")), "the income is said to have no date: {texts:?}");
+    assert!(said("could not be worked out"), "and why: {texts:?}");
+
+    // The open list draws only the rows in view: its keys step through them all, and Escape closes it unchanged.
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    window.key(Key::Home, Modifiers::NONE).idle(2);
+    let mut options = std::collections::BTreeSet::new();
+    for _ in 0..80 {
+        let tree = window.tree();
+        options.extend(
+            tree.with_role(Role::Node(AccessRole::ListBoxOption))
+                .into_iter()
+                .map(|k| tree.name_of(k).unwrap_or_default().to_owned()),
+        );
+        if options.iter().any(|o| o.contains("The end of the plan")) {
+            break;
+        }
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(1);
+    }
+    assert!(options.iter().any(|o| o.contains("Move abroad")), "an event on in the scenario is offered: {options:?}");
+    let switched_off = |o: &&String| o.starts_with("Months from") && o.contains("Long trip");
+    assert!(!options.iter().any(|o| switched_off(&o)), "the switched-off one is not: {options:?}");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(options.iter().any(|o| o.contains("The end of the plan")), "every row was reached: {options:?}");
+    Ok(())
+}
+
+#[test]
+fn a_detached_copy_of_a_shared_event_is_offered_once_under_its_own_name() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let scenario = shell.scenario().ok_or("a scenario")?.to_owned();
+    let added = shell.command(
+        events::ADD_EVENT,
+        json!({ "household": UK, "scope": "household", "event": shared_event("trip", "Long trip") }),
+    );
+    assert!(added.is_ok(), "{added:?}");
+    // The copy takes the shared event's id, and the scenario switches the shared one off (§5.9).
+    let detached =
+        shell.command(events::DETACH_EVENT, json!({ "household": UK, "scenario": scenario, "event": "trip" }));
+    assert!(detached.is_ok(), "{detached:?}");
+    let mut copy = shared_event("trip", "Long trip, here");
+    copy["start"] = json!({ "Date": { "year": 2031, "month": 1 } });
+    let renamed = shell.command(
+        events::UPDATE_EVENT,
+        json!({ "household": UK, "scope": "scenario", "scenario": scenario, "event": copy }),
+    );
+    assert!(renamed.is_ok(), "{renamed:?}");
+    let model = screen(&mut shell);
+    let trips: Vec<&(String, String)> = model.events().iter().filter(|(id, _)| id == "trip").collect();
+    assert_eq!(trips.len(), 1, "the id is offered once: {trips:?}");
+    assert!(trips.iter().all(|(_, name)| name == "Long trip, here"), "as the copy the plan holds: {trips:?}");
+    Ok(())
+}

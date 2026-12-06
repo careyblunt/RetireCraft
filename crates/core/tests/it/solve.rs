@@ -17,6 +17,7 @@ use retirecraft_core::drawdown::phased::{PhasedDrawdown, first_month_where};
 use retirecraft_core::drawdown::{DrawdownStrategy, ProportionalDrawdown};
 use retirecraft_core::model::account::Role;
 use retirecraft_core::model::drawdown::{DrawdownPhase, PhaseRule, PhaseStart, StackEntry, StackSource};
+use retirecraft_core::model::policy::AnnuityEvent;
 use retirecraft_core::model::stream::StreamBoundary;
 use retirecraft_core::solve::{
     DrawAccount, Settlement, TargetOverrun, TaxBracket, Withdrawal, bracket_tax, solve, solve_from,
@@ -305,10 +306,12 @@ impl Rules for Probe {
         &self,
         ctx: &PeriodCtx,
         from: &AccountView,
+        annuity: &AnnuityEvent,
+        when: YearMonth,
         amount: f64,
         tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {
-        self.flat.annuity_purchase(ctx, from, amount, tax_free_first)
+        self.flat.annuity_purchase(ctx, from, annuity, when, amount, tax_free_first)
     }
 
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts {

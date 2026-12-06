@@ -30,6 +30,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use retirecraft_core::model::account::{EmployerRule, Role, StepUp};
+use retirecraft_core::model::policy::AnnuityEvent;
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackData,
@@ -1995,6 +1996,8 @@ impl Rules for UsRules {
         &self,
         _ctx: &PeriodCtx,
         from: &AccountView,
+        _annuity: &AnnuityEvent,
+        _when: YearMonth,
         amount: f64,
         _tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {

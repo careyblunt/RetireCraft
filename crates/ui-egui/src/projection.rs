@@ -16,18 +16,16 @@ use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
-use crate::screens::fields::{holds, settled_by};
+use crate::screens::fields::{Buffers, Number, NumberInput, Typed, holds, number_field_at, settled_by};
 use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
-use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
-use craft::ui::text::NumberField;
 use retirecraft_ops::project::{
     Args, ConditionOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, FiguresOut, LaterYears, Method, Output, PeriodOut,
     RunControl, TaxYear, TextOut,
@@ -147,13 +145,13 @@ pub struct ProjectionScreen {
     scenario: String,
     /// The pack values edited and not saved, by field name.
     draft: Map<String, Value>,
-    /// What each number field holds as shown (a rate as a percentage), kept between frames: a field writes what is
-    /// typed as it is typed, and the projection runs again when the edit commits.
-    inputs: BTreeMap<String, Option<f64>>,
+    /// What each field holds as typed, kept between frames under the field's name, with why a typed value was refused:
+    /// the shared fields' buffers, so the form's fields take and refuse values as every other form's do (#327).
+    inputs: Buffers,
     /// The fields whose committed edits went into a run that has not landed yet, with what each showed when it was
     /// committed. When a run lands, a field that still shows that is reset to the value the run used; one typed in
     /// since keeps what it holds.
-    sent: BTreeMap<String, Option<f64>>,
+    sent: BTreeMap<String, Typed>,
     /// The Monte Carlo paths a run asks for; the operation's default unless set.
     paths: Option<u32>,
     /// The last result that ran.
@@ -215,7 +213,7 @@ impl ProjectionScreen {
             household,
             scenario,
             draft: Map::new(),
-            inputs: BTreeMap::new(),
+            inputs: Buffers::default(),
             sent: BTreeMap::new(),
             paths: None,
             output: None,
@@ -325,7 +323,7 @@ impl ProjectionScreen {
     /// form would, for the shell to take ([`ProjectionScreen::take_commits`]), and runs again when the shell says so.
     pub fn set_field(&mut self, name: &str, value: Value) {
         // The field shows the value set, not what it held before.
-        self.inputs.remove(name);
+        self.inputs.forget(name);
         if self.hosted {
             let mut changes = Map::new();
             changes.insert(name.to_owned(), value);
@@ -340,7 +338,7 @@ impl ProjectionScreen {
     /// one refused.
     pub fn refused(&mut self) {
         for (name, _) in std::mem::take(&mut self.sent) {
-            self.inputs.remove(&name);
+            self.inputs.forget(&name);
         }
     }
 
@@ -464,8 +462,8 @@ impl ProjectionScreen {
         self.failure = None;
         // The fields whose edits ran show the values the result ran with; one still being typed in is kept.
         for (name, at_commit) in std::mem::take(&mut self.sent) {
-            if self.inputs.get(&name) == Some(&at_commit) {
-                self.inputs.remove(&name);
+            if self.inputs.typed(&name) == at_commit {
+                self.inputs.forget(&name);
             }
         }
     }
@@ -550,13 +548,11 @@ impl ProjectionScreen {
         }
         let mut changes = Map::new();
         for (name, value) in edits {
-            if value.is_null() {
-                // An emptied field shows what the run gives it, not what was typed in it before.
-                self.inputs.remove(&name);
-            }
+            // An emptied field keeps what it holds, empty, until the run lands; then it shows what the run used. Forgot
+            // now, it would fill again from the result still shown, and keep the old value after the run (#327).
             changes.insert(name.clone(), value);
-            let shown = self.inputs.get(&name).copied().flatten();
-            self.sent.insert(name, shown);
+            let typed = self.inputs.typed(&name);
+            self.sent.insert(name, typed);
         }
         if self.hosted {
             // One command for the pass's edits: the shell sends it on, and the run that follows lands the values.
@@ -668,7 +664,7 @@ fn form(
     ui: &mut Ui,
     output: &Output,
     draft: &Map<String, Value>,
-    inputs: &mut BTreeMap<String, Option<f64>>,
+    inputs: &mut Buffers,
     edits: &mut Vec<(String, Value)>,
 ) {
     if output.scenario_fields.is_empty() {
@@ -678,47 +674,52 @@ fn form(
     let values = values(output, draft);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for field in output.scenario_fields.iter().filter(|f| shown(f, &values)) {
-            field_control(ui, field, current(&field.name, output, draft), inputs, edits);
+            field_control(ui, field, current(&field.name, output, draft), &output.currency, inputs, edits);
         }
     });
 }
 
+/// The control of one pack field. A number is drawn by the shared fields ([`number_field_at`]), so a value outside the
+/// field's range, a fraction in a whole-number field and an emptied field that needs a value are refused as every form
+/// refuses them: said beside the field and announced, with nothing committed (C9, #327).
 fn field_control(
     ui: &mut Ui,
     field: &FieldOut,
     value: Option<&Value>,
-    inputs: &mut BTreeMap<String, Option<f64>>,
+    currency: &str,
+    inputs: &mut Buffers,
     edits: &mut Vec<(String, Value)>,
 ) {
     let label = tr_text(&field.label);
     let number = value.and_then(Value::as_f64);
+    let unit = field.unit.as_deref().map(tr_text);
+    let kind = match field.kind.as_str() {
+        "rate" => Some(Number::Percent),
+        "money" => Some(Number::Money(currency)),
+        "integer" => Some(Number::Whole(unit.as_deref())),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        // A rate with no range of its own takes a share from none to all of it, as it always has on this screen.
+        let (min, max) = match kind {
+            Number::Percent => (field.min.or(Some(0.0)), field.max.or(Some(1.0))),
+            _ => (field.min, field.max),
+        };
+        let mut input = NumberInput::new(&label, &field.name, number, kind).range(min, max);
+        if field.required {
+            input = input.required();
+        }
+        if let (Some(v), _) = number_field_at(ui, inputs, input) {
+            let v = match (v, kind) {
+                (None, _) => Value::Null,
+                (Some(v), Number::Whole(_)) => json!(v.round() as i64),
+                (Some(v), _) => json!(v),
+            };
+            edits.push((field.name.clone(), v));
+        }
+        return;
+    }
     match field.kind.as_str() {
-        "rate" => {
-            // A rate is kept as a share and shown as a percentage.
-            let shown = inputs.entry(field.name.clone()).or_insert_with(|| number.map(|v| v * 100.0));
-            let range = field.min.unwrap_or(0.0) * 100.0..=field.max.unwrap_or(1.0) * 100.0;
-            let out = Field::new(label.clone()).show(ui, |ui, _| {
-                NumberField::new(label.clone(), Bind::bound(&mut *shown)).range(range.clone()).unit("%").show(ui)
-            });
-            if let Some(Some(Some(v))) = out.inner.map(|o| o.edit.events.committed().copied()) {
-                edits.push((field.name.clone(), json!(v / 100.0)));
-            }
-        }
-        "money" | "integer" => {
-            let shown = inputs.entry(field.name.clone()).or_insert(number);
-            let whole = field.kind == "integer";
-            let range = field.min.unwrap_or(f64::MIN)..=field.max.unwrap_or(f64::MAX);
-            let out = Field::new(label.clone()).show(ui, |ui, _| {
-                NumberField::new(label.clone(), Bind::bound(&mut *shown))
-                    .range(range.clone())
-                    .whole_only(whole)
-                    .show(ui)
-            });
-            if let Some(Some(Some(v))) = out.inner.map(|o| o.edit.events.committed().copied()) {
-                let value = if whole { json!(v.round() as i64) } else { json!(v) };
-                edits.push((field.name.clone(), value));
-            }
-        }
         "bool" => {
             let mut on = value.and_then(Value::as_bool).unwrap_or(false);
             let out = Checkbox::new(Bind::bound(&mut on)).label(label).show(ui);
@@ -825,8 +826,15 @@ pub fn figures_and_disclaimer(ui: &mut Ui, figures: &FiguresOut, disclaimer: &Te
 #[cfg(test)]
 mod tests {
     use super::ProjectionScreen;
+    use crate::i18n::set_lang;
+    use craft::egui::{Key, Modifiers, vec2};
+    use craft::ui::runtime::frame::take_output;
+    use craft::ui::testing::Fixture;
+    use retirecraft_ops::project::FieldOut;
     use retirecraft_ops::project::MAX_PATHS;
     use retirecraft_ops::{Session, sample};
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
@@ -852,5 +860,59 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(Arc::strong_count(&control), 1, "the run's thread ends once cancelled");
+    }
+
+    /// A money or whole-number choice typed outside its range, or a fraction in a whole-number one, and left with Tab is
+    /// refused as every other form refuses it: nothing is committed or run, and the field says why beside it and
+    /// announces it, once (C9, #327). No pack has such a scenario choice yet, so the test gives the result one; the
+    /// private result is reached here for that.
+    #[test]
+    fn a_money_or_whole_number_choice_out_of_its_range_is_refused_said_and_announced_once() {
+        set_lang(craft::i18n::Lang::EN);
+        for (kind, label, max, typed, said_word) in [
+            ("money", "Yearly gift", 100.0, "150", "outside what Yearly gift takes"),
+            ("integer", "Age it stops", 120.0, "130", "outside what Age it stops takes"),
+            ("integer", "Age it stops", 120.0, "70.5", "Age it stops takes whole numbers only"),
+        ] {
+            let session = Session::without_store();
+            session.hold(sample::household().unwrap()).unwrap();
+            let mut screen = ProjectionScreen::new(session, sample::ID, sample::SCENARIO);
+            screen.set_paths(40);
+            screen.wait();
+            let field = FieldOut {
+                name: "choice".to_owned(),
+                label: label.to_owned(),
+                kind: kind.to_owned(),
+                min: Some(0.0),
+                max: Some(max),
+                required: false,
+                choices: Vec::new(),
+                fields: Vec::new(),
+                shown_when: None,
+                help: None,
+                unit: None,
+            };
+            screen.output.as_mut().unwrap().scenario_fields.push(field);
+            let screen = Rc::new(RefCell::new(screen));
+            let shown = screen.clone();
+            let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+            window.window(vec2(1000.0, 1400.0)).idle(4);
+            let field = window.by_label(label).unwrap();
+            window.click(&field);
+            window.key(Key::A, Modifiers::COMMAND).type_text(typed);
+            take_output(window.ctx());
+            window.key(Key::Tab, Modifiers::NONE);
+            let mut said = take_output(window.ctx()).announcements;
+            for _ in 0..6 {
+                window.frame(vec![]);
+                said.extend(take_output(window.ctx()).announcements);
+            }
+            let screen = screen.borrow();
+            assert!(!screen.running() && screen.draft.is_empty(), "{typed} in {kind}: nothing is committed or run");
+            let refused: Vec<&String> = said.iter().filter(|s| s.contains(said_word)).collect();
+            assert_eq!(refused.len(), 1, "{typed} in {kind}: the refusal is announced, once: {said:?}");
+            let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+            assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
+        }
     }
 }

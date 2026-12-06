@@ -174,12 +174,7 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
             let crystallised = number(&a.account.pack, "crystallised").unwrap_or(0.0).max(0.0);
             let drawdown_share =
                 if balance > 0.0 && balance.is_finite() { (crystallised / balance).clamp(0.0, 1.0) } else { 0.0 };
-            // uk.md §3.6, §3.7: an annuity that can fall beyond what SI 2006/568 reg 2 allows
-            // triggers the MPAA.
-            let fall = annuity_fall(a);
-            let annuity_triggers_mpaa =
-                plan.annuities.iter().any(|e| e.from == a.account.id && pensions::triggers_mpaa(e.escalation, fall));
-            (a.account.id.clone(), PensionAccount { method, drawdown_share, annuity_triggers_mpaa })
+            (a.account.id.clone(), PensionAccount { method, drawdown_share, annuity_fall: annuity_fall(a) })
         })
         .collect()
 }
@@ -498,21 +493,13 @@ impl UkPack {
         {
             out.push(warning("uk.scottish_property_rates_unsettled", None, json!({ "from_tax_year": from })));
         }
-        // uk.md §3.6: the purchase hook is not told which annuity it prices, so an account that funds
-        // several, some of which trigger the MPAA, treats every purchase from it as triggering it.
-        // A price-linked annuity whose fall isn't entered is taken to trigger it (AGENTS.md rule 15),
-        // and the pack says so.
+        // uk.md §3.6: a price-linked annuity whose fall isn't entered is taken to trigger the MPAA
+        // (AGENTS.md rule 15), and the pack says so.
         for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
             let fall = annuity_fall(a);
-            let bought: Vec<_> = plan.annuities.iter().filter(|e| e.from == a.account.id).collect();
-            let from: Vec<bool> = bought.iter().map(|e| pensions::triggers_mpaa(e.escalation, fall)).collect();
-            if from.contains(&true) && from.contains(&false) {
-                out.push(Warning {
-                    account: Some(a.account.id.clone()),
-                    ..warning("uk.annuity_mpaa_assumed", Some(a.account.owner.clone()), json!({}))
-                });
-            }
-            if fall.is_none() && bought.iter().any(|e| e.escalation == Escalation::Inflation) {
+            let price_linked =
+                plan.annuities.iter().any(|e| e.from == a.account.id && e.escalation == Escalation::Inflation);
+            if fall.is_none() && price_linked {
                 out.push(Warning {
                     account: Some(a.account.id.clone()),
                     ..warning("uk.annuity_fall_not_entered", Some(a.account.owner.clone()), json!({}))

@@ -2,7 +2,9 @@
 //! and what the pack offers.
 
 use retirecraft_core::model::account::Role;
+use retirecraft_core::model::policy::{AnnuityAmount, AnnuityEvent, Escalation};
 use retirecraft_core::model::price_level::PriceLevel;
+use retirecraft_core::model::stream::StreamBoundary;
 use retirecraft_core::{
     Access, AccountView, Character, ContributionRequest, Jurisdiction, PackData, PropertySale, PropertyUse,
     TargetScope, YearMonth,
@@ -191,7 +193,18 @@ fn every_other_pair_and_a_bad_amount_is_refused_with_a_coded_issue() {
     for bad in [-1.0, f64::NAN, f64::INFINITY] {
         assert!(rules.characterise_conversion(&c, &p, &w, bad).is_err());
     }
-    assert!(rules.annuity_purchase(&c, &p, 10.0, false).is_err());
+    let when = YearMonth { year: 2026, month: 6 };
+    let annuity = AnnuityEvent {
+        from: p.id.to_owned(),
+        when: StreamBoundary::Date(when),
+        amount: AnnuityAmount::Fixed(10.0),
+        tax_free_first: false,
+        rate: 0.05,
+        escalation: Escalation::Level,
+        survivor: None,
+        guarantee_years: None,
+    };
+    assert!(rules.annuity_purchase(&c, &p, &annuity, when, 10.0, false).is_err());
 }
 
 #[test]

@@ -623,29 +623,51 @@ pub(crate) fn rules_buying_from(
     a.person.pack = PackData(facts);
     let mut p: Plan = plan(Some("eng"), vec![a]);
     p.accounts = vec![dc];
-    p.annuities = vec![AnnuityEvent {
+    p.annuities = vec![annuity(escalation, ym(2026, 6))];
+    uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02))
+}
+
+/// An annuity bought from "dc" in `when` with all of the pot, tax-free cash first.
+pub(crate) fn annuity(escalation: Escalation, when: YearMonth) -> AnnuityEvent {
+    AnnuityEvent {
         from: "dc".to_owned(),
-        when: retirecraft_core::model::stream::StreamBoundary::Date(ym(2026, 6)),
+        when: retirecraft_core::model::stream::StreamBoundary::Date(when),
         amount: AnnuityAmount::Share(1.0),
         tax_free_first: true,
         rate: 0.06,
         escalation,
         survivor: None,
         guarantee_years: None,
-    }];
-    uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02))
+    }
 }
 
-/// Buys with `amount` from the pot in tax year 2026 and applies the effects, as the core does.
+/// Buys an annuity with this escalation with `amount` from the pot in June 2026, in tax year 2026,
+/// and applies the effects, as the core does.
 pub(crate) fn buy(
     r: &dyn Rules,
     state: &mut PackState,
     pot: &View,
+    escalation: Escalation,
+    amount: f64,
+    tax_free_first: bool,
+) -> Result<AnnuityFunding, Issue> {
+    buy_in(r, state, pot, escalation, ym(2026, 6), amount, tax_free_first)
+}
+
+/// As [`buy`], bought in `when`, in the tax year that month falls in (April to March).
+fn buy_in(
+    r: &dyn Rules,
+    state: &mut PackState,
+    pot: &View,
+    escalation: Escalation,
+    when: YearMonth,
     amount: f64,
     tax_free_first: bool,
 ) -> Result<AnnuityFunding, Issue> {
     let alive = vec!["a".to_owned()];
-    let funding = r.annuity_purchase(&ctx(2026, &alive, state), &pot.view(), amount, tax_free_first)?;
+    let year = if when.month >= 4 { when.year } else { when.year - 1 };
+    let event = annuity(escalation, when);
+    let funding = r.annuity_purchase(&ctx(year, &alive, state), &pot.view(), &event, when, amount, tax_free_first)?;
     r.apply(state, &funding.effects);
     Ok(funding)
 }
@@ -662,7 +684,7 @@ fn a_purchase_takes_a_quarter_tax_free_and_the_rest_buys_taxable_income() {
     let r = rules_buying(json!({}), Escalation::Level, json!({})).unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
-    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    let funding = buy(r.as_ref(), &mut state, &pot, Escalation::Level, 100_000.0, true).unwrap();
     close(funding.tax_free_cash, 25_000.0);
     close(funding.premium, 75_000.0);
     close(funding.premium / 3.0, funding.tax_free_cash);
@@ -677,7 +699,7 @@ fn a_purchase_without_tax_free_first_takes_no_cash() {
     let r = rules_buying(json!({}), Escalation::Level, json!({})).unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
-    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, false).unwrap();
+    let funding = buy(r.as_ref(), &mut state, &pot, Escalation::Level, 100_000.0, false).unwrap();
     close(funding.tax_free_cash, 0.0);
     close(funding.premium, 100_000.0);
     close(lsa_left(r.as_ref(), &state).unwrap(), 268_275.0);
@@ -695,7 +717,7 @@ fn a_short_lump_sum_allowance_leaves_less_tax_free() {
     .unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
-    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    let funding = buy(r.as_ref(), &mut state, &pot, Escalation::Level, 100_000.0, true).unwrap();
     close(funding.tax_free_cash, 18_275.0);
     close(funding.premium, 81_725.0);
     close(lsa_left(r.as_ref(), &state).unwrap(), 0.0);
@@ -709,14 +731,16 @@ fn money_already_in_drawdown_buys_with_no_tax_free_cash() {
     let r = rules_buying(json!({}), Escalation::Level, facts.clone()).unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
-    let funding = buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    let funding = buy(r.as_ref(), &mut state, &pot, Escalation::Level, 100_000.0, true).unwrap();
     close(funding.tax_free_cash, 15_000.0);
     close(funding.premium, 85_000.0);
     // The whole pot in drawdown: none.
     let all = json!({ "crystallised": 100_000.0 });
     let r = rules_buying(json!({}), Escalation::Level, all.clone()).unwrap();
     let mut state = r.initial_state();
-    let funding = buy(r.as_ref(), &mut state, &View::new("dc", "uk.sipp", 100_000.0, all), 100_000.0, true).unwrap();
+    let funding =
+        buy(r.as_ref(), &mut state, &View::new("dc", "uk.sipp", 100_000.0, all), Escalation::Level, 100_000.0, true)
+            .unwrap();
     close(funding.tax_free_cash, 0.0);
     close(funding.premium, 100_000.0);
 }
@@ -737,7 +761,7 @@ fn only_an_annuity_that_can_fall_triggers_the_mpaa_and_a_later_contribution_over
         let r = rules_buying(json!({}), escalation, json!({})).unwrap();
         let mut state = r.initial_state();
         let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
-        buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+        buy(r.as_ref(), &mut state, &pot, escalation, 100_000.0, true).unwrap();
         assert_eq!(uk(&state).unwrap().mpaa_triggered.contains_key("a"), triggers, "{escalation:?}");
         let result = contribute(r.as_ref(), &mut state, 2027, &pot, 50_000.0, 12_000.0, 0.0);
         close(result.to_pot, 12_000.0);
@@ -748,6 +772,78 @@ fn only_an_annuity_that_can_fall_triggers_the_mpaa_and_a_later_contribution_over
             assert!(result.warnings.is_empty(), "{escalation:?}");
         }
     }
+}
+
+/// Rules for "a" with one SIPP "dc" funding a level annuity bought in June 2026 and one that falls
+/// 2% a year bought in October 2026.
+fn rules_buying_level_and_falling() -> Result<Box<dyn Rules>, Vec<Issue>> {
+    let uk = UkPack::new();
+    let mut p: Plan = plan(Some("eng"), vec![person("a", retired())]);
+    p.accounts = vec![pension("dc", "uk.sipp", json!({}), "drawdown")];
+    p.annuities = vec![annuity(Escalation::Level, ym(2026, 6)), annuity(Escalation::Fixed(-0.02), ym(2026, 10))];
+    uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02))
+}
+
+#[test]
+fn of_two_annuities_from_one_pension_only_the_one_that_can_fall_triggers_the_mpaa_from_its_first_payment() {
+    // §3.6 [S56 item 5; S55 item 6]: a level annuity cannot decrease, so buying it is no flexible
+    // access; one that falls 2% a year can, and triggers the MPAA immediately before its first
+    // payment, which is the month after purchase (docs/07 §7.11 step 3): bought in October 2026,
+    // first paid in November 2026. Each purchase is judged on its own annuity, not the pension's
+    // other purchases (#129).
+    let r = rules_buying_level_and_falling().unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    buy_in(r.as_ref(), &mut state, &pot, Escalation::Level, ym(2026, 6), 50_000.0, true).unwrap();
+    assert!(!uk_state_triggered(&state), "the level annuity does not trigger");
+    let rest = View::new("dc", "uk.sipp", 50_000.0, json!({}));
+    buy_in(r.as_ref(), &mut state, &rest, Escalation::Fixed(-0.02), ym(2026, 10), 50_000.0, true).unwrap();
+    let purchase = ym(2026, 10);
+    assert_eq!(uk(&state).unwrap().mpaa_triggered.get("a"), Some(&purchase.add_months(1)));
+}
+
+#[test]
+fn an_annuity_bought_in_the_last_month_of_a_tax_year_triggers_the_mpaa_from_the_next() {
+    // §3.6, §3.7 [S54; S55 item 6]: bought in March 2027, the last month of 2026/27, the annuity
+    // that can fall is first paid in April 2027 (docs/07 §7.11 step 3), so the MPAA applies from
+    // 2027/28 and every later year, not from 2026/27: the user is told it started in 2027/28.
+    // £30,000 of inputs in 2026/27 meets only the annual allowance of £60,000 (§15.2); the same in
+    // 2027/28 is far over £10,000.
+    let r = rules_buying_level_and_falling().unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    buy_in(r.as_ref(), &mut state, &pot, Escalation::Fixed(-0.02), ym(2027, 3), 100_000.0, true).unwrap();
+    let trigger = uk(&state).unwrap().mpaa_triggered.get("a").copied().unwrap();
+    assert!(trigger >= ym(2027, 4), "{trigger:?} is in 2026/27");
+    let fresh = View::new("dc", "uk.sipp", 0.0, json!({}));
+    let purchase_year = contribute(r.as_ref(), &mut state, 2026, &fresh, 100_000.0, 30_000.0, 0.0);
+    assert!(!codes(&purchase_year.warnings).contains(&"uk.mpaa_exceeded"));
+    let alive = vec!["a".to_owned()];
+    let earned = income(&[(Character::Earnings, 100_000.0)]);
+    let end = r.end_period(&ctx(2026, &alive, &state), &[fresh.view()], &earned);
+    assert!(!codes(&end.warnings).contains(&"uk.mpaa_exceeded"), "{:?}", codes(&end.warnings));
+    assert!(!codes(&end.warnings).contains(&"uk.mpaa_triggered"), "told in 2026/27: {:?}", codes(&end.warnings));
+    let next_year = contribute(r.as_ref(), &mut state, 2027, &fresh, 100_000.0, 30_000.0, 0.0);
+    assert!(codes(&next_year.warnings).contains(&"uk.mpaa_exceeded"));
+    let next_end = r.end_period(&ctx(2027, &alive, &state), &[fresh.view()], &earned);
+    assert!(codes(&next_end.warnings).contains(&"uk.mpaa_triggered"), "{:?}", codes(&next_end.warnings));
+}
+
+#[test]
+fn in_the_year_an_annuity_triggers_the_mpaa_only_inputs_after_its_first_payment_count() {
+    // §3.7, §15.3 [S54]: bought in September 2026 and first paid in October 2026 (docs/07 §7.11
+    // step 3), so of inputs accruing evenly April 2026 to March 2027 at most the six months from
+    // October count. £18,000 counts at most £18,000 × 6/12 = £9,000, within £10,000; £30,000 counts
+    // at least the five months from November, £30,000 × 5/12 = £12,500, over it.
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let fresh = View::new("dc", "uk.sipp", 0.0, json!({}));
+    let r = rules_buying_level_and_falling().unwrap();
+    let mut bought = r.initial_state();
+    buy_in(r.as_ref(), &mut bought, &pot, Escalation::Fixed(-0.02), ym(2026, 9), 100_000.0, true).unwrap();
+    let within = contribute(r.as_ref(), &mut bought.clone(), 2026, &fresh, 100_000.0, 18_000.0, 0.0);
+    assert!(!codes(&within.warnings).contains(&"uk.mpaa_exceeded"), "{:?}", within.warnings);
+    let over = contribute(r.as_ref(), &mut bought, 2026, &fresh, 100_000.0, 30_000.0, 0.0);
+    assert!(codes(&over.warnings).contains(&"uk.mpaa_exceeded"));
 }
 
 #[test]
@@ -761,7 +857,7 @@ fn the_tax_free_cash_of_a_purchase_never_exceeds_the_allowances_left_or_the_amou
                 let mut state = r.initial_state();
                 let before = lsa_left(r.as_ref(), &state).unwrap();
                 let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
-                let funding = buy(r.as_ref(), &mut state, &pot, amount, tax_free_first).unwrap();
+                let funding = buy(r.as_ref(), &mut state, &pot, Escalation::Level, amount, tax_free_first).unwrap();
                 assert!(funding.tax_free_cash <= before + TOLERANCE, "{used} {amount}");
                 assert!(funding.tax_free_cash <= amount / 4.0 + TOLERANCE, "{used} {amount}");
                 assert!(funding.premium >= 0.0);
@@ -780,21 +876,13 @@ fn a_purchase_before_the_minimum_pension_age_is_refused_and_nothing_is_bought() 
     let uk = UkPack::new();
     let mut p: Plan = plan(Some("eng"), vec![person("a", date(1975, 5, 15))]);
     p.accounts = vec![pension("dc", "uk.sipp", json!({}), "drawdown")];
-    p.annuities = vec![AnnuityEvent {
-        from: "dc".to_owned(),
-        when: retirecraft_core::model::stream::StreamBoundary::Date(ym(2027, 4)),
-        amount: AnnuityAmount::Share(1.0),
-        tax_free_first: true,
-        rate: 0.06,
-        escalation: Escalation::Level,
-        survivor: None,
-        guarantee_years: None,
-    }];
+    let event = annuity(Escalation::Level, ym(2027, 4));
+    p.annuities = vec![event.clone()];
     let r = uk.prepare(&p, &figures(&uk), &PriceLevel::Constant(0.02)).unwrap();
     let state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
     let alive = vec!["a".to_owned()];
-    let refused = r.annuity_purchase(&ctx(2027, &alive, &state), &pot.view(), 100_000.0, true);
+    let refused = r.annuity_purchase(&ctx(2027, &alive, &state), &pot.view(), &event, ym(2027, 4), 100_000.0, true);
     assert_eq!(refused.err().map(|i| i.code), Some("uk.annuity_before_minimum_pension_age".to_owned()));
     close(lsa_left(r.as_ref(), &state).unwrap(), 268_275.0);
     assert!(!uk_state_triggered(&state));
@@ -815,7 +903,7 @@ fn buying_with_the_whole_pot_leaves_nothing_in_drawdown_for_later_use() {
     let r = rules_buying(json!({}), Escalation::Level, facts.clone()).unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
-    buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+    buy(r.as_ref(), &mut state, &pot, Escalation::Level, 100_000.0, true).unwrap();
     close(uk(&state).unwrap().drawdown_share.get("dc").copied().unwrap(), 0.0);
     let later = View::new("dc", "uk.sipp", 50_000.0, json!({}));
     let parts = withdraw(r.as_ref(), &mut state, 2027, &later, 10_000.0);
@@ -836,9 +924,10 @@ fn before_the_minimum_pension_age_only_funds_already_in_drawdown_can_buy() {
     let pot = View::new("dc", "uk.sipp", 100_000.0, facts);
     let alive = vec!["a".to_owned()];
     let c = ctx(2028, &alive, &state);
-    let refused = r.annuity_purchase(&c, &pot.view(), 100_000.0, true);
+    let event = annuity(Escalation::Level, ym(2028, 6));
+    let refused = r.annuity_purchase(&c, &pot.view(), &event, ym(2028, 6), 100_000.0, true);
     assert_eq!(refused.err().map(|i| i.code), Some("uk.annuity_before_minimum_pension_age".to_owned()));
-    let bought = r.annuity_purchase(&c, &pot.view(), 40_000.0, true).unwrap();
+    let bought = r.annuity_purchase(&c, &pot.view(), &event, ym(2028, 6), 40_000.0, true).unwrap();
     close(bought.tax_free_cash, 0.0);
     close(bought.premium, 40_000.0);
 }
