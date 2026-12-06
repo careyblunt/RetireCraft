@@ -557,10 +557,8 @@ impl ProjectionScreen {
         }
         let mut changes = Map::new();
         for (name, value) in edits {
-            if value.is_null() {
-                // An emptied field shows what the run gives it, not what was typed in it before.
-                self.inputs.forget(&name);
-            }
+            // An emptied field keeps what it holds, empty, until the run lands; then it shows what the run used. Forgot
+            // now, it would fill again from the result still shown, and keep the old value after the run (#327).
             changes.insert(name.clone(), value);
             let typed = self.inputs.typed(&name);
             self.sent.insert(name, typed);
