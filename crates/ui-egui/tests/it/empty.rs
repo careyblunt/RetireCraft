@@ -28,6 +28,11 @@ const ID: &str = "empty";
 /// The assumptions are copied from the sample `uk-scotland-single` (`fixtures/households/uk-scotland-single.yaml`) for
 /// now: #391 decides the defaults a new scenario gets (docs/07 §19 q12).
 pub fn empty_household() -> std::io::Result<(tempfile::TempDir, ShellModel)> {
+    empty_household_with(json!(0.025))
+}
+
+/// [`empty_household`] with `inflation` as its scenario's inflation: `null` when it is not entered.
+fn empty_household_with(inflation: Value) -> std::io::Result<(tempfile::TempDir, ShellModel)> {
     set_lang(craft::i18n::Lang::EN);
     let dir = tempfile::tempdir()?;
     let root = dir.path().to_path_buf();
@@ -59,7 +64,7 @@ pub fn empty_household() -> std::io::Result<(tempfile::TempDir, ShellModel)> {
             "events": [],
             "event_overrides": {},
             "assumptions": {
-                "inflation": 0.025,
+                "inflation": inflation,
                 "returns": {"very_aggressive": 0.08, "aggressive": 0.07, "moderate": 0.055, "conservative": 0.04, "very_conservative": 0.03},
                 "volatility": {"very_aggressive": 0.2, "aggressive": 0.16, "moderate": 0.11, "conservative": 0.07, "very_conservative": 0.04},
                 "shape": "LogNormal",
@@ -378,4 +383,25 @@ fn compared(edit: impl FnOnce(&mut ShellModel)) -> std::io::Result<(tempfile::Te
         add_expense(model);
         edit(model);
     })
+}
+
+#[test]
+fn a_new_household_with_inflation_not_entered_says_what_the_plan_needs_not_that_it_cannot_run() {
+    // What the plan needs comes first: with nothing to project, no run is started, so none is refused.
+    let refused = ["can't run until", "can't be run until"];
+    for view in [View::Overview, View::Uncertainty, View::CashFlow, View::Withdrawals, View::Spending] {
+        let (_dir, mut model) = empty_household_with(Value::Null).expect("the empty household in a data folder");
+        model.apply(Intent::Show(view));
+        let shell = Rc::new(RefCell::new(Shell::new(model)));
+        let drawn = shell.clone();
+        let mut window = Fixture::new(move |ui| drawn.borrow_mut().show(ui));
+        window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+        settle(&mut window, &shell);
+        let said = names(&window);
+        assert!(says(&window, NEEDS), "{view:?} says what the plan still needs: {said:?}");
+        assert!(
+            !said.iter().any(|name| refused.iter().any(|r| name.contains(r))),
+            "{view:?} says no run was refused: {said:?}"
+        );
+    }
 }

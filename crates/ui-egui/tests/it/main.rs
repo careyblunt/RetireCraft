@@ -18,6 +18,7 @@ mod sentences;
 mod settings;
 mod shell;
 mod spending;
+mod start;
 mod timeline;
 mod uk;
 mod uncertainty;

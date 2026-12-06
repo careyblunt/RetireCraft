@@ -766,6 +766,10 @@ pub enum ScenarioCommand {
         apply: Apply,
     },
     /// Replace a scenario's assumptions (inflation, returns, volatility and the rest).
+    ///
+    /// Inflation, each tier's return and volatility, and the correlation may be `null`: not entered, so a run that
+    /// needs one is refused. Their sources are worked out, not taken: a value that changes becomes the user's own
+    /// (`Entered`), one set to `null` becomes `NotEntered`, and one left as it was keeps its source.
     SetAssumptions {
         #[command(flatten)]
         at: Hh,

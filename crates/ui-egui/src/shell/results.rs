@@ -97,6 +97,35 @@ pub struct SavedRow {
 /// A warning in an ops result: the one shape every result gives (docs/07 §9.2).
 pub use retirecraft_ops::warning::OpWarning;
 
+/// One household of `list_households`, as the session has it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HouseholdItem {
+    /// Its id, which is its file's name without `.yaml`.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Whether it is a copy of a built-in sample.
+    pub sample: bool,
+    /// The id of the pack it plans under.
+    pub pack: String,
+    /// The pack's code of its region, for a pack with regions.
+    #[serde(default)]
+    pub region: Option<String>,
+    /// Whether it has changes in this session that are not saved.
+    pub unsaved: bool,
+}
+
+/// `list_households`: the households of the data folder, in id order, and a `household_unreadable` warning for each
+/// file that does not read, with the file's id and its error's code in `data`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Households {
+    /// The households that read.
+    pub households: Vec<HouseholdItem>,
+    /// One for each file that does not read.
+    #[serde(default)]
+    pub warnings: Vec<OpWarning>,
+}
+
 /// `save`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Saved {

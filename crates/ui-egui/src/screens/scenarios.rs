@@ -438,7 +438,19 @@ impl ScenariosModel {
             .collect();
         let saved_spending = spending_of(saved);
         let spending = if saved_spending > 0.0 { spending_of(shown) / saved_spending } else { 1.0 };
-        let return_shift = shown.assumptions.returns.moderate - saved.assumptions.returns.moderate;
+        // The slider moves every mean entered by the same amount, so the shift is read from the first allocation, in
+        // order, whose mean is entered both as shown and as saved; with none, there is no shift to show.
+        let return_shift = shown
+            .assumptions
+            .returns
+            .in_order()
+            .into_iter()
+            .zip(saved.assumptions.returns.in_order())
+            .find_map(|pair| match pair {
+                (Some(shown), Some(saved)) => Some(shown - saved),
+                _ => None,
+            })
+            .unwrap_or(0.0);
         Some(Sliders { ages, spending, saved_spending, return_shift })
     }
 
@@ -934,10 +946,10 @@ fn assumption_lines(household: &HouseholdData, items: &[Option<&ScenarioItem>], 
         tr("Income from streams each year, in plan-start money").to_owned(),
         each(&|s: &ScenarioItem| amount(income_of(s))),
     ));
-    lines.push(line(tr("Inflation").to_owned(), each(&|s: &ScenarioItem| rate(s.assumptions.inflation))));
+    lines.push(line(tr("Inflation").to_owned(), each(&|s: &ScenarioItem| entered_rate(s.assumptions.inflation))));
     lines.push(line(
         tr("Mean yearly return, moderate allocation").to_owned(),
-        each(&|s: &ScenarioItem| rate(s.assumptions.returns.moderate)),
+        each(&|s: &ScenarioItem| entered_rate(s.assumptions.returns.moderate)),
     ));
     lines.push(line(
         tr("Mean yearly returns of the other allocations").to_owned(),
@@ -945,7 +957,7 @@ fn assumption_lines(household: &HouseholdData, items: &[Option<&ScenarioItem>], 
             let r = s.assumptions.returns;
             [r.very_aggressive, r.aggressive, r.conservative, r.very_conservative]
                 .iter()
-                .map(|v| rate(*v))
+                .map(|v| entered_rate(*v))
                 .collect::<Vec<_>>()
                 .join(", ")
         }),
@@ -960,7 +972,13 @@ fn assumption_lines(household: &HouseholdData, items: &[Option<&ScenarioItem>], 
         .map(|(i, item)| match (item, base) {
             (None, _) => missing(),
             (Some(s), Some(base)) if i > 0 => {
-                let rest = Assumptions { returns: base.returns, inflation: base.inflation, ..s.assumptions.clone() };
+                // Values are compared, not where they came from: the same figure, cited or typed, is the same.
+                let rest = Assumptions {
+                    returns: base.returns,
+                    inflation: base.inflation,
+                    sources: base.sources.clone(),
+                    ..s.assumptions.clone()
+                };
                 if rest == *base { same.clone() } else { trf("differs from {first}", &[("first", first)]) }
             }
             (Some(_), _) => tr("as set").to_owned(),
@@ -1026,4 +1044,9 @@ fn assumption_lines(household: &HouseholdData, items: &[Option<&ScenarioItem>], 
         each(&|s: &ScenarioItem| trn(count(s.event_overrides.len()), "{n} event", "{n} events")),
     ));
     lines
+}
+
+/// A rate, or "Not entered" for an assumption with none (docs/07 §11.8).
+fn entered_rate(value: Option<f64>) -> String {
+    value.map_or_else(|| tr("Not entered").to_owned(), rate)
 }

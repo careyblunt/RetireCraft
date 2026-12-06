@@ -6,7 +6,9 @@
 
 use retirecraft_core::FiguresTimeline;
 use retirecraft_core::model::account::{Account, AccountPolicy, AllocationRef, Observation, ObservationSource, Role};
-use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
+use retirecraft_core::model::assumptions::{
+    AssumptionSources, Assumptions, Correlation, DeterministicRate, ReturnShape, RunKind, StrategyRates,
+};
 use retirecraft_core::model::drawdown::DrawdownPolicy;
 use retirecraft_core::model::household::{DisplayPrefs, JurisRef, PersonPolicy};
 use retirecraft_core::model::person::Person;
@@ -106,15 +108,16 @@ pub fn plan(retirement: YearMonth, life_expectancy_age: u8, balance: f64, alloca
         streams: vec![],
         events: vec![],
         assumptions: Assumptions {
-            inflation: 0.0,
-            returns: StrategyRates::default(),
-            volatility: StrategyRates::default(),
+            inflation: Some(0.0),
+            returns: StrategyRates::default().into(),
+            volatility: StrategyRates::default().into(),
             shape: ReturnShape::LogNormal,
             deterministic_rate: DeterministicRate::Median,
-            correlation: Correlation::Uniform(1.0),
+            correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
             survivor_expense_factor: 1.0,
+            sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Proportional,
         moves: vec![],
@@ -142,13 +145,13 @@ pub fn long_plan() -> Plan {
     let mut plan = plan(ym(2026, 1), 88, 600_000.0, AllocationRef::Aggressive);
     plan.streams.push(expense("essential", 30_000.0, SpendingClass::Essential));
     plan.streams.push(expense("discretionary", 15_000.0, SpendingClass::Discretionary));
-    plan.assumptions.returns = tiers(0.06);
-    plan.assumptions.volatility = tiers(0.15);
+    plan.assumptions.returns = tiers(0.06).into();
+    plan.assumptions.volatility = tiers(0.15).into();
     plan
 }
 
 pub fn stochastic(plan: &Plan, seed: u64) -> StochasticReturns {
-    let a = &plan.assumptions;
+    let a = plan.resolve_assumptions(RunKind::MonteCarlo).expect("every assumption entered");
     StochasticReturns::new(&a.returns, &a.volatility, a.shape, &a.correlation, seed).expect("a valid correlation")
 }
 
@@ -159,7 +162,7 @@ pub fn figures(pack: &dyn Jurisdiction) -> FiguresTimeline {
 }
 
 pub fn prices(plan: &Plan) -> PriceLevel {
-    PriceLevel::Constant(plan.assumptions.inflation)
+    PriceLevel::Constant(plan.assumptions.inflation.expect("inflation entered"))
 }
 
 pub fn prepared(plan: &Plan) -> PreparedRun {

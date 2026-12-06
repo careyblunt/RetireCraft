@@ -31,6 +31,31 @@ fn a_small_household_survives_the_same_sweep() {
     hammer(&HammerConfig::new("retirecraft-store small household", 600), seed.as_bytes(), parse);
 }
 
+/// A version 1 file goes through the migration to version 2 (#401) before it is read, so its damaged copies sweep that
+/// step too, as do the shapes it leaves for the typed reading to refuse.
+#[test]
+fn damaged_version_1_files_never_panic_in_their_migration() {
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("migrations").join("v1.yaml");
+    let seed = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(seed.contains("schema_version: 1"), "the version 1 file did not read");
+    hammer(&HammerConfig::new("retirecraft-store version 1 household", 400), seed.as_bytes(), parse);
+    for odd in [
+        "schema_version: 1
+",
+        "schema_version: 1
+scenarios: 5
+",
+        "schema_version: 1
+scenarios: [5, {assumptions: 3}, {assumptions: {sources: x}}, {assumptions: null}]
+",
+        "schema_version: 1
+scenarios: {a: {assumptions: {}}}
+",
+    ] {
+        assert!(decode(odd, Path::new("odd.yaml")).is_err(), "{odd:?} read as a household");
+    }
+}
+
 #[test]
 fn deep_nesting_and_alias_bombs_are_refused_not_followed() {
     let deep = format!("schema_version: 1\nid: x\nname: {}", "[".repeat(5000));
