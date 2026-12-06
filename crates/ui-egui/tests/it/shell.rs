@@ -1845,6 +1845,86 @@ fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and
     }
 }
 
+/// A control's role, name and bounds.
+type Control = (AccessRole, String, Rect);
+
+/// The top bar's bounds, and each control in it.
+fn top_bar_controls(fixture: &Fixture) -> Option<(Rect, Vec<Control>)> {
+    let tree = fixture.tree();
+    let bar = tree.keys().into_iter().find(|k| tree.name_of(*k) == Some(Region::TopBar.title()))?;
+    let controls = [AccessRole::Button, AccessRole::ComboBox, AccessRole::CheckBox, AccessRole::Switch];
+    let mut found = Vec::new();
+    let mut pending = tree.children_of(bar);
+    while let Some(key) = pending.pop() {
+        if let (Some(Role::Node(role)), Some(rect)) = (tree.role_of(key), tree.bounds_of(key))
+            && controls.contains(&role)
+        {
+            found.push((role, tree.name_of(key).unwrap_or_default().to_owned(), rect));
+        }
+        pending.extend(tree.children_of(key));
+    }
+    Some((tree.bounds_of(bar)?, found))
+}
+
+#[test]
+fn the_top_bar_is_as_tall_as_its_controls_and_grows_only_for_the_what_if_banner() {
+    let (mut window, shell) = window(View::Income);
+    let (bar, controls) = top_bar_controls(&window).expect("the top bar and its controls are in the tree");
+    assert!(controls.len() >= 5, "the selector, What-if, Save, Undo, Redo and the warnings button: {controls:?}");
+    let band = controls.iter().map(|(_, _, rect)| *rect).reduce(Rect::union).expect("some control");
+    // The bar pads its controls by the same room on every edge, so its room past the last control at the end edge is
+    // that padding: the bar is the controls' height and that padding above and below, and nothing more.
+    let pad = bar.right() - band.right();
+    assert!(pad >= 0.0, "the controls are inside the bar: {bar:?} {band:?}");
+    assert!(
+        bar.right() - band.right() <= band.left() - bar.left(),
+        "the controls sit at the end edge: {bar:?} {band:?}"
+    );
+    assert!(
+        bar.height() <= band.height() + 2.0 * pad + 0.5,
+        "nothing but the controls sets its height: {bar:?} {band:?}"
+    );
+    shell.borrow_mut().model.apply(Intent::SetWhatIf(true));
+    window.idle(3);
+    let (on, _) = top_bar_controls(&window).expect("the top bar in what-if mode");
+    assert!(on.height() > bar.height(), "the what-if banner shows in the bar: {on:?} {bar:?}");
+}
+
+#[test]
+fn each_screen_is_named_by_a_level_one_heading_that_heads_its_content() {
+    let views = Destination::ALL.into_iter().flat_map(|d| d.views().iter().copied());
+    for view in views {
+        let (window, _shell) = window(view);
+        let headings = crate::outline::headings_in_order(&window);
+        let titled: Vec<usize> = headings
+            .iter()
+            .enumerate()
+            .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
+        // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
+        let after = &headings[titled[0]..];
+        assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
+        assert!(heads_the_content(&window, view), "{view:?}: the content region starts with its heading");
+    }
+    // Start, with nothing open, is named too.
+    set_lang(craft::i18n::Lang::EN);
+    let (window, _shell) = window_of(ShellModel::new(Session::without_store));
+    assert!(heads_the_content(&window, View::Start), "Start: the content region starts with its heading");
+}
+
+/// Whether the content region, the group named by `view`'s title, has as its first child the level-1 heading named so.
+fn heads_the_content(window: &Fixture, view: View) -> bool {
+    let tree = window.tree();
+    let named = |key| tree.name_of(key) == Some(view.title());
+    let content = tree.with_role(Role::GROUP).into_iter().find(|key| named(*key));
+    let first = content.and_then(|key| tree.seen_children_of(key).into_iter().next());
+    first.is_some_and(|key| {
+        named(key) && tree.role_of(key) == Some(Role::Node(AccessRole::Heading)) && tree.level_of(key) == Some(0)
+    })
+}
+
 #[test]
 fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size_sets() {
     // FigCraft's selected row is a rounded rectangle, not a pill (#386); the tone and craft-ui's band lie one on the

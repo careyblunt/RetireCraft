@@ -3,7 +3,7 @@
 //! heading. These draw the same `Text` and then give its node the Heading role and its level in the outline.
 //!
 //! The levels follow what the screen shows inside what:
-//! - level 1: the shell's title of the screen;
+//! - level 1: the screen's name, which the shell gives the start of the content as a heading that is not drawn;
 //! - level 2: a section of the screen, the selected item's form (its own section), and a screen's own title over its
 //!   results (the household and the scenario), which sits beside its sections rather than over them;
 //! - one level below its section or form: a table of a section, a sub-heading, an item's form inside a section, a form
@@ -14,13 +14,13 @@
 //! A screen's forms say their level through [`crate::screens::fields::form`].
 
 use craft::egui::accesskit::Role;
-use craft::egui::{Response, Ui};
+use craft::egui::{Rect, Response, Sense, Ui, WidgetInfo, vec2};
 use craft::theme::TypeRole;
 use craft::ui::contract::Show as _;
 use craft::ui::display::{Shade, Text};
 use craft::ui::runtime::env::Label;
 
-/// The outline level of the screen's title, which the shell draws.
+/// The outline level of the screen's name, which the shell gives the content.
 pub const SCREEN_LEVEL: usize = 1;
 /// The outline level of each heading inside a screen.
 pub const SECTION_LEVEL: usize = 2;
@@ -44,7 +44,7 @@ pub fn subheading(ui: &mut Ui, text: impl Into<Label>) -> Response {
 }
 
 /// A screen's own title over its results (the household and the scenario): title type, outline level 2, under the
-/// shell's title of the screen.
+/// screen's name.
 pub fn title(ui: &mut Ui, text: impl Into<Label>) -> Response {
     shown(ui, text, TypeRole::Title, SECTION_LEVEL)
 }
@@ -67,9 +67,22 @@ pub fn group_heading(ui: &mut Ui, text: impl Into<Label>) -> Response {
     response
 }
 
-/// The shell's title of the screen: title type, outline level 1.
-pub fn screen_title(ui: &mut Ui, text: impl Into<Label>) -> Response {
-    shown(ui, text, TypeRole::Title, SCREEN_LEVEL)
+/// The screen's name as its heading at outline level 1, for a screen reader alone: no text is drawn and no room is
+/// taken (#388). On screen the rail's selected entry, and the selected tab where there are tabs, already name the
+/// screen. Call it first in the content, so the heading is read before what it heads.
+///
+/// egui makes no node for a widget without its info, so the heading is a hover-only widget that takes no room, is no
+/// tab stop, and gives its info. Its bounds are a strip a pixel high across the top of the content, not an empty
+/// rectangle: AccessKit leaves out of the tree a node whose bounds miss those of a parent that clips
+/// (`accesskit_consumer` `common_filter`), and an empty rectangle meets no other.
+pub fn screen_heading(ui: &mut Ui, text: &str) -> Response {
+    let pixel = ui.ctx().pixels_per_point().recip();
+    let rect = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), pixel));
+    let response = ui.interact(rect, ui.scope_id().with(SCREEN_LEVEL), Sense::hover());
+    // Made a heading from the start: egui writes a label's text as its value, and a heading is named by its label.
+    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
+    as_heading(ui, &response, SCREEN_LEVEL);
+    response
 }
 
 fn shown(ui: &mut Ui, text: impl Into<Label>, role: TypeRole, level: usize) -> Response {
