@@ -5730,6 +5730,7 @@ version = "0.0.0"
 dependencies = [
  "craft",
  "retirecraft-charts",
+ "retirecraft-icon",
  "retirecraft-money",
  "retirecraft-ops",
  "retirecraft-store",

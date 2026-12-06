@@ -10,7 +10,7 @@
 
 use super::errors::error_text;
 use super::results::{Balances, FiguresList, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
-use super::screens::View;
+use super::screens::{Destination, View};
 use super::warnings::{ShellWarning, WarningStore, grouped};
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -74,6 +74,8 @@ pub enum OpenAnswer {
 pub enum Intent {
     /// Show a view.
     Show(View),
+    /// Open Preferences on its first tab, Settings; with no household open, say that one is needed first.
+    OpenPreferences,
     /// Open a household, closing the one open.
     Open(Source),
     /// Answer the unsaved-changes question of an open.
@@ -1497,6 +1499,12 @@ impl ShellModel {
                     self.view = view;
                 }
             }
+            Intent::OpenPreferences if self.open.is_some() => self.view = Destination::Preferences.first(),
+            // Its rail entry is disabled then, but its chord can still be pressed: it says why nothing opened (rule 15).
+            Intent::OpenPreferences => self.toast(
+                tr("Preferences hold the open household's settings and figures: open a household first.").to_owned(),
+                ToastKind::Done,
+            ),
             Intent::Open(source) => self.ask_open(source),
             Intent::AnswerOpen(answer) => self.answer_open(answer),
             Intent::SelectScenario(id) => self.select_scenario(&id),

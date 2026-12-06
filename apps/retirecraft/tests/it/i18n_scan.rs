@@ -13,6 +13,19 @@ const NOT_TEXT: &[&str] = &[
     // The app's name and its ids.
     "RetireCraft",
     "retirecraft",
+    // The part of the name the rail's banner writes in the accent.
+    "Craft",
+    // The names of craft-ui's icons that the rail's rows show.
+    "home",
+    "layers",
+    "folder",
+    "droplet",
+    "flag",
+    "calendar",
+    "list",
+    "compass",
+    "gauge",
+    "adjustments",
     // The command line and the environment.
     "--screenshot",
     "RETIRECRAFT_LANG",

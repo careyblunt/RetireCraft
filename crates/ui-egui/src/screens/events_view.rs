@@ -1911,6 +1911,9 @@ pub struct EventsScreen {
     adding: Option<EventScope>,
     /// Where the focus goes back to once the next pass has drawn.
     focus_back: Option<Back>,
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus, since the shell draws no tab
+    /// strip over a destination of one view.
+    first: Option<Id>,
 }
 
 /// The control the focus goes back to when a question or a form closes (C9).
@@ -1941,6 +1944,8 @@ struct Drawn {
     remove_button: Option<Id>,
     /// The first field of the new event form.
     first_field: Option<Id>,
+    /// The first control of the screen: the first event of the list.
+    first: Option<Id>,
     /// What the event's fields drew.
     event: EventOut,
 }
@@ -1968,6 +1973,11 @@ fn status(row: &EventRow) -> &'static str {
 
 impl EventsScreen {
     /// Shows the event editor over the shell's household and carries out what the user asked in it.
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus.
+    pub fn first_control(&self) -> Option<Id> {
+        self.first
+    }
+
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         self.model.refresh(shell);
         self.state.sync(self.model.revision());
@@ -1978,6 +1988,8 @@ impl EventsScreen {
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // With no event listed, the first control is an add button, or the new event form's first field.
+        self.first = drawn.first.or(drawn.add_shared).or(drawn.first_field);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to an add button when the event it was on is gone. A form opened last pass: the focus goes to its
         // first field, since the add buttons are no longer drawn (C9). A measuring run leaves it for the real run, which
@@ -2143,12 +2155,11 @@ impl EventsScreen {
             );
             let key = EventKey::of(row);
             let on = model.selected() == Some(&key);
-            if ToggleButton::new(label, Bind::given(on))
+            let shown = ToggleButton::new(label, Bind::given(on))
                 .description(tr("Shows this event's dates and effects, and lets you change them."))
-                .show(ui)
-                .clicks
-                > 0
-            {
+                .show(ui);
+            out.first = out.first.or(Some(shown.edit.response.id));
+            if shown.clicks > 0 {
                 out.intents.push(EventsIntent::Select(key));
             }
         }

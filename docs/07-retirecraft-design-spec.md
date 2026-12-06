@@ -1230,10 +1230,18 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 - `craft-ui` shell: a sidebar of screens, the content area and a status bar. The status bar shows the household, the scenario, the figures' tax year, how old the balances are, and update notices.
 - The scenario selector is always visible. A "Compare with…" toggle adds a second scenario to every chart.
 - **Layout (decided by the lead in M3 planning).** The `craft-ui` shell is used wherever it provides these parts.
-  - **Left rail.** The screens of §11.2, in eight destinations, each named on the rail as given here: Results (Overview + Uncertainty); Cash and tax (Cash flow + Tax year); Dates (Timeline + the event editor); Assets and debts (Accounts + Home and debts); Income; Plans (Scenarios + Withdrawals); Spending; Setup (Figures + Settings). Start is shown when no household is open, and can be reached from the household menu. The Tax year inspector opens from Cash flow.
+  - **Left rail.** It reads top to bottom in the order a plan is built (decided by the lead for M4, #332, #345):
+    - **The banner:** the app icon and the name, "Retire" in ink and "Craft" in the accent. It is decoration and the app's name: one label, "RetireCraft", and no tab stop.
+    - **Households**, which opens Start. Start is also shown when no household is open.
+    - Three groups, each under a heading, of the destinations of §11.2, each named on the rail as given here:
+      - **Your details**, the data a good result needs: Income; Assets and debts (Accounts + Home and debts); Spending; Events (the event editor).
+      - **Check**, the screens that confirm the situation: Timeline; Cash and tax (Cash flow + Tax year). The Tax year inspector opens from Cash flow, and an event opened on the Timeline opens in Events.
+      - **Your plan**, the plan, its results and uncertainty: Plans (Scenarios + Withdrawals); Results (Overview + Uncertainty).
+    - **Preferences** (Settings + Figures), at the rail's foot, apart from the groups, with its chord shown: Ctrl+, (Cmd+, on macOS). It opens on Settings. It is a registered command, so the chord, the row and the automation interface run the same thing. With no household open, the chord says one is needed.
+    - The rows are craft-ui's side-menu rows (`ControlPlace::SideMenu`): flat, borderless, each with a leading icon from craft-ui's icon set, the open one on a band and selected. Group headings are headings, and not tab stops. The rows between the banner and Preferences scroll when the window is short.
     - A destination of two views shows a tab for each view above the content, named by the view's title. The rail entry has its own name, so no two controls share a name (rule 21).
-    - A destination with one view (Income, Spending) takes its view's title on the rail and has no tab strip. F6 into the content then goes to the screen's first control.
-  - **Top bar.** The view's title and subtitle on the left. On the right: the scenario selector, Save, Undo, Redo, and the warnings icon with a count. Unsaved changes show on the Save button.
+    - A destination with one view (Income, Spending, Events, Timeline) takes its view's title on the rail and has no tab strip. F6 into the content then goes to the screen's first control.
+  - **Top bar.** The view's title and subtitle on the left. On the right: the scenario selector, What-if, Save, Undo, Redo, and the warnings icon with a count. Unsaved changes show on the Save button.
   - **One household open at a time.** Opening another closes the current one, with a prompt if it has unsaved changes.
   - **What-if is an app-wide mode** (§11.7 C4).
   - **Warnings panel.** It slides in from the right when the warnings icon is selected. It holds run warnings and validation Issues, Issues first and the rest grouped by tax year, person and account, each with a link to what it concerns.
@@ -1245,12 +1253,15 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 
 ### 11.2 Screens
 
+The rail (§11.1) holds them in its groups: Your details (Income; Accounts and Home and debts; Spending; Events), Check (Timeline; Cash flow and the Tax year inspector) and Your plan (Scenarios and Withdrawals; Overview and Uncertainty). Settings and Figures are Preferences, at the rail's foot. Start comes from Households.
+
 | Screen | Content |
 |---|---|
 | **Start** | Household list, "Try a sample household" (US and UK samples, labelled as samples), create household (pack, region, currency, people, dependants). |
 | **Overview** | Probability-of-success gauge (Monte Carlo), with how often spending was cut where a guardrail is set, net-worth fan chart (p10–p90, median, deterministic line), key ages and dates, top warnings, "assumptions used" card. |
 | **Cash flow** | Stacked income (by stream and source) against spending, tax and withdrawals by tax year. Click a year to open the Tax year inspector. Table view with the same data. |
 | **Timeline** | One horizontal timeline from today to the last death, with a row for each person and each dependant showing their ages. On it: events as bars or points, retirements and deaths, the pack's milestones, entitlement start dates, annuity purchases, moves, the month each debt is cleared, and after a projection the first shortfall. Selecting an entry opens it; an event opens the event editor (dates, anchors, effects). A shared event that the current scenario overrides is marked, with "Reset" and "Make this scenario's own". Dragging an event changes its date and reruns the projection. A table view lists the same entries. |
+| **Events** | The event editor: the household's shared events and the scenario's own, each with its dates, anchors and effects, and forms to add an event or an effect. The Timeline opens an event here. |
 | **Home and debts** | Each property's value over time and each debt's schedule, with its payments, interest and cleared date. Forms to record a value or a balance. Net worth as accounts plus property minus debts. |
 | **Accounts** | Balances by role and owner over time. Each account's observations, with a form to record a new balance and its date. Contributions per scenario. |
 | **Income** | People, entitlements (state pensions, DB), streams, with a timeline of when each starts and stops. Annuity purchases: the event editor, with the pot before and after and the income bought, on the same timeline. |
@@ -1260,7 +1271,7 @@ This is the design as it stood in draft 2, shortened. It is reviewed against the
 | **Uncertainty** | Monte Carlo: success rate, depletion-age histogram, early and late failures, spread at key ages, back-test cohorts when a history file is loaded. Stress tests: the sequence editor, with results set beside the results without stress. |
 | **Scenarios** | List, clone, rename, and a side-by-side comparison of key results with the differences in assumptions highlighted. What-if sliders (retirement age, spending, return) run `what_if` live without saving. Moves between regions, as a dated list. |
 | **Figures** | The figures in use, with tax year, source and edited flag, as an editable table. "Reset to built-in". Check results. |
-| **Settings** | Language, region, currency display, theme, updates, agents (craft-automation folders). |
+| **Settings** | Language, region, currency display, theme, updates, agents (craft-automation folders). Preferences opens on it. |
 
 ### 11.3 Forms from schemas
 - Forms for accounts, entitlements, per-person pack facts and pack decisions on a scenario are built from the pack's `KindSpec`, `EntitlementSpec` and two `FieldSet`s (§5.6): field type, range, unit, a translatable label, help, and an optional `shown_when` condition.
