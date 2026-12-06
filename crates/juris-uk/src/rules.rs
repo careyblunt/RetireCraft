@@ -215,7 +215,8 @@ fn of(income: &IncomeBreakdown, person: &PersonId, character: &Character) -> f64
 }
 
 /// What one person's recorded inputs count against the MPAA once it applies from `trigger`
-/// (uk.md §3.7: only the months after the trigger), split into those tested when paid and not.
+/// (uk.md §3.7: only the months from the trigger month on), split into those tested when paid and
+/// not.
 fn counted(inputs: &[Input], trigger: YearMonth) -> (f64, f64) {
     inputs.iter().fold((0.0, 0.0), |(tested, untested), i| {
         let c = share_after(i.months, trigger) * (i.member + i.employer);
@@ -1371,7 +1372,7 @@ impl Rules for UkRules {
         // uk.md §3.6, §3.7 [S55 item 6; S56 item 5]: only an annuity whose income can fall is a
         // first flexible access, immediately before its first payment. The income starts the month
         // after purchase (docs/07 §7.11 step 3), so the MPAA applies from that month's tax year, and
-        // in it only inputs after that month count (§3.7, §15.3). An earlier trigger is kept.
+        // in it only inputs from that month on count (§3.7, §15.3; #348). An earlier trigger is kept.
         let fall = self.accounts.get(from.id).and_then(|a| a.annuity_fall);
         if triggers_mpaa(annuity.escalation, fall) {
             fx.mpaa_triggered.push((owner.clone(), when.add_months(1)));
