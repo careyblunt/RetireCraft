@@ -13,4 +13,4 @@ pub mod warnings;
 pub use commands::ShellCommand;
 pub use model::{Committed, HeldEdit, Intent, OpenAnswer, ShellModel, Source};
 pub use screens::{Destination, Group, View};
-pub use view::{Region, Shell, key_overrides};
+pub use view::{AccentSeed, Region, Shell, key_overrides, rail_tone};
