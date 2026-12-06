@@ -467,11 +467,11 @@ impl ProjectionScreen {
         self.shown_what_if = what_if;
         self.failure = None;
         // The fields whose edits ran, and those not typed in, show the values the result ran with; one still being typed
-        // in is kept.
+        // in is kept. Why a typed value was refused stays beside its field until it is typed in again (C9).
         let sent = std::mem::take(&mut self.sent);
         for (name, held) in std::mem::take(&mut self.filled).into_iter().chain(sent) {
             if self.inputs.typed(&name) == held {
-                self.inputs.forget(&name);
+                self.inputs.refill(&name);
             }
         }
     }

@@ -505,6 +505,27 @@ fn a_value_still_being_typed_is_kept_when_a_rerun_lands() {
     assert!(value.as_deref().is_some_and(|v| v.contains("42")), "the value being typed is kept: {value:?}");
 }
 
+/// Why a typed rate was refused stays beside the field when a later run lands, until it is typed in again (C9, #327):
+/// the field, filled again from the run, shows the value in force, and the reason with it (#340).
+#[test]
+fn a_refused_value_s_reason_stays_when_a_later_run_lands() {
+    let (_session, mut window, screen) = hosted_window();
+    let before = rate(&screen);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(2);
+    assert!(screen.borrow_mut().take_commits().is_empty(), "the refused value is not committed");
+    let refused = |window: &Fixture| window.texts().iter().any(|t| t.text.contains("outside what Flat tax rate takes"));
+    assert!(refused(&window), "the field says why beside it");
+    rerun_landed(&mut window, &screen);
+    assert!(refused(&window), "and still says it once a later run lands");
+    let value = rate_shown(&window);
+    assert!(
+        value.as_deref().is_some_and(|v| v.contains(&percent(before.clone())) && !v.contains("150")),
+        "the field shows the rate in force: {value:?}"
+    );
+}
+
 /// The rules of the pack's own check, `holds` in `crates/juris-uk/src/data.rs`, which the form must match or the pack
 /// refuses what the form sends (`field_not_applicable`): a missing field or one of another type holds for no comparison,
 /// `ne` included, and numbers compare as numbers (#219, #262). The UI reaches no pack directly (R1), so the cases are

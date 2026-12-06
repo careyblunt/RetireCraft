@@ -87,6 +87,14 @@ impl Buffers {
         self.alerts.retain(|key, _| !under(key));
     }
 
+    /// Drops what the field under `key` holds as typed, so it is filled again from the value in force, and keeps why
+    /// its last typed value was not taken: that stays beside it until it is typed in again (C9).
+    pub fn refill(&mut self, key: &str) {
+        self.numbers.remove(key);
+        self.texts.remove(key);
+        self.dates.remove(key);
+    }
+
     /// Drops what the money fields hold when the region in use is no longer the one their text was written for, so a
     /// field never shows one region's money and reads it with another's marks (`£10,001` read in de-DE as 10.001).
     fn follow_region(&mut self, now: &Region) {
