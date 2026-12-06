@@ -1,0 +1,1 @@
+- Recorded the debt #347 left in `docs/craft-libs-requests.md`: CL-1 and CL-2 now name the app panel and its tokens (`line.frame`, `radius.window`), note that `line.frame` fades in most other built-in dark themes, and that a screen reader can hear a table's name three times. The panel's comment gives craft-ui's heading levels as a screen reader announces them.

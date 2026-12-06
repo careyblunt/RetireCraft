@@ -3,10 +3,11 @@
 //!
 //! This is an app copy of a panel, which AGENTS.md rule 9 asks us not to make. craft-ui's own framed containers don't fit
 //! yet, and `docs/craft-libs-requests.md` records the debt:
-//! - craft-libs CL-1: `GroupBox` fixes its title at heading level 3 and `Panel` at level 2, and neither can be told
-//!   another. A chart's title would skip outline levels (#316, #323). `Panel` also brings a scroll area that fills the
-//!   height and an F6 stop, which a framed chart needs neither of. So the title here goes through [`crate::outline`],
-//!   at the level the screen's outline gives it.
+//! - craft-libs CL-1: `GroupBox` writes its title's heading level as 3 and `Panel` as 2 into AccessKit's zero-based
+//!   field, so a screen reader announces them as 4 and 3, and neither can be told another. A chart's title would skip
+//!   outline levels (#316, #323). `Panel` also brings a scroll area that fills the height and an F6 stop, which a
+//!   framed chart needs neither of. So the title here goes through [`crate::outline`], at the level the screen's
+//!   outline gives it.
 //! - craft-libs CL-2: `line.border`, the edge `GroupBox`'s frame draws, is the page's own colour in dark mode, and
 //!   `radius.panel` is 0. So the edge here is `line.frame` (the frame around a picture), which shows against
 //!   `surface.background` in both modes (1.50:1 light, 1.93:1 dark in the default theme), and the corners are
