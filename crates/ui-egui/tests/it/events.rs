@@ -2,7 +2,7 @@
 //! §5.9, §11.7 C5, C11), and what a keyboard and a screen reader reach in them (C9, rule 21).
 
 use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell};
-use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::accesskit::{Live, Role as AccessRole};
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
@@ -693,6 +693,11 @@ fn after_start_of(id: &str) -> Value {
 /// scenario it opens on switches the trip off and has an event of its own, "Own plan", from the move's start, or, with
 /// `stray`, from the trip's start, as a file can hold it: the core refuses to set such a date.
 fn with_anchors(stray: bool) -> Got<(tempfile::TempDir, ShellModel)> {
+    opened(anchored(stray)?)
+}
+
+/// The household of [`with_anchors`].
+fn anchored(stray: bool) -> Got<Value> {
     let mut household = crate::accounts::uk_household()?;
     let shared = json!([
         plain_event("trip", "Long trip", json!({ "Date": { "year": 2030, "month": 1 } })),
@@ -703,7 +708,32 @@ fn with_anchors(stray: bool) -> Got<(tempfile::TempDir, ShellModel)> {
     scenario["event_overrides"] = json!({ "trip": { "enabled": false } });
     let own_start = after_start_of(if stray { "trip" } else { "move" });
     scenario["events"] = json!([plain_event("own", "Own plan", own_start)]);
-    let first = scenario["id"].as_str().ok_or("a scenario")?.to_owned();
+    Ok(household)
+}
+
+/// [`with_anchors`] with a third shared event, "Visit", from 2031, from whose start the scenario moves "Move abroad",
+/// and the ends of "Move abroad" and "Own plan" each a year after its own start: the one way to date an event from
+/// itself that is not a cycle. Every event is dated in the scenario.
+fn with_own_ends() -> Got<(tempfile::TempDir, ShellModel)> {
+    opened(own_ends()?)
+}
+
+/// The household of [`with_own_ends`].
+fn own_ends() -> Got<Value> {
+    let mut household = anchored(false)?;
+    let visit = plain_event("visit", "Visit", json!({ "Date": { "year": 2031, "month": 1 } }));
+    household.pointer_mut("/events").and_then(Value::as_array_mut).ok_or("the events")?.push(visit);
+    let own_end = |id: &str| json!({ "Until": { "Event": { "id": id, "edge": "Start", "offset_months": 12 } } });
+    *household.pointer_mut("/events/1/end").ok_or("the move")? = own_end("move");
+    let overrides = household.pointer_mut("/scenarios/0/event_overrides").and_then(Value::as_object_mut);
+    overrides.ok_or("the overrides")?.insert("move".to_owned(), json!({ "start": after_start_of("visit") }));
+    *household.pointer_mut("/scenarios/0/events/0/end").ok_or("the own plan")? = own_end("own");
+    Ok(household)
+}
+
+/// `household`, saved and opened on its first scenario.
+fn opened(household: Value) -> Got<(tempfile::TempDir, ShellModel)> {
+    let first = household.pointer("/scenarios/0/id").and_then(Value::as_str).ok_or("a scenario")?.to_owned();
     let dir = tempfile::tempdir()?;
     Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
     let root = dir.path().to_path_buf();
@@ -845,13 +875,15 @@ fn editor_on(mut shell: ShellModel, id: &str) -> Got<Fixture> {
 
 #[test]
 fn the_editor_offers_a_shared_event_shared_events_and_its_change_here_the_events_on_here() -> Got<()> {
-    let (_dir, shell) = with_anchors(false)?;
+    // Its change here starts from "Visit", not from the trip, which a start already set would show (#357).
+    let (_dir, shell) = with_own_ends()?;
     let mut window = editor_on(shell, "move")?;
     let shared = offered_by(&mut window, "Starts: event")?;
     assert!(shared.contains(&"Long trip".to_owned()), "a shared event is offered: {shared:?}");
     assert!(!shared.contains(&"Own plan".to_owned()), "the scenario's own is not: {shared:?}");
     let here = offered_by(&mut window, "Starts in this scenario: event")?;
     assert!(here.contains(&"Own plan".to_owned()), "in this scenario, its own event is offered: {here:?}");
+    assert!(!here.contains(&"Long trip".to_owned()), "one it switches off is not: {here:?}");
     Ok(())
 }
 
@@ -865,5 +897,177 @@ fn a_start_set_to_an_event_switched_off_here_is_named_and_said_and_kept() -> Got
     assert!(said(&window), "and a line says it can't be worked out from it");
     window.idle(4);
     assert_eq!(value_shown(&window, "Starts: event")?, "Long trip", "nothing rewrites it");
+    Ok(())
+}
+
+/// A point of an event that can be dated from the event itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Point {
+    /// Its start.
+    Start,
+    /// Its end.
+    End,
+    /// Its start in this scenario, for a shared event.
+    StartHere,
+    /// Its end in this scenario, for a shared event.
+    EndHere,
+}
+
+/// The ways the editor in `window` offers to date the event it shows, named `name`, from itself, as a keyboard finds
+/// them: for each of `points`, with the labels of its event and edge choices, the edges offered beside the event when
+/// the event is among its choices.
+fn offered_from_itself(window: &mut Fixture, name: &str, points: &[(Point, &str)]) -> Got<Vec<(Point, EventEdge)>> {
+    let mut found = Vec::new();
+    for (point, label) in points {
+        if !offered_by(window, &format!("{label}: event"))?.contains(&name.to_owned()) {
+            continue;
+        }
+        for edge in offered_by(window, &format!("{label}: from"))? {
+            let edge = match edge.as_str() {
+                "Its start" => EventEdge::Start,
+                "Its end" => EventEdge::End,
+                other => return Err(format!("an edge {other:?}").into()),
+            };
+            found.push((*point, edge));
+        }
+    }
+    Ok(found)
+}
+
+/// Whether the projection of the current scenario finds a cycle among the events' dates.
+fn a_cycle(shell: &ShellModel) -> Got<bool> {
+    let scenario = shell.scenario().ok_or("a scenario")?;
+    let args = json!({ "household": UK, "scenario": scenario, "method": "deterministic" });
+    match call(shell.session(), retirecraft_ops::project::NAME, args) {
+        Ok(projected) => {
+            let warnings = projected.get("warnings").and_then(Value::as_array).ok_or("the projection's warnings")?;
+            let cycle = |w: &Value, at| w.pointer(at).and_then(Value::as_str) == Some("event_cycle");
+            Ok(warnings.iter().any(|w| cycle(w, "/code") || cycle(w, "/data/code")))
+        }
+        Err(error) if error.issues().iter().any(|i| i.code == "event_cycle") => Ok(true),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Over [`with_own_ends`], dates `point` of the event `key` from `edge` of the event itself, through the editor's model,
+/// and whether the projection then finds a cycle.
+fn dated_from_itself(key: &EventKey, point: Point, edge: EventEdge) -> Got<bool> {
+    let (_dir, mut shell) = with_own_ends()?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    model.apply(&mut shell, EventsIntent::Select(key.clone()));
+    let at = |offset_months| Boundary::Event { id: key.id.clone(), edge, offset_months };
+    let mut event = model.editable().cloned().ok_or("the event is shown")?;
+    let mut over = model.selected_row().and_then(|r| r.over.clone()).unwrap_or_default();
+    match point {
+        Point::Start => event.start = at(0),
+        Point::End => event.end = Some(EventEndData::Until(at(12))),
+        Point::StartHere => over.start = Some(at(0)),
+        Point::EndHere => over.end = Some(EventEndData::Until(at(12))),
+    }
+    let intent = match point {
+        Point::Start | Point::End => EventsIntent::Update(event),
+        Point::StartHere | Point::EndHere => EventsIntent::SetOverride(over),
+    };
+    model.apply(&mut shell, intent);
+    if let Some(problem) = model.problem() {
+        return Err(format!("{key:?} {point:?} from its {edge:?} is taken: {problem}").into());
+    }
+    a_cycle(&shell)
+}
+
+#[test]
+fn every_way_the_editor_offers_to_date_an_event_from_itself_is_not_a_cycle() -> Got<()> {
+    let own = EventKey { scope: EventScope::Scenario, id: "own".to_owned() };
+    let shared = EventKey { scope: EventScope::Household, id: "move".to_owned() };
+    assert!(!a_cycle(&with_own_ends()?.1)?, "the events are dated with no cycle");
+    let start_from_itself = dated_from_itself(&own, Point::Start, EventEdge::Start)?;
+    assert!(start_from_itself, "the core finds the cycle of a start from itself");
+    let points = [(Point::Start, "Starts"), (Point::End, "Ends: point")];
+    let here = [(Point::StartHere, "Starts in this scenario"), (Point::EndHere, "Ends in this scenario: point")];
+    let both = [points, here].concat();
+    for (key, name, points) in [(&own, "Own plan", &points[..]), (&shared, "Move abroad", &both[..])] {
+        let (_dir, shell) = with_own_ends()?;
+        let mut window = editor_on(shell, &key.id)?;
+        let offered = offered_from_itself(&mut window, name, points)?;
+        assert!(offered.contains(&(Point::End, EventEdge::Start)), "{name}'s end is offered its start: {offered:?}");
+        for (point, edge) in offered {
+            assert!(!dated_from_itself(key, point, edge)?, "{name}'s {point:?} from its {edge:?} is a cycle");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_event_dated_from_one_the_scenario_switches_off_says_so_and_one_moved_from_it_does_not() -> Got<()> {
+    // Said politely, since it can appear away from the focus: after "Reset", or "Happens in this scenario" ticked.
+    let said = |window: &Fixture| {
+        let nodes = &window.tree().update().nodes;
+        nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|l| l.starts_with("Long trip is switched off in"))
+                && node.live() == Some(Live::Polite)
+        })
+    };
+    let (_dir, shell) = with_anchors(false)?;
+    assert!(said(&editor_on(shell, "move")?), "the move starts from the trip, switched off here");
+    let (_dir, shell) = with_own_ends()?;
+    assert!(!said(&editor_on(shell, "move")?), "the scenario moves it to start from the visit");
+    Ok(())
+}
+
+/// [`with_own_ends`], with the end of "Own plan" at `end`, a stored end, as a file can hold it.
+fn with_own_end(end: Value) -> Got<(tempfile::TempDir, ShellModel)> {
+    let mut household = own_ends()?;
+    *household.pointer_mut("/scenarios/0/events/0/end").ok_or("the own plan")? = end;
+    opened(household)
+}
+
+/// An end at `edge` of the event `id`, a year after it, as stored.
+fn until_edge_of(id: &str, edge: &str) -> Value {
+    json!({ "Until": { "Event": { "id": id, "edge": edge, "offset_months": 12 } } })
+}
+
+#[test]
+fn an_end_moved_to_its_own_event_by_keyboard_follows_its_start_and_is_no_cycle() -> Got<()> {
+    let (_dir, shell) = with_own_end(until_edge_of("move", "End"))?;
+    let shell = Rc::new(RefCell::new(shell));
+    let mut screen = EventsScreen::default();
+    if !screen.model.open(&mut shell.borrow_mut(), "own") {
+        return Err("the own plan opens".into());
+    }
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| crate::uk::measured(ui, |ui| screen.show(ui, &mut shown.borrow_mut())));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let name = "Ends: point: event";
+    let reached = tab_to(&mut window, name);
+    if focused_name(&window) != name {
+        return Err(format!("Tab reaches {name}: {reached:?}").into());
+    }
+    // Down from "Move abroad", past the other events, to the event itself, the last entry.
+    for _ in 0..4 {
+        if value_shown(&window, name)? == "Own plan" {
+            break;
+        }
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    }
+    assert_eq!(value_shown(&window, name)?, "Own plan", "the end follows the event itself");
+    let mut model = EventsModel::default();
+    let mut shell = shell.borrow_mut();
+    model.refresh(&mut shell);
+    model.apply(&mut shell, EventsIntent::Select(EventKey { scope: EventScope::Scenario, id: "own".to_owned() }));
+    let end = model.editable().and_then(|e| e.end.clone());
+    let own_start = Boundary::Event { id: "own".to_owned(), edge: EventEdge::Start, offset_months: 12 };
+    assert_eq!(end, Some(EventEndData::Until(own_start)), "it follows its own start, not its own end");
+    assert!(!a_cycle(&shell)?, "and the core finds no cycle");
+    Ok(())
+}
+
+#[test]
+fn an_end_a_file_sets_to_its_own_end_is_named_and_said() -> Got<()> {
+    let (_dir, shell) = with_own_end(until_edge_of("own", "End"))?;
+    let window = editor_on(shell, "own")?;
+    assert_eq!(value_shown(&window, "Ends: point: from")?, "Its end", "the edge held is named, not left empty");
+    let said = window.texts().iter().any(|t| t.text == "An event can't end at its own end. Choose its start.");
+    assert!(said, "and a line says why it can't be");
     Ok(())
 }
