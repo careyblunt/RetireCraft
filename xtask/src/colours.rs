@@ -261,9 +261,10 @@ fn test_attribute(tokens: &[TokenTree], i: usize) -> Option<TestAttribute> {
 }
 
 /// The index after what an outer `#[cfg(test)]` covers, from `start`: up to an item's body or its `;`, or up to the
-/// `,` that ends a field or a match arm. A `,` after an item word belongs to the item (`fn p<A, B>`).
+/// `,` that ends a field or a match arm. When what follows the attribute starts with an item word, a `,` belongs to the
+/// item (`fn p<A, B>`) and does not end it; an item word later on (`&'static str`, `fn()`) does not count.
 fn end_of_test_item(tokens: &[TokenTree], start: usize) -> usize {
-    let mut item = false;
+    let item = starts_item(tokens, start);
     let mut j = start;
     while let Some(t) = tokens.get(j) {
         j += 1;
@@ -271,11 +272,47 @@ fn end_of_test_item(tokens: &[TokenTree], start: usize) -> usize {
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => break,
             TokenTree::Punct(p) if p.as_char() == ';' => break,
             TokenTree::Punct(p) if p.as_char() == ',' && !item => break,
-            TokenTree::Ident(word) if ITEM_WORDS.contains(&word.to_string().as_str()) => item = true,
             _ => {}
         }
     }
     j
+}
+
+/// Whether the tokens from `start` begin an item: an item word first, after any further attributes and a leading
+/// `pub` or `pub(..)`, `unsafe`, `async` or `extern "…"`.
+fn starts_item(tokens: &[TokenTree], start: usize) -> bool {
+    let mut j = start;
+    loop {
+        match tokens.get(j) {
+            Some(TokenTree::Punct(p)) if p.as_char() == '#' => j += 2,
+            Some(TokenTree::Ident(word)) => {
+                let word = word.to_string();
+                if ITEM_WORDS.contains(&word.as_str()) {
+                    return true;
+                }
+                match word.as_str() {
+                    "pub" if group_at(tokens, j + 1, Delimiter::Parenthesis).is_some() => j += 2,
+                    "extern" if matches!(tokens.get(j + 1), Some(TokenTree::Literal(_))) => j += 2,
+                    "pub" | "unsafe" | "async" => j += 1,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Whether the token before `i` makes a type name and a brace a declaration: a declaration word, or the `->` of a
+/// return type before a function body. A match arm's `=>` is not one.
+fn declared(tokens: &[TokenTree], i: usize) -> bool {
+    let before = |k: usize| i.checked_sub(k).and_then(|p| tokens.get(p));
+    match before(1) {
+        Some(TokenTree::Ident(word)) => DECLARATION_WORDS.contains(&word.to_string().as_str()),
+        Some(TokenTree::Punct(gt)) if gt.as_char() == '>' => {
+            matches!(before(2), Some(TokenTree::Punct(dash)) if dash.as_char() == '-' && dash.spacing() == Spacing::Joint)
+        }
+        _ => false,
+    }
 }
 
 /// The colour literals in one sequence of tokens and in every group inside it.
@@ -294,10 +331,7 @@ fn scan_tokens(tokens: &[TokenTree], found: &mut Vec<Finding>) {
         match token {
             TokenTree::Ident(ty) if COLOUR_TYPES.contains(&ty.to_string().as_str()) => {
                 let ty = ty.to_string();
-                let declared = i
-                    .checked_sub(1)
-                    .and_then(|p| tokens.get(p))
-                    .is_some_and(|p| DECLARATION_WORDS.contains(&p.to_string().as_str()) || p.to_string() == ">");
+                let declared = declared(tokens, i);
                 if let Some(name_at) = path_step(tokens, i + 1) {
                     let name = tokens.get(name_at).map(ToString::to_string).unwrap_or_default();
                     if is_constant(&name) {
@@ -479,6 +513,11 @@ mod tests {
     let q = Oklch { l: 0.5, c: 0.1, h: 120.0 };
     let r = r\"#fff\";
     let s = r#\"#00ff00\"#;
+    let t = match k {
+        0 => Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 },
+        1 => Oklch { l: 0.6, c: 0.1, h: 200.0 }.to_srgba(),
+        _ => Lab { l: 50.0, a: x, b: y }.into(),
+    };
 }
 ";
         assert_eq!(
@@ -503,6 +542,9 @@ mod tests {
                 "Oklch { l: 0.5, c: 0.1, h: 120.0 }",
                 "r\"#fff\"",
                 "r#\"#00ff00\"#",
+                "Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }",
+                "Oklch { l: 0.6, c: 0.1, h: 200.0 }",
+                "Lab { l: 50.0, a: x, b: y }",
             ]
         );
     }
@@ -560,6 +602,31 @@ fn g() { let c = Color32::from_gray(9); }
 }
 ";
         assert_eq!(texts(src), ["Color32::RED", "Color32::from_rgb(10, 20, 30)"]);
+    }
+
+    #[test]
+    fn an_item_word_inside_a_test_field_or_arm_does_not_hide_what_follows() {
+        let src = "fn f(k: u8) {
+    let s = S {
+        #[cfg(test)]
+        label: \"x\" as &'static str,
+        fill: Color32::from_rgb(3, 3, 3),
+        other: Color32::from_rgb(4, 4, 4),
+    };
+    match k {
+        #[cfg(test)]
+        0 => z as fn(),
+        1 => Color32::from_rgb(5, 5, 5),
+        _ => {}
+    }
+}
+#[cfg(test)]
+pub(crate) fn p<A, B>(x: A) -> Color32 { Color32::BLUE }
+";
+        assert_eq!(
+            texts(src),
+            ["Color32::from_rgb(3, 3, 3)", "Color32::from_rgb(4, 4, 4)", "Color32::from_rgb(5, 5, 5)"]
+        );
     }
 
     #[test]
