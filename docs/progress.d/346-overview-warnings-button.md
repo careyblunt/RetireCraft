@@ -1,0 +1,1 @@
+- **Overview: "Show all warnings" is a flat button (#346).** The last outlined pill left on Overview after #346, held back for #355, is now a flat button with the warnings icon, as the top bar's Warnings button is.

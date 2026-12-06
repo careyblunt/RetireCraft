@@ -620,12 +620,8 @@ impl Run<'_> {
             if only.is_some_and(|only| only != s.id) {
                 continue;
             }
-            // A scenario that buys the property or starts the loan itself keeps its own references to it.
-            let buying = planned && buys(&shared_events, s, t);
-            if buying {
-                continue;
-            }
-            // The timing a shared event keeps in this scenario comes first: it does not depend on what follows.
+            // The timing a shared event keeps in this scenario comes first: it does not depend on what follows, not even
+            // on whether the scenario still buys the property or starts the loan (#333).
             for timing in own.iter().filter(|o| o.scenario == s.id) {
                 let base = shared_dates.iter().find(|(id, _, _)| *id == timing.event);
                 let over = s.event_overrides.entry(timing.event.clone()).or_default();
@@ -656,6 +652,10 @@ impl Run<'_> {
                 if *over == EventOverride::default() {
                     s.event_overrides.remove(&timing.event);
                 }
+            }
+            // A scenario that buys the property or starts the loan itself keeps its own references to it.
+            if planned && buys(&shared_events, s, t) {
+                continue;
             }
             if let Target::Event { scenario: None, id } = t {
                 if s.event_overrides.remove(id).is_some() {

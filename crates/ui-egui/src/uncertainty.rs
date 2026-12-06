@@ -15,6 +15,7 @@ use crate::format::{basis, integer, money, percent};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::overview::{self, Gauge};
+use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
 use crate::run_guard::CancelOnDrop;
@@ -716,7 +717,11 @@ fn histogram_summary(heading: &str, depletion: &Depletion) -> String {
 /// The histogram of when the paths that ran short first did, with its slider and its table.
 fn show_depletion(ui: &mut Ui, model: &UncertaintyModel, bin: &mut f64, as_table: &mut bool) {
     let heading = tr("When the paths that ran short first did, by age");
-    outline::heading(ui, heading);
+    Panel::new(heading).show(ui, |ui| depletion_body(ui, heading, model, bin, as_table));
+}
+
+/// What the histogram's panel holds under its title.
+fn depletion_body(ui: &mut Ui, heading: &str, model: &UncertaintyModel, bin: &mut f64, as_table: &mut bool) {
     let Some(depletion) = &model.depletion else {
         Text::new(tr(
             "Not shown for a what-if result yet: what-if gives the share of paths that last and the spread, but not when the paths that ran short did so.",
@@ -846,7 +851,6 @@ fn show_failures(ui: &mut Ui, model: &UncertaintyModel) {
 /// Net worth across the paths at the key ages, as a table.
 fn show_spread(ui: &mut Ui, model: &UncertaintyModel) {
     let heading = trf("Net worth at key ages, {basis}", &[("basis", basis(model.real))]);
-    outline::heading(ui, heading.clone());
     let cur = |v: f64| money(&model.currency, v, Style::NoMinor);
     let mut headers = vec![tr("Tax year").to_owned(), tr("Ages").to_owned()];
     for h in [tr("10th percentile"), tr("25th percentile"), tr("Median"), tr("75th percentile"), tr("90th percentile")]
@@ -862,7 +866,8 @@ fn show_spread(ui: &mut Ui, model: &UncertaintyModel) {
             cells
         })
         .collect();
-    table(ui, &TableData { label: heading, headers, rows }, &TableOptions::full_height());
+    let data = TableData { label: heading.clone(), headers, rows };
+    Panel::new(heading).show(ui, |ui| table(ui, &data, &TableOptions::full_height()));
 }
 
 /// What the screen is to hold and does not yet (rule 15).

@@ -1503,7 +1503,8 @@ impl ShellModel {
             // Its rail entry is disabled then, but its chord can still be pressed: it says why nothing opened (rule 15).
             Intent::OpenPreferences => self.toast(
                 tr("Preferences hold the open household's settings and figures: open a household first.").to_owned(),
-                ToastKind::Done,
+                // A refusal stays until it is dismissed, as an error does (§11.1).
+                ToastKind::Error,
             ),
             Intent::Open(source) => self.ask_open(source),
             Intent::AnswerOpen(answer) => self.answer_open(answer),

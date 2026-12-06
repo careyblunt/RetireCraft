@@ -13,7 +13,7 @@ use retirecraft_core::model::drawdown::{
     DrawdownPhase, DrawdownPolicy, PhaseRule, PhaseStart, StackEntry, StackSource,
 };
 use retirecraft_core::model::event::{
-    Effect, Event, EventCategory, EventEnd, EventOverride, Overpayment, PlannedProperty,
+    Effect, Event, EventCategory, EventEnd, EventOverride, Overpayment, PlannedLoan, PlannedProperty,
 };
 use retirecraft_core::model::household::{Household, PersonPolicy};
 use retirecraft_core::model::person::Person;
@@ -1018,6 +1018,74 @@ fn a_shared_sale_stays_while_any_scenario_still_buys_what_it_sells() {
     assert!(!sells(alt));
     assert!(alt.events.iter().all(|e| e.id != "sell-cottage"), "alt buys none, so it does not sell");
     projects(&session);
+}
+
+/// A scenario that still buys a planned loan, in a held household that repeats the loan's id, keeps the timing of a
+/// shared event anchored to that loan when the shared purchase goes (#333).
+#[test]
+fn a_scenario_that_still_starts_the_loan_keeps_the_timing_anchored_to_it() {
+    let mut h = rich();
+    let buy = |id: &str, ends: YearMonth| {
+        event(
+            id,
+            StreamBoundary::Date(ym(2031, 1)),
+            None,
+            vec![Effect::BuyProperty {
+                property: PlannedProperty {
+                    id: "cottage".to_owned(),
+                    name: "Cottage".to_owned(),
+                    usage: PropertyUse::Other,
+                    owners: vec![("alex".to_owned(), 1.0)],
+                    growth: GrowthRule::None,
+                    pack: PackData::default(),
+                },
+                price: 20_000.0,
+                costs: 0.0,
+                from: Some("savings".to_owned()),
+                loan: Some(PlannedLoan {
+                    id: "cottage-loan".to_owned(),
+                    name: "Cottage loan".to_owned(),
+                    amount: 10_000.0,
+                    annual_rate: 0.05,
+                    repayment: Repayment::Term { ends },
+                }),
+            }],
+        )
+    };
+    h.events.push(buy("buy-cottage", ym(2050, 1)));
+    h.events.push(event(
+        "after-loan",
+        StreamBoundary::DebtCleared("cottage-loan".to_owned()),
+        Some(EventEnd::For { months: 12 }),
+        vec![expense_flow()],
+    ));
+    // `alt` buys the cottage with its own event and its own loan of the same id, clearing sooner, and switches the
+    // shared purchase off: the repeated id makes the household invalid, so only a held household has it.
+    let own = buy("buy-cottage-here", ym(2045, 1));
+    let alt = h.scenarios.iter_mut().find(|s| s.id == "alt").unwrap();
+    alt.events.push(own);
+    alt.event_overrides
+        .insert("buy-cottage".to_owned(), EventOverride { enabled: Some(false), ..EventOverride::default() });
+    let session = held(h);
+    run(&session, "remove_event", json!({"scope": "household", "id": "buy-cottage", "confirm": true})).unwrap();
+    let after = household(&session);
+    let start = |id: &str| {
+        let s = after.scenarios.iter().find(|s| s.id == id).unwrap();
+        let shared = after.events.iter().find(|e| e.id == "after-loan").unwrap();
+        s.event_overrides.get("after-loan").and_then(|o| o.start.clone()).unwrap_or_else(|| shared.start.clone())
+    };
+    let alt = after.scenarios.iter().find(|s| s.id == "alt").unwrap();
+    let cleared = alt.events.iter().find(|e| e.id == "buy-cottage-here").and_then(|e| {
+        e.effects.iter().find_map(|x| match x {
+            Effect::BuyProperty { loan: Some(PlannedLoan { repayment: Repayment::Term { ends }, .. }), .. } => {
+                Some(*ends)
+            }
+            _ => None,
+        })
+    });
+    assert!(cleared.is_some(), "alt keeps its own loan");
+    assert_ne!(start("base"), start("alt"), "alt keeps its own month, not the first scenario's");
+    assert_eq!(cleared.map(StreamBoundary::Date), Some(start("alt")), "alt's event still starts when its loan clears");
 }
 
 /// A property bought through an event carries pack facts as a household's property does, and the pack checks them

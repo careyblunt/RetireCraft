@@ -118,6 +118,7 @@ impl App {
         let mut root = RootEnv::new().mode(self.mode).accent(Some(ACCENT)).direction(direction);
         root.values.set(TEXT_TABS);
         // The same seed again for the rail, whose selected row takes a light tone of it from the theme's ramp (#375).
+        // craft-libs CL-19: craft-ui keeps the seed `accent` sets private, so it is given a second time.
         root.values.set(AccentSeed(Some(ACCENT)));
         root
     }

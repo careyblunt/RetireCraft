@@ -8,7 +8,7 @@ use super::common::{Names, boundary_words};
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, number_field,
-    reading_notices, removal_question, required_text_field, series_chart, text_field_at, what_if_notice,
+    reading_notices, removal_question, required_text_field, series_chart_with, text_field_at, what_if_notice,
 };
 use super::income::IncomeModel;
 use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries};
@@ -23,6 +23,7 @@ use crate::flat::{self, flat};
 use crate::format::{decimal, integer, money, percent};
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
@@ -529,33 +530,34 @@ impl SpendingScreen {
             shares: true,
             point: tr("Tax year on the cuts chart"),
         };
-        series_chart(ui, CUTS, &chart, &mut self.buffers);
-        Text::new(tr("Each tax year's cut is a share of that year's own discretionary spending, so it is the same in today's money and in the money of each year."))
-            .shade(Shade::Muted)
-            .show(ui);
         let cut = results.years_cut();
-        if cut == 0 {
-            Text::new(tr("On the single path the rule cuts nothing in any tax year.")).show(ui);
-            if matches!(
-                self.model.rule(),
-                SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. }
-            ) {
-                Text::new(tr(
-                    "The portfolio measure compares each path with the scenario's single path without its stress tests, so the single path itself is cut only when a stress test is set.",
-                ))
+        let planned_path =
+            matches!(self.model.rule(), SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. });
+        // How to read the chart and what it adds up to are the chart's own: in its panel.
+        series_chart_with(ui, CUTS, &chart, &mut self.buffers, |ui, _| {
+            Text::new(tr("Each tax year's cut is a share of that year's own discretionary spending, so it is the same in today's money and in the money of each year."))
                 .shade(Shade::Muted)
                 .show(ui);
+            if cut == 0 {
+                Text::new(tr("On the single path the rule cuts nothing in any tax year.")).show(ui);
+                if planned_path {
+                    Text::new(tr(
+                        "The portfolio measure compares each path with the scenario's single path without its stress tests, so the single path itself is cut only when a stress test is set.",
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                }
+            } else {
+                Text::new(trf(
+                    "On the single path the rule cuts spending in {n} of {total} tax years.",
+                    &[
+                        ("n", &integer(u64::try_from(cut).unwrap_or(u64::MAX))),
+                        ("total", &integer(u64::try_from(years.len()).unwrap_or(u64::MAX))),
+                    ],
+                ))
+                .show(ui);
             }
-        } else {
-            Text::new(trf(
-                "On the single path the rule cuts spending in {n} of {total} tax years.",
-                &[
-                    ("n", &integer(u64::try_from(cut).unwrap_or(u64::MAX))),
-                    ("total", &integer(u64::try_from(years.len()).unwrap_or(u64::MAX))),
-                ],
-            ))
-            .show(ui);
-        }
+        });
         if let Some(paths) = &results.paths {
             paths_text(ui, paths, what_if);
             self.paths_cut_chart(ui, paths, &results.currency, what_if);
@@ -584,12 +586,13 @@ impl SpendingScreen {
             shares: true,
             point: tr("Tax year on the paths cut chart"),
         };
-        series_chart(ui, PATHS_CUT, &chart, &mut self.buffers);
-        Text::new(tr(
-            "Each tax year's share is of all the simulated paths, those that run short included, so it does not change with the share that last.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
+        series_chart_with(ui, PATHS_CUT, &chart, &mut self.buffers, |ui, _| {
+            Text::new(tr(
+                "Each tax year's share is of all the simulated paths, those that run short included, so it does not change with the share that last.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        });
     }
 
     /// The sustainable spending: the settings it runs at, the level at each share, and the plan's own.
@@ -655,7 +658,8 @@ impl SpendingScreen {
             ],
             rows,
         };
-        table(ui, &data, &TableOptions::full_height());
+        // The section's heading also covers the search's settings above, so the table's panel has no title of its own.
+        Panel::untitled().show(ui, |ui| table(ui, &data, &TableOptions::full_height()));
         let counted = results.counted_in.clone().unwrap_or_else(|| tr("the plan's first month").to_owned());
         Text::new(trf(
             "The plan's own spending, counted in {month}: {amount} a year in today's money. With it, {share} of simulated paths last to the end of the plan.",

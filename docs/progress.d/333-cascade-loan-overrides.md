@@ -1,0 +1,1 @@
+- **Cascade keeps a loan-buying scenario's timing (#333).** When a shared purchase goes, a scenario that still starts the planned loan (only possible in a held household that repeats the loan's id) now gets its timing overrides before the cascade skips it, so its shared events anchored to the loan keep their own month. A held-household test in the ops tests covers it.
