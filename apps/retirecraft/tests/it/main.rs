@@ -8,6 +8,7 @@ mod launch;
 mod script;
 mod settings;
 mod shell;
+mod theme;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};

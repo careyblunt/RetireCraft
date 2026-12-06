@@ -11,7 +11,7 @@ use craft::egui::{Context, Ui};
 use craft::host::{AppInfo, Host};
 use craft::i18n::{Direction, Lang, Region};
 use craft::settings::{LoadReport, SaveStatus, SettingsError, SettingsStore, SharedSettings};
-use craft::theme::ModeChoice;
+use craft::theme::{ModeChoice, Rgba};
 use craft::ui::runtime::commands::CommandInput;
 use craft::ui::runtime::env::RootEnv;
 use craft::ui::runtime::frame::{FrameInput, FrameOutput};
@@ -26,6 +26,10 @@ use std::time::Instant;
 /// The window's first size and its smallest, in points: the screens fit 1280×720 (docs/07 §11.7 C7).
 const WINDOW: [f32; 2] = [1280.0, 720.0];
 const WINDOW_MIN: [f32; 2] = [640.0, 420.0];
+
+/// The accent the theme derives from, the tortoise purple of the app's mark (#359): a seed over the theme in both modes,
+/// whose ramp craft-theme derives per mode and fits to contrast, so every accent use follows it in light and dark.
+pub const ACCENT: Rgba = Rgba::rgb(0x74, 0x09, 0xB1);
 
 /// The app's name, which is a name and not a translation.
 const NAME: &str = "RetireCraft";
@@ -102,10 +106,10 @@ impl App {
         }
     }
 
-    /// The root values of every frame: the theme's mode and the text direction of the language.
+    /// The root values of every frame: the theme's mode, the app's accent and the text direction of the language.
     pub fn root(&self) -> RootEnv {
         let direction = if catalogues().rtl(self.lang) { Direction::Rtl } else { Direction::Ltr };
-        RootEnv::new().mode(self.mode).direction(direction)
+        RootEnv::new().mode(self.mode).accent(Some(ACCENT)).direction(direction)
     }
 
     /// The services the framework's own words and components read: who the app is, the catalogues in use, and the
