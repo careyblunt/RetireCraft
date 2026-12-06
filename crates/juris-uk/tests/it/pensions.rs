@@ -137,9 +137,21 @@ pub(crate) fn contribute(
     employee: f64,
     employer: f64,
 ) -> ContributionResult {
+    contribute_in(r, state, year, acct, earnings, (employee, employer), (ym(year, 4), ym(year + 1, 3)))
+}
+
+/// As [`contribute`], accruing over `months` only, with `(employee, employer)` paid in them.
+fn contribute_in(
+    r: &dyn Rules,
+    state: &mut PackState,
+    year: i32,
+    acct: &View,
+    earnings: f64,
+    (employee, employer): (f64, f64),
+    months: (YearMonth, YearMonth),
+) -> ContributionResult {
     let alive = vec!["a".to_owned()];
-    let request =
-        ContributionRequest { account: acct.id.clone(), employee, employer, months: (ym(year, 4), ym(year + 1, 3)) };
+    let request = ContributionRequest { account: acct.id.clone(), employee, employer, months };
     let pay = income(&[(Character::Earnings, earnings)]);
     let mut results = r.contribute(&ctx(year, &alive, state), &pay, &[acct.view()], &[request]);
     assert_eq!(results.len(), 1);
@@ -364,10 +376,11 @@ fn the_employer_match_is_credited_with_the_member_s_contribution_above_the_mpaa(
 
 #[test]
 fn inputs_paid_before_the_trigger_in_its_year_are_tested_at_the_year_end() {
-    // §3.7, §8 S3: in the trigger year only inputs after the trigger count. £12,000 accrues evenly
-    // April 2026 to March 2027; a UFPLS triggers the MPAA in April 2026, so the 11 months after it
-    // count: £12,000 × 11/12 = £11,000, £1,000 over £10,000. It was paid before the trigger was
-    // known, so it is credited and `end_period` warns.
+    // §3.7, §8 S3: in the trigger year only inputs after the trigger count, and the trigger falls
+    // inside its month, so that month counts (#348). £12,000 accrues evenly April 2026 to March
+    // 2027; a UFPLS triggers the MPAA in April 2026, so all 12 months count: £12,000 × 12/12 =
+    // £12,000, £2,000 over £10,000 (before #348, 11/12 and £1,000 over). It was paid before the
+    // trigger was known, so it is credited and `end_period` warns.
     let r = rules_for(retired(), json!({}), vec![pension("dc", "uk.sipp", json!({}), "ufpls")]).unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
@@ -378,25 +391,27 @@ fn inputs_paid_before_the_trigger_in_its_year_are_tested_at_the_year_end() {
     let end = r.end_period(&ctx(2026, &alive, &state), &[pot.view()], &income(&[(Character::Earnings, 50_000.0)]));
     assert!(codes(&end.warnings).contains(&"uk.mpaa_triggered"));
     let over = end.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
-    close(over.flatten().unwrap(), 1_000.0);
+    close(over.flatten().unwrap(), 2_000.0);
 }
 
 #[test]
 fn the_mpaa_trigger_month_is_the_retirement_month_when_it_falls_inside_the_period() {
     // Seam walk-through decision 4: retiring in October 2026, inside 2026/27, puts the trigger in
-    // October. Only November to March count: 5 of 12 months. £24,000 over the year counts
-    // £24,000 × 5/12 = £10,000, within £10,000; £36,000 counts £15,000, over by £5,000.
+    // October. October to March count, the trigger month included (§3.7; #348): 6 of 12 months.
+    // £20,000 over the year counts £20,000 × 6/12 = £10,000, within £10,000; £36,000 counts
+    // £18,000, over by £8,000. (Before #348 only November to March counted, 5/12: £24,000 was
+    // the amount at £10,000, and £36,000 was £5,000 over.)
     let pension = || pension("dc", "uk.sipp", json!({}), "ufpls");
     let r = rules_retiring(retired(), Some(ym(2026, 10)), json!({}), vec![pension()]).unwrap();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
     let mut state = r.initial_state();
     withdraw(r.as_ref(), &mut state, 2026, &pot, 10_000.0);
     assert_eq!(uk(&state).unwrap().mpaa_triggered.get("a"), Some(&ym(2026, 10)));
-    let within = contribute(r.as_ref(), &mut state.clone(), 2026, &pot, 50_000.0, 24_000.0, 0.0);
+    let within = contribute(r.as_ref(), &mut state.clone(), 2026, &pot, 50_000.0, 20_000.0, 0.0);
     assert!(!codes(&within.warnings).contains(&"uk.mpaa_exceeded"));
     let over = contribute(r.as_ref(), &mut state, 2026, &pot, 50_000.0, 36_000.0, 0.0);
     let by = over.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
-    close(by.flatten().unwrap(), 5_000.0);
+    close(by.flatten().unwrap(), 8_000.0);
 }
 
 #[test]
@@ -831,10 +846,11 @@ fn an_annuity_bought_in_the_last_month_of_a_tax_year_triggers_the_mpaa_from_the_
 
 #[test]
 fn in_the_year_an_annuity_triggers_the_mpaa_only_inputs_after_its_first_payment_count() {
-    // §3.7, §15.3 [S54]: bought in September 2026 and first paid in October 2026 (docs/07 §7.11
-    // step 3), so of inputs accruing evenly April 2026 to March 2027 at most the six months from
-    // October count. £18,000 counts at most £18,000 × 6/12 = £9,000, within £10,000; £30,000 counts
-    // at least the five months from November, £30,000 × 5/12 = £12,500, over it.
+    // §3.7, §15.3 [S54; S55 item 6]: bought in September 2026 and first paid in October 2026
+    // (docs/07 §7.11 step 3). The trigger falls immediately before that payment, inside October, so
+    // of inputs accruing evenly April 2026 to March 2027 the six months from October count (#348).
+    // £18,000 counts £18,000 × 6/12 = £9,000, within £10,000; £30,000 counts £30,000 × 6/12 =
+    // £15,000, over it by £5,000.
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
     let fresh = View::new("dc", "uk.sipp", 0.0, json!({}));
     let r = rules_buying_level_and_falling().unwrap();
@@ -843,7 +859,71 @@ fn in_the_year_an_annuity_triggers_the_mpaa_only_inputs_after_its_first_payment_
     let within = contribute(r.as_ref(), &mut bought.clone(), 2026, &fresh, 100_000.0, 18_000.0, 0.0);
     assert!(!codes(&within.warnings).contains(&"uk.mpaa_exceeded"), "{:?}", within.warnings);
     let over = contribute(r.as_ref(), &mut bought, 2026, &fresh, 100_000.0, 30_000.0, 0.0);
-    assert!(codes(&over.warnings).contains(&"uk.mpaa_exceeded"));
+    let by = over.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
+    close(by.flatten().unwrap(), 5_000.0);
+}
+
+#[test]
+fn inputs_in_the_month_an_annuity_is_first_paid_count_against_the_mpaa() {
+    // §3.6, §3.7 [S54; S55 item 6]: an annuity that can fall, bought in September 2026, is first
+    // paid in October 2026 (docs/07 §7.11 step 3); the MPAA is triggered immediately before that
+    // payment, so inputs later in October are after the trigger (#348). £12,000 paid in October
+    // alone, and nothing else after it in 2026/27, counts in full: £12,000 − £10,000 = £2,000 over.
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let fresh = View::new("dc", "uk.sipp", 0.0, json!({}));
+    let r = rules_buying_level_and_falling().unwrap();
+    let mut state = r.initial_state();
+    buy_in(r.as_ref(), &mut state, &pot, Escalation::Fixed(-0.02), ym(2026, 9), 100_000.0, true).unwrap();
+    let october = (ym(2026, 10), ym(2026, 10));
+    let paid = contribute_in(r.as_ref(), &mut state, 2026, &fresh, 100_000.0, (12_000.0, 0.0), october);
+    close(paid.to_pot, 12_000.0);
+    let by = paid.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
+    close(by.flatten().unwrap(), 2_000.0);
+}
+
+#[test]
+fn inputs_in_the_month_of_the_first_flexible_withdrawal_count_against_the_mpaa() {
+    // §3.5, §3.7 [S54; S55 items 1 and 4]: the first UFPLS triggers the MPAA immediately before it
+    // is paid. Retiring in October 2026 puts that withdrawal, and so the trigger, in October (seam
+    // walk-through decision 4). Inputs later in October are after it (#348): £12,000 paid in
+    // October alone counts in full, £2,000 over £10,000.
+    let pension = || pension("dc", "uk.sipp", json!({}), "ufpls");
+    let r = rules_retiring(retired(), Some(ym(2026, 10)), json!({}), vec![pension()]).unwrap();
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let mut state = r.initial_state();
+    withdraw(r.as_ref(), &mut state, 2026, &pot, 10_000.0);
+    assert_eq!(uk(&state).unwrap().mpaa_triggered.get("a"), Some(&ym(2026, 10)));
+    let october = (ym(2026, 10), ym(2026, 10));
+    let paid = contribute_in(r.as_ref(), &mut state, 2026, &pot, 50_000.0, (12_000.0, 0.0), october);
+    close(paid.to_pot, 12_000.0);
+    let by = paid.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
+    close(by.flatten().unwrap(), 2_000.0);
+}
+
+#[test]
+fn a_trigger_in_march_counts_march_s_inputs_in_that_year_and_the_whole_next_year() {
+    // §3.6, §3.7 [S54; S55 item 6]: an annuity that can fall, bought in February 2027, is first
+    // paid in March 2027, the last month of 2026/27 (docs/07 §7.11 step 3). The trigger falls
+    // inside March, so £12,000 paid in March counts in 2026/27: £2,000 over £10,000 (#348).
+    // Inputs before March that year don't count: £50,000 accruing April 2026 to February 2027 is
+    // within it. From 2027/28 the MPAA applies to the whole year [S54]: £12,000 accruing April
+    // 2027 to March 2028 counts in full, £2,000 over.
+    let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
+    let fresh = View::new("dc", "uk.sipp", 0.0, json!({}));
+    let r = rules_buying_level_and_falling().unwrap();
+    let mut state = r.initial_state();
+    buy_in(r.as_ref(), &mut state, &pot, Escalation::Fixed(-0.02), ym(2027, 2), 100_000.0, true).unwrap();
+    assert_eq!(uk(&state).unwrap().mpaa_triggered.get("a"), Some(&ym(2027, 3)));
+    let before = (ym(2026, 4), ym(2027, 2));
+    let earlier = contribute_in(r.as_ref(), &mut state.clone(), 2026, &fresh, 100_000.0, (50_000.0, 0.0), before);
+    assert!(!codes(&earlier.warnings).contains(&"uk.mpaa_exceeded"), "{:?}", codes(&earlier.warnings));
+    let march = (ym(2027, 3), ym(2027, 3));
+    let paid = contribute_in(r.as_ref(), &mut state, 2026, &fresh, 100_000.0, (12_000.0, 0.0), march);
+    let by = paid.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
+    close(by.flatten().unwrap(), 2_000.0);
+    let next_year = contribute(r.as_ref(), &mut state, 2027, &fresh, 100_000.0, 12_000.0, 0.0);
+    let by = next_year.warnings.iter().find(|w| w.code == "uk.mpaa_exceeded").map(|w| w.data["over_by"].as_f64());
+    close(by.flatten().unwrap(), 2_000.0);
 }
 
 #[test]

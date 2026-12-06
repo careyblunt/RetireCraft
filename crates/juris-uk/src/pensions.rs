@@ -219,11 +219,12 @@ pub fn months_in((first, last): (YearMonth, YearMonth)) -> f64 {
     (first.months_until(last) + 1).max(1) as f64
 }
 
-/// The share of the months `first..=last` that fall strictly after `trigger` (uk.md §3.7: in the
-/// trigger year only inputs after the trigger count; seam walk-through decision 4).
+/// The share of the months `first..=last` from `trigger` on, the trigger month included (uk.md
+/// §3.7: in the trigger year only inputs after the trigger count, and the trigger falls inside its
+/// month, so the month's later inputs count; seam walk-through decision 4; #348).
 pub fn share_after(months: (YearMonth, YearMonth), trigger: YearMonth) -> f64 {
     let (first, last) = months;
-    let from = first.max(trigger.add_months(1));
+    let from = first.max(trigger);
     if from > last { 0.0 } else { (from.months_until(last) + 1) as f64 / months_in(months) }
 }
 
