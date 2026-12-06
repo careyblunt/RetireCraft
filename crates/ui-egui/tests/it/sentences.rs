@@ -7,7 +7,7 @@ use retirecraft_money::Style;
 use retirecraft_ops::households::GET_HOUSEHOLD;
 use retirecraft_ops::pack_lists::LIST_TARGETS;
 use retirecraft_ops::project::{self, Output};
-use retirecraft_ops::warning::{ArgOut, TextArg, WarningTextOut, WhenOut};
+use retirecraft_ops::warning::{ArgOut, OpWarning, TextArg, WarningTextOut, WhenOut};
 use retirecraft_ops::{Session, sample};
 use retirecraft_ui::format::money;
 use retirecraft_ui::screens::data::{HouseholdResult, TargetsResult};
@@ -141,6 +141,7 @@ fn the_panel_gives_the_sentence_then_where_it_applies_then_the_code() {
         account: Some("pot".to_owned()),
         path: None,
         data: json!({ "unrelieved": 1500.0 }),
+        message: None,
     };
     let context = named();
     let said = sentence(&Raised { code: &warning.code, data: &warning.data, account: None, context: &context });
@@ -149,6 +150,22 @@ fn the_panel_gives_the_sentence_then_where_it_applies_then_the_code() {
     let (year, code) = (text.find("the 2030 tax year"), text.rfind(&warning.code));
     assert!(!said.is_empty() && text.starts_with(&said), "the sentence first: {text}");
     assert!(year.is_some_and(|y| y > said.len()) && code > year, "then where, then the code: {text}");
+}
+
+#[test]
+fn a_run_warning_is_said_in_its_message_from_ops_where_the_context_has_no_texts() {
+    // Before the first projection lands the panel's context has no texts; the warning still has ops's sentence (#110).
+    let ops = OpWarning {
+        data: Some(json!({ "unrelieved": 1500.0 })),
+        ..OpWarning::new("uk.no_relief_after_75", "1500.00 paid into this pension after its holder turned 75.")
+    };
+    let said = ShellWarning::of_run(&ops).said(&Context::default());
+    assert_eq!(said.sentence, ops.message, "ops's English, not 'no description': {said:?}");
+    assert!(said.details.contains(&ops.code), "its code is in the details: {said:?}");
+    // A message that is only the code in words is still not taken for a sentence.
+    let in_words = OpWarning { message: ops.code.replace('_', " "), ..ops };
+    let said = ShellWarning::of_run(&in_words).said(&Context::default());
+    assert_ne!(said.sentence, in_words.message, "{said:?}");
 }
 
 #[test]
@@ -174,6 +191,7 @@ fn a_code_with_no_sentence_is_said_in_a_sentence_that_says_so_with_its_code_and_
         account: None,
         path: None,
         data: json!({ "amount": 1200.0 }),
+        message: None,
     };
     let said = warning.said(&named());
     assert!(!said.sentence.trim().is_empty(), "a sentence, not a blank");

@@ -227,7 +227,8 @@ impl PurchasesRun {
                 person: w.person.clone(),
                 account: w.account.clone(),
                 path: None,
-                data: w.data.clone().unwrap_or_else(|| Value::String(w.message.clone())),
+                data: w.data.clone().unwrap_or(Value::Null),
+                message: Some(w.message.clone()),
             };
             if !kept.contains(&warning) {
                 kept.push(warning);

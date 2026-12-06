@@ -1754,8 +1754,23 @@ impl ShellModel {
         match saved {
             Ok(saved) => {
                 for warning in &saved.warnings {
-                    // A partial save, or something that failed after a household was saved: the warning's data goes
-                    // into the error toast (C4).
+                    // Housekeeping that failed after a save that worked is a note, in words of its own (#110); a
+                    // partial save is an error, its data in the toast (C4).
+                    let file = warning.data.as_ref().and_then(|d| d.get("file")).and_then(Value::as_str);
+                    let note = match (warning.code.as_str(), file) {
+                        ("snapshot_not_removed", Some(file)) => {
+                            Some(trf("An old snapshot could not be removed: {file}", &[("file", file)]))
+                        }
+                        ("staging_not_swept", Some(file)) => Some(trf(
+                            "Files an interrupted save left could not be removed from {file}",
+                            &[("file", file)],
+                        )),
+                        _ => None,
+                    };
+                    if let Some(note) = note {
+                        self.toast(note, ToastKind::Done);
+                        continue;
+                    }
                     let data = warning.data.as_ref().map(Value::to_string).unwrap_or_default();
                     let text = trf(
                         "{message} ({code}) {data}",

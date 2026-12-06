@@ -172,7 +172,8 @@ pub fn shell_warning(warning: &WarningItem) -> ShellWarning {
         person: None,
         account: warning.account.clone(),
         path: warning.path.clone(),
-        data: warning.data.clone().unwrap_or_else(|| Value::String(warning.message.clone())),
+        data: warning.data.clone().unwrap_or(Value::Null),
+        message: Some(warning.message.clone()),
     }
 }
 

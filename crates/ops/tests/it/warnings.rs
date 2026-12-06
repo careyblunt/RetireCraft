@@ -26,15 +26,37 @@ struct Site {
     account: bool,
 }
 
-/// The Rust sources under `dir`, the texts' own files left out: a code they name is not a code raised.
+/// The files of the texts themselves: the core's and each pack's. A code they name is not a code raised.
+fn text_files() -> Vec<PathBuf> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let core = crates.join("core").join("src").join("warning_text.rs");
+    let packs =
+        ["juris-uk", "juris-us", "juris-test"].map(|name| crates.join(name).join("src").join("warning_texts.rs"));
+    std::iter::once(core).chain(packs).filter_map(|path| path.canonicalize().ok()).collect()
+}
+
+/// The Rust sources under `dir`, the texts' own files left out.
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let texts = text_files();
     for path in std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()) {
-        let texts = path.file_stem().is_some_and(|stem| stem == "warning_text" || stem == "warning_texts");
+        let is_text = path.canonicalize().is_ok_and(|p| texts.contains(&p));
         if path.is_dir() {
             rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") && !texts {
+        } else if path.extension().is_some_and(|e| e == "rs") && !is_text {
             out.push(path);
         }
+    }
+}
+
+#[test]
+fn the_texts_own_files_are_all_found_and_raise_no_warning() {
+    // The scan leaves these files out, so a warning raised in one would go unchecked.
+    let files = text_files();
+    assert_eq!(files.len(), 4, "the core's and the three packs' text files: {files:?}");
+    for file in files {
+        let source = std::fs::read_to_string(&file).unwrap_or_default();
+        let raised = ["Warning {", "warning(", "warn("].iter().any(|needle| source.contains(needle));
+        assert!(!raised, "{} raises a warning; it holds texts only", file.display());
     }
 }
 

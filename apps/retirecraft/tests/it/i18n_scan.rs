@@ -128,6 +128,10 @@ const NOT_TEXT: &[&str] = &[
     // The codes of `save`'s warnings that something was not saved, as against a note of what failed after a save (#110).
     "household_not_saved",
     "figures_not_saved",
+    // The codes of `save`'s notes after a save that worked, and their data's `file`, which the shell says in words.
+    "snapshot_not_removed",
+    "staging_not_swept",
+    "file",
     // The keys of `compare`'s results, which the Scenarios screen names in words, and the start of the codes of the
     // warnings about moves between regions; the codes of the warnings that set a conversion aside, and the field that
     // says which.

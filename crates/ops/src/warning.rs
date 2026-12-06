@@ -292,4 +292,51 @@ mod tests {
         assert_eq!(unknown.message, no_description("made_up.not_a_code"));
         assert!(unknown.message.contains("made_up.not_a_code") && !unknown.message.contains("made up"));
     }
+
+    /// Words for the UK pack whose plan names a pension `pot` and a person `alex`, over one period of `year`.
+    fn named(uk: &UkPack, year: i32) -> Words<'_> {
+        let names = [("pot", "My pension"), ("alex", "Alex")].map(|(id, name)| (id.to_owned(), name.to_owned()));
+        Words { pack: uk, names: names.into(), years: vec![year] }
+    }
+
+    #[test]
+    fn a_month_is_read_from_either_form_and_one_out_of_range_is_missing() {
+        let uk = UkPack::new();
+        let words = named(&uk, 2030);
+        let say = |month: Value| words.warning(&warning("uk.mpaa_triggered", json!({ "month": month }))).message;
+        let text = say(json!("2030-04"));
+        assert!(text.contains("2030-04"), "{text}");
+        assert_eq!(say(json!({ "year": 2030, "month": 4 })), text, "the object form says the same");
+        assert_eq!(say(json!("2030-13")), no_description("uk.mpaa_triggered"));
+    }
+
+    #[test]
+    fn a_name_and_the_account_are_said_by_their_names_and_an_unknown_one_is_missing() {
+        let uk = UkPack::new();
+        let words = named(&uk, 2030);
+        let property = |id: &str| warning("uk.property_basis_taken_as_nil", json!({ "property": id }));
+        let named_one = words.warning(&property("alex")).message;
+        assert!(named_one.contains("Alex") && !named_one.contains("alex"), "{named_one}");
+        assert_eq!(words.warning(&property("nobody")).message, no_description("uk.property_basis_taken_as_nil"));
+        let mut basis = warning("uk.gia_basis_taken_as_nil", Value::Null);
+        assert_eq!(words.warning(&basis).message, no_description("uk.gia_basis_taken_as_nil"), "no account");
+        basis.account = Some("pot".to_owned());
+        assert!(words.warning(&basis).message.contains("My pension"));
+    }
+
+    #[test]
+    fn a_target_is_said_by_its_label_in_the_warnings_tax_year() {
+        let uk = UkPack::new();
+        let year = 2026;
+        let words = named(&uk, year);
+        let Some(target) = retirecraft_core::Jurisdiction::targets(&uk, year).into_iter().next() else {
+            panic!("the UK pack has targets in {year}");
+        };
+        let mut missed = warning("drawdown.target_missed", json!({ "target": target.id }));
+        missed.period = Some(0);
+        let text = words.warning(&missed).message;
+        assert!(text.contains(target.label_key) && !text.contains(target.id.as_str()), "{text}");
+        let unknown = warning("drawdown.target_missed", json!({ "target": "no.such_target" }));
+        assert_eq!(words.warning(&unknown).message, no_description("drawdown.target_missed"));
+    }
 }
