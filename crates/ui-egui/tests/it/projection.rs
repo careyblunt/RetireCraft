@@ -1,6 +1,7 @@
 //! The projection screen: the result it shows, the form that changes it, and what a keyboard and a screen reader reach
 //! (docs/07 §11.2, §11.4; rules 15, 21).
 
+use crate::accounts::said_after;
 use crate::uk::scrolled;
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -266,6 +267,29 @@ fn a_value_typed_and_tabbed_away_from_is_the_one_projected() {
     let Some(field) = window.by_label("Flat tax rate") else { panic!("the field is still there") };
     let value = window.tree().value_of(field.node).map(str::to_owned);
     assert!(value.as_deref().is_some_and(|v| v.contains("42")), "{value:?}");
+}
+
+/// A rate typed above the pack's range and left with Tab is refused as every other form refuses it: nothing is committed
+/// or run, and the field says why beside it and announces it, once (C9, #327). It used to be held to the range and
+/// committed with no word, so the plan held a rate nobody typed.
+#[test]
+fn a_rate_above_its_range_left_with_tab_is_refused_said_and_announced_once() {
+    let (mut window, screen) = window();
+    let before = rate(&screen);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("150");
+    let said = said_after(&mut window, 6, |window| {
+        window.key(Key::Tab, Modifiers::NONE);
+    });
+    assert!(!screen.borrow().running(), "nothing is committed, so nothing runs");
+    // Bounded: a run, had one started, ends at its few paths.
+    screen.borrow_mut().wait();
+    assert_eq!(rate(&screen), before, "the scenario keeps its rate");
+    let refused: Vec<&String> = said.iter().filter(|s| s.contains("outside what Flat tax rate takes")).collect();
+    assert_eq!(refused.len(), 1, "the refusal is announced, once: {said:?}");
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
 }
 
 /// Whether the chart's name, the readout of the year slider or any label speaks of where the simulated paths are,
