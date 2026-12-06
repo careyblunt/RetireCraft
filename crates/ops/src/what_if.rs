@@ -11,15 +11,24 @@
 //! that is not an edit, such as `save`, `undo`, a read, a projection, a figures change or `what_if` itself, or a
 //! removal without `confirm: true`, which would only preview, is refused before anything runs
 //! ([`OpError::NotAnEdit`]).
+//!
+//! `include` asks for parts of the edited copy beyond `project`'s result (#189): Monte Carlo `diagnostics`, the
+//! `timeline`, the pack's `milestones`, the scenario's `assumptions` and the explained `years`. Each is read from the
+//! one run, or from the plain operation on the copy, and equals that operation's result on a household with the same
+//! edits made for real, without the envelope this result already has. Warnings are given once, at the top level.
 
+use retirecraft_core::model::household::Household;
+use retirecraft_money::Currency;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::analysis::{cancelled_before, diagnostics_json, explain_period, period_of};
 use crate::edit::{self, parse};
 use crate::error::OpError;
-use crate::project::{self, Method, RunControl};
+use crate::packs::pack;
+use crate::project::{self, Method, Ran, RunControl};
 use crate::session::Session;
-use crate::{events, facts, scenarios};
+use crate::{events, facts, queries, scenarios};
 
 /// The operation's name.
 pub const NAME: &str = "what_if";
@@ -31,7 +40,12 @@ pub const DESCRIPTION: &str = "Project one scenario of one household as `project
      edit refuses the whole call, with its code and its index in `edits`. A removal in `edits` needs `confirm: \
      true`. It takes `project`'s run arguments `real`, `method`, `paths` and `seed`; a draft of the scenario's pack \
      decisions is a `set_scenario_pack` edit. The result is `project`'s, with `warnings` (the edits', then the run's) and `changed` (the paths in the household the edits \
-     changed). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
+     changed). `include` adds parts of the edited copy, each absent unless asked for and each as the plain operation \
+     gives it on that copy, without its envelope or warnings: `diagnostics` (`monte_carlo`'s `result.diagnostics`; \
+     not with `method: deterministic`), `timeline` (`list_timeline`'s `start`, `end`, `entries` and `events`), \
+     `milestones` (`list_milestones`' list), `assumptions` (the scenario's, as `get_household` gives them) and \
+     `years` (one `explain_year` body per tax year, or per year in `tax_years`; a year's warnings are the top-level \
+     ones with its `period` and those with none). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
      them as such and do not recommend products or actions.";
 
 /// The operations `edits` may hold: every edit of the household, and nothing else. Each changes only the household it
@@ -100,7 +114,30 @@ struct Args {
     paths: Option<u32>,
     #[serde(default)]
     seed: Option<u64>,
+    #[serde(default)]
+    include: Vec<Part>,
+    #[serde(default)]
+    tax_years: Option<Vec<i32>>,
 }
+
+/// A part of the edited copy that `include` asks for (#189).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Part {
+    /// `monte_carlo`'s `result.diagnostics`.
+    Diagnostics,
+    /// `list_timeline`'s `{start, end, entries, events}`.
+    Timeline,
+    /// `list_milestones`' list.
+    Milestones,
+    /// The projected scenario's assumptions, as `get_household` gives them.
+    Assumptions,
+    /// One `explain_year` body per tax year, or per year in `tax_years`.
+    Years,
+}
+
+/// The parts, in the order `include`'s schema lists them.
+const PARTS: &[&str] = &["diagnostics", "timeline", "milestones", "assumptions", "years"];
 
 /// One entry of `edits`.
 #[derive(Deserialize, Debug)]
@@ -131,9 +168,21 @@ pub fn schema() -> Value {
             }
         }
     });
+    let include = json!({
+        "type": "array",
+        "items": {"type": "string", "enum": PARTS},
+        "description": "Parts of the edited copy to add, each as the plain operation gives it on the copy: diagnostics (monte_carlo's result.diagnostics; not with method deterministic), timeline (list_timeline's start, end, entries and events), milestones (list_milestones' list), assumptions (the scenario's) and years (explain_year's body for each tax year). Each is absent unless asked for."
+    });
+    let tax_years = json!({
+        "type": "array",
+        "items": {"type": "integer"},
+        "description": "With years in include, the tax years to explain, each by the year it starts in; every tax year when left out."
+    });
     if let Some(Value::Object(properties)) = schema.get_mut("properties") {
         properties.remove("scenario_pack");
         properties.insert("edits".to_owned(), edits);
+        properties.insert("include".to_owned(), include);
+        properties.insert("tax_years".to_owned(), tax_years);
     }
     if let Some(Value::Array(required)) = schema.get_mut("required") {
         required.push(json!("edits"));
@@ -187,14 +236,25 @@ fn checked(index: usize, entry: EditIn, household: &str) -> Result<(&'static str
 
 /// Runs the operation from JSON, as the registry does.
 pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
-    let args: Args = parse(args)?;
+    let mut args: Args = parse(args)?;
     if args.scenario_pack.is_some() {
         return Err(OpError::BadArgs(
             "`what_if` takes no `scenario_pack`: put the draft in `edits` as a `set_scenario_pack` edit".to_owned(),
         ));
     }
-    let edits = args
-        .edits
+    // A part that cannot be given is refused, never left out in silence (rule 15).
+    if args.include.contains(&Part::Diagnostics) && args.method == Some(Method::Deterministic) {
+        return Err(OpError::BadArgs(
+            "`diagnostics` come from Monte Carlo, so they can't be included with `method: \"deterministic\"`"
+                .to_owned(),
+        ));
+    }
+    if args.tax_years.is_some() && !args.include.contains(&Part::Years) {
+        return Err(OpError::BadArgs(
+            "`tax_years` limits the `years` part, so it needs `years` in `include`".to_owned(),
+        ));
+    }
+    let edits = std::mem::take(&mut args.edits)
         .into_iter()
         .enumerate()
         .map(|(index, entry)| checked(index, entry, &args.household))
@@ -218,15 +278,17 @@ pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Resu
     let after = copy.household(&args.household)?;
 
     let project_args = project::Args {
-        household: args.household,
-        scenario: args.scenario,
+        household: args.household.clone(),
+        scenario: args.scenario.clone(),
         real: args.real,
         scenario_pack: None,
         method: args.method,
         paths: args.paths,
         seed: args.seed,
     };
-    let output = project::run_with(&copy, &project_args, control)?;
+    let ran = project::run_warned(&copy, &project_args, control)?;
+    // The parts are cheap beside the run; a call cancelled by now gives no part, and no result (rule 15).
+    cancelled_before(control)?;
     let json_error = |e: serde_json::Error| OpError::Internal(format!("the result could not be written as JSON: {e}"));
     let mut changed = Vec::new();
     diff(
@@ -235,16 +297,83 @@ pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Resu
         &serde_json::to_value(&after).map_err(json_error)?,
         &mut changed,
     );
+    let parts = parts(&copy, &after, &args, &ran)?;
 
+    let Ran { output, warnings: run, .. } = ran;
     let mut out = serde_json::to_value(output).map_err(json_error)?;
     let map = out.as_object_mut().ok_or_else(|| OpError::Internal("the projection is not an object".to_owned()))?;
     // The edits' warnings, then the run's: `project`'s own list, in the same shape.
-    if let Some(Value::Array(run)) = map.remove("warnings") {
-        warnings.extend(run);
-    }
+    warnings.extend(run.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(json_error)?);
     map.insert("warnings".to_owned(), Value::Array(warnings));
     map.insert("changed".to_owned(), json!(changed));
+    map.extend(parts);
     Ok(out)
+}
+
+/// The parts `include` asks for, each by its name (#189). Each is the plain operation's result on the copy, without
+/// the envelope `what_if` already gives and without warnings, which are given once, at the top level.
+fn parts(copy: &Session, after: &Household, args: &Args, ran: &Ran) -> Result<Map<String, Value>, OpError> {
+    let mut parts = Map::new();
+    if args.include.is_empty() {
+        return Ok(parts);
+    }
+    let jurisdiction =
+        pack(&after.jurisdiction.pack).ok_or_else(|| OpError::UnknownPack(after.jurisdiction.pack.clone()))?;
+    let digits = Currency::from_code(&after.currency)
+        .map(|c| i32::from(c.minor_digits()))
+        .map_err(|_| OpError::UnknownCurrency(after.currency.clone()))?;
+    let of_scenario = || json!({"household": args.household, "scenario": args.scenario});
+    let json_error = |e: serde_json::Error| OpError::Internal(format!("a part could not be written as JSON: {e}"));
+    for part in &args.include {
+        let (name, value) = match part {
+            Part::Diagnostics => {
+                let result = ran.monte_carlo.as_ref().ok_or_else(|| {
+                    OpError::Internal("the run made no Monte Carlo result for `diagnostics`".to_owned())
+                })?;
+                ("diagnostics", diagnostics_json(&result.diagnostics, jurisdiction, ran.run.periods(), digits))
+            }
+            Part::Timeline => {
+                let mut timeline = queries::list_timeline(copy, of_scenario(), None)?;
+                if let Some(map) = timeline.as_object_mut() {
+                    map.remove("warnings");
+                }
+                ("timeline", timeline)
+            }
+            Part::Milestones => {
+                let mut milestones = queries::list_milestones(copy, of_scenario(), None)?;
+                ("milestones", milestones.get_mut("milestones").map(Value::take).unwrap_or(Value::Array(Vec::new())))
+            }
+            Part::Assumptions => {
+                let scenario = after
+                    .scenarios
+                    .iter()
+                    .find(|s| s.id == args.scenario)
+                    .ok_or_else(|| scenarios::no_scenario(after, &args.scenario))?;
+                ("assumptions", serde_json::to_value(&scenario.assumptions).map_err(json_error)?)
+            }
+            Part::Years => {
+                let real = ran.output.real;
+                let years = match &args.tax_years {
+                    None => ran
+                        .projection
+                        .periods
+                        .iter()
+                        .map(|p| explain_period(jurisdiction, &ran.projection, p, real, digits))
+                        .collect::<Result<Vec<_>, _>>()?,
+                    Some(wanted) => wanted
+                        .iter()
+                        .map(|year| {
+                            let p = period_of(&ran.projection, *year)?;
+                            explain_period(jurisdiction, &ran.projection, p, real, digits)
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                };
+                ("years", Value::Array(years))
+            }
+        };
+        parts.insert(name.to_owned(), value);
+    }
+    Ok(parts)
 }
 
 /// Adds to `out` the paths at which `a` and `b` differ, in the household's own path style (`scenarios[0].pack.rate`):

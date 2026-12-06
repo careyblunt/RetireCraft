@@ -11,14 +11,16 @@
 use retirecraft_core::historical::{self, BacktestResult, CohortStatus, HistoricalYear, History};
 use retirecraft_core::model::assumptions::StrategyRates;
 use retirecraft_core::model::household::Household;
-use retirecraft_core::monte_carlo::{MonteCarloResult, RunError, Spread, monte_carlo as run_monte_carlo};
+use retirecraft_core::monte_carlo::{
+    MonteCarloDiagnostics, MonteCarloResult, RunError, Spread, monte_carlo as run_monte_carlo,
+};
 use retirecraft_core::returns::{FixedReturns, StochasticReturns, deterministic_rates};
 use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
 use retirecraft_core::sim::{PreparedRun, simulate};
 use retirecraft_core::spending::{
     SearchOutcome, SpendingLevel, SpendingScope, SustainableConfig, sustainable_spending as search,
 };
-use retirecraft_core::{Jurisdiction, Warning};
+use retirecraft_core::{Jurisdiction, Period, Warning};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -226,23 +228,55 @@ struct ExplainArgs {
 }
 
 /// `explain_year`: where one tax year's income, spending and tax came from, on the deterministic path (§6.2, §7.3).
+/// It is the envelope, [`explain_period`]'s body and the year's warnings.
 pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let ExplainArgs { household, scenario, tax_year, real } = parse(args)?;
     cancelled_before(control)?;
     let snapshot = Snapshot::take(session, &household)?;
     let ctx = snapshot.ctx(&scenario)?;
     let projection = ctx.deterministic();
-    let Some(p) = projection.periods.iter().find(|p| p.tax_year == tax_year) else {
+    let p = period_of(&projection, tax_year)?;
+    cancelled_before(control)?;
+    let real = ctx.real_default(real);
+    let mut result = explain_period(ctx.pack(), &projection, p, real, ctx.digits)?;
+    // A warning with no period is about the whole run, so it belongs to every year.
+    let this_year = projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period));
+    let warnings = ctx.words().all(ctx.figs.warnings.iter().chain(this_year));
+    if let Some(map) = result.as_object_mut() {
+        map.insert("household".to_owned(), json!(ctx.household_id));
+        map.insert("scenario".to_owned(), json!({"id": scenario, "name": ctx.scenario_name}));
+        map.insert("currency".to_owned(), json!(ctx.prepared.currency.code()));
+        map.insert("real".to_owned(), json!(real));
+        map.insert("method".to_owned(), json!(Method::Deterministic));
+        map.insert("figures".to_owned(), json_value(&ctx.figures_out())?);
+        map.insert("disclaimer".to_owned(), json_value(&disclaimer())?);
+    }
+    Ok(with_warnings(result, warnings))
+}
+
+/// The period of `projection` in `tax_year`, or `bad_arguments` naming the years it has.
+pub(crate) fn period_of(projection: &Projection, tax_year: i32) -> Result<&PeriodSnapshot, OpError> {
+    projection.periods.iter().find(|p| p.tax_year == tax_year).ok_or_else(|| {
         let years: Vec<i32> = projection.periods.iter().map(|p| p.tax_year).collect();
-        return Err(OpError::BadArgs(format!(
+        OpError::BadArgs(format!(
             "the projection has no tax year {tax_year}; it runs from {} to {}",
             years.first().copied().unwrap_or(tax_year),
             years.last().copied().unwrap_or(tax_year)
-        )));
-    };
-    cancelled_before(control)?;
-    let real = ctx.real_default(real);
-    let m = Money { real, digits: ctx.digits };
+        ))
+    })
+}
+
+/// The body of `explain_year` for period `p` of `projection`: its tax year and everything in it, without the envelope
+/// (household, scenario, currency, `real`, method, figures, disclaimer) or the warnings. `what_if`'s `years` part is a
+/// list of these (#189).
+pub(crate) fn explain_period(
+    pack: &dyn Jurisdiction,
+    projection: &Projection,
+    p: &PeriodSnapshot,
+    real: bool,
+    digits: i32,
+) -> Result<Value, OpError> {
+    let m = Money { real, digits };
     let name_of =
         |id: &str| projection.streams.iter().find(|s| s.id == id).map_or_else(|| id.to_owned(), |s| s.name.clone());
 
@@ -274,22 +308,14 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
         .pack_state
         .iter()
         .map(|s| {
-            let value = round(finite(s.value, At::TaxYear(p.tax_year))?, ctx.digits);
+            let value = round(finite(s.value, At::TaxYear(p.tax_year))?, digits);
             Ok(json!({"label": s.label_key, "person": s.person, "account": s.account, "value": value}))
         })
         .collect::<Result<Vec<_>, OpError>>()?;
-    // A warning with no period is about the whole run, so it belongs to every year.
-    let this_year = projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period));
-    let warnings = ctx.words().all(ctx.figs.warnings.iter().chain(this_year));
 
-    let result = json!({
-        "household": ctx.household_id,
-        "scenario": {"id": scenario, "name": ctx.scenario_name},
-        "tax_year": {"tax_year": p.tax_year, "label": ctx.label(p.tax_year)},
+    Ok(json!({
+        "tax_year": {"tax_year": p.tax_year, "label": pack.tax_year_label(p.tax_year)},
         "start": p.start.to_string(),
-        "currency": ctx.prepared.currency.code(),
-        "real": real,
-        "method": Method::Deterministic,
         "income": {"total": m.flow(p, p.income)?, "by_stream": by_stream(&p.income_by_stream)?},
         "spending": {
             "total": m.flow(p, p.expenses)?,
@@ -313,10 +339,7 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
         "events_active": p.events_active,
         "pack_state": pack_state,
         "pack_state_real": false,
-        "figures": ctx.figures_out(),
-        "disclaimer": disclaimer(),
-    });
-    Ok(with_warnings(result, warnings))
+    }))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -429,20 +452,33 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
             Ok(band)
         })
         .collect::<Result<Vec<_>, OpError>>()?;
-    let d = &result.diagnostics;
-    let year_of = |period: usize| {
-        ctx.run().periods().get(period).map(|p| json!({"tax_year": p.tax_year, "label": ctx.label(p.tax_year)}))
-    };
+    Ok(json!({
+        "paths": result.n_paths,
+        "seed": seed,
+        "success_rate": result.success_rate,
+        "succeeded": result.succeeded,
+        "cut_share": result.cut_share,
+        "periods_cut": result.periods_cut.as_ref().map(|s| json!({"p10": s.p10, "p50": s.p50, "p90": s.p90})),
+        "real": real,
+        "bands": bands,
+        "diagnostics": diagnostics_json(&result.diagnostics, ctx.pack(), ctx.run().periods(), digits),
+    }))
+}
+
+/// What the failed and the lasting paths had in common (§7.7), as `monte_carlo` gives it in `result.diagnostics` and
+/// `what_if` in its `diagnostics` part (#189). Its amounts are nominal, each taken at a different period, and it says so.
+pub(crate) fn diagnostics_json(
+    d: &MonteCarloDiagnostics,
+    pack: &dyn Jurisdiction,
+    periods: &[Period],
+    digits: i32,
+) -> Value {
+    let year_of = |p: &Period| json!({"tax_year": p.tax_year, "label": pack.tax_year_label(p.tax_year)});
     let depletion = d
         .depletion_histogram
         .iter()
-        .enumerate()
-        .filter_map(|(i, n)| {
-            ctx.run()
-                .periods()
-                .get(i)
-                .map(|p| json!({"tax_year": p.tax_year, "label": ctx.label(p.tax_year), "paths": n}))
-        })
+        .zip(periods)
+        .map(|(n, p)| json!({"tax_year": p.tax_year, "label": pack.tax_year_label(p.tax_year), "paths": n}))
         .collect::<Vec<_>>();
     let group = |g: &Option<retirecraft_core::monte_carlo::PathGroupStats>| {
         g.as_ref().map(|g| {
@@ -455,28 +491,18 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
             })
         })
     };
-    Ok(json!({
-        "paths": result.n_paths,
-        "seed": seed,
-        "success_rate": result.success_rate,
-        "succeeded": result.succeeded,
-        "cut_share": result.cut_share,
-        "periods_cut": result.periods_cut.as_ref().map(|s| json!({"p10": s.p10, "p50": s.p50, "p90": s.p90})),
-        "real": real,
-        "bands": bands,
-        "diagnostics": {
-            "amounts_real": false,
-            "early_window_years": d.early_window_years,
-            "retirement": d.retirement_period.and_then(year_of),
-            "depletion_by_tax_year": depletion,
-            "early_failures": d.early_failures,
-            "late_failures": d.late_failures,
-            "failed": group(&d.failed),
-            "succeeded": group(&d.succeeded),
-            "median_withdrawal_rate_at_retirement": d.median_withdrawal_rate_at_retirement,
-            "note": "Each year's returns are drawn independently, which under-produces a run of bad years in a row; a back-test replays the years that happened.",
-        },
-    }))
+    json!({
+        "amounts_real": false,
+        "early_window_years": d.early_window_years,
+        "retirement": d.retirement_period.and_then(|i| periods.get(i)).map(year_of),
+        "depletion_by_tax_year": depletion,
+        "early_failures": d.early_failures,
+        "late_failures": d.late_failures,
+        "failed": group(&d.failed),
+        "succeeded": group(&d.succeeded),
+        "median_withdrawal_rate_at_retirement": d.median_withdrawal_rate_at_retirement,
+        "note": "Each year's returns are drawn independently, which under-produces a run of bad years in a row; a back-test replays the years that happened.",
+    })
 }
 
 /// `monte_carlo`: the share of simulated paths that last to the end of the plan, the net-worth percentiles, the share of
@@ -882,7 +908,7 @@ pub fn sustainable_spending(session: &Session, args: Value, control: Option<&Run
     Ok(with_warnings(out, ctx.warnings()))
 }
 
-fn cancelled_before(control: Option<&RunControl>) -> Result<(), OpError> {
+pub(crate) fn cancelled_before(control: Option<&RunControl>) -> Result<(), OpError> {
     if control.is_some_and(|c| c.cancel.load(std::sync::atomic::Ordering::Relaxed)) {
         return Err(OpError::Cancelled);
     }
