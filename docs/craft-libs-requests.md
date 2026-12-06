@@ -34,6 +34,9 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-13 | craft-ui: `Text` | A heading component, or a heading role on `Text` | `outline.rs` rewrites the node after drawing | Medium |
 | CL-14 | craft-ui `ui-shell`: `AppShell` | A focus-order setting (#151, held by the lead) | The shell runs its own F6 cycle | Medium |
 | CL-15 | craft-ui `ui-shell` | Take eframe with its `accesskit` feature | The app turns it on by feature unification | Low |
+| CL-16 | craft-ui side menu; craft-theme | A selected row drawn in a light tone of the accent | The app paints the selected rail row itself (planned in #375) | Medium |
+| CL-17 | craft-theme: dark accent rules | Check the accent against the control, hover and selected fills | None | Accessibility gap |
+| CL-18 | craft-theme: `accent.soft` | A light-mode tint that shows on the panel | None | Visible gap |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -207,6 +210,34 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** turn on eframe's `accesskit` feature in craft-ui-shell, on the platforms where its adapter is allowed (see the storytold/egui row below for Linux).
 - **Workaround:** `apps/retirecraft/Cargo.toml` names eframe with `accesskit`, for Windows and macOS only, so Cargo unifies the feature into the shell's eframe. A guard in `src/main.rs` and the lock test in `tests/it/accessibility.rs` fail if it is off.
 - **Undo:** drop the app's eframe dependency, the guard in `src/main.rs` and the `egui-winit` dependency named only for it. Keep the lock test, which still checks the adapter is built.
+
+### CL-16: a side-menu selected row in a light tone of the accent
+
+- **Part:** craft-ui's side-menu button (`ControlPlace::SideMenu`) and the craft-theme token it would use.
+- **Problem:** the selected row's plate is the surface's ink (`text.normal`) at alpha 46, a neutral grey, and never uses the accent. The only built-in switch, making the surface's ink `Ink::Accent`, turns every rail label purple.
+- **The look (lead, 2026-12-06):** a light tone of the accent on the selected row, with the strong accent kept for small marks, as FigCraft does.
+- **We ask for:** a side-menu selected look built on a light accent token that shows on the rail in both modes (see CL-18).
+- **Workaround (planned in #375; not on `main` yet):** the app defines a light selected-row tone for each mode next to its accent seed, taken from craft-theme's ramp of the seed, and paints the selected rail row's plate with it. Its comment will cite CL-16.
+- **Undo:** use the side-menu look, then delete the app's tone and its painting.
+
+### CL-17: dark-mode accent rules miss the control, hover and selected fills
+
+- **Part:** craft-theme's contrast pass for the accent, in `ThemeDef::with_accent`.
+- **Problem:** in dark mode the pass checks the accent against the surfaces but not against the fills a control can sit on. With the app's purple (#374):
+  - `accent.text` is 4.24:1 on the control and hover fill (#626262) and 3.71:1 on `state.selected`, short of 4.5;
+  - `accent.solid`, which is also `line.focus`, is 2.83:1 and 2.48:1 on those fills, short of 3.
+  
+  The default blue fails the same pairs by about the same margin, so the gap is in the rules, not in the colour chosen.
+- **We ask for:** include `surface.control`, `state.hover` and `state.selected` in the dark accent rules.
+- **Workaround:** none.
+
+### CL-18: the light-mode accent tint barely shows
+
+- **Part:** craft-theme `accent.soft`, step 3 of the accent ramp in light mode.
+- **Problem:** with the app's purple it is #f4eaff, about 1.02:1 against the light panel. A toggled control's plate is close to invisible, so its on state reads by its purple edge and icon. In dark mode, `accent.soft` (#35184c) is 1.97:1.
+- **The lead's ruling, 2026-12-06:** accept craft-theme's derived tint, and ask craft-libs. The app picks no shade of its own for plates, except the rail (CL-16).
+- **We ask for:** a light-mode `accent.soft` from a deeper step, so it shows on the panel, as FigCraft's selected-row tint does.
+- **Workaround:** none for plates. CL-4's shape-changing icons carry the state.
 
 ## Smaller notes
 
