@@ -35,6 +35,21 @@ pub struct Launch {
     pub scroll_to: Option<String>,
     /// Whether the folded sections of the screen are opened (`RETIRECRAFT_FOLDS`).
     pub folds: bool,
+    /// Where households are read from and saved to.
+    pub data: DataFolder,
+}
+
+/// Where the window reads and saves households (docs/07 §8.1).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum DataFolder {
+    /// None: households are held in memory only, and Start says there is no data folder. A `Launch` made in code has
+    /// none, and so does screenshot mode unless `RETIRECRAFT_DATA_DIR` names one, so that a picture never shows the
+    /// user's own households.
+    #[default]
+    None,
+    /// The data root: the folder given (`RETIRECRAFT_DATA_DIR`), else the one the operations find, `RetireCraft` in
+    /// Documents.
+    Root(Option<PathBuf>),
 }
 
 impl Launch {
@@ -206,6 +221,12 @@ pub fn parse(
             _ => return Err(LaunchError::UnknownOption(arg)),
         }
     }
+    let data_dir = var("RETIRECRAFT_DATA_DIR").map(PathBuf::from);
+    launch.data = match (&launch.screenshot, data_dir) {
+        (Some(_), None) => DataFolder::None,
+        (Some(_), Some(dir)) => DataFolder::Root(Some(dir)),
+        (None, dir) => DataFolder::Root(dir),
+    };
     // These drive the window by themselves, so they act only before a picture, never in the user's own window.
     if launch.screenshot.is_none() {
         let scripted = [

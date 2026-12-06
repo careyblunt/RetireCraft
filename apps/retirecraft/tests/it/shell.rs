@@ -37,7 +37,7 @@ fn the_start_view_says_what_is_not_built_yet_and_offers_the_sample() {
     let _region = region_guard();
     let window = window("en-US");
     let shown = labels(&window);
-    assert!(shown.iter().any(|label| label.contains("not built yet") && label.contains("households")), "{shown:?}");
+    assert!(shown.iter().any(|label| label.contains("later release") && label.contains("households")), "{shown:?}");
     assert!(window.by_label("Open the sample household").is_some(), "Start offers the sample");
 }
 

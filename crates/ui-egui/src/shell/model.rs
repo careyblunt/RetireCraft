@@ -9,8 +9,11 @@
 //! new scenario (C4).
 
 use super::errors::error_text;
-use super::results::{Balances, FiguresList, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read};
+use super::results::{
+    Balances, FiguresList, Households, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read,
+};
 use super::screens::{Destination, View};
+use super::start::{self, StartRow};
 use super::warnings::{ShellWarning, WarningStore, grouped};
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -365,6 +368,9 @@ pub struct ShellModel {
     /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across the
     /// scenarios of one household, reset when a household is opened, and never saved.
     spending_settings: SpendingSettings,
+    /// Start's list of the data folder's households, through `list_households`, as it was when Start last showed; the
+    /// error in words when it could not be read.
+    households: Result<Households, String>,
 }
 
 /// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
@@ -443,7 +449,7 @@ impl ShellModel {
     /// A shell with no household open, whose households each open in a session `new_session` makes.
     pub fn new(new_session: impl Fn() -> Session + 'static) -> Self {
         let session = new_session();
-        ShellModel {
+        let mut model = ShellModel {
             new_session: Box::new(new_session),
             session,
             open: None,
@@ -465,6 +471,27 @@ impl ShellModel {
             spending: None,
             purchases: None,
             spending_settings: SpendingSettings::default(),
+            households: Ok(Households { households: Vec::new(), warnings: Vec::new() }),
+        };
+        model.list_households();
+        model
+    }
+
+    /// Reads Start's list again, through `list_households` (§9.2, C2): in the session of the open household, so its
+    /// unsaved changes and its name as edited are what the list says.
+    fn list_households(&mut self) {
+        self.households = retirecraft_ops::call(&self.session, households::LIST_HOUSEHOLDS, Value::Null)
+            .and_then(read::<Households>)
+            .map_err(|error| error_text(&error));
+    }
+
+    /// Start's rows: every household of the data folder and every file that did not read, as the list was when Start
+    /// last showed; or why the list could not be read.
+    pub fn start_rows(&self) -> Result<Vec<StartRow>, &str> {
+        let open = self.open.as_ref().filter(|open| !open.sample).map(|open| open.id.as_str());
+        match &self.households {
+            Ok(found) => Ok(start::rows(found, open, crate::packs::offered)),
+            Err(error) => Err(error.as_str()),
         }
     }
 
@@ -1566,6 +1593,11 @@ impl ShellModel {
                 }
             }
             Intent::RerunCashFlow => self.rerun_cash_flow(),
+        }
+        // Start's list is read when Start shows, and again after anything done while it shows: a save, an undo, an
+        // open that was refused. Files changed outside the app are seen the next time Start is shown.
+        if self.view == View::Start {
+            self.list_households();
         }
     }
 

@@ -2,7 +2,7 @@
 //! language and screenshot mode around it.
 
 use crate::i18n::{catalogues, language_of, set_lang, set_region, tr, trf};
-use crate::launch::{Launch, View};
+use crate::launch::{DataFolder, Launch, View};
 use crate::screenshot::Capture;
 use crate::script::Script;
 use crate::settings::Prefs;
@@ -74,9 +74,15 @@ impl App {
         set_lang(lang);
         set_region(&Region::from_setting(launch.region.as_deref().unwrap_or(&prefs.general.region)));
         let mode = launch.mode.unwrap_or_else(|| prefs.appearance.mode_choice());
-        // Households are held in memory: the only one Start can open is the sample, which is never saved. Nothing is
-        // read from or written to the data folder until households can be listed (#143, the household list).
-        let mut model = ShellModel::new(Session::without_store);
+        // Households are read from and saved to the data folder, which Start lists (#389). A data root that can't be
+        // found leaves households in memory only, and Start says why.
+        let mut model = match &launch.data {
+            DataFolder::None => ShellModel::new(Session::without_store),
+            DataFolder::Root(dir) => {
+                let dir = dir.clone();
+                ShellModel::new(move || Session::open(dir.as_deref()).unwrap_or_else(|_| Session::without_store()))
+            }
+        };
         if launch.opens_household() {
             model.apply(Intent::Open(launch.sample.clone().map_or(Source::Sample, Source::Registry)));
             model.apply(Intent::Show(launch.view));

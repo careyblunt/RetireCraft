@@ -10,6 +10,7 @@
 use super::commands::ShellCommand;
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
+use super::start::{self, StartList};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
@@ -35,19 +36,19 @@ use craft::theme::{Mode, Ramp, RampKind, Rgba, TypeRole};
 use craft::ui::bars::StatusProgress;
 use craft::ui::buttons::{Button, ButtonChord, ButtonOutput, ControlPlace, ToggleButton};
 use craft::ui::contract::{
-    Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign, Scroll,
-    Show as _, ShowCollection as _, ShowContainer as _, Sizing,
+    ActivateOn, Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign,
+    Scroll, Show as _, ShowCollection as _, ShowContainer as _, Sizing,
 };
 use craft::ui::dialog::UnsavedChangesDialog;
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::layout::measure_slot;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{List, ListRow, RowInk, ThumbSize};
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::textures::Revision;
-use craft::ui::primitives::{DocRun, HAlign};
+use craft::ui::primitives::{DocRun, HAlign, IconSpec};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{self, CommandSet as _, FireSource, Fired, NavCommand};
 use craft::ui::runtime::env::{Env, EnvValue, Label, WindowKey, with_env};
@@ -740,26 +741,73 @@ impl Shell {
         self.drawn(Region::Content, drawn);
     }
 
-    /// Start: the households, the samples and create (§11.2), each saying plainly what is not built yet.
+    /// Start: the households of the data folder, the samples and create (§11.2), each saying plainly what is not built
+    /// yet. The households are a list, one Tab stop whose arrows move along the rows; a click or Enter opens one, through
+    /// the same path as any open, so unsaved changes are asked about first (#389).
     fn start(&mut self, ui: &mut Ui) -> Drawn {
         let notes = self.notes.clone();
         let samples = self.samples.clone();
+        let listed = self.model.start_rows().map_err(str::to_owned);
+        let open = self.model.household().map(str::to_owned);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             for note in &notes {
                 Notice::new(Tone::Warn, note.clone()).show(ui);
             }
             outline::heading(ui, tr("Your households"));
-            Text::new(tr(
-                "The list of your households is not built yet, so none can be opened here. Listing and organizing households comes in a later release.",
-            ))
-            .show(ui);
+            match &listed {
+                // The list could not be read: why, in words (rule 15).
+                Err(error) => {
+                    Notice::new(Tone::Warn, error.clone()).show(ui);
+                }
+                Ok(rows) if rows.is_empty() => {
+                    Text::new(start::empty_line()).show(ui);
+                }
+                Ok(rows) => {
+                    let list = List::<String>::new(tr("Your households"))
+                        .activate(ActivateOn::Click)
+                        .current(open.clone())
+                        .sizing(Sizing::FillWidth)
+                        .natural_height(true)
+                        .show_items(ui, &StartList(rows), &mut |key, _| {
+                            let Some(row) = rows.iter().find(|row| row.id == *key) else { return ListRow::spacer() };
+                            let (icon, tone, ink) = if row.opens() {
+                                (HOUSEHOLDS_ICON, Tone::Neutral, RowInk::Normal)
+                            } else {
+                                (flat::WARNINGS, Tone::Warn, RowInk::Muted)
+                            };
+                            let line = ListRow::new(row.name.clone())
+                                .detail(row.details.clone())
+                                .icon(IconSpec::svg(icon))
+                                .tone(tone)
+                                .ink(ink);
+                            match &row.reason {
+                                Some(reason) => line.lines(reason.clone()).line_limit(4),
+                                None => line,
+                            }
+                        });
+                    drawn.first = Some(list.response.id);
+                    for event in list.events {
+                        let CollectionEvent::Activate(id) = event else { continue };
+                        // The open household is already open: choosing it goes to it.
+                        let intent = if open.as_deref() == Some(id.as_str()) {
+                            Intent::Show(View::Overview)
+                        } else {
+                            Intent::Open(Source::Stored(id))
+                        };
+                        drawn.intents.push(intent);
+                    }
+                }
+            }
+            Text::new(tr("Renaming, copying, deleting and otherwise organizing households comes in a later release."))
+                .shade(Shade::Muted)
+                .show(ui);
             outline::heading(ui, tr("Try a sample household"));
             Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
                 .shade(Shade::Muted)
                 .show(ui);
             let sample = flat::icon_button(tr("Open the sample household"), flat::OPEN_HOUSEHOLD).show(ui);
-            drawn.first = Some(sample.response.id);
+            drawn.first = drawn.first.or(Some(sample.response.id));
             if sample.clicks > 0 {
                 drawn.intents.push(Intent::Open(Source::Sample));
             }
