@@ -18,50 +18,26 @@
 //! alpha, such as `from_rgb(0, 0, 0)` or `from_gray(0)`, is opaque black and is flagged. Comments and the contents of
 //! strings are not code, so they are never flagged. Anything else goes in [`ALLOWED`] with its reason and count. The
 //! scan reads tokens, so it also looks inside macro calls. It skips the item, field or match arm under an outer
-//! `#[cfg(test)]`, and the rest of the file or module after an inner `#![cfg(test)]`.
+//! `#[cfg(test)]`, and the rest of the file or module after an inner `#![cfg(test)]`. The token walk, the printing and
+//! the allow-list are shared with the size scan (`scan.rs`).
 //!
 //! Limits: it does not follow names, so a colour type imported under another name, or a channel held in a `const`, is
 //! not seen. An out-of-line test module (`#[cfg(test)] mod tests;` with its own file) is scanned in full. Colour types
 //! not named above are not checked.
 
-use std::path::{Path, PathBuf};
-use std::str::FromStr;
+use std::path::Path;
 
-use proc_macro2::{Delimiter, Spacing, TokenStream, TokenTree};
+use proc_macro2::{Delimiter, Spacing, TokenTree};
 
-/// The directories scanned, relative to the repository root.
-const SCANNED: &[&str] = &["crates/ui-egui/src", "crates/charts/src"];
+use crate::scan::{
+    self, Allowed, Finding, array_elements, declared, group_at, is_zero, path_step, print, split_args, walk,
+};
 
 /// The colour types of egui and craft-theme.
 const COLOUR_TYPES: &[&str] = &["Color32", "Rgba", "Hsva", "HsvaGamma", "Srgba", "Oklch", "Oklab", "Hsb", "Lab"];
 
 /// The colour types whose struct form has an alpha field `a`. In `Lab` and `Oklab`, `a` is a colour axis.
 const ALPHA_FIELD_TYPES: &[&str] = &["Hsva", "HsvaGamma", "Srgba"];
-
-/// The words after which a type name and a brace are a declaration, not a struct literal; so is `->` (a return type
-/// before a function body).
-const DECLARATION_WORDS: &[&str] = &["struct", "enum", "union", "impl", "for", "trait"];
-
-/// The words that start an item, after which a `,` belongs to the item (generics, a tuple field) and does not end it.
-const ITEM_WORDS: &[&str] = &[
-    "fn",
-    "mod",
-    "struct",
-    "enum",
-    "union",
-    "impl",
-    "trait",
-    "const",
-    "static",
-    "type",
-    "use",
-    "extern",
-    "macro_rules",
-];
-
-/// A reviewed exception: the end of a file's path, the flagged expression as the scan prints it, how many copies of it
-/// the file holds, and why it stays.
-type Allowed = (&'static str, &'static str, usize, &'static str);
 
 /// The literals that stay. Adding one is a claim a reviewer can check; a new copy, or a removed one, fails the scan.
 const ALLOWED: &[Allowed] = &[(
@@ -71,13 +47,6 @@ const ALLOWED: &[Allowed] = &[(
     "the fallback of `pick` and `readable` for an empty candidate list, which the chart styles never pass; every \
      candidate they pass is a token",
 )];
-
-/// A colour literal: the line it starts on and the expression as printed.
-#[derive(Debug, PartialEq)]
-struct Finding {
-    line: usize,
-    text: String,
-}
 
 /// Whether `name` is spelled like a constant.
 fn is_constant(name: &str) -> bool {
@@ -104,51 +73,6 @@ fn is_hex_colour(text: &str) -> bool {
     matches!(inner.len(), 3 | 4 | 6 | 8) && inner.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// The tokens printed without the lexer's spacing: groups with their arguments separated by `, `.
-fn print(tokens: &[TokenTree]) -> String {
-    let mut out = String::new();
-    let mut after_joint_colon = false;
-    for token in tokens {
-        let colon = matches!(token, TokenTree::Punct(p) if p.as_char() == ':');
-        let joint = matches!(token, TokenTree::Punct(p) if p.spacing() == Spacing::Joint);
-        match token {
-            TokenTree::Group(group) => {
-                let (open, close) = match group.delimiter() {
-                    Delimiter::Parenthesis => ("(", ")"),
-                    Delimiter::Bracket => ("[", "]"),
-                    Delimiter::Brace => (" { ", " }"),
-                    Delimiter::None => ("", ""),
-                };
-                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                let args: Vec<String> = split_args(&inner).iter().map(|arg| print(arg)).collect();
-                out.push_str(open);
-                out.push_str(&args.join(", "));
-                out.push_str(close);
-            }
-            // A field's `:`, not the second half of a path's `::`.
-            TokenTree::Punct(p) if colon && !joint && !after_joint_colon && p.spacing() == Spacing::Alone => {
-                out.push_str(": ");
-            }
-            other => out.push_str(&other.to_string()),
-        }
-        after_joint_colon = colon && joint;
-    }
-    out
-}
-
-/// The arguments of a group: its tokens split at top-level commas.
-fn split_args(tokens: &[TokenTree]) -> Vec<&[TokenTree]> {
-    tokens.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')).filter(|arg| !arg.is_empty()).collect()
-}
-
-/// The elements of a bracketed array argument, if the argument is one.
-fn array_elements(arg: &[TokenTree]) -> Option<Vec<TokenTree>> {
-    match arg {
-        [TokenTree::Group(g)] if g.delimiter() == Delimiter::Bracket => Some(g.stream().into_iter().collect()),
-        _ => None,
-    }
-}
-
 /// Whether an argument is a literal: a literal, a negated literal, or an array with a literal channel.
 fn is_literal(arg: &[TokenTree]) -> bool {
     match arg {
@@ -158,23 +82,6 @@ fn is_literal(arg: &[TokenTree]) -> bool {
             let args = split_args(&inner);
             !args.is_empty() && channels(&args).iter().any(|arg| is_literal(arg))
         }),
-    }
-}
-
-/// Whether an argument is the literal zero.
-fn is_zero(arg: &[TokenTree]) -> bool {
-    match arg {
-        [TokenTree::Literal(l)] => {
-            let text = l.to_string().replace('_', "");
-            if let Some(hex) = text.strip_prefix("0x") {
-                let digits: String = hex.chars().take_while(char::is_ascii_hexdigit).collect();
-                u64::from_str_radix(&digits, 16).is_ok_and(|v| v == 0)
-            } else {
-                let number: String = text.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
-                number.parse::<f64>().is_ok_and(|v| v == 0.0)
-            }
-        }
-        _ => array_elements(arg).is_some_and(|inner| split_args(&inner).iter().all(|arg| is_zero(arg))),
     }
 }
 
@@ -217,275 +124,86 @@ fn literal_fields(ty: &str, inner: &[TokenTree]) -> bool {
     fields.iter().any(|(name, value)| !(has_alpha && name == "a") && is_literal(value))
 }
 
-/// Whether the tokens from `i` are `::` followed by an identifier; returns that identifier's index.
-fn path_step(tokens: &[TokenTree], i: usize) -> Option<usize> {
-    match (tokens.get(i), tokens.get(i + 1), tokens.get(i + 2)) {
-        (Some(TokenTree::Punct(a)), Some(TokenTree::Punct(b)), Some(TokenTree::Ident(_)))
-            if a.as_char() == ':' && a.spacing() == Spacing::Joint && b.as_char() == ':' =>
-        {
-            Some(i + 2)
-        }
-        _ => None,
-    }
-}
-
-/// The group with delimiter `delimiter` at `i`, as its tokens.
-fn group_at(tokens: &[TokenTree], i: usize, delimiter: Delimiter) -> Option<Vec<TokenTree>> {
-    match tokens.get(i) {
-        Some(TokenTree::Group(g)) if g.delimiter() == delimiter => Some(g.stream().into_iter().collect()),
-        _ => None,
-    }
-}
-
-/// A `#[cfg(test)]` at some index: outer, on the next item, field or arm; or inner, on the rest of the enclosing
-/// file or module.
-enum TestAttribute {
-    Outer(usize),
-    Inner,
-}
-
-/// Whether the tokens at `i` are `#[cfg(test)]` (returning the index after it) or `#![cfg(test)]`.
-fn test_attribute(tokens: &[TokenTree], i: usize) -> Option<TestAttribute> {
-    let TokenTree::Punct(hash) = tokens.get(i)? else { return None };
-    if hash.as_char() != '#' {
-        return None;
-    }
-    let inner = matches!(tokens.get(i + 1), Some(TokenTree::Punct(p)) if p.as_char() == '!');
-    let j = if inner { i + 2 } else { i + 1 };
-    let body = group_at(tokens, j, Delimiter::Bracket)?;
-    let text: String = body.iter().map(ToString::to_string).collect::<String>().split_whitespace().collect();
-    if text != "cfg(test)" {
-        return None;
-    }
-    Some(if inner { TestAttribute::Inner } else { TestAttribute::Outer(j + 1) })
-}
-
-/// The index after what an outer `#[cfg(test)]` covers, from `start`: up to an item's body or its `;`, or up to the
-/// `,` that ends a field or a match arm. When what follows the attribute starts with an item word, a `,` belongs to the
-/// item (`fn p<A, B>`) and does not end it; an item word later on (`&'static str`, `fn()`) does not count.
-fn end_of_test_item(tokens: &[TokenTree], start: usize) -> usize {
-    let item = starts_item(tokens, start);
-    let mut j = start;
-    while let Some(t) = tokens.get(j) {
-        j += 1;
-        match t {
-            TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => break,
-            TokenTree::Punct(p) if p.as_char() == ';' => break,
-            TokenTree::Punct(p) if p.as_char() == ',' && !item => break,
-            _ => {}
-        }
-    }
-    j
-}
-
-/// Whether the tokens from `start` begin an item: an item word first, after any further attributes and a leading
-/// `pub` or `pub(..)`, `unsafe`, `async` or `extern "…"`.
-fn starts_item(tokens: &[TokenTree], start: usize) -> bool {
-    let mut j = start;
-    loop {
-        match tokens.get(j) {
-            Some(TokenTree::Punct(p)) if p.as_char() == '#' => j += 2,
-            Some(TokenTree::Ident(word)) => {
-                let word = word.to_string();
-                if ITEM_WORDS.contains(&word.as_str()) {
-                    return true;
-                }
-                match word.as_str() {
-                    "pub" if group_at(tokens, j + 1, Delimiter::Parenthesis).is_some() => j += 2,
-                    "extern" if matches!(tokens.get(j + 1), Some(TokenTree::Literal(_))) => j += 2,
-                    "pub" | "unsafe" | "async" => j += 1,
-                    _ => return false,
-                }
-            }
-            _ => return false,
-        }
-    }
-}
-
-/// Whether the token before `i` makes a type name and a brace a declaration: a declaration word, or the `->` of a
-/// return type before a function body. A match arm's `=>` is not one.
-fn declared(tokens: &[TokenTree], i: usize) -> bool {
-    let before = |k: usize| i.checked_sub(k).and_then(|p| tokens.get(p));
-    match before(1) {
-        Some(TokenTree::Ident(word)) => DECLARATION_WORDS.contains(&word.to_string().as_str()),
-        Some(TokenTree::Punct(gt)) if gt.as_char() == '>' => {
-            matches!(before(2), Some(TokenTree::Punct(dash)) if dash.as_char() == '-' && dash.spacing() == Spacing::Joint)
-        }
-        _ => false,
-    }
-}
-
-/// The colour literals in one sequence of tokens and in every group inside it.
-fn scan_tokens(tokens: &[TokenTree], found: &mut Vec<Finding>) {
-    let mut i = 0;
-    while let Some(token) = tokens.get(i) {
-        match test_attribute(tokens, i) {
-            Some(TestAttribute::Inner) => return,
-            Some(TestAttribute::Outer(after)) => {
-                i = end_of_test_item(tokens, after);
-                continue;
-            }
-            None => {}
-        }
-        let line = token.span().start().line;
-        match token {
-            TokenTree::Ident(ty) if COLOUR_TYPES.contains(&ty.to_string().as_str()) => {
-                let ty = ty.to_string();
-                let declared = declared(tokens, i);
-                if let Some(name_at) = path_step(tokens, i + 1) {
-                    let name = tokens.get(name_at).map(ToString::to_string).unwrap_or_default();
-                    if is_constant(&name) {
-                        if name != "TRANSPARENT" {
-                            found.push(Finding { line, text: format!("{ty}::{name}") });
-                        }
-                    } else if let Some(inner) = group_at(tokens, name_at + 1, Delimiter::Parenthesis) {
-                        let args = split_args(&inner);
-                        let fixed = name.contains("black") || name.contains("white");
-                        if fixed || literal_colour(&args) {
-                            let text = print(tokens.get(i..name_at + 2).unwrap_or_default());
-                            found.push(Finding { line, text });
-                            // Past the call, so a hex string in it is not reported twice.
-                            i = name_at + 2;
-                            continue;
-                        }
+/// The colour literal at `tokens[i]`, if one starts there, and the index to go on from when the scan has read past it.
+fn colour_at(tokens: &[TokenTree], i: usize, found: &mut Vec<Finding>) -> Option<usize> {
+    let token = tokens.get(i)?;
+    let line = token.span().start().line;
+    match token {
+        TokenTree::Ident(ty) if COLOUR_TYPES.contains(&ty.to_string().as_str()) => {
+            let ty = ty.to_string();
+            if let Some(name_at) = path_step(tokens, i + 1) {
+                let name = tokens.get(name_at).map(ToString::to_string).unwrap_or_default();
+                if is_constant(&name) {
+                    if name != "TRANSPARENT" {
+                        found.push(Finding { line, text: format!("{ty}::{name}") });
                     }
-                } else if let Some(inner) = group_at(tokens, i + 1, Delimiter::Parenthesis) {
-                    // The tuple form, `Rgba([r, g, b, a])`. A `struct Rgba(..)` declaration has no literal channel.
-                    if literal_colour(&split_args(&inner)) {
-                        found.push(Finding { line, text: print(tokens.get(i..i + 2).unwrap_or_default()) });
+                } else if let Some(inner) = group_at(tokens, name_at + 1, Delimiter::Parenthesis) {
+                    let args = split_args(&inner);
+                    let fixed = name.contains("black") || name.contains("white");
+                    if fixed || literal_colour(&args) {
+                        let text = print(tokens.get(i..name_at + 2).unwrap_or_default());
+                        found.push(Finding { line, text });
+                        // Past the call, so a hex string in it is not reported twice.
+                        return Some(name_at + 2);
                     }
-                } else if let Some(inner) = group_at(tokens, i + 1, Delimiter::Brace)
-                    && !declared
-                    && literal_fields(&ty, &inner)
-                {
-                    // The struct form, `Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }`.
+                }
+            } else if let Some(inner) = group_at(tokens, i + 1, Delimiter::Parenthesis) {
+                // The tuple form, `Rgba([r, g, b, a])`. A `struct Rgba(..)` declaration has no literal channel.
+                if literal_colour(&split_args(&inner)) {
                     found.push(Finding { line, text: print(tokens.get(i..i + 2).unwrap_or_default()) });
-                    i += 2;
-                    continue;
                 }
+            } else if let Some(inner) = group_at(tokens, i + 1, Delimiter::Brace)
+                && !declared(tokens, i)
+                && literal_fields(&ty, &inner)
+            {
+                // The struct form, `Srgba { r: 1.0, g: 0.0, b: 0.0, a: 1.0 }`.
+                found.push(Finding { line, text: print(tokens.get(i..i + 2).unwrap_or_default()) });
+                return Some(i + 2);
             }
-            TokenTree::Literal(lit) => {
-                let text = lit.to_string();
-                if is_hex_colour(&text) {
-                    found.push(Finding { line, text });
-                }
-            }
-            TokenTree::Group(group) => {
-                let inner: Vec<TokenTree> = group.stream().into_iter().collect();
-                scan_tokens(&inner, found);
-            }
-            _ => {}
+            None
         }
-        i += 1;
+        TokenTree::Literal(lit) => {
+            let text = lit.to_string();
+            if is_hex_colour(&text) {
+                found.push(Finding { line, text });
+            }
+            None
+        }
+        _ => None,
     }
 }
 
-/// The colour literals of one file, or why it could not be read as Rust tokens.
-fn scan(src: &str) -> Result<Vec<Finding>, String> {
-    let stream = TokenStream::from_str(src).map_err(|e| e.to_string())?;
-    let tokens: Vec<TokenTree> = stream.into_iter().collect();
+/// The colour literals in a file's tokens.
+fn find(tokens: &[TokenTree]) -> Vec<Finding> {
     let mut found = Vec::new();
-    scan_tokens(&tokens, &mut found);
-    Ok(found)
+    walk(tokens, &mut |tokens, i| colour_at(tokens, i, &mut found));
+    found
 }
 
-/// Flagged literals of one file, with the allow-list applied; `seen` counts the copies each entry matched.
-fn check_with(list: &[Allowed], seen: &mut [usize], path: &str, src: &str) -> Result<Vec<Finding>, String> {
-    let mut out = Vec::new();
-    for finding in scan(src)? {
-        match list.iter().position(|(suffix, text, _, _)| path.ends_with(suffix) && finding.text == *text) {
-            Some(index) => {
-                if let Some(slot) = seen.get_mut(index) {
-                    *slot += 1;
-                }
-            }
-            None => out.push(finding),
-        }
-    }
-    Ok(out)
-}
+/// The colour scan.
+const SCAN: scan::Scan = scan::Scan {
+    name: "colours",
+    what: "colour literals",
+    finding: "a colour literal",
+    advice: "take the colour from a craft-theme token, or allow-list it with a reason in xtask/src/colours.rs",
+    allowed: ALLOWED,
+    find,
+};
 
-/// The allow-list entries whose count of copies differs from what was seen: a new copy, a removed one, or a stale entry.
-fn allow_list_problems(list: &[Allowed], seen: &[usize]) -> Vec<String> {
-    list.iter()
-        .zip(seen)
-        .filter(|((_, _, expected, _), seen)| *expected != **seen)
-        .map(|((path, text, expected, _), seen)| {
-            format!("the allow-list entry for {path} expects {expected} cop(ies) of `{text}` but the scan found {seen}")
-        })
-        .collect()
-}
-
-/// Every `.rs` file under `dir`.
-fn collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            collect(&path, out)?;
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
-/// Runs the check over [`SCANNED`] under `root`. True when nothing is flagged and every allow-list entry matches its
-/// count. A scanned directory that is missing or holds no Rust file is a failure, so a moved crate cannot pass by
-/// being skipped.
+/// Runs the check over [`scan::SCANNED`] under `root`. True when nothing is flagged and every allow-list entry matches
+/// its count.
 pub fn run(root: &Path) -> bool {
-    println!("$ colours: scanning {} for colour literals", SCANNED.join(" and "));
-    let mut seen = vec![0; ALLOWED.len()];
-    let mut bad = 0;
-    for dir in SCANNED {
-        let mut files = Vec::new();
-        if let Err(e) = collect(&root.join(dir), &mut files) {
-            eprintln!("error: colours: could not read {dir}/: {e}");
-            return false;
-        }
-        if files.is_empty() {
-            eprintln!("error: colours: {dir}/ holds no Rust file");
-            return false;
-        }
-        files.sort();
-        for file in &files {
-            let shown = file.strip_prefix(root).unwrap_or(file).to_string_lossy().replace('\\', "/");
-            let src = match std::fs::read_to_string(file) {
-                Ok(src) => src,
-                Err(e) => {
-                    eprintln!("error: colours: could not read {shown}: {e}");
-                    return false;
-                }
-            };
-            match check_with(ALLOWED, &mut seen, &shown, &src) {
-                Ok(findings) => {
-                    for f in findings {
-                        eprintln!("{shown}:{}: a colour literal: `{}`", f.line, f.text);
-                        bad += 1;
-                    }
-                }
-                Err(e) => {
-                    eprintln!("error: colours: could not read {shown} as Rust: {e}");
-                    bad += 1;
-                }
-            }
-        }
-    }
-    for problem in allow_list_problems(ALLOWED, &seen) {
-        eprintln!("error: colours: {problem}");
-        bad += 1;
-    }
-    if bad > 0 {
-        eprintln!(
-            "error: colours: {bad} problem(s); take the colour from a craft-theme token, or allow-list it with a reason \
-             in xtask/src/colours.rs"
-        );
-    }
-    bad == 0
+    scan::run(&SCAN, root)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scan::allow_list_problems;
+
+    fn check_with(list: &[Allowed], seen: &mut [usize], path: &str, src: &str) -> Result<Vec<Finding>, String> {
+        scan::check_with(find, list, seen, path, src)
+    }
 
     fn texts(src: &str) -> Vec<String> {
         check_with(&[], &mut [], "x.rs", src).unwrap_or_default().into_iter().map(|f| f.text).collect()
