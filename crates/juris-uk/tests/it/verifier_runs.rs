@@ -50,7 +50,7 @@ fn ym(year: i32, month: u8) -> YearMonth {
 /// A plan in `region` with prices that never change.
 fn flat_plan(region: &str, people: Vec<retirecraft_core::model::plan::PlanPerson>) -> Plan {
     let mut p = plan(Some(region), people);
-    p.assumptions.inflation = 0.0;
+    p.assumptions.inflation = Some(0.0);
     p
 }
 

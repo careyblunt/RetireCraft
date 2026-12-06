@@ -9,7 +9,9 @@ use std::collections::BTreeMap;
 use retirecraft_core::model::account::{
     Account, AccountPolicy, AllocationRef, Observation, ObservationSource, OneTimeContribution, Role,
 };
-use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
+use retirecraft_core::model::assumptions::{
+    AssumptionSources, Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates,
+};
 use retirecraft_core::model::drawdown::DrawdownPolicy;
 use retirecraft_core::model::event::{Effect, Event, EventCategory, EventEnd, EventOverride};
 use retirecraft_core::model::household::{
@@ -117,15 +119,16 @@ fn scenario(id: &str) -> Scenario {
         events: vec![],
         event_overrides: BTreeMap::new(),
         assumptions: Assumptions {
-            inflation: 0.02,
-            returns: StrategyRates::default(),
-            volatility: StrategyRates::default(),
+            inflation: Some(0.02),
+            returns: StrategyRates::default().into(),
+            volatility: StrategyRates::default().into(),
             shape: ReturnShape::LogNormal,
             deterministic_rate: DeterministicRate::Median,
-            correlation: Correlation::Uniform(1.0),
+            correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
             survivor_expense_factor: 0.7,
+            sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Proportional,
         moves: vec![],
@@ -768,7 +771,7 @@ fn the_checks_eelozano_made_that_name_no_country_are_kept() {
         if let Some(p) = s.people.get_mut("a") {
             p.retirement = ym(1960, 1); // before the birth in 1966
         }
-        s.assumptions.inflation = -1.5;
+        s.assumptions.inflation = Some(-1.5);
         s.assumptions.reinvest_into = Some("pot".into());
         let mut orphan = s.streams.first().cloned().expect("a stream");
         orphan.id = "x".into();
@@ -824,10 +827,10 @@ fn a_nan_anywhere_is_reported() {
     use retirecraft_core::spending::{GuardrailMeasure, Restore};
     let nan = f64::NAN;
     let h = with_scenario(&household(), |s| {
-        s.assumptions.inflation = nan;
-        s.assumptions.returns.moderate = nan;
-        s.assumptions.volatility.aggressive = nan;
-        s.assumptions.correlation = Correlation::Matrix(vec![vec![nan; 5]; 5]);
+        s.assumptions.inflation = Some(nan);
+        s.assumptions.returns.moderate = Some(nan);
+        s.assumptions.volatility.aggressive = Some(nan);
+        s.assumptions.correlation = Some(Correlation::Matrix(vec![vec![nan; 5]; 5]));
         s.assumptions.survivor_expense_factor = nan;
         if let Some(stream) = s.streams.first_mut() {
             stream.growth = GrowthRule::Inflation { floor: Some(nan), cap: Some(nan) };
@@ -956,4 +959,28 @@ fn property_sale_proceeds_may_enter_only_cash_or_taxable_accounts() {
     let gift = message_at("events[6].effects[0].account").map(|i| i.message.clone());
     assert!(sale.is_some() && gift.is_some(), "{issues:?}");
     assert_ne!(sale, gift);
+}
+
+#[test]
+fn a_source_that_disagrees_with_its_value_is_refused() {
+    use retirecraft_core::model::assumptions::AssumptionSource;
+    assert!(validate_household(&household()).is_empty());
+    let mismatches = |edit: &dyn Fn(&mut Assumptions)| {
+        let h = with_scenario(&household(), |s| edit(&mut s.assumptions));
+        validate_household(&h).into_iter().filter(|i| i.code == "assumption_source_mismatch").count()
+    };
+    assert_eq!(mismatches(&|a| a.inflation = None), 1, "no value, yet Entered");
+    assert_eq!(mismatches(&|a| a.sources.correlation = AssumptionSource::NotEntered), 1, "a value, yet not entered");
+    assert_eq!(
+        mismatches(&|a| {
+            a.inflation = None;
+            a.sources.inflation = AssumptionSource::NotEntered;
+        }),
+        0,
+        "not entered, and said so"
+    );
+    let cited =
+        |source: &str| AssumptionSource::Cited { pack: "pack".into(), source: source.into(), figures_year: 2026 };
+    assert_eq!(mismatches(&|a| a.sources.inflation = cited("S1")), 0, "a citation");
+    assert_eq!(mismatches(&|a| a.sources.inflation = cited(" ")), 1, "a citation with no source");
 }

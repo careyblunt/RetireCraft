@@ -9,7 +9,7 @@
 //! data.
 
 use crate::i18n::{tr, tr_text, trf};
-use retirecraft_ops::{OpError, SaveFailure};
+use retirecraft_ops::{Assumption, OpError, RunKind, SaveFailure, Tier};
 
 /// The error in words, with its stable code (C2).
 pub fn error_text(error: &OpError) -> String {
@@ -34,6 +34,9 @@ fn sentence(error: &OpError) -> Option<String> {
             numbered.join(" ")
         };
         return Some(trf("Nothing was saved: {failures}", &[("failures", &failures)]));
+    }
+    if let OpError::NotEntered { assumption, run } = error {
+        return Some(not_entered_text(*assumption, *run));
     }
     let text = match error.code() {
         "invalid_plan" => {
@@ -67,6 +70,41 @@ fn sentence(error: &OpError) -> Option<String> {
         _ => return None,
     };
     Some(text)
+}
+
+/// A run refused because an assumption it needs is not entered (docs/07 §11.8): what to enter, and what needs it.
+pub fn not_entered_text(assumption: Assumption, run: RunKind) -> String {
+    let allocation = |tier: Tier| match tier {
+        Tier::VeryAggressive => tr("very aggressive"),
+        Tier::Aggressive => tr("aggressive"),
+        Tier::Moderate => tr("moderate"),
+        Tier::Conservative => tr("conservative"),
+        Tier::VeryConservative => tr("very conservative"),
+    };
+    let what = match assumption {
+        Assumption::Inflation => tr("inflation").to_owned(),
+        Assumption::Return(tier) => {
+            trf("the mean return of the {allocation} allocation", &[("allocation", allocation(tier))])
+        }
+        Assumption::Volatility(tier) => {
+            trf("the yearly spread of the {allocation} allocation", &[("allocation", allocation(tier))])
+        }
+        Assumption::Correlation => tr("the correlation between allocations").to_owned(),
+    };
+    match run {
+        RunKind::Projection => trf(
+            "The projection can't run until {assumption} is entered in the scenario's assumptions.",
+            &[("assumption", &what)],
+        ),
+        RunKind::MonteCarlo => trf(
+            "The simulated paths can't be run until {assumption} is entered in the scenario's assumptions.",
+            &[("assumption", &what)],
+        ),
+        RunKind::Backtest => trf(
+            "The back-test can't run until {assumption} is entered in the scenario's assumptions.",
+            &[("assumption", &what)],
+        ),
+    }
 }
 
 /// One failure of a save: what was not written, and why, with the code. A code with no sentence keeps its English, which

@@ -13,7 +13,10 @@ use sha2::{Digest, Sha256};
 use crate::error::StoreError;
 
 /// The schema version this build writes, and the newest it reads. A file with a higher one is refused (R7).
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 (#401) records where each assumption came from (`assumptions.sources`), and lets inflation, a tier's
+/// return or volatility and the correlation be `null`, not entered. Version 1 is migrated by [`v1_to_v2`].
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 /// The schema version of figures files this build writes, and the newest it reads (docs/07 §8.2). It is kept apart
 /// from [`CURRENT_SCHEMA_VERSION`], so a household migration never refuses a figures file. Version 2 records the
@@ -27,9 +30,43 @@ pub const MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// as a household. The reader sets `schema_version` after each step.
 pub type Migration = fn(&mut Value) -> Result<(), String>;
 
-/// The migrations of this build: entry `i` takes version `i + 1` to `i + 2`. None exist yet; each one comes with a test
-/// that opens a file of the old version (docs/07 §8.2, `tests/migrations/`).
-pub const MIGRATIONS: &[Migration] = &[];
+/// The migrations of this build: entry `i` takes version `i + 1` to `i + 2`. Each one comes with a test that opens a
+/// file of the old version (docs/07 §8.2, `tests/migrations/`).
+pub const MIGRATIONS: &[Migration] = &[v1_to_v2];
+
+/// Version 1 to 2 (#401): every scenario's assumptions get `sources`, each `Entered`, since a version 1 file holds
+/// the user's own figures and none is missing. Assumptions that already have `sources`, or that are not a mapping, are
+/// left as they are for the typed reading to judge. It adds the same small block to each scenario, so a file grows by
+/// at most a small multiple of its scenario count.
+fn v1_to_v2(value: &mut Value) -> Result<(), String> {
+    let Some(scenarios) = value.get_mut("scenarios").and_then(Value::as_sequence_mut) else { return Ok(()) };
+    for scenario in scenarios {
+        let Some(assumptions) = scenario.get_mut("assumptions").and_then(Value::as_mapping_mut) else { continue };
+        if assumptions.contains_key("sources") {
+            continue;
+        }
+        assumptions.insert(Value::from("sources"), entered_sources());
+    }
+    Ok(())
+}
+
+/// `sources` with every assumption `Entered`, as the file writes it.
+fn entered_sources() -> Value {
+    let entered = || Value::from("Entered");
+    let tiers = || {
+        let mut map = serde_yaml_ng::Mapping::new();
+        for tier in ["very_aggressive", "aggressive", "moderate", "conservative", "very_conservative"] {
+            map.insert(Value::from(tier), entered());
+        }
+        Value::Mapping(map)
+    };
+    let mut map = serde_yaml_ng::Mapping::new();
+    map.insert(Value::from("inflation"), entered());
+    map.insert(Value::from("returns"), tiers());
+    map.insert(Value::from("volatility"), tiers());
+    map.insert(Value::from("correlation"), entered());
+    Value::Mapping(map)
+}
 
 /// The hash of a file's bytes, which a session keeps to notice that the file changed under it (R8).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -24,7 +24,7 @@ fn project(scenario_pack: serde_json::Value) -> Projection {
     let plan = plan(&household);
     let pack = UsPack::new();
     let run = prepare_run(&plan, &pack, &figures(), &PriceLevel::Constant(0.025)).unwrap();
-    let a = &plan.assumptions;
+    let a = plan.resolve_assumptions(retirecraft_core::model::assumptions::RunKind::Projection).unwrap();
     simulate(&run, &FixedReturns::new(deterministic_rates(&a.returns, &a.volatility, a.deterministic_rate)), 0)
 }
 
