@@ -335,22 +335,47 @@ fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
 
 #[test]
 fn a_comparison_judges_each_scenario_on_what_it_has() {
-    // Other, copied while the plan was empty, has nothing; Plan then gets spending, and nothing to pay for it from.
-    let (_dir, window, _shell) = shown_with(View::Scenarios, |model| {
-        let args = json!({ "household": ID, "from": "plan", "id": "other", "name": "Other" });
+    // Plan, with spending and nothing to pay for it from, beside Other, copied while it was empty, with nothing.
+    let (_dir, window, _shell) = compared(|_| {}).expect("the empty household in a data folder");
+    let said = names(&window);
+    let key = |name: &str| said.iter().any(|n| n.starts_with(name));
+    for scenario in ["Other", "Plan"] {
+        let title = trf("What {scenario} still needs", &[("scenario", scenario)]);
+        assert!(key(&title), "{scenario}'s needs are named: {said:?}");
+    }
+    assert!(!key(tr(NEEDS)), "Plan has results of its own, so they are not replaced: {said:?}");
+    let none = tr("Its results would show only what is missing, so none are shown until it has these.");
+    assert!(said.iter().any(|n| n.contains(none)), "Other's notice says it has no results: {said:?}");
+    assert!(key(&result_name("shortfall_total")), "the comparison's results show: {said:?}");
+    assert!(key(tr("no result: nothing to project yet")), "Other's cells say it has nothing to project: {said:?}");
+    // Plan's own results may be £0, a real result for a plan with nothing to pay from; Other's cells would say how they
+    // differ from Plan's, and none is a £0 drawn from nothing.
+    let zero = money("GBP", 0.0, Style::NoMinor);
+    let from_nothing = format!("{zero} (");
+    assert!(!said.iter().any(|n| n.starts_with(&from_nothing)), "Other shows no {zero} from nothing: {said:?}");
+    // Third has income and no spending: its results are real, but not what is measured against spending.
+    let (_dir, window, _shell) = compared(|model| {
+        let args = json!({ "household": ID, "from": "other", "id": "third", "name": "Third" });
         command(model, scenarios::CLONE_SCENARIO, args);
-        add_expense(model);
+        let stream = json!({
+            "id": "pension", "name": "Pension", "owner": "alex", "direction": "Income", "annual_amount": 12000.0,
+            "start": "PlanStart", "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
+            "survivor_percentage": null, "kind": "General", "character": "Earnings", "class": "Essential",
+        });
+        command(model, scenarios::ADD_STREAM, json!({ "household": ID, "scenario": "third", "stream": stream }));
     })
     .expect("the empty household in a data folder");
     let said = names(&window);
-    let key = |name: &str| said.iter().any(|n| n.starts_with(name));
-    assert!(key(&trf("What {scenario} still needs", &[("scenario", "Other")])), "Other's needs are named: {said:?}");
-    assert!(key(&trf("What {scenario} still needs", &[("scenario", "Plan")])), "and Plan's: {said:?}");
-    assert!(!key(tr(NEEDS)), "Plan has results of its own, so they are not replaced: {said:?}");
-    assert!(
-        key(tr("not measured: no spending yet")),
-        "Other's spending-measured cells say why they are empty: {said:?}"
-    );
-    let shortfall = result_name("shortfall_total");
-    assert!(key(&shortfall), "the comparison's results show: {said:?}");
+    let measured = tr("not measured: no spending yet");
+    assert!(said.iter().any(|n| n == measured), "Third's spending-measured cells say why they are empty: {said:?}");
+}
+
+/// The Scenarios screen comparing Plan, given spending, with Other, copied before it was, after `edit`.
+fn compared(edit: impl FnOnce(&mut ShellModel)) -> std::io::Result<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    shown_with(View::Scenarios, |model| {
+        let args = json!({ "household": ID, "from": "plan", "id": "other", "name": "Other" });
+        command(model, scenarios::CLONE_SCENARIO, args);
+        add_expense(model);
+        edit(model);
+    })
 }
