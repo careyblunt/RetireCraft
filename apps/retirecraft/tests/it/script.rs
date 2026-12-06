@@ -95,6 +95,34 @@ fn what_if_and_the_warnings_panel_are_turned_on_as_their_controls_turn_them_on()
     assert!(has(&window, "Close warnings"), "the warnings panel is open");
 }
 
+/// Whether the window has a disclosure, closed or open as `open` says, whose name starts with `name`.
+fn fold(window: &Fixture, name: &str, open: bool) -> bool {
+    window.tree().update().nodes.iter().any(|(_, node)| {
+        node.role() == craft::egui::accesskit::Role::Button
+            && node.label().is_some_and(|label| label.starts_with(name))
+            && node.is_expanded() == Some(open)
+    })
+}
+
+#[test]
+fn the_folded_sections_are_opened_for_a_picture_that_asks_and_left_closed_for_one_that_does_not() {
+    let _region = region_guard();
+    let launch =
+        Launch { view: View::Overview, scroll_to: Some("Top warnings".to_owned()), ..sample("uk-england-couple") };
+    let (outcome, closed) = scripted(launch.clone());
+    assert_eq!(outcome, Some(Ok(())));
+    assert!(fold(&closed, "Assumptions used", false), "without RETIRECRAFT_FOLDS the sections stay closed");
+    let (outcome, opened) = scripted(Launch { folds: true, ..launch });
+    assert_eq!(outcome, Some(Ok(())));
+    for name in ["Assumptions used", "Figures used"] {
+        assert!(fold(&opened, name, true), "{name} is opened for the picture");
+    }
+    let shows = |prefix: &str| {
+        opened.tree().update().nodes.iter().any(|(_, n)| n.label().is_some_and(|l| l.starts_with(prefix)))
+    };
+    assert!(shows("Inflation: ") && shows("Tax year "), "and what they hold is drawn");
+}
+
 #[test]
 fn a_section_below_the_fold_is_scrolled_into_view() {
     let _region = region_guard();

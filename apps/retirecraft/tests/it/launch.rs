@@ -137,6 +137,10 @@ fn what_if_and_the_warnings_panel_take_only_their_two_values() {
     assert_eq!(error, Some(LaunchError::UnknownWhatIf("yes".to_owned())));
     let error = parse(shot(), env(&[("RETIRECRAFT_WARNINGS", "shown")])).err();
     assert_eq!(error, Some(LaunchError::UnknownWarnings("shown".to_owned())));
+    let launch = parse(shot(), env(&[("RETIRECRAFT_FOLDS", "OPEN")]));
+    assert_eq!(launch.map(|l| l.folds), Ok(true));
+    let error = parse(shot(), env(&[("RETIRECRAFT_FOLDS", "unfolded")])).err();
+    assert_eq!(error, Some(LaunchError::UnknownFolds("unfolded".to_owned())));
 }
 
 #[test]
@@ -146,6 +150,7 @@ fn the_variables_that_drive_the_window_are_refused_without_a_screenshot() {
         ("RETIRECRAFT_WHAT_IF", "on"),
         ("RETIRECRAFT_WARNINGS", "open"),
         ("RETIRECRAFT_FORM", "new-effect"),
+        ("RETIRECRAFT_FOLDS", "open"),
         ("RETIRECRAFT_SCROLL_TO", "Effects"),
     ] {
         let error = parse(args(&[]), env(&[(name, value)])).err();

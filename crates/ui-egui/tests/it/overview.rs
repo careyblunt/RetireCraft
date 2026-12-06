@@ -6,8 +6,9 @@ use crate::uk::{self, scrolled};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
-use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use craft::ui::testing::focus::AccessActionKind;
+use craft::ui::testing::{Fixture, Target};
 use retirecraft_ops::analysis::MONTE_CARLO;
 use retirecraft_ops::project::{self, Output};
 use retirecraft_ops::{Session, households, sample, scenarios, what_if};
@@ -167,7 +168,8 @@ fn names(fixture: &Fixture, role: AccessRole) -> Vec<String> {
 
 #[test]
 fn the_uk_overview_names_every_part_and_the_runtime_finds_nothing_wrong() {
-    let (window, _) = window(uk::session(None));
+    let (mut window, _) = window(uk::session(None));
+    open_fold(&mut window, "Figures used");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let images = names(&window, AccessRole::Image);
     assert!(
@@ -243,4 +245,76 @@ fn the_top_warnings_say_the_catalogue_sentence_and_keep_the_code_to_the_details(
     assert!(details, "the code is in a details line of its own: {labels:?}");
     assert!(labels.iter().all(|l| !(l.contains(&expected) && l.contains(code))), "not in the sentence's own line");
     Ok(())
+}
+
+// The folded sections (#344): the assumptions and the figures are there when needed, and the disclaimer always.
+
+/// The disclosure of the folded section whose name starts with `name`: the button with an expanded state.
+pub fn disclosure(fixture: &Fixture, name: &str) -> Option<Target> {
+    let tree = fixture.tree();
+    fixture.by_role(Role::Node(AccessRole::Button)).into_iter().find(|button| {
+        tree.name_of(button.node).is_some_and(|n| n.starts_with(name)) && tree.expanded_of(button.node).is_some()
+    })
+}
+
+/// Whether the section whose name starts with `name` is open, as its disclosure says.
+pub fn expanded(fixture: &Fixture, name: &str) -> Option<bool> {
+    disclosure(fixture, name).and_then(|found| fixture.tree().expanded_of(found.node))
+}
+
+/// Opens the folded section whose name starts with `name` through its disclosure's AccessKit node, as a screen reader
+/// does: it may be below the fold of the window.
+pub fn open_fold(fixture: &mut Fixture, name: &str) {
+    let found = disclosure(fixture, name);
+    assert!(found.is_some(), "a disclosure named {name}");
+    if let Some(found) = found {
+        if fixture.tree().expanded_of(found.node) == Some(false) {
+            fixture.access(AccessActionKind::Click, &found).idle(3);
+        }
+    }
+    assert_eq!(expanded(fixture, name), Some(true), "{name} opened");
+}
+
+#[test]
+fn assumptions_and_figures_start_folded_their_header_names_the_tax_year_and_the_disclaimer_shows() {
+    let (window, screen) = window(uk::session(None));
+    for name in ["Assumptions used", "Figures used"] {
+        assert_eq!(expanded(&window, name), Some(false), "{name} starts closed");
+    }
+    let labels = names(&window, AccessRole::Label);
+    assert!(!labels.iter().any(|l| l.starts_with("Inflation: ")), "the assumptions are folded away: {labels:?}");
+    assert!(!labels.iter().any(|l| l.contains("Income Tax Act")), "and so are the sources: {labels:?}");
+    assert!(labels.iter().any(|l| l.contains("not advice")), "the disclaimer shows with the figures closed (R18)");
+    let years: Vec<String> =
+        screen.borrow().output().map(|o| o.figures.years.iter().map(|y| y.label.clone()).collect()).unwrap_or_default();
+    assert!(!years.is_empty(), "the result has a tax year with figures");
+    let header =
+        disclosure(&window, "Figures used").and_then(|found| window.tree().name_of(found.node).map(str::to_owned));
+    let header = header.unwrap_or_default();
+    assert!(years.iter().all(|year| header.contains(year.as_str())), "the closed header names {years:?}: {header}");
+}
+
+#[test]
+fn the_keyboard_opens_each_fold_its_content_shows_and_the_focus_stays_on_its_header() {
+    let (mut window, _) = window(uk::session(None));
+    for (name, inside) in [("Assumptions used", "Inflation: "), ("Figures used", "Tax year ")] {
+        for _ in 0..80 {
+            let tree = window.tree();
+            let key = tree.focused_key();
+            let on = tree.name_of(key).is_some_and(|n| n.starts_with(name)) && tree.expanded_of(key).is_some();
+            if on {
+                break;
+            }
+            window.key(Key::Tab, Modifiers::NONE);
+        }
+        assert_eq!(expanded(&window, name), Some(false), "{name} is closed before");
+        window.key(Key::Space, Modifiers::NONE).idle(3);
+        assert_eq!(expanded(&window, name), Some(true), "Space on its header opens {name}");
+        let labels = names(&window, AccessRole::Label);
+        assert!(labels.iter().any(|l| l.starts_with(inside)), "{name} shows what it holds: {labels:?}");
+        let tree = window.tree();
+        let focused = tree.name_of(tree.focused_key()).unwrap_or_default().to_owned();
+        assert!(focused.starts_with(name) && window.focused().is_some(), "the focus stays on the header: {focused}");
+    }
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
 }

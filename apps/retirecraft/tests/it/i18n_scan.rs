@@ -24,6 +24,7 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_WARNINGS",
     "RETIRECRAFT_FORM",
     "RETIRECRAFT_SCROLL_TO",
+    "RETIRECRAFT_FOLDS",
     // The command that starts the MCP server, which the Settings screen quotes.
     "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>",
     // The values those variables and `config.toml` take: the views' keys, the themes, a setting that follows the system.
@@ -46,7 +47,8 @@ const NOT_TEXT: &[&str] = &[
     "dark",
     "system",
     "auto",
-    // The values of `RETIRECRAFT_WHAT_IF` and `RETIRECRAFT_WARNINGS`, and the forms' keys `RETIRECRAFT_FORM` takes.
+    // The values of `RETIRECRAFT_WHAT_IF`, `RETIRECRAFT_WARNINGS` and `RETIRECRAFT_FOLDS`, and the forms' keys
+    // `RETIRECRAFT_FORM` takes.
     "on",
     "off",
     "open",
@@ -64,6 +66,11 @@ const NOT_TEXT: &[&str] = &[
     "new-conversion",
     "new-event",
     "new-effect",
+    // The keys under which the folded sections' open state is remembered, and their ids (#344).
+    "retirecraft.assumptions_used_open",
+    "retirecraft.figures_used_open",
+    "assumptions_used",
+    "figures_used",
     // The keys of the shell's slots.
     "rail",
     "top",

@@ -1,7 +1,7 @@
 //! What a run asks the window to do before its picture is taken (docs/07 §11.6, #309): turn what-if on, open the warnings
-//! panel, open a form, and scroll a section into view. Each is done the way a user or the automation interface does it:
-//! the shell's intents for the mode and the panel, a press of the form's own button through its AccessKit node, and a
-//! turn of the mouse wheel over the screen. Each is then checked, and one that did not happen ends the run with the
+//! panel, open a form, open the folded sections (#344), and scroll a section into view. Each is done the way a user or the
+//! automation interface does it: the shell's intents for the mode and the panel, a press of the form's own button or of
+//! a section's disclosure through its AccessKit node, and a turn of the mouse wheel over the screen. Each is then checked, and one that did not happen ends the run with the
 //! reason instead of a picture of something else (AGENTS.md rule 15).
 //!
 //! The new effect form needs an event to add the effect to. When the event editor shows none, the script first adds a
@@ -26,6 +26,9 @@ const SETTLE: Duration = Duration::from_millis(1000);
 const SETTLE_FRAMES: u32 = 10;
 /// The room left above a section scrolled to, in points, so its heading is not cut by the edge of the screen.
 const MARGIN: f32 = 8.0;
+/// How many times the script looks for a folded section before it gives up: the results that hold the sections land
+/// from a run on its own thread, so the first look may come before them. Each look waits for the window to settle.
+const UNFOLD_LOOKS: usize = 30;
 
 /// A form a run can open (`RETIRECRAFT_FORM`), by the button a user presses to open it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +173,11 @@ enum Step {
     },
     /// Press the button named so.
     Press(String),
+    /// Press the disclosure of every folded section on the screen that is closed; the count is of the looks made for
+    /// one, while the screen shows none yet.
+    Unfold(usize),
+    /// Check that no folded section is left closed.
+    Unfolded,
     /// Turn the wheel over one of the regions that scroll the section named, counted from the outermost, so that what
     /// it holds of the section comes to its top.
     Scroll(String, usize),
@@ -217,6 +225,16 @@ impl Script {
         self
     }
 
+    /// The same script, opening the folded sections of the screen once the form is open and before the scroll, so a
+    /// section scrolled to shows what it holds.
+    #[must_use]
+    pub fn unfolding(mut self) -> Self {
+        let at = self.steps.iter().position(|step| matches!(step, Step::Scroll(..))).unwrap_or(self.steps.len());
+        self.steps.insert(at, Step::Unfolded);
+        self.steps.insert(at, Step::Unfold(0));
+        self
+    }
+
     /// How the script ended: `None` while it runs, else whether every step did what it was to do.
     pub fn outcome(&self) -> Option<&Result<(), String>> {
         self.outcome.as_ref()
@@ -259,6 +277,13 @@ impl Script {
             (Step::Open(form), Some(tree)) => open(&host, tree, *form),
             (Step::Type { field, text }, Some(tree)) => type_into(&host, tree, field, text),
             (Step::Press(button), Some(tree)) => press(&host, tree, button),
+            (Step::Unfold(looks), Some(tree)) => unfold(&host, tree, *looks).map(|pressed| {
+                // The results that hold the sections may not have landed yet: look again once the window settles.
+                if !pressed {
+                    self.steps.push_front(Step::Unfold(looks + 1));
+                }
+            }),
+            (Step::Unfolded, Some(tree)) => unfolded(tree),
             (Step::Opened(form), Some(tree)) => opened(tree, *form),
             (Step::Scroll(wanted, depth), Some(tree)) => scroll(&host, tree, wanted, *depth).map(|more| {
                 // The regions inside it move with it, so each is turned once the one around it has settled.
@@ -368,6 +393,53 @@ fn press(host: &WindowHost, tree: &AccessTree, button: &str) -> Result<(), Strin
             Ok(())
         }
         _ => Err(trf("The button “{button}” is not on the screen, or is disabled.", &[("button", button)])),
+    }
+}
+
+/// The disclosures of the screen's folded sections, closed or open: the buttons with an expanded state that open no
+/// popup (a list or a menu has one).
+fn disclosures(tree: &AccessTree) -> Vec<NodeKey> {
+    in_order(tree)
+        .into_iter()
+        .filter(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::Button)))
+        .filter(|key| tree.expanded_of(*key).is_some() && tree.has_popup_of(*key).is_none())
+        .collect()
+}
+
+/// Presses the disclosure of each folded section that is closed, through its AccessKit node, as an assistive technology
+/// presses it. `true` once there was a section to open, or every one is open already; `false` while the screen shows none
+/// yet. After `UNFOLD_LOOKS` looks with none, the run ends with the reason.
+fn unfold(host: &WindowHost, tree: &AccessTree, looks: usize) -> Result<bool, String> {
+    let found = disclosures(tree);
+    if found.is_empty() {
+        return if looks + 1 < UNFOLD_LOOKS {
+            Ok(false)
+        } else {
+            Err(tr("RETIRECRAFT_FOLDS is open, but the screen has no folded section to open.").to_owned())
+        };
+    }
+    for key in found {
+        if tree.expanded_of(key) == Some(false) && !tree.is_disabled_key(key) {
+            host.inject_access(ViewportId::ROOT, key, Declared::Click);
+        }
+    }
+    Ok(true)
+}
+
+/// Every folded section of the screen is open.
+fn unfolded(tree: &AccessTree) -> Result<(), String> {
+    let closed: Vec<&str> = disclosures(tree)
+        .into_iter()
+        .filter(|key| tree.expanded_of(*key) == Some(false))
+        .filter_map(|key| tree.name_of(key))
+        .collect();
+    if closed.is_empty() {
+        Ok(())
+    } else {
+        Err(trf(
+            "RETIRECRAFT_FOLDS is open, but these sections did not open: {sections}.",
+            &[("sections", &closed.join("; "))],
+        ))
     }
 }
 
