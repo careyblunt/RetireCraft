@@ -102,9 +102,10 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 
   | Against | Light | Dark |
   |---|---|---|
-  | `surface.background` | 2.30–2.93 (#365's range) | 3.01 |
-  | `surface.panel` / `chrome` | 2.30–2.93 | 2.30 |
+  | `surface.background` | 2.58 | 3.01 |
+  | `surface.panel` / `chrome` | 2.93 | 2.30 |
   | `surface.raised` | 3.09 | 1.94 |
+  | `surface.canvas` | 2.30 | 4.42 |
 
   #359, which sets the app's purple accent, measures these again.
 - **We ask for:** an `accent.border` that reaches 3:1 against `surface.background`, `surface.panel` and `surface.raised` in both modes.
@@ -136,7 +137,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 ### CL-8: a number field that can show money
 
 - **Part:** craft-ui `NumberField` and `NumberCodec`.
-- **Problem:** a `NumberField` writes its number only through `NumberCodec::format`, which has no grouping and no currency symbol (`behavior/src/codec.rs`). A parser hook already exists (`NumberCodec::parse_with`), but there is no formatter hook. Details: `docs/gaps.d/305-money-fields.md`. That entry's bullet about the Projection form is out of date: since #327 the form sends money through `money_field_at` as well.
+- **Problem:** a `NumberField` writes its number only through `NumberCodec::format`, which has no grouping and no currency symbol (`behavior/src/codec.rs`). A parser hook already exists (`NumberCodec::parse_with`), but there is no formatter hook. Details: `docs/gaps.d/305-money-fields.md`.
 - **We ask for:** a formatter hook on `NumberField` or `NumberCodec`, or a currency unit kind, so a number can show grouping and a currency symbol.
 - **Workaround:** money fields are `TextField`s over `retirecraft-money` (`fields::money_field_at`, `crates/ui-egui/src/screens/fields.rs`), including the Projection screen's pack form. They lose Up and Down steps, drag to scrub, and the spin-button role.
 - **Undo:** make `money_field_at` a `NumberField` with the formatter.
@@ -178,7 +179,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Part:** craft-ui's date picker: `ui-widgets/src/pickers/words.rs`, as used in `date.rs`.
 - **Problem:** the calendar button has the same name in every date field. On a screen with several date fields, a screen reader's list of controls has several buttons named "Pick a date", and nothing says which date each one picks. Tracked in #373.
 - **We ask for:** name the button for its field, for example "Pick a date: {field label}", or describe it by the field.
-- **Workaround:** the tests that check no two controls share a name exempt "Pick a date". The exemptions are in `crates/ui-egui/tests/it/shell.rs`, `income.rs` and `spending.rs`, each with a comment saying it is held for the lead. Users still hear the duplicate names.
+- **Workaround:** the tests that check no two controls share a name exempt "Pick a date". The exemptions are in `crates/ui-egui/tests/it/shell.rs`, `income.rs` and `spending.rs`; the first two have a comment saying it is held for the lead. Users still hear the duplicate names.
 - **Undo:** remove the exemptions and close #373.
 
 ### CL-13: headings
@@ -205,7 +206,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** craft-ui-shell takes eframe without the `accesskit` feature, so an app built on it hands no accessibility tree to the platform unless it notices and turns the feature on itself (#319).
 - **We ask for:** turn on eframe's `accesskit` feature in craft-ui-shell, on the platforms where its adapter is allowed (see the storytold/egui row below for Linux).
 - **Workaround:** `apps/retirecraft/Cargo.toml` names eframe with `accesskit`, for Windows and macOS only, so Cargo unifies the feature into the shell's eframe. A guard in `src/main.rs` and the lock test in `tests/it/accessibility.rs` fail if it is off.
-- **Undo:** drop the app's eframe dependency and its guard.
+- **Undo:** drop the app's eframe dependency, the guard in `src/main.rs` and the `egui-winit` dependency named only for it. Keep the lock test, which still checks the adapter is built.
 
 ## Smaller notes
 
