@@ -38,6 +38,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-17 | craft-theme: contrast `RULES` | Check the accent against the hover (control) fill, and the selected fill where it can | None | Accessibility gap |
 | CL-18 | craft-theme: `accent.soft` | A light-mode tint that shows on the panel | None | Visible gap |
 | CL-19 | craft-ui `Env` | Read the resolved accent seed, or the accent ramp | The app sets the seed a second time, as the app value `AccentSeed` | Low |
+| CL-23 | craft-ui side menu (`ControlPlace::SideMenu`) | Set the row's type role and its height | The app paints the rail rows' face on plain buttons a rail button high (`show_rail_row`, #397) | Medium |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -224,10 +225,10 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Workaround (#375):** in `crates/ui-egui/src/shell/view.rs`:
   - `rail_tone` takes a step of craft-theme's own ramp of the accent seed, `Ramp::from_seed(seed, mode, RampKind::Chromatic)`: step 5 in light mode, step 3 in dark. The seed comes from `AccentSeed` (CL-19).
   - `show_rail_row` reserves a shape slot (`Shape::Noop`) before the selected row draws, and fills it with the tone, in the row's rect and with its variant's corners. craft-ui's grey band still lies over it, so the plate as shown is the band over the tone: `#c1b0d5` in light and `#4b3c59` in dark. The label reaches 9.16:1 and 8.66:1 on it, and the focus ring 4.32:1 and 4.67:1.
-  - The label, icon, hover, focus ring, selected state, role and name are still craft-ui's. The comment cites CL-16.
+  - The focus ring, selected state, role and name are still craft-ui's. Since #397 the label, icon, hover and band are painted by the app as craft-ui's side menu paints them (CL-23). The comment cites CL-16.
   - **Corners (#386):** `RAIL_ROW` is a custom button variant, `retirecraft.rail-row`: the ghost's look with `RadiusStep::Control` and no edge, so the band, the hover plate, the tone and the focus ring all take `radius.control` (3 pt compact, 6 pt comfortable) and no clear edge traces a rim. The tone reads its corners from the same variant, so the two keep one shape. The constant cites CL-16.
   - **The tone assumes standard contrast.** The app has no high-contrast setting yet; if one is wired, gate the tone on it, or check its ratios under high contrast.
-- **Undo:** use the side-menu look; then delete `show_rail_row` (show the rows directly again), `rail_tone` and its two step constants, and CL-19's `AccentSeed` if nothing else reads it. Once that look has small corners, set `RAIL_ROW` back to `Variant::GHOST` and delete `rail_row_look`.
+- **Undo:** use the side-menu look; then delete the tone from `paint_rail_row`, `rail_tone` and its two step constants, and CL-19's `AccentSeed` if nothing else reads it. Once that look has small corners, set `RAIL_ROW` back to `Variant::GHOST` and delete `rail_row_look`. Undo CL-23 first, or with it.
 
 ### CL-17: the accent isn't checked against the hover and selected fills
 
@@ -256,7 +257,18 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** the accent seed a root sets with `RootEnv::accent` is kept in `RootEnv.accent` and `TokenInputs.accent`, both `pub(super)` at rev 58cc5b81. A component can read the resolved tokens and the mode from `Env`, but not the seed, so it can't take another step of the accent ramp than the tokens give (CL-16 needs one).
 - **We ask for:** the resolved accent seed, or the resolved accent ramp (craft-theme's `Ramps::accent`), readable from `Env`.
 - **Workaround (#375):** the app value `AccentSeed` (`crates/ui-egui/src/shell/view.rs`), which `App::root` (`apps/retirecraft/src/app.rs`) sets with the same `ACCENT` it gives `RootEnv::accent`. Both places cite CL-19.
-- **Undo:** drop `AccentSeed` and its `root.values.set` in `App::root`, and read the seed (or the ramp) from `Env` in `show_rail_row`.
+- **Undo:** drop `AccentSeed` and its `root.values.set` in `App::root`, and read the seed (or the ramp) from `Env` in `paint_rail_row`.
+
+### CL-23: the side-menu row's type role and height can't be set
+
+- **Part:** craft-ui's `Button` in `ControlPlace::SideMenu` (`ui-widgets`, `buttons/button.rs`, `Button::style`).
+- **Problem:** a side-menu row sets its name in the large body role (`TypeRole::BodyLarge`: 15 pt compact, 16 pt comfortable) and pads it `space.pad.segment` above and below, so with the large icon it stands 40 px high in the compact size set (50 comfortable). Both are set after the variant and the place, and nothing an app can set changes them: a custom variant carries colours and corners only, `ThemeScope` changes the theme, mode, contrast and density but not the type or space tokens, and `AppSizes` would change `body_large` and `pad.segment` everywhere in the app. No type role is 13 pt at regular weight either: `title` is 13 pt (14 comfortable) but semibold. The lead wants the rail's names at 13 pt in rows about 32 px high, as FigCraft has them (#397).
+- **We ask for:** a type role and a row height the side menu takes from the app, for example a side-menu look value with a `TypeStyle` (or a role and a weight) and a height token; or a side-menu place whose row is a list row's height (`size.row.*`) in the body or title size.
+- **Workaround (#397):** in `crates/ui-egui/src/shell/view.rs`:
+  - Each rail row is a plain craft-ui `Button` (no `ControlPlace::SideMenu`) with its name as its label but painted empty (`painted(Label::Empty)`), no icon, the `RAIL_ROW` variant with no fill in any state, `Sizing::Fill` and the side menu's least width (`LeastWidth::SideMenu`: 200 px compact, 250 comfortable). It sits in a `Row` whose line is `size.rail.button` high (30 px compact, 36 comfortable), so the row is that high. The button keeps the row's role, name, description, selected and enabled state, focus ring, activation and command.
+  - `paint_rail_row` paints the face as craft-ui's side menu does: the icon at `size.icon.lg` set in by `space.pad.roomy`; the name a section gap (`space.gap.section`) after it, in `typography.title.size` (13 pt compact, 14 comfortable) in the regular face; Preferences' chord after the name in the caption size and the variant's muted ink, dropped before the name is cut; the rail's ink, at alpha 110 while disabled; the band of the open row and of a press (ink at alpha 46) and under the pointer (alpha 26); and CL-16's tone under the open row's band. The three alphas copy craft-ui's private side-menu constants.
+  - The comments on `show_rail_row` and `RAIL_ROW` cite CL-23.
+- **Undo:** set the role and height through craft-ui; then show the rows as buttons with their icon in `ControlPlace::SideMenu` again (`Sizing::FillWidth`, `HAlign::Start`, Preferences with `ButtonChord::Trailing` and `room_for` its name and chord), and delete `RailRow`'s painting (`paint_rail_row` but CL-16's tone), the `Row` around each row, the three alpha constants, and the clear fill in `rail_row_look`.
 
 ## Smaller notes
 

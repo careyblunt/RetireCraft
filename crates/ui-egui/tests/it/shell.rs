@@ -1871,3 +1871,103 @@ fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size
         }
     }
 }
+
+// The rail's rows at 13 pt in rows about 32 px high, as FigCraft has them (#397, craft-libs CL-23).
+
+/// Each rail row as painted in `mode` and the `density` size set, with Income open and the window's accent from
+/// [`SEED`]: its name, its rect, and the text painted in it; with what the window painted, and its tokens.
+type PaintedRow = (String, Rect, Vec<craft::egui::epaint::TextShape>);
+fn painted_rail(mode: Mode, density: Size) -> (Vec<PaintedRow>, Vec<Shape>, UiTokens) {
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Income));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window
+        .overrides(key_overrides())
+        .window(vec2(1280.0, 720.0))
+        .root(RootEnv::new().mode(mode).density(density).accent(Some(SEED)));
+    window.root_value(AccentSeed(Some(SEED)));
+    window.idle(4);
+    let shapes = window.frame_shapes();
+    let tree = window.tree();
+    let rows = rail_nodes(&window)
+        .into_iter()
+        .filter(|(_, key)| tree.role_of(*key) == Some(Role::BUTTON))
+        .filter_map(|(name, key)| {
+            let rect = tree.bounds_of(key)?;
+            let texts = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            Some((name, rect, texts))
+        })
+        .collect();
+    (rows, shapes, (*Env::of_root(window.ctx()).tokens).clone())
+}
+
+#[test]
+fn rail_rows_name_their_screens_at_the_title_size_in_regular_weight_in_rows_a_rail_button_high() {
+    for density in [Size::Compact, Size::Comfortable] {
+        for mode in [Mode::Light, Mode::Dark] {
+            let (rows, shapes, tokens) = painted_rail(mode, density);
+            let at = format!("{density:?} {mode:?}");
+            let names: Vec<_> = rows.iter().map(|(name, ..)| name.as_str()).collect();
+            for wanted in [tr("Households"), Destination::Income.title(), Destination::Preferences.title()] {
+                assert!(names.contains(&wanted), "{at}: the rail shows {wanted}: {names:?}");
+            }
+            let type_size = &tokens.typography;
+            for (name, rect, texts) in &rows {
+                // A row stands a rail button high (`size.rail.button`), not the side menu's padded 40 px.
+                assert!(
+                    (rect.height() - tokens.size.rail.button).abs() < 0.5,
+                    "{at}: {name} is {} high, a rail button is {}",
+                    rect.height(),
+                    tokens.size.rail.button
+                );
+                let Some(label) = texts.iter().find(|text| text.galley.text() == name.as_str()) else {
+                    panic!("{at}: {name} is painted in its row: {texts:?}");
+                };
+                let font = label.galley.job.sections.first().map(|section| section.format.font_id.clone());
+                let Some(font) = font else { panic!("{at}: {name} has a font") };
+                // The title's size, a step above body text, in the regular face rather than the title's semibold.
+                assert_eq!(font.size, type_size.title.size, "{at}: {name} is set at the title's size");
+                assert!(font.size > type_size.body.size, "{at}: {name} is larger than body text");
+                assert!(
+                    font.size < type_size.body_large.size,
+                    "{at}: {name} is smaller than the side menu's large body"
+                );
+                assert_eq!(font.family, craft::egui::FontFamily::Proportional, "{at}: {name} is in the regular face");
+                // The name, and the chord after it, fit inside the row's padding: the rail is wide enough for them.
+                let inner = rect.shrink2(vec2(tokens.space.pad.roomy, 0.0)).expand(0.5);
+                for text in texts {
+                    let painted = text.visual_bounding_rect();
+                    assert!(
+                        inner.min.x <= painted.min.x && painted.max.x <= inner.max.x,
+                        "{at}: {:?} fits in {name}'s row",
+                        text.galley.text()
+                    );
+                }
+            }
+            let preferences = rows.iter().find(|(name, ..)| name == Destination::Preferences.title());
+            assert!(
+                preferences.is_some_and(|(_, _, texts)| texts.len() >= 2),
+                "{at}: Preferences shows its chord after its name"
+            );
+            // The open row's name reads on its plate: the tone of the accent under the band.
+            let open = rows.iter().find(|(name, ..)| name == Destination::Income.title());
+            let Some((_, rect, texts)) = open else { panic!("{at}: Income's row") };
+            let (plate, _) = plate_of(&shapes, *rect, tokens.color.surface.chrome);
+            let ink = texts
+                .iter()
+                .find(|text| text.galley.text() == Destination::Income.title())
+                .and_then(|text| text.galley.job.sections.first().map(|section| rgba(section.format.color)));
+            let Some(ink) = ink else { panic!("{at}: Income's name has a colour") };
+            let ratio = contrast_ratio(ink, plate);
+            assert!(ratio >= 4.5, "{at}: Income's name is {ratio:.2}:1 on its plate {}", plate.to_hex());
+        }
+    }
+}

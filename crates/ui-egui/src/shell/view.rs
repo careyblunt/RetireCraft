@@ -26,14 +26,15 @@ use crate::screens::timeline_view::TimelineScreen;
 use crate::screens::withdrawals_view::WithdrawalsScreen;
 use crate::sentences::{self, Said};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
-use craft::egui::{ColorImage, Context, Id, Key, Modifiers, Rect, Shape, Ui, vec2};
+use craft::egui::text::{LayoutJob, TextWrapping};
+use craft::egui::{ColorImage, Context, FontId, Id, Key, Modifiers, Rect, Shape, TextFormat, Ui, Vec2, pos2, vec2};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
 use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::theme::{Mode, Ramp, RampKind, Rgba, TypeRole};
 use craft::ui::bars::StatusProgress;
-use craft::ui::buttons::{Button, ButtonChord, ButtonOutput, ControlPlace, ToggleButton};
+use craft::ui::buttons::{Button, ButtonOutput, ToggleButton};
 use craft::ui::contract::{
     Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign, Scroll,
     Show as _, ShowCollection as _, ShowContainer as _, Sizing,
@@ -47,16 +48,16 @@ use craft::ui::list::ThumbSize;
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::textures::Revision;
-use craft::ui::primitives::{DocRun, HAlign};
+use craft::ui::primitives::{DocRun, IconSpec, paint_icon};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{self, CommandSet as _, FireSource, Fired, NavCommand};
-use craft::ui::runtime::env::{Env, EnvValue, Label, WindowKey, with_env};
+use craft::ui::runtime::env::{Env, EnvValue, Label, WindowKey};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
-use craft::ui::style::{DataColor, StyleCx};
+use craft::ui::style::{DataColor, Ink, StyleColor, StyleCx};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use retirecraft_ops::sample;
 use std::borrow::Cow;
@@ -881,53 +882,41 @@ impl Shell {
 /// The rail's rows above its foot: Households, then each group's heading and destinations (§11.1). `view` is the view
 /// shown; without a household `open`, only Households is enabled.
 fn rail_rows(ui: &mut Ui, view: View, open: bool) -> Drawn {
-    side_menu(ui, |ui| {
-        let mut drawn = Drawn::default();
-        let start = view == View::Start;
-        let households = rail_row(Button::new(tr("Households")), HOUSEHOLDS_ICON, start, true)
-            .description(tr("Opens Start, where a household is opened or a sample tried."));
-        let households = show_rail_row(ui, households, start);
+    let mut drawn = Drawn::default();
+    let start = view == View::Start;
+    let mut households = RailRow::new(tr("Households"), HOUSEHOLDS_ICON, start, true);
+    households.description = Some(tr("Opens Start, where a household is opened or a sample tried.").to_owned());
+    if let Some(households) = show_rail_row(ui, &households) {
         drawn.first = Some(households.response.id);
         if households.clicks > 0 {
             drawn.intents.push(Intent::Show(View::Start));
         }
-        for group in Group::ALL {
-            // Set in by the padding a side-menu row puts before its icon, `space.pad.roomy`: a heading lines up with
-            // the rows' icons, not with their names.
-            Stack::new().pad(Pad::Roomy).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
-                outline::group_heading(ui, group.title());
-            });
-            for destination in group.destinations().iter().copied() {
-                let on = view.destination() == Some(destination);
-                let row =
-                    show_rail_row(ui, rail_row(Button::new(destination.title()), destination.icon(), on, open), on);
-                if row.clicks > 0 {
-                    drawn.intents.push(Intent::Show(destination.first()));
-                }
+    }
+    for group in Group::ALL {
+        // Set in by the padding a side-menu row puts before its icon, `space.pad.roomy`: a heading lines up with
+        // the rows' icons, not with their names.
+        Stack::new().pad(Pad::Roomy).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
+            outline::group_heading(ui, group.title());
+        });
+        for destination in group.destinations().iter().copied() {
+            let on = view.destination() == Some(destination);
+            let row = show_rail_row(ui, &RailRow::new(destination.title(), destination.icon(), on, open));
+            if row.is_some_and(|row| row.clicks > 0) {
+                drawn.intents.push(Intent::Show(destination.first()));
             }
         }
-        drawn
-    })
+    }
+    drawn
 }
 
 /// The rail's foot: Preferences, a command, so its chord, this row and automation run the same thing (rule 14). The
 /// row shows the chord; its activation reaches the shell through [`Shell::run`].
 fn preferences_row(ui: &mut Ui, view: View, open: bool) {
-    side_menu(ui, |ui| {
-        let on = view.destination() == Some(Destination::Preferences);
-        let label = Destination::Preferences.title();
-        // Room for the name and the chord together, also where a measuring pass leaves the chord out, so the rail is
-        // made wide enough for both rather than dropping the chord.
-        let room = match commands::resolve(ui.ctx(), ShellCommand::Preferences).chord_text.as_deref() {
-            Some(chord) => format!("{label} {chord}"),
-            None => label.to_owned(),
-        };
-        let row = rail_row(Button::new(label), Destination::Preferences.icon(), on, open)
-            .room_for(room)
-            .command(ShellCommand::Preferences)
-            .chord(ButtonChord::Trailing);
-        show_rail_row(ui, row, on);
-    });
+    let on = view.destination() == Some(Destination::Preferences);
+    let mut row = RailRow::new(Destination::Preferences.title(), Destination::Preferences.icon(), on, open);
+    row.command = Some(ShellCommand::Preferences);
+    row.chord = commands::resolve(ui.ctx(), ShellCommand::Preferences).chord_text.as_deref().map(str::to_owned);
+    show_rail_row(ui, &row);
 }
 
 /// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. The name is set in
@@ -985,18 +974,6 @@ fn app_icon(pixels: u32) -> ColorImage {
     }
 }
 
-/// Runs `body` with craft-ui's side-menu look for its buttons (`ControlPlace::SideMenu`): flat rows with their icon, the
-/// open one on a band.
-fn side_menu<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
-    with_env(
-        ui,
-        |overrides| {
-            overrides.values.set(ControlPlace::SideMenu);
-        },
-        body,
-    )
-}
-
 /// The accent seed the window's theme derives its accent from (`RootEnv::accent`), set beside it at the root: the rail
 /// takes its selected row's tone from the same ramp (craft-libs CL-16). `None`, where nothing sets it, leaves the rail
 /// craft-ui's own selected row.
@@ -1033,57 +1010,180 @@ pub fn rail_tone(seed: Rgba, mode: Mode) -> Rgba {
     Ramp::from_seed(seed, mode, RampKind::Chromatic).step(step)
 }
 
-/// Shows a rail row, and under the `selected` one the light tone of the accent.
-///
-/// craft-libs CL-16: craft-ui's side-menu row marks the selected row with a band of the rail's ink (`text.normal`, at a
-/// low alpha), a neutral grey, and offers no way to give it another fill. Until it offers a side-menu selected look on a
-/// light accent token, the tone is painted behind the row, in its rect and with its corners, and the band lies over it
-/// as before: the row's label, icon, hover, focus ring, selected state and name are craft-ui's, unchanged. Undo: use the
-/// side-menu look, then drop [`AccentSeed`], [`rail_tone`] and this painting.
-// The tone assumes standard contrast: gate it on the contrast if a high-contrast setting is ever wired (CL-16).
-fn show_rail_row(ui: &mut Ui, row: Button<'static>, selected: bool) -> ButtonOutput {
-    // A place in the paint order before the row's own shapes, filled once the row's rect is known.
-    let behind = selected.then(|| ui.painter().add(Shape::Noop));
-    let shown = row.show(ui);
-    let env = Env::of(ui);
-    if let (Some(behind), AccentSeed(Some(seed))) = (behind, env.get::<AccentSeed>()) {
-        // The row's corners, as its face takes them from its variant.
-        let style = StyleCx::of_env(ui.ctx(), &env).with_variant(RAIL_ROW);
-        let tone = style.color(rail_tone(seed, env.view().mode())).egui();
-        ui.painter().set(behind, Shape::rect_filled(shown.response.rect, style.variant_look().radius, tone));
+/// A row of the rail: a destination's name and icon, `selected` while its screen is open and `enabled` as given. The
+/// row is a craft-ui button that the app paints the face of (craft-libs CL-23).
+struct RailRow {
+    /// The name, shown and given to the button as its accessible name.
+    label: String,
+    icon: IconId,
+    selected: bool,
+    enabled: bool,
+    /// The accessible description.
+    description: Option<String>,
+    /// The command the row runs, whose chord it shows after its name.
+    command: Option<ShellCommand>,
+    chord: Option<String>,
+}
+
+impl RailRow {
+    fn new(label: &str, icon: IconId, selected: bool, enabled: bool) -> Self {
+        RailRow { label: label.to_owned(), icon, selected, enabled, description: None, command: None, chord: None }
     }
+
+    /// The row's button: full width and as high as its line, its name for screen readers, its state and its command,
+    /// with nothing painted on it but its focus ring. [`show_rail_row`] paints the rest.
+    fn button(&self) -> Button<'static> {
+        let mut button = Button::new(self.label.clone())
+            .painted(Label::Empty)
+            .variant(RAIL_ROW)
+            .sizing(Sizing::Fill)
+            .least_width(LeastWidth::SideMenu)
+            .selected(self.selected)
+            .enabled(self.enabled);
+        if let Some(description) = &self.description {
+            button = button.description(description.clone());
+        }
+        if let Some(command) = self.command {
+            button = button.command(command);
+        }
+        button
+    }
+}
+
+/// A rail row's band under the pointer: the rail's ink at about a tenth, as craft-ui's side-menu row has it.
+const RAIL_HOVER_ALPHA: u8 = 26;
+/// The band of the open row and of a press: the ink at about a sixth.
+const RAIL_SHOWN_ALPHA: u8 = 46;
+/// A disabled row's name and icon: the ink at a little under half.
+const RAIL_DISABLED_ALPHA: u8 = 110;
+
+/// Shows a rail row: a line `size.rail.button` high, filled by the row's button, with its face painted over it. `None`
+/// where the row did not show in this pass.
+///
+/// craft-libs CL-23: craft-ui's side-menu row sets its name in the large body role (`TypeRole::BodyLarge`, 15 pt in the
+/// compact size set) and pads it `space.pad.segment` above and below, so it stands 40 px high, and neither can be set.
+/// The rail's rows are 13 pt in about 32 px, as FigCraft has them (#397): the name in `typography.title`'s size at
+/// regular weight, the row `size.rail.button` high. So the button is a plain one with no label or icon painted, and
+/// this paints the side-menu row's face on it as craft-ui does: the icon (`size.icon.lg`) at `space.pad.roomy` from the
+/// reading start, the name a section gap after it, the chord after the name, in the rail's ink, dimmed while disabled;
+/// the band under the pointer, of a press and of the open row; and, craft-libs CL-16, the light tone of the accent
+/// under the open row's band. The button keeps the row's role, name, description, state, focus ring, activation and
+/// command. Undo: show the button with its icon in `ControlPlace::SideMenu` again once the side-menu row takes its type
+/// role and height from the app, and delete [`RailRow`]'s painting, the three alpha constants and the fill of
+/// [`rail_row_look`].
+// The tone assumes standard contrast: gate it on the contrast if a high-contrast setting is ever wired (CL-16).
+fn show_rail_row(ui: &mut Ui, row: &RailRow) -> Option<ButtonOutput> {
+    let height = Env::of(ui).tokens.size.rail.button;
+    let mut shown = None;
+    Row::new().fill_width().least_height(height).show(ui, |ui, _| {
+        // A place in the paint order before the row's own shapes, filled once the row's rect is known.
+        let behind = ui.painter().add(Shape::Noop);
+        let out = row.button().show(ui);
+        paint_rail_row(ui, row, &out, behind);
+        shown = Some(out);
+    });
     shown
 }
 
-/// The variant of a rail row: a ghost, flat on the rail, with the control's small corners (`radius.control`), so the
-/// open row's band, its tone and the hover plate are rounded rectangles, not pills (#386).
-// craft-libs CL-16: craft-ui's side-menu row takes its corners from its variant, and the ghost's are the button's, a pill
-// in the suite's size sets; the side-menu place has no corners of its own. Undo: show the rows as `Variant::GHOST` once
-// craft-ui's side-menu look has small corners.
+/// Paints `row`'s face on its button `out`: its plates in the slot `behind`, before the button's shapes, and its icon,
+/// name and chord over it.
+fn paint_rail_row(ui: &Ui, row: &RailRow, out: &ButtonOutput, behind: craft::egui::layers::ShapeIdx) {
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
+    let style = StyleCx::of_env(ui.ctx(), &env).with_variant(RAIL_ROW);
+    let rect = out.response.rect;
+    // The ink of the surface the rail stands on, as craft-ui's side menu takes it.
+    let ink = match style.surface_ink {
+        Ink::OnDark => tokens.color.text.on_strong,
+        Ink::Accent => tokens.color.accent.text,
+        _ => tokens.color.text.normal,
+    };
+    // The row's corners, as its focus ring takes them from its variant.
+    let radius = style.variant_look().radius;
+    let mut plates = Vec::new();
+    if row.selected
+        && let AccentSeed(Some(seed)) = env.get::<AccentSeed>()
+    {
+        plates.push(Shape::rect_filled(rect, radius, style.color(rail_tone(seed, env.view().mode())).egui()));
+    }
+    let band = if row.selected || (row.enabled && out.held) {
+        Some(RAIL_SHOWN_ALPHA)
+    } else if row.enabled && out.response.hovered() {
+        Some(RAIL_HOVER_ALPHA)
+    } else {
+        None
+    };
+    if let Some(alpha) = band {
+        plates.push(Shape::rect_filled(rect, radius, style.color(ink.with_alpha(alpha)).egui()));
+    }
+    ui.painter().set(behind, Shape::Vec(plates));
+
+    let text = style.color(if row.enabled { ink } else { ink.with_alpha(RAIL_DISABLED_ALPHA) });
+    let direction = env.view().direction();
+    let rtl = direction.is_rtl();
+    // A span `width` wide that starts `from` the row's reading start, the row's height high.
+    let span = |from: f32, width: f32| {
+        let left = if rtl { rect.max.x - from - width } else { rect.min.x + from };
+        Rect::from_min_max(pos2(left, rect.min.y), pos2(left + width, rect.max.y))
+    };
+    let (pad, side) = (tokens.space.pad.roomy, tokens.size.icon.lg);
+    let gap = tokens.space.gap.section.max(style.control().gap);
+    let icon = span(pad, side);
+    paint_icon(
+        ui.painter(),
+        tokens,
+        direction,
+        Rect::from_center_size(icon.center(), Vec2::splat(side)),
+        &IconSpec::from(row.icon.clone()).color(text),
+    );
+    let start = pad + side + gap;
+    let room = (rect.width() - start - pad).max(0.0);
+    let line = |words: &str, size: f32, colour: StyleColor, width: f32| {
+        let mut job =
+            LayoutJob::single_section(words.to_owned(), TextFormat::simple(FontId::proportional(size), colour.egui()));
+        job.wrap = TextWrapping::truncate_at_width(width);
+        ui.painter().layout_job(job)
+    };
+    let name = |width| line(&row.label, tokens.typography.title.size, text, width);
+    // The chord goes after the whole name where both fit, and is dropped before the name is cut.
+    let muted = style.variant_look().muted.off.rest;
+    let chord = row.chord.as_deref().map(|chord| line(chord, tokens.typography.caption.size, muted, f32::INFINITY));
+    let whole = name(f32::INFINITY);
+    let (label, chord) = match chord {
+        Some(chord) if whole.size().x + gap + chord.size().x <= room => (whole, Some(chord)),
+        _ if whole.size().x <= room => (whole, None),
+        _ => (name(room), None),
+    };
+    let middle = rect.center().y;
+    let slot = span(start, label.size().x);
+    let chord_from = start + label.size().x + gap;
+    ui.painter().galley(pos2(slot.min.x, middle - label.size().y / 2.0), label, text.egui());
+    if let Some(chord) = chord {
+        let slot = span(chord_from, chord.size().x);
+        ui.painter().galley(pos2(slot.min.x, middle - chord.size().y / 2.0), chord, muted.egui());
+    }
+}
+
+/// The variant of a rail row: a ghost with the control's small corners (`radius.control`), so the focus ring is a
+/// rounded rectangle, not a pill (#386), and with no fill or edge in any state, as [`show_rail_row`] paints the row's
+/// plates.
+// craft-libs CL-16: the ghost's corners are the button's, a pill in the suite's size sets. craft-libs CL-23: the row's
+// plates are painted by the app. Undo: show the rows as `Variant::GHOST` once craft-ui's side-menu look has small
+// corners and its row takes the app's type role and height.
 const RAIL_ROW: Variant =
     Variant::Custom(craft::theme::CustomVariant::new::<craft::ui::buttons::button::ButtonStyleKey>(
         "retirecraft.rail-row",
         rail_row_look,
     ));
 
-/// The look of [`RAIL_ROW`]: the ghost's, with control corners and no edge, so nothing draws a rim around the plate
-/// and craft-ui still lays the row flat on the rail.
+/// The look of [`RAIL_ROW`]: the ghost's, with control corners, no edge and no fill, so craft-ui draws nothing of the
+/// row but its focus ring.
 fn rail_row_look(tokens: &craft::theme::Tokens) -> craft::theme::VariantLook {
     let mut look = Variant::GHOST.resolve(tokens).radius(craft::theme::RadiusStep::Control);
     look.edge = None;
+    let clear = Rgba::TRANSPARENT;
+    (look.fill.rest, look.fill.hover, look.fill.pressed, look.fill.disabled) = (clear, clear, clear, clear);
     look
-}
-
-/// A row of the rail: `button` with `icon`, full width, its name at the reading start, `selected` while its screen is
-/// open and `enabled` as given.
-fn rail_row(button: Button<'static>, icon: IconId, selected: bool, enabled: bool) -> Button<'static> {
-    button
-        .icon(icon)
-        .variant(RAIL_ROW)
-        .sizing(Sizing::FillWidth)
-        .align(HAlign::Start)
-        .selected(selected)
-        .enabled(enabled)
 }
 
 /// The views of a destination, in the order its tabs show them.
