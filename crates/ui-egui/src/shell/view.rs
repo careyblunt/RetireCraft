@@ -43,12 +43,12 @@ use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::layout::measure_slot;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::ThumbSize;
+use craft::ui::list::{ThumbPoints, ThumbSize};
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::{DocRun, HAlign};
 use craft::ui::runtime::access::{Politeness, announce};
-use craft::ui::runtime::commands::{self, CommandSet as _, Fired, NavCommand};
+use craft::ui::runtime::commands::{self, CommandSet as _, FireSource, Fired, NavCommand};
 use craft::ui::runtime::env::{Env, Label, WindowKey, with_env};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
@@ -139,6 +139,11 @@ struct Keep {
     focus_what_if: bool,
     /// Whether the window lays out right to left, as the shell's body last found it.
     rtl: bool,
+    /// Preferences was asked for away from its row, by its chord or another way to run its command: the view it opens
+    /// is to be said.
+    say_preferences: bool,
+    /// The view changed away from the focus: its title is to be said.
+    say_view: bool,
 }
 
 /// The window's shell: the view model and what the view keeps.
@@ -295,6 +300,8 @@ impl Shell {
     /// Carries out an intent, with what it means for the focus.
     fn apply(&mut self, intent: Intent) {
         let banner = matches!(intent, Intent::KeepWhatIf | Intent::DiscardWhatIf);
+        let say = matches!(intent, Intent::OpenPreferences) && std::mem::take(&mut self.keep.say_preferences);
+        let before = self.model.view();
         match intent {
             Intent::SetPanel(true) if !self.model.panel() => self.keep.focus_panel = true,
             Intent::SetPanel(false) if self.model.panel() => self.keep.focus_opener = true,
@@ -304,6 +311,11 @@ impl Shell {
         // Keep or Discard took the banner, and its focused action, away: the focus goes to the switch, not nowhere.
         if banner && !self.model.what_if() {
             self.keep.focus_what_if = true;
+        }
+        // Preferences opened by its chord changed the view away from the focus, which stays where it was: the new view
+        // is said, as F6 says the region it moves to (rule 21).
+        if say && self.model.view() != before {
+            self.keep.say_view = true;
         }
     }
 
@@ -364,6 +376,9 @@ impl Shell {
         });
         if open_panel {
             self.apply(Intent::SetPanel(true));
+        }
+        if std::mem::take(&mut self.keep.say_view) {
+            announce(ctx, self.model.view().title(), Politeness::Polite);
         }
         for text in self.model.take_announcements() {
             announce(ctx, &text, Politeness::Polite);
@@ -437,7 +452,14 @@ impl Shell {
     pub fn run(&mut self, fired: &[Fired]) {
         for fired in fired {
             match ShellCommand::from_ref(&fired.command) {
-                Some(ShellCommand::Preferences) => self.intents.push(Intent::OpenPreferences),
+                Some(ShellCommand::Preferences) => {
+                    self.intents.push(Intent::OpenPreferences);
+                    // From its own row the focus is on the row, which says it is selected; from anywhere else the view
+                    // it opens is said.
+                    if !matches!(fired.source, FireSource::Pointer | FireSource::Access) {
+                        self.keep.say_preferences = true;
+                    }
+                }
                 None => {}
             }
         }
@@ -868,7 +890,8 @@ fn rail_rows(ui: &mut Ui, view: View, open: bool) -> Drawn {
             drawn.intents.push(Intent::Show(View::Start));
         }
         for group in Group::ALL {
-            // Set in as far as the rows' names, which a side-menu row pads by `space.pad.roomy`.
+            // Set in by the padding a side-menu row puts before its icon, `space.pad.roomy`: a heading lines up with
+            // the rows' icons, not with their names.
             Stack::new().pad(Pad::Roomy).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
                 outline::group_heading(ui, group.title());
             });
@@ -904,16 +927,19 @@ fn preferences_row(ui: &mut Ui, view: View, open: bool) {
     });
 }
 
-/// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. It is decoration and
-/// the app's name, so it is one label, "RetireCraft", and no tab stop.
+/// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. The name is set in
+/// the heading's type, a step larger than the rows' names under it, and the icon is as high as its line. It is
+/// decoration and the app's name, so it is one label, "RetireCraft", and no tab stop.
 fn banner(ui: &mut Ui) {
+    let env = Env::of(ui);
+    let face = env.tokens.typography.heading;
+    // A thumbnail's side is whole points.
+    let side = ThumbPoints::new(face.line_height.round() as u16);
     Row::new().gap(Gap::Tight).pad(Pad::Control).show(ui, |ui, _| {
         // The icon is decoration: the name beside it says what it shows.
-        Picture::new(Label::Empty, ICON_KEY, &app_icon).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
-        let env = Env::of(ui);
+        Picture::new(Label::Empty, ICON_KEY, &app_icon).extent(PictureSize::Thumb(ThumbSize::Custom(side))).show(ui);
         let style = StyleCx::of_env(ui.ctx(), &env);
         let tokens = &env.tokens;
-        let face = tokens.typography.title;
         let run = |text: &str, colour| {
             DocRun::new(text.to_owned(), FontRef::proportional(), face.size, DataColor::new(style.color(colour).egui()))
                 .bold()
