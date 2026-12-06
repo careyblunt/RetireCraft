@@ -153,6 +153,10 @@ pub struct ProjectionScreen {
     /// committed. When a run lands, a field that still shows that is reset to the value the run used; one typed in
     /// since keeps what it holds.
     sent: BTreeMap<String, Typed>,
+    /// The fields filled from the value in force since the last run landed, with what each was filled with. When a run
+    /// lands, a field that still holds that is filled again from the run, whose value an undo or a redo may have changed
+    /// (#340); one typed in since keeps what it holds.
+    filled: BTreeMap<String, Typed>,
     /// The Monte Carlo paths a run asks for; the operation's default unless set.
     paths: Option<u32>,
     /// The last result that ran.
@@ -216,6 +220,7 @@ impl ProjectionScreen {
             draft: Map::new(),
             inputs: Buffers::default(),
             sent: BTreeMap::new(),
+            filled: BTreeMap::new(),
             paths: None,
             output: None,
             failure: None,
@@ -461,9 +466,11 @@ impl ProjectionScreen {
         self.output = Some(output);
         self.shown_what_if = what_if;
         self.failure = None;
-        // The fields whose edits ran show the values the result ran with; one still being typed in is kept.
-        for (name, at_commit) in std::mem::take(&mut self.sent) {
-            if self.inputs.typed(&name) == at_commit {
+        // The fields whose edits ran, and those not typed in, show the values the result ran with; one still being typed
+        // in is kept.
+        let sent = std::mem::take(&mut self.sent);
+        for (name, held) in std::mem::take(&mut self.filled).into_iter().chain(sent) {
+            if self.inputs.typed(&name) == held {
                 self.inputs.forget(&name);
             }
         }
@@ -525,7 +532,7 @@ impl ProjectionScreen {
                 // One column: a chart that fills its width is drawn whole only outside a grid's cells.
                 Stack::new().gap(Gap::Section).show(ui, |ui, _| {
                     // The choices first, as #171 put them, then what they give.
-                    form(ui, output, &self.draft, &mut self.inputs, &mut edits);
+                    form(ui, output, &self.draft, &mut self.inputs, &mut self.filled, &mut edits);
                     overview::show_gauge(ui, model.gauge.as_ref(), progress.is_some());
                     overview::show_fan(ui, output, &mut self.selected, &mut self.table);
                     overview::show_key_dates(ui, model);
@@ -666,6 +673,7 @@ fn form(
     output: &Output,
     draft: &Map<String, Value>,
     inputs: &mut Buffers,
+    filled: &mut BTreeMap<String, Typed>,
     edits: &mut Vec<(String, Value)>,
 ) {
     if output.scenario_fields.is_empty() {
@@ -675,7 +683,7 @@ fn form(
     let values = values(output, draft);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
         for field in output.scenario_fields.iter().filter(|f| shown(f, &values)) {
-            field_control(ui, field, current(&field.name, output, draft), &output.currency, inputs, edits);
+            field_control(ui, field, current(&field.name, output, draft), &output.currency, inputs, filled, edits);
         }
     });
 }
@@ -689,6 +697,7 @@ fn field_control(
     value: Option<&Value>,
     currency: &str,
     inputs: &mut Buffers,
+    filled: &mut BTreeMap<String, Typed>,
     edits: &mut Vec<(String, Value)>,
 ) {
     let label = tr_text(&field.label);
@@ -710,7 +719,13 @@ fn field_control(
         if field.required {
             input = input.required();
         }
-        if let (Some(v), _) = number_field_at(ui, inputs, input) {
+        // A field with nothing typed is filled from the value in force as it is drawn.
+        let empty = inputs.typed(&field.name) == Typed::default();
+        let committed = number_field_at(ui, inputs, input).0;
+        if empty {
+            filled.insert(field.name.clone(), inputs.typed(&field.name));
+        }
+        if let Some(v) = committed {
             let v = match (v, kind) {
                 (None, _) => Value::Null,
                 (Some(v), Number::Whole(_)) => json!(v.round() as i64),

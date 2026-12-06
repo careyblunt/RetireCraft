@@ -1,0 +1,1 @@
+- **Projection field after Undo (#340).** A projection screen's pack field shows the value in force again after an Undo or a Redo, not the value typed before it: a field filled from the result and not typed in since is filled again when a run lands, and a value still being typed is kept.
