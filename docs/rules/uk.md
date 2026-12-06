@@ -168,6 +168,17 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 | S140 | SI 2018/459 (Scottish Rates of Income Tax (Consequential Amendments) Order 2018) art 3(2): inserts "that is above the Scottish basic rate limit" into FA 2004 s.192(4A), from 6 April 2018 | https://www.legislation.gov.uk/uksi/2018/459/article/3 | as made; read 2026-12-04 by the Implementer for #243. Article 3 has no paragraph (3): the amendment is art 3(2) |
 | S141 | SI 2019/201 (Devolved Income Tax Rates (Consequential Amendments) Order 2019), inserting FA 2004 s.192(4B), the Welsh rates | https://www.legislation.gov.uk/uksi/2019/201 | cited by the Verifier and the Citation Checker (D5); the s.192 page's annotation F10 names it (read 2026-12-04 by the Implementer for #243) |
 | S142 | PTM056120, "Annual allowance: tax charge: rate of tax charge: terms used" | https://www.gov.uk/hmrc-internal-manuals/pensions-tax-manual/ptm056120 | 30 November 2026; read 2026-12-04 by the Implementer for #243; cited by the Citation Checker (D5). It says a relief-at-source contributor "will have an increased basic rate limit" and that the basic and higher rate limits are increased by the gross contribution; it does not say which limits move for a Scottish taxpayer |
+| S153 | ONS, "Past and projected period and cohort life tables: 2024-based, UK, 1981 to 2074", statistical bulletin: §1 main points, the definitions of period and cohort life expectancy, and the calculator in §2 | https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/bulletins/pastandprojecteddatafromtheperiodandcohortlifetables/2024baseduk1981to2074 | released 15 May 2026; next release "to be announced"; read 2026-12-06 by the Rule Researcher for #398 |
+| S154 | ONS dataset "Expectation of life, principal projection, UK", 2024-based edition, file `ukppp24ex.xlsx`: sheets "Males cohort eₓ" and "Females cohort eₓ" (rows: exact age 0 to 100; columns: year 1981 to 2074), and the "Methodology" and "Terms and conditions" sheets | https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/datasets/expectationoflifeprincipalprojectionunitedkingdom (file: https://www.ons.gov.uk/file?uri=/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/datasets/expectationoflifeprincipalprojectionunitedkingdom/2024based/ukppp24ex.xlsx) | published 15 May 2026; xlsx, 253.9 KB; read 2026-12-06 for #398 |
+| S155 | ONS dataset "Mortality rates (qx), principal projection, UK", 2024-based edition, file `ukppp24qx.xlsx`: sheets "Males period qx", "Females period qx", "Males cohort qx", "Females cohort qx", and the "Methodology" sheet (qₓ per 100,000; calendar-year rates; ages 0 to 100) | https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/datasets/mortalityratesqxprincipalprojectionunitedkingdom (file: …/2024based/ukppp24qx.xlsx) | published 15 May 2026; read 2026-12-06 for #398 |
+| S156 | ONS dataset "Numbers surviving at exact age x (lx), principal projection, UK", 2024-based edition, file `ukppp24lx.xlsx`: sheets "Males cohort lx" and "Females cohort lx" (columns: year of birth 1981 to 2074) | https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/datasets/numberssurvivingatexactagelxprincipalprojectionunitedkingdom (file: …/2024based/ukppp24lx.xlsx) | published 15 May 2026; xlsx, 443.5 KB; read 2026-12-06 for #398 |
+| S157 | ONS, "Life expectancy calculator" (article page, with its related-data page naming S154 and the life tables dataset) | https://www.ons.gov.uk/peoplepopulationandcommunity/healthandsocialcare/healthandlifeexpectancies/articles/lifeexpectancycalculator/2019-06-07 | "Last updated: 22 July 2026"; read 2026-12-06 for #398 |
+| S158 | ONS, the calculator itself, embedded in S157: "How long will your pension pot need to last?" (its result labels; its data file for males aged 65 born 1959 and 1961, checked against S154) | https://www.ons.gov.uk/visualisations/dvc221/index.html (data: …/dvc221/lib/table1_male.csv and table1_female.csv) | no date shown; read 2026-12-06 for #398. The page's text, its configuration file (for the names of its data files) and the result sentences in its script were read; its method was not studied |
+| S159 | ONS, "Previous releases for Past and projected period and cohort life tables" | https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/bulletins/pastandprojecteddatafromtheperiodandcohortlifetables/previousreleases | read 2026-12-06 for #398 |
+| S160 | ONS, "Period and cohort life expectancy explained" (methodology) | https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/methodologies/periodandcohortlifeexpectancyexplained | 19 January 2023; read 2026-12-06 for #398 |
+| S161 | ONS, "National life tables – life expectancy in the UK: 2022 to 2024", statistical bulletin (period tables) | https://www.ons.gov.uk/peoplepopulationandcommunity/birthsdeathsandmarriages/lifeexpectancies/bulletins/nationallifetablesunitedkingdom/2022to2024 | released 10 December 2025; read 2026-12-06 for #398 |
+
+S153–S161 were read on 2026-12-06, not 2026-12-02, for §22.
 
 **Not used, and why.** HMRC's developer "tax calculation" guide (developer.service.hmrc.gov.uk) returned no readable text, so its allocation order is not relied on. The UK Parliament bills site is not on the allowed source list, so the status of Finance Bill 2026-27 is taken only from what [S32] says about it (§9 Q2).
 
@@ -844,6 +855,119 @@ Scottish figures are 2026/27 (§2.7); later years follow the figures timeline. `
 Frozen or fixed figures found in part 2: annual allowance £60,000, taper limits £260,000 / £200,000 / £10,000, MPAA £10,000, ISA £20,000, Lifetime ISA £4,000, CGT exempt amount £3,000, bridging limit (follows the State Pension). None has an indexation provision in the sources read [S102; S111; S112; S114]; each changes only by new law. They are frozen figures with no end date to the freeze, so "what happens when a freeze ends" (docs/07 §5.6) doesn't arise; the pack holds them flat.
 
 **Proposed, not law** (not scheduled changes): Adjusted State Pension Triple Lock from April 2030 [S73] (§9 Q23); First Time Buyer ISA from April 2029 [S32 measure 2.3]; DB surplus to members from 6 April 2027 [S32 measure 1.19]; business asset disposal relief limit and Founders' relief from 6 April 2027 [S32 measures 1.32–1.33] (not modelled anyway); and part 1's list: the Pension Tax Allowance (§2.10, §9 Q13), the changed charge on lump sum death benefits above the LSDBA (§6.2, §9 Q9), and the Budget 2026 savings and property rates for 2027/28, 24% / 44% / 49% (§2.6, §9 Q1).
+
+---
+
+## 22. Life expectancy default for a new plan (docs/07 §11.8)
+
+Issue #398, for the Create form's first plan (#391, docs/07 §11.8). The lead decided on 2026-12-06 to use a cited default from the ONS tables. This section sets out the sources, the figures and the choices; it decides none of the choices (§22.7). Numbered §22 because #396 adds §21.
+
+**What the figures are, and are not (R17).** Each figure is an average, or a survival chance, for everyone in the UK of one sex and one age, under ONS's principal projection. It is not a prediction for any person and not advice: it takes no account of a person's health or lifestyle, as ONS says of its calculator [S157]. The form shows it as the ONS figure for that age and sex, beside its source, and the user can change it. ONS warns that projected improvements in mortality are less reliable the further they are from the projection's base year [S154 "Methodology"].
+
+**Licence (R24).** The ONS tables are Crown copyright and may be re-used under the Open Government Licence v3.0 [S154 "Terms and conditions"; S153]. This section quotes no ONS text, so it adds no `ATTRIBUTION.md` row. Shipping any of the figures in the app needs the OGL attribution statement and an `ATTRIBUTION.md` row marked `OGL-UK-3.0`, in the PR that ships them (§22.6).
+
+### 22.1 What the default fills
+`PersonPolicy.life_expectancy_age` is a whole age (`u8`). The projection ends a person's life in the month they reach that age (`month_reaching_age` in `crates/core/src/sim/mod.rs` and `timeline.rs`). So an age of 85 funds the plan up to the 85th birthday, not through the year they are 85. This matters for the rounding (§22.5).
+
+### 22.2 Which table (question 1)
+- **Edition.** The current edition is the **2024-based** past and projected period and cohort life tables, UK, 1981 to 2074, released **15 May 2026**, from the 2024-based national population projections [S153]. Earlier editions: 2022-based (14 February 2025), 2020-based (12 January 2022), 2018-based (2 December 2019) [S159]. The tables come out about every two years with the projections [S154 "Methodology"]; the next is "to be announced" [S153].
+- **Period or cohort.** A period figure uses one period's death rates for the rest of a life. A cohort figure allows for the assumed future changes in death rates for people born in the same year [S153; S154 "Methodology"]. ONS calls the cohort measure the more appropriate one for how long a person of a given age would be expected to live [S160]. The national life tables (2022 to 2024) are period figures only [S161].
+- **The table.** Dataset "Expectation of life, principal projection, UK", 2024-based, `ukppp24ex.xlsx`, sheets "Males cohort eₓ" and "Females cohort eₓ" [S154]. Each sheet has a row for each exact age 0 to 100 and a column for each calendar year 1981 to 2074. The value is eₓ, the average further years of life for someone aged exactly x in that year, on cohort mortality [S154 "Methodology"].
+- **Lookup.** Average age at death = x + eₓ, at the person's age x in the plan's start year.
+- **Check against the bulletin.** At 65 in 2024, S154 gives 20.01 (males) and 22.67 (females); the bulletin rounds them to 20.0 and 22.7 [S153 §1].
+- **The calculator uses the same edition.** ONS's calculator links S154 as its data [S157]. Its data file gives 20.01 and 22.67 for males and females born 1959 at 65, the same as S154 [S158].
+- **Variants.** S153 also publishes high and low life expectancy variants. They are not used here; the principal projection is ONS's main projection.
+
+### 22.3 The candidate figures (question 2)
+All three measures below come from the same 2024-based cohort mortality [S154; S155]. The table shows a plan starting in 2026.
+
+| Age in 2026 | Sex | Mean: x + eₓ [S154] | 1 in 4: highest whole age reached by at least 25% (derived, §22.3.2) | 1 in 10: highest whole age reached by at least 10% (derived) |
+|---|---|---|---|---|
+| 55 | male | 84.08 | 92 | 96 |
+| 60 | male | 84.50 | 92 | 96 |
+| 65 | male | 85.17 | 92 | 96 |
+| 70 | male | 86.03 | 92 | 96 |
+| 75 | male | 87.32 | 92 | 96 |
+| 55 | female | 87.33 | 95 | 99 |
+| 60 | female | 87.53 | 94 | 98 |
+| 65 | female | 87.86 | 94 | 98 |
+| 70 | female | 88.35 | 94 | 98 |
+| 75 | female | 89.25 | 94 | 98 |
+
+#### 22.3.1 The mean
+- **Source.** The mean is published directly: eₓ in S154.
+- **It is not an even chance.** The mean is pulled down by early deaths, so more than half of a cohort outlives it. From S155's rates (§22.3.2's method), for a person aged 65 in 2026:
+  - **male:** 54% reach 85 and 50% reach 86, against a mean age of 85.17;
+  - **female:** 59% reach 87 and 55% reach 88, against a mean age of 87.86.
+  - These shares are derived, not published.
+- **Calculator.** ONS's calculator shows this average, written as the age at the last birthday; ONS's example is 87.95 shown as 87 [S157].
+
+#### 22.3.2 1 in 4 and 1 in 10
+- **Where they appear.** The calculator shows, under the average, a 1 in 4 chance and a 1 in 10 chance of living to a stated age, and the chance of reaching 100 [S158]. Its result sentence reads as the age that a person has that chance of living to.
+- **Not in a table.** No ONS dataset found publishes these ages as a table. S153 gives only the chance of reaching 100 at birth.
+- **How the figures above were derived.** The Researcher worked them out from S155, not from the calculator.
+  - S155's qₓ are calendar-year rates. Its cohort sheets give, for a year of birth b and age a, the rate in calendar year b + a [S155 "Methodology"]. The cohort sheets start at year of birth 1981, so for earlier births the same rates were read from the period sheets at age a in year b + a. This reading was checked: the cohort and period sheets agree at three ages for each sex. Rebuilding e₆₅ for 2026 from these rates, cut off at 100, gives 20.14 for males and 22.77 for females, against S154's 20.17 and 22.86.
+  - The chance of reaching age a from age x is the product of (1 − qₖ/100,000) for k = x to a − 1. The figure is the highest whole age whose chance is at least 25% (or 10%).
+  - The Verifier must re-derive these before any is used (R21). The Citation Checker should compare them with the calculator's own results, which this Researcher did not read off the live page.
+- **Limits.** The published tables stop at age 100 and at 2074 [S154; S155 "Methodology"]:
+  - A 1 in 10 age near 100 can't be worked out for every cohort. For a woman aged 50 in 2026 it would need rates beyond 2074.
+  - ONS gives figures to age 125 only on request [S154 "Methodology"].
+  - The calculator's own data file runs from year of birth 1951 to age 125 [S158]. It is a file behind a visualisation, not a dataset release.
+
+### 22.4 Sex, age and birth year (question 3)
+- **The figures need a sex.** ONS publishes them for males and females separately. Neither S153 nor S161 gives a figure for both sexes together, and the cohort tables have none [S153; S154; S161]. There is no sex-free figure to use (option c).
+- **A sex-free figure could only be derived.** For example, an average of the male and female tables, or a table weighted by population. That would be our construction, not an ONS figure, so under R21 it would need its own source or the Verifier.
+- **The core has no sex field.** `Person` has none, and the core stays country-free (P2). The options for the lead are in §22.7 item 2.
+- **Privacy (docs/07 §15.4).** Sex is personal data.
+  - Under option (a) it is saved in the household file, on the user's computer only, like the other person fields.
+  - Under option (b) the form asks for it and keeps only the source note. If that note names the table ("ONS 2024-based, female"), it still records the sex.
+  - Either way, it is never sent anywhere (R16). §15.4 keeps names and amounts out of logs; it does not mention sex, so whether logs may hold it is for the lead with the rest of item 2.
+  - The ONS tables offer only male and female. The form would need to say which table it used, and let the user choose either or neither (no default).
+- **Age at plan start or birth year.** The table's row is an exact age x in a calendar year Y, which is the cohort born in Y − x [S154 "Methodology"].
+  - **Birth year:** x = (plan start year) − (birth year), the age the person reaches in that calendar year. This matches the table's cohort exactly.
+  - **Age last birthday** at the plan's start month: this equals the first basis after the birthday, and is one year younger before it.
+  - The difference is at most one year of age. For a man in 2026 it is 85.02 at 64 against 85.17 at 65; for a woman, 87.78 against 87.86 [S154].
+  - Either way, the table covers ages 0 to 100 and years 1981 to 2074. A plan starting after 2074, or a person over 100, has no figure.
+
+### 22.5 Rounding to a whole age (question 4)
+- **Rounding down shortens the plan.** The plan funds the person up to the month of the stored birthday (§22.1). So rounding a mean of 85.17 down to 85 ends the plan before the average age at death, and needs less money. That flatters the plan.
+- **Rounding up lengthens it.** Up gives 86, a little past the average.
+- **Rounding to nearest** goes down for 85.17 and up for 87.53.
+- **The calculator writes the age at the last birthday**, which is rounding down [S157]. That is ONS's display convention, not a planning rule.
+- **The 1 in 4 and 1 in 10 figures** in §22.3 are already whole ages (the highest age reached with at least that chance), so they need no further rounding.
+- No source read sets a rounding rule for a planning default.
+
+### 22.6 What the app would ship, and keeping it current (question 5)
+- **The whole of S154's cohort sheets** is 101 ages × 94 years × 2 sexes = 18,988 values, at two decimals.
+- **Trimmed**, it is about 8,100 values: years from the plan's earliest start (2026) to 2074, and ages 18 to 100. That is roughly 50 KB as text, or less in a compact table. Either fits in the pack's data, in the same format as its other figures.
+- **The 1 in 4 and 1 in 10 measures** would ship the qₓ rates instead (S155, the same size), and the pack would derive the ages. That derivation is code a Verifier must check (R21).
+- **A smaller alternative** ships only the column for each year the pack's built-in figures cover. The column must then be added each year.
+- **Keeping it current.** The table is data under the yearly figures procedure (R4).
+  - Each year, the procedure checks S159 for a new edition. A new edition, expected about every two years [S154 "Methodology"], replaces the table, and the built-in year's `revision` rises.
+  - Between editions, the next calendar year's column is already in the table, so nothing changes.
+  - The form shows the edition ("ONS 2024-based") beside the figure.
+- **Attribution.** `ATTRIBUTION.md` gets a row marked `OGL-UK-3.0` for S154 (and S155 if used), with the statement "Contains public sector information licensed under the Open Government Licence v3.0". The OGL attribution statement also goes where the form shows the source (R24, docs/07 §19 q11).
+
+### 22.7 For the lead to decide
+1. **The measure.**
+   - (i) The mean, x + eₓ [S154]. It is published directly and is ONS's headline figure. More than half of people outlive it (§22.3.1).
+   - (ii) The 1 in 4 age. ONS's calculator shows it [S158], but no dataset publishes it as a table; it must be derived from S155 and verified. For a 65-year-old in 2026 it is about 6 to 7 years past the mean (§22.3).
+   - (iii) The 1 in 10 age. The same, about 10 to 11 years past the mean for a 65-year-old. It reaches the table's age-100 limit for some younger women.
+2. **How sex is handled.**
+   - (a) A UK pack per-person field (`person_fields`), optional, used only for this lookup. It is stored in the household file; the core stays sex-free (P2).
+   - (b) Asked on the Create form only, and recorded only as the default's source note. Nothing new is stored on the person, but the source note reveals it if it names the table. A later change of the plan's age has no sex to look up again.
+   - (c) No ONS figure for both sexes exists [S153; S161]. A derived one (an average or a population-weighted blend) would be our own construction and needs a source or the Verifier (R21).
+   - Under (a) or (b), "neither" leaves the field without a default, as before #398.
+3. **The age basis.**
+   - Birth year: x = start year − birth year. This matches the table's cohort.
+   - Age last birthday at the plan's start month.
+   - The difference is under 0.2 years of mean age at 64 to 65 (§22.4).
+4. **The rounding.**
+   - Down: the plan ends before the mean, and needs less money, so it flatters the plan.
+   - Nearest.
+   - Up: the plan runs a little past the mean.
+   - This applies to the mean only (§22.5).
+5. **Which variant.** The principal projection is assumed. The high and low life expectancy variants [S153] are context only unless the lead says otherwise.
 
 ---
 

@@ -1,0 +1,1 @@
+- docs/rules/uk.md §22 records the ONS sources (S153–S161) and candidate figures for a cited life expectancy default on a new UK plan: the 2024-based cohort mean from the principal projection, with derived 1 in 4 and 1 in 10 ages, and lists for the lead the measure, how sex is handled, the age basis and the rounding (#398).
