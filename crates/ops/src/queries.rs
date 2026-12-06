@@ -17,7 +17,7 @@ use crate::error::OpError;
 use crate::packs::{self, pack};
 use crate::project::{RunControl, round};
 use crate::session::Session;
-use crate::warning::OpWarning;
+use crate::warning::{OpWarning, Words, with_warnings};
 
 /// `list_milestones`.
 pub const LIST_MILESTONES: &str = "list_milestones";
@@ -86,13 +86,19 @@ fn prepare(session: &Session, household: &str, scenario: &str) -> Result<(Figs, 
     Ok((figs, prepared))
 }
 
+/// The figures' warnings (what the user's figures files changed, R15), in the shape of every ops result.
+fn figures_warnings(figs: &Figs, p: &Prepared) -> Vec<OpWarning> {
+    Words::of_run(figs.jurisdiction, p.run.plan(), p.run.periods()).all(&figs.warnings)
+}
+
 /// A label as ops gives it (#102): `{key, args, text}`, where `text` is the English rendering, each argument as
 /// `LabelArg::plain` gives it (dates as ISO `yyyy-mm-dd`).
 pub fn label_out(label: &Label) -> Value {
     json!({ "key": label.key, "args": label.args, "text": label.english() })
 }
 
-/// `list_milestones`: the dated ages the pack sets for each person, each label as `{key, args, text}`.
+/// `list_milestones`: the dated ages the pack sets for each person, each label as `{key, args, text}`, and the figures'
+/// warnings.
 pub fn list_milestones(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfScenario { household, scenario } = parse(args)?;
     let (figs, p) = prepare(session, &household, &scenario)?;
@@ -109,20 +115,22 @@ pub fn list_milestones(session: &Session, args: Value, _: Option<&RunControl>) -
             })
         })
         .collect();
-    Ok(json!({ "milestones": milestones }))
+    Ok(with_warnings(json!({ "milestones": milestones }), figures_warnings(&figs, &p)))
 }
 
-/// `list_timeline`: every dated entry of the scenario, and each event's span, resolved to months.
+/// `list_timeline`: every dated entry of the scenario, and each event's span, resolved to months; with the figures'
+/// warnings and those preparing the run raised.
 pub fn list_timeline(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfScenario { household, scenario } = parse(args)?;
-    let (_, p) = prepare(session, &household, &scenario)?;
+    let (figs, p) = prepare(session, &household, &scenario)?;
+    let words = Words::of_run(figs.jurisdiction, p.run.plan(), p.run.periods());
     let timeline = p.run.timeline();
     Ok(json!({
         "start": timeline.start,
         "end": timeline.end,
         "entries": timeline.entries,
         "events": timeline.events,
-        "warnings": p.run.warnings().iter().map(OpWarning::from).collect::<Vec<_>>(),
+        "warnings": words.all(figs.warnings.iter().chain(p.run.warnings())),
     }))
 }
 
@@ -130,7 +138,7 @@ pub fn list_timeline(session: &Session, args: Value, _: Option<&RunControl>) -> 
 /// terms give them. Overpayments that events make are not in it: the timeline has the date the plan uses.
 pub fn debt_schedule(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfDebt { household, scenario, liability } = parse(args)?;
-    let (_, p) = prepare(session, &household, &scenario)?;
+    let (figs, p) = prepare(session, &household, &scenario)?;
     let debt = p
         .run
         .plan()
@@ -161,7 +169,7 @@ pub fn debt_schedule(session: &Session, args: Value, _: Option<&RunControl>) -> 
         .events
         .iter()
         .any(|e| e.effects.iter().any(|x| matches!(x, Effect::Overpay { liability: l, .. } if *l == debt.id)));
-    let mut warnings: Vec<OpWarning> = Vec::new();
+    let mut warnings: Vec<OpWarning> = figures_warnings(&figs, &p);
     if overpaid {
         warnings.push(
             OpWarning::new(

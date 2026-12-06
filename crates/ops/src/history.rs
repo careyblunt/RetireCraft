@@ -1,6 +1,9 @@
 //! `undo`, `redo` and `save` (docs/07 §9.1): the journal's two replays and the write to the data root; and
 //! `session_status`, which reads what is unsaved and what the journal can replay.
 
+use std::path::Path;
+
+use retirecraft_store::SaveNote;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -85,16 +88,20 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
     // (`household_not_saved`, `figures_not_saved`). When nothing was saved, the error has the first failure's code and
     // names every failure.
     let (saved, mut household_failures) = session.save_partly(args.household.as_deref())?;
-    let saved: Vec<Value> = saved
-        .into_iter()
-        .map(|s| json!({ "household": s.household, "written": s.written, "warnings": s.warnings }))
+    // What went wrong without stopping a household's save goes in the result's own `warnings`, naming the household
+    // and the path in the data root (#110).
+    let root = session.store().ok().map(|store| store.root().to_path_buf());
+    let mut warnings: Vec<OpWarning> = saved
+        .iter()
+        .flat_map(|s| s.warnings.iter().map(|note| save_note(&s.household, note, root.as_deref())))
         .collect();
+    let saved: Vec<Value> =
+        saved.into_iter().map(|s| json!({ "household": s.household, "written": s.written })).collect();
     // Saving everything also writes the figures files changed in the session (§8.1); saving one household does not.
     let (figures, mut figures_failures) =
         if args.household.is_none() { session.save_figures_partly() } else { (Vec::new(), Vec::new()) };
     let figures: Vec<Value> =
         figures.into_iter().map(|f| json!({ "pack": f.pack, "tax_year": f.tax_year, "exists": f.exists })).collect();
-    let mut warnings = Vec::new();
     if saved.is_empty() && figures.is_empty() {
         // The error is the first failure's, and names every failure of both kinds (#250).
         let mut failures = household_failures
@@ -136,6 +143,20 @@ pub fn save(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Va
     let result =
         if figures.is_empty() { json!({ "saved": saved }) } else { json!({ "saved": saved, "figures": figures }) };
     Ok(with_warnings(result, warnings))
+}
+
+/// A note of a household's save as a warning: `{household, file}`, the file relative to the data root.
+fn save_note(household: &str, note: &SaveNote, root: Option<&Path>) -> OpWarning {
+    let path = note.path();
+    let file = root.and_then(|root| path.strip_prefix(root).ok()).unwrap_or(path);
+    let file = file.to_string_lossy().replace('\\', "/");
+    let message = match note {
+        SaveNote::SnapshotNotRemoved { .. } => {
+            format!("An old snapshot of the household could not be removed: {file}.")
+        }
+        SaveNote::StagingNotSwept { .. } => format!("Files an interrupted save left could not be removed from {file}."),
+    };
+    OpWarning::new(note.code(), message).with_data(json!({ "household": household, "file": file }))
 }
 
 /// The schema of `undo`, `redo` and `session_status`.

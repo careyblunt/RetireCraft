@@ -17,7 +17,7 @@ use crate::screens::data::{
     TargetData, TargetsResult,
 };
 use crate::sentences::{self, Context, Raised, Said, said};
-use crate::shell::results::{Month, read};
+use crate::shell::results::{Month, OpWarning, read};
 use craft::egui::Ui;
 use craft::theme::TypeRole;
 use craft::ui::buttons::Button;
@@ -31,7 +31,8 @@ use craft::ui::value_drag::Slider;
 use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Tier};
 use retirecraft_money::Style;
 use retirecraft_ops::pack_lists::LIST_TARGETS;
-use retirecraft_ops::project::{Method, Output, PeriodOut, WarningOut};
+use retirecraft_ops::project::{Method, Output, PeriodOut};
+use retirecraft_ops::warning::WarningTextOut;
 use retirecraft_ops::{OpError, Session, households, queries};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -117,6 +118,9 @@ pub struct Facts {
     pub milestones: Vec<MilestoneOut>,
     /// The pack's targets, for the warnings' sentences that name one; empty when they could not be read.
     pub targets: Vec<TargetData>,
+    /// The texts of the warnings of the core and the household's pack; empty when they could not be read, and each
+    /// warning is then said in its English message.
+    pub texts: Vec<WarningTextOut>,
     /// The scenario the facts are of.
     pub scenario: String,
     /// Why the timeline or the milestones could not be read, each an error in words; empty when both were.
@@ -153,7 +157,16 @@ impl Facts {
                 unread.push(trf("The pack's milestones could not be read: {error}", &[("error", &e.to_string())]));
                 Vec::new()
             });
-        Ok(Facts { household: got.household, timeline, milestones, targets, scenario: scenario.to_owned(), unread })
+        let texts = sentences::read_texts(session, &got.household.jurisdiction.pack);
+        Ok(Facts {
+            household: got.household,
+            timeline,
+            milestones,
+            targets,
+            texts,
+            scenario: scenario.to_owned(),
+            unread,
+        })
     }
 }
 
@@ -273,6 +286,7 @@ impl OverviewModel {
         if let Some(facts) = facts {
             context.add_names(&facts.household);
             context.add_targets(&facts.targets);
+            context.add_texts(facts.texts.clone());
         }
         let (warnings, warning_total) = top_warnings(output, &context);
         let facts = facts.filter(|f| f.scenario == output.scenario.id);
@@ -294,7 +308,7 @@ impl OverviewModel {
 /// warning is, its names and amounts from `context`.
 fn top_warnings(output: &Output, context: &Context) -> (Vec<Said>, usize) {
     // Each code's first warning and how many times the run raised the code.
-    let mut by_code: Vec<(&WarningOut, usize)> = Vec::new();
+    let mut by_code: Vec<(&OpWarning, usize)> = Vec::new();
     for warning in &output.warnings {
         match by_code.iter_mut().find(|(first, _)| first.code == warning.code) {
             Some((_, count)) => *count += 1,
@@ -309,7 +323,7 @@ fn top_warnings(output: &Output, context: &Context) -> (Vec<Said>, usize) {
 
 /// A code's line on the Overview: its first warning's sentence, with when it first arose and how many times in the
 /// details before the code.
-fn top_warning(first: &WarningOut, count: usize, context: &Context) -> Said {
+fn top_warning(first: &OpWarning, count: usize, context: &Context) -> Said {
     let mut concerns = Vec::new();
     match first.tax_year.as_ref().map(|y| &y.label) {
         Some(year) if first.code == "depleted" => {
@@ -319,8 +333,9 @@ fn top_warning(first: &WarningOut, count: usize, context: &Context) -> Said {
         None => {}
     }
     concerns.push(trn(u64::try_from(count).unwrap_or(u64::MAX), "{n} time", "{n} times"));
-    let raised = Raised { code: &first.code, data: &first.data, account: first.account.as_deref(), context };
-    said(&raised, None, concerns)
+    let data = first.data.clone().unwrap_or(Value::Null);
+    let raised = Raised { code: &first.code, data: &data, account: first.account.as_deref(), context };
+    said(&raised, Some(&first.message), concerns)
 }
 
 /// The key ages and dates, in date order: the first shortfall on the single path, and, for a result of the household

@@ -20,7 +20,7 @@ use retirecraft_core::schema::{CmpOp, FieldSpec, FieldType, FieldValue};
 use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
 use retirecraft_core::sim::{prepare_run, simulate};
 use retirecraft_core::spending::SpendingRule;
-use retirecraft_core::{Date, FiguresTimeline, Jurisdiction, PackData, Warning, YearMonth};
+use retirecraft_core::{Date, FiguresTimeline, Jurisdiction, PackData, YearMonth};
 use retirecraft_money::Currency;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use crate::error::OpError;
 use crate::packs::{self, pack};
 use crate::session::Session;
-use crate::warning::OpWarning;
+use crate::warning::{OpWarning, Words};
 /// How a pack fills the tax years after its last known one (§6.4): `indexed` or `held`. It comes from the figures
 /// timeline the run used (#57).
 pub use retirecraft_core::LaterYears;
@@ -258,21 +258,6 @@ pub struct Summary {
     pub total_tax: f64,
 }
 
-/// A warning the run raised (§7.6).
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
-pub struct WarningOut {
-    /// Its stable code.
-    pub code: String,
-    /// The tax year it arose in, if any.
-    pub tax_year: Option<TaxYear>,
-    /// The person it concerns, if any.
-    pub person: Option<String>,
-    /// The account it concerns, if any.
-    pub account: Option<String>,
-    /// Amounts and names its message needs.
-    pub data: Value,
-}
-
 /// A comparison in a field's `shown_when`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct ConditionOut {
@@ -351,8 +336,8 @@ pub struct Output {
     pub summary: Summary,
     /// The figures behind it.
     pub figures: FiguresOut,
-    /// The warnings.
-    pub warnings: Vec<WarningOut>,
+    /// The figures' warnings, then the run's (§7.6), in the shape of every ops result.
+    pub warnings: Vec<OpWarning>,
     /// The pack's form for the scenario's decisions.
     pub scenario_fields: Vec<FieldOut>,
     /// The scenario's pack decisions this run used.
@@ -429,16 +414,6 @@ pub fn run(session: &Session, args: &Args) -> Result<Output, OpError> {
 /// Runs the operation, adding each finished Monte Carlo path to `control`'s progress and stopping when it is
 /// cancelled.
 pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Output, OpError> {
-    run_warned(session, args, control).map(|(out, _)| out)
-}
-
-/// As [`run_with`], also giving the figures' and the run's warnings in the shape of every other ops result
-/// ([`OpWarning`]), with each period by its index; `what_if` gives them so.
-pub(crate) fn run_warned(
-    session: &Session,
-    args: &Args,
-    control: Option<&RunControl>,
-) -> Result<(Output, Vec<OpWarning>), OpError> {
     check(args)?;
     let household = session.household(&args.household)?;
     let mut scenario = household.scenarios.iter().find(|s| s.id == args.scenario).cloned().ok_or_else(|| {
@@ -496,15 +471,15 @@ pub(crate) fn run_warned(
 
     let real = args.real.unwrap_or(scenario.display.real);
     let digits = i32::from(currency.minor_digits());
+    let words = Words::of_run(jurisdiction, &plan, run.periods());
     let mut out = output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)?;
-    out.warnings.splice(0..0, figure_warnings.iter().map(|w| warning_out(w, |_| None)));
+    out.warnings = words.all(figure_warnings.iter().chain(&projection.warnings));
     out.method = method;
     out.monte_carlo = result.map(|r| monte_carlo_out(&r, seed, &out.periods, real, digits)).transpose()?;
     if let Some(mc) = &mut out.monte_carlo {
         mc.spending_rule = !matches!(scenario.spending_rule, SpendingRule::None);
     }
-    let warnings = figure_warnings.iter().chain(&projection.warnings).map(OpWarning::from).collect();
-    Ok((out, warnings))
+    Ok(out)
 }
 
 /// The Monte Carlo result in the output's money, rounded once (P8). Its periods are the deterministic path's, so
@@ -651,7 +626,6 @@ fn output(
         .iter()
         .map(|p| period_out(p, household, pack, real, digits))
         .collect::<Result<Vec<_>, _>>()?;
-    let year_of = |index: usize| projection.periods.get(index).map(|p| tax_year(pack, p.tax_year));
     let (first, last) = match (periods.first(), periods.last()) {
         (Some(first), Some(last)) => (tax_year(pack, first.tax_year), tax_year(pack, last.tax_year)),
         _ => {
@@ -672,7 +646,6 @@ fn output(
         total_tax: round(periods.iter().map(|p| p.taxes).sum(), digits),
     };
     let figures_out = figures_out(pack, figures, projection.figures_edited);
-    let warnings = projection.warnings.iter().map(|w| warning_out(w, year_of)).collect();
     Ok(Output {
         household: HouseholdOut { id: household.id.clone(), name: household.name.clone(), sample: household.sample },
         scenario: Named { id: scenario.id.clone(), name: scenario.name.clone() },
@@ -686,22 +659,11 @@ fn output(
         periods,
         summary,
         figures: figures_out,
-        warnings,
+        warnings: Vec::new(),
         scenario_fields: pack.scenario_fields().fields.iter().map(FieldOut::from).collect(),
         scenario_pack: scenario.pack.0.clone(),
         disclaimer: disclaimer(),
     })
-}
-
-/// A warning as the output gives it, with its period's tax year from `year_of`.
-fn warning_out(w: &Warning, year_of: impl Fn(usize) -> Option<TaxYear>) -> WarningOut {
-    WarningOut {
-        code: w.code.to_owned(),
-        tax_year: w.period.and_then(year_of),
-        person: w.person.clone(),
-        account: w.account.clone(),
-        data: w.data.clone(),
-    }
 }
 
 impl From<&FieldSpec> for FieldOut {

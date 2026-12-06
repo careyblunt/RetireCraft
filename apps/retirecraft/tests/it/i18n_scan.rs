@@ -125,6 +125,9 @@ const NOT_TEXT: &[&str] = &[
     "no_data_root",
     "nothing_to_undo",
     "nothing_to_redo",
+    // The codes of `save`'s warnings that something was not saved, as against a note of what failed after a save (#110).
+    "household_not_saved",
+    "figures_not_saved",
     // The keys of `compare`'s results, which the Scenarios screen names in words, and the start of the codes of the
     // warnings about moves between regions; the codes of the warnings that set a conversion aside, and the field that
     // says which.
@@ -167,9 +170,10 @@ struct Literal {
     /// The name of a `{placeholder}`: the first element of a pair in the list that is the second argument of `trf`, or
     /// in the list of arguments of an entry of the warning catalogue.
     placeholder: bool,
-    /// A warning code, or a name or value of a warning's data, in an entry of the warning catalogue
-    /// (`crates/ui-egui/src/sentences.rs`): the first argument of `warning_sentence` and `warning_sentence_when`, and
-    /// both elements of each pair in the second argument of `warning_sentence_when`.
+    /// A warning code, or a name or value of a warning's data, in an entry of a warning catalogue written in the
+    /// scanned sources: the first argument of `warning_sentence` and `warning_sentence_when`, and both elements of each
+    /// pair in the second argument of `warning_sentence_when`. The core's and the packs' warning texts are outside the
+    /// scan; `language.rs` counts their English as keys (#110).
     code: bool,
 }
 

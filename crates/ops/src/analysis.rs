@@ -29,7 +29,7 @@ use crate::project::{
 };
 use crate::queries::{Figs, Prepared, prepare_in};
 use crate::session::Session;
-use crate::warning::{OpWarning, with_warnings};
+use crate::warning::{OpWarning, Words, with_warnings};
 
 /// `explain_year`.
 pub const EXPLAIN_YEAR: &str = "explain_year";
@@ -129,8 +129,12 @@ impl Ctx<'_> {
 
     /// What the user's figures changed, and what preparing the run noted (R15).
     fn warnings(&self) -> Vec<OpWarning> {
-        let figures = self.figs.warnings.iter().map(OpWarning::from);
-        figures.chain(self.run().warnings().iter().map(OpWarning::from)).collect()
+        self.words().all(self.figs.warnings.iter().chain(self.run().warnings()))
+    }
+
+    /// What says this run's warnings: the pack's texts, the plan's names and the tax year of each period.
+    fn words(&self) -> Words<'static> {
+        Words::of_run(self.pack(), self.run().plan(), self.run().periods())
     }
 }
 
@@ -274,9 +278,9 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
             Ok(json!({"label": s.label_key, "person": s.person, "account": s.account, "value": value}))
         })
         .collect::<Result<Vec<_>, OpError>>()?;
-    let mut warnings: Vec<OpWarning> = ctx.figs.warnings.iter().map(OpWarning::from).collect();
     // A warning with no period is about the whole run, so it belongs to every year.
-    warnings.extend(projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period)).map(OpWarning::from));
+    let this_year = projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period));
+    let warnings = ctx.words().all(ctx.figs.warnings.iter().chain(this_year));
 
     let result = json!({
         "household": ctx.household_id,
@@ -368,8 +372,7 @@ pub fn explain_purchases(session: &Session, args: Value, control: Option<&RunCon
             }))
         })
         .collect::<Result<Vec<_>, OpError>>()?;
-    let mut warnings: Vec<OpWarning> = ctx.figs.warnings.iter().map(OpWarning::from).collect();
-    warnings.extend(projection.warnings.iter().map(OpWarning::from));
+    let warnings = ctx.words().all(ctx.figs.warnings.iter().chain(&projection.warnings));
     let result = json!({
         "household": ctx.household_id,
         "scenario": {"id": scenario, "name": ctx.scenario_name},
@@ -657,7 +660,7 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
     let real_used = real.unwrap_or_else(|| h.scenarios.iter().find(|s| s.id == first).is_some_and(|s| s.display.real));
     let mut rows: Vec<Value> = Vec::new();
     let mut baseline: Option<Vec<(&'static str, f64)>> = None;
-    let mut warnings: Vec<OpWarning> = figs.warnings.iter().map(OpWarning::from).collect();
+    let mut warnings: Vec<OpWarning> = Words::new(figs.jurisdiction).all(&figs.warnings);
     let mut currency = String::new();
     for (index, id) in scenarios.iter().enumerate() {
         cancelled_before(control)?;
@@ -678,7 +681,8 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
             }
         }
         // The projection carries what preparing the run noted too (R15): each warning says which scenario it is from.
-        warnings.extend(projection.warnings.iter().map(|w: &Warning| tagged(OpWarning::from(w), id)));
+        let words = ctx.words();
+        warnings.extend(projection.warnings.iter().map(|w: &Warning| tagged(words.warning(w), id)));
         let mut values = serde_json::Map::new();
         let mut differences = serde_json::Map::new();
         for (k, v) in &results {

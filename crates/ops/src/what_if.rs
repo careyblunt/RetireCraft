@@ -226,9 +226,8 @@ pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Resu
         paths: args.paths,
         seed: args.seed,
     };
-    let (output, run_warnings) = project::run_warned(&copy, &project_args, control)?;
+    let output = project::run_with(&copy, &project_args, control)?;
     let json_error = |e: serde_json::Error| OpError::Internal(format!("the result could not be written as JSON: {e}"));
-    warnings.extend(run_warnings.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>().map_err(json_error)?);
     let mut changed = Vec::new();
     diff(
         "",
@@ -239,6 +238,10 @@ pub fn run(session: &Session, args: Value, control: Option<&RunControl>) -> Resu
 
     let mut out = serde_json::to_value(output).map_err(json_error)?;
     let map = out.as_object_mut().ok_or_else(|| OpError::Internal("the projection is not an object".to_owned()))?;
+    // The edits' warnings, then the run's: `project`'s own list, in the same shape.
+    if let Some(Value::Array(run)) = map.remove("warnings") {
+        warnings.extend(run);
+    }
     map.insert("warnings".to_owned(), Value::Array(warnings));
     map.insert("changed".to_owned(), json!(changed));
     Ok(out)

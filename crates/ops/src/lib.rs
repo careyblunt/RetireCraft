@@ -416,6 +416,12 @@ pub const OPERATIONS: &[Op] = &[
         run: pack_lists::list_conversion_pairs,
     },
     Op {
+        name: pack_lists::LIST_WARNING_TEXTS,
+        description: "List the English text of every warning the core and a pack can raise: for each, its code, the data values it is for (`when`), the English with a `{name}` for each argument, and how each argument is written. Each warning's `message` is this English with its arguments filled in; a code with no text has a message that says so.",
+        schema: pack_lists::warning_texts_schema,
+        run: pack_lists::list_warning_texts,
+    },
+    Op {
         name: scenarios::SET_SPENDING_RULE,
         description: "Replace a scenario's spending rule. Can be undone.",
         schema: scenarios::set_spending_rule_schema,

@@ -18,7 +18,7 @@ use crate::overview::{self, Gauge};
 use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
 use crate::run_guard::CancelOnDrop;
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
@@ -34,7 +34,6 @@ use retirecraft_money::Style;
 use retirecraft_ops::analysis::MONTE_CARLO;
 use retirecraft_ops::project::{
     Args, BandOut, DEFAULT_PATHS, FiguresOut, Method, Named, Output, PeriodOut, RunControl, TaxYear, TextOut,
-    WarningOut,
 };
 use retirecraft_ops::{OpError, Session, households};
 use serde::{Deserialize, Serialize};
@@ -121,7 +120,7 @@ pub struct MonteCarloOut {
     pub disclaimer: TextOut,
     /// What preparing the run noted, in the shape every ops result shares.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// A run that landed: the single path, for each tax year's ages, and the Monte Carlo result; in the what-if mode, the
@@ -537,7 +536,7 @@ impl UncertaintyScreen {
     }
 
     /// The warnings of the last run that landed, each by its tax year, for the shell's store (C8).
-    pub fn warnings(&self) -> Vec<WarningOut> {
+    pub fn warnings(&self) -> Vec<OpWarning> {
         let Some(landed) = &self.landed else { return Vec::new() };
         match &landed.monte_carlo {
             Some(mc) => mc.warnings.iter().cloned().map(|w| warning_out(w, &landed.output.periods)).collect(),

@@ -50,7 +50,41 @@ pub struct Saved {
     pub written: bool,
     /// Things that went wrong without stopping the save, such as an old snapshot that could not be removed. Each names
     /// a path and carries no household content.
-    pub warnings: Vec<String>,
+    pub warnings: Vec<SaveNote>,
+}
+
+/// Something that went wrong without stopping a save (#110). Each names a path in the data root and carries no
+/// household content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveNote {
+    /// An old snapshot beyond the ones kept could not be removed.
+    SnapshotNotRemoved {
+        /// The snapshot.
+        file: PathBuf,
+    },
+    /// Files an interrupted write left could not be swept from a folder.
+    StagingNotSwept {
+        /// The folder.
+        dir: PathBuf,
+    },
+}
+
+impl SaveNote {
+    /// Its stable code: `snapshot_not_removed` or `staging_not_swept`.
+    pub fn code(&self) -> &'static str {
+        match self {
+            SaveNote::SnapshotNotRemoved { .. } => "snapshot_not_removed",
+            SaveNote::StagingNotSwept { .. } => "staging_not_swept",
+        }
+    }
+
+    /// The file or folder it names.
+    pub fn path(&self) -> &Path {
+        match self {
+            SaveNote::SnapshotNotRemoved { file } => file,
+            SaveNote::StagingNotSwept { dir } => dir,
+        }
+    }
 }
 
 /// A user's figures file (docs/07 §8.1): `figures/<pack>-<year>.yaml`, holding only the figures they changed (§8.2).
@@ -271,7 +305,7 @@ impl Store {
         // The save is done: a snapshot that cannot be removed now is a warning, not a failed save.
         for old in stale_snapshots {
             if fs::remove_file(&old).is_err() {
-                warnings.push(format!("an old snapshot could not be removed: {}", old.display()));
+                warnings.push(SaveNote::SnapshotNotRemoved { file: old });
             }
         }
         Ok(Saved { hash: new_hash, written: true, warnings })
@@ -334,7 +368,7 @@ impl Store {
 
     /// Keeps `bytes` as the newest snapshot, and returns the oldest ones beyond [`HISTORY_KEPT`] for the caller to
     /// remove once the save is done.
-    fn snapshot(&self, id: &str, bytes: &[u8], warnings: &mut Vec<String>) -> Result<Vec<PathBuf>, StoreError> {
+    fn snapshot(&self, id: &str, bytes: &[u8], warnings: &mut Vec<SaveNote>) -> Result<Vec<PathBuf>, StoreError> {
         ensure_dir(&self.root.join(".history"))?;
         let dir = self.history_dir(id);
         ensure_dir(&dir)?;
@@ -465,11 +499,11 @@ impl Store {
 
 /// Removes staging files that an interrupted write left in `dir` (craft-atomic leaves them when a process dies mid
 /// write). A failure is a warning only.
-fn sweep_staging(dir: &Path, warnings: &mut Vec<String>) {
+fn sweep_staging(dir: &Path, warnings: &mut Vec<SaveNote>) {
     if let Err(e) = sweep_temp_files(dir, STAGING_MAX_AGE)
         && e.kind() != std::io::ErrorKind::NotFound
     {
-        warnings.push(format!("leftover files could not be swept from {}", dir.display()));
+        warnings.push(SaveNote::StagingNotSwept { dir: dir.to_path_buf() });
     }
 }
 

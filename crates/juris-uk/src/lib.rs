@@ -21,6 +21,7 @@ pub mod milestones;
 pub mod pensions;
 pub mod rules;
 pub mod targets;
+pub mod warning_texts;
 
 use retirecraft_core::model::drawdown::{DrawdownPolicy, PhaseRule};
 use retirecraft_core::model::event::Effect;
@@ -546,6 +547,10 @@ impl UkPack {
 impl Jurisdiction for UkPack {
     fn id(&self) -> &'static str {
         PACK_ID
+    }
+
+    fn warning_texts(&self) -> &'static [retirecraft_core::WarningText] {
+        warning_texts::WARNING_TEXTS
     }
 
     fn regions(&self) -> &[RegionSpec] {

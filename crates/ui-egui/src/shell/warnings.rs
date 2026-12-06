@@ -7,7 +7,7 @@
 
 use crate::i18n::{tr, trf};
 use crate::sentences::{Context, Raised, Said, said};
-use retirecraft_ops::project::WarningOut;
+use retirecraft_ops::warning::OpWarning;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -31,8 +31,9 @@ pub struct ShellWarning {
 }
 
 impl ShellWarning {
-    /// A run's warning, from the `project` result.
-    pub fn of_run(warning: &WarningOut) -> Self {
+    /// A run's warning, from the `project` result. One with no data carries its English message as its data, which
+    /// is said when it has no sentence.
+    pub fn of_run(warning: &OpWarning) -> Self {
         ShellWarning {
             code: warning.code.clone(),
             issue: false,
@@ -40,7 +41,7 @@ impl ShellWarning {
             person: warning.person.clone(),
             account: warning.account.clone(),
             path: None,
-            data: warning.data.clone(),
+            data: warning.data.clone().unwrap_or_else(|| Value::String(warning.message.clone())),
         }
     }
 

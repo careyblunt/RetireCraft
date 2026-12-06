@@ -12,7 +12,7 @@ use super::common::Reading;
 use crate::i18n::tr;
 use crate::projection::Failure;
 use crate::run_guard::CancelOnDrop;
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use crate::shell::warnings::ShellWarning;
 use retirecraft_ops::analysis::EXPLAIN_PURCHASES;
 use retirecraft_ops::project::{Named, RunControl};
@@ -66,7 +66,7 @@ pub struct PurchasesOut {
     pub purchases: Vec<PurchaseRow>,
     /// What preparing and running the projection noted.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// The arguments the screen sends.

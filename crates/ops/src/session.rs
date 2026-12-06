@@ -32,11 +32,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::packs;
 use crate::queries::Figs;
-use crate::warning::OpWarning;
+use crate::warning::{OpWarning, Words};
 use retirecraft_core::Issue;
 use retirecraft_core::model::household::{Household, Scenario, compose};
 use retirecraft_core::validation::validate_household;
-use retirecraft_store::{FiguresFile, FileHash, Loaded, Store};
+use retirecraft_store::{FiguresFile, FileHash, Loaded, SaveNote, Store};
 use serde_json::Value;
 
 use crate::error::OpError;
@@ -235,8 +235,8 @@ pub struct SavedHousehold {
     pub household: String,
     /// Whether a file was written: false when the file already held these bytes.
     pub written: bool,
-    /// Things that went wrong without stopping the save.
-    pub warnings: Vec<String>,
+    /// Things that went wrong without stopping the save, each naming a path in the data root.
+    pub warnings: Vec<SaveNote>,
 }
 
 /// A household a save could not write.
@@ -441,7 +441,7 @@ impl Session {
         let after = change(before.clone())?;
         let candidate = self.with_year(files, pack, tax_year, after.clone());
         let (_, found) = packs::figures(jurisdiction, &candidate).map_err(OpError::Invalid)?;
-        let warnings: Vec<OpWarning> = found.iter().map(OpWarning::from).collect();
+        let warnings: Vec<OpWarning> = Words::new(jurisdiction).all(&found);
         if after == before {
             return Ok(warnings);
         }
