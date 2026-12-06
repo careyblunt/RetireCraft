@@ -834,12 +834,30 @@ fn preferences_opens_on_settings_with_figures_its_second_tab_by_its_chord_and_by
 }
 
 #[test]
+fn preferences_opened_by_its_chord_from_the_content_says_the_view_it_opens() {
+    let (mut window, shell) = window(View::Overview);
+    // F6 from no region goes to the rail, the top bar, then the content, where it lands on the view tabs.
+    for _ in 0..3 {
+        window.key(Key::F6, Modifiers::NONE).idle(2);
+    }
+    assert_eq!(focused_name(&window), tr("Overview"), "the focus is in the content");
+    take_output(window.ctx());
+    window.key(Key::Comma, Modifiers::COMMAND).idle(2);
+    run_fired(&mut window, &shell);
+    assert_eq!(shell.borrow().model.view(), View::Settings, "the view changed away from the focus");
+    let said = take_output(window.ctx()).announcements;
+    assert!(said.iter().any(|s| s.contains(View::Settings.title())), "the view it opened is said: {said:?}");
+}
+
+#[test]
 fn preferences_with_no_household_open_says_one_is_needed_and_stays_on_start() {
     set_lang(craft::i18n::Lang::EN);
     let mut model = ShellModel::new(Session::without_store);
     model.apply(Intent::OpenPreferences);
     assert_eq!(model.view(), View::Start);
-    assert_eq!(model.take_toasts().len(), 1, "the chord, pressed with no household, says why nothing opened");
+    let toasts = model.take_toasts();
+    assert_eq!(toasts.len(), 1, "the chord, pressed with no household, says why nothing opened");
+    assert!(toasts.iter().all(|t| t.kind == ToastKind::Error), "a refusal, which stays until it is dismissed");
 }
 
 #[test]
