@@ -184,4 +184,11 @@ fn data_dir_comes_before_the_variable_as_the_command_line_tool_takes_them() {
     let variable = parse(args(&[]), env(&[("RETIRECRAFT_DATA_DIR", "variable")]));
     assert_eq!(variable.map(|l| l.data), Ok(DataFolder::Root(Some(PathBuf::from("variable")))));
     assert_eq!(parse(args(&["--data-dir"]), env(&[])).err(), Some(LaunchError::MissingValue("--data-dir".to_owned())));
+    let blank =
+        parse(args(&["--screenshot", "out.png", "--data-dir", " "]), env(&[("RETIRECRAFT_DATA_DIR", "variable")]));
+    assert_eq!(
+        blank.err(),
+        Some(LaunchError::MissingValue("--data-dir".to_owned())),
+        "a blank folder must not fall back to the user's own"
+    );
 }

@@ -220,7 +220,10 @@ pub fn parse(
                 launch.screenshot = Some(PathBuf::from(path));
             }
             "--data-dir" => {
-                let dir = args.next().filter(|dir| !dir.starts_with('-')).ok_or(LaunchError::MissingValue(arg))?;
+                let dir = args
+                    .next()
+                    .filter(|dir| !dir.starts_with('-') && !dir.trim().is_empty())
+                    .ok_or(LaunchError::MissingValue(arg))?;
                 flag_dir = Some(PathBuf::from(dir));
             }
             _ => return Err(LaunchError::UnknownOption(arg)),
