@@ -236,6 +236,9 @@ pub struct Anchors {
     pub shared_events: Vec<(String, String)>,
     /// The events known to have no end, so that nothing can be dated from their end.
     pub open_events: Vec<String>,
+    /// The event whose start and end are being chosen, if any: its start can't follow it, and its end can follow only
+    /// its start, since any other way is a cycle (#357).
+    pub own: Option<String>,
     /// The accounts, with their roles.
     pub accounts: Vec<(String, String, Role)>,
     /// The current scenario's streams, which a scaling can multiply.
@@ -339,6 +342,7 @@ impl Anchors {
             events: Vec::new(),
             shared_events: Vec::new(),
             open_events: Vec::new(),
+            own: None,
             accounts: h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect(),
             streams: Vec::new(),
             properties: h.properties.iter().map(|p| (p.id.clone(), p.name.clone())).collect(),
@@ -449,6 +453,22 @@ pub fn point_field(
     anchors: &Anchors,
     state: &mut EditorState,
 ) -> Option<Boundary> {
+    point_of(ui, label, key, current, anchors, EventEdge::Start, state)
+}
+
+/// [`point_field`] for the `side` of the event [`Anchors::own`] names: its start is offered every event but itself, and
+/// its end only the start of itself (#357).
+fn point_of(
+    ui: &mut Ui,
+    label: &str,
+    key: &str,
+    current: Option<&Boundary>,
+    anchors: &Anchors,
+    side: EventEdge,
+    state: &mut EditorState,
+) -> Option<Boundary> {
+    let own = anchors.own.as_deref();
+    let follows = |id: &str| side == EventEdge::End || own != Some(id);
     let draft =
         state.points.entry(key.to_owned()).or_insert_with(|| current.map(PointDraft::of).unwrap_or_default()).clone();
     let mut next = draft.clone();
@@ -521,15 +541,20 @@ pub fn point_field(
             }
         }
         Some(PointKind::Event) => {
-            let mut events = optional(tr("Choose an event"), anchors.events.iter().cloned());
+            let offered = || anchors.events.iter().filter(|(id, _)| follows(id));
+            let mut events = optional(tr("Choose an event"), offered().cloned());
             // An event already set that this point can no longer follow is still shown, by name, and kept until
             // another is picked; a line says the point can't be worked out from it.
-            let stray = next.event.clone().filter(|id| !anchors.events.iter().any(|(offered, _)| offered == id));
+            let stray = next.event.clone().filter(|id| !offered().any(|(offered, _)| offered == id));
             if let Some(id) = &stray {
                 let name = anchors.names.events.get(id).cloned().unwrap_or_else(|| id.clone());
                 events.push(Entry::new(Some(id.clone()), name));
             }
             if let Some(event) = choice(ui, &sub(tr("event")), next.event.clone(), &events) {
+                // An end set to follow its own event follows its start, the one edge offered with it.
+                if event.is_some() && event.as_deref() == own {
+                    next.edge = EventEdge::Start;
+                }
                 next.event = event;
             }
             if let Some(id) = stray.filter(|id| next.event.as_ref() == Some(id)) {
@@ -541,9 +566,16 @@ pub fn point_field(
                 .shade(Shade::Muted)
                 .show(ui);
             }
-            let edges = vec![Entry::new(EventEdge::Start, tr("Its start")), Entry::new(EventEdge::End, tr("Its end"))];
+            let itself = own.is_some() && next.event.as_deref() == own;
+            let mut edges = vec![Entry::new(EventEdge::Start, tr("Its start"))];
+            if !itself {
+                edges.push(Entry::new(EventEdge::End, tr("Its end")));
+            }
             if let Some(edge) = choice(ui, &sub(tr("from")), next.edge, &edges) {
                 next.edge = edge;
+            }
+            if itself && next.edge == EventEdge::End {
+                Text::new(tr("An event can't end at its own end. Choose its start.")).shade(Shade::Muted).show(ui);
             }
             let offset_key = field_key(key, 4);
             let label = sub(tr("months after"));
@@ -625,7 +657,7 @@ pub fn end_field(
                 _ => None,
             };
             let point_label = trf("{end}: point", &[("end", label)]);
-            point_field(ui, &point_label, &field_key(key, 6), until, anchors, state)
+            point_of(ui, &point_label, &field_key(key, 6), until, anchors, EventEdge::End, state)
                 .map(|point| Some(EventEndData::Until(point)))
         }
     }
@@ -1673,6 +1705,7 @@ pub fn event_fields(
 ) -> EventOut {
     let mut out = EventOut::default();
     let mut next = event.clone();
+    let anchors = &Anchors { own: Some(event.id.clone()), ..anchors.clone() };
     if let Some(name) = required_text_field(ui, tr("Name"), &mut state.buffers, &field_key(prefix, 1), &event.name) {
         next.name = name;
     }
@@ -1867,6 +1900,7 @@ pub fn override_fields(
     state: &mut EditorState,
 ) -> Option<EventOverrideData> {
     let mut next = over.clone();
+    let anchors = &Anchors { own: Some(shared.id.clone()), ..anchors.clone() };
     let mut on = there.enabled;
     let out = Checkbox::new(Bind::bound(&mut on))
         .label(tr("Happens in this scenario"))
@@ -2253,6 +2287,27 @@ impl EventsScreen {
             ))
             .shade(Shade::Muted)
             .show(ui);
+        }
+        if shared && row.enabled {
+            // Dated, in this scenario, from an event it switches off, the event can't be dated here (#357).
+            let over = row.over.as_ref();
+            let start = over.and_then(|o| o.start.as_ref()).unwrap_or(&event.start);
+            let until = match over.and_then(|o| o.end.as_ref()).or(event.end.as_ref()) {
+                Some(EventEndData::Until(point)) => Some(point),
+                _ => None,
+            };
+            let off = [Some(start), until].into_iter().flatten().find_map(|point| match point {
+                Boundary::Event { id, .. } if !in_scenario.events.iter().any(|(on, _)| on == id) => Some(id),
+                _ => None,
+            });
+            if let Some(id) = off {
+                let name = named(&in_scenario.shared_events, id);
+                let says = trf(
+                    "{event} is switched off in {scenario}, so this event can't be dated there.",
+                    &[("event", &name), ("scenario", &scenario)],
+                );
+                Notice::new(Tone::Warn, says).show(ui);
+            }
         }
         let state = &mut self.state;
         let new_effect = self.model.new_effect().cloned();
