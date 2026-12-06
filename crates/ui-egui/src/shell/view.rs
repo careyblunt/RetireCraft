@@ -1103,8 +1103,24 @@ fn show_rail_row(ui: &mut Ui, row: Button<'static>, selected: bool) -> ButtonOut
     shown
 }
 
-/// The variant of a rail row: a ghost, flat on the rail.
-const RAIL_ROW: Variant = Variant::GHOST;
+/// The variant of a rail row: a ghost, flat on the rail, with the control's small corners (`radius.control`), so the
+/// open row's band, its tone and the hover plate are rounded rectangles, not pills (#386).
+// craft-libs CL-16: craft-ui's side-menu row takes its corners from its variant, and the ghost's are the button's, a pill
+// in the suite's size sets; the side-menu place has no corners of its own. Undo: show the rows as `Variant::GHOST` once
+// craft-ui's side-menu look has small corners.
+const RAIL_ROW: Variant =
+    Variant::Custom(craft::theme::CustomVariant::new::<craft::ui::buttons::button::ButtonStyleKey>(
+        "retirecraft.rail-row",
+        rail_row_look,
+    ));
+
+/// The look of [`RAIL_ROW`]: the ghost's, with control corners and no edge, so nothing draws a rim around the plate
+/// and craft-ui still lays the row flat on the rail.
+fn rail_row_look(tokens: &craft::theme::Tokens) -> craft::theme::VariantLook {
+    let mut look = Variant::GHOST.resolve(tokens).radius(craft::theme::RadiusStep::Control);
+    look.edge = None;
+    look
+}
 
 /// A row of the rail: `button` with `icon`, full width, its name at the reading start, `selected` while its screen is
 /// open and `enabled` as given.
