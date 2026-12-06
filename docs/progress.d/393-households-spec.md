@@ -1,0 +1,1 @@
+- docs/07 §11.8 describes creating and managing households on Start (list, open, manage, the four-step Create form, cited default assumptions, empty households), and §19 q12 records the lead's decision on cited defaults (#393).

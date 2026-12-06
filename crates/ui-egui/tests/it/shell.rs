@@ -4,7 +4,7 @@
 use crate::overview::{expanded, open_fold};
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Color32, Key, Modifiers, Rect, Shape, vec2};
+use craft::egui::{Color32, CornerRadius, Key, Modifiers, Rect, Shape, vec2};
 use craft::theme::{Mode, Rgba, Size, contrast_ratio};
 use craft::ui::contract::Role;
 use craft::ui::runtime::env::{Env, RootEnv};
@@ -1738,6 +1738,23 @@ fn plate_of(shapes: &[Shape], row: Rect, rail: Rgba) -> (Rgba, Option<usize>) {
     (rgba(plate), last)
 }
 
+/// The corners of every fill [`plate_of`] counts in `row`, in paint order.
+fn corners_of(shapes: &[Shape], row: Rect) -> Vec<CornerRadius> {
+    shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(rect)
+                if rect.fill.a() > 0
+                    && rect.rect.expand(0.5).contains_rect(row)
+                    && row.expand(1.0).contains_rect(rect.rect) =>
+            {
+                Some(rect.corner_radius)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// What the rail paints under its rows.
 struct RailPlates {
     /// The open row's plate, and where in the paint order its last fill is.
@@ -1746,17 +1763,24 @@ struct RailPlates {
     closed: Rgba,
     /// Where in the paint order the open row's label is.
     label: Option<usize>,
+    /// The open row's rect, and the corners of each fill painted in it.
+    row: Rect,
+    corners: Vec<CornerRadius>,
     tokens: UiTokens,
 }
 
-/// The rail in `mode` with Income open and the window's accent from [`SEED`], given to the rail too when `seeded`.
-fn rail_plates(mode: Mode, seeded: bool) -> Option<RailPlates> {
+/// The rail in `mode` and the `density` size set with Income open and the window's accent from [`SEED`], given to the
+/// rail too when `seeded`.
+fn rail_plates(mode: Mode, density: Size, seeded: bool) -> Option<RailPlates> {
     let mut model = with_sample();
     model.apply(Intent::Show(View::Income));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).root(RootEnv::new().mode(mode).accent(Some(SEED)));
+    window
+        .overrides(key_overrides())
+        .window(vec2(1280.0, 720.0))
+        .root(RootEnv::new().mode(mode).density(density).accent(Some(SEED)));
     if seeded {
         window.root_value(AccentSeed(Some(SEED)));
     }
@@ -1776,18 +1800,26 @@ fn rail_plates(mode: Mode, seeded: bool) -> Option<RailPlates> {
         }
         _ => false,
     });
-    Some(RailPlates { open: plate_of(&shapes, open, rail), closed: plate_of(&shapes, closed, rail).0, label, tokens })
+    Some(RailPlates {
+        open: plate_of(&shapes, open, rail),
+        closed: plate_of(&shapes, closed, rail).0,
+        label,
+        row: open,
+        corners: corners_of(&shapes, open),
+        tokens,
+    })
 }
 
 #[test]
 fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and_dark() {
     let hue = |colour: Rgba| colour.to_oklch().h;
     for mode in [Mode::Light, Mode::Dark] {
-        let Some(RailPlates { open: (plate, plate_at), closed, label: label_at, tokens }) = rail_plates(mode, true)
+        let Some(RailPlates { open: (plate, plate_at), closed, label: label_at, tokens, .. }) =
+            rail_plates(mode, Size::Compact, true)
         else {
             panic!("{mode:?}: the rail shows Income and Accounts");
         };
-        let Some(RailPlates { open: (grey, _), .. }) = rail_plates(mode, false) else {
+        let Some(RailPlates { open: (grey, _), .. }) = rail_plates(mode, Size::Compact, false) else {
             panic!("{mode:?}: the rail without a seed")
         };
         let colour = &tokens.color;
@@ -1810,6 +1842,33 @@ fn the_open_rail_row_stands_on_a_tone_of_the_accent_under_its_label_in_light_and
         assert!(text >= 4.5, "{mode:?}: the label is {text:.2}:1 on the plate {}", plate.to_hex());
         let ring = contrast_ratio(colour.line.focus, plate);
         assert!(ring >= 3.0, "{mode:?}: the focus ring is {ring:.2}:1 on the plate {}", plate.to_hex());
+    }
+}
+
+#[test]
+fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size_sets() {
+    // FigCraft's selected row is a rounded rectangle, not a pill (#386); the tone and craft-ui's band lie one on the
+    // other, so a corner of one that the other doesn't fill would show as a rim.
+    for density in [Size::Compact, Size::Comfortable] {
+        for mode in [Mode::Light, Mode::Dark] {
+            let Some(RailPlates { row, corners, .. }) = rail_plates(mode, density, true) else {
+                panic!("{density:?} {mode:?}: the rail shows Income and Accounts");
+            };
+            let [tone, band @ ..] = corners.as_slice() else {
+                panic!("{density:?} {mode:?}: the open row has a plate")
+            };
+            assert!(!band.is_empty(), "{density:?} {mode:?}: craft-ui's band lies over the tone");
+            assert!(
+                band.iter().all(|band| band == tone),
+                "{density:?} {mode:?}: the band {band:?} has the tone's corners {tone:?}"
+            );
+            let pill = row.height() / 2.0;
+            let round = f32::from(tone.nw.max(tone.ne).max(tone.sw).max(tone.se));
+            assert!(
+                round > 0.0 && round < pill,
+                "{density:?} {mode:?}: corners of {round} are rounded but well short of a pill's {pill}"
+            );
+        }
     }
 }
 
