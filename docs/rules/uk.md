@@ -2,7 +2,7 @@
 
 **Parts 1 and 2.** Issue #9. Part 1 (PR #12) covers decumulation and the income tax structure (§1–§6). Part 2 covers the rest of docs/07 Appendix C (§11–§20). The shared back matter is §7 (Appendix E), §8 (where the traits fall short), §9 (open questions) and §10 (what the pack doesn't model).
 
-**Contents.** §0 Sources · §1 The tax year · §2 Income tax structure · §3 Pension access · §4 Taxable withdrawals and the bands · §5 Contributions: relief at source and net pay · §6 On death · **§11 State Pension** · **§12 Defined benefit schemes** · **§13 ISAs and the Lifetime ISA** · **§14 Capital gains tax, accounts with a cost basis, and property sales** · **§15 Pension contributions: limits, the annual allowance and its taper, employer contributions** · **§16 Savings, dividends, Marriage Allowance and property income** · **§17 National Insurance** · **§18 Milestones** · **§19 Targets** · **§20 Scheduled changes and proposals found in part 2** · §7 Appendix E · §8 Seams · §9 Open questions · §10 What it doesn't model.
+**Contents.** §0 Sources · §1 The tax year · §2 Income tax structure · §3 Pension access · §4 Taxable withdrawals and the bands · §5 Contributions: relief at source and net pay · §6 On death · **§11 State Pension** · **§12 Defined benefit schemes** · **§13 ISAs and the Lifetime ISA** · **§14 Capital gains tax, accounts with a cost basis, and property sales** · **§15 Pension contributions: limits, the annual allowance and its taper, employer contributions** · **§16 Savings, dividends, Marriage Allowance and property income** · **§17 National Insurance** · **§18 Milestones** · **§19 Targets** · **§20 Scheduled changes and proposals found in part 2** · **§21 Default assumptions for a new plan** · §7 Appendix E · §8 Seams · §9 Open questions · §10 What it doesn't model.
 
 Part 1's section numbers are kept, so that references to "uk.md §8 S1" or "§9 Q5" from docs/07 and from issues stay valid. Part 2's rule sections are numbered from §11 and placed before the back matter.
 
@@ -168,6 +168,17 @@ All read 2026-12-02. "Updated" is the date the page itself shows, where it shows
 | S140 | SI 2018/459 (Scottish Rates of Income Tax (Consequential Amendments) Order 2018) art 3(2): inserts "that is above the Scottish basic rate limit" into FA 2004 s.192(4A), from 6 April 2018 | https://www.legislation.gov.uk/uksi/2018/459/article/3 | as made; read 2026-12-04 by the Implementer for #243. Article 3 has no paragraph (3): the amendment is art 3(2) |
 | S141 | SI 2019/201 (Devolved Income Tax Rates (Consequential Amendments) Order 2019), inserting FA 2004 s.192(4B), the Welsh rates | https://www.legislation.gov.uk/uksi/2019/201 | cited by the Verifier and the Citation Checker (D5); the s.192 page's annotation F10 names it (read 2026-12-04 by the Implementer for #243) |
 | S142 | PTM056120, "Annual allowance: tax charge: rate of tax charge: terms used" | https://www.gov.uk/hmrc-internal-manuals/pensions-tax-manual/ptm056120 | 30 November 2026; read 2026-12-04 by the Implementer for #243; cited by the Citation Checker (D5). It says a relief-at-source contributor "will have an increased basic rate limit" and that the basic and higher rate limits are increased by the gross contribution; it does not say which limits move for a Scottish taxpayer |
+| S143 | FCA Handbook, Conduct of Business Sourcebook (COBS), whole-sourcebook PDF; COBS 13 Annex 2 (Projections) 1.2R, 2.2R, 2.3R, 2.4R, 2.5R, 2.6R | https://api-handbook.fca.org.uk/files/sourcebook/COBS.pdf (the page https://www.handbook.fca.org.uk/handbook/COBS/13/Annex2.html renders only in a browser, so the PDF was read) | "last updated in September 2026"; read 2026-12-06 by the Rule Researcher for #394 |
+| S144 | FCA 2018/2, Conduct of Business Sourcebook (Projections) (Amendment No 2) Instrument 2018: the COBS 13 Annex 2 2.5R inflation rates, in force 6 April 2019 | https://www.handbook.fca.org.uk/instrument/2018/FCA_2018_2.pdf | made 18 January 2018; read 2026-12-06 for #394 |
+| S145 | FSA PS12/17, "Product projections and transfer value analysis", with instrument FSA 2012/63: the COBS 13 Annex 2 2.3R rates, in force 6 April 2014 | https://www.fca.org.uk/publication/policy/ps12-17.pdf | November 2012; read 2026-12-06 for #394 |
+| S146 | FCA Economics Department and PwC, "Rates of return for FCA prescribed projections" | https://www.fca.org.uk/publication/research/rates-return-fca-prescribed-projections.pdf | September 2017; read 2026-12-06 for #394 |
+| S147 | FCA 2026/64, Conduct of Business (Interactive Pension Simulations) Instrument 2026: COBS 19 Annex 7.14R–7.17G (inflation) and 7.37R–7.42 (holistic tools) | https://api.prod.handbook.fca.org.uk/files/instrument/GLOSSARY-COBS-PDCOB/FCA%202026/64-2026-09-25.pdf | in force 25 September 2026; read 2026-12-06 for #394 |
+| S148 | FRC, AS TM1: Statutory Money Purchase Illustrations, version 5.2, Part C.2 (C.2.3, C.2.4, C.2.11, C.2.16) | https://media.frc.org.uk/documents/AS_TM1_Statutory_Money_Purchase_Illustrations_v5.2.pdf | February 2026; effective for illustration dates on or after 6 April 2026; read 2026-12-06 for #394 |
+| S149 | FRC, "Consultation on AS TM1 v5.3 (October 2026)" | https://www.frc.org.uk/consultations/consultation-on-as-tm1-v53-october-2026/ | published 26 October 2026, closed 27 November 2026; read 2026-12-06 for #394 |
+| S150 | HM Treasury, "Remit for the Monetary Policy Committee", Budget 2026: the Chancellor's letter to the Governor of the Bank of England | https://assets.publishing.service.gov.uk/media/6ae0f741779378370fd80a8f/Remit_for_the_Monetary_Policy_Committee_-_Budget_2026.pdf | 28 October 2026; read 2026-12-06 for #394 |
+| S151 | OBR, "Where can I find your latest forecasts?": the October 2026 forecast, CPI row of Table 1.7 | https://obr.uk/faq/where-can-i-find-your-latest-forecasts/ | the page shows no update date; read 2026-12-06 for #394 |
+
+S143–S151 were read on 2026-12-06, not 2026-12-02, for §21.
 
 **Not used, and why.** HMRC's developer "tax calculation" guide (developer.service.hmrc.gov.uk) returned no readable text, so its allocation order is not relied on. The UK Parliament bills site is not on the allowed source list, so the status of Finance Bill 2026-27 is taken only from what [S32] says about it (§9 Q2).
 
@@ -844,6 +855,93 @@ Scottish figures are 2026/27 (§2.7); later years follow the figures timeline. `
 Frozen or fixed figures found in part 2: annual allowance £60,000, taper limits £260,000 / £200,000 / £10,000, MPAA £10,000, ISA £20,000, Lifetime ISA £4,000, CGT exempt amount £3,000, bridging limit (follows the State Pension). None has an indexation provision in the sources read [S102; S111; S112; S114]; each changes only by new law. They are frozen figures with no end date to the freeze, so "what happens when a freeze ends" (docs/07 §5.6) doesn't arise; the pack holds them flat.
 
 **Proposed, not law** (not scheduled changes): Adjusted State Pension Triple Lock from April 2030 [S73] (§9 Q23); First Time Buyer ISA from April 2029 [S32 measure 2.3]; DB surplus to members from 6 April 2027 [S32 measure 1.19]; business asset disposal relief limit and Founders' relief from 6 April 2027 [S32 measures 1.32–1.33] (not modelled anyway); and part 1's list: the Pension Tax Allowance (§2.10, §9 Q13), the changed charge on lump sum death benefits above the LSDBA (§6.2, §9 Q9), and the Budget 2026 savings and property rates for 2027/28, 24% / 44% / 49% (§2.6, §9 Q1).
+
+---
+
+## 21. Default assumptions for a new plan (docs/07 §19 q12)
+Issue #394. The lead decided (2026-12-06) that a new plan starts from cited defaults, each shown beside its input with its source, and that the user can change any of them.
+
+**What this section is, and is not.**
+- These are the starting figures that a public source gives for a purpose of its own (regulated projections and illustrations, or a policy target). They are **not** recommendations, and RetireCraft does not say that any of them is right for a household (R17). The form says what each figure is and where it comes from, and nothing more.
+- Every figure below is taken from the cited publication, never chosen by whoever writes the code (R21). Where a field needs a figure that no source gives, it has no default, and this section says so.
+- Figures are stated as facts with the paragraph read, not quoted, as in the rest of this file. Nothing here is quoted, so this section adds no `ATTRIBUTION.md` row. [S150] and [S151] are Crown and OBR material under the Open Government Licence; a quotation from either would need the attribution statement and an `OGL-UK-3.0` row (R24). [S143]–[S149] are FCA and FRC publications, not under the OGL.
+- All sources in this section were read on 2026-12-06.
+
+### 21.1 What each field means in RetireCraft
+From `crates/core/src/model/assumptions.rs` and docs/07 §7.5 and §7.7:
+- `inflation`: one yearly rate, as a fraction, for every year of the plan.
+- `returns`: for each of the five tiers (`very_aggressive`, `aggressive`, `moderate`, `conservative`, `very_conservative`), a **nominal arithmetic mean** yearly return, **before fees**. Fees are a separate yearly charge on each account (`Account::fee`); its default is zero, and the form then says that returns should be entered net of charges (docs/07 §7.7).
+- `volatility`: for each tier, the standard deviation of the yearly return.
+- `shape`: `LogNormal` (the default for new plans) or `Normal`.
+- `deterministic_rate`: `Median` (the default for new plans: `exp(mean of ln(1+r)) − 1`) or `Arithmetic` (the mean).
+- `correlation`: one value for every pair of tiers in the interface.
+
+### 21.2 The sources found
+- **FCA projection rates** [S143 COBS 13 Annex 2 2.3R]. A firm's standardised deterministic projection must use rates that reflect the investment potential of each underlying investment option, with the lower and higher rates 3 percentage points either side of the intermediate rate, and no rate above these **maximum** nominal rates:
+
+  | Product | Lower | Intermediate | Higher |
+  |---|---|---|---|
+  | tax-exempt business in a wrapper or by a friendly society; personal and stakeholder pension schemes; investment-linked annuities | 2% | 5% | 8% |
+  | all other products | 1.5% | 4.5% | 7.5% |
+
+  These rates have stood since 6 April 2014 [S145 FSA 2012/63]. FCA 2026/64 (in force 25 September 2026) still refers to the 2.3R differential between tax-exempt business and other products [S147, the guidance on COBS 19 Annex 7.37R], so the table is current law on 2026-12-06.
+  - **Charges:** contributions are accumulated net of charges at the rate [S143 2.2R(2)], and the charges are allowed for separately [S143 2.6R]. So the rates are **before charges**.
+  - **Real terms:** a personal or stakeholder pension projection must be shown in real terms, using the intermediate rate of price inflation [S143 1.2R].
+  - **What the rates measure:** the FCA's 2017 review, which kept the 5% intermediate rate, treated its forward-looking returns as **median** estimates over a horizon of about **10 to 15 years**, for a base portfolio of 60% equities, 20% government bonds, 10% corporate bonds, 7% property and 3% cash; its range for that portfolio was 4.4% to 5.7%, with a central estimate of 5% [S146 §1 "Key principles", §2 "Conclusions and recommendations"]. The review did not assess the 3-point spread to the lower and higher rates [S146 §1].
+- **FCA price inflation** [S143 COBS 13 Annex 2 2.5R]: if inflation is taken into account, the lower, intermediate and higher price inflation rates are 0%, **2.00%** and 4.00%. They have applied since 6 April 2019, when the intermediate rate fell from 2.50% [S144].
+- **FCA guidance on inflation for interactive pension simulations** [S147 COBS 19 Annex 7.14R, 7.17G(3)]: a simulation must use inflation assumptions that reflect inflation over the long term, and the guidance gives the Bank of England's inflation target as an example of a long-term benchmark a firm could use.
+- **FRC AS TM1 v5.2** [S148], the standard for statutory money purchase illustrations (annual pension statements and pensions dashboards), effective for illustration dates on or after 6 April 2026:
+  - each investment is placed in a **volatility group** by the annualised volatility of its monthly returns over 5 years [S148 C.2.8, C.2.11], and given the group's **nominal accumulation rate, before charges** [S148 C.2.3, C.2.4]:
+
+    | Volatility group | Volatility | Accumulation rate |
+    |---|---|---|
+    | 1 | 0% to under 5% | 2% a year |
+    | 2 | 5% to under 10% | 4% a year |
+    | 3 | 10% to under 15% | 6% a year |
+    | 4 | 15% and over | 7% a year |
+
+  - the inflation rate is **2.5%** a year [S148 C.2.16].
+  - The FRC reviews TM1 every year. Its consultation on v5.3 (26 October to 27 November 2026) proposes to raise the accumulation rates for some groups [S149]; the proposed figures were not read, and v5.2 is the version in force.
+- **The Bank of England's inflation target** [S150]: the Chancellor's remit of 28 October 2026 re-confirms the target as **2%**, measured by the 12-month increase in the Consumer Prices Index (CPI), symmetric and applying at all times.
+- **The OBR's forecast** [S151]: the October 2026 forecast has CPI inflation of 3.1% (2026), 3.4% (2027), 2.1% (2028), 2.1% (2029), 2.0% (2030) and 2.0% (2031).
+
+### 21.3 Proposed defaults
+
+| Field | Proposed default | Source | What the figure measures | Caveats |
+|---|---|---|---|---|
+| `inflation` | **2.0%** | Bank of England target [S150]; the same figure is the FCA's intermediate price inflation rate [S143 2.5R] and the OBR's forecast for 2030 and 2031 [S151] | CPI, yearly, a policy target (not a forecast) | The OBR forecasts CPI above 2% until 2028 [S151]; one flat rate cannot follow that path (a stress test with an inflation override can, docs/07 §7.5). TM1 uses 2.5% [S148 C.2.16], so 2.0% beside the TM1 returns mixes two sources (§21.5) |
+| `returns.very_conservative` | **2%** | TM1 v5.2 group 1 [S148 C.2.4] | nominal, before charges, for an investment with volatility under 5% | see §21.4 |
+| `returns.conservative` | **4%** | TM1 v5.2 group 2 [S148 C.2.4] | nominal, before charges, volatility 5% to under 10% | see §21.4 |
+| `returns.moderate` | **6%** | TM1 v5.2 group 3 [S148 C.2.4] | nominal, before charges, volatility 10% to under 15% | see §21.4 |
+| `returns.aggressive` | **7%** | TM1 v5.2 group 4 [S148 C.2.4] | nominal, before charges, volatility 15% and over | see §21.4 |
+| `returns.very_aggressive` | **7%** | TM1 v5.2 group 4 [S148 C.2.4] | as `aggressive` | TM1 has four groups and RetireCraft five tiers, so the two most aggressive tiers share group 4. The lead decides whether to accept that or leave this tier without a default (§21.6) |
+| `volatility` (each tier) | **none** | no official source gives a figure (§21.5) | — | The user enters each value. The form may show the TM1 band for the tier as context, e.g. "TM1 group 3 covers 10% to under 15%" [S148 C.2.11]; a band is not a default |
+| `correlation` | **none** | no official source gives a figure (§21.5) | — | The user enters it |
+| `shape` | `LogNormal` | docs/07 §7.5 (a design default, not a figure from a source) | — | No public source was looked for or needed |
+| `deterministic_rate` | `Median` | docs/07 §7.5 (a design default) | — | Interacts with the cited returns (§21.4) |
+
+`sweep_surplus_from`, `reinvest_into` and `survivor_expense_factor` are about the household, not economic assumptions, and are outside #394.
+
+### 21.4 How the cited returns map onto RetireCraft, and where they don't
+- **Before charges: a match.** TM1 and the FCA rates are both before charges [S148 C.2.3; S143 2.2R(2), 2.6R], as RetireCraft's returns are (docs/07 §7.7). But the fee default is zero, and the form then tells the user to enter returns net of charges. With cited gross defaults, a zero fee overstates growth; the form should ask for each account's fee rather than suggest netting the return.
+- **Why TM1 rather than the FCA rates for the tiers.** TM1 gives one rate for each band of volatility, which is the same idea as a risk tier. The FCA's lower, intermediate and higher rates are not tiers: they are a spread of outcomes around one product's expected return, and each is a ceiling, not an estimate [S143 2.3R]. The FCA figure that fits a tier best is the 5% intermediate rate, for a balanced portfolio [S146]; it gives no figure for the other four tiers. The lead decides (§21.6).
+- **Mean or median.** RetireCraft's `returns` is an arithmetic mean μ (docs/07 §7.5). TM1 does not say whether its rates are means or medians; the FCA's review treats its estimates as medians [S146 §1]. Both are used as the single rate a deterministic projection compounds at. With `deterministic_rate = Median` and any volatility above zero, the deterministic line compounds at less than μ, so a plan given "6%" would not show 6% growth on that line. Converting a median to a mean needs a volatility, which has no source. The lead decides (§21.6).
+- **Tax.** The FCA's lower rates for "all other products" allow for tax inside the product [S146 §6]. The UK pack taxes a general investment account itself (§14), so the tax-exempt rates are the ones that fit; using the lower set would count the tax twice.
+- **Horizon and date.** The FCA's rates rest on a 10 to 15 year view formed in 2017 [S146 §1]. TM1's rates are reviewed each year and may rise under v5.3 [S149]. A plan runs for decades. The pack's defaults change only when this section and the pack's data are updated, with a citation, like any other figure (R4).
+- **Asset class.** Neither source says what a tier holds. TM1 groups an investment by its measured volatility, whatever it holds [S148 C.2.11].
+
+### 21.5 No citable default: volatility and correlation
+- **Volatility.** No figure for the volatility of a tier or an asset class was found in the FCA Handbook, the FCA's 2017 review, FRC AS TM1, the Bank of England's remit, or the OBR's forecast. COBS 13 Annex 2 allows a stochastic projection but sets no parameters for one [S143 COBS 13 Annex 2]. TM1's bands [S148 C.2.11] bound the volatility of each group (group 4 has no upper bound) but give no single figure, and taking a midpoint would be a choice made by whoever writes it (R21). **No default is proposed.**
+- **Correlation.** None of the sources read gives a correlation between asset classes or risk tiers; TM1 and the FCA rules are deterministic. **No default is proposed.** docs/07 §7.5 notes that 1.0 reproduces eelozano and overstates risk for a mixed household; it is a property of the engine, not a cited figure.
+- ONS and DWP were not searched in depth for either figure; the search covered the FCA, the FRC, the Bank of England and the OBR.
+
+### 21.6 For the lead
+1. **Which source for `returns`.** (a) TM1 v5.2 by volatility group, as proposed in §21.3; or (b) the FCA's 5% intermediate rate for `moderate` only, with no default for the other tiers; or (c) no return defaults.
+2. **The fifth tier.** Accept TM1 group 4 (7%) for both `aggressive` and `very_aggressive`, or leave `very_aggressive` without a default.
+3. **Which inflation figure.** 2.0% (Bank of England target, FCA intermediate rate) as proposed, or TM1's 2.5%, which keeps inflation from the same source as the TM1 returns.
+4. **Cited rates and the `Median` line.** Keep `Median` and say on the form that the deterministic line runs below the cited rate; or start a cited plan with `Arithmetic`, so the line compounds at the cited rate; or derive a mean, which needs a volatility the sources don't give.
+5. **Plans with no volatility or correlation.** Monte Carlo cannot run without them. Decide whether a new plan's Monte Carlo waits for the user to enter them, and how the form says so (AGENTS rule 15).
+6. **Keeping the defaults current.** TM1 changes each April and v5.3 is out for consultation [S149]. Decide whether the defaults follow TM1 through the yearly figures procedure (R4) or are fixed at v5.2 until this section is revised.
 
 ---
 
