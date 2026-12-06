@@ -923,7 +923,7 @@ The ported phases and stack entries carry two changes:
   - the seed becomes `u64`, since the TypeScript constraint is gone;
   - a `LogNormal` option is added beside the ported arithmetic-normal one, and is the default for new plans. Ported plans keep `Normal`.
   - **The inputs keep eelozano's meaning:** for each tier, a nominal arithmetic mean `μ` and a standard deviation `σ` of the yearly return. `LogNormal` is matched to the same two moments: `ln(1+r)` is normal with variance `s² = ln(1 + σ²/(1+μ)²)` and mean `ln(1+μ) − s²/2`. So switching between the two options changes the shape of the distribution, not its mean or spread.
-  - **The deterministic line.** Compounding at `μ` puts the deterministic projection above the Monte Carlo median, which confuses people. `Assumptions::deterministic_rate` is `Median` (the rate `exp(mean of ln(1+r)) − 1`, the default for new plans) or `Arithmetic` (`μ`, which is eelozano's behaviour and what the port-equivalence tests use). The interface shows both rates beside the input, as eelozano does.
+  - **The deterministic line.** Compounding at `μ` puts the deterministic projection above the Monte Carlo median, which confuses people. `Assumptions::deterministic_rate` is `Median` (the rate `exp(mean of ln(1+r)) − 1`, the default for new plans, except plans created with cited return defaults, which use `Arithmetic` (§11.8)) or `Arithmetic` (`μ`, which is eelozano's behaviour and what the port-equivalence tests use). The interface shows both rates beside the input, as eelozano does.
   - **Correlation between tiers.** With perfectly correlated tiers a mixed household gets no benefit from diversifying, which overstates risk in the headline success rate. `Assumptions::correlation` is a matrix across tiers, applied to each period's draws through its Cholesky factor. The interface edits it as one value for all pairs, and the file may hold a full matrix. A value of 1.0 reproduces eelozano, and the port-equivalence tests use it. The default for new plans is settled with the other default assumptions (§19 q12).
 - **Stress tests (`ScriptedReturns`).** A wrapper around any return model. It replaces the returns for chosen periods with a sequence the user wrote.
   - A sequence is a list of `{ start: StreamBoundary or offset, years, return per tier or "all tiers", real or nominal, inflation: Option<f64> }`. Examples: "−15% a year for three years from the first retirement", "1% real for ten years from the start", or "6% inflation for five years from 2030".
@@ -1397,13 +1397,13 @@ Each M3 screen issue cites:
   - its view-model tests.
 
 ### 11.8 Creating and managing households (#393)
-Testers and users need to make their own household, keep it, and come back to it. Start is where they do this. Everything here goes through `retirecraft-ops` (R1, C2), so the CLI and MCP can do the same (AGENTS rule 14). It uses the Households and Scenarios operations of §9.2, plus the contract change below. Start's actions that write or rename a household (Create, Rename, Duplicate and Delete) are not offered in What-if mode, and the reason is shown (C4).
+Testers and users need to make their own household, keep it, and come back to it. Start is where they do this. Everything here goes through `retirecraft-ops` (R1, C2), so the CLI and MCP can do the same (AGENTS rule 14). It uses the Households and Scenarios operations of §9.2, plus the contract change below. **Decided by the Orchestrator (#393):** Start's actions that write or rename a household (Create, Rename, Duplicate and Delete) are not offered in What-if mode, and the reason is shown (C4).
 
 **Start, top to bottom.**
 1. **Your households** (#389). The households `list_households` gives, each by its name, then its country and region. Choosing one opens it, through the unsaved-changes question when another household has changes. The open household is marked. A household with unsaved changes in this session says so in words (C9).
    - The operation leaves a file it can't read out of `households` and names it in a `household_unreadable` warning. Start lists a row for each such warning, by its id, with the reason translated from the warning's code. The row can't be opened, but it can be deleted (AGENTS rule 15).
    - A file from a newer version says it needs a newer RetireCraft.
-   - A household whose pack this build hides (#164) is listed, and says this build can't open it.
+   - A household whose pack this build hides (#164) is listed, and says this build can't open it. It offers Delete only, not Rename or Duplicate.
    - With none, a line says so and points to Create and the samples.
 2. **Manage** (#390). Each household offers Rename, Duplicate and Delete. Snapshots (list and restore) come later, in their own issue.
    - **Rename** is an edit: it changes the session's copy, is journalled (so Undo takes it back), and Save writes it. Renaming a household that isn't open says that it now has an unsaved change.
@@ -1413,7 +1413,7 @@ Testers and users need to make their own household, keep it, and come back to it
 4. **Create a household** (#391), in four steps on one form, each under its own heading. Moving to a step moves the focus to its heading and announces it. The form keeps everything typed until it is created or cancelled.
    1. **The household:**
       - its name;
-      - its country, from the packs the build offers for creation (#164). The flat test pack is not offered here; it stays for the samples and tests. The country matching the Settings region is preselected when the build has it (§12.1);
+      - its country, from the packs the build offers for creation (#164). **Decided by the Orchestrator (#393):** the flat test pack is not offered here; it stays for the samples and tests. The country matching the Settings region is preselected when the build has it (§12.1);
       - its region, where the pack has regions;
       - its currency, preselected as the pack's own and editable;
       - the plan's start month (`as_of`), defaulting to the current month (`chrono`). Balances entered later are dated against it.
@@ -1422,11 +1422,11 @@ Testers and users need to make their own household, keep it, and come back to it
    4. **The first plan:**
       - its name, prefilled "My plan";
       - for each person, a retirement month and a life expectancy age. **Decided by the Orchestrator (#393):** neither has a default. A suggested retirement date would read as a recommendation (R17). For life expectancy, the lead is asked whether a cited public table is wanted, as the assumptions have;
-      - for a couple, the share of spending that continues after the first death (`survivor_expense_factor`). There's no default, since it's the household's own choice;
-      - the pack's scenario decisions (`scenario_fields`, §11.3), each with its field's own default where it has one;
+      - for a couple, the share of spending that continues after the first death (`survivor_expense_factor`). **Decided by the Orchestrator (#393):** there's no default, since it's the household's own choice. A one-person plan doesn't ask; it stores 1 (all spending continues), which the projection never uses;
+      - the pack's scenario decisions (`scenario_fields`, §11.3). A field schema carries no default (`FieldSpec`), so each is entered by the user: a required field before Create, and an optional one may be left empty (#220);
       - the assumptions, as below.
 
-   Everything else in the scenario starts empty or at the core's own default:
+   **Decided by the Orchestrator (#393):** everything else in the scenario starts empty or at the core's own default:
    - no streams, events, moves, annuities, conversions or stress tests;
    - no spending rule;
    - drawdown `Proportional`, the ported default;
@@ -1443,7 +1443,7 @@ Testers and users need to make their own household, keep it, and come back to it
   - every other tier's return, all volatility and the correlation: no default.
   - Where a source's material is under the Open Government Licence, it is used with its attribution (R24).
 - **US:** after the UK.
-- **The deterministic line** of a plan created with cited return defaults grows at the rate as entered (`Arithmetic`, §7.5). That is the rate the sources describe, and the form says so.
+- **The deterministic line** of a plan created with cited return defaults grows at the rate as entered (`Arithmetic`, §7.5). That is the rate the sources describe, and the form says so. This overrides §7.5's `Median` default for these plans; `Median` can't be worked out anyway until a volatility is entered.
 - **An assumption with no default is "not entered".** The plan can be created without it.
   - A projection that needs it is refused, naming the assumption and linking to where it is entered (AGENTS rule 15). The single projection needs inflation and the return of every tier an account uses. Monte Carlo also needs those tiers' volatility and the correlation.
   - Until then, Overview, Uncertainty and the other Monte Carlo results say what is missing, and the single-projection screens work.
