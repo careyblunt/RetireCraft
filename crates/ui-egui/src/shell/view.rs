@@ -440,9 +440,9 @@ impl Shell {
         let known = model.warning_count().map(|n| n.to_string());
         let count = count_of(known.as_deref(), what_if);
         // Every state the count can be in, in the language in use: the button keeps the widest one's room, so the
-        // controls before it stay still when a run lands or the mode changes (#301). A count is given room for two more
-        // digits than the one shown (three before any run), so a count that grows does not move them either.
-        let more = "9".repeat(known.as_ref().map_or(1, String::len) + 2);
+        // controls before it stay still when a run lands or the mode changes (#301). A count keeps the room of four
+        // digits whatever it is, so a count that grows up to 9999 does not move them either; only a longer one widens it.
+        let more = "9".repeat(known.as_ref().map_or(0, String::len).max(4));
         let counts =
             [count_of(Some(&more), false), count_of(Some(&more), true), count_of(None, false), count_of(None, true)];
         // Save's words change with an edit, and back with the what-if mode, so it keeps the room of the wider too.
