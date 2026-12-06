@@ -615,8 +615,10 @@ pub trait Rules: Send + Sync {
     fn characterise_conversion(&self, ctx: &PeriodCtx, from: &AccountView, to: &AccountView, amount: f64)
         -> Result<IncomeParts, Issue>;           // how the moved amount is taxed; refusal names the rule
     fn annuity_sources(&self) -> &[KindId];      // kinds whose money may buy an annuity; empty = none (§7.11)
-    fn annuity_purchase(&self, ctx: &PeriodCtx, from: &AccountView, amount: f64, tax_free_first: bool)
-        -> Result<AnnuityFunding, Issue>;        // { premium, tax_free_cash, income_character, effects }
+    /// `annuity` is the event priced and `when` the month it is bought, resolved by the core; the income
+    /// starts the month after. `amount` is the resolved sum, not `annuity.amount` (#129).
+    fn annuity_purchase(&self, ctx: &PeriodCtx, from: &AccountView, annuity: &AnnuityEvent, when: YearMonth,
+        amount: f64, tax_free_first: bool) -> Result<AnnuityFunding, Issue>; // { premium, tax_free_cash, income_character, effects }
     fn property_sale(&self, ctx: &PeriodCtx, sale: &PropertySale) -> IncomeParts; // main-residence relief, or a gain per owner (§5.7)
     fn targets(&self) -> &[TargetSpec];   // bands/allowances a drawdown phase may fill (§7.4)
     /// How much more PensionTaxable income `person` (None: the household) can have before reaching `target`, given `income` so far. Never negative.

@@ -195,9 +195,10 @@ fn placeholders(english: &str) -> BTreeSet<String> {
     english.split('{').skip(1).filter_map(|rest| rest.split_once('}').map(|(name, _)| name.to_owned())).collect()
 }
 
-/// How many UK warning codes the scan found when it was last checked. Raise it when the pack raises a new one; a scan
-/// that finds fewer has lost some.
-const UK_CODES_FOUND: usize = 33;
+/// How many UK warning codes the scan found when it was last checked. Raise it when the pack raises a new one, and
+/// lower it only with a code the pack no longer raises (#129 removed `uk.annuity_mpaa_assumed`); a scan that finds
+/// fewer has lost some.
+const UK_CODES_FOUND: usize = 32;
 
 #[test]
 fn every_uk_warning_code_has_a_sentence() {

@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use retirecraft_core::model::account::Role;
+use retirecraft_core::model::policy::AnnuityEvent;
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
     Date, EntitlementLump, EntitlementOutput, Growth, IncomeBreakdown, IncomeParts, Issue, KindId, Margin, PackData,
@@ -28,8 +29,8 @@ use crate::isas::{Lifetime, subscribe};
 use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, GIA, ISA, LIFETIME_ISA, SCOTLAND, SIPP};
 use crate::milestones::{FISCAL, lisa_open_for_period, pension_open, pension_open_for_period};
 use crate::pensions::{
-    Allowances, AnnualAllowance, Method, buy_annuity, relief_before_75, share_after, share_before, tax_free_room,
-    withdraw,
+    Allowances, AnnualAllowance, Method, PriceFall, buy_annuity, relief_before_75, share_after, share_before,
+    tax_free_room, triggers_mpaa, withdraw,
 };
 use crate::targets::{
     BASIC_RATE_TOP, HIGHER_RATE_TOP, Level, PERSONAL_ALLOWANCE, SCOTTISH_BASIC_TOP, SCOTTISH_HIGHER_TOP,
@@ -123,11 +124,10 @@ pub struct PensionAccount {
     /// The share of the balance in drawdown at the start (§3.2): the amount entered over the
     /// balance observed.
     pub drawdown_share: f64,
-    /// Whether an annuity planned from this pension can fall by more than SI 2006/568 reg 2
-    /// allows, so buying it is a first flexible access (uk.md §3.6, §3.7). Read from
-    /// `plan.annuities` and the account's `annuity_fall`: the hook is not told which purchase it
-    /// prices, so one that triggers counts for every purchase from the account.
-    pub annuity_triggers_mpaa: bool,
+    /// How far a price-linked annuity bought from this pension can fall, where entered: the
+    /// account's `annuity_fall` (uk.md §3.6). With an annuity's escalation it decides whether
+    /// buying it is a first flexible access (§3.7).
+    pub annuity_fall: Option<PriceFall>,
 }
 
 /// What a general investment account pays out each year, as shares of its value: the scenario's
@@ -149,7 +149,7 @@ pub struct People {
     pub deaths: BTreeMap<PersonId, YearMonth>,
     /// A Marriage Allowance election: who gives, who receives (uk.md §16.3).
     pub marriage: Option<(PersonId, PersonId)>,
-    /// The month each person retires (docs/07 §5.2). It sets the MPAA trigger month (seam
+    /// The month each person retires (docs/07 §5.2). It sets a withdrawal's MPAA trigger month (seam
     /// walk-through decision 4): the retirement month if it falls inside the period, otherwise the
     /// period's first month.
     pub retirements: BTreeMap<PersonId, YearMonth>,
@@ -355,8 +355,9 @@ impl UkRules {
         })
     }
 
-    /// The month a first flexible access in this period is taken to happen (seam walk-through
-    /// decision 4): the owner's retirement month if it falls inside the period, else its first.
+    /// The month a withdrawal's first flexible access in this period is taken to happen (seam
+    /// walk-through decision 4): the owner's retirement month if it falls inside the period, else
+    /// its first. An annuity purchase has its own month (`annuity_purchase`).
     fn trigger_month(&self, ctx: &PeriodCtx, owner: &PersonId) -> YearMonth {
         match self.people.retirements.get(owner) {
             Some(r) if *r > ctx.start && *r < ctx.end => *r,
@@ -1332,6 +1333,8 @@ impl Rules for UkRules {
         &self,
         ctx: &PeriodCtx,
         from: &AccountView,
+        annuity: &AnnuityEvent,
+        when: YearMonth,
         amount: f64,
         tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {
@@ -1365,10 +1368,13 @@ impl Rules for UkRules {
         if amount >= from.balance - 1e-9 {
             fx.drawdown_share.push((from.id.clone(), 0.0));
         }
-        let triggers = self.accounts.get(from.id).is_some_and(|a| a.annuity_triggers_mpaa);
-        let triggered = ctx.state.get::<UkState>().is_some_and(|s| s.mpaa_triggered.contains_key(owner));
-        if triggers && !triggered {
-            fx.mpaa_triggered.push((owner.clone(), self.trigger_month(ctx, owner)));
+        // uk.md §3.6, §3.7 [S55 item 6; S56 item 5]: only an annuity whose income can fall is a
+        // first flexible access, immediately before its first payment. The income starts the month
+        // after purchase (docs/07 §7.11 step 3), so the MPAA applies from that month's tax year, and
+        // in it only inputs after that month count (§3.7, §15.3). An earlier trigger is kept.
+        let fall = self.accounts.get(from.id).and_then(|a| a.annuity_fall);
+        if triggers_mpaa(annuity.escalation, fall) {
+            fx.mpaa_triggered.push((owner.clone(), when.add_months(1)));
         }
         Ok(AnnuityFunding {
             premium: p.premium,

@@ -392,12 +392,6 @@ pub const SENTENCES: &[Sentence] = &[
         &[("from_tax_year", Year)],
     ),
     warning_sentence(
-        "uk.annuity_mpaa_assumed",
-        "This pension funds several annuities and only some of them start the money purchase annual allowance, so \
-         every purchase from it is taken to start it.",
-        &[],
-    ),
-    warning_sentence(
         "uk.annuity_fall_not_entered",
         "How far a price-linked annuity from {account} can fall was not entered, so buying it was taken to start the \
          money purchase annual allowance.",
