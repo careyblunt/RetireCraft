@@ -19,6 +19,8 @@ use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
 use crate::run_guard::CancelOnDrop;
+use crate::screens::needs::{self, AddForm, Need};
+use crate::shell::View;
 use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
@@ -424,6 +426,11 @@ pub struct UncertaintyScreen {
     table: bool,
     /// What the last run to land is to be announced as, until the shell or the screen says it.
     said: Option<String>,
+    /// What the plan still needs, set by the shell before each frame: said above the results, and with no spending
+    /// what is measured against it is not shown (#392).
+    needs: Vec<Need>,
+    /// The form a button of what the plan still needs asked for, for the shell to open.
+    wants_form: Option<AddForm>,
 }
 
 impl UncertaintyScreen {
@@ -449,6 +456,8 @@ impl UncertaintyScreen {
             bin: 0.0,
             table: false,
             said: None,
+            needs: Vec::new(),
+            wants_form: None,
         };
         screen.start();
         screen
@@ -623,11 +632,23 @@ impl UncertaintyScreen {
     }
 
     /// Shows the screen.
+    /// Sets what the plan still needs, so the screen says it above the results (#392).
+    pub fn set_needs(&mut self, needs: Vec<Need>) {
+        self.needs = needs;
+    }
+
+    /// The form a button of what the plan still needs asked for since the last call, for the shell to open.
+    pub fn take_form_request(&mut self) -> Option<AddForm> {
+        self.wants_form.take()
+    }
+
     pub fn show(&mut self, ui: &mut Ui) {
         self.poll(ui.ctx());
         let progress = self.progress();
         let model = self.model();
-        Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
+        let spending = !needs::no_spending(&self.needs);
+        let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).show(ui, |ui, _| {
+
             if let Some(landed) = &self.landed {
                 let output = &landed.output;
                 outline::title(ui, trf(
@@ -674,17 +695,22 @@ impl UncertaintyScreen {
                 );
                 Notice::new(Tone::Warn, text).show(ui);
             }
+            let form = if self.needs.is_empty() { None } else { needs::show(ui, &self.needs, View::Uncertainty) };
             let (Some(landed), Some(model)) = (&self.landed, &model) else {
                 if self.landed.is_some() {
                     Text::new(tr("This result has no simulated paths.")).show(ui);
                 }
-                return;
+                return form;
             };
             // One column: a chart that fills its width is drawn whole only outside a grid's cells.
             Stack::new().gap(Gap::Section).show(ui, |ui, _| {
-                overview::show_gauge(ui, Some(&model.gauge), false);
-                show_depletion(ui, model, &mut self.bin, &mut self.table);
-                show_failures(ui, model);
+                if spending {
+                    overview::show_gauge(ui, Some(&model.gauge), false);
+                    show_depletion(ui, model, &mut self.bin, &mut self.table);
+                    show_failures(ui, model);
+                } else {
+                    needs::needs_spending(ui);
+                }
                 show_spread(ui, model);
                 not_built(ui);
             });
@@ -693,7 +719,11 @@ impl UncertaintyScreen {
                 None => (&landed.output.figures, &landed.output.disclaimer),
             };
             figures_and_disclaimer(ui, figures, disclaimer);
+            form
         });
+        // The body may run twice, measuring and then for real: the real run's press, once.
+        let form = shown.settle(|_, form| form.take()).flatten();
+        self.wants_form = self.wants_form.or(form);
     }
 }
 

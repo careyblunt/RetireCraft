@@ -256,6 +256,13 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Workaround (#375):** the app value `AccentSeed` (`crates/ui-egui/src/shell/view.rs`), which `App::root` (`apps/retirecraft/src/app.rs`) sets with the same `ACCENT` it gives `RootEnv::accent`. Both places cite CL-19.
 - **Undo:** drop `AccentSeed` and its `root.values.set` in `App::root`, and read the seed (or the ramp) from `Env` in `show_rail_row`.
 
+### CL-23: a centred notice reads its message before its heading
+
+- **Part:** craft-ui `Notice` with `NoticeLayout::Centred` (`ui-widgets`, `notices/notice.rs`, `access`), at rev 58cc5b81.
+- **Problem:** the notice's own node is named with the message, and its title is a child heading node under it. A screen reader walking the tree reads the message first and the heading after it, though the heading is drawn above. The other layouts join the title and the message into one name, in that order, with no heading. So no layout or option gives a heading followed by its message. RetireCraft's "What the plan still needs" empty state shows it (#392).
+- **We ask for:** the centred layout's heading before its message in the tree: the title as the first child, then the message as a label of its own, or another order that reads heading first.
+- **Workaround:** none.
+
 ## Smaller notes
 
 These don't need their own entries, but the lead may want to mention them:

@@ -4,11 +4,12 @@
 //! what the user does into [`ScenariosIntent`]s, which it hands to the model once the pass has drawn. It changes nothing
 //! itself.
 
-use super::compare::{CompareRun, Landed};
+use super::compare::{CompareRun, Landed, result_name};
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
     Buffers, deletion_question, field_key, form, reading_notices, required_text_field, text_field_at, what_if_notice,
 };
+use super::needs::{self, AddForm, Need};
 use super::scenarios::{
     Comparison, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent, ScenariosModel,
     points_text,
@@ -21,7 +22,7 @@ use crate::outline::{self, SUBSECTION_LEVEL};
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::ShellModel;
+use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
@@ -76,7 +77,12 @@ struct Drawn {
     clone_field: Option<Id>,
     move_field: Option<Id>,
     add_move: Option<Id>,
+    /// The form a button of what the plan still needs asked for.
+    go: Option<AddForm>,
 }
+
+/// The key results measured against spending: with no spending they mean nothing yet, and are left out (#392).
+const SPENDING_MEASURED: [&str; 3] = ["shortfall_total", "success_rate", "cut_share"];
 
 /// The key prefix of the clone form's field.
 const CLONE: &str = "+1";
@@ -122,6 +128,9 @@ impl ScenariosScreen {
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
+        }
+        if let Some(form) = drawn.go {
+            shell.ask_form(form);
         }
         for intent in drawn.intents {
             if let ScenariosIntent::OpenClone(id) | ScenariosIntent::AskDelete(id) = &intent {
@@ -398,13 +407,38 @@ impl ScenariosScreen {
         if let Some(replayed) = &landed.what_if {
             what_if_notice(ui, replayed);
         }
-        self.landed_comparison(ui, landed);
+        out.go = self.landed_comparison(ui, landed);
     }
 
     /// A comparison that landed: its key results and the scenarios' assumptions and decisions, both as the run read the
     /// household, so the two tables are of the same moment.
-    fn landed_comparison(&self, ui: &mut Ui, landed: &Landed) {
-        let comparison = self.model.comparison(landed);
+    ///
+    /// What the scenarios still need, together, as the run read the household (#392, rule 15): with nothing to project,
+    /// it is said in place of the key results; otherwise above them, and with no spending the results measured against
+    /// spending are left out. The form a button of it asked for.
+    fn landed_comparison(&self, ui: &mut Ui, landed: &Landed) -> Option<AddForm> {
+        let mut comparison = self.model.comparison(landed);
+        let mut needs: Vec<Need> = Vec::new();
+        for row in &landed.result.scenarios {
+            for need in needs::of(&landed.household, &row.scenario.id) {
+                if !needs.contains(&need) {
+                    needs.push(need);
+                }
+            }
+        }
+        let mut form = None;
+        if needs::blocks(&needs) {
+            outline::heading(ui, trf("Key results, {basis}", &[("basis", basis(comparison.real))]));
+            return needs::show(ui, &needs, View::Scenarios);
+        }
+        if !needs.is_empty() {
+            form = needs::show(ui, &needs, View::Scenarios);
+        }
+        if needs::no_spending(&needs) {
+            let measured: Vec<String> = SPENDING_MEASURED.iter().map(|key| result_name(key)).collect();
+            comparison.results.retain(|line| !measured.contains(&line.label));
+            needs::needs_spending(ui);
+        }
         let first = comparison.columns.first().cloned().unwrap_or_default();
         Text::new(trf(
             "Each scenario is set beside {first}, the current scenario. A difference says how much more or less it is; it does not say which to choose.",
@@ -441,6 +475,7 @@ impl ScenariosScreen {
             crate::sentences::show(ui, warning);
         }
         figures_and_disclaimer(ui, &landed.result.figures, &landed.result.disclaimer);
+        form
     }
 
     /// The current scenario's moves between regions, as a dated list, with the form for a new one.

@@ -1,17 +1,19 @@
 //! A new, empty household on every view (#392): one person, one scenario, and nothing else.
 
+use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::vec2;
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_money::Style;
-use retirecraft_ops::{households, scenarios};
+use retirecraft_ops::{edit, events, households, scenarios};
 use retirecraft_store::Store;
 use retirecraft_ui::format::money;
 use retirecraft_ui::i18n::{set_lang, tr};
+use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::{Destination, Intent, Shell, ShellModel, Source, View, key_overrides};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -81,25 +83,111 @@ pub fn empty_household() -> std::io::Result<(tempfile::TempDir, ShellModel)> {
     Ok((dir, model))
 }
 
-/// The empty household on `view`, in a window, drawn for a few frames.
-fn shown(view: View) -> std::io::Result<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+/// Runs `op` on the open household through the shell, as a screen's command does, and checks it was applied.
+fn command(model: &mut ShellModel, op: &str, args: Value) {
+    let done = model.command(op, args);
+    assert!(done.is_ok(), "{op}: {done:?}");
+}
+
+/// A cash account of Alex's, with a balance.
+fn add_account(model: &mut ShellModel) {
+    let account = json!({
+        "id": "savings", "owner": "alex", "name": "Savings", "kind": "uk.cash", "role": "Cash", "fee": 0.0,
+        "allocation": "VeryConservative",
+        "observations": [{"as_of": {"year": 2026, "month": 4}, "balance": 40000.0, "cost_basis": null, "source": "Manual"}],
+        "pack": {},
+    });
+    command(model, edit::ADD_ACCOUNT, json!({ "household": ID, "account": account }));
+}
+
+/// Living costs in the plan.
+fn add_expense(model: &mut ShellModel) {
+    let stream = json!({
+        "id": "living", "name": "Living costs", "owner": null, "direction": "Expense", "annual_amount": 20000.0,
+        "start": "PlanStart", "end": "PlanEnd", "growth": {"Inflation": {"floor": null, "cap": null}},
+        "survivor_percentage": null, "kind": "General", "character": "Earnings", "class": "Essential",
+    });
+    command(model, scenarios::ADD_STREAM, json!({ "household": ID, "scenario": "plan", "stream": stream }));
+}
+
+/// The household as made, with `edit` applied, on `view` in a window, drawn once the runs the view starts have landed.
+fn shown_with(
+    view: View,
+    edit: impl FnOnce(&mut ShellModel),
+) -> std::io::Result<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = empty_household()?;
+    edit(&mut model);
+    model.set_spending_settings(SpendingSettings { paths: Some(QUICK_PATHS), ..SpendingSettings::default() });
     model.apply(Intent::Show(view));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let drawn = shell.clone();
     let mut fixture = Fixture::new(move |ui| drawn.borrow_mut().show(ui));
-    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(6);
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    settle(&mut fixture, &shell);
     Ok((dir, fixture, shell))
 }
 
-/// Every name the window's tree gives.
-fn names(fixture: &Fixture) -> Vec<String> {
-    let tree = fixture.tree();
-    tree.keys().into_iter().filter_map(|k| tree.name_of(k).map(str::to_owned)).collect()
+/// The empty household on `view`.
+fn shown(view: View) -> std::io::Result<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    shown_with(view, |_| {})
 }
 
-/// What a results screen says in place of a result while the plan has nothing to project.
+/// Draws until the runs the view shown starts have landed: a screen that has nothing to project starts none.
+fn settle(fixture: &mut Fixture, shell: &Rc<RefCell<Shell>>) {
+    let view = shell.borrow().model.view();
+    {
+        let model = &mut shell.borrow_mut().model;
+        let blocked = model.needs().len() == 2;
+        match view {
+            View::Overview if !blocked => {
+                if let Some(screen) = model.projection() {
+                    screen.set_paths(QUICK_PATHS);
+                    screen.wait();
+                }
+            }
+            View::Uncertainty if !blocked => {
+                if let Some(screen) = model.uncertainty() {
+                    screen.set_paths(QUICK_PATHS);
+                    screen.wait();
+                }
+            }
+            View::CashFlow | View::TaxYear | View::Withdrawals if !blocked => {
+                if let Some(run) = model.cash_flow() {
+                    run.wait();
+                }
+            }
+            _ => {}
+        }
+    }
+    let landed = wait_until(RUN_TIMEOUT, || {
+        fixture.idle(1);
+        let model = &mut shell.borrow_mut().model;
+        !model.compare_run().is_some_and(|run| run.running()) && !model.spending().is_some_and(|run| run.running())
+    });
+    assert!(landed, "the runs of {view:?} land");
+    fixture.idle(6);
+}
+
+/// Every name the window's tree gives, but the values of its sliders: a slider says what is set, not a result.
+fn names(fixture: &Fixture) -> Vec<String> {
+    let tree = fixture.tree();
+    let set: Vec<&str> =
+        tree.with_role(Role::Node(AccessRole::Slider)).into_iter().filter_map(|k| tree.value_of(k)).collect();
+    tree.keys()
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .filter(|name| !set.contains(&name.as_str()))
+        .collect()
+}
+
+/// What a results screen says in place of a result, or above it, while the plan still needs something.
 const NEEDS: &str = "What the plan still needs";
+
+/// What a results screen says in place of what is measured against spending, while the plan has none.
+const NEEDS_SPENDING: &str = "Whether spending is paid in full, and the share of paths that last";
+
+/// What the Overview and Uncertainty say of the share of paths that last.
+const LAST: &str = "Simulated paths that last";
 
 /// What each view of a new household says is missing, and the buttons it offers to add it. Preferences (Settings and
 /// Figures) hold no household data, so they have nothing to be empty of.
@@ -118,7 +206,10 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
         View::Income => (&["No income streams yet.", "No entitlements yet."], &["Add an income", "Add an entitlement"]),
         View::Events => (&["No events yet."], &["Add a shared event"]),
         View::Timeline => (&["No events yet."], &["Add an event"]),
-        View::Scenarios => (&["No moves: the household stays in its region."], &["Add a move"]),
+        // Two scenarios, so they are compared: the comparison says what they still need in place of its key results.
+        View::Scenarios => {
+            (&[NEEDS, "No moves: the household stays in its region."], &["Add a move", "Add an account"])
+        }
         View::Start | View::Settings | View::Figures => return None,
     })
 }
@@ -131,7 +222,13 @@ fn every_view_of_a_new_household_says_what_is_missing_and_offers_to_add_it_and_d
             let Some((lines, buttons)) = empty_states(view) else {
                 panic!("{view:?} has no empty state listed");
             };
-            let (_dir, window, shell) = shown(view).expect("the empty household in a data folder");
+            let (_dir, window, shell) = shown_with(view, |model| {
+                if view == View::Scenarios {
+                    let args = json!({ "household": ID, "from": "plan", "id": "other", "name": "Other" });
+                    command(model, scenarios::CLONE_SCENARIO, args);
+                }
+            })
+            .expect("the empty household in a data folder");
             let said = names(&window);
             for line in lines.iter().copied() {
                 assert!(said.iter().any(|name| name.starts_with(tr(line))), "{view:?} says {line:?}: {said:?}");
@@ -143,11 +240,8 @@ fn every_view_of_a_new_household_says_what_is_missing_and_offers_to_add_it_and_d
                     "{view:?} offers a button {button:?}"
                 );
             }
-            // A zero is no result: what a results screen would draw from nothing is not drawn. The Scenarios screen's
-            // spending slider says, rightly, that the saved spending is nothing a year.
-            if view != View::Scenarios {
-                assert!(!said.iter().any(|name| name.contains(&zero)), "{view:?} shows {zero} as a result: {said:?}");
-            }
+            // A zero is no result: what a results screen would draw from nothing is not drawn.
+            assert!(!said.iter().any(|name| name.contains(&zero)), "{view:?} shows {zero} as a result: {said:?}");
             let model = &mut shell.borrow_mut().model;
             let errors: Vec<_> = model.take_toasts().into_iter().filter(|t| t.kind == ToastKind::Error).collect();
             assert!(errors.is_empty(), "{view:?} reports no error: {errors:?}");
@@ -156,19 +250,83 @@ fn every_view_of_a_new_household_says_what_is_missing_and_offers_to_add_it_and_d
     }
 }
 
+/// Whether the window shows a name that starts with `text`.
+fn says(window: &Fixture, text: &'static str) -> bool {
+    names(window).iter().any(|name| name.starts_with(tr(text)))
+}
+
 #[test]
-fn a_results_screen_goes_to_the_screen_that_adds_what_the_plan_needs() {
-    for (from, button, to) in [
-        (View::Overview, "Add spending", View::Spending),
-        (View::CashFlow, "Add an account", View::Accounts),
-        (View::Timeline, "Add an event", View::Events),
+fn what_the_plan_needs_follows_the_household_through_edits_and_undo() {
+    let (_dir, mut window, shell) = shown(View::Overview).expect("the empty household in a data folder");
+    assert!(says(&window, NEEDS), "the empty plan says what it needs");
+    {
+        let model = &mut shell.borrow_mut().model;
+        add_account(model);
+        add_expense(model);
+    }
+    settle(&mut window, &shell);
+    assert!(!says(&window, NEEDS), "with an account and spending, nothing is missing");
+    assert!(says(&window, LAST), "and the results show: {:?}", names(&window));
+    shell.borrow_mut().model.apply(Intent::Undo);
+    settle(&mut window, &shell);
+    assert!(says(&window, NEEDS) && says(&window, NEEDS_SPENDING), "undoing the expense brings the need back");
+    assert!(!says(&window, LAST), "and the share of paths that last goes");
+}
+
+#[test]
+fn a_plan_with_an_event_alone_is_projected() {
+    let event = json!({
+        "id": "fees", "name": "Course fees", "category": "Education", "about": null, "start": "PlanStart",
+        "end": {"For": {"months": 24}}, "note": "",
+        "effects": [{"Flow": {
+            "direction": "Expense", "annual_amount": 5000.0, "growth": {"Inflation": {"floor": null, "cap": null}},
+            "class": "Essential", "character": "Earnings", "counterparty": null,
+        }}],
+    });
+    let (_dir, window, _shell) = shown_with(View::Overview, |model| {
+        command(model, events::ADD_EVENT, json!({ "household": ID, "scope": "household", "event": event }));
+    })
+    .expect("the empty household in a data folder");
+    assert!(!says(&window, NEEDS), "an event may bring money in or out, so nothing is said to be missing");
+    assert!(says(&window, LAST), "and the plan is projected: {:?}", names(&window));
+}
+
+#[test]
+fn a_plan_missing_one_thing_shows_its_results_under_what_it_still_needs() {
+    // An account and no spending: the account's growth is real, but nothing measured against spending is.
+    for view in [View::Overview, View::Uncertainty, View::CashFlow] {
+        let (_dir, window, _shell) = shown_with(view, add_account).expect("the empty household in a data folder");
+        assert!(
+            says(&window, NEEDS) && window.by_label(tr("Add spending")).is_some(),
+            "{view:?} names what is missing"
+        );
+        assert!(window.by_label(tr("Add an account")).is_none(), "{view:?} asks only for what is missing");
+        assert!(says(&window, NEEDS_SPENDING), "{view:?} says why no share of paths that last is shown");
+        assert!(!says(&window, LAST), "{view:?} shows no share of paths that last");
+    }
+    let (_dir, window, _shell) = shown_with(View::Overview, add_account).expect("the empty household in a data folder");
+    assert!(says(&window, "Net worth"), "the Overview's net worth is shown: {:?}", names(&window));
+    // Spending and nothing to pay it from: money runs out at once, which is a real result.
+    let (_dir, window, _shell) = shown_with(View::Overview, add_expense).expect("the empty household in a data folder");
+    assert!(says(&window, NEEDS) && window.by_label(tr("Add an account")).is_some(), "Overview names what is missing");
+    assert!(says(&window, LAST), "and its results show: {:?}", names(&window));
+}
+
+#[test]
+fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
+    for (from, button, to, form) in [
+        (View::Overview, "Add spending", View::Spending, "Add the expense"),
+        (View::CashFlow, "Add an account", View::Accounts, "Add the account"),
+        (View::Uncertainty, "Add income", View::Income, "Add the income"),
+        (View::Timeline, "Add an event", View::Events, "Add the event"),
     ] {
         let (_dir, mut window, shell) = shown(from).expect("the empty household in a data folder");
         let found = window.by_label(tr(button));
         assert!(found.is_some(), "{from:?} offers {button:?}");
         if let Some(found) = found {
-            window.click(&found).idle(4);
+            window.click(&found).idle(6);
         }
         assert_eq!(shell.borrow().model.view(), to, "{button:?} on {from:?}");
+        assert!(window.by_label(tr(form)).is_some(), "{button:?} opens the form: {:?}", names(&window));
     }
 }

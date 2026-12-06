@@ -1,8 +1,14 @@
 //! What a plan still needs before its results mean anything (#392; docs/07 §2 P6, AGENTS rule 15). A new household
-//! starts with its people and a scenario and nothing else: no spending, and nothing to pay for spending from. A
-//! projection of it is all zeros, which a results screen would draw as if it were a result. So a results screen shows
-//! what the plan still needs instead, with a button to the screen that adds each, and draws no result until it has
-//! them.
+//! starts with its people and a scenario and nothing else: no spending, and nothing to pay for spending from.
+//!
+//! - **Both missing:** a projection is all zeros, which a results screen would draw as if it were a result. The screen
+//!   shows what the plan still needs in place of its results, and starts no run.
+//! - **One missing:** the results are real (an account grows, income is taxed, with no money spending runs short at
+//!   once), so they show, under a notice that names what is missing.
+//! - **Spending missing:** whatever is measured against spending (the share of paths that last, shortfalls, cuts) means
+//!   nothing yet, so it is not shown: a line says it needs spending first.
+//!
+//! Each need has a button that opens the form that adds it, on the screen that has it ([`AddForm`]).
 
 use super::data::{HouseholdData, StreamDirection};
 use crate::i18n::tr;
@@ -10,6 +16,7 @@ use crate::shell::View;
 use craft::egui::Ui;
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Gap, Pad, Scroll, Show as _, ShowContainer as _};
+use craft::ui::display::Text;
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::{Notice, NoticeAction, NoticeLayout};
 
@@ -33,13 +40,58 @@ impl Need {
         }
     }
 
-    /// Each button the need offers: its words, which say what it adds, and the screen that adds it.
-    fn links(self) -> Vec<(&'static str, View)> {
+    /// Each button the need offers: its words, which say what it adds, and the form that adds it.
+    fn links(self) -> Vec<(&'static str, AddForm)> {
         match self {
-            Need::Spending => vec![(tr("Add spending"), View::Spending)],
-            Need::Means => vec![(tr("Add an account"), View::Accounts), (tr("Add income"), View::Income)],
+            Need::Spending => vec![(tr("Add spending"), AddForm::Expense)],
+            Need::Means => vec![(tr("Add an account"), AddForm::Account), (tr("Add income"), AddForm::Income)],
         }
     }
+}
+
+/// A form that adds something a plan needs, on the screen that has it. A screen asked for it opens it when next shown
+/// ([`crate::shell::ShellModel::ask_form`]), as its own "Add …" button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddForm {
+    /// Accounts' new account form.
+    Account,
+    /// Income's new income stream form.
+    Income,
+    /// Spending's new expense form.
+    Expense,
+    /// The event editor's new shared event form.
+    Event,
+}
+
+impl AddForm {
+    /// The view the form is on.
+    pub fn view(self) -> View {
+        match self {
+            AddForm::Account => View::Accounts,
+            AddForm::Income => View::Income,
+            AddForm::Expense => View::Spending,
+            AddForm::Event => View::Events,
+        }
+    }
+}
+
+/// Whether the plan has nothing to project: neither spending nor anything to pay for it from, so a result would be all
+/// zeros and none is shown.
+pub fn blocks(needs: &[Need]) -> bool {
+    needs.contains(&Need::Spending) && needs.contains(&Need::Means)
+}
+
+/// Whether the plan has no spending, so nothing measured against spending means anything yet.
+pub fn no_spending(needs: &[Need]) -> bool {
+    needs.contains(&Need::Spending)
+}
+
+/// The line shown in place of a figure measured against spending, such as the share of paths that last.
+pub fn needs_spending(ui: &mut Ui) {
+    Text::new(tr(
+        "Whether spending is paid in full, and the share of paths that last, are measured against the plan's spending, and it has none yet, so neither is shown.",
+    ))
+    .show(ui);
 }
 
 /// What `scenario` of `household` still needs, in the order a plan is built (§11.1: income, then accounts, then
@@ -61,27 +113,32 @@ pub fn of(household: &HouseholdData, scenario: &str) -> Vec<Need> {
     needs
 }
 
-/// What the plan still needs, as an empty state: a heading, what is missing and why no result is shown, and a button
-/// for each that opens the screen that adds it, leaving out those to `here`, the screen it is drawn on. The screen the
-/// button pressed goes to.
-pub fn show(ui: &mut Ui, needs: &[Need], here: View) -> Option<View> {
+/// What the plan still needs, with a button for each form that adds it, leaving out the forms on `here`, the screen
+/// it is drawn on, which has its own "Add …" buttons. When the plan has nothing to project it is an empty state in
+/// place of the results; otherwise a notice above them. The form whose button was pressed.
+pub fn show(ui: &mut Ui, needs: &[Need], here: View) -> Option<AddForm> {
     let mut message: Vec<&str> = needs.iter().map(|need| need.text()).collect();
-    message.push(tr("Its results would show only what is missing, so none are shown until it has these."));
-    let links: Vec<(&str, View)> =
-        needs.iter().flat_map(|need| need.links()).filter(|(_, view)| *view != here).collect();
-    let mut notice = Notice::new(Tone::Neutral, message.join(" "))
-        .layout(NoticeLayout::Centred)
-        .title(tr("What the plan still needs"));
+    let layout = if blocks(needs) {
+        message.push(tr("Its results would show only what is missing, so none are shown until it has these."));
+        NoticeLayout::Centred
+    } else {
+        message.push(tr("The results below are worked out without it."));
+        NoticeLayout::Bar
+    };
+    let links: Vec<(&str, AddForm)> =
+        needs.iter().flat_map(|need| need.links()).filter(|(_, form)| form.view() != here).collect();
+    let mut notice =
+        Notice::new(Tone::Neutral, message.join(" ")).layout(layout).title(tr("What the plan still needs"));
     for (label, _) in &links {
         notice = notice.action(NoticeAction::new(*label));
     }
     let shown = notice.show(ui);
-    shown.action.and_then(|index| links.get(index)).map(|(_, view)| *view)
+    shown.action.and_then(|index| links.get(index)).map(|(_, form)| *form)
 }
 
 /// [`show`] as a whole page, padded and scrolling as a screen's content: for a results screen that has nothing else to
 /// show until the plan has what it needs.
-pub fn page(ui: &mut Ui, needs: &[Need], here: View) -> Option<View> {
+pub fn page(ui: &mut Ui, needs: &[Need], here: View) -> Option<AddForm> {
     let mut shown = Stack::new()
         .pad(Pad::Page)
         .gap(Gap::Section)

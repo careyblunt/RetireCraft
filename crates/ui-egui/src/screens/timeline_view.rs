@@ -5,6 +5,7 @@
 
 use super::events_view::EventsScreen;
 use super::fields::reading_notices;
+use super::needs::AddForm;
 use super::timeline::{MarkKind, Placed, TimelineModel, axis_time};
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::flat;
@@ -46,17 +47,17 @@ fn year_text(time: f64) -> String {
     if time.fract() == 0.0 { format!("{time:.0}") } else { decimal(time, 1) }
 }
 
-/// What the timeline asked the shell to show: an event in the editor, or the editor itself.
+/// What the timeline asked for: an event in the editor, or the editor's new event form.
 enum Go {
     /// The event of this id.
     Event(String),
-    /// The editor, to add an event.
+    /// The editor's new event form.
     Editor,
 }
 
 impl TimelineScreen {
-    /// Shows the timeline over the shell's household. `true` when an event was opened in the event editor, or the editor
-    /// was asked for to add one, which the shell then shows.
+    /// Shows the timeline over the shell's household. `true` when an event was opened in the event editor, which the
+    /// shell then shows; "Add an event" asks the shell for the editor's new event form itself.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> bool {
         self.model.refresh(shell);
         // A timeline with nothing dated has no control.
@@ -66,7 +67,11 @@ impl TimelineScreen {
         // The body may run twice in a pass: what the real run asked for is what counts.
         match shown.settle(|_, open| open.take()).flatten() {
             Some(Go::Event(id)) => self.events.model.open(shell, &id),
-            Some(Go::Editor) => true,
+            Some(Go::Editor) => {
+                // The editor opens on its new shared event form, as its own "Add a shared event" does.
+                shell.ask_form(AddForm::Event);
+                false
+            }
             None => false,
         }
     }
@@ -81,7 +86,7 @@ impl TimelineScreen {
         self.events.show(ui, shell);
     }
 
-    /// The page; the event to open in the editor, or the editor, when one was asked for.
+    /// The page; the event to open in the editor, or the new event form, when one was asked for.
     fn page(&mut self, ui: &mut Ui) -> Option<Go> {
         if let Some(reading) = self.model.reading() {
             reading_notices(ui, reading);
@@ -107,7 +112,7 @@ impl TimelineScreen {
                 .shade(Shade::Muted)
                 .show(ui);
             let add = flat::icon_button(tr("Add an event"), flat::ADD)
-                .description(tr("Opens the event editor, where events are added."))
+                .description(tr("Opens the event editor on the form for a new shared event."))
                 .show(ui);
             self.first = self.first.or(Some(add.response.id));
             if add.clicks > 0 {

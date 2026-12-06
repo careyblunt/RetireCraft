@@ -20,7 +20,7 @@ use crate::screens::common::{Stamp, read_household, shell_warning, stamp, warnin
 use crate::screens::compare::{CompareAsk, CompareRun};
 use crate::screens::data::{EditResult, PackListsOf, TargetsResult, WarningItem, args};
 use crate::screens::income_run::PurchasesRun;
-use crate::screens::needs::{self, Need};
+use crate::screens::needs::{self, AddForm, Need};
 use crate::screens::spending_run::{Settings as SpendingSettings, SpendingRun};
 use crate::sentences::Context;
 use crate::uncertainty::UncertaintyScreen;
@@ -369,6 +369,8 @@ pub struct ShellModel {
     /// What the current scenario still needs before its results mean anything (#392), and what it was read for: the
     /// household, the generation and the scenario, and whether the what-if mode was on.
     needs: Option<((Stamp, bool), Vec<Need>)>,
+    /// A form a button elsewhere asked for, which its screen opens when next shown (#392).
+    form: Option<AddForm>,
 }
 
 /// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
@@ -470,7 +472,25 @@ impl ShellModel {
             purchases: None,
             spending_settings: SpendingSettings::default(),
             needs: None,
+            form: None,
         }
+    }
+
+    /// Shows the view of `form`, whose screen then opens it, as its own "Add …" button does (#392).
+    pub fn ask_form(&mut self, form: AddForm) {
+        self.apply(Intent::Show(form.view()));
+        if self.view == form.view() {
+            self.form = Some(form);
+        }
+    }
+
+    /// Whether `form` was asked for and not yet opened; the screen that has it calls this, and opens it on `true`.
+    pub fn take_form(&mut self, form: AddForm) -> bool {
+        if self.form == Some(form) {
+            self.form = None;
+            return true;
+        }
+        false
     }
 
     /// What the current scenario still needs before its results mean anything (#392, rule 15): read from the household
@@ -1517,6 +1537,10 @@ impl ShellModel {
     pub fn apply(&mut self, intent: Intent) {
         match intent {
             Intent::Show(view) => {
+                // A form asked for is opened on its own view only.
+                if self.form.is_some_and(|form| form.view() != view) {
+                    self.form = None;
+                }
                 // With no household open only Start shows: the other views show a household.
                 if self.open.is_some() || view == View::Start {
                     self.view = view;

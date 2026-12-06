@@ -16,7 +16,7 @@ use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, number_field,
     reading_notices, required_text_field, series_chart_with, text_field_at,
 };
-use super::needs::{self, Need};
+use super::needs::{self, AddForm, Need};
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -91,8 +91,8 @@ struct Drawn {
     stack_adds: Vec<(String, Id)>,
     /// Each conversion's remove button, in order.
     conversion_removes: Vec<Id>,
-    /// The screen a button of what the plan still needs goes to.
-    go: Option<View>,
+    /// The form a button of what the plan still needs asked for.
+    go: Option<AddForm>,
 }
 
 impl WithdrawalsScreen {
@@ -106,7 +106,7 @@ impl WithdrawalsScreen {
         // A plan with nothing to project has no withdrawals to show: it says what it still needs instead (#392).
         let needs = shell.needs();
         let mut shown = {
-            let run = if needs.is_empty() { shell.cash_flow() } else { None };
+            let run = if needs::blocks(&needs) { None } else { shell.cash_flow() };
             if run.as_ref().is_some_and(|r| r.running()) {
                 ctx.request_repaint_after(PROGRESS_REPAINT);
             }
@@ -166,8 +166,9 @@ impl WithdrawalsScreen {
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
-        if let Some(view) = drawn.go {
-            return Some(Intent::Show(view));
+        if let Some(form) = drawn.go {
+            shell.ask_form(form);
+            return None;
         }
         drawn.run_again.then_some(Intent::RerunCashFlow)
     }
@@ -204,11 +205,14 @@ impl WithdrawalsScreen {
         // list shown only when the run is of the household as it is now (R15).
         let numbered = drawn.as_ref().filter(|_| current);
         self.conversions(ui, &scenario.name, &scenario.conversions, numbered, out);
-        if !needs.is_empty() {
+        if needs::blocks(needs) {
             outline::heading(ui, tr("What the plan draws"));
             out.go = needs::show(ui, needs, View::Withdrawals);
         } else if let Some(run) = run {
             outline::heading(ui, tr("What the plan draws"));
+            if !needs.is_empty() {
+                out.go = needs::show(ui, needs, View::Withdrawals);
+            }
             out.run_again = run_status(ui, run);
             if run.failure().is_some() && run.landed().is_some() {
                 Text::new(tr(
