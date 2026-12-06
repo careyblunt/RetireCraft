@@ -1,0 +1,1 @@
+- Added `docs/craft-libs-requests.md`: every change RetireCraft needs from craft-libs (CL-1 to CL-11) and from other upstreams, with the workaround the app carries meanwhile and what to undo when each lands (#367).
