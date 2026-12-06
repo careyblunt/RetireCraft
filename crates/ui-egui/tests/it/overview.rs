@@ -267,10 +267,10 @@ pub fn expanded(fixture: &Fixture, name: &str) -> Option<bool> {
 pub fn open_fold(fixture: &mut Fixture, name: &str) {
     let found = disclosure(fixture, name);
     assert!(found.is_some(), "a disclosure named {name}");
-    if let Some(found) = found {
-        if fixture.tree().expanded_of(found.node) == Some(false) {
-            fixture.access(AccessActionKind::Click, &found).idle(3);
-        }
+    if let Some(found) = found
+        && fixture.tree().expanded_of(found.node) == Some(false)
+    {
+        fixture.access(AccessActionKind::Click, &found).idle(3);
     }
     assert_eq!(expanded(fixture, name), Some(true), "{name} opened");
 }
