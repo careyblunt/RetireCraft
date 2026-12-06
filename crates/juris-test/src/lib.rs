@@ -22,6 +22,7 @@ pub mod data;
 pub mod figures;
 pub mod kinds;
 pub mod rules;
+pub mod warning_texts;
 
 use std::collections::BTreeMap;
 
@@ -197,6 +198,10 @@ impl FlatPack {
 impl Jurisdiction for FlatPack {
     fn id(&self) -> &'static str {
         PACK_ID
+    }
+
+    fn warning_texts(&self) -> &'static [retirecraft_core::WarningText] {
+        warning_texts::WARNING_TEXTS
     }
 
     fn regions(&self) -> &[RegionSpec] {

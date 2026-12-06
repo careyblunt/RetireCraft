@@ -14,7 +14,7 @@ use super::data::HouseholdData;
 use crate::i18n::{tr, trf, trn};
 use crate::projection::Failure;
 use crate::run_guard::CancelOnDrop;
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use crate::shell::warnings::ShellWarning;
 use retirecraft_ops::analysis::COMPARE;
 use retirecraft_ops::project::{FiguresOut, Method, Named, RunControl, TextOut};
@@ -71,7 +71,7 @@ pub struct CompareResult {
     pub disclaimer: TextOut,
     /// What running the scenarios noted, each with the scenario it is from in its data.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// The arguments of `compare` the screen sends.
@@ -142,6 +142,8 @@ pub struct Landed {
     /// The household as the run read it: the scenarios' assumptions and decisions are shown from it, so that they are
     /// of the same moment as the results (R15).
     pub household: HouseholdData,
+    /// The texts of the core's and the household's pack's warnings, for their sentences.
+    pub texts: Vec<retirecraft_ops::warning::WarningTextOut>,
 }
 
 /// A run on its own thread.
@@ -191,7 +193,8 @@ impl CompareRun {
         let total = if ask.paths { count.saturating_mul(retirecraft_ops::project::DEFAULT_PATHS) } else { 0 };
         let handle = std::thread::spawn(move || {
             let result = run(&reading.session, &household, &ask, &shared)?;
-            Ok(Landed { ask, result, what_if: reading.what_if, household: reading.household })
+            let texts = crate::sentences::read_texts(&reading.session, &reading.household.jurisdiction.pack);
+            Ok(Landed { ask, result, what_if: reading.what_if, household: reading.household, texts })
         });
         self.job = Some(Job { handle, control, total });
     }
@@ -317,7 +320,8 @@ impl CompareRun {
                 person: w.person.clone(),
                 account: w.account.clone(),
                 path: None,
-                data: w.data.clone().unwrap_or_else(|| Value::String(w.message.clone())),
+                data: w.data.clone().unwrap_or(Value::Null),
+                message: Some(w.message.clone()),
             })
             .collect()
     }

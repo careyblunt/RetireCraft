@@ -7,7 +7,8 @@
 //! 1. when the scenario has a guardrail, the single path's tax years, each with the share of discretionary spending
 //!    the rule cut in it (`project`, then `explain_year` of each year, as the Cash flow screen reads them);
 //! 2. when the scenario has a guardrail, `monte_carlo`, for how often the rule cut spending across the simulated
-//!    paths: the share of the paths that lasted with a cut, and how many tax years were cut in them;
+//!    paths: the share of the paths that lasted with a cut, how many tax years were cut in them, and the share of all
+//!    the paths cut in each tax year;
 //! 3. `sustainable_spending`, at the share, band and scope the screen's settings give.
 //!
 //! A newer run cancels an older one, and a cancelled run leaves the last result shown.
@@ -16,9 +17,7 @@
 //! household with the held edits applied, as the Cash flow screen does ([`super::common::read_household`]), and the
 //! screen says so (C4).
 //!
-//! **What is not shown.** `monte_carlo` reports how often spending was cut across all the paths, not in which tax
-//! years, so the chart of cuts by tax year is of the single path alone (rule 15; gap `161-cuts-by-year`). Nothing here
-//! ranks or recommends a level (R17): each is what happens at a share the user chose.
+//! Nothing here ranks or recommends a level (R17): each is what happens at a share the user chose.
 
 use super::cash_flow::{self, ExplainOut};
 use super::common::{Reading, Replayed};
@@ -27,11 +26,11 @@ use crate::i18n::{tr, trf};
 use crate::projection::{Failure, warning_out};
 use crate::run_guard::{Cancel, CancelOnDrop};
 use crate::sentences::Said;
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use crate::uncertainty::{MonteCarloOut, SpreadOut};
 use retirecraft_money::Style;
 use retirecraft_ops::analysis::{MONTE_CARLO, SUSTAINABLE_SPENDING};
-use retirecraft_ops::project::{DEFAULT_PATHS, FiguresOut, Named, Output, RunControl, TextOut, WarningOut};
+use retirecraft_ops::project::{DEFAULT_PATHS, FiguresOut, Named, Output, RunControl, TextOut};
 use retirecraft_ops::{OpError, Session};
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
@@ -124,7 +123,7 @@ pub struct SustainableOut {
     pub disclaimer: TextOut,
     /// What preparing the run noted, in the shape every ops result shares.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// The arguments of `sustainable_spending` the screen sends.
@@ -509,11 +508,11 @@ impl SpendingRun {
 
     /// The warnings of the last run that landed, each by its tax year where it has one, for the shell's store (C8):
     /// each step's, once.
-    pub fn warnings(&self) -> Vec<WarningOut> {
+    pub fn warnings(&self) -> Vec<OpWarning> {
         let Some(landed) = &self.landed else { return Vec::new() };
         let periods = landed.cuts.as_ref().map(|(output, _)| output.periods.as_slice()).unwrap_or_default();
-        let mut all: Vec<WarningOut> = Vec::new();
-        let mut add = |warning: WarningOut| {
+        let mut all: Vec<OpWarning> = Vec::new();
+        let mut add = |warning: OpWarning| {
             if !all.contains(&warning) {
                 all.push(warning);
             }
@@ -559,6 +558,18 @@ pub struct PathsCut {
     pub cut_share: Option<f64>,
     /// Of those with a cut, how many tax years spending was cut in.
     pub periods_cut: Option<SpreadOut>,
+    /// Each tax year with the share of all the paths that ran in which the rule cut spending in it; `None` when the
+    /// result carries no such share (docs/07 §7.9).
+    pub by_tax_year: Option<Vec<PathsCutYear>>,
+}
+
+/// One tax year of the simulated paths, with the share of them the rule cut spending in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PathsCutYear {
+    /// The pack's label for the tax year.
+    pub label: String,
+    /// The share of all the paths that ran, 0 to 1.
+    pub share: f64,
 }
 
 /// The warning codes with which the core sets aside a rule that cannot act and runs without it (docs/07 §7.9).
@@ -669,10 +680,19 @@ impl SpendingResults {
             succeeded: mc.result.succeeded,
             cut_share: mc.result.cut_share,
             periods_cut: mc.result.periods_cut,
+            by_tax_year: mc
+                .result
+                .bands
+                .iter()
+                .map(|b| b.cut_share.map(|share| PathsCutYear { label: b.band.label.clone(), share }))
+                .collect::<Option<Vec<_>>>()
+                .filter(|years| !years.is_empty()),
         });
         // The core sets aside a rule that cannot act, warns, and runs without it: either step says so.
-        let single =
-            landed.cuts.iter().flat_map(|(output, _)| output.warnings.iter().map(|w| (w.code.as_str(), Some(&w.data))));
+        let single = landed
+            .cuts
+            .iter()
+            .flat_map(|(output, _)| output.warnings.iter().map(|w| (w.code.as_str(), w.data.as_ref())));
         let simulated =
             landed.monte_carlo.iter().flat_map(|mc| mc.warnings.iter().map(|w| (w.code.as_str(), w.data.as_ref())));
         let rule_set_aside =

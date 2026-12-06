@@ -492,7 +492,8 @@ impl ScenariosModel {
         let items: Vec<Option<&ScenarioItem>> =
             result.scenarios.iter().map(|r| household.scenarios.iter().find(|s| s.id == r.scenario.id)).collect();
         let assumptions = assumption_lines(household, &items, &first);
-        let context = Context { currency: Some(currency.clone()), ..Context::of_household(household) };
+        let mut context = Context { currency: Some(currency.clone()), ..Context::of_household(household) };
+        context.add_texts(landed.texts.clone());
         let warnings = result
             .warnings
             .iter()

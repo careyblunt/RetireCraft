@@ -34,6 +34,7 @@ pub mod spending;
 pub mod time;
 pub mod timeline;
 pub mod validation;
+pub mod warning_text;
 
 pub use debt::{DebtObservation, Liability, LiabilityKind, RateStep, Repayment};
 pub use figures::{
@@ -57,6 +58,7 @@ pub use property::{Property, PropertyUse, ValueObservation};
 pub use returns::ReturnModel;
 pub use schema::{ChoiceSpec, CmpOp, Condition, EntitlementSpec, FieldSet, FieldSpec, FieldType, FieldValue, KindSpec};
 pub use time::{Date, FiscalYear, YearMonth};
+pub use warning_text::{CORE_WARNING_TEXTS, TextArg, WarningText};
 
 /// The engine version a [`sim::projection::Projection`] carries (docs/07 §8.4). It is separate
 /// from the app's version and is raised only when a change can alter results.

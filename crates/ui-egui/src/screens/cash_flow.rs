@@ -20,9 +20,9 @@ use super::common::{Reading, Replayed};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{self, Failure, warning_out};
 use crate::run_guard::CancelOnDrop;
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use retirecraft_ops::analysis::EXPLAIN_YEAR;
-use retirecraft_ops::project::{Args, FiguresOut, Method, Named, Output, RunControl, TaxYear, TextOut, WarningOut};
+use retirecraft_ops::project::{Args, FiguresOut, Method, Named, Output, RunControl, TaxYear, TextOut};
 use retirecraft_ops::{OpError, Session};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -193,7 +193,7 @@ pub struct ExplainOut {
     pub disclaimer: TextOut,
     /// What preparing and running noted, in the shape every ops result shares.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// The arguments of `explain_year` the screen sends: the scenario's own money.
@@ -458,7 +458,7 @@ impl CashFlowRun {
 
     /// The warnings of the last run that landed, each by its tax year, for the shell's store (C8): the projection's, then
     /// those each `explain_year` gave that are not already among them.
-    pub fn warnings(&self) -> Vec<WarningOut> {
+    pub fn warnings(&self) -> Vec<OpWarning> {
         let Some(landed) = &self.landed else { return Vec::new() };
         let mut all = landed.output.warnings.clone();
         for warning in landed.years.iter().flat_map(|y| &y.warnings) {

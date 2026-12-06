@@ -234,8 +234,10 @@ fn the_top_warnings_say_the_catalogue_sentence_and_keep_the_code_to_the_details(
     let (labels, output) = england_overview()?;
     let code = "uk.mpaa_triggered";
     let first = output.warnings.iter().find(|w| w.code == code).ok_or("the England sample triggers the MPAA")?;
-    let context = Context::of_output(&output);
-    let raised = Raised { code, data: &first.data, account: first.account.as_deref(), context: &context };
+    let mut context = Context::of_output(&output);
+    context.add_texts(retirecraft_ui::sentences::read_texts(&retirecraft_ops::Session::without_store(), &output.pack));
+    let data = first.data.clone().unwrap_or_default();
+    let raised = Raised { code, data: &data, account: first.account.as_deref(), context: &context };
     let expected = sentence(&raised).ok_or("the catalogue has a sentence for it")?;
     let shown = labels.iter().any(|l| l.contains(&expected));
     assert!(shown, "the top warning says the catalogue's sentence {expected:?}: {labels:?}");

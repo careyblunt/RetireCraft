@@ -2,16 +2,17 @@
 // 9fa123d47e57d1d917932e8ee9ee00bbceecff3b. Copyright (c) 2026 Enrique Lozano. MIT licence.
 // Changes: a run takes a `PreparedRun` and a path count, and runs at most `MAX_PATHS` paths
 // (default `DEFAULT_PATHS`); success is "no period with a shortfall" (§7.7), and the share of
-// successful paths with a spending cut is reported beside it (§7.9, §7.7); the seed is the return
-// model's, now `u64`; the early-retirement anchor is the first full period at or after the first
-// retirement of the plan's people; cancellation and refused inputs are `Cancelled` and
+// successful paths with a spending cut is reported beside it (§7.9, §7.7), and each period carries
+// the share of all paths cut in it (#216); the seed is the return model's, now `u64`; the
+// early-retirement anchor is the first full period at or after the first retirement of the plan's
+// people; cancellation and refused inputs are `Cancelled` and
 // `RunError`, and nothing panics.
 //
 //! Monte Carlo (docs/07 §7.5). The ported rayon loop keeps paths in order, so results are
 //! identical bit for bit whatever the thread count. [`monte_carlo`] runs the paths of a
 //! [`PreparedRun`] under a return model and summarises them: the success rate, the share of
-//! successful paths in which a spending rule cut spending, net-worth percentiles for each period
-//! and what the failed paths had in common.
+//! successful paths in which a spending rule cut spending, net-worth percentiles and the share of
+//! paths cut for each period, and what the failed paths had in common.
 //!
 //! The default is [`DEFAULT_PATHS`] (1,000) and the cap is [`MAX_PATHS`] (10,000). A run reports
 //! progress and can be cancelled through [`RunControl`]. Every path runs the same plan, so the
@@ -122,6 +123,12 @@ pub struct PeriodPercentiles {
     pub p75: f64,
     /// The 90th percentile.
     pub p90: f64,
+    /// The share of all the paths that ran ([`MonteCarloResult::n_paths`]) in which the scenario's spending rule cut
+    /// spending in this period (§7.9). It counts every path, the failed ones too, not only the successful ones, so it
+    /// does not move with the success rate. `None` when the run has no spending rule that acts: the scenario has none,
+    /// or the rule was set aside with a warning because it cannot act; it is then left out when serialised.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut_share: Option<f64>,
 }
 
 /// Nearest-rank 10th, 50th and 90th percentiles of one per-path statistic over a group of paths.
@@ -202,7 +209,7 @@ pub struct MonteCarloResult {
     /// For the successful paths with a cut, the number of periods in which spending was cut
     /// (§7.9): periods, a stub counts as one; successful paths only. `None` when there were none.
     pub periods_cut: Option<Spread>,
-    /// Net-worth percentiles for each period.
+    /// Net-worth percentiles for each period, with the share of paths cut in it.
     pub percentiles: Vec<PeriodPercentiles>,
     /// The shape of the failures.
     pub diagnostics: MonteCarloDiagnostics,
@@ -235,6 +242,8 @@ struct PathSummary {
     min_net_worth: f64,
     end_net_worth: f64,
     periods_cut: usize,
+    /// Whether the spending rule cut spending, for each period.
+    cut: Vec<bool>,
     early_retirement_return: Option<f64>,
     withdrawal_rate_at_retirement: Option<f64>,
     /// The period timeline, kept from path 0 only: it is the same on every path.
@@ -269,6 +278,7 @@ impl PathSummary {
             min_net_worth: if min_net_worth.is_finite() { min_net_worth } else { 0.0 },
             end_net_worth: periods.last().map_or(0.0, |s| s.net_worth),
             periods_cut: projection.periods_cut(),
+            cut: periods.iter().map(|s| s.spending_cut > 0.0).collect(),
             early_retirement_return,
             withdrawal_rate_at_retirement,
             timeline: (path == 0).then(|| periods.iter().map(|s| (s.start, s.deflator, s.deflator_end)).collect()),
@@ -377,6 +387,7 @@ pub fn monte_carlo(
     // order of the sum.
     let succeeded = summaries.iter().filter(|s| s.succeeded()).count();
     let cut: Vec<&PathSummary> = summaries.iter().filter(|s| s.succeeded() && s.periods_cut > 0).collect();
+    let has_rule = run.guardrail.is_some();
     let percentiles = timeline
         .iter()
         .enumerate()
@@ -384,6 +395,11 @@ pub fn monte_carlo(
             let mut net_worths: Vec<f64> =
                 summaries.iter().map(|s| s.net_worth.get(period).copied().unwrap_or(0.0)).collect();
             net_worths.sort_by(f64::total_cmp);
+            // An integer count over every path, as for the success rate.
+            let cut_share = has_rule.then(|| {
+                let n = summaries.iter().filter(|s| s.cut.get(period).copied().unwrap_or(false)).count();
+                n as f64 / f64::from(n_paths)
+            });
             PeriodPercentiles {
                 period,
                 start: *start,
@@ -394,6 +410,7 @@ pub fn monte_carlo(
                 p50: percentile(&net_worths, 0.50),
                 p75: percentile(&net_worths, 0.75),
                 p90: percentile(&net_worths, 0.90),
+                cut_share,
             }
         })
         .collect();

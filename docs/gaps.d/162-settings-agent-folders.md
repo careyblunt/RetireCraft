@@ -8,4 +8,4 @@ docs/07 §11.2 lists "agents (craft-automation folders)" on the Settings screen.
 
 Closing the gap needs a decision first: either the MCP server reads saved folders when its flags are left out, which changes what §9.4 and R11 say, or the window gets an agent link (craft-automation's agents feature) whose folders the screen sets.
 
-The Settings screen is reached from the rail's Setup destination, which waits for an open household like every destination. Language, region and theme can't be changed from Start with no household open.
+The Settings screen is reached from the rail's Preferences (or Ctrl+,), which waits for an open household like every destination. Language, region and theme can't be changed from Start with no household open.

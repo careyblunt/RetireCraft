@@ -29,7 +29,7 @@ use crate::project::{
 };
 use crate::queries::{Figs, Prepared, prepare_in};
 use crate::session::Session;
-use crate::warning::{OpWarning, with_warnings};
+use crate::warning::{OpWarning, Words, with_warnings};
 
 /// `explain_year`.
 pub const EXPLAIN_YEAR: &str = "explain_year";
@@ -129,8 +129,12 @@ impl Ctx<'_> {
 
     /// What the user's figures changed, and what preparing the run noted (R15).
     fn warnings(&self) -> Vec<OpWarning> {
-        let figures = self.figs.warnings.iter().map(OpWarning::from);
-        figures.chain(self.run().warnings().iter().map(OpWarning::from)).collect()
+        self.words().all(self.figs.warnings.iter().chain(self.run().warnings()))
+    }
+
+    /// What says this run's warnings: the pack's texts, the plan's names and the tax year of each period.
+    fn words(&self) -> Words<'static> {
+        Words::of_run(self.pack(), self.run().plan(), self.run().periods())
     }
 }
 
@@ -274,9 +278,9 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
             Ok(json!({"label": s.label_key, "person": s.person, "account": s.account, "value": value}))
         })
         .collect::<Result<Vec<_>, OpError>>()?;
-    let mut warnings: Vec<OpWarning> = ctx.figs.warnings.iter().map(OpWarning::from).collect();
     // A warning with no period is about the whole run, so it belongs to every year.
-    warnings.extend(projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period)).map(OpWarning::from));
+    let this_year = projection.warnings.iter().filter(|w| w.period.is_none_or(|i| i == p.period));
+    let warnings = ctx.words().all(ctx.figs.warnings.iter().chain(this_year));
 
     let result = json!({
         "household": ctx.household_id,
@@ -368,8 +372,7 @@ pub fn explain_purchases(session: &Session, args: Value, control: Option<&RunCon
             }))
         })
         .collect::<Result<Vec<_>, OpError>>()?;
-    let mut warnings: Vec<OpWarning> = ctx.figs.warnings.iter().map(OpWarning::from).collect();
-    warnings.extend(projection.warnings.iter().map(OpWarning::from));
+    let warnings = ctx.words().all(ctx.figs.warnings.iter().chain(&projection.warnings));
     let result = json!({
         "household": ctx.household_id,
         "scenario": {"id": scenario, "name": ctx.scenario_name},
@@ -415,10 +418,15 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
             let tax_year = ctx.run().periods().get(p.period).map_or(0, |period| period.tax_year);
             let scale = if real && p.deflator_end > 0.0 { p.deflator_end } else { 1.0 };
             let at = |v: f64| finite(v / scale, At::TaxYear(tax_year)).map(|v| round(v, digits));
-            Ok(json!({
+            let mut band = json!({
                 "tax_year": tax_year, "label": ctx.label(tax_year),
                 "p10": at(p.p10)?, "p25": at(p.p25)?, "p50": at(p.p50)?, "p75": at(p.p75)?, "p90": at(p.p90)?,
-            }))
+            });
+            // Present only when a spending rule acts, as in the core (§7.9).
+            if let (Some(share), Some(map)) = (p.cut_share, band.as_object_mut()) {
+                map.insert("cut_share".to_owned(), json!(finite(share, At::TaxYear(tax_year))?));
+            }
+            Ok(band)
         })
         .collect::<Result<Vec<_>, OpError>>()?;
     let d = &result.diagnostics;
@@ -471,8 +479,8 @@ fn monte_carlo_json(result: &MonteCarloResult, ctx: &Ctx, seed: u64, real: bool)
     }))
 }
 
-/// `monte_carlo`: the share of simulated paths that last to the end of the plan, the net-worth percentiles and what the
-/// failed paths had in common (§7.5, §7.7). The same seed and input give the same result (R6).
+/// `monte_carlo`: the share of simulated paths that last to the end of the plan, the net-worth percentiles, the share of
+/// paths cut in each tax year by the spending rule, and what the failed paths had in common (§7.5, §7.7, §7.9). The same seed and input give the same result (R6).
 pub fn monte_carlo(session: &Session, args: Value, control: Option<&RunControl>) -> Result<Value, OpError> {
     let MonteCarloArgs { household, scenario, real, paths, seed } = parse(args)?;
     check_paths_and_seed(paths, seed)?;
@@ -657,7 +665,7 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
     let real_used = real.unwrap_or_else(|| h.scenarios.iter().find(|s| s.id == first).is_some_and(|s| s.display.real));
     let mut rows: Vec<Value> = Vec::new();
     let mut baseline: Option<Vec<(&'static str, f64)>> = None;
-    let mut warnings: Vec<OpWarning> = figs.warnings.iter().map(OpWarning::from).collect();
+    let mut warnings: Vec<OpWarning> = Words::new(figs.jurisdiction).all(&figs.warnings);
     let mut currency = String::new();
     for (index, id) in scenarios.iter().enumerate() {
         cancelled_before(control)?;
@@ -678,7 +686,8 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
             }
         }
         // The projection carries what preparing the run noted too (R15): each warning says which scenario it is from.
-        warnings.extend(projection.warnings.iter().map(|w: &Warning| tagged(OpWarning::from(w), id)));
+        let words = ctx.words();
+        warnings.extend(projection.warnings.iter().map(|w: &Warning| tagged(words.warning(w), id)));
         let mut values = serde_json::Map::new();
         let mut differences = serde_json::Map::new();
         for (k, v) in &results {

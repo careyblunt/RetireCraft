@@ -11,7 +11,7 @@ use crate::format::{decimal, month_text};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::shell::ShellModel;
-use craft::egui::Ui;
+use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -35,6 +35,9 @@ pub struct TimelineScreen {
     selected: f64,
     /// Whether the entries are shown as a table.
     as_table: bool,
+    /// The timeline's first control, as the last pass drew it: where F6 puts the focus, since the shell draws no tab
+    /// strip over a destination of one view.
+    first: Option<Id>,
 }
 
 /// A point on the axis as its label: the year, or the year with its decimal when a tick falls inside one.
@@ -47,6 +50,8 @@ impl TimelineScreen {
     /// shell then shows.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> bool {
         self.model.refresh(shell);
+        // A timeline with nothing dated has no control.
+        self.first = None;
         let mut shown =
             Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| self.page(ui));
         // The body may run twice in a pass: what the real run asked for is what counts.
@@ -54,6 +59,11 @@ impl TimelineScreen {
             Some(id) => self.events.model.open(shell, &id),
             None => false,
         }
+    }
+
+    /// The timeline's first control, as the last pass drew it: where F6 puts the focus.
+    pub fn first_control(&self) -> Option<Id> {
+        self.first
     }
 
     /// Shows the event editor over the shell's household.
@@ -152,10 +162,14 @@ impl TimelineScreen {
         .shade(Shade::Muted)
         .show(ui);
         let readout = entries.get(index).map(|placed| self.model.entry_text(placed)).unwrap_or_default();
+        let mut first = None;
         Field::new(tr("Entry shown")).show(ui, |ui, _| {
-            Slider::new(Bind::bound(&mut self.selected), 0.0..=top).step(1.0).value_text(readout.clone()).show(ui);
+            let slider =
+                Slider::new(Bind::bound(&mut self.selected), 0.0..=top).step(1.0).value_text(readout.clone()).show(ui);
+            first = Some(slider.response.id);
         });
         Text::new(readout).show(ui);
+        self.first = first;
         let mut open = None;
         if let Some(Placed { mark, .. }) = entries.get(index)
             && let MarkKind::Event(id) = &mark.kind

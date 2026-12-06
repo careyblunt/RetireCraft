@@ -94,26 +94,8 @@ pub struct SavedRow {
     pub written: bool,
 }
 
-/// A warning in an ops result (the `OpWarning` shape).
-#[derive(Clone, Debug, Deserialize)]
-pub struct OpWarningOut {
-    /// The stable code.
-    pub code: String,
-    /// What it says, in English.
-    pub message: String,
-    /// The period it arose in, by its index.
-    #[serde(default)]
-    pub period: Option<usize>,
-    /// The person it concerns.
-    #[serde(default)]
-    pub person: Option<String>,
-    /// The account it concerns.
-    #[serde(default)]
-    pub account: Option<String>,
-    /// Its data.
-    #[serde(default)]
-    pub data: Option<Value>,
-}
+/// A warning in an ops result: the one shape every result gives (docs/07 §9.2).
+pub use retirecraft_ops::warning::OpWarning;
 
 /// `save`.
 #[derive(Clone, Debug, Deserialize)]
@@ -123,9 +105,10 @@ pub struct Saved {
     /// The figures files saved, each written or removed. Only a `save` of everything saves figures.
     #[serde(default)]
     pub figures: Vec<FiguresRef>,
-    /// What went wrong without stopping the save: `household_not_saved`, `figures_not_saved`.
+    /// What went wrong: `household_not_saved` and `figures_not_saved` when something was not saved, and
+    /// `snapshot_not_removed` and `staging_not_swept` when a household was saved but something after it failed.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// One tax year of `list_figures`.

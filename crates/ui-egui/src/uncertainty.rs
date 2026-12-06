@@ -18,7 +18,7 @@ use crate::overview::{self, Gauge};
 use crate::pass;
 use crate::projection::{self, Failure, PROGRESS_REPAINT, figures_and_disclaimer, warning_out};
 use crate::run_guard::CancelOnDrop;
-use crate::shell::results::{OpWarningOut, read};
+use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
@@ -34,7 +34,6 @@ use retirecraft_money::Style;
 use retirecraft_ops::analysis::MONTE_CARLO;
 use retirecraft_ops::project::{
     Args, BandOut, DEFAULT_PATHS, FiguresOut, Method, Named, Output, PeriodOut, RunControl, TaxYear, TextOut,
-    WarningOut,
 };
 use retirecraft_ops::{OpError, Session, households};
 use serde::{Deserialize, Serialize};
@@ -101,9 +100,21 @@ pub struct MonteCarloResultOut {
     /// Whether the bands are in today's money.
     pub real: bool,
     /// Net-worth percentiles, one entry a period.
-    pub bands: Vec<BandOut>,
+    pub bands: Vec<MonteCarloBandOut>,
     /// What the failed paths had in common.
     pub diagnostics: DiagnosticsOut,
+}
+
+/// One tax year of `monte_carlo`'s bands: `project`'s band, and the share of paths cut in it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MonteCarloBandOut {
+    /// The tax year and its net-worth percentiles.
+    #[serde(flatten)]
+    pub band: BandOut,
+    /// The share of all the paths that ran in which the spending rule cut spending this tax year; `None` when no
+    /// rule acts (docs/07 §7.9).
+    #[serde(default)]
+    pub cut_share: Option<f64>,
 }
 
 /// `monte_carlo`.
@@ -121,7 +132,7 @@ pub struct MonteCarloOut {
     pub disclaimer: TextOut,
     /// What preparing the run noted, in the shape every ops result shares.
     #[serde(default)]
-    pub warnings: Vec<OpWarningOut>,
+    pub warnings: Vec<OpWarning>,
 }
 
 /// A run that landed: the single path, for each tax year's ages, and the Monte Carlo result; in the what-if mode, the
@@ -297,7 +308,8 @@ impl UncertaintyModel {
                     window_years: d.early_window_years,
                     retirement: d.retirement.as_ref().map(|y| y.label.clone()),
                 };
-                (gauge, r.bands.as_slice(), mc.currency.clone(), r.real, Some(depletion))
+                let bands: Vec<BandOut> = r.bands.iter().map(|b| b.band.clone()).collect();
+                (gauge, bands, mc.currency.clone(), r.real, Some(depletion))
             }
             None => {
                 let mc = output.monte_carlo.as_ref()?;
@@ -308,11 +320,11 @@ impl UncertaintyModel {
                     cut_share: mc.cut_share,
                     spending_rule: mc.spending_rule,
                 };
-                (gauge, mc.bands.as_slice(), output.currency.clone(), output.real, None)
+                (gauge, mc.bands.clone(), output.currency.clone(), output.real, None)
             }
         };
         let retirement = depletion.as_ref().and_then(|d| d.retirement.clone());
-        let spread = spread_rows(output, bands, retirement.as_deref());
+        let spread = spread_rows(output, &bands, retirement.as_deref());
         Some(UncertaintyModel { what_if: landed.what_if, gauge, currency, real, depletion, spread })
     }
 }
@@ -537,7 +549,7 @@ impl UncertaintyScreen {
     }
 
     /// The warnings of the last run that landed, each by its tax year, for the shell's store (C8).
-    pub fn warnings(&self) -> Vec<WarningOut> {
+    pub fn warnings(&self) -> Vec<OpWarning> {
         let Some(landed) = &self.landed else { return Vec::new() };
         match &landed.monte_carlo {
             Some(mc) => mc.warnings.iter().cloned().map(|w| warning_out(w, &landed.output.periods)).collect(),

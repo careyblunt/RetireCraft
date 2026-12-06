@@ -137,7 +137,7 @@ impl DrawnModel {
             .collect();
         let mut set_aside: BTreeMap<usize, Vec<String>> = BTreeMap::new();
         for warning in run.warnings().iter().filter(|w| CONVERSION_SET_ASIDE.contains(&w.code.as_str())) {
-            let at = warning.data.get("conversion").and_then(serde_json::Value::as_u64);
+            let at = warning.data.as_ref().and_then(|d| d.get("conversion")).and_then(serde_json::Value::as_u64);
             let number = at.and_then(|i| usize::try_from(i).ok()).map_or(0, |i| i + 1);
             let codes = set_aside.entry(number).or_default();
             if !codes.contains(&warning.code) {

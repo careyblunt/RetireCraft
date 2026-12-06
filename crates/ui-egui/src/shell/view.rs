@@ -7,8 +7,9 @@
 //! shell unbinds it ([`key_overrides`]) and moves the focus itself, with `focus::request`, to the first control of the
 //! next region that has one.
 
+use super::commands::ShellCommand;
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
-use super::screens::{Destination, View};
+use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::screens::accounts_view::AccountsScreen;
@@ -23,28 +24,36 @@ use crate::screens::spending_view::SpendingScreen;
 use crate::screens::timeline_view::TimelineScreen;
 use crate::screens::withdrawals_view::WithdrawalsScreen;
 use crate::sentences::{self, Said};
-use craft::egui::{Context, Id, Key, Modifiers, Rect, Ui};
+use craft::behavior::IconId;
+use craft::egui::{ColorImage, Context, Id, Key, Modifiers, Rect, Ui, vec2};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
 use craft::theme::TypeRole;
+use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::ui::bars::StatusProgress;
-use craft::ui::buttons::{Button, ToggleButton};
-use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _};
+use craft::ui::buttons::{Button, ButtonChord, ControlPlace, ToggleButton};
+use craft::ui::contract::{
+    Bind, Entry, Gap, LeastWidth, Pad, PadEdges, Props as _, RowAlign, Scroll, Show as _, ShowContainer as _, Sizing,
+};
 use craft::ui::dialog::UnsavedChangesDialog;
-use craft::ui::display::{Shade, Text};
+use craft::ui::display::{Picture, PictureSize, Shade, Text};
+use craft::ui::fonts::FontRef;
+use craft::ui::layout::measure_slot;
 use craft::ui::layout_components::{Row, Stack};
+use craft::ui::list::ThumbSize;
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
+use craft::ui::primitives::{DocRun, HAlign};
 use craft::ui::runtime::access::{Politeness, announce};
-use craft::ui::runtime::commands::{CommandSet as _, NavCommand};
-use craft::ui::runtime::env::{Env, WindowKey};
+use craft::ui::runtime::commands::{self, CommandSet as _, Fired, NavCommand};
+use craft::ui::runtime::env::{Env, Label, WindowKey, with_env};
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
-use craft::ui::style::StyleCx;
+use craft::ui::style::{DataColor, StyleCx};
 use retirecraft_ops::sample;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -386,32 +395,47 @@ impl Shell {
         self.intents.extend(drawn.intents);
     }
 
-    /// The left rail: the household menu, then the eight destinations (§11.1). Without a household open, only the
-    /// household menu works, and the destinations say so by being disabled.
+    /// The left rail (§11.1): the brand banner, then Households and the destinations under their group headings, which
+    /// scroll when the window is short, and Preferences at the foot. The rows are craft-ui's side-menu rows: flat, each
+    /// with its icon, the open one on a band. Without a household open only Households works, and the rest say so by
+    /// being disabled.
     fn rail(&mut self, ui: &mut Ui) {
         let model = &self.model;
         let (view, open) = (model.view(), model.household().is_some());
-        let mut shown = Stack::new().pad(Pad::Control).gap(Gap::Tight).show(ui, |ui, _| {
-            let mut drawn = Drawn::default();
-            let households = Button::new(tr("Households"))
-                .description(tr("Opens Start, where a household is opened or a sample tried."))
-                .selected(view == View::Start)
-                .show(ui);
-            drawn.first = Some(households.response.id);
-            if households.clicks > 0 {
-                drawn.intents.push(Intent::Show(View::Start));
-            }
-            for destination in Destination::ALL {
-                let on = view.destination() == Some(destination);
-                let entry = ToggleButton::new(destination.title(), Bind::given(on)).enabled(open).show(ui);
-                if entry.clicks > 0 {
-                    drawn.intents.push(Intent::Show(destination.first()));
-                }
-            }
-            drawn
+        // The slot grows as wide as its content and offers its whole height without giving it, so the rail is shown in
+        // a rect of its own, as craft-ui's pages place their side menus: as wide as its rows take, at least the side
+        // menu's width, and the slot's height, which it fills, so its footer stands at the foot.
+        let room = ui.available_rect_before_wrap();
+        let rows = measure_slot(ui, room.width(), |ui| {
+            Stack::new().pad(Pad::Control).show(ui, |ui, _| {
+                banner(ui);
+                rail_rows(ui, view, open);
+                preferences_row(ui, view, open);
+            });
         });
+        let width = rows.x.max(LeastWidth::SideMenu.points(&Env::of(ui).tokens)).min(room.width());
+        let rect = Rect::from_min_size(room.min, vec2(width, room.height()));
+        let mut shown = Stack::new()
+            .fill()
+            .pad(Pad::Control)
+            .gap(Gap::Tight)
+            .scroll(Scroll::vertical())
+            .header(|ui, _| banner(ui))
+            .footer(|ui, _| preferences_row(ui, view, open))
+            .show_at_taking_room(ui, rect, |ui, _| rail_rows(ui, view, open));
         if let Some(drawn) = shown.settle(|_, drawn| std::mem::take(drawn)) {
             self.drawn(Region::Rail, drawn);
+        }
+    }
+
+    /// Carries out the shell's commands that fired since the last frame, by their chord, their control or the automation
+    /// interface: the window hands them over from the frame's output.
+    pub fn run(&mut self, fired: &[Fired]) {
+        for fired in fired {
+            match ShellCommand::from_ref(&fired.command) {
+                Some(ShellCommand::Preferences) => self.intents.push(Intent::OpenPreferences),
+                None => {}
+            }
         }
     }
 
@@ -613,10 +637,13 @@ impl Shell {
                 if timeline.show(ui, model) {
                     drawn.intents.push(Intent::Show(View::Events));
                 }
+                // With no tab above it, F6 puts the focus on the screen's own first control.
+                drawn.first = drawn.first.or(timeline.first_control());
             }
             View::Events => {
                 let Shell { model, timeline, .. } = self;
                 timeline.show_events(ui, model);
+                drawn.first = drawn.first.or(timeline.events.first_control());
             }
             View::Income => {
                 let Shell { model, income, .. } = self;
@@ -812,6 +839,122 @@ impl Shell {
             self.drawn(Region::StatusBar, drawn);
         }
     }
+}
+
+/// The rail's rows above its foot: Households, then each group's heading and destinations (§11.1). `view` is the view
+/// shown; without a household `open`, only Households is enabled.
+fn rail_rows(ui: &mut Ui, view: View, open: bool) -> Drawn {
+    side_menu(ui, |ui| {
+        let mut drawn = Drawn::default();
+        let households = rail_row(Button::new(tr("Households")), HOUSEHOLDS_ICON, view == View::Start, true)
+            .description(tr("Opens Start, where a household is opened or a sample tried."))
+            .show(ui);
+        drawn.first = Some(households.response.id);
+        if households.clicks > 0 {
+            drawn.intents.push(Intent::Show(View::Start));
+        }
+        for group in Group::ALL {
+            // Set in as far as the rows' names, which a side-menu row pads by `space.pad.roomy`.
+            Stack::new().pad(Pad::Roomy).pad_edges(PadEdges::Inline).show(ui, |ui, _| {
+                outline::group_heading(ui, group.title());
+            });
+            for destination in group.destinations().iter().copied() {
+                let on = view.destination() == Some(destination);
+                let row = rail_row(Button::new(destination.title()), destination.icon(), on, open).show(ui);
+                if row.clicks > 0 {
+                    drawn.intents.push(Intent::Show(destination.first()));
+                }
+            }
+        }
+        drawn
+    })
+}
+
+/// The rail's foot: Preferences, a command, so its chord, this row and automation run the same thing (rule 14). The
+/// row shows the chord; its activation reaches the shell through [`Shell::run`].
+fn preferences_row(ui: &mut Ui, view: View, open: bool) {
+    side_menu(ui, |ui| {
+        let on = view.destination() == Some(Destination::Preferences);
+        let label = Destination::Preferences.title();
+        // Room for the name and the chord together, also where a measuring pass leaves the chord out, so the rail is
+        // made wide enough for both rather than dropping the chord.
+        let room = match commands::resolve(ui.ctx(), ShellCommand::Preferences).chord_text.as_deref() {
+            Some(chord) => format!("{label} {chord}"),
+            None => label.to_owned(),
+        };
+        rail_row(Button::new(label), Destination::Preferences.icon(), on, open)
+            .room_for(room)
+            .command(ShellCommand::Preferences)
+            .chord(ButtonChord::Trailing)
+            .show(ui);
+    });
+}
+
+/// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. It is decoration and
+/// the app's name, so it is one label, "RetireCraft", and no tab stop.
+fn banner(ui: &mut Ui) {
+    Row::new().gap(Gap::Tight).pad(Pad::Control).show(ui, |ui, _| {
+        // The icon is decoration: the name beside it says what it shows.
+        Picture::new(Label::Empty, ICON_KEY, &app_icon).extent(PictureSize::Thumb(ThumbSize::Small)).show(ui);
+        let env = Env::of(ui);
+        let style = StyleCx::of_env(ui.ctx(), &env);
+        let tokens = &env.tokens;
+        let face = tokens.typography.title;
+        let run = |text: &str, colour| {
+            DocRun::new(text.to_owned(), FontRef::proportional(), face.size, DataColor::new(style.color(colour).egui()))
+                .bold()
+        };
+        // The name is a name, not a translation; the catalogue may still write it another way, which then shows whole
+        // in ink.
+        let name = tr("RetireCraft");
+        let spans = match name.split_once("Craft") {
+            Some((retire, "")) => vec![run(retire, tokens.color.text.normal), run("Craft", tokens.color.accent.text)],
+            _ => vec![run(name, tokens.color.text.normal)],
+        };
+        Text::spans(&spans).show(ui);
+    });
+}
+
+/// The key the app icon's texture is stored under.
+const ICON_KEY: u64 = 0x5245_5449_5245;
+
+/// The app icon's side in pixels: room for the banner's picture on a display at twice the density.
+const ICON_PIXELS: u32 = 128;
+
+/// The app icon as the banner shows it, made once: its texture is kept under [`ICON_KEY`].
+fn app_icon() -> ColorImage {
+    match retirecraft_icon::render(ICON_PIXELS) {
+        Ok(image) => {
+            let side = [image.width() as usize, image.height() as usize];
+            ColorImage::from_rgba_unmultiplied(side, image.as_raw())
+        }
+        // The artwork is built in; should it not decode, the banner shows the name alone.
+        Err(_) => ColorImage::default(),
+    }
+}
+
+/// Runs `body` with craft-ui's side-menu look for its buttons (`ControlPlace::SideMenu`): flat rows with their icon, the
+/// open one on a band.
+fn side_menu<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
+    with_env(
+        ui,
+        |overrides| {
+            overrides.values.set(ControlPlace::SideMenu);
+        },
+        body,
+    )
+}
+
+/// A row of the rail: `button` with `icon`, full width, its name at the reading start, `selected` while its screen is
+/// open and `enabled` as given.
+fn rail_row(button: Button<'static>, icon: IconId, selected: bool, enabled: bool) -> Button<'static> {
+    button
+        .icon(icon)
+        .variant(Variant::GHOST)
+        .sizing(Sizing::FillWidth)
+        .align(HAlign::Start)
+        .selected(selected)
+        .enabled(enabled)
 }
 
 /// The widest of `texts` set as a button's label is in `ui`: the text a button whose words change keeps room for.

@@ -10,11 +10,11 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, households};
 use retirecraft_store::Store;
 use retirecraft_ui::screens::data::{
-    Boundary, EffectData, EventData, EventEndData, EventScope, FieldSet, Growth, Kinds, PropertyUse, SpendingClass,
-    StreamDirection, Who,
+    Boundary, EffectData, EventData, EventEdge, EventEndData, EventScope, FieldSet, Growth, Kinds, PropertyUse,
+    SpendingClass, StreamDirection, Who,
 };
 use retirecraft_ui::screens::events::{EffectDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect};
-use retirecraft_ui::screens::events_view::{Anchors, EditorState, event_fields};
+use retirecraft_ui::screens::events_view::{Anchors, EditorState, EventsScreen, event_fields};
 use retirecraft_ui::screens::home_debts::RepaymentKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
@@ -674,4 +674,196 @@ fn the_new_event_form_beside_an_event_names_its_fields_apart() {
     assert!(window.by_label("Rises").is_some(), "the event's one effect is shown beside it");
     assert_eq!(duplicate_names(&window), Vec::<String>::new(), "no two controls share a name");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+}
+
+/// An event as stored, by `id` and `name`, starting at `start`, for a year, with no effects.
+fn plain_event(id: &str, name: &str, start: Value) -> Value {
+    json!({
+        "id": id, "name": name, "category": "Work", "about": null, "start": start,
+        "end": { "For": { "months": 12 } }, "effects": [], "note": "",
+    })
+}
+
+/// The start of the event `id`, as a stored point.
+fn after_start_of(id: &str) -> Value {
+    json!({ "Event": { "id": id, "edge": "Start", "offset_months": 0 } })
+}
+
+/// The England sample, open, with two shared events: "Long trip" from 2030, and "Move abroad" from the trip's start. The
+/// scenario it opens on switches the trip off and has an event of its own, "Own plan", from the move's start, or, with
+/// `stray`, from the trip's start, as a file can hold it: the core refuses to set such a date.
+fn with_anchors(stray: bool) -> Got<(tempfile::TempDir, ShellModel)> {
+    let mut household = crate::accounts::uk_household()?;
+    let shared = json!([
+        plain_event("trip", "Long trip", json!({ "Date": { "year": 2030, "month": 1 } })),
+        plain_event("move", "Move abroad", after_start_of("trip")),
+    ]);
+    household.as_object_mut().ok_or("a household")?.insert("events".to_owned(), shared);
+    let scenario = household.pointer_mut("/scenarios/0").ok_or("a scenario")?;
+    scenario["event_overrides"] = json!({ "trip": { "enabled": false } });
+    let own_start = after_start_of(if stray { "trip" } else { "move" });
+    scenario["events"] = json!([plain_event("own", "Own plan", own_start)]);
+    let first = scenario["id"].as_str().ok_or("a scenario")?.to_owned();
+    let dir = tempfile::tempdir()?;
+    Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    shell.apply(Intent::Open(retirecraft_ui::shell::Source::Stored(UK.to_owned())));
+    if shell.scenario() != Some(first.as_str()) {
+        return Err(format!("the household opens on {first}: {:?}", shell.scenario()).into());
+    }
+    Ok((dir, shell))
+}
+
+/// The ids among `events`.
+fn ids(events: &[(String, String)]) -> Vec<String> {
+    events.iter().map(|(id, _)| id.clone()).collect()
+}
+
+/// The start the event shown has: in this scenario, with `over`, else as it is stored.
+fn start_shown(model: &EventsModel, over: bool) -> Option<Boundary> {
+    if over {
+        return model.selected_row().and_then(|r| r.over.as_ref()).and_then(|o| o.start.clone());
+    }
+    model.editable().map(|e| e.start.clone())
+}
+
+/// Sets the start of the event shown to the start of the event `id`, through the editor: in this scenario, with `over`,
+/// else for the event itself. Whether the core took it.
+fn start_after(model: &mut EventsModel, shell: &mut ShellModel, id: &str, over: bool) -> Got<bool> {
+    let start = Boundary::Event { id: id.to_owned(), edge: EventEdge::Start, offset_months: 0 };
+    if over {
+        let mut changed = model.selected_row().and_then(|r| r.over.clone()).unwrap_or_default();
+        changed.start = Some(start.clone());
+        model.apply(shell, EventsIntent::SetOverride(changed));
+    } else {
+        let mut changed = model.editable().cloned().ok_or("the event is shown")?;
+        changed.start = start.clone();
+        model.apply(shell, EventsIntent::Update(changed));
+    }
+    model.refresh(shell);
+    let taken = model.problem().is_none();
+    if taken && start_shown(model, over) != Some(start) {
+        return Err(format!("{id} was taken but not kept: {:?}", start_shown(model, over)).into());
+    }
+    Ok(taken)
+}
+
+#[test]
+fn a_scenario_event_and_its_change_to_a_shared_one_follow_only_events_on_in_it_and_each_is_taken() -> Got<()> {
+    let (_dir, mut shell) = with_anchors(false)?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    let offered = ids(&Anchors::of(&model).events);
+    assert!(offered.contains(&"move".to_owned()) && offered.contains(&"own".to_owned()), "{offered:?}");
+    let refused: Vec<String> = ids(&Anchors::of(&model).shared_events)
+        .into_iter()
+        .chain(["own".to_owned()])
+        .filter(|id| !offered.contains(id))
+        .collect();
+    assert_eq!(refused, ["trip"], "the event the scenario switches off is not offered");
+    for (key, over) in [
+        (EventKey { scope: EventScope::Scenario, id: "own".to_owned() }, false),
+        (EventKey { scope: EventScope::Household, id: "move".to_owned() }, true),
+    ] {
+        model.apply(&mut shell, EventsIntent::Select(key.clone()));
+        for id in &offered {
+            assert!(start_after(&mut model, &mut shell, id, over)?, "{key:?} from {id}: {:?}", model.problem());
+        }
+        for id in &refused {
+            assert!(!start_after(&mut model, &mut shell, id, over)?, "{key:?} from {id} is refused by the core too");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_event_follows_only_shared_events_and_each_is_taken() -> Got<()> {
+    let (_dir, mut shell) = with_anchors(false)?;
+    let mut model = EventsModel::default();
+    model.refresh(&mut shell);
+    model.apply(&mut shell, EventsIntent::Select(EventKey { scope: EventScope::Household, id: "move".to_owned() }));
+    let household = model.reading().map(|r| r.household.clone()).ok_or("the household is read")?;
+    let anchors = Anchors::of(&model);
+    let offered = ids(&anchors.for_shared(&household, Some("move")).events);
+    let fresh = ids(&anchors.for_shared(&household, None).events);
+    assert_eq!(offered, fresh, "a new shared event is offered the same");
+    assert!(offered.contains(&"trip".to_owned()), "a shared event another scenario has is offered: {offered:?}");
+    assert!(!offered.contains(&"own".to_owned()), "the scenario's own is not: {offered:?}");
+    for id in &offered {
+        assert!(start_after(&mut model, &mut shell, id, false)?, "from {id}: {:?}", model.problem());
+    }
+    assert!(!start_after(&mut model, &mut shell, "own", false)?, "the core refuses the scenario's own event");
+    Ok(())
+}
+
+/// The names of the entries the choice named `name` offers, as a keyboard reaches them: Tab to it, Enter opens it, its
+/// keys step through every row, since the open list draws only those in view, and Escape closes it unchanged.
+fn offered_by(window: &mut Fixture, name: &str) -> Got<Vec<String>> {
+    let reached = tab_to(window, name);
+    if focused_name(window) != name {
+        return Err(format!("Tab reaches {name}: {reached:?}").into());
+    }
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    window.key(Key::Home, Modifiers::NONE).idle(2);
+    let mut options: Vec<String> = Vec::new();
+    for _ in 0..40 {
+        let tree = window.tree();
+        let before = options.len();
+        for key in tree.with_role(Role::Node(AccessRole::ListBoxOption)) {
+            let option = tree.name_of(key).unwrap_or_default().to_owned();
+            if !options.contains(&option) {
+                options.push(option);
+            }
+        }
+        if options.len() == before && before > 0 {
+            break;
+        }
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(1);
+    }
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    if options.is_empty() {
+        return Err(format!("Enter opens {name}").into());
+    }
+    Ok(options)
+}
+
+/// The value the choice named `name` shows.
+fn value_shown(window: &Fixture, name: &str) -> Got<String> {
+    let choice = window.by_label(name).ok_or(format!("{name} is drawn"))?;
+    Ok(window.tree().value_of(choice.node).unwrap_or_default().to_owned())
+}
+
+/// The event editor over `shell`, showing the event `id` as the scenario has it.
+fn editor_on(mut shell: ShellModel, id: &str) -> Got<Fixture> {
+    let mut screen = EventsScreen::default();
+    if !screen.model.open(&mut shell, id) {
+        return Err(format!("{id} opens").into());
+    }
+    Ok(crate::uk::measured_window(shell, move |ui, shell| screen.show(ui, shell)))
+}
+
+#[test]
+fn the_editor_offers_a_shared_event_shared_events_and_its_change_here_the_events_on_here() -> Got<()> {
+    let (_dir, shell) = with_anchors(false)?;
+    let mut window = editor_on(shell, "move")?;
+    let shared = offered_by(&mut window, "Starts: event")?;
+    assert!(shared.contains(&"Long trip".to_owned()), "a shared event is offered: {shared:?}");
+    assert!(!shared.contains(&"Own plan".to_owned()), "the scenario's own is not: {shared:?}");
+    let here = offered_by(&mut window, "Starts in this scenario: event")?;
+    assert!(here.contains(&"Own plan".to_owned()), "in this scenario, its own event is offered: {here:?}");
+    Ok(())
+}
+
+#[test]
+fn a_start_set_to_an_event_switched_off_here_is_named_and_said_and_kept() -> Got<()> {
+    let (_dir, shell) = with_anchors(true)?;
+    let mut window = editor_on(shell, "own")?;
+    assert_eq!(value_shown(&window, "Starts: event")?, "Long trip", "the event is named");
+    let said =
+        |window: &Fixture| window.texts().iter().any(|t| t.text.starts_with("Long trip is not among the events"));
+    assert!(said(&window), "and a line says it can't be worked out from it");
+    window.idle(4);
+    assert_eq!(value_shown(&window, "Starts: event")?, "Long trip", "nothing rewrites it");
+    Ok(())
 }

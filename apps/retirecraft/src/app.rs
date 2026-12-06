@@ -14,7 +14,7 @@ use craft::settings::{LoadReport, SaveStatus, SettingsError, SettingsStore, Shar
 use craft::theme::ModeChoice;
 use craft::ui::runtime::commands::CommandInput;
 use craft::ui::runtime::env::RootEnv;
-use craft::ui::runtime::frame::FrameInput;
+use craft::ui::runtime::frame::{FrameInput, FrameOutput};
 use craft::ui::shell::app::{AppSpec, ShellApp};
 use craft::ui::shell::embed::CloseDecision;
 use retirecraft_ops::Session;
@@ -215,6 +215,11 @@ impl ShellApp for App {
             _ => {}
         }
         tick.next_deadline
+    }
+
+    fn output(&mut self, output: FrameOutput) {
+        // The shell's commands, by chord, by their control or by automation (AGENTS.md rule 14).
+        self.shell.run(&output.fired);
     }
 
     fn close_requested(&mut self) -> CloseDecision {

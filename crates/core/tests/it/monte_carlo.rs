@@ -7,8 +7,9 @@ use std::sync::atomic::Ordering;
 use retirecraft_core::Character;
 use retirecraft_core::model::assumptions::StrategyRates;
 use retirecraft_core::model::event::{Effect, Event, EventCategory};
+use retirecraft_core::model::plan::Plan;
 use retirecraft_core::model::stream::{StreamBoundary, StreamDirection};
-use retirecraft_core::monte_carlo::{Cancelled, MAX_PATHS, RunControl, monte_carlo};
+use retirecraft_core::monte_carlo::{Cancelled, MAX_PATHS, MonteCarloResult, RunControl, monte_carlo};
 use retirecraft_core::returns::{FixedReturns, ReturnModel};
 use retirecraft_core::sim::simulate;
 use retirecraft_core::spending::{GuardrailMeasure, Restore, SpendingRule};
@@ -146,6 +147,67 @@ fn the_share_of_successful_paths_with_a_cut_is_reported_beside_the_success_rate(
     assert_eq!(calm.succeeded_with_cut, 0);
     assert_eq!(calm.cut_share, Some(0.0));
     assert_eq!(calm.periods_cut, None);
+}
+
+/// The long plan with a guardrail that cuts on some paths and not others, some of which fail.
+fn long_plan_with_a_guardrail() -> Plan {
+    let mut plan = long_plan();
+    plan.spending_rule = SpendingRule::Guardrail {
+        measure: GuardrailMeasure::PlannedPath,
+        trigger: 0.85,
+        release: 1.0,
+        cut: 0.5,
+        restore: Restore::InSteps(0.5),
+    };
+    plan
+}
+
+#[test]
+fn each_period_s_share_of_paths_cut_counts_every_path_cut_in_it() {
+    // #216: the share is of all the paths that ran, failed ones too, and a period has a share
+    // above zero exactly when some path was cut in it.
+    let plan = long_plan_with_a_guardrail();
+    let run = prepared(&plan);
+    let returns = stochastic(&plan, 99);
+    let n = 200;
+    let result = monte_carlo(&run, &returns, n, None).expect("runs");
+    let paths: Vec<_> = (0..u64::from(n)).map(|path| simulate(&run, &returns, path)).collect();
+    assert!(
+        paths.iter().any(|p| p.depleted_period().is_some() && p.ever_cut()),
+        "a failed path was cut, so counting only the successful ones would show"
+    );
+    let mut some_cut = false;
+    for band in &result.percentiles {
+        let share = band.cut_share.expect("a rule that acts gives every period a share");
+        assert!((0.0..=1.0).contains(&share), "period {}: {share}", band.period);
+        let cut = paths.iter().filter(|p| p.periods[band.period].spending_cut > 0.0).count();
+        assert!(close(share * f64::from(n), cut as f64), "period {}: {share} of {n} paths, {cut} cut", band.period);
+        assert_eq!(share > 0.0, cut > 0, "period {}", band.period);
+        some_cut |= cut > 0;
+    }
+    assert!(some_cut, "the rule cut in some period");
+    assert!(result.percentiles.iter().any(|b| b.cut_share == Some(0.0)), "and not in every one");
+
+    let again = monte_carlo(&run, &returns, n, None).expect("runs");
+    let shares = |r: &MonteCarloResult| r.percentiles.iter().map(|b| b.cut_share).collect::<Vec<_>>();
+    assert_eq!(shares(&result), shares(&again), "the same seed gives the same shares (R6)");
+}
+
+#[test]
+fn with_no_rule_that_acts_no_period_has_a_share_of_paths_cut() {
+    let none = monte_carlo(&prepared(&long_plan()), &stochastic(&long_plan(), 99), 50, None).expect("runs");
+    assert!(none.percentiles.iter().all(|b| b.cut_share.is_none()), "no rule");
+    let json = serde_json::to_value(&none.percentiles[0]).expect("serialises");
+    assert!(json.get("cut_share").is_none(), "and none is written: {json}");
+
+    // A rule the core sets aside (its release on the wrong side of its trigger) does not act, so
+    // no share of zero is reported as its verdict.
+    let mut plan = long_plan_with_a_guardrail();
+    if let SpendingRule::Guardrail { release, .. } = &mut plan.spending_rule {
+        *release = 0.5;
+    }
+    let aside = monte_carlo(&prepared(&plan), &stochastic(&plan, 99), 50, None).expect("runs");
+    assert!(aside.percentiles.iter().all(|b| b.cut_share.is_none()), "a rule set aside");
 }
 
 #[test]

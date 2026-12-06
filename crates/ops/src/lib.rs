@@ -128,7 +128,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: analysis::MONTE_CARLO,
-        description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year, and what the failed paths had in common. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year (each with `cut_share`, the share of all paths in which the scenario's spending rule cut spending that tax year, present only when a rule acts), and what the failed paths had in common. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::monte_carlo_schema,
         run: analysis::monte_carlo,
     },
@@ -414,6 +414,12 @@ pub const OPERATIONS: &[Op] = &[
         description: "List the conversions a pack allows, from one account kind to another. With `pack` (and an optional `tax_year`) it needs no household and gives the pack's defaults; with the optional `household` and `scenario` it gives that scenario's own list.",
         schema: pack_lists::of_pack_schema,
         run: pack_lists::list_conversion_pairs,
+    },
+    Op {
+        name: pack_lists::LIST_WARNING_TEXTS,
+        description: "List the English text of every warning the core and a pack can raise: for each, its code, the data values it is for (`when`), the English with a `{name}` for each argument, and how each argument is written. Each warning's `message` is this English with its arguments filled in; a code with no text has a message that says so.",
+        schema: pack_lists::warning_texts_schema,
+        run: pack_lists::list_warning_texts,
     },
     Op {
         name: scenarios::SET_SPENDING_RULE,

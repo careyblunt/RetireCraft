@@ -228,8 +228,11 @@ pub struct Anchors {
     pub milestones: Vec<((String, String), String)>,
     /// The debts.
     pub debts: Vec<(String, String)>,
-    /// The events.
+    /// The events a point can follow: for a scenario's own event, or its change to a shared one, those on in the
+    /// scenario; for a shared event, the shared events ([`Anchors::for_shared`]). The core refuses any other (#337).
     pub events: Vec<(String, String)>,
+    /// The shared events, as stored, by id and name: those a shared event can follow.
+    pub shared_events: Vec<(String, String)>,
     /// The events known to have no end, so that nothing can be dated from their end.
     pub open_events: Vec<String>,
     /// The accounts, with their roles.
@@ -290,14 +293,15 @@ impl Anchors {
                 )
             })
             .collect();
-        let mut events: BTreeMap<String, String> = BTreeMap::new();
-        for event in model.shared() {
-            events.insert(event.id.clone(), event.name.clone());
+        // A shared event the scenario switches off is left out of its plan, so nothing there can follow it (#337). A
+        // detached copy takes its id, and the plan holds the copy; were an id twice among those on, the first is
+        // kept, as the core keeps it.
+        for row in model.rows().iter().filter(|r| r.enabled) {
+            if !anchors.events.iter().any(|(id, _)| *id == row.event.id) {
+                anchors.events.push((row.event.id.clone(), row.event.name.clone()));
+            }
         }
-        for row in model.rows() {
-            events.insert(row.event.id.clone(), row.event.name.clone());
-        }
-        anchors.events = events.into_iter().collect();
+        anchors.shared_events = model.shared().iter().map(|e| (e.id.clone(), e.name.clone())).collect();
         anchors.names = names;
         anchors
     }
@@ -332,6 +336,7 @@ impl Anchors {
             milestones,
             debts: h.liabilities.iter().map(|d| (d.id.clone(), d.name.clone())).collect(),
             events: Vec::new(),
+            shared_events: Vec::new(),
             open_events: Vec::new(),
             accounts: h.accounts.iter().map(|a| (a.id.clone(), a.name.clone(), a.role())).collect(),
             streams: Vec::new(),
@@ -346,7 +351,8 @@ impl Anchors {
 
 impl Anchors {
     /// What a shared event, `event` (none for one not added yet), can name: as these, but with only the streams in every
-    /// scenario that doesn't switch the event off, since the core needs a stream it scales in each of them.
+    /// scenario that doesn't switch the event off, since the core needs a stream it scales in each of them, and only
+    /// the shared events to follow, since another scenario has none of this one's own.
     #[must_use]
     pub fn for_shared(&self, household: &HouseholdData, event: Option<&str>) -> Anchors {
         /// The part of a scenario's override of a shared event that switches it off.
@@ -373,7 +379,7 @@ impl Anchors {
             }
             None => Vec::new(),
         };
-        Anchors { streams, shared_streams: true, ..self.clone() }
+        Anchors { streams, shared_streams: true, events: self.shared_events.clone(), ..self.clone() }
     }
 }
 
@@ -514,9 +520,25 @@ pub fn point_field(
             }
         }
         Some(PointKind::Event) => {
-            let events = optional(tr("Choose an event"), anchors.events.iter().cloned());
+            let mut events = optional(tr("Choose an event"), anchors.events.iter().cloned());
+            // An event already set that this point can no longer follow is still shown, by name, and kept until
+            // another is picked; a line says the point can't be worked out from it.
+            let stray = next.event.clone().filter(|id| !anchors.events.iter().any(|(offered, _)| offered == id));
+            if let Some(id) = &stray {
+                let name = anchors.names.events.get(id).cloned().unwrap_or_else(|| id.clone());
+                events.push(Entry::new(Some(id.clone()), name));
+            }
             if let Some(event) = choice(ui, &sub(tr("event")), next.event.clone(), &events) {
                 next.event = event;
+            }
+            if let Some(id) = stray.filter(|id| next.event.as_ref() == Some(id)) {
+                let name = anchors.names.events.get(&id).cloned().unwrap_or(id);
+                Text::new(trf(
+                    "{event} is not among the events this point can follow here, so it can't be worked out from it. Choose another.",
+                    &[("event", &name)],
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
             }
             let edges = vec![Entry::new(EventEdge::Start, tr("Its start")), Entry::new(EventEdge::End, tr("Its end"))];
             if let Some(edge) = choice(ui, &sub(tr("from")), next.edge, &edges) {
@@ -1889,6 +1911,9 @@ pub struct EventsScreen {
     adding: Option<EventScope>,
     /// Where the focus goes back to once the next pass has drawn.
     focus_back: Option<Back>,
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus, since the shell draws no tab
+    /// strip over a destination of one view.
+    first: Option<Id>,
 }
 
 /// The control the focus goes back to when a question or a form closes (C9).
@@ -1919,6 +1944,8 @@ struct Drawn {
     remove_button: Option<Id>,
     /// The first field of the new event form.
     first_field: Option<Id>,
+    /// The first control of the screen: the first event of the list.
+    first: Option<Id>,
     /// What the event's fields drew.
     event: EventOut,
 }
@@ -1946,6 +1973,11 @@ fn status(row: &EventRow) -> &'static str {
 
 impl EventsScreen {
     /// Shows the event editor over the shell's household and carries out what the user asked in it.
+    /// The screen's first control, as the last pass drew it: where F6 puts the focus.
+    pub fn first_control(&self) -> Option<Id> {
+        self.first
+    }
+
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         self.model.refresh(shell);
         self.state.sync(self.model.revision());
@@ -1956,6 +1988,8 @@ impl EventsScreen {
             out
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // With no event listed, the first control is an add button, or the new event form's first field.
+        self.first = drawn.first.or(drawn.add_shared).or(drawn.first_field);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to an add button when the event it was on is gone. A form opened last pass: the focus goes to its
         // first field, since the add buttons are no longer drawn (C9). A measuring run leaves it for the real run, which
@@ -2121,12 +2155,11 @@ impl EventsScreen {
             );
             let key = EventKey::of(row);
             let on = model.selected() == Some(&key);
-            if ToggleButton::new(label, Bind::given(on))
+            let shown = ToggleButton::new(label, Bind::given(on))
                 .description(tr("Shows this event's dates and effects, and lets you change them."))
-                .show(ui)
-                .clicks
-                > 0
-            {
+                .show(ui);
+            out.first = out.first.or(Some(shown.edit.response.id));
+            if shown.clicks > 0 {
                 out.intents.push(EventsIntent::Select(key));
             }
         }
@@ -2192,6 +2225,9 @@ impl EventsScreen {
         let scenario = self.model.scenario_name();
         let people = self.model.reading().map(|r| people_names(&r.household)).unwrap_or_default();
         let shared = row.scope == EventScope::Household;
+        // A shared event follows shared events only; its change in this scenario, like a scenario's own event, follows
+        // the events on in the scenario (#337).
+        let in_scenario = anchors;
         let anchors = &match self.model.reading().filter(|_| shared) {
             Some(reading) => anchors.for_shared(&reading.household, Some(&event.id)),
             None => anchors.clone(),
@@ -2227,7 +2263,7 @@ impl EventsScreen {
             .show(ui);
         }
         if shared {
-            self.override_section(ui, &row, &event, anchors, &prefix, out);
+            self.override_section(ui, &row, &event, in_scenario, &prefix, out);
         }
         let remove = Button::new(tr("Remove the event…"))
             .description(tr("Shows what removing it would change, and asks before anything is removed."))
