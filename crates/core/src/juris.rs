@@ -16,6 +16,7 @@ use crate::issue::{Issue, Warning};
 use crate::model::account::Role;
 use crate::model::ids::{AccountId, EntitlementId, KindId, MilestoneCode, PersonId, PropertyId, RegionId, TargetId};
 use crate::model::plan::Plan;
+use crate::model::policy::AnnuityEvent;
 use crate::model::price_level::PriceLevel;
 use crate::model::stream::CashFlowStream;
 use crate::pack_data::{PackData, PackEffects, PackState};
@@ -524,11 +525,16 @@ pub trait Rules: Send + Sync {
     ) -> Result<IncomeParts, Issue>;
     /// Kinds whose money may buy an annuity; empty for none (§7.11).
     fn annuity_sources(&self) -> &[KindId];
-    /// How an annuity purchase comes out of an account (§7.11).
+    /// How an annuity purchase comes out of an account (§7.11). `annuity` is the event being priced
+    /// (the entry in `Plan::annuities`) and `when` the month it is bought, resolved by the core; the
+    /// income starts the month after. `amount` is the sum resolved for this purchase, not
+    /// `annuity.amount` (#129).
     fn annuity_purchase(
         &self,
         ctx: &PeriodCtx,
         from: &AccountView,
+        annuity: &AnnuityEvent,
+        when: YearMonth,
         amount: f64,
         tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue>;

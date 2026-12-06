@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use retirecraft_core::model::account::Role;
+use retirecraft_core::model::policy::AnnuityEvent;
 use retirecraft_core::model::stream::CashFlowStream;
 use retirecraft_core::{
     Access, AccountId, AccountView, AnnuityFunding, Character, ContributionRequest, ContributionResult, ConversionSpec,
@@ -254,6 +255,8 @@ impl Rules for FlatRules {
         &self,
         _ctx: &PeriodCtx,
         _from: &AccountView,
+        _annuity: &AnnuityEvent,
+        _when: YearMonth,
         _amount: f64,
         _tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {

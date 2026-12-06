@@ -408,7 +408,7 @@ mod resolved {
             let r = rules_buying_from(json!({}), Escalation::Inflation, dc).unwrap();
             let mut state = r.initial_state();
             let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
-            buy(r.as_ref(), &mut state, &pot, 100_000.0, true).unwrap();
+            buy(r.as_ref(), &mut state, &pot, Escalation::Inflation, 100_000.0, true).unwrap();
             assert_eq!(uk(&state).unwrap().mpaa_triggered.contains_key("a"), triggers, "{fall}");
         }
     }

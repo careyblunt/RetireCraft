@@ -916,11 +916,13 @@ impl Rules for LedgerRules {
         &self,
         ctx: &PeriodCtx,
         from: &AccountView,
+        annuity: &AnnuityEvent,
+        when: YearMonth,
         amount: f64,
         tax_free_first: bool,
     ) -> Result<AnnuityFunding, Issue> {
         let Some((premium, cash)) = self.knobs.annuity else {
-            return self.inner.annuity_purchase(ctx, from, amount, tax_free_first);
+            return self.inner.annuity_purchase(ctx, from, annuity, when, amount, tax_free_first);
         };
         Ok(AnnuityFunding {
             premium: amount * premium,

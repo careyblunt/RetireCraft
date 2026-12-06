@@ -1583,12 +1583,6 @@ impl IncomeScreen {
         ))
         .show(ui);
         self.purchase_outcome(ui);
-        Notice::new(
-            Tone::Info,
-            tr("The pack is not yet told which annuity is being bought, so a rule that depends on the annuity bought is decided from the pension's settings and its other purchases; the income itself rises as set here. The projection's warnings say when this applies.")
-                .to_owned(),
-        )
-        .show(ui);
         Self::remove_button(ui, tr("Remove the annuity purchase…"), Item::Annuity(index), out);
     }
 }

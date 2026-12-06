@@ -957,13 +957,14 @@ fn annuities(run: &PreparedRun, co: &Coord, acc: &mut Acc, st: &mut PathState) {
         if amount <= 0.0 {
             continue;
         }
-        let funding = match run.rules.annuity_purchase(&co.ctx(&st.state), &source.view(), amount, a.tax_free_first) {
-            Ok(f) => f,
-            Err(issue) => {
-                push_warning(&mut st.warnings, issue_warning("annuity_refused", Some(p.index), &issue));
-                continue;
-            }
-        };
+        let funding =
+            match run.rules.annuity_purchase(&co.ctx(&st.state), &source.view(), a, *when, amount, a.tax_free_first) {
+                Ok(f) => f,
+                Err(issue) => {
+                    push_warning(&mut st.warnings, issue_warning("annuity_refused", Some(p.index), &issue));
+                    continue;
+                }
+            };
         // A pack value that is not a number refuses the purchase, as `solve.non_finite` refuses a
         // trial, rather than reach a clamp (R19).
         if !funding.premium.is_finite() || !funding.tax_free_cash.is_finite() {
