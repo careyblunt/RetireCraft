@@ -21,6 +21,8 @@ all-packs = []
 # The shell's unsaved-changes question names its answers through craft-quit, and its key overrides through craft-keymap.
 craft = { workspace = true, features = ["ui", "quit", "keymap"] }
 retirecraft-charts = { workspace = true }
+# The app icon the rail's banner shows (docs/07 §11.1).
+retirecraft-icon = { workspace = true }
 retirecraft-money = { workspace = true }
 # With the flat test pack, whose sample Start offers until the US and UK samples exist.
 retirecraft-ops = { workspace = true, features = ["flat"] }

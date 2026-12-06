@@ -17,7 +17,7 @@ use craft::egui::accesskit::Role;
 use craft::egui::{Response, Ui};
 use craft::theme::TypeRole;
 use craft::ui::contract::Show as _;
-use craft::ui::display::Text;
+use craft::ui::display::{Shade, Text};
 use craft::ui::runtime::env::Label;
 
 /// The outline level of the screen's title, which the shell draws.
@@ -59,6 +59,14 @@ pub fn subheading_at(ui: &mut Ui, text: impl Into<Label>, level: usize) -> Respo
     shown(ui, text, TypeRole::BodyStrong, level)
 }
 
+/// A heading over a group of the rail's entries (docs/07 §11.1): section caption type, muted, outline level 2, beside the
+/// screen's sections rather than over them. Like every heading here it is no tab stop: Tab goes from entry to entry.
+pub fn group_heading(ui: &mut Ui, text: impl Into<Label>) -> Response {
+    let response = Text::new(text).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
+    as_heading(ui, &response, SECTION_LEVEL);
+    response
+}
+
 /// The shell's title of the screen: title type, outline level 1.
 pub fn screen_title(ui: &mut Ui, text: impl Into<Label>) -> Response {
     shown(ui, text, TypeRole::Title, SCREEN_LEVEL)
@@ -66,6 +74,12 @@ pub fn screen_title(ui: &mut Ui, text: impl Into<Label>) -> Response {
 
 fn shown(ui: &mut Ui, text: impl Into<Label>, role: TypeRole, level: usize) -> Response {
     let response = Text::new(text).role(role).show(ui);
+    as_heading(ui, &response, level);
+    response
+}
+
+/// Gives the node of the text `response` drew the Heading role at outline `level`.
+fn as_heading(ui: &Ui, response: &Response, level: usize) {
     // Only the node the text wrote in this run: a container's measuring run writes none, and a node made here would
     // sit at the window's root, out of reading order.
     if ui.ctx().has_accesskit_node(response.id) {
@@ -75,5 +89,4 @@ fn shown(ui: &mut Ui, text: impl Into<Label>, role: TypeRole, level: usize) -> R
             node.set_level(level.saturating_sub(1));
         });
     }
-    response
 }

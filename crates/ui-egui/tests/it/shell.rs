@@ -18,9 +18,10 @@ use retirecraft_ui::screens::spending_run::Settings as SpendingSettings;
 use retirecraft_ui::sentences::Context;
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Balances, FiguresList, Replayed, Saved, Scenarios, SessionStatus, read};
+use retirecraft_ui::shell::screens::Group as RailGroup;
 use retirecraft_ui::shell::warnings::{Group, ShellWarning, WarningStore};
 use retirecraft_ui::shell::{
-    Committed, Destination, Intent, OpenAnswer, Shell, ShellModel, Source, View, key_overrides,
+    Committed, Destination, Intent, OpenAnswer, Region, Shell, ShellModel, Source, View, key_overrides,
 };
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -630,8 +631,131 @@ fn a_destination_of_one_view_has_no_tab_and_f6_still_reaches_its_first_control()
         // rail's last.
         window.key(Key::Tab, Modifiers::SHIFT).idle(2);
         let before = focused_name(&window);
-        assert_eq!(before, Destination::Figures.title(), "{destination:?}: F6 went to the first stop: {reached:?}");
+        assert_eq!(before, Destination::Preferences.title(), "{destination:?}: F6 went to the first stop: {reached:?}");
     }
+}
+
+/// The rail's headings and buttons in reading order, each with its node: what a screen reader reads down the rail.
+fn rail_nodes(fixture: &Fixture) -> Vec<(String, craft::ui::testing::access::NodeKey)> {
+    let tree = fixture.tree();
+    let rail = tree.keys().into_iter().find(|k| tree.name_of(*k) == Some(Region::Rail.title()));
+    let mut found = Vec::new();
+    let mut pending: Vec<_> = rail.into_iter().collect();
+    while let Some(key) = pending.pop() {
+        let role = tree.role_of(key);
+        if role == Some(Role::Node(AccessRole::Heading)) || role == Some(Role::Node(AccessRole::Button)) {
+            found.push((tree.name_of(key).unwrap_or_default().to_owned(), key));
+        }
+        pending.extend(tree.children_of(key).into_iter().rev());
+    }
+    found
+}
+
+/// Hands the shell the commands that fired, as the window does with each frame's output.
+fn run_fired(window: &mut Fixture, shell: &RefCell<Shell>) {
+    let fired = take_output(window.ctx()).fired;
+    shell.borrow_mut().run(&fired);
+    window.idle(3);
+}
+
+#[test]
+fn the_rail_reads_down_as_a_plan_is_built_with_headings_that_tab_passes_and_preferences_at_the_foot() {
+    let (mut window, _shell) = window(View::Overview);
+    let nodes = rail_nodes(&window);
+    let tree = window.tree();
+    let at = |name: &str| nodes.iter().position(|(n, _)| n == name);
+    let top = |name: &str| {
+        nodes.iter().find(|(n, _)| n == name).and_then(|(_, k)| tree.bounds_of(*k)).map(|r| r.top()).unwrap_or(f32::NAN)
+    };
+    // Each group's heading is a heading, and its entries follow it, before the next group's heading, down the screen.
+    let mut groups = Vec::new();
+    for group in RailGroup::ALL {
+        let heading = nodes.iter().find(|(n, _)| n == group.title()).map(|(_, k)| *k);
+        assert_eq!(
+            heading.and_then(|k| tree.role_of(k)),
+            Some(Role::Node(AccessRole::Heading)),
+            "{group:?}: {nodes:?}"
+        );
+        groups.push((at(group.title()), group.destinations().iter().map(|d| at(d.title())).collect::<Vec<_>>()));
+    }
+    for (at, (heading, rows)) in groups.iter().enumerate() {
+        let next = groups.get(at + 1).and_then(|(h, _)| *h).unwrap_or(usize::MAX);
+        assert!(rows.iter().all(|row| row.is_some_and(|row| Some(row) > *heading && row < next)), "{nodes:?}");
+    }
+    // What the plan needs comes first, then what confirms the situation, then the plan and its results (#332).
+    let rows = |destinations: &[Destination]| destinations.iter().map(|d| top(d.title())).collect::<Vec<f32>>();
+    let details = rows(&[Destination::Income, Destination::Accounts, Destination::Spending, Destination::Events]);
+    let check = rows(&[Destination::Timeline, Destination::CashFlow]);
+    let plan = rows(&[Destination::Scenarios, Destination::Overview]);
+    let below = |above: &[f32], under: &[f32]| above.iter().all(|a| under.iter().all(|u| a < u));
+    assert!(below(&details, &check) && below(&check, &plan), "details {details:?}, check {check:?}, plan {plan:?}");
+    // Households heads the rail; Preferences stands at its foot, apart from the groups: further below Results than
+    // a row is high.
+    assert_eq!(at(tr("Households")), Some(0), "{nodes:?}");
+    assert_eq!(at(Destination::Preferences.title()), Some(nodes.len() - 1), "{nodes:?}");
+    let results = nodes.iter().find(|(n, _)| n == Destination::Overview.title()).and_then(|(_, k)| tree.bounds_of(*k));
+    let preferences =
+        nodes.iter().find(|(n, _)| n == Destination::Preferences.title()).and_then(|(_, k)| tree.bounds_of(*k));
+    let apart = results.zip(preferences).map(|(r, p)| p.top() - r.bottom() > r.height());
+    assert_eq!(apart, Some(true), "Results {results:?}, Preferences {preferences:?}");
+    // The open screen's entry says it is selected, and only it.
+    let selected: Vec<&str> = nodes
+        .iter()
+        .filter(|(_, k)| {
+            tree.selected_of(*k) == Some(true) || tree.toggled_of(*k) == Some(craft::behavior::Mixed::Same(true))
+        })
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert_eq!(selected, [Destination::Overview.title()]);
+    // Tab goes from entry to entry, down the rail, and never stops on a heading.
+    let entries: Vec<&str> = nodes
+        .iter()
+        .filter(|(_, k)| tree.role_of(*k) == Some(Role::Node(AccessRole::Button)))
+        .map(|(n, _)| n.as_str())
+        .collect();
+    window.key(Key::F6, Modifiers::NONE).idle(2);
+    let mut reached = vec![focused_name(&window)];
+    while reached.len() < entries.len() {
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+        reached.push(focused_name(&window));
+    }
+    assert_eq!(reached, entries, "Tab down the rail");
+}
+
+#[test]
+fn preferences_opens_on_settings_with_figures_its_second_tab_by_its_chord_and_by_its_row() {
+    let (mut window, shell) = window(View::Overview);
+    // Ctrl+, (Cmd+, on macOS) is the command's chord, which the row shows.
+    window.key(Key::Comma, Modifiers::COMMAND).idle(2);
+    run_fired(&mut window, &shell);
+    assert_eq!(shell.borrow().model.view(), View::Settings, "the chord opens Preferences on Settings");
+    let tabs = (window.by_label(View::Settings.title()), window.by_label(View::Figures.title()));
+    let order = match tabs {
+        (Some(settings), Some(figures)) => Some(settings.rect.left() < figures.rect.left()),
+        _ => None,
+    };
+    assert_eq!(order, Some(true), "Settings is the first tab and Figures the second");
+    let row = rail_nodes(&window).into_iter().find(|(n, _)| n == Destination::Preferences.title());
+    assert!(row.is_some_and(|(_, k)| window.tree().shortcut_of(k).is_some()), "the row names its chord");
+    // The row runs the same command.
+    shell.borrow_mut().model.apply(Intent::Show(View::Overview));
+    window.idle(3);
+    let row = window.by_label(Destination::Preferences.title());
+    assert!(row.is_some());
+    if let Some(row) = row {
+        window.click(&row).idle(2);
+    }
+    run_fired(&mut window, &shell);
+    assert_eq!(shell.borrow().model.view(), View::Settings, "the row opens Preferences on Settings");
+}
+
+#[test]
+fn preferences_with_no_household_open_says_one_is_needed_and_stays_on_start() {
+    set_lang(craft::i18n::Lang::EN);
+    let mut model = ShellModel::new(Session::without_store);
+    model.apply(Intent::OpenPreferences);
+    assert_eq!(model.view(), View::Start);
+    assert_eq!(model.take_toasts().len(), 1, "the chord, pressed with no household, says why nothing opened");
 }
 
 #[test]
