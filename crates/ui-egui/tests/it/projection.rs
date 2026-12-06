@@ -424,6 +424,108 @@ fn a_hosted_screen_s_emptied_choice_shows_no_old_value_once_the_run_lands() {
     assert!(value.as_deref().is_some_and(|v| !v.contains("35")), "the field shows no old rate: {value:?}");
 }
 
+/// A hosted screen on the sample, drawn in a window, with the session it reads.
+fn hosted_window() -> (Session, Fixture, Rc<RefCell<ProjectionScreen>>) {
+    set_lang(craft::i18n::Lang::EN);
+    let session = Session::without_store();
+    if let Ok(household) = sample::household() {
+        let _ = session.hold(household);
+    }
+    let mut hosted = ProjectionScreen::hosted(session.clone(), sample::ID, sample::SCENARIO, None);
+    hosted.set_paths(QUICK_PATHS);
+    hosted.wait();
+    let screen = Rc::new(RefCell::new(hosted));
+    let shown = screen.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.window(vec2(1000.0, 1400.0)).idle(4);
+    (session, window, screen)
+}
+
+/// What the shell does once the household changed: the screen runs again, and the run lands. Bounded: the run is a
+/// few paths.
+fn rerun_landed(window: &mut Fixture, screen: &Rc<RefCell<ProjectionScreen>>) {
+    screen.borrow_mut().rerun(None);
+    screen.borrow_mut().wait();
+    window.idle(3);
+}
+
+/// The rate the field shows for a pack rate, as a whole percent ("20" for 0.2).
+fn percent(rate: Option<serde_json::Value>) -> String {
+    rate.and_then(|r| r.as_f64()).map(|r| (r * 100.0).round().to_string()).unwrap_or_default()
+}
+
+/// After Undo and Redo the rate field shows the value in force, not the one typed before: the field was filled from
+/// the result before the Undo, and must be filled again from the run after it (#340, AGENTS 15).
+#[test]
+fn a_hosted_screen_s_field_shows_the_value_in_force_after_undo_and_redo() {
+    let (session, mut window, screen) = hosted_window();
+    let before = rate(&screen);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("35").key(Key::Enter, Modifiers::NONE).idle(2);
+    for (name, args) in screen.borrow_mut().take_commits() {
+        let done = retirecraft_ops::call(&session, name, args);
+        assert!(done.is_ok(), "the session takes the command: {done:?}");
+    }
+    rerun_landed(&mut window, &screen);
+    assert_eq!(rate(&screen), Some(json!(0.35)));
+    assert!(rate_shown(&window).is_some_and(|v| v.contains("35")), "{:?}", rate_shown(&window));
+
+    let undone = retirecraft_ops::call(&session, retirecraft_ops::history::UNDO, serde_json::Value::Null);
+    assert!(undone.is_ok(), "the session undoes it: {undone:?}");
+    rerun_landed(&mut window, &screen);
+    assert_eq!(rate(&screen), before, "the run after Undo has the rate before");
+    let value = rate_shown(&window);
+    assert!(
+        value.as_deref().is_some_and(|v| v.contains(&percent(before.clone())) && !v.contains("35")),
+        "the field shows the rate in force after Undo: {value:?}"
+    );
+
+    let redone = retirecraft_ops::call(&session, retirecraft_ops::history::REDO, serde_json::Value::Null);
+    assert!(redone.is_ok(), "the session redoes it: {redone:?}");
+    rerun_landed(&mut window, &screen);
+    let value = rate_shown(&window);
+    assert!(
+        value.as_deref().is_some_and(|v| v.contains("35")),
+        "the field shows the rate in force after Redo: {value:?}"
+    );
+}
+
+/// A value typed and not yet committed is kept when a run it did not start lands: one the shell starts for a change
+/// made elsewhere does not take it away.
+#[test]
+fn a_value_still_being_typed_is_kept_when_a_rerun_lands() {
+    let (_session, mut window, screen) = hosted_window();
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("42");
+    rerun_landed(&mut window, &screen);
+    assert!(screen.borrow_mut().take_commits().is_empty(), "nothing was committed");
+    let value = rate_shown(&window);
+    assert!(value.as_deref().is_some_and(|v| v.contains("42")), "the value being typed is kept: {value:?}");
+}
+
+/// Why a typed rate was refused stays beside the field when a later run lands, until it is typed in again (C9, #327):
+/// the field, filled again from the run, shows the value in force, and the reason with it (#340).
+#[test]
+fn a_refused_value_s_reason_stays_when_a_later_run_lands() {
+    let (_session, mut window, screen) = hosted_window();
+    let before = rate(&screen);
+    let Some(field) = window.by_label("Flat tax rate") else { panic!("the form has the pack's rate field") };
+    window.click(&field);
+    window.key(Key::A, Modifiers::COMMAND).type_text("150").key(Key::Enter, Modifiers::NONE).idle(2);
+    assert!(screen.borrow_mut().take_commits().is_empty(), "the refused value is not committed");
+    let refused = |window: &Fixture| window.texts().iter().any(|t| t.text.contains("outside what Flat tax rate takes"));
+    assert!(refused(&window), "the field says why beside it");
+    rerun_landed(&mut window, &screen);
+    assert!(refused(&window), "and still says it once a later run lands");
+    let value = rate_shown(&window);
+    assert!(
+        value.as_deref().is_some_and(|v| v.contains(&percent(before.clone())) && !v.contains("150")),
+        "the field shows the rate in force: {value:?}"
+    );
+}
+
 /// The rules of the pack's own check, `holds` in `crates/juris-uk/src/data.rs`, which the form must match or the pack
 /// refuses what the form sends (`field_not_applicable`): a missing field or one of another type holds for no comparison,
 /// `ne` included, and numbers compare as numbers (#219, #262). The UI reaches no pack directly (R1), so the cases are
