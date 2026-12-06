@@ -10,8 +10,9 @@ use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::flat;
 use crate::format::{decimal, month_text};
 use crate::i18n::{tr, trf, trn};
-use crate::outline;
+use crate::panel::Panel;
 use crate::shell::ShellModel;
+use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -89,7 +90,12 @@ impl TimelineScreen {
             "Timeline of {scenario}, from {start} to {last}, the last month of the plan",
             &[("scenario", &scenario), ("start", &month_text(start)), ("last", &month_text(last))],
         );
-        outline::heading(ui, heading.clone());
+        Panel::new(heading.clone()).show(ui, |ui| self.chart(ui, start, &heading)).flatten()
+    }
+
+    /// What the timeline's panel holds under its title: the lanes' key, the chart or its table, the readout and the
+    /// button that opens the event shown; the id of the event to open, when one was asked for.
+    fn chart(&mut self, ui: &mut Ui, start: Month, heading: &str) -> Option<String> {
         Text::new(tr(
             "Each person and dependant has a lane, with their age now; the household's lane holds what is about no one in particular. A bar lasts a span; a point is one month.",
         ))
@@ -143,7 +149,7 @@ impl TimelineScreen {
         let count = trn(u64::try_from(entries.len()).unwrap_or(u64::MAX), "{n} entry", "{n} entries");
         let name = trf(
             "{heading}: {count}. {lanes}.",
-            &[("heading", &heading), ("count", &count), ("lanes", &lanes_text.join("; "))],
+            &[("heading", heading), ("count", &count), ("lanes", &lanes_text.join("; "))],
         );
         let top = entries.len().saturating_sub(1) as f64;
         self.selected = self.selected.clamp(0.0, top);
@@ -212,7 +218,7 @@ impl TimelineScreen {
                     ]
                 })
                 .collect();
-            table(ui, &TableData { label: heading, headers, rows }, &TableOptions::full_height());
+            table(ui, &TableData { label: heading.to_owned(), headers, rows }, &TableOptions::full_height());
         }
         open
     }

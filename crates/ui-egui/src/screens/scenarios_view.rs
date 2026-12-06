@@ -17,7 +17,8 @@ use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
 use crate::format::{basis, integer, money, month_text, percent};
 use crate::i18n::{tr, tr_text, trf};
-use crate::outline;
+use crate::outline::{self, SUBSECTION_LEVEL};
+use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::ShellModel;
@@ -412,27 +413,30 @@ impl ScenariosScreen {
         .shade(Shade::Muted)
         .show(ui);
         let heading = trf("Key results, {basis}", &[("basis", basis(comparison.real))]);
-        compare_table(ui, &heading, tr("Result"), &comparison, &comparison.results);
-        if !comparison.paths {
-            Text::new(tr("Shares of simulated paths are not shown: tick Run simulated paths too to add them."))
-                .shade(Shade::Muted)
-                .show(ui);
-        }
+        compare_table(ui, &heading, tr("Result"), &comparison, &comparison.results, |ui| {
+            if !comparison.paths {
+                Text::new(tr("Shares of simulated paths are not shown: tick Run simulated paths too to add them."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+        });
+        let differing: Vec<&str> =
+            comparison.assumptions.iter().filter(|l| l.differs).map(|l| l.label.as_str()).collect();
+        let differences = if differing.is_empty() {
+            tr("The scenarios make the same assumptions and decisions in every line above.").to_owned()
+        } else {
+            trf("Lines that differ between the scenarios: {lines}.", &[("lines", &differing.join("; "))])
+        };
         compare_table(
             ui,
             tr("Assumptions and decisions"),
             tr("Assumption or decision"),
             &comparison,
             &comparison.assumptions,
+            |ui| {
+                Text::new(differences.clone()).show(ui);
+            },
         );
-        let differing: Vec<&str> =
-            comparison.assumptions.iter().filter(|l| l.differs).map(|l| l.label.as_str()).collect();
-        Text::new(if differing.is_empty() {
-            tr("The scenarios make the same assumptions and decisions in every line above.").to_owned()
-        } else {
-            trf("Lines that differ between the scenarios: {lines}.", &[("lines", &differing.join("; "))])
-        })
-        .show(ui);
         for warning in &comparison.warnings {
             crate::sentences::show(ui, warning);
         }
@@ -535,16 +539,17 @@ impl ScenariosScreen {
     }
 }
 
-/// A comparison's lines as a table: what each line is, its value in each scenario, and whether the values differ, in
-/// words, so a difference is not shown by colour alone (C9).
+/// A comparison's lines as a table in a panel titled `heading` (#347): what each line is, its value in each scenario,
+/// and whether the values differ, in words, so a difference is not shown by colour alone (C9). Under the table, in the
+/// same panel, `after` draws the screen's lines about it.
 fn compare_table(
     ui: &mut Ui,
     heading: &str,
     first: &str,
     comparison: &Comparison,
     lines: &[super::scenarios::CompareLine],
+    mut after: impl FnMut(&mut Ui),
 ) {
-    outline::inner_heading(ui, heading.to_owned());
     let mut headers = vec![first.to_owned()];
     headers.extend(comparison.columns.iter().cloned());
     headers.push(tr("Across the scenarios").to_owned());
@@ -558,5 +563,9 @@ fn compare_table(
         })
         .collect();
     let options = TableOptions { widths: Widths::Fill, ..TableOptions::full_height() };
-    table(ui, &TableData { label: heading.to_owned(), headers, rows }, &options);
+    let data = TableData { label: heading.to_owned(), headers, rows };
+    Panel::at(heading.to_owned(), SUBSECTION_LEVEL).show(ui, |ui| {
+        table(ui, &data, &options);
+        after(ui);
+    });
 }

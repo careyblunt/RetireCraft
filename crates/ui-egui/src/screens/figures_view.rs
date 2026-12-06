@@ -7,6 +7,7 @@ use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
 use crate::i18n::{tr, trf};
 use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
@@ -133,7 +134,6 @@ impl FiguresScreen {
 
     fn figures_table(&self, ui: &mut Ui, year: &str, rows: &[FigureRow]) {
         let heading = trf("Figures in use for {year}", &[("year", year)]);
-        outline::heading(ui, heading.clone());
         let headers = vec![
             tr("Figure").to_owned(),
             tr("Value").to_owned(),
@@ -159,7 +159,8 @@ impl FiguresScreen {
             .collect();
         // The names, values and short columns take their full width; the source and why a figure is locked wrap.
         let options = TableOptions { widths: Widths::Text { wrap: &[3, 5] }, ..TableOptions::full_height() };
-        table(ui, &TableData { label: heading, headers, rows: cells }, &options);
+        let data = TableData { label: heading.clone(), headers, rows: cells };
+        Panel::new(heading).show(ui, |ui| table(ui, &data, &options));
     }
 
     /// The form that changes one figure of the tax year shown: the figure, its value, and its way back to the built-in
@@ -251,13 +252,8 @@ impl FiguresScreen {
 
     fn scheduled(&self, ui: &mut Ui) {
         let heading = tr("Changes of law already made for later years").to_owned();
-        outline::heading(ui, heading.clone());
         let rows: Vec<Vec<String>> =
             self.model.scheduled().into_iter().map(|r| vec![r.label, r.from_text, r.value, r.source]).collect();
-        if rows.is_empty() {
-            Text::new(tr("The pack lists no changes of law for later years.")).shade(Shade::Muted).show(ui);
-            return;
-        }
         let headers = vec![
             tr("Figure").to_owned(),
             tr("From tax year").to_owned(),
@@ -265,17 +261,20 @@ impl FiguresScreen {
             tr("Source").to_owned(),
         ];
         let options = TableOptions { widths: Widths::Text { wrap: &[3] }, ..TableOptions::full_height() };
-        table(ui, &TableData { label: heading, headers, rows }, &options);
+        let data = TableData { label: heading.clone(), headers, rows };
+        Panel::new(heading).show(ui, |ui| {
+            if data.rows.is_empty() {
+                Text::new(tr("The pack lists no changes of law for later years.")).shade(Shade::Muted).show(ui);
+            } else {
+                table(ui, &data, &options);
+            }
+        });
     }
 
     fn sources(&self, ui: &mut Ui, year: &str) {
         let heading = trf("Sources of the figures for {year}", &[("year", year)]);
-        outline::heading(ui, heading.clone());
         let rows: Vec<Vec<String>> = self.model.sources().into_iter().map(|s| vec![s]).collect();
-        table(
-            ui,
-            &TableData { label: heading, headers: vec![tr("Source").to_owned()], rows },
-            &TableOptions::full_height(),
-        );
+        let data = TableData { label: heading.clone(), headers: vec![tr("Source").to_owned()], rows };
+        Panel::new(heading).show(ui, |ui| table(ui, &data, &TableOptions::full_height()));
     }
 }
