@@ -806,8 +806,9 @@ fn of_two_annuities_from_one_pension_only_the_one_that_can_fall_triggers_the_mpa
 fn an_annuity_bought_in_the_last_month_of_a_tax_year_triggers_the_mpaa_from_the_next() {
     // §3.6, §3.7 [S54; S55 item 6]: bought in March 2027, the last month of 2026/27, the annuity
     // that can fall is first paid in April 2027 (docs/07 §7.11 step 3), so the MPAA applies from
-    // 2027/28 and every later year, not from 2026/27. £30,000 of inputs in 2026/27 meets only the
-    // annual allowance of £60,000 (§15.2); the same in 2027/28 is far over £10,000.
+    // 2027/28 and every later year, not from 2026/27: the user is told it started in 2027/28.
+    // £30,000 of inputs in 2026/27 meets only the annual allowance of £60,000 (§15.2); the same in
+    // 2027/28 is far over £10,000.
     let r = rules_buying_level_and_falling().unwrap();
     let mut state = r.initial_state();
     let pot = View::new("dc", "uk.sipp", 100_000.0, json!({}));
@@ -821,8 +822,11 @@ fn an_annuity_bought_in_the_last_month_of_a_tax_year_triggers_the_mpaa_from_the_
     let earned = income(&[(Character::Earnings, 100_000.0)]);
     let end = r.end_period(&ctx(2026, &alive, &state), &[fresh.view()], &earned);
     assert!(!codes(&end.warnings).contains(&"uk.mpaa_exceeded"), "{:?}", codes(&end.warnings));
+    assert!(!codes(&end.warnings).contains(&"uk.mpaa_triggered"), "told in 2026/27: {:?}", codes(&end.warnings));
     let next_year = contribute(r.as_ref(), &mut state, 2027, &fresh, 100_000.0, 30_000.0, 0.0);
     assert!(codes(&next_year.warnings).contains(&"uk.mpaa_exceeded"));
+    let next_end = r.end_period(&ctx(2027, &alive, &state), &[fresh.view()], &earned);
+    assert!(codes(&next_end.warnings).contains(&"uk.mpaa_triggered"), "{:?}", codes(&next_end.warnings));
 }
 
 #[test]
