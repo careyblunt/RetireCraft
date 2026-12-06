@@ -19,6 +19,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::cascade::{self, Change, Target};
+use crate::describe;
 use crate::edit::{add, added, parse, remove_or_preview, replace};
 use crate::error::OpError;
 use crate::project::RunControl;
@@ -167,8 +168,18 @@ pub fn list_scenarios(session: &Session, args: Value, _: Option<&RunControl>) ->
 pub fn create_scenario(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let PutScenario { household, scenario } = parse(args)?;
     let id = scenario.id.clone();
-    let edited =
-        session.edit(CREATE_SCENARIO, &household, |h| add(&mut h.scenarios, scenario, |s| &s.id, "scenario"))?;
+    let edited = session.edit(CREATE_SCENARIO, &household, |h| {
+        // A cited source must be the pack's own default, exactly (§11.8, #401).
+        let found = describe::check_cited(
+            &h.jurisdiction.pack,
+            &scenario.assumptions,
+            &format!("scenarios[{}]", h.scenarios.len()),
+        );
+        if !found.is_empty() {
+            return Err(OpError::Invalid(found));
+        }
+        add(&mut h.scenarios, scenario, |s| &s.id, "scenario")
+    })?;
     Ok(added(&id, edited.warnings))
 }
 
@@ -273,6 +284,17 @@ fn set<T: serde::de::DeserializeOwned>(
     key: &str,
     apply: impl FnOnce(&mut Scenario, T),
 ) -> Result<Value, OpError> {
+    set_in(session, op, args, key, |_, s, v| apply(s, v))
+}
+
+/// As [`set`], for a change that needs the household's pack id.
+fn set_in<T: serde::de::DeserializeOwned>(
+    session: &Session,
+    op: &'static str,
+    args: Value,
+    key: &str,
+    apply: impl FnOnce(&str, &mut Scenario, T),
+) -> Result<Value, OpError> {
     let Value::Object(mut map) = args else {
         return Err(OpError::BadArgs("the arguments must be an object".to_owned()));
     };
@@ -284,17 +306,20 @@ fn set<T: serde::de::DeserializeOwned>(
         return Err(OpError::BadArgs(format!("unknown field `{extra}`")));
     }
     let edited = session.edit(op, &household, |h| {
-        apply(scenario_mut(h, &scenario)?, value);
+        let pack = h.jurisdiction.pack.clone();
+        apply(&pack, scenario_mut(h, &scenario)?, value);
         Ok(())
     })?;
     Ok(added(&scenario, edited.warnings))
 }
 
 /// `set_assumptions`. The sources are worked out, not taken (§11.8, #401): a value that changed becomes `Entered`, or
-/// `NotEntered` when it was taken away, and one that did not change keeps its source.
+/// `NotEntered` when it was taken away, and one that did not change keeps its source. A value that changed to exactly
+/// the pack's cited default takes back the pack's `Cited` source ([`describe::recite`]).
 pub fn set_assumptions(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    set(session, SET_ASSUMPTIONS, args, "assumptions", |s, mut v: Assumptions| {
+    set_in(session, SET_ASSUMPTIONS, args, "assumptions", |pack, s, mut v: Assumptions| {
         v.restamp_from(&s.assumptions);
+        describe::recite(pack, &s.assumptions, &mut v);
         s.assumptions = v;
     })
 }

@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::issue::{Issue, Warning};
+use crate::model::assumptions::{Assumption, PerTier};
 use crate::pack_data::PackData;
 use crate::time::{Date, YearMonth};
 
@@ -161,6 +162,64 @@ pub struct FigureInfo {
     pub editable: bool,
 }
 
+/// The source of a pack's cited default (§11.8, #401): the pack's id for it, as its rules document
+/// lists it, the document's title, and the figures year the default belongs to.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultSource {
+    /// The pack's id for the source.
+    pub id: &'static str,
+    /// The source's title, as the pack's rules document names it.
+    pub title: &'static str,
+    /// The figures year the default belongs to.
+    pub figures_year: i32,
+}
+
+/// One of a pack's cited default assumptions (§11.8, #401): a value and where it comes from.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct CitedDefault {
+    /// The value, as the assumption holds it: a yearly rate as a fraction, or the one correlation of
+    /// every pair of tiers.
+    pub value: f64,
+    /// Where it comes from.
+    pub source: DefaultSource,
+}
+
+/// A pack's cited default assumptions for one figures year (§11.8, #401). `None` where the pack has
+/// no default, and the assumption starts not entered.
+#[derive(Serialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct DefaultAssumptions {
+    /// Yearly inflation.
+    pub inflation: Option<CitedDefault>,
+    /// Each tier's mean yearly return.
+    pub returns: PerTier<Option<CitedDefault>>,
+    /// Each tier's volatility.
+    pub volatility: PerTier<Option<CitedDefault>>,
+    /// One correlation for every pair of tiers.
+    pub correlation: Option<CitedDefault>,
+}
+
+impl DefaultAssumptions {
+    /// The default for `assumption`, if the pack has one.
+    pub fn get(&self, assumption: Assumption) -> Option<&CitedDefault> {
+        match assumption {
+            Assumption::Inflation => self.inflation.as_ref(),
+            Assumption::Return(t) => self.returns.get(t).as_ref(),
+            Assumption::Volatility(t) => self.volatility.get(t).as_ref(),
+            Assumption::Correlation => self.correlation.as_ref(),
+        }
+    }
+}
+
+/// A pack's cited default life expectancy age for a person (§11.8, #401): the whole age the plan
+/// runs to, and where it comes from.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LifeExpectancyDefault {
+    /// The age.
+    pub age: u8,
+    /// Where it comes from.
+    pub source: DefaultSource,
+}
+
 /// What a run uses: every known year, the scheduled changes, and the user's overrides already
 /// applied (§6.4).
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -201,6 +260,20 @@ pub trait FiguresSource: Send + Sync {
     /// does not describe.
     fn figure_info(&self, id: &str) -> Option<FigureInfo> {
         let _ = id;
+        None
+    }
+    /// The pack's cited default assumptions for a new plan, for the built-in figures year
+    /// `figures_year` (§11.8, #401). They are figures data: they change only with the year's
+    /// `revision` (R4). None, the default, for a pack or a year that has none.
+    fn default_assumptions(&self, figures_year: i32) -> DefaultAssumptions {
+        let _ = figures_year;
+        DefaultAssumptions::default()
+    }
+    /// The pack's cited default life expectancy age for a person born in `birth_year`, for the
+    /// built-in figures year `figures_year` (§11.8, #401). `None`, the default, where the pack has
+    /// no default for that person.
+    fn life_expectancy(&self, figures_year: i32, birth_year: i32) -> Option<LifeExpectancyDefault> {
+        let _ = (figures_year, birth_year);
         None
     }
 }

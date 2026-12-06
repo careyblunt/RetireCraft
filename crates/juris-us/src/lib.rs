@@ -528,6 +528,11 @@ impl Jurisdiction for UsPack {
         &self.regions
     }
 
+    /// US dollars.
+    fn currency(&self) -> &'static str {
+        "USD"
+    }
+
     fn fiscal_year(&self) -> FiscalYear {
         FISCAL_YEAR
     }

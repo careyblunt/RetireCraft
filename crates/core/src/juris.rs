@@ -408,6 +408,9 @@ pub trait Jurisdiction: Send + Sync {
     fn id(&self) -> &'static str;
     /// Its regions; empty if it has none.
     fn regions(&self) -> &[RegionSpec];
+    /// The ISO 4217 code of the pack's own currency, which a new household starts in (§11.8,
+    /// #401).
+    fn currency(&self) -> &'static str;
     /// When its fiscal year starts.
     fn fiscal_year(&self) -> FiscalYear;
     /// The label of the tax year starting in `start_year`.

@@ -1,0 +1,171 @@
+//! The UK pack's cited defaults for a new plan (docs/07 §11.8, #401): the default assumptions of
+//! `docs/rules/uk.md` §21 and the life expectancy default of §22. They are figures data, like the
+//! rest of the built-in year (R4): they change only through the yearly figures procedure, and a
+//! built-in year's only by raising its `revision`. Each figure comes from the cited publication,
+//! never from whoever wrote the code (R21). They are starting values the user can change, not
+//! advice (R17).
+//!
+//! The life expectancy table is Office for National Statistics data. Contains public sector
+//! information licensed under the Open Government Licence v3.0 (uk.md §22.6, R24).
+
+use retirecraft_core::model::assumptions::PerTier;
+use retirecraft_core::{CitedDefault, DefaultAssumptions, DefaultSource, LifeExpectancyDefault};
+
+/// The figures year the default assumptions belong to (uk.md §21.6).
+pub const ASSUMPTIONS_YEAR: i32 = 2026;
+
+/// The calendar year of the life table's column, which is the figures year it serves (uk.md
+/// §22.7).
+pub const LIFE_TABLE_YEAR: i32 = 2026;
+
+/// Inflation's source: the Bank of England's 2% CPI target in the Chancellor's remit (uk.md §21.3,
+/// §21.6 decision 2) [S150].
+const S150: DefaultSource = DefaultSource {
+    id: "S150",
+    title: "HM Treasury, Remit for the Monetary Policy Committee, Budget 2026: the Bank of England's 2% CPI inflation target",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+
+/// The moderate tier's source: the FCA's intermediate projection rate (uk.md §21.3, §21.6 decision
+/// 1) [S143].
+const S143: DefaultSource = DefaultSource {
+    id: "S143",
+    title: "FCA Handbook, COBS 13 Annex 2 2.3R: the intermediate projection rate",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+
+/// The life table's source (uk.md §22.2, §22.7) [S154].
+const S154: DefaultSource = DefaultSource {
+    id: "S154",
+    title: "ONS, Expectation of life, principal projection, UK, 2024-based: males and females cohort ex",
+    figures_year: LIFE_TABLE_YEAR,
+};
+
+/// The default assumptions of uk.md §21.3: inflation 2.0% and the moderate tier's return 5%. Every
+/// other tier's return, all volatility and the correlation have no default (§21.5, §21.6).
+pub fn default_assumptions(figures_year: i32) -> DefaultAssumptions {
+    if figures_year != ASSUMPTIONS_YEAR {
+        return DefaultAssumptions::default();
+    }
+    DefaultAssumptions {
+        inflation: Some(CitedDefault { value: 0.02, source: S150 }),
+        returns: PerTier { moderate: Some(CitedDefault { value: 0.05, source: S143 }), ..PerTier::default() },
+        volatility: PerTier::default(),
+        correlation: None,
+    }
+}
+
+/// eₓ, the average further years of life at exact age x, for males and females, as published in
+/// S154's "males cohort ex" and "females cohort ex" tabs, column 2026, ages 18 to 100 (uk.md §22.2,
+/// §22.7 decision 4): `(x, male eₓ, female eₓ)`. Contains public sector information licensed under
+/// the Open Government Licence v3.0.
+pub const COHORT_EX_2026: [(u8, f64, f64); 83] = [
+    (18, 67.79, 71.25),
+    (19, 66.71, 70.17),
+    (20, 65.64, 69.09),
+    (21, 64.57, 68.01),
+    (22, 63.49, 66.93),
+    (23, 62.42, 65.85),
+    (24, 61.35, 64.77),
+    (25, 60.28, 63.69),
+    (26, 59.21, 62.61),
+    (27, 58.14, 61.54),
+    (28, 57.08, 60.47),
+    (29, 56.01, 59.40),
+    (30, 54.94, 58.33),
+    (31, 53.87, 57.25),
+    (32, 52.80, 56.18),
+    (33, 51.73, 55.11),
+    (34, 50.65, 54.03),
+    (35, 49.58, 52.97),
+    (36, 48.52, 51.90),
+    (37, 47.46, 50.84),
+    (38, 46.40, 49.77),
+    (39, 45.34, 48.71),
+    (40, 44.29, 47.65),
+    (41, 43.25, 46.60),
+    (42, 42.20, 45.54),
+    (43, 41.15, 44.50),
+    (44, 40.11, 43.46),
+    (45, 39.09, 42.43),
+    (46, 38.06, 41.40),
+    (47, 37.04, 40.37),
+    (48, 36.02, 39.35),
+    (49, 35.00, 38.33),
+    (50, 33.98, 37.31),
+    (51, 32.98, 36.31),
+    (52, 31.98, 35.30),
+    (53, 31.00, 34.31),
+    (54, 30.03, 33.32),
+    (55, 29.08, 32.33),
+    (56, 28.15, 31.36),
+    (57, 27.22, 30.39),
+    (58, 26.30, 29.43),
+    (59, 25.39, 28.48),
+    (60, 24.50, 27.53),
+    (61, 23.62, 26.58),
+    (62, 22.75, 25.64),
+    (63, 21.88, 24.71),
+    (64, 21.02, 23.78),
+    (65, 20.17, 22.86),
+    (66, 19.33, 21.93),
+    (67, 18.49, 21.02),
+    (68, 17.66, 20.12),
+    (69, 16.84, 19.23),
+    (70, 16.03, 18.35),
+    (71, 15.24, 17.50),
+    (72, 14.46, 16.66),
+    (73, 13.72, 15.84),
+    (74, 13.00, 15.03),
+    (75, 12.32, 14.25),
+    (76, 11.66, 13.48),
+    (77, 11.01, 12.73),
+    (78, 10.36, 11.98),
+    (79, 9.71, 11.25),
+    (80, 9.07, 10.52),
+    (81, 8.44, 9.81),
+    (82, 7.83, 9.13),
+    (83, 7.25, 8.47),
+    (84, 6.70, 7.85),
+    (85, 6.19, 7.26),
+    (86, 5.73, 6.70),
+    (87, 5.30, 6.18),
+    (88, 4.90, 5.69),
+    (89, 4.52, 5.22),
+    (90, 4.16, 4.79),
+    (91, 3.81, 4.38),
+    (92, 3.48, 3.99),
+    (93, 3.18, 3.64),
+    (94, 2.91, 3.31),
+    (95, 2.66, 3.02),
+    (96, 2.43, 2.75),
+    (97, 2.22, 2.50),
+    (98, 2.03, 2.28),
+    (99, 1.86, 2.08),
+    (100, 1.70, 1.89),
+];
+
+/// The default age for a person of exact age `age` whose male and female eₓ are `male_ex` and
+/// `female_ex` (uk.md §22.7 decision 1): the simple average of the two expected ages at death,
+/// x + eₓ, rounded to the nearest whole year, an exact half rounding up. The arithmetic is done in
+/// hundredths, the precision ONS publishes, so a half is exact. `None` if the age does not fit.
+pub fn blended_age(age: u8, male_ex: f64, female_ex: f64) -> Option<u8> {
+    let hundredths = |ex: f64| (ex * 100.0).round() as i64;
+    // Twice the average, in hundredths: (x + male eₓ) + (x + female eₓ).
+    let twice = 2 * i64::from(age) * 100 + hundredths(male_ex) + hundredths(female_ex);
+    // The nearest whole year of `twice / 200`, a half rounding up.
+    u8::try_from((twice + 100).div_euclid(200)).ok()
+}
+
+/// The default life expectancy age for a person born in `birth_year`, in the figures year
+/// `figures_year` (uk.md §22.7): their age is `figures_year − birth_year` (decision 5), and only an
+/// age from 18 to 100, the ages the table holds, has a default; ONS's sheets stop at
+/// 100 (§22.3.2).
+pub fn life_expectancy(figures_year: i32, birth_year: i32) -> Option<LifeExpectancyDefault> {
+    if figures_year != LIFE_TABLE_YEAR {
+        return None;
+    }
+    let age = u8::try_from(figures_year.checked_sub(birth_year)?).ok()?;
+    let (_, male, female) = COHORT_EX_2026.iter().find(|(x, _, _)| *x == age)?;
+    Some(LifeExpectancyDefault { age: blended_age(age, *male, *female)?, source: S154 })
+}

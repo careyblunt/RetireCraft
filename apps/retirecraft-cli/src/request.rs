@@ -83,6 +83,9 @@ pub fn of(command: &Command) -> Result<Option<Request>, CliError> {
             ExportCommand::Household { at } => at.ask("export_household", json!({})),
         },
         Command::About { at } => at.ask("about", json!({})),
+        Command::DescribePack { pack, birth_years, at } => {
+            at.ask("describe_pack", json!({"pack": pack, "birth_years": birth_years}))
+        }
         Command::Updates { at } => at.ask("updates", json!({})),
         Command::Call(call) => {
             let args = match &call.args {

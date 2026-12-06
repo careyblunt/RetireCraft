@@ -208,6 +208,11 @@ impl Jurisdiction for FlatPack {
         &self.regions
     }
 
+    /// The currency its sample household and fixtures use; the pack itself names no country.
+    fn currency(&self) -> &'static str {
+        "USD"
+    }
+
     fn fiscal_year(&self) -> FiscalYear {
         self.fiscal_year
     }
