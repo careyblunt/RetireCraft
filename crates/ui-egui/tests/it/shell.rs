@@ -1845,6 +1845,10 @@ fn the_top_bar_is_as_tall_as_its_controls_and_grows_only_for_the_what_if_banner(
     let pad = bar.right() - band.right();
     assert!(pad >= 0.0, "the controls are inside the bar: {bar:?} {band:?}");
     assert!(
+        bar.right() - band.right() <= band.left() - bar.left(),
+        "the controls sit at the end edge: {bar:?} {band:?}"
+    );
+    assert!(
         bar.height() <= band.height() + 2.0 * pad + 0.5,
         "nothing but the controls sets its height: {bar:?} {band:?}"
     );
@@ -1867,19 +1871,24 @@ fn each_screen_is_named_by_a_level_one_heading_that_heads_its_content() {
             .map(|(at, _)| at)
             .collect();
         assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
-        // It comes before the content's headings, and each of them sits below it: it heads the content. A view whose
-        // run has not landed may have none of its own yet. (Whether a folded section skips a level is #356.)
-        let (before, after) = headings.split_at(titled[0]);
+        // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
+        let after = &headings[titled[0]..];
         assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
-        let rail: Vec<&str> = RailGroup::ALL.iter().map(|group| group.title()).collect();
-        assert!(
-            before.iter().all(|(name, _)| rail.contains(&name.as_str())),
-            "{view:?}: only the rail's before: {headings:?}"
-        );
+        assert!(heads_the_content(&window, view), "{view:?}: the content region starts with its heading");
     }
     // Start, with nothing open, is named too.
     set_lang(craft::i18n::Lang::EN);
     let (window, _shell) = window_of(ShellModel::new(Session::without_store));
-    let headings = crate::outline::headings_in_order(&window);
-    assert!(headings.contains(&(View::Start.title().to_owned(), Some(1))), "{headings:?}");
+    assert!(heads_the_content(&window, View::Start), "Start: the content region starts with its heading");
+}
+
+/// Whether the content region, the group named by `view`'s title, has as its first child the level-1 heading named so.
+fn heads_the_content(window: &Fixture, view: View) -> bool {
+    let tree = window.tree();
+    let named = |key| tree.name_of(key) == Some(view.title());
+    let content = tree.with_role(Role::GROUP).into_iter().find(|key| named(*key));
+    let first = content.and_then(|key| tree.seen_children_of(key).into_iter().next());
+    first.is_some_and(|key| {
+        named(key) && tree.role_of(key) == Some(Role::Node(AccessRole::Heading)) && tree.level_of(key) == Some(0)
+    })
 }
