@@ -2,6 +2,7 @@
 //! (docs/07 §11.2, §11.4; rules 15, 21).
 
 use crate::accounts::said_after;
+use crate::overview::open_fold;
 use crate::uk::scrolled;
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
@@ -51,7 +52,9 @@ fn total_tax(screen: &Rc<RefCell<ProjectionScreen>>) -> f64 {
 
 #[test]
 fn the_chart_is_named_in_words_with_its_bands_and_the_share_of_paths_is_said_as_an_outcome() {
-    let (window, _) = window();
+    let (mut window, _) = window();
+    // The sources are one step away, behind the figures' disclosure (R18, #344).
+    open_fold(&mut window, "Figures used");
     let images = names(&window, AccessRole::Image);
     assert!(
         images.iter().any(|name| name.contains("simulated paths") && name.contains("median")),
@@ -237,8 +240,9 @@ fn a_field_typed_in_while_a_run_goes_keeps_what_was_typed_when_the_run_lands() {
 #[test]
 fn the_disclaimer_shown_is_the_operation_s_in_english() {
     // The window shows its own translation of the disclaimer it knows by code; in English it must be the operation's
-    // own words (R18).
-    let (window, _) = window();
+    // own words (R18). How later years get theirs is behind the figures' disclosure (#344).
+    let (mut window, _) = window();
+    open_fold(&mut window, "Figures used");
     let labels = names(&window, AccessRole::Label);
     assert!(labels.iter().any(|l| l == retirecraft_ops::project::DISCLAIMER), "{labels:?}");
     assert!(labels.iter().any(|l| l.starts_with("Later tax years use")), "how later years get figures (P6)");

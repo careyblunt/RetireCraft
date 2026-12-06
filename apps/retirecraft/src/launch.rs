@@ -33,6 +33,8 @@ pub struct Launch {
     pub form: Option<Form>,
     /// The name of the section, or control, to scroll to the top of the screen (`RETIRECRAFT_SCROLL_TO`).
     pub scroll_to: Option<String>,
+    /// Whether the folded sections of the screen are opened (`RETIRECRAFT_FOLDS`).
+    pub folds: bool,
 }
 
 impl Launch {
@@ -69,6 +71,8 @@ pub enum LaunchError {
     UnknownWarnings(String),
     /// A `RETIRECRAFT_FORM` that names no form.
     UnknownForm(String),
+    /// A `RETIRECRAFT_FOLDS` that is not `open` or `closed`.
+    UnknownFolds(String),
     /// A variable that only screenshot mode takes, set for a run with no `--screenshot`: it would press buttons in the
     /// user's own window.
     NeedsScreenshot(String),
@@ -112,6 +116,9 @@ impl LaunchError {
             }
             LaunchError::UnknownWarnings(value) => {
                 trf("RETIRECRAFT_WARNINGS is {value}, but it must be open or closed.", &[("value", value)])
+            }
+            LaunchError::UnknownFolds(value) => {
+                trf("RETIRECRAFT_FOLDS is {value}, but it must be open or closed.", &[("value", value)])
             }
             LaunchError::UnknownForm(value) => {
                 let known: Vec<&str> = Form::ALL.iter().map(|form| form.key()).collect();
@@ -181,6 +188,9 @@ pub fn parse(
         launch.view = form.view();
         launch.form = Some(form);
     }
+    if let Some(value) = var("RETIRECRAFT_FOLDS") {
+        launch.folds = switch(&value, "open", "closed").ok_or(LaunchError::UnknownFolds(value))?;
+    }
     launch.scroll_to = var("RETIRECRAFT_SCROLL_TO");
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
@@ -198,7 +208,13 @@ pub fn parse(
     }
     // These drive the window by themselves, so they act only before a picture, never in the user's own window.
     if launch.screenshot.is_none() {
-        let scripted = ["RETIRECRAFT_WHAT_IF", "RETIRECRAFT_WARNINGS", "RETIRECRAFT_FORM", "RETIRECRAFT_SCROLL_TO"];
+        let scripted = [
+            "RETIRECRAFT_WHAT_IF",
+            "RETIRECRAFT_WARNINGS",
+            "RETIRECRAFT_FORM",
+            "RETIRECRAFT_FOLDS",
+            "RETIRECRAFT_SCROLL_TO",
+        ];
         if let Some(name) = scripted.into_iter().find(|name| var(name).is_some()) {
             return Err(LaunchError::NeedsScreenshot(name.to_owned()));
         }

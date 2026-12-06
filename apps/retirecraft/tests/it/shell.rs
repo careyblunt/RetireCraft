@@ -298,3 +298,69 @@ fn a_padded_saved_language_is_not_changed_when_only_the_region_is() {
     let shown = labels(&window);
     assert!(shown.iter().any(|l| l.contains("RETIRECRAFT_LANG")), "the language is still the run's: {shown:?}");
 }
+
+/// The window over the settings in `folder`, on Overview with the sample, drawn until its projection has landed; and the
+/// app, to flush its settings as closing the window does.
+fn overview_over(folder: &std::path::Path) -> (std::rc::Rc<std::cell::RefCell<App>>, Fixture) {
+    let (store, report) = craft::settings::SettingsStore::<retirecraft::settings::Prefs>::open(
+        craft::settings::Location::Dir(folder.to_path_buf()),
+    );
+    let launch = Launch {
+        view: View::Overview,
+        language: Some("en-US".to_owned()),
+        region: Some("en-US".to_owned()),
+        ..Launch::default()
+    };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch)));
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    wait_until(RUN_TIMEOUT, || {
+        if window.by_label("Assumptions used").is_some() {
+            return true;
+        }
+        window.idle(1);
+        false
+    });
+    (app, window)
+}
+
+/// The state of the disclosure whose name starts with `name`.
+fn fold_state(window: &Fixture, name: &str) -> Option<bool> {
+    let tree = window.tree();
+    tree.with_role(Role::Node(AccessRole::Button))
+        .into_iter()
+        .find(|key| tree.name_of(*key).is_some_and(|n| n.starts_with(name)) && tree.expanded_of(*key).is_some())
+        .and_then(|key| tree.expanded_of(key))
+}
+
+#[test]
+fn a_folded_section_opened_in_one_run_is_open_in_the_next() {
+    use craft::ui::testing::focus::AccessActionKind;
+    let _region = region_guard();
+    let folder = std::env::temp_dir().join(format!("retirecraft-shell-folds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::create_dir_all(&folder);
+    {
+        let (app, mut window) = overview_over(&folder);
+        assert_eq!(fold_state(&window, "Assumptions used"), Some(false), "it starts closed");
+        let tree = window.tree();
+        let disclosure = tree
+            .with_role(Role::Node(AccessRole::Button))
+            .into_iter()
+            .find(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("Assumptions used")))
+            .and_then(|key| window.target(key));
+        if let Some(disclosure) = disclosure {
+            window.access(AccessActionKind::Click, &disclosure).idle(3);
+        }
+        assert_eq!(fold_state(&window, "Assumptions used"), Some(true), "it is opened");
+        assert!(app.borrow().flush().is_ok(), "the settings are written as the window closes");
+    }
+    let (_app, window) = overview_over(&folder);
+    let state = fold_state(&window, "Assumptions used");
+    let figures = fold_state(&window, "Figures used");
+    let _ = std::fs::remove_dir_all(&folder);
+    assert_eq!(state, Some(true), "the next run shows it open");
+    assert_eq!(figures, Some(false), "and the section left closed, closed");
+}

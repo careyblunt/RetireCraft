@@ -1,6 +1,7 @@
 //! The app shell: its view model run headless (docs/07 §11.7 C11), the typed results of the operations it calls (C2),
 //! and what a keyboard and a screen reader reach in it (C9, rule 21).
 
+use crate::overview::{expanded, open_fold};
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
@@ -1529,4 +1530,24 @@ fn after_keep_the_next_edit_compares_its_warnings_with_the_kept_edits() -> Resul
     let said = renamed_elsewhere(&mut model, "Renamed")?;
     assert_eq!(warned(&said), 0, "the next edit does not say the kept edits' warning again: {said:?}");
     Ok(())
+}
+
+#[test]
+fn a_fold_opened_on_one_results_screen_is_open_on_the_next_and_closed_ones_stay_closed() {
+    // One remembered state for each section, not for each screen (#344): the figures opened on Overview are open on
+    // Cash flow, which shows the same section.
+    let (mut window, shell) = landed_window(View::Overview);
+    assert_eq!(expanded(&window, "Figures used"), Some(false), "the figures start closed");
+    open_fold(&mut window, "Figures used");
+    shell.borrow_mut().model.apply(Intent::Show(View::CashFlow));
+    window.idle(2);
+    if let Some(run) = shell.borrow_mut().model.cash_flow() {
+        run.wait();
+    }
+    window.idle(6);
+    assert_eq!(expanded(&window, "Figures used"), Some(true), "and stay open on Cash flow");
+    assert!(labels(&window).iter().any(|l| l.starts_with("Tax year ")), "with the sources shown");
+    shell.borrow_mut().model.apply(Intent::Show(View::Overview));
+    window.idle(6);
+    assert_eq!(expanded(&window, "Assumptions used"), Some(false), "a section not opened stays closed");
 }

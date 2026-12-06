@@ -21,12 +21,13 @@ use crate::shell::results::{Month, OpWarning, read};
 use craft::egui::Ui;
 use craft::theme::TypeRole;
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Gap, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::ContentPainterCx;
+use craft::ui::sections::Section;
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Tier};
 use retirecraft_money::Style;
@@ -752,19 +753,28 @@ pub fn show_top_warnings(ui: &mut Ui, model: &OverviewModel, total: usize) -> bo
     Button::new(all).description(description).show(ui).clicks > 0
 }
 
-/// The assumptions the result rests on, each as "name: value".
+/// Where the open state of "Assumptions used" is kept across runs: one key for the section, whichever screen shows it.
+pub const ASSUMPTIONS_OPEN: SaveKey = SaveKey::new("retirecraft.assumptions_used_open");
+
+/// The assumptions the result rests on, each as "name: value", in a section folded away until it is opened (#344): the
+/// reader's reference, there when needed. It starts closed, and stays as the user leaves it, across screens and runs.
 pub fn show_assumptions(ui: &mut Ui, model: &OverviewModel) {
-    outline::heading(ui, tr("Assumptions used"));
-    Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-        for (name, value) in &model.assumptions {
-            Text::new(trf("{name}: {value}", &[("name", name), ("value", value)])).show(ui);
-        }
-    });
-    if model.assumptions_as_saved {
-        Text::new(tr(
-            "Every line after the simulated paths is read from the household as saved: inflation, the returns of the accounts' allocations, their shape, the single path's rate and the correlation. A what-if edit to any of them is not shown on this card.",
-        ))
-            .shade(Shade::Muted)
-            .show(ui);
-    }
+    Section::new(tr("Assumptions used"))
+        .id_salt("assumptions_used")
+        .initially_open(false)
+        .remember(ASSUMPTIONS_OPEN)
+        .show(ui, |ui, _| {
+            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                for (name, value) in &model.assumptions {
+                    Text::new(trf("{name}: {value}", &[("name", name), ("value", value)])).show(ui);
+                }
+            });
+            if model.assumptions_as_saved {
+                Text::new(tr(
+                    "Every line after the simulated paths is read from the household as saved: inflation, the returns of the accounts' allocations, their shape, the single path's rate and the correlation. A what-if edit to any of them is not shown on this card.",
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
+            }
+        });
 }

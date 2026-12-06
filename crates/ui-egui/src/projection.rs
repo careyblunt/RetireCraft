@@ -21,11 +21,12 @@ use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Gap, Pad, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Gap, Pad, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::runtime::access::{Politeness, announce};
+use craft::ui::sections::Section;
 use retirecraft_ops::project::{
     Args, ConditionOut, DEFAULT_PATHS, DISCLAIMER_CODE, FieldOut, FiguresOut, LaterYears, Method, Output, PeriodOut,
     RunControl, TaxYear, TextOut,
@@ -802,24 +803,54 @@ pub fn disclaimer_text(disclaimer: &TextOut) -> String {
     }
 }
 
+/// Where the open state of "Figures used" is kept across runs: one key for the section, whichever results screen shows
+/// it.
+pub const FIGURES_OPEN: SaveKey = SaveKey::new("retirecraft.figures_used_open");
+
+/// The header of the folded figures: it names the tax years in use, so they show while the sources are folded away
+/// (R18). One year gives its revision; several are listed by label, and the revision of each is inside.
+pub fn figures_title(figures: &FiguresOut) -> String {
+    match figures.years.as_slice() {
+        [] => tr("Figures used").to_owned(),
+        [year] => trf(
+            "Figures used: tax year {year}, revision {revision}",
+            &[("year", &year.label), ("revision", &year.revision.to_string())],
+        ),
+        years => {
+            let labels: Vec<&str> = years.iter().map(|year| year.label.as_str()).collect();
+            trf("Figures used: tax years {years}", &[("years", &labels.join(", "))])
+        }
+    }
+}
+
 /// The figures a result rests on, with their tax years and sources, and the disclaimer (R18): every results screen
-/// shows them.
+/// shows them. The figures are a section folded away until it is opened (#344), whose header names the tax years; it
+/// starts closed, and stays as the user leaves it, across screens and runs. The disclaimer is outside it, always shown.
 pub fn figures_and_disclaimer(ui: &mut Ui, figures: &FiguresOut, disclaimer: &TextOut) {
-    outline::heading(ui, tr("Figures used"));
-    for year in &figures.years {
-        let sources: Vec<String> = year.sources.iter().map(|s| format!("{}, {}", s.document, s.section)).collect();
-        Text::new(trf(
-            "Tax year {year}, revision {revision}: {sources}",
-            &[("year", &year.label), ("revision", &year.revision.to_string()), ("sources", &sources.join("; "))],
-        ))
-        .show(ui);
-    }
-    if let Some(later) = &figures.later_years {
-        Text::new(later_years_text(later.rule, &later.last.label)).show(ui);
-    }
-    if figures.edited {
-        Text::new(tr("Some of these figures were changed by you.")).show(ui);
-    }
+    Section::new(figures_title(figures)).id_salt("figures_used").initially_open(false).remember(FIGURES_OPEN).show(
+        ui,
+        |ui, _| {
+            for year in &figures.years {
+                let sources: Vec<String> =
+                    year.sources.iter().map(|s| format!("{}, {}", s.document, s.section)).collect();
+                Text::new(trf(
+                    "Tax year {year}, revision {revision}: {sources}",
+                    &[
+                        ("year", &year.label),
+                        ("revision", &year.revision.to_string()),
+                        ("sources", &sources.join("; ")),
+                    ],
+                ))
+                .show(ui);
+            }
+            if let Some(later) = &figures.later_years {
+                Text::new(later_years_text(later.rule, &later.last.label)).show(ui);
+            }
+            if figures.edited {
+                Text::new(tr("Some of these figures were changed by you.")).show(ui);
+            }
+        },
+    );
     Text::new(disclaimer_text(disclaimer)).shade(Shade::Muted).show(ui);
 }
 

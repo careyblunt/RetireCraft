@@ -10,7 +10,7 @@ use craft::behavior::placement::Defaults;
 use craft::egui::{Context, Ui};
 use craft::host::{AppInfo, Host};
 use craft::i18n::{Direction, Lang, Region};
-use craft::settings::{LoadReport, SaveStatus, SettingsStore};
+use craft::settings::{LoadReport, SaveStatus, SettingsError, SettingsStore, SharedSettings};
 use craft::theme::ModeChoice;
 use craft::ui::runtime::commands::CommandInput;
 use craft::ui::runtime::env::RootEnv;
@@ -32,7 +32,9 @@ const NAME: &str = "RetireCraft";
 
 /// The state of the window.
 pub struct App {
-    store: SettingsStore<Prefs>,
+    /// The settings, shared with the host: the framework's remembered state (a section's open state, #344) is kept in
+    /// the same file, beside the app's own settings.
+    store: SharedSettings<Prefs>,
     /// What happened when the settings opened, said in the language in use: Start shows each (rule 15).
     notes: Vec<String>,
     /// Whether the last save of the settings failed.
@@ -45,7 +47,8 @@ pub struct App {
     shell: Shell,
     /// Set in screenshot mode: takes the picture and closes the window.
     capture: Option<Capture>,
-    /// What the run asks the window to do first: open a form, scroll to a section, and check what-if and the panel.
+    /// What the run asks the window to do first: open a form, open the folded sections, scroll to a section, and check
+    /// what-if and the panel.
     script: Option<Script>,
 }
 
@@ -56,6 +59,7 @@ impl App {
     /// warnings panel are asked of the shell as its controls ask; the form and the section, by the script.
     pub fn new(store: SettingsStore<Prefs>, report: &LoadReport, launch: &Launch) -> Self {
         let prefs = store.get().clone();
+        let store = SharedSettings::new(store);
         // Language and region are decided apart: neither is read from the other (docs/07 §12.1, R15).
         let lang = language_of(launch.language.as_deref().unwrap_or(&prefs.general.language));
         set_lang(lang);
@@ -75,9 +79,12 @@ impl App {
         if launch.warnings {
             shell.request(Intent::SetPanel(true));
         }
-        let scripted = launch.what_if || launch.warnings || launch.form.is_some() || launch.scroll_to.is_some();
-        let script =
-            scripted.then(|| Script::new(launch.what_if, launch.warnings, launch.form, launch.scroll_to.clone()));
+        let scripted =
+            launch.what_if || launch.warnings || launch.form.is_some() || launch.folds || launch.scroll_to.is_some();
+        let script = scripted.then(|| {
+            let script = Script::new(launch.what_if, launch.warnings, launch.form, launch.scroll_to.clone());
+            if launch.folds { script.unfolding() } else { script }
+        });
         App {
             store,
             notes: crate::settings::problems(report),
@@ -101,10 +108,12 @@ impl App {
         RootEnv::new().mode(self.mode).direction(direction)
     }
 
-    /// The services the framework's own words and components read: who the app is and the catalogues in use.
+    /// The services the framework's own words and components read: who the app is, the catalogues in use, and the
+    /// settings, where the components keep what they remember across runs.
     pub fn host(&self) -> Arc<Host> {
         let info = AppInfo { id: "retirecraft", name: NAME, version: env!("CARGO_PKG_VERSION") };
-        Arc::new(Host::builder(info).i18n(catalogues().clone()).lang(self.lang).build())
+        let settings = Arc::new(self.store.clone());
+        Arc::new(Host::builder(info).i18n(catalogues().clone()).lang(self.lang).settings(settings).build())
     }
 
     /// The commands' input of every frame: the shell's key overrides, which leave F6 to it.
@@ -135,8 +144,16 @@ impl App {
     }
 
     /// The settings as saved.
-    pub fn prefs(&self) -> &Prefs {
-        self.store.get()
+    pub fn prefs(&self) -> Prefs {
+        self.store.lock().get().clone()
+    }
+
+    /// Writes every change to the settings now, the framework's remembered state with them, as closing the window does.
+    ///
+    /// # Errors
+    /// Why the settings file could not be written.
+    pub fn flush(&self) -> Result<(), SettingsError> {
+        self.store.lock().flush()
     }
 
     /// The theme's mode in use.
@@ -149,20 +166,21 @@ impl App {
     /// run's own choice of it stays. Each is set on its own: the language never sets the region, nor the region the
     /// language (docs/07 §12.1, R15). Both sides are compared trimmed: the screen holds a hand-padded saved value as it is.
     fn change(&mut self, changed: Preferences) {
-        let before = self.store.get().clone();
+        let before = self.prefs();
+        let mut store = self.store.lock();
         if !changed.language.trim().eq_ignore_ascii_case(before.general.language.trim()) {
-            self.store.update(|prefs| prefs.general.language.clone_from(&changed.language));
+            store.update(|prefs| prefs.general.language.clone_from(&changed.language));
             self.lang = language_of(&changed.language);
             set_lang(self.lang);
             self.run.language = None;
         }
         if !changed.region.trim().eq_ignore_ascii_case(before.general.region.trim()) {
-            self.store.update(|prefs| prefs.general.region.clone_from(&changed.region));
+            store.update(|prefs| prefs.general.region.clone_from(&changed.region));
             set_region(&Region::from_setting(&changed.region));
             self.run.region = None;
         }
         if changed.theme != Theme::from_key(&before.appearance.mode) {
-            self.store.update(|prefs| prefs.appearance.mode = changed.theme.key().to_owned());
+            store.update(|prefs| prefs.appearance.mode = changed.theme.key().to_owned());
             self.mode = changed.theme.mode();
             self.run.theme = None;
         }
@@ -190,7 +208,7 @@ impl ShellApp for App {
     }
 
     fn tick(&mut self, now: Instant) -> Option<Instant> {
-        let tick = self.store.tick(now);
+        let tick = self.store.lock().tick(now);
         match tick.status {
             SaveStatus::Failed(_) => self.save_failed = true,
             SaveStatus::Saved => self.save_failed = false,
@@ -206,7 +224,7 @@ impl ShellApp for App {
 
     fn close_requested(&mut self) -> CloseDecision {
         // A failed save leaves the old file as it was; there is no one to ask at close, and nothing else is unsaved.
-        if let Err(error) = self.store.flush() {
+        if let Err(error) = self.flush() {
             eprintln!("{}", trf("Your settings could not be saved: {error}", &[("error", &error.to_string())]));
         }
         CloseDecision::Close
@@ -219,7 +237,7 @@ impl ShellApp for App {
                 .push(tr("Your latest changes to the settings could not be saved. The app will try again.").to_owned());
         }
         self.shell.set_notes(notes);
-        let prefs = self.store.get();
+        let prefs = self.prefs();
         self.shell.set_preferences(
             Preferences {
                 language: prefs.general.language.clone(),
