@@ -83,6 +83,10 @@ impl App {
                 ShellModel::new(move || Session::open(dir.as_deref()).unwrap_or_else(|_| Session::without_store()))
             }
         };
+        // A picture reads no data folder unless one is named for it, and Start says so plainly.
+        if launch.screenshot.is_some() && launch.data == DataFolder::None {
+            model.set_unread(tr("Screenshot mode doesn't read your households.").to_owned());
+        }
         if launch.opens_household() {
             model.apply(Intent::Open(launch.sample.clone().map_or(Source::Sample, Source::Registry)));
             model.apply(Intent::Show(launch.view));

@@ -10,7 +10,7 @@
 use super::commands::ShellCommand;
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
-use super::start::{self, StartList};
+use super::start::{self, NotListed, StartList};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
@@ -747,7 +747,7 @@ impl Shell {
     fn start(&mut self, ui: &mut Ui) -> Drawn {
         let notes = self.notes.clone();
         let samples = self.samples.clone();
-        let listed = self.model.start_rows().map_err(str::to_owned);
+        let listed = self.model.start_rows();
         let open = self.model.household().map(str::to_owned);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
@@ -756,8 +756,12 @@ impl Shell {
             }
             outline::heading(ui, tr("Your households"));
             match &listed {
+                // No data folder on purpose: said plainly.
+                Err(NotListed::Unread(line)) => {
+                    Text::new(line.clone()).shade(Shade::Muted).show(ui);
+                }
                 // The list could not be read: why, in words (rule 15).
-                Err(error) => {
+                Err(NotListed::Failed(error)) => {
                     Notice::new(Tone::Warn, error.clone()).show(ui);
                 }
                 Ok(rows) if rows.is_empty() => {

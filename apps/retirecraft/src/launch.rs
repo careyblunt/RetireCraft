@@ -42,13 +42,13 @@ pub struct Launch {
 /// Where the window reads and saves households (docs/07 §8.1).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum DataFolder {
-    /// None: households are held in memory only, and Start says there is no data folder. A `Launch` made in code has
-    /// none, and so does screenshot mode unless `RETIRECRAFT_DATA_DIR` names one, so that a picture never shows the
-    /// user's own households.
+    /// None: households are held in memory only. A `Launch` made in code has none, and so does screenshot mode unless
+    /// `--data-dir` or `RETIRECRAFT_SCREENSHOT_DATA_DIR` names one, so that a picture never shows the user's own
+    /// households: it never reads `RETIRECRAFT_DATA_DIR`, which the command-line tool reads too.
     #[default]
     None,
-    /// The data root: the folder given (`RETIRECRAFT_DATA_DIR`), else the one the operations find, `RetireCraft` in
-    /// Documents.
+    /// The data root: the folder given (`--data-dir`, else `RETIRECRAFT_DATA_DIR`; in screenshot mode `--data-dir`,
+    /// else `RETIRECRAFT_SCREENSHOT_DATA_DIR`), else the one the operations find, `RetireCraft` in Documents.
     Root(Option<PathBuf>),
 }
 
@@ -100,7 +100,7 @@ impl LaunchError {
     pub fn message(&self) -> String {
         match self {
             LaunchError::UnknownOption(option) => trf(
-                "Unknown option {option}. The only option is --screenshot FILE, which saves a picture of the window.",
+                "Unknown option {option}. The options are --screenshot FILE, which saves a picture of the window, and --data-dir FOLDER, which chooses the folder households are kept in.",
                 &[("option", option)],
             ),
             LaunchError::MissingValue(option) => trf("The option {option} needs a value.", &[("option", option)]),
@@ -208,6 +208,7 @@ pub fn parse(
     }
     launch.scroll_to = var("RETIRECRAFT_SCROLL_TO");
     let mut args = args.into_iter();
+    let mut flag_dir = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--screenshot" => {
@@ -218,14 +219,21 @@ pub fn parse(
                 }
                 launch.screenshot = Some(PathBuf::from(path));
             }
+            "--data-dir" => {
+                let dir = args.next().filter(|dir| !dir.starts_with('-')).ok_or(LaunchError::MissingValue(arg))?;
+                flag_dir = Some(PathBuf::from(dir));
+            }
             _ => return Err(LaunchError::UnknownOption(arg)),
         }
     }
-    let data_dir = var("RETIRECRAFT_DATA_DIR").map(PathBuf::from);
-    launch.data = match (&launch.screenshot, data_dir) {
-        (Some(_), None) => DataFolder::None,
-        (Some(_), Some(dir)) => DataFolder::Root(Some(dir)),
-        (None, dir) => DataFolder::Root(dir),
+    // The folder given on the command line comes first, as the command-line tool takes it (docs/07 §8.1). A picture
+    // reads only a folder named for it, never `RETIRECRAFT_DATA_DIR`, which the command-line tool reads too.
+    launch.data = if launch.screenshot.is_some() {
+        flag_dir
+            .or_else(|| var("RETIRECRAFT_SCREENSHOT_DATA_DIR").map(PathBuf::from))
+            .map_or(DataFolder::None, |dir| DataFolder::Root(Some(dir)))
+    } else {
+        DataFolder::Root(flag_dir.or_else(|| var("RETIRECRAFT_DATA_DIR").map(PathBuf::from)))
     };
     // These drive the window by themselves, so they act only before a picture, never in the user's own window.
     if launch.screenshot.is_none() {

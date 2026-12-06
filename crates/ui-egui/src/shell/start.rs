@@ -12,6 +12,15 @@ use std::borrow::Cow;
 /// The code of the warning `list_households` gives for a file that does not read.
 pub const UNREADABLE: &str = "household_unreadable";
 
+/// Why Start shows no list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotListed {
+    /// The window reads no data folder on purpose, as screenshot mode does unless one is named: said plainly.
+    Unread(String),
+    /// The list could not be read: why, as a problem (rule 15).
+    Failed(String),
+}
+
 /// One row of Start's list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartRow {
@@ -72,7 +81,7 @@ pub fn rows(found: &Households, open: Option<&str>, offered: impl Fn(&str) -> bo
 
 /// What Start says under "Your households" when the data folder holds none.
 pub fn empty_line() -> &'static str {
-    tr("No households are saved in the data folder yet. Create one, or try a sample household, below.")
+    tr("There are no households yet. Try a sample household below.")
 }
 
 fn readable(household: &HouseholdItem, open: bool, offered: impl Fn(&str) -> bool) -> StartRow {

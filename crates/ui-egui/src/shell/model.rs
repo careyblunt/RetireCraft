@@ -13,7 +13,7 @@ use super::results::{
     Balances, FiguresList, Households, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read,
 };
 use super::screens::{Destination, View};
-use super::start::{self, StartRow};
+use super::start::{self, NotListed, StartRow};
 use super::warnings::{ShellWarning, WarningStore, grouped};
 use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -370,7 +370,9 @@ pub struct ShellModel {
     spending_settings: SpendingSettings,
     /// Start's list of the data folder's households, through `list_households`, as it was when Start last showed; the
     /// error in words when it could not be read.
-    households: Result<Households, String>,
+    households: Result<Households, NotListed>,
+    /// What Start says in place of the list when the window has no data folder on purpose (screenshot mode).
+    unread: Option<String>,
 }
 
 /// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
@@ -472,6 +474,7 @@ impl ShellModel {
             purchases: None,
             spending_settings: SpendingSettings::default(),
             households: Ok(Households { households: Vec::new(), warnings: Vec::new() }),
+            unread: None,
         };
         model.list_households();
         model
@@ -480,18 +483,34 @@ impl ShellModel {
     /// Reads Start's list again, through `list_households` (§9.2, C2): in the session of the open household, so its
     /// unsaved changes and its name as edited are what the list says.
     fn list_households(&mut self) {
+        let unread = self.unread.clone();
         self.households = retirecraft_ops::call(&self.session, households::LIST_HOUSEHOLDS, Value::Null)
             .and_then(read::<Households>)
-            .map_err(|error| error_text(&error));
+            .map_err(|error| match (error.code(), unread) {
+                ("no_data_root", Some(line)) => NotListed::Unread(line),
+                // With no data folder found, how to name one (docs/07 §8.1).
+                ("no_data_root", None) => NotListed::Failed(trf(
+                    "{error} Set RETIRECRAFT_DATA_DIR to a folder, or start the app with --data-dir FOLDER.",
+                    &[("error", &error_text(&error))],
+                )),
+                _ => NotListed::Failed(error_text(&error)),
+            });
+    }
+
+    /// Says `line` on Start in place of the list, plainly and not as a problem, when the window has no data folder on
+    /// purpose: screenshot mode reads none unless one is named for it.
+    pub fn set_unread(&mut self, line: String) {
+        self.unread = Some(line);
+        self.list_households();
     }
 
     /// Start's rows: every household of the data folder and every file that did not read, as the list was when Start
-    /// last showed; or why the list could not be read.
-    pub fn start_rows(&self) -> Result<Vec<StartRow>, &str> {
+    /// last showed; or why the list was not read.
+    pub fn start_rows(&self) -> Result<Vec<StartRow>, NotListed> {
         let open = self.open.as_ref().filter(|open| !open.sample).map(|open| open.id.as_str());
         match &self.households {
             Ok(found) => Ok(start::rows(found, open, crate::packs::offered)),
-            Err(error) => Err(error.as_str()),
+            Err(not) => Err(not.clone()),
         }
     }
 

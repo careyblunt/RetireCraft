@@ -62,6 +62,8 @@ const NOT_TEXT: &[&str] = &[
     "RETIRECRAFT_FOLDS",
     // The data folder the window reads households from (#389).
     "RETIRECRAFT_DATA_DIR",
+    "RETIRECRAFT_SCREENSHOT_DATA_DIR",
+    "--data-dir",
     // The command that starts the MCP server, which the Settings screen quotes.
     "retirecraft-cli mcp --automation-read-root <folder> --automation-write-root <folder>",
     // The values those variables and `config.toml` take: the views' keys, the themes, a setting that follows the system.

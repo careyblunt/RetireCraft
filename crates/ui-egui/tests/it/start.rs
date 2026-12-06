@@ -119,6 +119,13 @@ fn choosing_a_household_on_start_opens_it_and_start_then_marks_it_open() -> Got<
     let row_name = named(&window, "Second household").into_iter().find(|n| n.len() > "Second household".len());
     let row_name = row_name.ok_or("the row is named by the household's name, then its details")?;
     assert!(!named(&window, "broken.yaml").is_empty(), "the damaged file is on the screen");
+    // Its whole reason is read out, whatever the screen cuts off.
+    let reason = rows(&shell.borrow().model).into_iter().find(|row| row.id == "broken").and_then(|row| row.reason);
+    let reason = reason.ok_or("the damaged file has a reason")?;
+    let tree = window.tree();
+    let said = tree.keys().into_iter().filter(|key| tree.name_of(*key).is_some_and(|n| n.starts_with("broken.yaml")));
+    let said: Vec<String> = said.filter_map(|key| tree.description_of(key)).map(str::to_owned).collect();
+    assert!(said.iter().any(|d| d.contains(&reason)), "{said:?}");
     let target = window.by_label(&row_name).ok_or("the row is a control")?;
     window.click(&target).idle(4);
     assert_eq!(shell.borrow().model.household(), Some("second"), "the household chosen is open");
@@ -128,6 +135,27 @@ fn choosing_a_household_on_start_opens_it_and_start_then_marks_it_open() -> Got<
     // The row's name grows by the words that say it is open.
     let marked = named(&window, &row_name).into_iter().any(|n| n.len() > row_name.len());
     assert!(marked, "the open household's row says so: {:?}", named(&window, "Second household"));
+    Ok(())
+}
+
+#[test]
+fn choosing_the_open_household_goes_to_it_and_neither_asks_nor_loses_its_unsaved_changes() -> Got<()> {
+    let (_dir, mut model) = data_folder()?;
+    model.apply(Intent::Open(Source::Stored("second".to_owned())));
+    let renamed = model.command(
+        scenarios::RENAME_SCENARIO,
+        json!({ "household": "second", "id": sample::SCENARIO, "name": "Renamed" }),
+    );
+    assert!(renamed.is_ok() && model.unsaved(), "{renamed:?}");
+    model.apply(Intent::Show(View::Start));
+    let (mut window, shell) = window_of(model);
+    let row_name = named(&window, "Second household, ").into_iter().find(|n| !n.contains("data folder"));
+    let target = row_name.and_then(|name| window.by_label(&name)).ok_or("the open household's row")?;
+    window.click(&target).idle(4);
+    let shell = shell.borrow();
+    assert!(shell.model.pending().is_none(), "no question about its own unsaved changes");
+    assert_eq!((shell.model.household(), shell.model.unsaved()), (Some("second"), true), "still open, still unsaved");
+    assert_ne!(shell.model.view(), View::Start, "it is shown");
     Ok(())
 }
 
