@@ -18,7 +18,7 @@ use retirecraft_core::monte_carlo::{MonteCarloResult, monte_carlo};
 use retirecraft_core::returns::{FixedReturns, StochasticReturns, deterministic_rates};
 use retirecraft_core::schema::{CmpOp, FieldSpec, FieldType, FieldValue};
 use retirecraft_core::sim::projection::{PeriodSnapshot, Projection};
-use retirecraft_core::sim::{prepare_run, simulate};
+use retirecraft_core::sim::{PreparedRun, prepare_run, simulate};
 use retirecraft_core::spending::SpendingRule;
 use retirecraft_core::{Date, FiguresTimeline, Jurisdiction, PackData, YearMonth};
 use retirecraft_money::Currency;
@@ -414,6 +414,32 @@ pub fn run(session: &Session, args: &Args) -> Result<Output, OpError> {
 /// Runs the operation, adding each finished Monte Carlo path to `control`'s progress and stopping when it is
 /// cancelled.
 pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Output, OpError> {
+    let Ran { mut output, warnings, .. } = run_warned(session, args, control)?;
+    output.warnings = warnings;
+    Ok(output)
+}
+
+/// One `project` run with what it was made from, for `what_if`'s parts (#189): the parts are read from this run, not
+/// from a second one.
+pub(crate) struct Ran {
+    /// The result, with `warnings` left empty: they are in [`Ran::warnings`].
+    pub(crate) output: Output,
+    /// The figures' warnings, then the run's, in the shape of every ops result.
+    pub(crate) warnings: Vec<OpWarning>,
+    /// The deterministic path.
+    pub(crate) projection: Projection,
+    /// The prepared run: its plan and periods.
+    pub(crate) run: PreparedRun,
+    /// The Monte Carlo result, when `method` is `monte_carlo`.
+    pub(crate) monte_carlo: Option<MonteCarloResult>,
+    /// The household's pack.
+    pub(crate) pack: &'static dyn Jurisdiction,
+    /// The currency's minor digits, to which amounts are rounded.
+    pub(crate) digits: i32,
+}
+
+/// Runs the operation as [`run_with`] does, and keeps what the run was made from.
+pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunControl>) -> Result<Ran, OpError> {
     check(args)?;
     let household = session.household(&args.household)?;
     let mut scenario = household.scenarios.iter().find(|s| s.id == args.scenario).cloned().ok_or_else(|| {
@@ -473,13 +499,13 @@ pub fn run_with(session: &Session, args: &Args, control: Option<&RunControl>) ->
     let digits = i32::from(currency.minor_digits());
     let words = Words::of_run(jurisdiction, &plan, run.periods());
     let mut out = output(&household, &scenario, jurisdiction, &figures, &projection, real, digits)?;
-    out.warnings = words.all(figure_warnings.iter().chain(&projection.warnings));
+    let warnings = words.all(figure_warnings.iter().chain(&projection.warnings));
     out.method = method;
-    out.monte_carlo = result.map(|r| monte_carlo_out(&r, seed, &out.periods, real, digits)).transpose()?;
+    out.monte_carlo = result.as_ref().map(|r| monte_carlo_out(r, seed, &out.periods, real, digits)).transpose()?;
     if let Some(mc) = &mut out.monte_carlo {
         mc.spending_rule = !matches!(scenario.spending_rule, SpendingRule::None);
     }
-    Ok(out)
+    Ok(Ran { output: out, warnings, projection, run, monte_carlo: result, pack: jurisdiction, digits })
 }
 
 /// The Monte Carlo result in the output's money, rounded once (P8). Its periods are the deterministic path's, so
