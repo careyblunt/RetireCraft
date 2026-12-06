@@ -5,7 +5,7 @@ use crate::overview::{expanded, open_fold};
 use crate::{QUICK_PATHS, RUN_TIMEOUT, wait_until};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Color32, Key, Modifiers, Rect, Shape, vec2};
-use craft::theme::{Mode, Rgba, contrast_ratio};
+use craft::theme::{Mode, Rgba, Size, contrast_ratio};
 use craft::ui::contract::Role;
 use craft::ui::runtime::env::{Env, RootEnv};
 use craft::ui::runtime::frame::take_output;
@@ -1835,31 +1835,56 @@ fn largest(fixture: &Fixture, name: &str, role: AccessRole) -> Option<Rect> {
 }
 
 #[test]
-fn the_rail_and_the_content_share_one_surface_and_a_content_button_is_filled_apart_from_it_in_light_and_dark() {
-    for mode in [Mode::Light, Mode::Dark] {
+fn the_rail_and_the_content_share_one_surface_and_a_content_button_is_filled_apart_from_it_in_light_and_dark_with_small_corners()
+ {
+    for (mode, density) in [(Mode::Light, Size::Compact), (Mode::Dark, Size::Comfortable)] {
         let mut model = with_sample();
-        model.apply(Intent::Show(View::Accounts));
+        model.apply(Intent::Show(View::Start));
         let shell = Rc::new(RefCell::new(Shell::new(model)));
         let shown = shell.clone();
         let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-        window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).root(RootEnv::new().mode(mode)).idle(4);
+        window
+            .overrides(key_overrides())
+            .window(vec2(1280.0, 720.0))
+            .root(RootEnv::new().mode(mode).density(density))
+            .idle(4);
         let inset = vec2(4.0, 4.0);
         let rail = largest(&window, Region::Rail.title(), AccessRole::Group).map(|r| r.min + inset);
-        let content = largest(&window, View::Accounts.title(), AccessRole::Group).map(|r| r.min + inset);
-        let button = largest(&window, "Add an account", AccessRole::Button);
+        let content = largest(&window, View::Start.title(), AccessRole::Group).map(|r| r.min + inset);
+        let button = largest(&window, "Open the sample household", AccessRole::Button)
+            .filter(|b| Rect::from_min_size(craft::egui::Pos2::ZERO, vec2(1280.0, 720.0)).contains_rect(*b));
         let (Some(rail), Some(content), Some(button)) = (rail, content, button) else {
-            panic!("{mode:?}: the window shows the rail, the content and its Add an account button");
+            panic!(
+                "{mode:?}: the window shows the rail, the content and its Open the sample household button, in sight"
+            );
         };
         let shapes = window.frame_shapes();
         let (rail, content) = (paint_at(&shapes, rail), paint_at(&shapes, content));
-        // The button's own fills, in its rect, over the surface it stands on.
-        let button = plate_of(&shapes, button, content).0;
+        // Everything painted at the button's middle, in paint order: its fill shows over the surface, not under it.
+        let bounds = button;
+        let button = paint_at(&shapes, bounds.center());
         assert_eq!(
             rail,
             content,
             "{mode:?}: the rail {} and the content {} are one surface",
             rail.to_hex(),
             content.to_hex()
+        );
+        // A rounded rectangle, as the rail's rows are, not a pill (#346, #386): the fill in the button's rect.
+        let round = shapes.iter().find_map(|shape| match shape {
+            Shape::Rect(rect)
+                if rect.fill.a() > 0
+                    && rect.rect.expand(0.5).contains_rect(bounds)
+                    && bounds.expand(1.0).contains_rect(rect.rect) =>
+            {
+                let c = rect.corner_radius;
+                Some(f32::from(c.nw.max(c.ne).max(c.sw).max(c.se)))
+            }
+            _ => None,
+        });
+        assert!(
+            round.is_some_and(|round| round > 0.0 && round < bounds.height() / 2.0),
+            "{mode:?} {density:?}: the button's corners {round:?} are well short of a pill's"
         );
         let apart = contrast_ratio(button, content);
         assert!(

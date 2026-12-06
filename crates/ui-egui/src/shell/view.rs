@@ -33,7 +33,7 @@ use craft::theme::Variant;
 use craft::theme::variant::Tone;
 use craft::theme::{Mode, Ramp, RampKind, Rgba, TypeRole};
 use craft::ui::bars::StatusProgress;
-use craft::ui::buttons::{Button, ButtonChord, ButtonOutput, ControlPlace, PushButtonLook, ToggleButton};
+use craft::ui::buttons::{Button, ButtonChord, ButtonOutput, ControlPlace, ToggleButton};
 use craft::ui::contract::{
     Bind, CollectionEvent, Entry, Gap, LeastWidth, MemoKey, MemoProps, Pad, PadEdges, Props as _, RowAlign, Scroll,
     Show as _, ShowCollection as _, ShowContainer as _, Sizing,
@@ -992,25 +992,15 @@ fn app_icon(pixels: u32) -> ColorImage {
 /// slot, so the window reads as one surface with the slots' rules between its regions.
 pub const CONTENT_SURFACE: SurfaceKind = SurfaceKind::Chrome;
 
-/// Runs `body`, the content, on [`CONTENT_SURFACE`], with its push buttons filled (#387): craft-ui's filled neutral
-/// tile (`PushButtonLook::Filled`, `surface.control` with no edge at rest), so a button stands out from the surface as a
-/// light grey tile. Buttons that ask for a variant keep it, and the flat ones (`flat`, a ribbon place) stay flat.
+/// Shows `body`, the content, in a container of [`CONTENT_SURFACE`] that fills the body, as craft-ui's own chrome panes
+/// are: the container paints the surface and gives it to everything inside, so the scroll fades, list rows and other
+/// parts that read the surface under them take the chrome, not the window's background.
 ///
-/// craft-libs CL-22: the shell's body pane paints no surface of its own, and an app can't give it one (or give a slot
-/// another than `surface.chrome`), so the window's `surface.background` showed under the content. Until craft-ui lets
-/// an app choose the body's surface, the chrome surface's fill, as craft-ui resolves it, is painted under the body's
-/// rect before the content draws. Undo: set the body's surface through craft-ui and drop the painting here.
-fn one_surface<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
-    let env = Env::of(ui);
-    let fill = StyleCx::of_env(ui.ctx(), &env).surface(CONTENT_SURFACE).fill;
-    ui.painter().rect_filled(ui.max_rect(), 0.0, fill);
-    with_env(
-        ui,
-        |overrides| {
-            overrides.values.set(PushButtonLook::Filled);
-        },
-        body,
-    )
+/// craft-libs CL-21: the shell's body pane takes no surface the app can set (a slot's is always the chrome), so the
+/// window's `surface.background` showed under the content. Undo: set the body's surface through craft-ui and show
+/// `body` directly.
+fn one_surface(ui: &mut Ui, mut body: impl FnMut(&mut Ui)) {
+    Stack::new().surface(CONTENT_SURFACE).sizing(Sizing::Fill).show(ui, |ui, _| body(ui));
 }
 
 /// Runs `body` with craft-ui's side-menu look for its buttons (`ControlPlace::SideMenu`): flat rows with their icon, the
