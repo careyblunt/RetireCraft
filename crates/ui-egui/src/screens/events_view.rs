@@ -38,6 +38,7 @@ use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, 
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
+use craft::ui::runtime::access::Politeness;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
 use serde_json::{Map, Value};
@@ -567,8 +568,10 @@ fn point_of(
                 .show(ui);
             }
             let itself = own.is_some() && next.event.as_deref() == own;
+            // An end already set to its own end, as a file can hold it, is still shown by name, beside a line that says
+            // why it can't be.
             let mut edges = vec![Entry::new(EventEdge::Start, tr("Its start"))];
-            if !itself {
+            if !itself || next.edge == EventEdge::End {
                 edges.push(Entry::new(EventEdge::End, tr("Its end")));
             }
             if let Some(edge) = choice(ui, &sub(tr("from")), next.edge, &edges) {
@@ -2306,7 +2309,7 @@ impl EventsScreen {
                     "{event} is switched off in {scenario}, so this event can't be dated there.",
                     &[("event", &name), ("scenario", &scenario)],
                 );
-                Notice::new(Tone::Warn, says).show(ui);
+                Notice::new(Tone::Warn, says).announce(Politeness::Polite).show(ui);
             }
         }
         let state = &mut self.state;

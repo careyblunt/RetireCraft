@@ -2,7 +2,7 @@
 //! §5.9, §11.7 C5, C11), and what a keyboard and a screen reader reach in them (C9, rule 21).
 
 use crate::accounts::{Got, UK, focused_name, tab_to, uk_shell};
-use craft::egui::accesskit::Role as AccessRole;
+use craft::egui::accesskit::{Live, Role as AccessRole};
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
@@ -715,6 +715,11 @@ fn anchored(stray: bool) -> Got<Value> {
 /// and the ends of "Move abroad" and "Own plan" each a year after its own start: the one way to date an event from
 /// itself that is not a cycle. Every event is dated in the scenario.
 fn with_own_ends() -> Got<(tempfile::TempDir, ShellModel)> {
+    opened(own_ends()?)
+}
+
+/// The household of [`with_own_ends`].
+fn own_ends() -> Got<Value> {
     let mut household = anchored(false)?;
     let visit = plain_event("visit", "Visit", json!({ "Date": { "year": 2031, "month": 1 } }));
     household.pointer_mut("/events").and_then(Value::as_array_mut).ok_or("the events")?.push(visit);
@@ -723,7 +728,7 @@ fn with_own_ends() -> Got<(tempfile::TempDir, ShellModel)> {
     let overrides = household.pointer_mut("/scenarios/0/event_overrides").and_then(Value::as_object_mut);
     overrides.ok_or("the overrides")?.insert("move".to_owned(), json!({ "start": after_start_of("visit") }));
     *household.pointer_mut("/scenarios/0/events/0/end").ok_or("the own plan")? = own_end("own");
-    opened(household)
+    Ok(household)
 }
 
 /// `household`, saved and opened on its first scenario.
@@ -995,13 +1000,74 @@ fn every_way_the_editor_offers_to_date_an_event_from_itself_is_not_a_cycle() -> 
 
 #[test]
 fn a_shared_event_dated_from_one_the_scenario_switches_off_says_so_and_one_moved_from_it_does_not() -> Got<()> {
+    // Said politely, since it can appear away from the focus: after "Reset", or "Happens in this scenario" ticked.
     let said = |window: &Fixture| {
         let nodes = &window.tree().update().nodes;
-        nodes.iter().any(|(_, node)| node.label().is_some_and(|l| l.starts_with("Long trip is switched off in")))
+        nodes.iter().any(|(_, node)| {
+            node.label().is_some_and(|l| l.starts_with("Long trip is switched off in"))
+                && node.live() == Some(Live::Polite)
+        })
     };
     let (_dir, shell) = with_anchors(false)?;
     assert!(said(&editor_on(shell, "move")?), "the move starts from the trip, switched off here");
     let (_dir, shell) = with_own_ends()?;
     assert!(!said(&editor_on(shell, "move")?), "the scenario moves it to start from the visit");
+    Ok(())
+}
+
+/// [`with_own_ends`], with the end of "Own plan" at `end`, a stored end, as a file can hold it.
+fn with_own_end(end: Value) -> Got<(tempfile::TempDir, ShellModel)> {
+    let mut household = own_ends()?;
+    *household.pointer_mut("/scenarios/0/events/0/end").ok_or("the own plan")? = end;
+    opened(household)
+}
+
+/// An end at `edge` of the event `id`, a year after it, as stored.
+fn until_edge_of(id: &str, edge: &str) -> Value {
+    json!({ "Until": { "Event": { "id": id, "edge": edge, "offset_months": 12 } } })
+}
+
+#[test]
+fn an_end_moved_to_its_own_event_by_keyboard_follows_its_start_and_is_no_cycle() -> Got<()> {
+    let (_dir, shell) = with_own_end(until_edge_of("move", "End"))?;
+    let shell = Rc::new(RefCell::new(shell));
+    let mut screen = EventsScreen::default();
+    if !screen.model.open(&mut shell.borrow_mut(), "own") {
+        return Err("the own plan opens".into());
+    }
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| crate::uk::measured(ui, |ui| screen.show(ui, &mut shown.borrow_mut())));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let name = "Ends: point: event";
+    let reached = tab_to(&mut window, name);
+    if focused_name(&window) != name {
+        return Err(format!("Tab reaches {name}: {reached:?}").into());
+    }
+    // Down from "Move abroad", past the other events, to the event itself, the last entry.
+    for _ in 0..4 {
+        if value_shown(&window, name)? == "Own plan" {
+            break;
+        }
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(4);
+    }
+    assert_eq!(value_shown(&window, name)?, "Own plan", "the end follows the event itself");
+    let mut model = EventsModel::default();
+    let mut shell = shell.borrow_mut();
+    model.refresh(&mut shell);
+    model.apply(&mut shell, EventsIntent::Select(EventKey { scope: EventScope::Scenario, id: "own".to_owned() }));
+    let end = model.editable().and_then(|e| e.end.clone());
+    let own_start = Boundary::Event { id: "own".to_owned(), edge: EventEdge::Start, offset_months: 12 };
+    assert_eq!(end, Some(EventEndData::Until(own_start)), "it follows its own start, not its own end");
+    assert!(!a_cycle(&shell)?, "and the core finds no cycle");
+    Ok(())
+}
+
+#[test]
+fn an_end_a_file_sets_to_its_own_end_is_named_and_said() -> Got<()> {
+    let (_dir, shell) = with_own_end(until_edge_of("own", "End"))?;
+    let window = editor_on(shell, "own")?;
+    assert_eq!(value_shown(&window, "Ends: point: from")?, "Its end", "the edge held is named, not left empty");
+    let said = window.texts().iter().any(|t| t.text == "An event can't end at its own end. Choose its start.");
+    assert!(said, "and a line says why it can't be");
     Ok(())
 }
