@@ -634,7 +634,9 @@ pub fn backtest(session: &Session, args: Value, control: Option<&RunControl>) ->
         "figures": ctx.figures_out(),
         "disclaimer": disclaimer(),
     });
-    Ok(with_warnings(out, ctx.warnings()))
+    let mut warnings = ctx.warnings();
+    warnings.extend(ctx.prepared.notes());
+    Ok(with_warnings(out, warnings))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

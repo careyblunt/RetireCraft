@@ -47,9 +47,10 @@ fn each_run_kind_refuses_exactly_for_the_assumptions_it_needs() {
     use Assumption::*;
     let tiers: BTreeSet<Tier> = [Tier::Moderate].into();
     type Edit = fn(&mut Assumptions);
-    // Each case takes one assumption away; the runs are the single projection, Monte Carlo and the back-test.
+    // Each case takes one assumption away; the runs are the single projection, Monte Carlo and the back-test, whose
+    // tiers are those its spending rule's reference path uses (here, as with a rule).
     let cases: [(&str, Edit, [Option<Assumption>; 3]); 9] = [
-        ("inflation", |a| a.inflation = None, [Some(Inflation); 3]),
+        ("inflation", |a| a.inflation = None, [Some(Inflation), Some(Inflation), None]),
         ("a used tier's return", |a| a.returns.moderate = None, [Some(Return(Tier::Moderate)); 3]),
         ("an unused tier's return", |a| a.returns.aggressive = None, [None; 3]),
         ("a used tier's volatility", |a| a.volatility.moderate = None, [None, Some(Volatility(Tier::Moderate)), None]),
@@ -61,7 +62,7 @@ fn each_run_kind_refuses_exactly_for_the_assumptions_it_needs() {
                 a.volatility.moderate = None;
                 a.deterministic_rate = DeterministicRate::Median;
             },
-            [Some(Volatility(Tier::Moderate)), Some(Volatility(Tier::Moderate)), None],
+            [Some(Volatility(Tier::Moderate)); 3],
         ),
         ("nothing", |_| {}, [None; 3]),
         (

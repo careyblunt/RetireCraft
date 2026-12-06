@@ -91,15 +91,20 @@ pub fn not_entered_text(assumption: Assumption, run: RunKind) -> String {
         }
         Assumption::Correlation => tr("the correlation between allocations").to_owned(),
     };
-    let needs = match run {
-        RunKind::Projection => tr("the projection"),
-        RunKind::MonteCarlo => tr("the simulated paths"),
-        RunKind::Backtest => tr("the back-test"),
-    };
-    trf(
-        "This can't run until {assumption} is entered on the scenario's assumptions: {run} needs it.",
-        &[("assumption", &what), ("run", needs)],
-    )
+    match run {
+        RunKind::Projection => trf(
+            "The projection can't run until {assumption} is entered in the scenario's assumptions.",
+            &[("assumption", &what)],
+        ),
+        RunKind::MonteCarlo => trf(
+            "The simulated paths can't be run until {assumption} is entered in the scenario's assumptions.",
+            &[("assumption", &what)],
+        ),
+        RunKind::Backtest => trf(
+            "The back-test can't run until {assumption} is entered in the scenario's assumptions.",
+            &[("assumption", &what)],
+        ),
+    }
 }
 
 /// One failure of a save: what was not written, and why, with the code. A code with no sentence keeps its English, which

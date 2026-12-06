@@ -318,8 +318,9 @@ fn real_return(years: &[HistoricalYear], stock_share: &StrategyRates) -> Strateg
 ///
 /// # Errors
 /// [`RunError::Invalid`] with the issues `prepare_run` found, or with an `assumption_not_entered`
-/// issue when the scenario's inflation, or the return of a tier an account uses, is not entered
-/// (§11.8); or [`RunError::Cancelled`] when the control's `cancel` is set.
+/// issue when the scenario has a spending rule and the return of a tier an account uses (at the
+/// `Median` rate, or its volatility) is not entered (§11.8); or [`RunError::Cancelled`] when the
+/// control's `cancel` is set.
 pub fn backtest(
     plan: &Plan,
     pack: &dyn Jurisdiction,

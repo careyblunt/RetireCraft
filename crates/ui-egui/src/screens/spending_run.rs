@@ -595,6 +595,7 @@ pub fn set_aside_text(why: &RuleSetAside) -> Said {
         (_, "no_planned_withdrawal_at_reference") => tr(
             "the single path draws nothing from savings at the first retirement, so there is no withdrawal rate to measure",
         ),
+        (_, "assumption_not_entered") => tr("an assumption it is measured against is not entered"),
         ("spending_rule_not_reached", _) => tr("the first retirement comes after the plan ends"),
         _ => tr("of a problem with its settings"),
     };

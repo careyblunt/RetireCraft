@@ -739,6 +739,11 @@ pub struct Rates {
 }
 
 impl Rates {
+    /// Each allocation's rate, from the very aggressive to the very conservative.
+    pub fn in_order(&self) -> [Option<f64>; 5] {
+        [self.very_aggressive, self.aggressive, self.moderate, self.conservative, self.very_conservative]
+    }
+
     /// Each allocation's rate moved by `by`; one not entered stays not entered.
     pub fn shifted(self, by: f64) -> Rates {
         let shift = |r: Option<f64>| r.map(|r| r + by);

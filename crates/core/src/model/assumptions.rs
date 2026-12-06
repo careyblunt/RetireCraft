@@ -278,7 +278,7 @@ pub enum RunKind {
     Projection,
     /// Monte Carlo, which runs the single projection too.
     MonteCarlo,
-    /// The back-test on the user's history, which falls back on the scenario's inflation and returns past its end.
+    /// The back-test on the user's history, whose spending rule measures against a deterministic reference path.
     Backtest,
 }
 
@@ -495,15 +495,24 @@ impl Assumptions {
     }
 
     /// The assumptions `run` needs, for a plan whose accounts use `tiers`, in the order a refusal names them:
-    /// inflation, then each used tier's return, then (Monte Carlo, or the single projection at the `Median` rate,
-    /// which is worked out from the spread) each used tier's volatility, then (Monte Carlo) the correlation.
+    /// inflation (the single projection and Monte Carlo), then each tier's return, then each tier's volatility (Monte
+    /// Carlo, or a deterministic path at the `Median` rate, which is worked out from the spread), then the correlation
+    /// (Monte Carlo).
+    ///
+    /// The back-test runs on its history's returns and inflation. What it needs is what its spending rule's reference
+    /// path, a deterministic path, needs: each tier's return, and at `Median` its volatility. A plan with no spending
+    /// rule passes no tiers ([`crate::model::plan::Plan::resolve_assumptions`]), so it needs nothing.
     pub fn needed(&self, tiers: &BTreeSet<Tier>, run: RunKind) -> Vec<Assumption> {
-        let volatility = match run {
-            RunKind::MonteCarlo => true,
-            RunKind::Projection => self.deterministic_rate == DeterministicRate::Median,
-            RunKind::Backtest => false,
+        let median = self.deterministic_rate == DeterministicRate::Median;
+        let (inflation, volatility) = match run {
+            RunKind::Projection => (true, median),
+            RunKind::MonteCarlo => (true, true),
+            RunKind::Backtest => (false, median),
         };
-        let mut out = vec![Assumption::Inflation];
+        let mut out = Vec::new();
+        if inflation {
+            out.push(Assumption::Inflation);
+        }
         out.extend(tiers.iter().map(|t| Assumption::Return(*t)));
         if volatility {
             out.extend(tiers.iter().map(|t| Assumption::Volatility(*t)));

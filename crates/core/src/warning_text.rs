@@ -255,6 +255,12 @@ pub const CORE_WARNING_TEXTS: &[WarningText] = &[
         "The spending rule was not applied: the plan draws nothing at its reference point to measure the rate against.",
         &[],
     ),
+    WarningText::when(
+        "spending_rule_invalid",
+        &[("reason", "assumption_not_entered")],
+        "The spending rule was not applied: an assumption it is measured against is not entered.",
+        &[],
+    ),
     WarningText::new(
         "spending_rule_nothing_to_cut",
         "The spending rule was not applied: the plan has no discretionary spending to cut.",

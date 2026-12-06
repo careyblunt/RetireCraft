@@ -45,6 +45,25 @@ struct OfDebt {
 pub(crate) struct Prepared {
     pub(crate) run: PreparedRun,
     pub(crate) currency: Currency,
+    /// Prepared for dates with inflation not entered, so at none: amounts in its warnings assume no inflation.
+    pub(crate) no_inflation: bool,
+}
+
+impl Prepared {
+    /// The note a read prepared for dates gives when inflation is not entered (§11.8): its dates are right, and the
+    /// amounts its warnings name assume no inflation (rule 15).
+    pub(crate) fn notes(&self) -> Vec<OpWarning> {
+        if !self.no_inflation {
+            return Vec::new();
+        }
+        vec![
+            OpWarning::new(
+                "inflation_not_entered",
+                "Amounts in these warnings assume no inflation: inflation is not entered.",
+            )
+            .at("assumptions.inflation".to_owned()),
+        ]
+    }
 }
 
 /// A household's pack and the figures its runs use.
@@ -69,7 +88,7 @@ impl Figs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Need {
     /// Dates, labels and a debt's own schedule, which no assumption changes: inflation is used if it is entered, and
-    /// none is needed.
+    /// none is needed. Without it, money a warning names assumes none, and [`Prepared::notes`] says so.
     Dates,
     /// A run of this kind, which is refused with `assumption_not_entered` unless every assumption it needs is entered.
     Run(RunKind),
@@ -85,13 +104,16 @@ pub(crate) fn prepare_in(h: &Household, scenario: &str, figs: &Figs, need: Need)
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }
-    let inflation = match need {
-        Need::Run(kind) => plan.resolve_assumptions(kind)?.inflation,
-        Need::Dates => plan.assumptions.inflation.unwrap_or(0.0),
-    };
+    // A run refuses here when it needs an assumption that is not entered. The back-test does not need inflation (its
+    // history gives it), and a read of dates needs nothing: each prepares at no inflation and says so.
+    if let Need::Run(kind) = need {
+        plan.resolve_assumptions(kind)?;
+    }
+    let no_inflation = plan.assumptions.inflation.is_none();
+    let inflation = plan.assumptions.inflation.unwrap_or(0.0);
     let prices = PriceLevel::Constant(inflation);
     let run = prepare_run(&plan, figs.jurisdiction, &figs.figures, &prices).map_err(OpError::Invalid)?;
-    Ok(Prepared { run, currency })
+    Ok(Prepared { run, currency, no_inflation })
 }
 
 fn prepare(session: &Session, household: &str, scenario: &str) -> Result<(Figs, Prepared), OpError> {
@@ -101,9 +123,12 @@ fn prepare(session: &Session, household: &str, scenario: &str) -> Result<(Figs, 
     Ok((figs, prepared))
 }
 
-/// The figures' warnings (what the user's figures files changed, R15), in the shape of every ops result.
+/// The figures' warnings (what the user's figures files changed, R15), in the shape of every ops result, and the note
+/// that inflation is not entered.
 fn figures_warnings(figs: &Figs, p: &Prepared) -> Vec<OpWarning> {
-    Words::of_run(figs.jurisdiction, p.run.plan(), p.run.periods()).all(&figs.warnings)
+    let mut warnings = Words::of_run(figs.jurisdiction, p.run.plan(), p.run.periods()).all(&figs.warnings);
+    warnings.extend(p.notes());
+    warnings
 }
 
 /// A label as ops gives it (#102): `{key, args, text}`, where `text` is the English rendering, each argument as
@@ -145,7 +170,7 @@ pub fn list_timeline(session: &Session, args: Value, _: Option<&RunControl>) -> 
         "end": timeline.end,
         "entries": timeline.entries,
         "events": timeline.events,
-        "warnings": words.all(figs.warnings.iter().chain(p.run.warnings())),
+        "warnings": words.all(figs.warnings.iter().chain(p.run.warnings())).into_iter().chain(p.notes()).collect::<Vec<_>>(),
     }))
 }
 

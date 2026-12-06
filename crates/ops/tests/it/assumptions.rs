@@ -1,13 +1,21 @@
 //! Assumptions that are not entered, and where each came from, through the registry (docs/07 §11.8, #401).
 
+use retirecraft_core::model::account::AllocationRef;
 use retirecraft_core::model::assumptions::{AssumptionSource, Assumptions, DeterministicRate};
+use retirecraft_core::model::household::Household;
+use retirecraft_core::model::stream::SpendingClass;
+use retirecraft_core::spending::{GuardrailMeasure, Restore, SpendingRule};
 use retirecraft_ops::{Session, call, sample};
 use serde_json::{Value, json};
 
 /// The sample, at the arithmetic rate (so its single path needs no spread), with `edit` made to its assumptions and a
 /// second scenario like it; each source as its value says.
 fn held_with(edit: impl FnOnce(&mut Assumptions)) -> Session {
-    let mut h = sample::household().unwrap();
+    held_from(sample::household().unwrap(), edit)
+}
+
+/// [`held_with`] from `h`.
+fn held_from(mut h: Household, edit: impl FnOnce(&mut Assumptions)) -> Session {
     let a = &mut h.scenarios[0].assumptions;
     a.deterministic_rate = DeterministicRate::Arithmetic;
     edit(a);
@@ -86,19 +94,80 @@ fn expect(session: &Session, refused: impl Fn(&str) -> Option<&'static str>) {
     }
 }
 
-#[test]
-fn every_run_refuses_for_inflation_not_entered_and_the_dates_still_read() {
-    let session = held_with(|a| a.inflation = None);
-    expect(&session, |_| Some("inflation"));
-    for op in ["list_timeline", "list_milestones"] {
-        call(&session, op, args(json!({}))).unwrap_or_else(|e| panic!("{op}: {e}"));
+/// The sample with its living costs discretionary and a spending rule that can cut them.
+fn with_rule() -> Household {
+    let mut h = sample::household().unwrap();
+    for stream in h.scenarios[0].streams.iter_mut().filter(|s| s.id == "living") {
+        stream.class = SpendingClass::Discretionary;
     }
+    h.scenarios[0].spending_rule = SpendingRule::Guardrail {
+        measure: GuardrailMeasure::PlannedPath,
+        trigger: 0.9,
+        release: 1.0,
+        cut: 0.2,
+        restore: Restore::AtOnce,
+    };
+    h
+}
+
+fn codes(result: &Value) -> Vec<String> {
+    let warnings = result["warnings"].as_array().cloned().unwrap_or_default();
+    warnings.iter().filter_map(|w| w["code"].as_str().map(str::to_owned)).collect()
+}
+
+#[test]
+fn every_run_but_the_back_test_refuses_for_inflation_not_entered_and_the_dates_still_read() {
+    let session = held_with(|a| a.inflation = None);
+    // The back-test runs on its history's inflation.
+    expect(&session, |kind| (kind != "backtest").then_some("inflation"));
+    let backtest = runs().into_iter().find(|(op, _, _)| *op == "backtest").unwrap();
+    let out = call(&session, "backtest", backtest.1).unwrap();
+    assert!(codes(&out).contains(&"inflation_not_entered".to_owned()), "{:?}", codes(&out));
+    // Dates are read, and a warning says any amount in the warnings assumes no inflation.
+    for op in ["list_timeline", "list_milestones"] {
+        let out = call(&session, op, args(json!({}))).unwrap_or_else(|e| panic!("{op}: {e}"));
+        assert!(codes(&out).contains(&"inflation_not_entered".to_owned()), "{op}: {:?}", codes(&out));
+    }
+    let entered = held_with(|_| {});
+    let out = call(&entered, "list_timeline", args(json!({}))).unwrap();
+    assert!(!codes(&out).contains(&"inflation_not_entered".to_owned()), "{:?}", codes(&out));
 }
 
 #[test]
 fn every_run_refuses_for_the_return_of_a_tier_an_account_uses() {
     let session = held_with(|a| a.returns.moderate = None);
+    // Without a spending rule, the back-test uses none of the scenario's returns.
+    expect(&session, |kind| (kind != "backtest").then_some("returns.moderate"));
+    // With one, its reference path does.
+    let session = held_from(with_rule(), |a| a.returns.moderate = None);
     expect(&session, |_| Some("returns.moderate"));
+}
+
+#[test]
+fn a_spending_rule_set_aside_for_an_assumption_not_entered_is_described() {
+    let session = held_from(with_rule(), |a| a.returns.moderate = None);
+    let out = call(&session, "list_timeline", args(json!({}))).unwrap();
+    let warnings = out["warnings"].as_array().cloned().unwrap_or_default();
+    let set_aside = warnings
+        .iter()
+        .find(|w| w["code"] == "spending_rule_invalid")
+        .unwrap_or_else(|| panic!("no spending_rule_invalid warning: {warnings:?}"));
+    let message = set_aside["message"].as_str().unwrap();
+    assert!(!message.starts_with("There is no description"), "{message}");
+}
+
+#[test]
+fn a_fixed_rate_account_beside_a_tiered_one_needs_only_that_tier() {
+    let mut h = sample::household().unwrap();
+    h.accounts[0].allocation = AllocationRef::FixedRate(0.03);
+    assert!(h.accounts.iter().any(|a| a.allocation == AllocationRef::Moderate), "a tiered account stays");
+    let session = held_from(h, |a| {
+        a.returns.very_aggressive = None;
+        a.returns.aggressive = None;
+        a.returns.conservative = None;
+        a.returns.very_conservative = None;
+    });
+    expect(&session, |_| None);
 }
 
 #[test]

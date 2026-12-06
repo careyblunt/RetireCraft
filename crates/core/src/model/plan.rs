@@ -118,12 +118,17 @@ impl Plan {
         self.accounts.iter().filter_map(|a| a.account.allocation.tier()).collect()
     }
 
-    /// The assumptions `run` uses (§11.8): [`Assumptions::resolve`] for the tiers the plan's accounts use.
+    /// The assumptions `run` uses (§11.8): [`Assumptions::resolve`] for the tiers the plan's accounts use. A back-test
+    /// with no spending rule uses none of the scenario's returns, so it is given no tiers.
     ///
     /// # Errors
     /// [`NotEntered`] naming the first assumption the run needs that is not entered.
     pub fn resolve_assumptions(&self, run: RunKind) -> Result<Resolved, NotEntered> {
-        self.assumptions.resolve(&self.tiers_used(), run)
+        let tiers = match (run, &self.spending_rule) {
+            (RunKind::Backtest, SpendingRule::None) => BTreeSet::new(),
+            _ => self.tiers_used(),
+        };
+        self.assumptions.resolve(&tiers, run)
     }
 }
 

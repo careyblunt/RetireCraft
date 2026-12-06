@@ -273,7 +273,9 @@ pub(crate) fn attach(run: &mut PreparedRun) {
     // scripted returns, so a stress is a departure from the plan on every path (§7.5, §7.9).
     // A caller refuses a run whose assumptions are not entered before it prepares it (§11.8); one that does not still
     // gets no rule, and is told so, rather than a rule measured against made-up rates.
-    let Ok(a) = run.plan.resolve_assumptions(RunKind::Projection) else {
+    // The reference path needs what a back-test with a rule needs: each used tier's return, and at `Median` its spread;
+    // its prices are the run's own.
+    let Ok(a) = run.plan.assumptions.resolve(&run.plan.tiers_used(), RunKind::Backtest) else {
         return skip(run, "spending_rule_invalid", "assumption_not_entered");
     };
     let rates = deterministic_rates(&a.returns, &a.volatility, a.deterministic_rate);

@@ -157,7 +157,7 @@ pub enum OpError {
     },
     /// A run needs an assumption the scenario has not entered (§11.8, #401): inflation, a used tier's return or
     /// volatility, or the correlation. Nothing was run. [`OpError::data`] gives `{assumption, run}`.
-    #[error("the {} can't run until the scenario's {} is entered", run_name(*run), assumption.path())]
+    #[error("{} can't run until the scenario's {} is entered", run_name(*run), assumption.path())]
     NotEntered {
         /// The first assumption the run needs that is not entered; in `data`, its path within the scenario's
         /// assumptions, such as `inflation` or `returns.moderate`.
@@ -243,9 +243,9 @@ fn list_failures(first: &SaveFailure, rest: &[SaveFailure]) -> String {
 /// The English name of a run kind.
 fn run_name(run: RunKind) -> &'static str {
     match run {
-        RunKind::Projection => "projection",
-        RunKind::MonteCarlo => "Monte Carlo run",
-        RunKind::Backtest => "back-test",
+        RunKind::Projection => "the projection",
+        RunKind::MonteCarlo => "Monte Carlo",
+        RunKind::Backtest => "the back-test",
     }
 }
 

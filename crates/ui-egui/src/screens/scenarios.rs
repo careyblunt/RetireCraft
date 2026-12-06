@@ -438,11 +438,19 @@ impl ScenariosModel {
             .collect();
         let saved_spending = spending_of(saved);
         let spending = if saved_spending > 0.0 { spending_of(shown) / saved_spending } else { 1.0 };
-        // Not entered in either, the moderate mean has no shift to show.
-        let return_shift = match (shown.assumptions.returns.moderate, saved.assumptions.returns.moderate) {
-            (Some(shown), Some(saved)) => shown - saved,
-            _ => 0.0,
-        };
+        // The slider moves every mean entered by the same amount, so the shift is read from the first allocation, in
+        // order, whose mean is entered both as shown and as saved; with none, there is no shift to show.
+        let return_shift = shown
+            .assumptions
+            .returns
+            .in_order()
+            .into_iter()
+            .zip(saved.assumptions.returns.in_order())
+            .find_map(|pair| match pair {
+                (Some(shown), Some(saved)) => Some(shown - saved),
+                _ => None,
+            })
+            .unwrap_or(0.0);
         Some(Sliders { ages, spending, saved_spending, return_shift })
     }
 
