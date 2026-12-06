@@ -290,9 +290,13 @@ fn set<T: serde::de::DeserializeOwned>(
     Ok(added(&scenario, edited.warnings))
 }
 
-/// `set_assumptions`.
+/// `set_assumptions`. The sources are worked out, not taken (§11.8, #401): a value that changed becomes `Entered`, or
+/// `NotEntered` when it was taken away, and one that did not change keeps its source.
 pub fn set_assumptions(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    set(session, SET_ASSUMPTIONS, args, "assumptions", |s, v: Assumptions| s.assumptions = v)
+    set(session, SET_ASSUMPTIONS, args, "assumptions", |s, mut v: Assumptions| {
+        v.restamp_from(&s.assumptions);
+        s.assumptions = v;
+    })
 }
 /// `set_drawdown`.
 pub fn set_drawdown(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
@@ -411,7 +415,7 @@ pub fn set_assumptions_schema() -> Value {
     set_schema(
         "assumptions",
         json!("object"),
-        "The assumptions as stored: inflation, returns, volatility, shape, correlation, surplus rule and survivor factor.",
+        "The assumptions as stored: inflation, returns and volatility by tier, shape, deterministic rate, correlation, surplus rule and survivor factor. Inflation, each tier's return and volatility, and the correlation may be null: not entered, so a run that needs it is refused with `assumption_not_entered`. `sources` may be left out and is not used: a value that changes becomes `Entered` (`NotEntered` when set to null), and one that does not keeps its source, such as a pack's `Cited` default.",
     )
 }
 /// The schema of `set_drawdown`.

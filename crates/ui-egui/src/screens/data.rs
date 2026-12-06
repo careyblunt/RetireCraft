@@ -696,12 +696,12 @@ pub struct AnnuityItem {
 }
 
 /// A scenario's assumptions (docs/07 §5.3, §7.5), as `get_household` gives them and `set_assumptions` takes them back
-/// whole.
+/// whole. Inflation, each allocation's mean and spread, and the correlation are `None` when not entered (§11.8).
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Assumptions {
     /// Yearly inflation.
-    pub inflation: f64,
+    pub inflation: Option<f64>,
     /// The mean yearly return of each allocation.
     pub returns: Rates,
     /// The spread of each allocation's yearly return.
@@ -711,42 +711,94 @@ pub struct Assumptions {
     /// The rate the single path grows at.
     pub deterministic_rate: DeterministicRate,
     /// The correlation between the allocations.
-    pub correlation: Correlation,
+    pub correlation: Option<Correlation>,
     /// From when leftover income is reinvested; before it, it counts as spent.
     pub sweep_surplus_from: Option<Boundary>,
     /// The account leftover income is reinvested in.
     pub reinvest_into: Option<String>,
     /// The share of expenses that continues after the first death.
     pub survivor_expense_factor: f64,
+    /// Where inflation, each mean and spread, and the correlation came from. `set_assumptions` works them out again.
+    pub sources: Sources,
 }
 
-/// A rate for each allocation.
+/// A rate for each allocation; `None` where it is not entered.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Rates {
     /// The very aggressive allocation's.
-    pub very_aggressive: f64,
+    pub very_aggressive: Option<f64>,
     /// The aggressive allocation's.
-    pub aggressive: f64,
+    pub aggressive: Option<f64>,
     /// The moderate allocation's.
-    pub moderate: f64,
+    pub moderate: Option<f64>,
     /// The conservative allocation's.
-    pub conservative: f64,
+    pub conservative: Option<f64>,
     /// The very conservative allocation's.
-    pub very_conservative: f64,
+    pub very_conservative: Option<f64>,
 }
 
 impl Rates {
-    /// Each allocation's rate moved by `by`.
+    /// Each allocation's rate moved by `by`; one not entered stays not entered.
     pub fn shifted(self, by: f64) -> Rates {
+        let shift = |r: Option<f64>| r.map(|r| r + by);
         Rates {
-            very_aggressive: self.very_aggressive + by,
-            aggressive: self.aggressive + by,
-            moderate: self.moderate + by,
-            conservative: self.conservative + by,
-            very_conservative: self.very_conservative + by,
+            very_aggressive: shift(self.very_aggressive),
+            aggressive: shift(self.aggressive),
+            moderate: shift(self.moderate),
+            conservative: shift(self.conservative),
+            very_conservative: shift(self.very_conservative),
         }
     }
+}
+
+/// Where an assumption's value came from (docs/07 §11.8).
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub enum Source {
+    /// A pack's cited default.
+    Cited {
+        /// The pack's id.
+        pack: String,
+        /// The pack's id for the source.
+        source: String,
+        /// The figures year it was taken from.
+        figures_year: i32,
+    },
+    /// The user's own figure.
+    Entered,
+    /// Not entered.
+    NotEntered,
+}
+
+/// Where each allocation's figure came from.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TierSources {
+    /// The very aggressive allocation's.
+    pub very_aggressive: Source,
+    /// The aggressive allocation's.
+    pub aggressive: Source,
+    /// The moderate allocation's.
+    pub moderate: Source,
+    /// The conservative allocation's.
+    pub conservative: Source,
+    /// The very conservative allocation's.
+    pub very_conservative: Source,
+}
+
+/// Where each assumption that may be not entered came from.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Sources {
+    /// Inflation's.
+    pub inflation: Source,
+    /// Each mean return's.
+    pub returns: TierSources,
+    /// Each spread's.
+    pub volatility: TierSources,
+    /// The correlation's.
+    pub correlation: Source,
 }
 
 /// The shape of the yearly returns' distribution.

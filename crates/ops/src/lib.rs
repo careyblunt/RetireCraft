@@ -34,6 +34,8 @@ use serde_json::Value;
 
 pub use error::{OpError, SaveFailure};
 pub use project::RunControl;
+/// What [`OpError::NotEntered`] names: the assumption not entered and the run that needs it (#401).
+pub use retirecraft_core::model::assumptions::{Assumption, RunKind, Tier};
 pub use session::Session;
 
 /// One operation of the registry.
@@ -116,38 +118,38 @@ pub const OPERATIONS: &[Op] = &[
     Op { name: project::NAME, description: project::DESCRIPTION, schema: project::schema, run: project::run_json },
     Op {
         name: analysis::EXPLAIN_YEAR,
-        description: "Explain one tax year of a scenario's projection: income and spending by stream, the tax lines, withdrawals by account, any conversion, and the warnings, on the deterministic path. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Explain one tax year of a scenario's projection: income and spending by stream, the tax lines, withdrawals by account, any conversion, and the warnings, on the deterministic path. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::explain_year_schema,
         run: analysis::explain_year,
     },
     Op {
         name: analysis::EXPLAIN_PURCHASES,
-        description: "Explain each annuity purchase of a scenario on the deterministic path: the month, the pension pot before it, the amount used (the premium and any tax-free cash), the pot after it and the income per year it buys, all in nominal money. A purchase that is refused has no row and is named in the warnings; one whose amount comes to nothing has no row and no warning. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Explain each annuity purchase of a scenario on the deterministic path: the month, the pension pot before it, the amount used (the premium and any tax-free cash), the pot after it and the income per year it buys, all in nominal money. A purchase that is refused has no row and is named in the warnings; one whose amount comes to nothing has no row and no warning. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::explain_purchases_schema,
         run: analysis::explain_purchases,
     },
     Op {
         name: analysis::MONTE_CARLO,
-        description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year (each with `cut_share`, the share of all paths in which the scenario's spending rule cut spending that tax year, present only when a rule acts), and what the failed paths had in common. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Run Monte Carlo on one scenario from a seed: the share of simulated paths that last to the end of the plan, net-worth percentiles for each tax year (each with `cut_share`, the share of all paths in which the scenario's spending rule cut spending that tax year, present only when a rule acts), and what the failed paths had in common. Can be cancelled. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::monte_carlo_schema,
         run: analysis::monte_carlo,
     },
     Op {
         name: analysis::BACKTEST,
-        description: "Run a scenario from each start year of the user's own returns history and say how each turned out. Needs the history, read from the user's file. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Run a scenario from each start year of the user's own returns history and say how each turned out. Needs the history, read from the user's file. Can be cancelled. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::backtest_schema,
         run: analysis::backtest,
     },
     Op {
         name: analysis::COMPARE,
-        description: "Put several scenarios of one household side by side: key results, including lifetime tax and conversion totals, and each one's difference from the first. It reports differences and does not say which scenario is better. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Put several scenarios of one household side by side: key results, including lifetime tax and conversion totals, and each one's difference from the first. It reports differences and does not say which scenario is better. Can be cancelled. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::compare_schema,
         run: analysis::compare,
     },
     Op { name: what_if::NAME, description: what_if::DESCRIPTION, schema: what_if::schema, run: what_if::run },
     Op {
         name: analysis::SUSTAINABLE_SPENDING,
-        description: "Find the yearly spending at which a chosen share of simulated paths last to the end of the plan, with the levels at other shares beside it and the plan's own spending. The share and band are settings, not recommendations. Can be cancelled. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
+        description: "Find the yearly spending at which a chosen share of simulated paths last to the end of the plan, with the levels at other shares beside it and the plan's own spending. The share and band are settings, not recommendations. Can be cancelled. Refused with `assumption_not_entered` (its data names the `assumption` and the `run`) when an assumption the run needs is not entered. Results are projections of the user's own assumptions, not advice; present them as such and do not recommend products or actions.",
         schema: analysis::sustainable_spending_schema,
         run: analysis::sustainable_spending,
     },
@@ -387,7 +389,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: scenarios::SET_ASSUMPTIONS,
-        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Can be undone.",
+        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, and the correlation may be null, meaning not entered. Each records its source: a value that changes becomes `Entered`, and one that does not keeps its source. Can be undone.",
         schema: scenarios::set_assumptions_schema,
         run: scenarios::set_assumptions,
     },

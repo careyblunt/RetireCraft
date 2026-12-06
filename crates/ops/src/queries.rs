@@ -3,6 +3,7 @@
 //! dates the projection uses, and they change nothing.
 
 use retirecraft_core::debt::debt_schedule as schedule_of;
+use retirecraft_core::model::assumptions::RunKind;
 use retirecraft_core::model::event::Effect;
 use retirecraft_core::model::household::{Household, compose};
 use retirecraft_core::model::price_level::PriceLevel;
@@ -64,8 +65,18 @@ impl Figs {
     }
 }
 
+/// What a caller of [`prepare_in`] reads from the prepared run, and so which assumptions it needs entered (§11.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Need {
+    /// Dates, labels and a debt's own schedule, which no assumption changes: inflation is used if it is entered, and
+    /// none is needed.
+    Dates,
+    /// A run of this kind, which is refused with `assumption_not_entered` unless every assumption it needs is entered.
+    Run(RunKind),
+}
+
 /// Prepares the run of one scenario of `h`, as `project` does. Pure: it reads `h` and `figs` only.
-pub(crate) fn prepare_in(h: &Household, scenario: &str, figs: &Figs) -> Result<Prepared, OpError> {
+pub(crate) fn prepare_in(h: &Household, scenario: &str, figs: &Figs, need: Need) -> Result<Prepared, OpError> {
     let chosen =
         h.scenarios.iter().find(|s| s.id == scenario).ok_or_else(|| crate::scenarios::no_scenario(h, scenario))?;
     let currency = Currency::from_code(&h.currency).map_err(|_| OpError::UnknownCurrency(h.currency.clone()))?;
@@ -74,7 +85,11 @@ pub(crate) fn prepare_in(h: &Household, scenario: &str, figs: &Figs) -> Result<P
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }
-    let prices = PriceLevel::Constant(plan.assumptions.inflation);
+    let inflation = match need {
+        Need::Run(kind) => plan.resolve_assumptions(kind)?.inflation,
+        Need::Dates => plan.assumptions.inflation.unwrap_or(0.0),
+    };
+    let prices = PriceLevel::Constant(inflation);
     let run = prepare_run(&plan, figs.jurisdiction, &figs.figures, &prices).map_err(OpError::Invalid)?;
     Ok(Prepared { run, currency })
 }
@@ -82,7 +97,7 @@ pub(crate) fn prepare_in(h: &Household, scenario: &str, figs: &Figs) -> Result<P
 fn prepare(session: &Session, household: &str, scenario: &str) -> Result<(Figs, Prepared), OpError> {
     let h = session.household(household)?;
     let figs = Figs::load(session, &h.jurisdiction.pack)?;
-    let prepared = prepare_in(&h, scenario, &figs)?;
+    let prepared = prepare_in(&h, scenario, &figs, Need::Dates)?;
     Ok((figs, prepared))
 }
 

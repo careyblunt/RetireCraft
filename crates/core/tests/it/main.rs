@@ -1,5 +1,7 @@
 //! Integration tests for `retirecraft-core` (AGENTS.md rule 30: one binary per crate).
 
+#[cfg(test)]
+mod assumptions;
 mod debt_property;
 #[cfg(test)]
 mod figures;

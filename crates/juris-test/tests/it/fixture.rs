@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 
 use retirecraft_core::model::account::{Account, AccountPolicy, AllocationRef, Role};
-use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
+use retirecraft_core::model::assumptions::{
+    AssumptionSources, Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates,
+};
 use retirecraft_core::model::dependant::Dependant;
 use retirecraft_core::model::household::{DisplayPrefs, Entitlement, EntitlementPolicy, JurisRef};
 use retirecraft_core::model::person::Person;
@@ -82,15 +84,16 @@ pub fn plan(scenario: Value, people: &[&str]) -> Plan {
         streams: Vec::new(),
         events: Vec::new(),
         assumptions: Assumptions {
-            inflation: 0.0,
-            returns: StrategyRates::default(),
-            volatility: StrategyRates::default(),
+            inflation: Some(0.0),
+            returns: StrategyRates::default().into(),
+            volatility: StrategyRates::default().into(),
             shape: ReturnShape::default(),
             deterministic_rate: DeterministicRate::default(),
-            correlation: Correlation::Uniform(1.0),
+            correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
             survivor_expense_factor: 1.0,
+            sources: AssumptionSources::entered(),
         },
         drawdown: Default::default(),
         moves: Vec::new(),

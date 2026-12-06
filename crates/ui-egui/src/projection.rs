@@ -17,6 +17,7 @@ use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{Buffers, Number, NumberInput, Typed, holds, number_field_at, settled_by};
+use crate::shell::errors::not_entered_text;
 use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
 use craft::theme::variant::Tone;
@@ -58,6 +59,8 @@ pub struct Failure {
     pub message: String,
     /// The what-if edit that refused the run: its index in the edit list, from 0, and its operation.
     pub edit: Option<(usize, String)>,
+    /// For `assumption_not_entered`, the refusal in words: what to enter and what needs it (docs/07 §11.8).
+    pub not_entered: Option<String>,
 }
 
 impl Failure {
@@ -78,6 +81,10 @@ impl Failure {
             issue_codes: error.issues().iter().map(|issue| issue.code.clone()).collect(),
             message,
             edit,
+            not_entered: match error {
+                OpError::NotEntered { assumption, run } => Some(not_entered_text(*assumption, *run)),
+                _ => None,
+            },
         }
     }
 }
@@ -448,6 +455,7 @@ impl ProjectionScreen {
                 issue_codes: Vec::new(),
                 message: tr("The run stopped before it finished.").to_owned(),
                 edit: None,
+                not_entered: None,
             });
             return;
         };
@@ -756,6 +764,10 @@ fn field_control(
 fn failure_notice(ui: &mut Ui, failure: &Failure) {
     if let Some((index, op)) = &failure.edit {
         Notice::new(Tone::Warn, what_if_refusal(*index, op, failure)).show(ui);
+        return;
+    }
+    if let Some(said) = &failure.not_entered {
+        Notice::new(Tone::Warn, said.clone()).show(ui);
         return;
     }
     let text = match failure.code.as_str() {

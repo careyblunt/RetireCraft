@@ -8,7 +8,9 @@ use retirecraft_core::model::account::{
     Account, AccountPolicy, AllocationRef, Contribution, ContributionRule, EmployerRule, MatchTier, Observation,
     ObservationSource, OneTimeContribution, Role, StepUp,
 };
-use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
+use retirecraft_core::model::assumptions::{
+    AssumptionSources, Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates,
+};
 use retirecraft_core::model::dependant::{Dependant, Relationship};
 use retirecraft_core::model::drawdown::{
     DrawdownPhase, DrawdownPolicy, PhaseRule, PhaseStart, StackEntry, StackSource,
@@ -144,15 +146,16 @@ fn household() -> Household {
             },
         )]),
         assumptions: Assumptions {
-            inflation: 0.025,
-            returns: StrategyRates { moderate: 0.05, ..StrategyRates::default() },
-            volatility: StrategyRates { moderate: 0.1, ..StrategyRates::default() },
+            inflation: Some(0.025),
+            returns: StrategyRates { moderate: 0.05, ..StrategyRates::default() }.into(),
+            volatility: StrategyRates { moderate: 0.1, ..StrategyRates::default() }.into(),
             shape: ReturnShape::LogNormal,
             deterministic_rate: DeterministicRate::Median,
-            correlation: Correlation::Matrix(vec![vec![1.0, 0.3], vec![0.3, 1.0]]),
+            correlation: Some(Correlation::Matrix(vec![vec![1.0, 0.3], vec![0.3, 1.0]])),
             sweep_surplus_from: Some(StreamBoundary::DebtCleared("mortgage".into())),
             reinvest_into: Some("cash".into()),
             survivor_expense_factor: 0.7,
+            sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Phased(vec![DrawdownPhase {
             id: "p1".into(),

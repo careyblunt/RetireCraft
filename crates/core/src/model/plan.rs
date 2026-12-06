@@ -7,11 +7,13 @@
 //! The flat plan the engine runs (docs/07 §5.3). `compose` builds it (#26, which owns this file);
 //! the engine never sees a household, a scenario or an event override.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::debt::Liability;
 use crate::model::account::{Account, AccountPolicy};
-use crate::model::assumptions::Assumptions;
+use crate::model::assumptions::{Assumptions, NotEntered, Resolved, RunKind, Tier};
 use crate::model::dependant::Dependant;
 use crate::model::drawdown::DrawdownPolicy;
 use crate::model::event::Event;
@@ -108,6 +110,21 @@ pub struct Plan {
     pub pack: PackData,
     /// Real or nominal display.
     pub display: DisplayPrefs,
+}
+
+impl Plan {
+    /// The risk tiers the plan's accounts are invested at; a fixed rate is none.
+    pub fn tiers_used(&self) -> BTreeSet<Tier> {
+        self.accounts.iter().filter_map(|a| a.account.allocation.tier()).collect()
+    }
+
+    /// The assumptions `run` uses (§11.8): [`Assumptions::resolve`] for the tiers the plan's accounts use.
+    ///
+    /// # Errors
+    /// [`NotEntered`] naming the first assumption the run needs that is not entered.
+    pub fn resolve_assumptions(&self, run: RunKind) -> Result<Resolved, NotEntered> {
+        self.assumptions.resolve(&self.tiers_used(), run)
+    }
 }
 
 /// The pack facts of every property a `BuyProperty` event in `plan` creates, each with its path in

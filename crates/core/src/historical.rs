@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use crate::figures::FiguresTimeline;
 use crate::issue::Issue;
 use crate::juris::Jurisdiction;
-use crate::model::assumptions::StrategyRates;
+use crate::model::assumptions::{RunKind, StrategyRates};
 use crate::model::plan::Plan;
 use crate::model::price_level::{PriceLevel, PricePath};
 use crate::monte_carlo::{RunControl, RunError};
@@ -241,13 +241,14 @@ fn replay(
     years: &[HistoricalYear],
     stock_share: StrategyRates,
 ) -> Result<(Projection, usize), Vec<Issue>> {
+    let assumed = plan.resolve_assumptions(RunKind::Backtest).map_err(|refused| vec![refused.issue()])?;
     let prices = PriceLevel::Path(PricePath {
         start: plan.start,
-        assumed: plan.assumptions.inflation,
+        assumed: assumed.inflation,
         rates: years.iter().map(|y| y.inflation).collect(),
     });
     let run = prepare_run(plan, pack, figures, &prices)?;
-    let returns = HistoricalReturns::new(years, stock_share, plan.assumptions.returns);
+    let returns = HistoricalReturns::new(years, stock_share, assumed.returns);
     let projection = simulate(&run, &returns, 0);
     let covered = projection.periods.len().min(years.len());
     Ok((projection, covered))
@@ -316,8 +317,9 @@ fn real_return(years: &[HistoricalYear], stock_share: &StrategyRates) -> Strateg
 /// cohort adds one to its progress.
 ///
 /// # Errors
-/// [`RunError::Invalid`] with the issues `prepare_run` found, or [`RunError::Cancelled`] when the
-/// control's `cancel` is set.
+/// [`RunError::Invalid`] with the issues `prepare_run` found, or with an `assumption_not_entered`
+/// issue when the scenario's inflation, or the return of a tier an account uses, is not entered
+/// (§11.8); or [`RunError::Cancelled`] when the control's `cancel` is set.
 pub fn backtest(
     plan: &Plan,
     pack: &dyn Jurisdiction,
@@ -327,6 +329,7 @@ pub fn backtest(
     control: Option<&RunControl>,
 ) -> Result<BacktestResult, RunError> {
     check_shares(&stock_share)?;
+    plan.resolve_assumptions(RunKind::Backtest).map_err(|refused| RunError::Invalid(vec![refused.issue()]))?;
     let years = history.years();
     let cancelled = || control.is_some_and(|c| c.cancel.load(Ordering::Relaxed));
     // Every cohort's outcome is kept, and the first refusal in order is the one reported, so which
@@ -389,7 +392,8 @@ pub fn backtest(
 /// The cohort starting in `start_year` in full, or `Ok(None)` outside `history`.
 ///
 /// # Errors
-/// [`RunError::Invalid`] with the issues `prepare_run` found.
+/// [`RunError::Invalid`] with the issues `prepare_run` found, or with an `assumption_not_entered`
+/// issue as [`backtest`] gives.
 pub fn backtest_cohort(
     plan: &Plan,
     pack: &dyn Jurisdiction,

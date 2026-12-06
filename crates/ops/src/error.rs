@@ -2,6 +2,7 @@
 //! the CLI and MCP. The GUI translates by code.
 
 use retirecraft_core::Issue;
+use retirecraft_core::model::assumptions::{Assumption, NotEntered, RunKind};
 use retirecraft_store::StoreError;
 use serde_json::{Value, json};
 
@@ -154,6 +155,16 @@ pub enum OpError {
         /// The pack its name gives.
         named: String,
     },
+    /// A run needs an assumption the scenario has not entered (§11.8, #401): inflation, a used tier's return or
+    /// volatility, or the correlation. Nothing was run. [`OpError::data`] gives `{assumption, run}`.
+    #[error("the {} can't run until the scenario's {} is entered", run_name(*run), assumption.path())]
+    NotEntered {
+        /// The first assumption the run needs that is not entered; in `data`, its path within the scenario's
+        /// assumptions, such as `inflation` or `returns.moderate`.
+        assumption: Assumption,
+        /// The run refused; in `data`, `projection`, `monte_carlo` or `backtest`.
+        run: RunKind,
+    },
     /// `save` wrote nothing, and a household or figures year failed (#250). The code is the first failure's; the text
     /// and [`OpError::data`] name every failure, households first.
     #[error("nothing was saved: {}", list_failures(first, rest))]
@@ -229,6 +240,21 @@ fn list_failures(first: &SaveFailure, rest: &[SaveFailure]) -> String {
     numbered.join(" ")
 }
 
+/// The English name of a run kind.
+fn run_name(run: RunKind) -> &'static str {
+    match run {
+        RunKind::Projection => "projection",
+        RunKind::MonteCarlo => "Monte Carlo run",
+        RunKind::Backtest => "back-test",
+    }
+}
+
+impl From<NotEntered> for OpError {
+    fn from(refused: NotEntered) -> Self {
+        OpError::NotEntered { assumption: refused.assumption, run: refused.run }
+    }
+}
+
 /// A store refusal of a household's checks is the operation's own `invalid_plan`, with the problems.
 impl From<StoreError> for OpError {
     fn from(error: StoreError) -> Self {
@@ -274,14 +300,19 @@ impl OpError {
             OpError::NoSnapshot { .. } => "snapshot_not_found",
             OpError::NotEditable { .. } => "figure_not_editable",
             OpError::PackMismatch { .. } => "figures_pack_mismatch",
+            OpError::NotEntered { .. } => "assumption_not_entered",
             OpError::NotSaved { first, .. } => first.error().code(),
         }
     }
 
     /// What the error names beyond its code and text, for the MCP server's structured result: for
-    /// [`OpError::NotSaved`], `{failures}`, one entry per failure; `None` for every other error.
+    /// [`OpError::NotSaved`], `{failures}`, one entry per failure; for [`OpError::NotEntered`], `{assumption, run}`;
+    /// `None` for every other error.
     pub fn data(&self) -> Option<Value> {
         match self {
+            OpError::NotEntered { assumption, run } => {
+                Some(json!({ "assumption": assumption.path(), "run": run.code() }))
+            }
             OpError::NotSaved { first, rest } => {
                 let failures: Vec<Value> =
                     std::iter::once(first.as_ref()).chain(rest).map(SaveFailure::to_json).collect();

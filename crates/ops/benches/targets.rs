@@ -12,6 +12,7 @@ use std::error::Error;
 use std::path::Path;
 
 use harness::Measure;
+use retirecraft_core::model::assumptions::RunKind;
 use retirecraft_core::model::household::{Household, compose};
 use retirecraft_core::model::price_level::PriceLevel;
 use retirecraft_core::monte_carlo::{DEFAULT_PATHS, monte_carlo};
@@ -37,7 +38,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         figures(jurisdiction, &[]).map_err(|issues| format!("the built-in figures do not build: {issues:?}"))?;
     let plan =
         compose(&household, &scenario).map_err(|issues| format!("the household does not compose: {issues:?}"))?;
-    let assumptions = plan.assumptions.clone();
+    let assumptions = plan
+        .resolve_assumptions(RunKind::MonteCarlo)
+        .map_err(|refused| format!("an assumption is not entered: {refused:?}"))?;
     let prices = PriceLevel::Constant(assumptions.inflation);
     let stochastic = StochasticReturns::new(
         &assumptions.returns,
