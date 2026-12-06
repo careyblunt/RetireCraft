@@ -1499,11 +1499,11 @@ Identity lives in one file, `crates/update/src/identity.rs`, which `xtask` reads
 Moving to official status later means moving the repository to `storytold/retirecraft` and changing `identity.rs`.
 
 #### The icon
-- **Source artwork.** The lead generated it with GPT Image 2.6 Flare under a paid subscription (§19 q18) and supplied it on 2026-12-01 as `images/Icon_Source_Image.png`, with `.jpg` and `.webp` copies: an engraved tortoise in black and white on a flat purple ground, in the style of the other Craft apps' icons. The PNG is the master. It is 1024 × 1024, RGB, with no transparency.
+- **Source artwork.** The lead generated it with GPT Image 2.6 Flare under a paid subscription (§19 q18) and supplied it on 2026-12-01, then reworked it by hand into a new look and supplied that on 2026-12-06 as `images/Icon_Source_Image.png`: an engraved tortoise in black and white on a flat purple ground, in the style of the other Craft apps' icons. The PNG is the master. It is 1024 × 1024, RGB, with no transparency.
 - **Still to do, in M0 with the icon task (§16.4):**
   - add the rounded corners the other Craft apps use, with transparency outside them. The radius is taken from `craft-launcher`'s icons, not guessed. The tortoise's shell touches the left edge, so check what the corners cut off;
   - check that it reads at 16, 24 and 32 px. The engraving is fine-lined, and the smallest sizes may need a simplified drawing;
-  - produce the platform sets from the master with `cargo xtask icons` (`.ico`, `.icns`, the Linux PNG sizes) and the launcher's PNG (≤ 512 px, ≤ 256 KiB; the master is 1.9 MB at 1024 px);
+  - produce the platform sets from the master with `cargo xtask icons` (`.ico`, `.icns`, the Linux PNG sizes) and the launcher's PNG (≤ 512 px, ≤ 256 KiB; the master is 1.4 MB at 1024 px);
   - take the catalog colours (step 3) from the icon's purple;
   - record where the artwork came from and its licence in `ATTRIBUTION.md` (§19 q18).
 
