@@ -12,23 +12,28 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 - **A new gap gets the next free ID** (CL-n) and an entry in the same PR that adds its workaround. An ID is never reused.
 - **A workaround in the code cites its ID** in a comment, for example `// craft-libs CL-3: …`, so `git grep "CL-[0-9]"` finds every one. Workarounds written before this document are listed by file in their entries.
 - **A request is resolved by a craft-libs `rev` move** (AGENTS rule 10). That PR undoes the workaround as its entry says, and moves the entry to "Resolved" with the rev that fixed it.
-- **A gap the app can't work around** is still listed, with its user-visible cost, and has a `docs/gaps.d/` entry where the user notices it.
+- **A gap the app can't work around** is still listed, with what it costs the user. It is also tracked by an open issue or a `docs/gaps.d/` entry, which its entry names.
+- **Heading levels here are on the app's scale**, as a screen reader says them: the screen's title is level 1. AccessKit stores a level one lower (zero-based), and its platform adapters add one.
 
 ## Summary
 
 | ID | Part | What we need | Workaround in the app | Debt |
 |---|---|---|---|---|
-| CL-1 | craft-ui `ui-panels`: `Section`, `GroupBox`, `Panel` | A heading-level setting on a titled container | None for `Section`; an app panel for #347 | Medium |
-| CL-2 | craft-theme: `line.border`, `radius.panel` | A panel edge that can be seen on the page in both modes, and rounded panel corners | The app panel uses another line token and radius | Low |
-| CL-3 | craft-ui `ui-widgets`: `ToggleButton` | A flat (ghost) toggle style | Flat toggles drawn as ribbon controls | Medium |
+| CL-1 | craft-ui `ui-panels`: `Section`, `GroupBox`, `Panel` | Correct zero-based heading levels, and a level setting on a titled container | None for `Section` (#356); an app panel planned in #347 | Medium |
+| CL-2 | craft-theme: `line.border`, `radius.panel` | A panel edge that can be seen on the page in both modes, and rounded panel corners | The planned #347 app panel uses another line token and radius | Low |
+| CL-3 | craft-ui `ui-widgets`: `ToggleButton`, `ControlPlace` | A flat (ghost) toggle style | Flat controls drawn as ribbon controls | Medium |
 | CL-4 | craft-theme: `accent.border` | 3:1 against the surfaces it sits on | The on state is shown by an icon's shape | Low |
 | CL-5 | craft-theme: `line.control_edge` | 3:1 for a text field's edge | None | Accessibility gap |
 | CL-6 | craft-theme: `state.hover`, `state.stripe` | Light-mode stripes and row hover that show | None | Visible gap |
 | CL-7 | craft-ui `list`: `ListRow` | Measure tabular figures as they are painted | Amount columns use proportional figures | Low |
-| CL-8 | craft-ui: `NumberField` | A formatter hook or currency unit | Money fields are text fields | Medium |
+| CL-8 | craft-ui: `NumberField` | A formatter hook, or a currency unit | Money fields are text fields | Medium |
 | CL-9 | craft-ui: the date picker | `has_popup` on its trigger button | Screenshot mode tells it from a fold | Low |
 | CL-10 | craft-ui `ui-widgets`: notices | A dismiss button named for its notice | None | Accessibility gap |
 | CL-11 | craft-ui: charts | A sensing wrapper or chart component for pointer readouts | Click read from hover sense; no hover readout | Medium |
+| CL-12 | craft-ui: the date picker | A calendar button named for its field | Tests exempt "Pick a date" from unique names | Accessibility gap |
+| CL-13 | craft-ui: `Text` | A heading component, or a heading role on `Text` | `outline.rs` rewrites the node after drawing | Medium |
+| CL-14 | craft-ui `ui-shell`: `AppShell` | A focus-order setting (#151, held by the lead) | The shell runs its own F6 cycle | Medium |
+| CL-15 | craft-ui `ui-shell` | Take eframe with its `accesskit` feature | The app turns it on by feature unification | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -37,21 +42,27 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 ### CL-1: a heading level for titled containers
 
 - **Part:** craft-ui `ui-panels`: `Section` (`sections/section.rs`), `GroupBox`, `Panel`.
-- **Problem:** each fixes its title's AccessKit heading level, and none can be told another one:
-  - `Section`: level 4 in our trees;
-  - `GroupBox`: level 3;
-  - `Panel`: level 2.
-  
-  RetireCraft's screens have an outline (#316, #323): the screen title is level 1 and its sections are level 2. A container whose title lands at another level makes the outline skip a level (AGENTS rule 21). The accounts test that no level is skipped fails, and a screen reader's heading list misleads.
+- **Problem 1: the levels are off by one.**
+  - AccessKit's `level` is zero-based; its Windows adapter adds one (`accesskit_windows` `node.rs`). craft-libs' own `pages` crate allows for this and subtracts one (`pages/src/ui/access.rs`), and so does RetireCraft's `outline.rs`. `ui-panels` doesn't: it writes the number it means as a one-based level, unchanged.
+  - `Section` and `GroupBox` use `SECTION_LEVEL = 3` (`sections/group_box.rs`). A screen reader therefore announces level 4.
+  - `Panel` takes `TitleRow`'s default of 2 (`title_row.rs`, `panel.rs`). It is announced as level 3.
+  - A dialog's title (`dialog/frame.rs`, `TITLE_LEVEL = 1`) is announced as level 2.
+- **Problem 2: no container can be given a level.**
+  - RetireCraft's screens have an outline (#316, #323): the screen's title is level 1 and its sections are level 2.
+  - Even with the off-by-one fixed, a container fixed at one level makes the outline skip a level wherever it sits at another depth (AGENTS rule 21). The accessibility test that no level is skipped then fails, and a screen reader's list of headings misleads.
 - **Evidence:**
-  - #356: "Top warnings" (2) is followed by "Assumptions used" (4).
-  - #347: a prototype of a chart in a `GroupBox` gave "Simulated paths that last" level 4, where `main` has it at level 2.
-- **We ask for:** a `level(n)` setting on each, or have each take its level from the outline it sits in.
-- **Also:** `Panel::new` always makes a scrolling area that fills the height and adds an F6 stop. A panel used only to frame a chart needs neither, so we ask for both to be optional.
+  - #356: "Top warnings" (level 2) is followed by "Assumptions used" (level 4, a `Section`).
+  - #347's prototype put a chart in a `GroupBox`. "Simulated paths that last" came out at level 4, where `main` has it at level 2.
+- **We ask for:**
+  - subtract one when `ui-panels` writes AccessKit's level, as `pages` does;
+  - a `level(n)` setting on `Section`, `GroupBox` and `Panel`, or have each take its level from the outline it sits in.
+- **Also:** `Panel::new` always sets `Sizing::Fill`, a vertical scroll area and an F6 pane stop (`panel.rs`), and a caller can't turn them off. A panel used only to frame a chart needs none of them, so we ask for all three to be optional.
 - **Workaround:**
-  - `Section` (the fold-away "Assumptions used" and "Figures used", #344): none. The skipped level is an accepted gap until this lands (#356).
-  - Chart and table panels (#347): an app-local panel drawn from theme tokens, whose title goes through the app's outline at the right level. It departs from AGENTS rule 9 (no app copies of widgets), and its comment cites CL-1.
-- **Undo:** replace the app panel with `GroupBox` or `Panel` at the right level and delete it; close #356.
+  - `Section`, used for the fold-away "Assumptions used" and "Figures used" (#344): none. The skipped level is an accepted gap until this lands (#356).
+  - Chart and table panels: #347 plans an app-local panel drawn from theme tokens. Its title goes through the app's outline at the right level. It is not on `main` yet. It departs from AGENTS rule 9 (no app copies of widgets), and its comment will cite CL-1.
+- **Undo:**
+  - Replace the app panel with `GroupBox` or `Panel` at the right level, then delete it.
+  - Close #356.
 
 ### CL-2: a panel edge that shows, and rounded panel corners
 
@@ -66,7 +77,7 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   | `surface.raised` | 1.34 | 1.55 |
 - **The bar (lead, 2026-12-06):** a panel's border must be **visible, like FigCraft's**; it need not reach 3:1. A border that only groups things is decoration, so WCAG 1.4.11 doesn't apply to it. FigCraft's panel edges are about 1.25:1 in light and 1.44:1 in dark. The dark-mode 1.00 above fails even this bar.
 - **We ask for:** a panel-edge token clearly distinct from the page in both modes, at least as visible as FigCraft's, and a non-zero `radius.panel`.
-- **Workaround:** the #347 app panel draws its edge with the line token that best meets the bar in both modes, and its corners with an existing non-zero radius token. Its PR records which tokens and the ratios. Its comment cites CL-2.
+- **Workaround (planned in #347; not on `main` yet):** the app panel draws its edge with the line token that best meets the bar in both modes, and its corners with an existing non-zero radius token. Its PR records which tokens it uses and their ratios, and its comment cites CL-2. When it merges, this entry gets the tokens.
 - **Undo:** with CL-1, move to `GroupBox` and drop the token choice.
 
 ### CL-3: a flat toggle button
@@ -74,8 +85,9 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Part:** craft-ui `ui-widgets` buttons: `ToggleButton` and `ControlPlace`.
 - **Problem:** `Button` has a flat (ghost) style, but `ToggleButton` has none. Asking for flat gives an outlined toggle. The lead's M4 look (#346) wants toggles as flat as the buttons beside them.
 - **We ask for:** a ghost or flat variant of `ToggleButton`.
-- **Workaround:** `crates/ui-egui/src/flat.rs` draws flat toggles by setting `ControlPlace::Ribbon` around one `show` call. Ribbon is a placement, not a style. Under it craft-ui changes only:
+- **Workaround:** `flat()` in `crates/ui-egui/src/flat.rs` sets `ControlPlace::Ribbon` around one `show` call. It wraps the flat toggles and also the top bar's push buttons (Save, Undo, Redo, Warnings in `shell/view.rs`), so the bar's buttons and toggle match. Ribbon is a placement, not a style. Under it craft-ui changes only:
   - the face: SECONDARY becomes GHOST, and side padding narrows;
+  - `push_default` (`buttons/mod.rs`): Ribbon turns off the `PushButtonLook::Filled` default, which the app doesn't use;
   - things gated on `RibbonLook`, all zero by default;
   - the `Stacked` arrangement and compact selects, which the wrapper never contains.
 
@@ -86,9 +98,17 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 ### CL-4: `accent.border` below 3:1
 
 - **Part:** craft-theme `accent.border`, the edge of an accent plate such as a toggled button's.
-- **Problem:** it measures 2.30 to 2.93 against the surfaces it sits on, below the 3:1 that WCAG 1.4.11 asks of a state indicator. #365 measured it with the default accent. #359, which sets the app's purple accent, re-measures it.
+- **Problem:** WCAG 1.4.11 asks 3:1 of a state indicator, and `accent.border` falls short on most surfaces. Ratios with the default accent, from the token dumps:
+
+  | Against | Light | Dark |
+  |---|---|---|
+  | `surface.background` | 2.30–2.93 (#365's range) | 3.01 |
+  | `surface.panel` / `chrome` | 2.30–2.93 | 2.30 |
+  | `surface.raised` | 3.09 | 1.94 |
+
+  #359, which sets the app's purple accent, measures these again.
 - **We ask for:** an `accent.border` that reaches 3:1 against `surface.background`, `surface.panel` and `surface.raised` in both modes.
-- **Workaround:** no state relies on that edge alone. Every flat toggle shows its on state by an icon that changes shape (`on_icon` in `flat.rs`: What-if's switch, the row pickers' chevron, "Show as table"'s check).
+- **Workaround:** no state relies on that edge alone. Every flat toggle shows its on state by an icon that changes shape. Each call site passes craft-ui's `ToggleButton::on_icon` an icon defined in `flat.rs`: What-if's switch, the row pickers' chevron, and "Show as table"'s check.
 - **Undo:** nothing to remove; the icons stay as good practice.
 
 ### CL-5: a text field's edge below 3:1
@@ -116,37 +136,82 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 ### CL-8: a number field that can show money
 
 - **Part:** craft-ui `NumberField` and `NumberCodec`.
-- **Problem:** a `NumberField` writes its number only through `NumberCodec`, which has no grouping and no currency symbol, and it takes no formatter. Details: `docs/gaps.d/305-money-fields.md`.
-- **We ask for:** a formatter and parser hook on `NumberField`, or a currency unit kind.
-- **Workaround:** money fields are `TextField`s over `retirecraft-money` (`fields::money_field_at`, `crates/ui-egui/src/screens/fields.rs`). They lose Up and Down steps, drag to scrub, and the spin-button role. The Projection screen's pack form still draws a `NumberField` for a money field; no pack has one today.
-- **Undo:** make `money_field_at` a `NumberField` with the formatter, and move the Projection form onto it.
+- **Problem:** a `NumberField` writes its number only through `NumberCodec::format`, which has no grouping and no currency symbol (`behavior/src/codec.rs`). A parser hook already exists (`NumberCodec::parse_with`), but there is no formatter hook. Details: `docs/gaps.d/305-money-fields.md`. That entry's bullet about the Projection form is out of date: since #327 the form sends money through `money_field_at` as well.
+- **We ask for:** a formatter hook on `NumberField` or `NumberCodec`, or a currency unit kind, so a number can show grouping and a currency symbol.
+- **Workaround:** money fields are `TextField`s over `retirecraft-money` (`fields::money_field_at`, `crates/ui-egui/src/screens/fields.rs`), including the Projection screen's pack form. They lose Up and Down steps, drag to scrub, and the spin-button role.
+- **Undo:** make `money_field_at` a `NumberField` with the formatter.
 
 ### CL-9: the date picker doesn't say it opens a popup
 
 - **Part:** craft-ui's date picker trigger button ("Pick a date", "Month recorded").
 - **Problem:** it exposes an expanded state but not `has_popup`. A screen reader announces it as an expandable section rather than a control that opens a calendar (#361).
 - **We ask for:** set `has_popup` (dialog or grid) on the trigger.
-- **Workaround:** screenshot mode's fold opener (`apps/retirecraft/src/script.rs`, `disclosures()`) counts a button with an expanded state as a fold only inside a section's heading, so it leaves date pickers closed (#355). The screen-reader cost is a gap.
+- **Workaround:** screenshot mode's fold opener (`apps/retirecraft/src/script.rs`, `disclosures()`) counts a button with an expanded state as a fold only inside a section's heading, so it leaves date pickers closed (#355). Nothing hides the screen-reader cost; #361 tracks it.
 - **Undo:** let `disclosures()` exclude any control with `has_popup`; close #361.
 
 ### CL-10: every notice's dismiss button has the same name
 
 - **Part:** craft-ui `ui-widgets` notices (`notices/words.rs`, `notice.dismiss` = "Dismiss").
-- **Problem:** each notice card's dismiss button is named just "Dismiss". With two notices showing, as when two runs each post warnings, a screen reader's list of controls has two buttons of the same name, and nothing says which notice each closes.
+- **Problem:** each notice card's dismiss button is named just "Dismiss". The button sits inside its notice's named node (`notice.rs`). Still, with two notices showing, as when two runs each post warnings, a screen reader's list of controls has two buttons of the same name, and neither name says which notice it closes.
 - **We ask for:** name the button for its notice, for example "Dismiss: {notice title}", or describe it by the notice.
-- **Workaround:** none. A window test in the spending screen work dropped its "no two controls share a name" assertion because of this.
-- **Undo:** restore that assertion.
+- **Workaround:** none. Tracked in #372. A window test that has two warnings notices showing can't assert that no two controls share a name.
+- **Undo:** such tests can assert unique names, and #372 closes.
 
 ### CL-11: pointer readouts on charts
 
 - **Part:** craft-ui: a chart component, or a sensing wrapper a painted chart can sit in.
 - **Problem:** `retirecraft-charts` only paints (docs/07 §4.2), and craft-ui counts raw pointer handling around its runtime as a bypass. Hovering a chart shows no readout. Details: `docs/gaps.d/34-chart-pointer-readout.md`.
-- **We ask for:** a sensing wrapper or chart component that gives the pointer's position over the picture without a bypass.
+- **We ask for:** a sensing wrapper or chart component that, without a bypass, gives:
+  - the pointer's position in the picture's own coordinates while it hovers;
+  - a click, with its position;
+  - a drag, with its start and current positions.
+  
+  The chart maps the position to a point, and the slider stays the keyboard route.
 - **Workaround:**
   - The slider under each chart moves the marker and speaks each point.
   - Charts drawn through `series_chart` (`crates/ui-egui/src/screens/fields.rs`) read a click from the picture's hover sense and move the slider to the clicked period.
   - There is no hover readout, and the timeline's events can't be dragged (`docs/gaps.d/158-timeline.md`).
 - **Undo:** put the charts in the wrapper and add the hover readout.
+
+### CL-12: every calendar button is named "Pick a date"
+
+- **Part:** craft-ui's date picker: `ui-widgets/src/pickers/words.rs`, as used in `date.rs`.
+- **Problem:** the calendar button has the same name in every date field. On a screen with several date fields, a screen reader's list of controls has several buttons named "Pick a date", and nothing says which date each one picks. Tracked in #373.
+- **We ask for:** name the button for its field, for example "Pick a date: {field label}", or describe it by the field.
+- **Workaround:** the tests that check no two controls share a name exempt "Pick a date". The exemptions are in `crates/ui-egui/tests/it/shell.rs`, `income.rs` and `spending.rs`, each with a comment saying it is held for the lead. Users still hear the duplicate names.
+- **Undo:** remove the exemptions and close #373.
+
+### CL-13: headings
+
+- **Part:** craft-ui `Text`.
+- **Problem:** `Text` draws a heading's look through its type role, but its node is always a `Label`. craft-ui has no heading component, so a screen-reader user can't move by heading.
+- **We ask for:** a heading component, or a heading role and a level on `Text`, with the level written zero-based as AccessKit expects (see CL-1).
+- **Workaround:** `crates/ui-egui/src/outline.rs` draws the same `Text`, then finds its AccessKit node and sets the Heading role and the level itself (#316). This relies on craft-ui internals, such as how it creates the node, which a craft-ui change could break.
+- **Undo:** draw headings with the new component and delete the node rewrite in `outline.rs`. Keep the outline's level rules.
+
+### CL-14: Tab order follows the shell's slot order
+
+- **Part:** craft-ui `ui-shell`, `AppShell`.
+- **Problem:** Tab and F6 move through the shell's parts in the order of its slots, not in reading order. Tracked in #151, which gives the ask in full. **Held by the lead:** not to be raised with craft-libs yet.
+- **We ask for:** an `AppShell` focus-order setting.
+- **Workaround:**
+  - `key_overrides()` in `crates/ui-egui/src/shell/view.rs` unbinds `NextPane` and `PreviousPane`, and the shell runs its own F6 cycle.
+  - `apps/retirecraft/tests/it/shell.rs` records where Tab order departs from reading order.
+- **Undo:** set the focus order, remove the F6 override, and close #151.
+
+### CL-15: the shell takes eframe without its accessibility feature
+
+- **Part:** craft-ui `ui-shell` (craft-ui-shell): its eframe dependency.
+- **Problem:** craft-ui-shell takes eframe without the `accesskit` feature, so an app built on it hands no accessibility tree to the platform unless it notices and turns the feature on itself (#319).
+- **We ask for:** turn on eframe's `accesskit` feature in craft-ui-shell, on the platforms where its adapter is allowed (see the storytold/egui row below for Linux).
+- **Workaround:** `apps/retirecraft/Cargo.toml` names eframe with `accesskit`, for Windows and macOS only, so Cargo unifies the feature into the shell's eframe. A guard in `src/main.rs` and the lock test in `tests/it/accessibility.rs` fail if it is off.
+- **Undo:** drop the app's eframe dependency and its guard.
+
+## Smaller notes
+
+These don't need their own entries, but the lead may want to mention them:
+- **Solarized dark.** Its text tokens are below 4.5:1 on its panel surface. `crates/charts/tests/it/fan.rs` (`TEXT_TOKEN_LIMITS`) allows for this and notes it was reported to craft-theme. It isn't the default theme.
+- **No shared escape table.** craft-libs ships no RFC-0015 escape table, so the CLI keeps its own (`apps/retirecraft-cli/tests/it/escape.rs`).
 
 ## Other upstreams
 
