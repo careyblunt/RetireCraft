@@ -12,6 +12,7 @@ use crate::flat::{self, flat};
 use crate::format::{money, money_typed, rate};
 use crate::i18n::{region, tr, tr_text, trf, trn};
 use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
 use crate::shell::results::Month;
 use craft::egui::{Id, Ui};
@@ -728,11 +729,33 @@ pub struct ChartPick {
     pub clicked: Option<usize>,
 }
 
-/// Draws `chart`: its heading, the picture named by a summary in words, a key, a slider that reads out one period, and
-/// a toggle that shows the same data as a table (docs/07 §11.4, §11.5). A click on the picture puts the readout on the
-/// period under the pointer, and says which it was.
+/// Draws `chart` in a panel titled by its heading (#347): the picture named by a summary in words, a key, a slider that
+/// reads out one period, and a toggle that shows the same data as a table (docs/07 §11.4, §11.5). A click on the picture
+/// puts the readout on the period under the pointer, and says which it was.
 pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) -> ChartPick {
-    outline::heading(ui, chart.heading.to_owned());
+    series_chart_with(ui, key, chart, buffers, |_, _| {})
+}
+
+/// [`series_chart`], with what `after` draws under the chart in the same panel, given the chart's pick: the screen's own
+/// lines and controls about the chart, such as how to read it, the total it adds up to, or a way into the period shown.
+pub fn series_chart_with(
+    ui: &mut Ui,
+    key: &str,
+    chart: &SeriesChart<'_>,
+    buffers: &mut Buffers,
+    mut after: impl FnMut(&mut Ui, ChartPick),
+) -> ChartPick {
+    Panel::new(chart.heading.to_owned())
+        .show(ui, |ui| {
+            let pick = series_body(ui, key, chart, buffers);
+            after(ui, pick);
+            pick
+        })
+        .unwrap_or_default()
+}
+
+/// What a series chart's panel holds under its title.
+fn series_body(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) -> ChartPick {
     let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
     if chart.labels.is_empty() || series.is_empty() {
         Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
@@ -879,13 +902,31 @@ fn year_text(time: f64) -> String {
     (time.floor() as i64).to_string()
 }
 
-/// Draws a timeline of `rows` under `heading`: the picture named by a summary in words, a line on how to read it (each
-/// row is named at its left, and bars and markers are told apart by shape), a slider that reads out one item at a time
-/// in time order, and a toggle that shows the same items as a table (docs/07 §11.4, §11.5). The
+/// Draws a timeline of `rows` in a panel titled `heading` (#347): the picture named by a summary in words, a line on how
+/// to read it (each row is named at its left, and bars and markers are told apart by shape), a slider that reads out
+/// one item at a time in time order, and a toggle that shows the same items as a table (docs/07 §11.4, §11.5). Under
+/// them, in the same panel, `after` draws the screen's own lines about the chart, such as what it leaves out. The
 /// chart paints only; the slider and the table are what a keyboard and a screen reader reach. Returns the slider, the
 /// chart's first control; none when nothing is dated.
-pub fn timeline_chart(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) -> Option<Id> {
-    outline::heading(ui, heading.to_owned());
+pub fn timeline_chart(
+    ui: &mut Ui,
+    key: &str,
+    heading: &str,
+    rows: &[DatedRow],
+    buffers: &mut Buffers,
+    mut after: impl FnMut(&mut Ui),
+) -> Option<Id> {
+    Panel::new(heading.to_owned())
+        .show(ui, |ui| {
+            let first = timeline_body(ui, key, heading, rows, buffers);
+            after(ui);
+            first
+        })
+        .flatten()
+}
+
+/// What a timeline's panel holds under its title.
+fn timeline_body(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) -> Option<Id> {
     let items: Vec<Vec<TimelineItem<'_>>> = rows
         .iter()
         .map(|r| r.items.iter().map(|i| TimelineItem { label: &i.label, start: i.start, end: i.end }).collect())

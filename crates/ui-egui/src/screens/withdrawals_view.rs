@@ -14,7 +14,7 @@ use super::data::{
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, number_field,
-    reading_notices, required_text_field, series_chart, text_field_at,
+    reading_notices, required_text_field, series_chart_with, text_field_at,
 };
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
 use crate::chart::{TableData, TableOptions, Widths, table};
@@ -22,6 +22,7 @@ use crate::flat;
 use crate::format::{basis, money};
 use crate::i18n::{tr, trf};
 use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
 use crate::shell::{Intent, ShellModel};
@@ -749,10 +750,9 @@ impl WithdrawalsScreen {
             shares: false,
             point: tr("Year on the withdrawals chart"),
         };
-        series_chart(ui, CHART, &chart, &mut self.chart);
         let amount = |v: f64| money(&drawn.currency, v, Style::NoMinor);
-        if drawn.accounts.is_empty() {
-            Text::new(tr("Nothing is taken out of any account on this path.")).show(ui);
+        let taken = if drawn.accounts.is_empty() {
+            tr("Nothing is taken out of any account on this path.").to_owned()
         } else {
             let totals: Vec<String> = drawn
                 .accounts
@@ -760,8 +760,12 @@ impl WithdrawalsScreen {
                 .zip(drawn.account_totals())
                 .map(|(name, total)| trf("{account}: {amount}", &[("account", name), ("amount", &amount(total))]))
                 .collect();
-            Text::new(trf("Taken out over the plan: {totals}.", &[("totals", &totals.join("; "))])).show(ui);
-        }
+            trf("Taken out over the plan: {totals}.", &[("totals", &totals.join("; "))])
+        };
+        // What the chart adds up to over the plan is the chart's own: in its panel.
+        series_chart_with(ui, CHART, &chart, &mut self.chart, |ui, _| {
+            Text::new(taken.clone()).show(ui);
+        });
         let converted = drawn.converted_total();
         if converted != 0.0
             || !drawn.set_aside.is_empty()
@@ -787,11 +791,11 @@ impl WithdrawalsScreen {
                 .collect();
             if !rows.is_empty() {
                 let heading = trf("Conversions by tax year, {basis}", &[("basis", basis(drawn.real))]);
-                outline::heading(ui, heading.clone());
                 let headers =
                     vec![tr("Tax year").to_owned(), tr("Converted").to_owned(), tr("Extra tax it caused").to_owned()];
                 let options = TableOptions { widths: Widths::Amounts, ..TableOptions::full_height() };
-                table(ui, &TableData { label: heading, headers, rows }, &options);
+                let data = TableData { label: heading.clone(), headers, rows };
+                Panel::new(heading).show(ui, |ui| table(ui, &data, &options));
             }
         }
     }

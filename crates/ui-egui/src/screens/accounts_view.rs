@@ -12,14 +12,15 @@ use super::data::{
 };
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
+    pack_form, reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
 };
 use super::income_view::{Ctx, Held, boundary_field};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf};
-use crate::outline;
+use crate::outline::{self, SUBSECTION_LEVEL};
+use crate::panel::Panel;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
@@ -337,12 +338,12 @@ impl AccountsScreen {
             shares: false,
             point: tr("Month shown"),
         };
-        series_chart(ui, "accounts", &chart, &mut self.buffers);
-        Text::new(trf(
-            "All accounts: {amount}, each at its latest recorded balance.",
-            &[("amount", &money(&currency, self.model.total(), Style::NoMinor))],
-        ))
-        .show(ui);
+        let total = money(&currency, self.model.total(), Style::NoMinor);
+        // The total is what the chart adds up to: in its panel.
+        series_chart_with(ui, "accounts", &chart, &mut self.buffers, |ui, _| {
+            Text::new(trf("All accounts: {amount}, each at its latest recorded balance.", &[("amount", &total)]))
+                .show(ui);
+        });
     }
 
     fn list(&mut self, ui: &mut Ui, out: &mut Drawn) {
@@ -475,7 +476,6 @@ impl AccountsScreen {
             out.intents.push(AccountsIntent::Update(changed));
         }
 
-        outline::subheading(ui, tr("Recorded balances, in the money of each month"));
         let mut observations = account.observations.clone();
         observations.sort_by_key(|o| o.as_of);
         let taxable = account.role() == Role::Taxable;
@@ -493,8 +493,10 @@ impl AccountsScreen {
                 row
             })
             .collect();
-        let label = trf("Recorded balances of {account}", &[("account", &account.name)]);
-        table(ui, &TableData { label, headers, rows }, &TableOptions::amounts());
+        let data =
+            TableData { label: trf("Recorded balances of {account}", &[("account", &account.name)]), headers, rows };
+        Panel::sub_at(tr("Recorded balances, in the money of each month"), SUBSECTION_LEVEL)
+            .show(ui, |ui| table(ui, &data, &TableOptions::amounts()));
 
         let draft = self.model.balance_draft();
         let buffers = &mut self.buffers;

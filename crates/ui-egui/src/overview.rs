@@ -12,6 +12,7 @@ use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::format::{LabelOut, basis, decimal, integer, label_text, money, month_text, percent, rate, rate_trimmed};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
+use crate::panel::Panel;
 use crate::screens::data::{
     Allocation, Assumptions, Birth, Correlation, DeterministicRate, HouseholdData, HouseholdResult, PersonRow, Shape,
     TargetData, TargetsResult,
@@ -505,7 +506,11 @@ pub fn gauge_text(gauge: &Gauge) -> String {
 /// The gauge: a bar filled as far as the share of paths that last, with the share in words beside it. Colour is not the
 /// only signal: the share is written out and the bar has a scale.
 pub fn show_gauge(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
-    outline::heading(ui, tr("Simulated paths that last"));
+    Panel::new(tr("Simulated paths that last")).show(ui, |ui| gauge_body(ui, gauge, running));
+}
+
+/// What the gauge's panel holds under its title.
+fn gauge_body(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
     let Some(gauge) = gauge else {
         let text = if running {
             tr("The simulated paths are still running.")
@@ -653,16 +658,29 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
         fan = fan.bands(&bands).median(&median);
     }
     let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
-    outline::heading(ui, heading.clone());
+    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &heading, &fan, &bands, selected, as_table));
+}
 
-    let index = (selected.round().max(0.0) as usize).min(labels.len().saturating_sub(1));
+/// What the fan's panel holds under its title: the chart or its table, the key, the toggle, the year slider and the
+/// lines that sum up the single path.
+fn fan_body(
+    ui: &mut Ui,
+    output: &Output,
+    heading: &str,
+    fan: &Fan<'_>,
+    bands: &[Band],
+    selected: &mut f64,
+    as_table: &mut bool,
+) {
+    let last = output.periods.len().saturating_sub(1);
+    let index = (selected.round().max(0.0) as usize).min(last);
     if *as_table {
-        table(ui, &fan_table(&heading, output, &fan), &TableOptions::full_height());
+        table(ui, &fan_table(heading, output, fan), &TableOptions::full_height());
     } else {
         let currency = output.currency.clone();
         let axis = move |v: f64| money(&currency, v, Style::Compact);
         Picture::painter(
-            chart_summary(&heading, output, &fan),
+            chart_summary(heading, output, fan),
             ThumbAspect::new(3, 1),
             |cx: &ContentPainterCx<'_>, rect| {
                 // The shell body draws on the window's background, so the lines are picked to hold 3:1 there.
@@ -686,7 +704,7 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
     table_toggle(ui, as_table);
 
     let current = fan.readout(index).map(|r| point_text(output, &r)).unwrap_or_default();
-    let top = labels.len().saturating_sub(1) as f64;
+    let top = last as f64;
     Field::new(tr("Tax year")).show(ui, |ui, _| {
         Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
     });

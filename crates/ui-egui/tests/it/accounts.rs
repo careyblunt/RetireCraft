@@ -798,3 +798,51 @@ fn the_accounts_headings_nest_as_the_screen_does_and_never_skip_a_level() -> Got
     assert_eq!(skipped_levels(&headings), Vec::<String>::new(), "no level skipped: {headings:?}");
     Ok(())
 }
+
+/// The names of the nodes under `key` in the tree of `window`, its own included.
+fn names_under(window: &Fixture, key: craft::ui::runtime::egui::access::NodeKey) -> Vec<String> {
+    let tree = window.tree();
+    let mut names = Vec::new();
+    let mut pending = vec![key];
+    while let Some(key) = pending.pop() {
+        names.push(tree.name_of(key).unwrap_or_default().to_owned());
+        pending.extend(tree.seen_children_of(key));
+    }
+    names
+}
+
+#[test]
+fn a_chart_and_a_table_each_sit_in_a_panel_titled_once_at_the_level_their_heading_had() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (model, _id) = on_pension(&mut shell)?;
+    let mut screen = AccountsScreen::default();
+    screen.model = model;
+    let window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    let headings = headings_in_order(&window);
+    let tree = window.tree();
+    let chart = "Recorded balances by role, in the money of each month";
+    let table = "Recorded balances, in the money of each month";
+    // The chart's heading is a section of the screen; the account's table is under the account's form.
+    for (title, level) in [(chart, 2), (table, 3)] {
+        let found: Vec<&(String, Option<usize>)> = headings.iter().filter(|(name, _)| name == title).collect();
+        assert_eq!(found, [&(title.to_owned(), Some(level))], "one heading, at its level: {headings:?}");
+        // The panel is a group named by its title, and the title is inside it, not above it.
+        let panel = tree
+            .with_role(Role::GROUP)
+            .into_iter()
+            .find(|key| tree.name_of(*key) == Some(title))
+            .ok_or("a group named by the panel's title")?;
+        let inside = names_under(&window, panel);
+        assert_eq!(inside.iter().filter(|name| *name == title).count(), 2, "the group and its title: {inside:?}");
+    }
+    let panel = tree
+        .with_role(Role::GROUP)
+        .into_iter()
+        .find(|key| tree.name_of(*key) == Some(chart))
+        .ok_or("the chart's panel")?;
+    let inside = names_under(&window, panel);
+    // The chart's own parts are in its panel: its toggle, and the total it adds up to.
+    assert!(inside.iter().any(|name| name == &format!("Show as table: {chart}")), "{inside:?}");
+    assert!(inside.iter().any(|name| name.starts_with("All accounts: ")), "{inside:?}");
+    Ok(())
+}

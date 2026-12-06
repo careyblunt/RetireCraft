@@ -829,26 +829,28 @@ impl IncomeScreen {
                 let warnings: Vec<_> =
                     timeline.warnings.iter().map(|w| warning_text(w, &self.warning_context)).collect();
                 let rows = self.model.timeline_rows();
-                let first = timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers);
-                if !warnings.is_empty() {
-                    let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
-                    outline::inner_heading(
-                        ui,
-                        trn(count, "{n} warning about these dates", "{n} warnings about these dates"),
-                    );
-                    for warning in &warnings {
-                        crate::sentences::notice(warning).show(ui);
+                let model = &self.model;
+                // The warnings, the undated items and what the chart leaves out are the chart's own: in its panel.
+                timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers, |ui| {
+                    if !warnings.is_empty() {
+                        let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
+                        outline::inner_heading(
+                            ui,
+                            trn(count, "{n} warning about these dates", "{n} warnings about these dates"),
+                        );
+                        for warning in &warnings {
+                            crate::sentences::notice(warning).show(ui);
+                        }
                     }
-                }
-                for line in self.model.undated() {
-                    Text::new(line).shade(Shade::Muted).show(ui);
-                }
-                Text::new(tr(
-                    "What is paid to a person stops at their death on this chart; a survivor's share, where one is paid, is not shown.",
-                ))
-                .shade(Shade::Muted)
-                .show(ui);
-                first
+                    for line in model.undated() {
+                        Text::new(line).shade(Shade::Muted).show(ui);
+                    }
+                    Text::new(tr(
+                        "What is paid to a person stops at their death on this chart; a survivor's share, where one is paid, is not shown.",
+                    ))
+                    .shade(Shade::Muted)
+                    .show(ui);
+                })
             }
         }
     }

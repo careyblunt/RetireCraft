@@ -9,6 +9,7 @@ pub mod i18n;
 pub mod outline;
 pub mod overview;
 pub mod packs;
+pub mod panel;
 pub(crate) mod pass;
 pub mod projection;
 pub(crate) mod run_guard;
