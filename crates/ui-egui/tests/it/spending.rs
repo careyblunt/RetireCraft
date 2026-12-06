@@ -406,6 +406,35 @@ fn a_guardrail_shows_its_cuts_on_the_planned_path_and_how_often_paths_were_cut()
     Ok(())
 }
 
+/// A warning the single path and each of its tax years' `explain_year` both give is counted and listed once, and one
+/// code in two tax years stays two warnings (#351). A warning is told apart by its code, tax year, person and account:
+/// the copies once differed only in their data.
+#[test]
+fn a_warning_the_single_path_and_its_tax_years_both_give_is_counted_once() -> Got<()> {
+    let (_dir, mut shell) = quick_shell()?;
+    let mut model = screen(&mut shell);
+    add_discretionary(&mut model, &mut shell, "Holidays", 8_000.0);
+    turn_on_guardrail(&mut model, &mut shell);
+    let toasts = spending_toasts(&mut shell)?;
+    let run = finished(&mut shell)?;
+    assert!(run.model().is_some_and(|r| r.cuts.is_some()), "each tax year was explained");
+    let warnings = run.warnings();
+    let mut distinct: Vec<_> =
+        warnings.iter().map(|w| (&w.code, w.tax_year.as_ref().map(|y| y.tax_year), &w.person, &w.account)).collect();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(warnings.len(), distinct.len(), "each warning once: {warnings:#?}");
+    assert_eq!(toasts, [format!("{} new warnings", distinct.len())], "the toast counts each once");
+    let mut years: Vec<i32> = warnings
+        .iter()
+        .filter(|w| w.code == "uk.mpaa_triggered")
+        .filter_map(|w| w.tax_year.as_ref().map(|y| y.tax_year))
+        .collect();
+    years.dedup();
+    assert!(years.len() >= 2, "one code in two tax years is two warnings: {warnings:#?}");
+    Ok(())
+}
+
 /// The names of the nodes of `role` in `window`.
 fn names_of(window: &Fixture, role: AccessRole) -> Vec<String> {
     let tree = window.tree();
