@@ -115,6 +115,26 @@ fn a_household_and_its_first_plan_are_written_together_and_the_plan_projects() {
 }
 
 #[test]
+fn an_entered_return_with_no_volatility_grows_as_entered_and_projects() {
+    let mut args = valid();
+    args["scenario"]["assumptions"] = json!({"inflation": 0.025, "returns": {"moderate": 0.06}});
+    let (dir, session) = folder();
+    let id = call(&session, "create_household", args).unwrap()["id"].as_str().unwrap().to_owned();
+    let plan = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].clone();
+    // `Median` can't be worked out without a volatility (§11.8).
+    assert_eq!(plan.assumptions.deterministic_rate, DeterministicRate::Arithmetic);
+    // An account on the tier, so the projection needs that tier's return.
+    let sample = sample::household_of(sample::UK_ENGLAND_COUPLE).unwrap();
+    let isa = sample.accounts.iter().find(|a| a.id == "ellis-isa").unwrap();
+    let mut account = serde_json::to_value(isa).unwrap();
+    account["allocation"] = json!("Moderate");
+    call(&session, "add_account", json!({"household": id, "account": account})).unwrap();
+    let projected =
+        call(&session, "project", json!({"household": id, "scenario": plan.id, "method": "deterministic"})).unwrap();
+    assert!(projected["periods"].as_array().is_some_and(|p| !p.is_empty()), "the plan projects");
+}
+
+#[test]
 fn one_person_s_plan_stores_all_spending_continuing_and_refuses_a_survivor_factor() {
     let mut args = valid();
     let first = args["people"][0].clone();

@@ -359,9 +359,12 @@ fn first_scenario(plan: FirstPlan, pack: &str, people: usize) -> Result<Scenario
         sources: AssumptionSources::entered(),
     };
     a.sources = sources.unwrap_or_else(|| a.sources_from_values());
-    // A plan made with a cited return grows its deterministic line at the rate as entered (§11.8, §7.5), as
-    // `describe_pack`'s `deterministic_rate` says.
-    if Tier::ALL.iter().any(|t| matches!(a.sources.returns.get(*t), AssumptionSource::Cited { .. })) {
+    // The deterministic line grows at the rate as entered (§11.8, §7.5) when a return is cited, as `describe_pack`'s
+    // `deterministic_rate` says, or when a tier with a return has no volatility, since `Median` can't be worked out
+    // without one and the single projection would be refused.
+    let cited = Tier::ALL.iter().any(|t| matches!(a.sources.returns.get(*t), AssumptionSource::Cited { .. }));
+    let spreadless = Tier::ALL.iter().any(|t| a.returns.get(*t).is_some() && a.volatility.get(*t).is_none());
+    if cited || spreadless {
         a.deterministic_rate = DeterministicRate::Arithmetic;
     }
     issues.extend(describe::check_cited(pack, &a, SCENARIO_PATH));
@@ -744,7 +747,7 @@ fn first_plan_schema() -> Value {
             "pack": {"type": "object", "description": "The pack's scenario fields (`describe_pack`'s `scenario_fields`); `{}` when left out."},
             "assumptions": {
                 "type": "object", "additionalProperties": false,
-                "description": "Inflation, each tier's return and volatility, and the correlation; each left out or null is not entered. `sources` gives each one's source as stored (`Entered`, `NotEntered` or `{Cited: {pack, source, figures_year}}`), and may be left out, when each value reads as `Entered`. A `Cited` source must be the household's pack's own default as `describe_pack` gives it, or the call is refused with `assumption_source_mismatch`. A cited return makes the deterministic rate `Arithmetic`.",
+                "description": "Inflation, each tier's return and volatility, and the correlation; each left out or null is not entered. `sources` gives each one's source as stored (`Entered`, `NotEntered` or `{Cited: {pack, source, figures_year}}`), and may be left out, when each value reads as `Entered`. A `Cited` source must be the household's pack's own default as `describe_pack` gives it, or the call is refused with `assumption_source_mismatch`. The deterministic rate is `Arithmetic` when a return is cited or a tier with a return has no volatility, else `Median`.",
                 "properties": {
                     "inflation": rate,
                     "returns": tiers,
