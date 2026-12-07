@@ -17,6 +17,8 @@ use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{Buffers, Number, NumberInput, Typed, holds, number_field_at, settled_by};
+use crate::screens::needs::{self, AddForm, Need};
+use crate::shell::View;
 use crate::shell::errors::not_entered_text;
 use crate::shell::results::{OpWarning, read};
 use craft::egui::{Context, Ui};
@@ -198,6 +200,11 @@ pub struct ProjectionScreen {
     /// How many warnings the shell's panel lists for the scenario, set by the shell before each frame; `None` on the
     /// screen's own, which counts its run's.
     panel_count: Option<usize>,
+    /// What the plan still needs, set by the shell before each frame: said above the results, and with no spending the
+    /// share of paths that last is not shown (#392).
+    needs: Vec<Need>,
+    /// The form a button of what the plan still needs asked for, for the shell to open.
+    wants_form: Option<AddForm>,
 }
 
 impl ProjectionScreen {
@@ -244,6 +251,8 @@ impl ProjectionScreen {
             table: false,
             wants_panel: false,
             panel_count: None,
+            needs: Vec::new(),
+            wants_form: None,
         };
         screen.start(false);
         screen
@@ -281,6 +290,16 @@ impl ProjectionScreen {
     /// Sets how many warnings the shell's panel lists for the scenario, so "Show all warnings (n)" says the same `n`.
     pub fn set_panel_count(&mut self, count: Option<usize>) {
         self.panel_count = count;
+    }
+
+    /// Sets what the plan still needs, so the screen says it above the results (#392).
+    pub fn set_needs(&mut self, needs: Vec<Need>) {
+        self.needs = needs;
+    }
+
+    /// The form a button of what the plan still needs asked for since the last call, for the shell to open.
+    pub fn take_form_request(&mut self) -> Option<AddForm> {
+        self.wants_form.take()
     }
 
     /// Whether the screen's "Show all warnings" was pressed since the last call, for the shell to open its panel.
@@ -527,6 +546,7 @@ impl ProjectionScreen {
             // The body may run twice in a pass, measuring and then real: the edits are each run's own.
             let mut edits: Vec<(String, Value)> = Vec::new();
             let mut panel = false;
+            let mut form = None;
             if let Some(output) = &self.output {
                 heading(ui, output, self.shown_what_if);
             }
@@ -536,13 +556,21 @@ impl ProjectionScreen {
             if let Some(failure) = &self.failure {
                 failure_notice(ui, failure);
             }
+            if !self.needs.is_empty() {
+                form = needs::show(ui, &self.needs, View::Overview);
+            }
+            let spending = !needs::no_spending(&self.needs);
             if let (Some(output), Some(model)) = (&self.output, &model) {
                 // One column: a chart that fills its width is drawn whole only outside a grid's cells.
                 Stack::new().gap(Gap::Section).show(ui, |ui, _| {
                     // The choices first, as #171 put them, then what they give.
-                    form(ui, output, &self.draft, &mut self.inputs, &mut self.filled, &mut edits);
-                    overview::show_gauge(ui, model.gauge.as_ref(), progress.is_some());
-                    overview::show_fan(ui, output, &mut self.selected, &mut self.table);
+                    scenario_form(ui, output, &self.draft, &mut self.inputs, &mut self.filled, &mut edits);
+                    if spending {
+                        overview::show_gauge(ui, model.gauge.as_ref(), progress.is_some());
+                    } else {
+                        needs::needs_spending(ui);
+                    }
+                    overview::show_fan(ui, output, spending, &mut self.selected, &mut self.table);
                     overview::show_key_dates(ui, model);
                     let total = self.panel_count.unwrap_or(model.warning_total);
                     panel = overview::show_top_warnings(ui, model, total);
@@ -550,11 +578,12 @@ impl ProjectionScreen {
                 });
                 figures_and_disclaimer(ui, &output.figures, &output.disclaimer);
             }
-            (edits, panel)
+            (edits, panel, form)
         });
         // The real run's edits, once, after it (`Inner::settle`).
-        let (edits, panel) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
+        let (edits, panel, form) = shown.settle(|_, out| std::mem::take(out)).unwrap_or_default();
         self.wants_panel |= panel;
+        self.wants_form = self.wants_form.or(form);
         let edits = match &self.output {
             Some(output) => scenario_edits(&output.scenario_fields, &values(output, &self.draft), edits),
             None => edits,
@@ -676,7 +705,7 @@ pub fn scenario_edits(fields: &[FieldOut], values: &Value, edits: Vec<(String, V
 }
 
 /// The scenario's pack fields, one control each, generated from the pack's field set (docs/07 §11.3).
-fn form(
+fn scenario_form(
     ui: &mut Ui,
     output: &Output,
     draft: &Map<String, Value>,

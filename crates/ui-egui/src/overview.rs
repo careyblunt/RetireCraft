@@ -676,8 +676,9 @@ fn fan_table(heading: &str, output: &Output, fan: &Fan<'_>) -> TableData {
 }
 
 /// The net-worth fan: its heading, the chart or its table, the key, the toggle, and the year slider that steps along
-/// the tax years and speaks each one (§11.4, C9).
-pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut bool) {
+/// the tax years and speaks each one (§11.4, C9). `spending`: whether the plan has spending; without it, the line that
+/// says whether it is paid in full is left out (#392).
+pub fn show_fan(ui: &mut Ui, output: &Output, spending: bool, selected: &mut f64, as_table: &mut bool) {
     let labels: Vec<String> = output.periods.iter().map(|p| p.label.clone()).collect();
     if labels.is_empty() {
         Text::new(tr("The projection has no tax years.")).show(ui);
@@ -700,7 +701,7 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
         fan = fan.bands(&bands).median(&median);
     }
     let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
-    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &heading, &fan, &bands, selected, as_table));
+    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &fan, &bands, spending, selected, as_table));
 }
 
 /// What the fan's panel holds under its title: the chart or its table, the key, the toggle, the year slider and the
@@ -708,12 +709,13 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
 fn fan_body(
     ui: &mut Ui,
     output: &Output,
-    heading: &str,
     fan: &Fan<'_>,
     bands: &[Band],
+    spending: bool,
     selected: &mut f64,
     as_table: &mut bool,
 ) {
+    let heading = &trf("Net worth, {basis}", &[("basis", basis(output.real))]);
     let last = output.periods.len().saturating_sub(1);
     let index = (selected.round().max(0.0) as usize).min(last);
     if *as_table {
@@ -751,7 +753,7 @@ fn fan_body(
         Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
     });
     Text::new(current).show(ui);
-    if output.summary.first_shortfall.is_none() {
+    if spending && output.summary.first_shortfall.is_none() {
         Text::new(tr("On the single path at the scenario's assumptions, spending is paid in full in every tax year."))
             .show(ui);
     }

@@ -457,6 +457,17 @@ impl HomeDebtsScreen {
     fn net_worth(&self, ui: &mut Ui) {
         let currency = self.model.currency();
         let worth = self.model.net_worth();
+        if !worth.recorded {
+            // Nothing to add up: a net worth of zero would read as a result (#392, rule 15).
+            Panel::new(tr("Net worth")).show(ui, |ui| {
+                Text::new(tr(
+                    "No net worth yet: nothing is recorded. Net worth is accounts plus property minus debts; add an account on the Accounts tab, or a property or a debt below.",
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
+            });
+            return;
+        }
         let amount = |v: f64| money(currency, v, Style::NoMinor);
         let rows = vec![
             vec![tr("Accounts").to_owned(), amount(worth.accounts)],

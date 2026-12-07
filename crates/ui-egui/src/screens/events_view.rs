@@ -23,6 +23,7 @@ use super::fields::{
 };
 use super::home_debts::{HomeDebtsModel, RepaymentKind};
 use super::income::{IncomeModel, character_words};
+use super::needs::AddForm;
 use crate::flat::{self, flat};
 use crate::format::{label_text, money, rate_trimmed};
 use crate::i18n::{tr, trf};
@@ -2052,7 +2053,11 @@ impl EventsScreen {
             self.page(ui, &mut out);
             out
         });
-        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        if pass::real(&ctx) && shell.take_form(AddForm::Event) {
+            drawn.intents.push(EventsIntent::OpenAdd(EventScope::Household));
+        }
         // With no event listed, the first control is an add button, or the new event form's first field.
         self.first = drawn.first.or(drawn.add_shared).or(drawn.first_field);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew

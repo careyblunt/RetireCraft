@@ -19,10 +19,11 @@ use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::projection::{ProjectionScreen, what_if_refusal};
 use crate::screens::cash_flow::CashFlowRun;
-use crate::screens::common::{read_household, shell_warning, warning_said};
+use crate::screens::common::{Stamp, read_household, shell_warning, stamp, warning_said};
 use crate::screens::compare::{CompareAsk, CompareRun};
 use crate::screens::data::{EditResult, PackListsOf, TargetsResult, WarningItem, args};
 use crate::screens::income_run::PurchasesRun;
+use crate::screens::needs::{self, AddForm, Need};
 use crate::screens::spending_run::{Settings as SpendingSettings, SpendingRun};
 use crate::sentences::Context;
 use crate::uncertainty::UncertaintyScreen;
@@ -368,6 +369,11 @@ pub struct ShellModel {
     /// The settings the Spending screen's runs ask for: the run's, not the household's, so they are kept across the
     /// scenarios of one household, reset when a household is opened, and never saved.
     spending_settings: SpendingSettings,
+    /// What the current scenario still needs before its results mean anything (#392), and what it was read for: the
+    /// household, the generation and the scenario, and whether the what-if mode was on.
+    needs: Option<((Stamp, bool), Vec<Need>)>,
+    /// A form a button elsewhere asked for, which its screen opens when next shown (#392).
+    form: Option<AddForm>,
     /// Start's list of the data folder's households, through `list_households`, as it was when Start last showed; the
     /// error in words when it could not be read.
     households: Result<Households, NotListed>,
@@ -473,6 +479,8 @@ impl ShellModel {
             spending: None,
             purchases: None,
             spending_settings: SpendingSettings::default(),
+            needs: None,
+            form: None,
             households: Ok(Households { households: Vec::new(), warnings: Vec::new() }),
             unread: None,
         };
@@ -512,6 +520,41 @@ impl ShellModel {
             Ok(found) => Ok(start::rows(found, open, crate::packs::offered)),
             Err(not) => Err(not.clone()),
         }
+    }
+
+    /// Shows the view of `form`, whose screen then opens it, as its own "Add …" button does (#392).
+    pub fn ask_form(&mut self, form: AddForm) {
+        self.apply(Intent::Show(form.view()));
+        if self.view == form.view() {
+            self.form = Some(form);
+        }
+    }
+
+    /// Whether `form` was asked for and not yet opened; the screen that has it calls this, and opens it on `true`.
+    pub fn take_form(&mut self, form: AddForm) -> bool {
+        if self.form == Some(form) {
+            self.form = None;
+            return true;
+        }
+        false
+    }
+
+    /// What the current scenario still needs before its results mean anything (#392, rule 15): read from the household
+    /// as the screens show it, the what-if copy in the what-if mode, again whenever the household, the scenario or the
+    /// mode changes. Nothing with no household open, or when the household can't be read: the screens say why.
+    pub fn needs(&mut self) -> Vec<Need> {
+        let Some(key) = stamp(self).map(|stamp| (stamp, self.what_if())) else { return Vec::new() };
+        if let Some((of, needs)) = &self.needs
+            && *of == key
+        {
+            return needs.clone();
+        }
+        let needs = match (read_household(self), &key.0.2) {
+            (Ok(reading), Some(scenario)) => needs::of(&reading.household, scenario),
+            _ => Vec::new(),
+        };
+        self.needs = Some((key, needs.clone()));
+        needs
     }
 
     /// The session the open household lives in: a screen calls the operations in it.
@@ -1540,6 +1583,10 @@ impl ShellModel {
     pub fn apply(&mut self, intent: Intent) {
         match intent {
             Intent::Show(view) => {
+                // A form asked for is opened on its own view only.
+                if self.form.is_some_and(|form| form.view() != view) {
+                    self.form = None;
+                }
                 // With no household open only Start shows: the other views show a household.
                 if self.open.is_some() || view == View::Start {
                     self.view = view;

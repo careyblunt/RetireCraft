@@ -297,6 +297,13 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   - The warnings panel's Close button and the status bar's figures link stay flat (`flat::GHOST`), and the top bar's buttons are flat in its row of tools (CL-3).
 - **Undo:** show content buttons as craft-ui's filled push button once it has small corners, and delete `content_look`.
 
+### CL-23: a centred notice reads its message before its heading
+
+- **Part:** craft-ui `Notice` with `NoticeLayout::Centred` (`ui-widgets`, `notices/notice.rs`, `access`), at rev 58cc5b81.
+- **Problem:** the notice's own node is named with the message, and its title is a child heading node under it. A screen reader walking the tree reads the message first and the heading after it, though the heading is drawn above. The other layouts join the title and the message into one name, in that order, with no heading. So no layout or option gives a heading followed by its message. RetireCraft's "What the plan still needs" empty state shows it (#392).
+- **We ask for:** the centred layout's heading before its message in the tree: the title as the first child, then the message as a label of its own, or another order that reads heading first.
+- **Workaround:** none.
+
 ## Smaller notes
 
 These don't need their own entries, but the lead may want to mention them:

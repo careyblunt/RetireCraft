@@ -2,6 +2,7 @@
 
 mod accounts;
 mod cash_flow;
+mod empty;
 mod events;
 mod figures;
 mod home_debts;

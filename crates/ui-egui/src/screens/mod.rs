@@ -18,6 +18,7 @@ pub mod home_debts_view;
 pub mod income;
 pub mod income_run;
 pub mod income_view;
+pub mod needs;
 pub mod scenarios;
 pub mod scenarios_view;
 pub mod settings;
