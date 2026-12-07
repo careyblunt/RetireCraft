@@ -8,11 +8,11 @@ use super::common::{
     read_household, scenario_names, stamp,
 };
 use super::data::{
-    AccountItem, AccountPolicyItem, Allocation, Boundary, ContributionItem, ContributionRule, EmployerItem, Growth,
-    KindSpec, Kinds, MatchTierItem, ObservationItem, ObservationSource, OfHousehold, OneTimeItem, PolicyKind,
-    PutAccount, RecordBalance, RemovalPreview, Remove, Role, ScenarioItem, SetPolicy, args, empty_object,
+    AccountItem, AccountPolicyItem, Allocation, Boundary, ContributionItem, ContributionRule, EmployerItem, FieldSet,
+    FieldType, Growth, KindSpec, Kinds, MatchTierItem, ObservationItem, ObservationSource, OfHousehold, OneTimeItem,
+    PolicyKind, PutAccount, RecordBalance, RemovalPreview, Remove, Role, ScenarioItem, SetPolicy, args, empty_object,
 };
-use super::fields::pack_defaults;
+use super::fields::{missing_fields, pack_defaults};
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
@@ -22,6 +22,7 @@ use retirecraft_money::Style;
 use retirecraft_ops::edit::{ADD_ACCOUNT, LIST_KINDS, RECORD_BALANCE, REMOVE_ACCOUNT, UPDATE_ACCOUNT};
 use retirecraft_ops::scenarios::SET_POLICY;
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// How the chart of balances groups the accounts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -54,6 +55,8 @@ pub struct AccountDraft {
     pub cost_basis: Option<f64>,
     /// The kind's own facts.
     pub pack: Map<String, Value>,
+    /// The kind's policy fields, which every scenario is given for the account: its policy's `pack`.
+    pub policy: Map<String, Value>,
 }
 
 /// A balance to record, as its form holds it.
@@ -260,6 +263,12 @@ pub struct AccountsModel {
     removal: Option<PendingRemoval>,
     /// A problem with a draft, said beside it.
     problem: Option<String>,
+    /// Whether the new account was refused for a policy field left unanswered: each one still unanswered then says so
+    /// beside its input.
+    policy_asked: bool,
+    /// Moves on each time the new account's form starts afresh: opened, closed, or given another kind. What was typed
+    /// into its fields belongs to the draft it replaced.
+    new_serial: u64,
     /// Where the problem and the warnings are said.
     place: Place,
     /// The new contribution's draft, while its form is open.
@@ -373,6 +382,44 @@ impl AccountsModel {
     /// The new account's draft, while its form is open.
     pub fn new_account(&self) -> Option<&AccountDraft> {
         self.new.as_ref()
+    }
+
+    /// Moves on each time the new account's form starts afresh: opened, closed, or given another kind. Its view then
+    /// drops what was typed into the form, so every field shows the draft's value, which is what is sent.
+    pub fn new_serial(&self) -> u64 {
+        self.new_serial
+    }
+
+    /// Whether the household has a scenario: only then is a new account given a policy, and its form asks the kind's
+    /// policy fields.
+    pub fn has_scenarios(&self) -> bool {
+        self.reading.as_ref().is_some_and(|r| !r.household.scenarios.is_empty())
+    }
+
+    /// The policy fields the new account's form asks: its kind's, when the household has a scenario to give them to.
+    pub fn new_policy_fields(&self) -> Option<&FieldSet> {
+        let draft = self.new.as_ref()?;
+        let fields = &self.kind(&draft.kind)?.policy_fields;
+        (self.has_scenarios() && !fields.fields.is_empty()).then_some(fields)
+    }
+
+    /// Why each policy field of the new account is not yet answered, by the field's name: said beside its input once
+    /// an add was refused for it, until it is answered.
+    pub fn policy_alerts(&self) -> BTreeMap<String, String> {
+        let (Some(draft), Some(fields)) = (self.new.as_ref(), self.new_policy_fields()) else { return BTreeMap::new() };
+        if !self.policy_asked {
+            return BTreeMap::new();
+        }
+        missing_fields(fields, &Value::Object(draft.policy.clone()))
+            .into_iter()
+            .map(|f| {
+                let why = trf(
+                    "{field} needs an answer before the account can be added.",
+                    &[("field", &tr_text(&f.label_key))],
+                );
+                (f.name.clone(), why)
+            })
+            .collect()
     }
 
     /// The balance draft of the account shown.
@@ -574,6 +621,7 @@ impl AccountsModel {
             as_of: reading.household.as_of,
             cost_basis: None,
             pack: kind.map(|k| pack_defaults(&k.fields)).unwrap_or_default(),
+            policy: kind.map(|k| policy_defaults(&k.policy_fields)).unwrap_or_default(),
         })
     }
 
@@ -595,15 +643,28 @@ impl AccountsModel {
             AccountsIntent::OpenAdd => {
                 self.new = self.fresh_draft();
                 self.problem = None;
+                self.policy_asked = false;
+                self.new_serial += 1;
             }
             AccountsIntent::CloseAdd => {
                 self.new = None;
                 self.problem = None;
+                self.policy_asked = false;
+                self.new_serial += 1;
             }
             AccountsIntent::EditNew(mut draft) => {
-                // A new kind brings its own facts: those of the old one would not fit it.
+                // A new kind brings its own facts and policy fields: those of the old one would not fit it.
                 if self.new.as_ref().is_some_and(|old| old.kind != draft.kind) {
-                    draft.pack = self.kind(&draft.kind).map(|k| pack_defaults(&k.fields)).unwrap_or_default();
+                    let kind = self.kind(&draft.kind);
+                    draft.pack = kind.map(|k| pack_defaults(&k.fields)).unwrap_or_default();
+                    draft.policy = kind.map(|k| policy_defaults(&k.policy_fields)).unwrap_or_default();
+                    self.policy_asked = false;
+                    self.new_serial += 1;
+                }
+                // The user is answering: what was said about the draft before no longer stands. A field still
+                // unanswered keeps saying so beside it.
+                if self.new.as_ref() != Some(&draft) {
+                    self.problem = None;
                 }
                 self.new = Some(draft);
             }
@@ -806,6 +867,25 @@ impl AccountsModel {
             self.refuse(tr("Give the account a name.").to_owned());
             return;
         }
+        // Each scenario is given the kind's policy fields, and none is made up: the add waits for every required one.
+        let policy_pack = Value::Object(draft.policy.clone());
+        let asked = self.new_policy_fields().map(|fields| missing_fields(fields, &policy_pack));
+        if let Some(missing) = asked.as_ref().filter(|m| !m.is_empty()) {
+            let labels: Vec<String> = missing.iter().map(|f| tr_text(&f.label_key)).collect();
+            let why = trf(
+                "Answer {fields} before adding the account: each scenario is given these.",
+                &[("fields", &labels.join(", "))],
+            );
+            self.policy_asked = true;
+            self.refuse(why);
+            return;
+        }
+        let policy = asked.is_some().then(|| AccountPolicyItem {
+            contributions: Vec::new(),
+            one_time: Vec::new(),
+            employer: None,
+            rest: [("pack".to_owned(), policy_pack)].into_iter().collect(),
+        });
         let taken: Vec<&str> = reading.household.accounts.iter().map(|a| a.id.as_str()).collect();
         let id = new_id(&draft.name, &taken);
         let role = self.kind(&draft.kind).map_or(Role::Other, |k| k.role);
@@ -833,10 +913,11 @@ impl AccountsModel {
         };
         let household = reading.household.id.clone();
         let done = trf("Added the account {name}.", &[("name", &account.name)]);
-        let request = args(&PutAccount { household: &household, account: &account });
+        let request = args(&PutAccount { household: &household, account: &account, policy: policy.as_ref() });
         let outcome = commit(shell, Some(reading), ADD_ACCOUNT, request, &done);
         if self.took(outcome) {
             self.new = None;
+            self.policy_asked = false;
             self.selected = Some(id);
             self.balance = None;
         }
@@ -848,7 +929,7 @@ impl AccountsModel {
             return;
         }
         let done = trf("Changed the account {name}.", &[("name", &account.name)]);
-        let request = args(&PutAccount { household: &household, account: &account });
+        let request = args(&PutAccount { household: &household, account: &account, policy: None });
         let outcome = commit(shell, self.reading.as_ref(), UPDATE_ACCOUNT, request, &done);
         self.took(outcome);
     }
@@ -930,6 +1011,14 @@ impl AccountsModel {
             self.selected = None;
         }
     }
+}
+
+/// The policy fields a new account starts with: "no" for each required yes-or-no field, since a box shows an answer
+/// whether or not one was given. A required choice starts unmade, for the person to answer: none is made up.
+fn policy_defaults(fields: &FieldSet) -> Map<String, Value> {
+    let mut values = pack_defaults(fields);
+    values.retain(|name, _| fields.fields.iter().any(|f| &f.name == name && matches!(f.ty, FieldType::Bool)));
+    values
 }
 
 /// The ids a policy's contributions have taken.

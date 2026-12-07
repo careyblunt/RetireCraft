@@ -180,6 +180,45 @@ fn an_entitlement_policy_with_an_unknown_field_is_refused() {
     assert!(error.contains("claim_age"), "{error}");
 }
 
+fn new_workplace_pension() -> serde_json::Value {
+    json!({"id": "wp-extra", "owner": "ellis", "name": "New workplace pension", "kind": "uk.dc_workplace",
+           "role": "PreTaxPension", "fee": 0.0, "allocation": "Moderate", "observations": [],
+           "pack": {"relief": "relief_at_source"}})
+}
+
+/// `add_account` gives every scenario the policy it is passed, so a kind with a required policy field can be added
+/// (#421); without it the pack refuses the add, naming the field, as before.
+#[test]
+fn adding_a_workplace_pension_needs_its_access_method_in_the_policy() {
+    let session = england();
+    let id = sample::UK_ENGLAND_COUPLE;
+    let without = json!({"household": id, "account": new_workplace_pension()});
+    let error = call(&session, "add_account", without).unwrap_err().to_string();
+    assert!(error.contains("access_method"), "{error}");
+    let policy = json!({"contributions": [], "one_time": [], "employer": null, "pack": {"access_method": "ufpls"}});
+    let with = json!({"household": id, "account": new_workplace_pension(), "policy": policy});
+    call(&session, "add_account", with).unwrap_or_else(|e| panic!("{e}"));
+    let held = session.household(id).unwrap();
+    assert!(!held.scenarios.is_empty());
+    for scenario in &held.scenarios {
+        let given = scenario.accounts.get("wp-extra").unwrap();
+        assert_eq!(given.pack.0, policy["pack"], "{}", scenario.id);
+    }
+}
+
+#[test]
+fn update_account_refuses_a_policy() {
+    let session = england();
+    let id = sample::UK_ENGLAND_COUPLE;
+    let held = session.household(id).unwrap();
+    let account = serde_json::to_value(&held.accounts[0]).unwrap();
+    let policy = json!({"contributions": [], "one_time": [], "employer": null, "pack": {}});
+    let error = call(&session, "update_account", json!({"household": id, "account": account, "policy": policy}))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("set_policy"), "{error}");
+}
+
 /// A value each listed person field takes, made from its type and range alone; `None` for a type this test does not
 /// fill.
 fn a_value_for(field: &serde_json::Value) -> Option<serde_json::Value> {

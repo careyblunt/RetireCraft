@@ -53,6 +53,8 @@ pub struct AccountsScreen {
     /// The scenario the held choices were made in: another scenario has contributions of the same ids, so a choice
     /// held in one is dropped when the scenario changes, rather than shown and committed in the other.
     held_in: Option<String>,
+    /// The new account form's serial the typed fields belong to ([`AccountsModel::new_serial`]).
+    new_serial: u64,
 }
 
 /// The control the focus goes back to when a question or a form closes, or goes to when the form opens (C9).
@@ -223,6 +225,12 @@ impl AccountsScreen {
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         self.model.refresh(shell);
         self.buffers.sync(self.model.revision());
+        // The form started afresh: what was typed into it belonged to the draft it replaced, and would be shown but
+        // never sent.
+        if self.new_serial != self.model.new_serial() {
+            self.new_serial = self.model.new_serial();
+            self.buffers.forget(NEW);
+        }
         if self.held_in.as_deref() != shell.scenario() {
             self.held_in = shell.scenario().map(str::to_owned);
             self.held.clear();
@@ -425,6 +433,28 @@ impl AccountsScreen {
             let first = settings.name_field;
             apply_to_draft(&mut next, settings);
             let currency = model.currency().to_owned();
+            // The kind's policy fields, given to every scenario. A required choice starts unanswered: the add waits
+            // for it, and says so beside it. A new kind starts the form afresh, and what was typed for the old one is
+            // dropped (`new_serial`), so a field shows only what the draft holds.
+            if let Some(fields) = model.new_policy_fields() {
+                let policy = Value::Object(draft.policy.clone());
+                let key = field_key(&format!("{NEW}/{}", draft.kind), 8);
+                // Said beside each field through its buffer, as a refusal is: picking a value clears it.
+                for (name, why) in model.policy_alerts() {
+                    buffers.alert(&format!("{key}/{name}"), why);
+                }
+                let edits = form(ui, 4, tr("Decisions in every scenario"), |ui| {
+                    Text::new(tr("Each scenario is given these for the account.")).shade(Shade::Muted).show(ui);
+                    pack_form(ui, &key, fields, &policy, buffers, &currency)
+                });
+                for (name, value) in edits {
+                    if value.is_null() {
+                        next.policy.remove(&name);
+                    } else {
+                        next.policy.insert(name, value);
+                    }
+                }
+            }
             let key = field_key(NEW, 5);
             let input = NumberInput::new(tr("Balance"), &key, draft.balance, Number::Money(&currency))
                 .help(tr("Optional: the balance to record with the account."));

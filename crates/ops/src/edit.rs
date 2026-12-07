@@ -84,6 +84,9 @@ struct PutDependant {
 struct PutAccount {
     household: String,
     account: Account,
+    /// The policy to give the account in every scenario (`add_account` only).
+    #[serde(default)]
+    policy: Option<AccountPolicy>,
 }
 
 #[derive(Deserialize)]
@@ -278,12 +281,13 @@ fn check_account(h: &Household, account: &mut Account) -> Result<(), OpError> {
 
 /// `add_account`.
 pub fn add_account(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let PutAccount { household, mut account } = parse(args)?;
+    let PutAccount { household, mut account, policy } = parse(args)?;
     let id = account.id.clone();
     let edited = session.edit(ADD_ACCOUNT, &household, |h| {
         check_account(h, &mut account)?;
         for scenario in &mut h.scenarios {
-            scenario.accounts.entry(id.clone()).or_insert_with(AccountPolicy::default);
+            // With no `policy` the scenario gets an empty one, and the pack refuses a required field it lacks.
+            scenario.accounts.entry(id.clone()).or_insert_with(|| policy.clone().unwrap_or_default());
         }
         add(&mut h.accounts, account, |a| &a.id, "account")
     })?;
@@ -292,7 +296,12 @@ pub fn add_account(session: &Session, args: Value, _: Option<&RunControl>) -> Re
 
 /// `update_account`.
 pub fn update_account(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let PutAccount { household, mut account } = parse(args)?;
+    let PutAccount { household, mut account, policy } = parse(args)?;
+    if policy.is_some() {
+        return Err(OpError::BadArgs(
+            "`policy` is for `add_account`; a scenario's policy is changed with `set_policy`".to_owned(),
+        ));
+    }
     let id = account.id.clone();
     let edited = session.edit(UPDATE_ACCOUNT, &household, |h| {
         check_account(h, &mut account)?;
@@ -567,7 +576,10 @@ pub fn add_account_schema() -> Value {
     put(
         "account",
         "The account as stored: id, owner (a person's id), name, kind (the pack's), role (set from the kind), fee, allocation, observations and pack.",
-        None,
+        Some((
+            "policy",
+            json!({"type": "object", "description": "The account's policy in every scenario, whole, as stored: `contributions` and `one_time` (lists, which may be empty), `employer` (which may be null) and `pack`, which holds the kind's policy fields, as `list_kinds` gives them in `policy_fields`, such as `access_method` for a UK workplace pension. A policy with only `pack` is refused for the missing parts. Leave out and the scenarios get an empty policy, and a pack that needs a policy field refuses the add, naming it."}),
+        )),
     )
 }
 /// The schema of `update_account`.

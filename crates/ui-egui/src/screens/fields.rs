@@ -615,11 +615,15 @@ pub fn pack_defaults(fields: &FieldSet) -> Map<String, Value> {
 /// The labels, through the translation catalogue and in form order, of the required fields `values` leaves empty among
 /// those its conditions show.
 pub fn missing_required(fields: &FieldSet, values: &Value) -> Vec<String> {
+    missing_fields(fields, values).into_iter().map(|f| tr_text(&f.label_key)).collect()
+}
+
+/// The required fields `values` leaves empty among those its conditions show, in form order.
+pub fn missing_fields<'a>(fields: &'a FieldSet, values: &Value) -> Vec<&'a FieldSpec> {
     fields
         .fields
         .iter()
         .filter(|f| f.required && shown(f, values) && value_of(values, &f.name).is_none_or(Value::is_null))
-        .map(|f| tr_text(&f.label_key))
         .collect()
 }
 
