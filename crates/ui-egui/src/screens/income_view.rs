@@ -15,6 +15,7 @@ use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PersonDraft,
     PurchaseOutcome, StreamDraft, character_words,
 };
+use super::needs::AddForm;
 use crate::flat::{self, flat};
 use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
@@ -690,7 +691,11 @@ impl IncomeScreen {
             self.page(ui, &mut out);
             out
         });
-        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        if pass::real(&ctx) && shell.take_form(AddForm::Income) {
+            drawn.intents.push(IncomeIntent::OpenAddStream);
+        }
         self.first = drawn.first;
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to its collection's add button when the item it was on is gone. A form opened last pass: the focus

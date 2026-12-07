@@ -12,6 +12,7 @@ use super::fields::{
 };
 use super::income::IncomeModel;
 use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries};
+use super::needs::{self, AddForm, Need};
 use super::spending::{
     ExpenseDraft, MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,
 };
@@ -26,7 +27,7 @@ use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::ShellModel;
+use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
@@ -80,6 +81,8 @@ struct Drawn {
     run_again: bool,
     /// The screen's first control.
     first: Option<Id>,
+    /// The form a button of what the plan still needs asked for.
+    go: Option<AddForm>,
 }
 
 /// The key prefix of the new expense form's fields.
@@ -116,17 +119,24 @@ impl SpendingScreen {
             self.seen = self.model.revision();
         }
         let ctx = ui.ctx().clone();
-        let run = shell.spending();
+        // Cuts and sustainable spending are measured against the plan's spending: with none, there is nothing to run, and
+        // the screen says what the plan still needs instead (#392).
+        let needs = shell.needs();
+        let run = if needs::no_spending(&needs) { None } else { shell.spending() };
         if run.as_ref().is_some_and(|r| r.running()) {
             ctx.request_repaint_after(PROGRESS_REPAINT);
         }
         let run = run.map(|r| &*r);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
-            self.page(ui, run, &mut out);
+            self.page(ui, run, &needs, &mut out);
             out
         });
-        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        if pass::real(&ctx) && shell.take_form(AddForm::Expense) {
+            drawn.intents.push(SpendingIntent::OpenAdd);
+        }
         self.first = drawn.first;
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to the add button when the expense it was on is gone. A form opened last pass: the focus goes to its
@@ -159,6 +169,9 @@ impl SpendingScreen {
         if drawn.run_again {
             shell.rerun_spending();
         }
+        if let Some(form) = drawn.go {
+            shell.ask_form(form);
+        }
         if keeps {
             self.focus_back = Some(Back::Remove);
         }
@@ -187,7 +200,7 @@ impl SpendingScreen {
         self.first
     }
 
-    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, out: &mut Drawn) {
+    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, needs: &[Need], out: &mut Drawn) {
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return;
@@ -226,6 +239,21 @@ impl SpendingScreen {
             }
         }
         self.rule_editor(ui, out);
+        if needs::no_spending(needs) {
+            outline::heading(ui, tr("Spending cuts and sustainable spending"));
+            if needs::blocks(needs) {
+                out.go = needs::show(ui, needs, View::Spending);
+            } else {
+                Text::new(tr(
+                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add an expense to add some.",
+                ))
+                .show(ui);
+            }
+            return;
+        }
+        if !needs.is_empty() {
+            out.go = needs::show(ui, needs, View::Spending);
+        }
         let Some(run) = run else { return };
         let Some(results) = run.model() else { return };
         if let Some(replayed) = &results.what_if

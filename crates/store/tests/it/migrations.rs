@@ -1,10 +1,10 @@
-//! Migrations (docs/07 §8.2, §14.2): one fixture file per old schema version opens and migrates. No old version exists
-//! yet, so the first test finds nothing to open; the others prove the harness on a made-up chain, so the first real
-//! migration only has to add its file and its step.
+//! Migrations (docs/07 §8.2, §14.2): one fixture file per old schema version opens and migrates, and the harness is
+//! proved on a made-up step past the current version.
 
 use std::path::{Path, PathBuf};
 
-use retirecraft_store::format::{CURRENT_SCHEMA_VERSION, Migration, decode, decode_with, encode};
+use retirecraft_core::model::assumptions::AssumptionSources;
+use retirecraft_store::format::{CURRENT_SCHEMA_VERSION, MIGRATIONS, Migration, decode, decode_with, encode};
 use retirecraft_store::{Store, StoreError};
 use serde_yaml_ng::Value;
 
@@ -35,6 +35,24 @@ fn every_old_schema_version_has_a_file_that_opens_and_migrates() {
     }
 }
 
+/// Version 1 (#401) recorded no source for an assumption, and every value was given: each reads as the user's own.
+#[test]
+fn a_version_1_file_reads_every_assumption_as_entered() {
+    let file = fixture_dir().join("v1.yaml");
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    assert!(!text.contains("\n    sources:"), "the version 1 file gives no assumption a source");
+    let decoded = decode(&text, &file).unwrap_or_else(|e| panic!("{e}"));
+    assert!(!decoded.household.scenarios.is_empty());
+    for scenario in &decoded.household.scenarios {
+        assert_eq!(scenario.assumptions.sources, AssumptionSources::entered(), "{}", scenario.id);
+    }
+}
+
+/// The real chain, then a made-up step from the current version to the next.
+fn chain_past_current(step: Migration) -> Vec<Migration> {
+    MIGRATIONS.iter().copied().chain(std::iter::once(step)).collect()
+}
+
 /// A made-up old version that called `name` `title`.
 fn rename_title(value: &mut Value) -> Result<(), String> {
     let map = value.as_mapping_mut().ok_or("not a mapping")?;
@@ -43,7 +61,8 @@ fn rename_title(value: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The sample household's text as version 1 of a two-version history: its `name` is still called `title`.
+/// The sample household's text as the current version of a made-up history one version longer: its `name` is still
+/// called `title`.
 fn old_file_text() -> String {
     let text = encode(&household()).unwrap_or_default();
     let old = text.replacen("\nname:", "\ntitle:", 1);
@@ -53,12 +72,12 @@ fn old_file_text() -> String {
 
 #[test]
 fn a_file_of_an_old_version_is_migrated_in_memory() {
-    let chain: &[Migration] = &[rename_title];
-    let decoded = decode_with(&old_file_text(), Path::new("old.yaml"), 2, chain);
+    let next = CURRENT_SCHEMA_VERSION + 1;
+    let decoded = decode_with(&old_file_text(), Path::new("old.yaml"), next, &chain_past_current(rename_title));
     let Ok(decoded) = decoded else { panic!("{decoded:?}") };
-    assert_eq!(decoded.migrated_from, Some(1));
+    assert_eq!(decoded.migrated_from, Some(CURRENT_SCHEMA_VERSION));
     assert_eq!(decoded.household.name, household().name);
-    assert_eq!(decoded.household.schema_version, 2);
+    assert_eq!(decoded.household.schema_version, next);
 }
 
 fn fails(_: &mut Value) -> Result<(), String> {
@@ -67,33 +86,41 @@ fn fails(_: &mut Value) -> Result<(), String> {
 
 #[test]
 fn a_missing_step_or_a_failing_step_is_an_error_naming_the_file() {
-    let none = decode_with(&old_file_text(), Path::new("old.yaml"), 2, &[]);
+    let next = CURRENT_SCHEMA_VERSION + 1;
+    let none = decode_with(&old_file_text(), Path::new("old.yaml"), next, MIGRATIONS);
     assert!(matches!(none, Err(StoreError::Migration { ref path, .. }) if path.ends_with("old.yaml")), "{none:?}");
-    let failing = decode_with(&old_file_text(), Path::new("old.yaml"), 2, &[fails]);
+    let failing = decode_with(&old_file_text(), Path::new("old.yaml"), next, &chain_past_current(fails));
     assert!(matches!(failing, Err(StoreError::Migration { .. })), "{failing:?}");
 }
 
 #[test]
 fn a_file_newer_than_the_reader_is_refused() {
     let text = encode(&household()).unwrap_or_default();
-    let newer = text.replace("schema_version: 1", "schema_version: 2");
-    let refused = decode_with(&newer, Path::new("new.yaml"), 1, &[]);
-    assert!(matches!(refused, Err(StoreError::NewerSchema { found: 2, supported: 1, .. })), "{refused:?}");
+    let current = format!("schema_version: {CURRENT_SCHEMA_VERSION}");
+    let next = CURRENT_SCHEMA_VERSION + 1;
+    let newer = text.replace(&current, &format!("schema_version: {next}"));
+    assert_ne!(newer, text);
+    let refused = decode(&newer, Path::new("new.yaml"));
+    assert!(
+        matches!(refused, Err(StoreError::NewerSchema { found, supported, .. }) if found == next && supported == CURRENT_SCHEMA_VERSION),
+        "{refused:?}"
+    );
 }
 
 #[test]
 fn a_version_too_big_for_a_number_is_a_newer_file() {
     let text = encode(&household()).unwrap_or_default();
-    let big = text.replace("schema_version: 1", "schema_version: 99999999999");
-    let refused = decode_with(&big, Path::new("new.yaml"), 1, &[]);
+    let big = text.replace(&format!("schema_version: {CURRENT_SCHEMA_VERSION}"), "schema_version: 99999999999");
+    assert_ne!(big, text);
+    let refused = decode(&big, Path::new("new.yaml"));
     assert!(matches!(refused, Err(StoreError::NewerSchema { .. })), "{refused:?}");
 }
 
 #[test]
 fn an_old_file_with_an_alias_is_refused_before_migration_expands_it() {
     let text = old_file_text().replace("people:", "extra: &e [1, 2]\ncopy: *e\npeople:");
-    let chain: &[Migration] = &[rename_title];
-    let refused = decode_with(&text, Path::new("old.yaml"), 2, chain);
+    let refused =
+        decode_with(&text, Path::new("old.yaml"), CURRENT_SCHEMA_VERSION + 1, &chain_past_current(rename_title));
     assert!(
         matches!(refused, Err(StoreError::Parse { ref message, .. }) if message.contains("anchors")),
         "{refused:?}"

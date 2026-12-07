@@ -1895,23 +1895,29 @@ fn each_screen_is_named_by_a_level_one_heading_that_heads_its_content() {
     let views = Destination::ALL.into_iter().flat_map(|d| d.views().iter().copied());
     for view in views {
         let (window, _shell) = window(view);
-        let headings = crate::outline::headings_in_order(&window);
-        let titled: Vec<usize> = headings
-            .iter()
-            .enumerate()
-            .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
-            .map(|(at, _)| at)
-            .collect();
-        assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
-        // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
-        let after = &headings[titled[0]..];
-        assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
-        assert!(heads_the_content(&window, view), "{view:?}: the content region starts with its heading");
+        named_by_its_heading(&window, view);
     }
     // Start, with nothing open, is named too.
     set_lang(craft::i18n::Lang::EN);
     let (window, _shell) = window_of(ShellModel::new(Session::without_store));
     assert!(heads_the_content(&window, View::Start), "Start: the content region starts with its heading");
+}
+
+/// Checks that `view` in `window` is named by one level-1 heading, that every heading after it sits below it, and that
+/// the heading heads the content region.
+pub fn named_by_its_heading(window: &Fixture, view: View) {
+    let headings = crate::outline::headings_in_order(window);
+    let titled: Vec<usize> = headings
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
+    // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
+    let after = titled.first().and_then(|at| headings.get(*at..)).unwrap_or_default();
+    assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
+    assert!(heads_the_content(window, view), "{view:?}: the content region starts with its heading");
 }
 
 /// Whether the content region, the group named by `view`'s title, has as its first child the level-1 heading named so.

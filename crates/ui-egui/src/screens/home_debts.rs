@@ -41,6 +41,8 @@ pub struct NetWorth {
     pub debts: f64,
     /// Accounts plus property minus debts.
     pub net: f64,
+    /// Whether any account, property or debt has an amount recorded: with none, there is no net worth to show.
+    pub recorded: bool,
 }
 
 /// How a new debt is repaid, as its form offers it.
@@ -438,7 +440,10 @@ impl HomeDebtsModel {
         let accounts: f64 = h.accounts.iter().filter_map(|a| a.latest().map(|o| o.balance)).sum();
         let property: f64 = h.properties.iter().filter_map(|p| p.latest().map(|o| o.value)).sum();
         let debts: f64 = h.liabilities.iter().filter_map(|d| d.latest().map(|o| o.balance)).sum();
-        NetWorth { accounts, property, debts, net: accounts + property - debts }
+        let recorded = h.accounts.iter().any(|a| a.latest().is_some())
+            || h.properties.iter().any(|p| p.latest().is_some())
+            || h.liabilities.iter().any(|d| d.latest().is_some());
+        NetWorth { accounts, property, debts, net: accounts + property - debts, recorded }
     }
 
     /// Each property's recorded values, as series over the months they were recorded in.

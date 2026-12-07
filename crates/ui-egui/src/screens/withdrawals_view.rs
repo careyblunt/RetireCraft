@@ -16,6 +16,7 @@ use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, number_field,
     reading_notices, required_text_field, series_chart_with, text_field_at,
 };
+use super::needs::{self, AddForm, Need};
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -25,7 +26,7 @@ use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::{Intent, ShellModel};
+use crate::shell::{Intent, ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
@@ -90,6 +91,8 @@ struct Drawn {
     stack_adds: Vec<(String, Id)>,
     /// Each conversion's remove button, in order.
     conversion_removes: Vec<Id>,
+    /// The form a button of what the plan still needs asked for.
+    go: Option<AddForm>,
 }
 
 impl WithdrawalsScreen {
@@ -100,15 +103,17 @@ impl WithdrawalsScreen {
         self.state.sync(self.model.revision());
         let ctx = ui.ctx().clone();
         let current = shell.cash_flow_current();
+        // A plan with nothing to project has no withdrawals to show: it says what it still needs instead (#392).
+        let needs = shell.needs();
         let mut shown = {
-            let run = shell.cash_flow();
+            let run = if needs::blocks(&needs) { None } else { shell.cash_flow() };
             if run.as_ref().is_some_and(|r| r.running()) {
                 ctx.request_repaint_after(PROGRESS_REPAINT);
             }
             let run = run.map(|r| &*r);
             Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
                 let mut out = Drawn::default();
-                self.page(ui, run, current, &mut out);
+                self.page(ui, run, current, &needs, &mut out);
                 out
             })
         };
@@ -161,11 +166,16 @@ impl WithdrawalsScreen {
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
+        if let Some(form) = drawn.go {
+            shell.ask_form(form);
+            return None;
+        }
         drawn.run_again.then_some(Intent::RerunCashFlow)
     }
 
-    /// The page. `current`: whether the run's result is of the household as it is now.
-    fn page(&mut self, ui: &mut Ui, run: Option<&CashFlowRun>, current: bool, out: &mut Drawn) {
+    /// The page. `current`: whether the run's result is of the household as it is now; `needs`: what the plan still
+    /// needs, said in place of the run's result.
+    fn page(&mut self, ui: &mut Ui, run: Option<&CashFlowRun>, current: bool, needs: &[Need], out: &mut Drawn) {
         if let Some(reading) = self.model.reading() {
             reading_notices(ui, reading);
         }
@@ -195,8 +205,14 @@ impl WithdrawalsScreen {
         // list shown only when the run is of the household as it is now (R15).
         let numbered = drawn.as_ref().filter(|_| current);
         self.conversions(ui, &scenario.name, &scenario.conversions, numbered, out);
-        if let Some(run) = run {
+        if needs::blocks(needs) {
             outline::heading(ui, tr("What the plan draws"));
+            out.go = needs::show(ui, needs, View::Withdrawals);
+        } else if let Some(run) = run {
+            outline::heading(ui, tr("What the plan draws"));
+            if !needs.is_empty() {
+                out.go = needs::show(ui, needs, View::Withdrawals);
+            }
             out.run_again = run_status(ui, run);
             if run.failure().is_some() && run.landed().is_some() {
                 Text::new(tr(

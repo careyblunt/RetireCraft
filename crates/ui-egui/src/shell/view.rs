@@ -19,6 +19,7 @@ use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::figures_view::FiguresScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
 use crate::screens::income_view::IncomeScreen;
+use crate::screens::needs;
 use crate::screens::scenarios_view::ScenariosScreen;
 use crate::screens::settings::{Preferences, RunChoices};
 use crate::screens::settings_view::SettingsScreen;
@@ -643,7 +644,11 @@ impl Shell {
         if let Some(header) = shown.settle(|_, drawn| std::mem::take(drawn)) {
             drawn = header;
         }
+        // What the plan still needs (#392, rule 15): in place of a result of zeros, or above a real one.
+        let needs = if matches!(view, View::Overview | View::Uncertainty) { self.model.needs() } else { Vec::new() };
+        let mut asked = None;
         match view {
+            View::Overview | View::Uncertainty if needs::blocks(&needs) => asked = needs::page(ui, &needs, view),
             View::Start => {
                 let start = self.start(ui);
                 drawn.first = drawn.first.or(start.first);
@@ -654,7 +659,9 @@ impl Shell {
                 let count = self.model.warning_count();
                 if let Some(screen) = self.model.projection() {
                     screen.set_panel_count(count);
+                    screen.set_needs(needs.clone());
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
+                    asked = screen.take_form_request();
                     // "Show all warnings" on the Overview opens the panel.
                     if screen.take_panel_request() {
                         drawn.intents.push(Intent::SetPanel(true));
@@ -663,7 +670,9 @@ impl Shell {
             }
             View::Uncertainty => {
                 if let Some(screen) = self.model.uncertainty() {
+                    screen.set_needs(needs.clone());
                     Stack::new().scroll(Scroll::vertical()).show(ui, |ui, _| screen.show(ui));
+                    asked = screen.take_form_request();
                 }
             }
             View::Accounts => {
@@ -725,6 +734,9 @@ impl Shell {
                 let Shell { model, settings, .. } = self;
                 settings.show(ui, model);
             }
+        }
+        if let Some(form) = asked {
+            self.model.ask_form(form);
         }
         if let Some(name) = pending {
             let answer = UnsavedChangesDialog::new(CloseScope::Close, name.clone())

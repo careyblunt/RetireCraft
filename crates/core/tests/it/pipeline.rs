@@ -21,7 +21,9 @@ use retirecraft_core::model::account::{
     Account, AccountPolicy, AllocationRef, Contribution, ContributionRule, EmployerRule, MatchTier, Observation,
     ObservationSource, Role,
 };
-use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
+use retirecraft_core::model::assumptions::{
+    AssumptionSources, Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates,
+};
 use retirecraft_core::model::drawdown::{
     DrawdownPhase, DrawdownPolicy, PhaseRule, PhaseStart, StackEntry, StackSource,
 };
@@ -195,15 +197,16 @@ fn plan(rate: f64, people: Vec<PlanPerson>) -> Plan {
         streams: vec![],
         events: vec![],
         assumptions: Assumptions {
-            inflation: 0.0,
-            returns: StrategyRates::default(),
-            volatility: StrategyRates::default(),
+            inflation: Some(0.0),
+            returns: StrategyRates::default().into(),
+            volatility: StrategyRates::default().into(),
             shape: ReturnShape::LogNormal,
             deterministic_rate: DeterministicRate::Median,
-            correlation: Correlation::Uniform(1.0),
+            correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
             survivor_expense_factor: 1.0,
+            sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Proportional,
         moves: vec![],
@@ -225,7 +228,16 @@ fn figures(pack: &dyn Jurisdiction) -> FiguresTimeline {
 
 /// Prepares and runs `plan` on one path of fixed yearly returns.
 fn run_on(pack: &dyn Jurisdiction, plan: &Plan, rates: StrategyRates) -> Result<Projection, Vec<Issue>> {
-    let prepared = prepare_run(plan, pack, &figures(pack), &PriceLevel::Constant(plan.assumptions.inflation))?;
+    let prepared = prepare_run(
+        plan,
+        pack,
+        &figures(pack),
+        &PriceLevel::Constant(
+            plan.resolve_assumptions(retirecraft_core::model::assumptions::RunKind::Projection)
+                .map_err(|r| vec![r.issue()])?
+                .inflation,
+        ),
+    )?;
     Ok(simulate(&prepared, &FixedReturns::new(rates), 0))
 }
 
@@ -574,7 +586,7 @@ fn invariant_plan(inflation: f64, sweep: bool, spend: f64) -> Plan {
         0.25,
         vec![person("a", date(1962, 6, 15), ym(2028, 1), 72), person("b", date(1964, 3, 10), ym(2030, 1), 80)],
     );
-    plan.assumptions.inflation = inflation;
+    plan.assumptions.inflation = Some(inflation);
     plan.assumptions.survivor_expense_factor = 0.7;
     plan.assumptions.sweep_surplus_from = sweep.then_some(StreamBoundary::PlanStart);
     let indexed = GrowthRule::Inflation { floor: None, cap: None };

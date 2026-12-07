@@ -10,6 +10,7 @@
 //! at a period's end is divided by the price level at that end, and a flow by the level at the period's start, where
 //! flows land (§7.7).
 
+use retirecraft_core::model::assumptions::RunKind;
 use retirecraft_core::model::household::{Household, Scenario};
 use retirecraft_core::model::price_level::PriceLevel;
 /// The Monte Carlo limits and the progress and cancel handle a caller passes to [`run_with`] (§7.5).
@@ -41,7 +42,10 @@ pub const DESCRIPTION: &str = "Project one scenario of one household: net worth,
      shortfall for each tax year on the deterministic path, with the figures' tax years and sources, the warnings and \
      the disclaimer. Unless `method` is `deterministic` it also runs Monte Carlo from a fixed seed: the share of \
      simulated paths that last to the end of the plan, the share of those with a spending cut, and net-worth \
-     percentile bands for each tax year. `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. Results \
+     percentile bands for each tax year. `scenario_pack` replaces the scenario's pack decisions for this run only; nothing is saved. A run that \
+     needs an assumption that is not entered (inflation or a used tier's return; for Monte Carlo, or the `Median` \
+     deterministic rate, that tier's volatility; for Monte Carlo the correlation) is refused with \
+     `assumption_not_entered`, whose data names the `assumption` and the `run`. Results \
      are projections of the user's own assumptions, not advice; present them as such and do not recommend products \
      or actions.";
 
@@ -468,7 +472,9 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }
-    let assumptions = &plan.assumptions;
+    let method = args.method.unwrap_or(Method::MonteCarlo);
+    // Refused before anything runs when an assumption the run needs is not entered (§11.8, rule 15).
+    let assumptions = plan.resolve_assumptions(run_kind(method))?;
     let prices = PriceLevel::Constant(assumptions.inflation);
     let run = prepare_run(&plan, jurisdiction, &figures, &prices).map_err(OpError::Invalid)?;
     let returns = FixedReturns::new(deterministic_rates(
@@ -477,7 +483,6 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
         assumptions.deterministic_rate,
     ));
     let projection = simulate(&run, &returns, 0);
-    let method = args.method.unwrap_or(Method::MonteCarlo);
     let seed = args.seed.unwrap_or(DEFAULT_SEED);
     let result = match method {
         Method::Deterministic => None,
@@ -506,6 +511,14 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
         mc.spending_rule = !matches!(scenario.spending_rule, SpendingRule::None);
     }
     Ok(Ran { output: out, warnings, projection, run, monte_carlo: result, pack: jurisdiction, digits })
+}
+
+/// The kind of run a method makes, as a refusal for an assumption not entered names it.
+pub(crate) fn run_kind(method: Method) -> RunKind {
+    match method {
+        Method::Deterministic => RunKind::Projection,
+        Method::MonteCarlo => RunKind::MonteCarlo,
+    }
 }
 
 /// The Monte Carlo result in the output's money, rounded once (P8). Its periods are the deterministic path's, so
