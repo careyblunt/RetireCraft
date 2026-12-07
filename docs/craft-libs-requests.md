@@ -41,6 +41,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-20 | craft-theme / craft-ui: wells | A text field filled with `surface.control`, light grey on a white page | None; fields stay white wells | Visible gap |
 | CL-21 | craft-ui `ui-shell`: `AppShell` | Choose the body's and the slots' surface, and turn a slot's rule off | The content is shown in a chrome-surface `Stack` that fills the body (`one_surface`, #387) | Low |
 | CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom variant with control corners, filled in light and flat in dark (`flat::CONTENT`, #387) | Low |
+| CL-27 | craft-ui: focus; `Text` | A heading the keyboard focus can be moved to, which is not a Tab stop | An app widget over the step heading takes the focus (`step_heading`, #391) | Medium |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -303,6 +304,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** the notice's own node is named with the message, and its title is a child heading node under it. A screen reader walking the tree reads the message first and the heading after it, though the heading is drawn above. The other layouts join the title and the message into one name, in that order, with no heading. So no layout or option gives a heading followed by its message. RetireCraft's "What the plan still needs" empty state shows it (#392).
 - **We ask for:** the centred layout's heading before its message in the tree: the title as the first child, then the message as a label of its own, or another order that reads heading first.
 - **Workaround:** none.
+
+### CL-27: a heading can't take the focus
+
+- **Part:** craft-ui's focus system (`focus::request`) and `Text`, at the pinned rev.
+- **Problem:** when a form moves to its next step, the focus should move to the step's heading, so a screen reader says where the user is and Tab goes on to the step's first field (standards/accessibility.md, #391). craft-ui's `Text` takes no focus, and a focus requested for a component that has no Tab stop is dropped on the next frame, so the focus falls back to the window and the next Tab starts again at the top of the screen.
+- **We ask for:** a heading (or `Text` with a heading role, CL-13) that the focus can be moved to by the app and holds until the user moves it, without being a Tab stop of its own.
+- **Workaround (#391):** `step_heading` in `crates/ui-egui/src/shell/create_view.rs` draws the heading as `Text` whose own AccessKit node is hidden, and over the same place an egui widget of the app's own (`ui.interact`) that carries the Heading role, its name and its level. It senses the focus (`Sense::focusable_noninteractive`) only while it holds the focus or is about to take it, so it is never a Tab stop. Its comment cites CL-27.
+- **Undo:** draw the step heading as craft-ui's focusable heading, request the focus for it, and delete the overlay widget.
 
 ## Smaller notes
 

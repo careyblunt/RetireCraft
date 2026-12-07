@@ -20,6 +20,8 @@ all-packs = []
 [dependencies]
 # The shell's unsaved-changes question names its answers through craft-quit, and its key overrides through craft-keymap.
 craft = { workspace = true, features = ["ui", "quit", "keymap"] }
+# The current month, which the Create form's plan starts from (docs/07 §11.8).
+chrono = { workspace = true }
 retirecraft-charts = { workspace = true }
 # The app icon the rail's banner shows (docs/07 §11.1).
 retirecraft-icon = { workspace = true }

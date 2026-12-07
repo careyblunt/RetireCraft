@@ -8,6 +8,8 @@
 //! through `what_if` with that list; nothing reaches the session, its journal or a file until the edits are kept as a
 //! new scenario (C4).
 
+pub mod create;
+
 use super::errors::error_text;
 use super::results::{
     Balances, FiguresList, Households, Month, Replayed, Saved, ScenarioRow, Scenarios, SessionStatus, read,
@@ -379,6 +381,8 @@ pub struct ShellModel {
     households: Result<Households, NotListed>,
     /// What Start says in place of the list when the window has no data folder on purpose (screenshot mode).
     unread: Option<String>,
+    /// The view a household opened from Start lands on in place of Overview: Income, for one just created (§11.8).
+    landing: Option<View>,
 }
 
 /// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
@@ -483,6 +487,7 @@ impl ShellModel {
             form: None,
             households: Ok(Households { households: Vec::new(), warnings: Vec::new() }),
             unread: None,
+            landing: None,
         };
         model.list_households();
         model
@@ -1696,7 +1701,7 @@ impl ShellModel {
     fn answer_open(&mut self, answer: OpenAnswer) {
         let Some(pending) = self.pending.take() else { return };
         match answer {
-            OpenAnswer::Cancel => {}
+            OpenAnswer::Cancel => self.landing = None,
             OpenAnswer::DontSave => self.open_now(pending.source),
             OpenAnswer::Save => {
                 // The real household's changes: the what-if mode's edits never reached the session, and the open
@@ -1814,11 +1819,39 @@ impl ShellModel {
         self.open =
             Some(Open { id: id.clone(), name: id, sample, scenarios: list.scenarios, figures: None, balances: None });
         self.refresh();
+        let landing = self.landing.take();
         if self.view == View::Start {
-            self.view = View::Overview;
+            self.view = landing.unwrap_or(View::Overview);
         }
         let name = self.household_name().unwrap_or_default().to_owned();
         self.announcements.push(trf("Opened {household}.", &[("household", &name)]));
+    }
+
+    /// Writes a new household, with its first plan when `args` has one, through `create_household` (§9.2, §11.8), and
+    /// opens it on Income, the first of "Your details", through the unsaved-changes question when the open household
+    /// has changes. Its id; the operation's refusal, with nothing written, otherwise.
+    pub fn create_household(&mut self, args: Value) -> Result<String, OpError> {
+        let made = retirecraft_ops::call(&self.session, households::CREATE_HOUSEHOLD, args)?;
+        let id = made.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
+        let name = made.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
+        self.announcements.push(trf("Created {household}.", &[("household", &name)]));
+        // A warning the operation gives, such as snapshots inherited from a household deleted before, is said.
+        if let Some(warnings) = made.get("warnings").and_then(Value::as_array) {
+            for warning in warnings {
+                let message = warning.get("message").and_then(Value::as_str).unwrap_or_default();
+                let code = warning.get("code").and_then(Value::as_str).unwrap_or_default();
+                let text = trf("{message} ({code})", &[("message", &tr_text(message)), ("code", code)]);
+                self.toast(text, ToastKind::Done);
+            }
+        }
+        self.landing = Some(View::Income);
+        self.ask_open(Source::Stored(id.clone()));
+        // Opened, or not opened and said why: only a question still open keeps where it is to land.
+        if self.pending.is_none() {
+            self.landing = None;
+        }
+        self.list_households();
+        Ok(id)
     }
 
     fn select_scenario(&mut self, id: &str) {

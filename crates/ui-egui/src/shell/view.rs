@@ -8,6 +8,7 @@
 //! next region that has one.
 
 use super::commands::ShellCommand;
+use super::create_view::{self, CreateScreen};
 use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
 use super::start::{self, NotListed, StartList};
@@ -177,6 +178,8 @@ pub struct Shell {
     figures: FiguresScreen,
     /// The Settings screen.
     settings: SettingsScreen,
+    /// Start's Create form (§11.8).
+    pub create: CreateScreen,
     /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
     /// the window offers (#164).
     samples: Vec<(String, String)>,
@@ -205,6 +208,7 @@ impl Shell {
             withdrawals: WithdrawalsScreen::default(),
             figures: FiguresScreen::default(),
             settings: SettingsScreen::default(),
+            create: CreateScreen::default(),
             samples,
         }
     }
@@ -755,6 +759,14 @@ impl Shell {
     /// yet. The households are a list, one Tab stop whose arrows move along the rows; a click or Enter opens one, through
     /// the same path as any open, so unsaved changes are asked about first (#389).
     fn start(&mut self, ui: &mut Ui) -> Drawn {
+        // The Create form, while it is open, takes Start's place (§11.8).
+        if self.create.is_open() {
+            let Shell { model, create, .. } = self;
+            return Drawn { first: create.show(ui, model), ..Drawn::default() };
+        }
+        let focus_create = self.create.take_focus_opener(ui);
+        let what_if = self.model.what_if();
+        let mut open_create = false;
         let notes = self.notes.clone();
         let samples = self.samples.clone();
         let listed = self.model.start_rows();
@@ -832,10 +844,27 @@ impl Shell {
                 }
             }
             outline::heading(ui, tr("Create a household"));
-            Text::new(tr("Creating a household is not built yet.")).shade(Shade::Muted).show(ui);
+            Text::new(tr(
+                "A household of your own, with its people and a first plan, saved in the data folder. Accounts, income and spending are added after.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+            // Not in what-if mode, which writes nothing (§11.8, C4): the reason is said.
+            if what_if {
+                Text::new(tr("A household can't be created in what-if mode. Keep or discard the what-if edits first."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            if create_view::opener(ui, focus_create, !what_if).0 {
+                open_create = true;
+            }
             drawn
         });
-        shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default()
+        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        if open_create {
+            self.create.open(self.model.session());
+        }
+        drawn
     }
 
     /// The warnings panel: Issues first, then by tax year, person and account (§11.1, C8), each warning as its sentence

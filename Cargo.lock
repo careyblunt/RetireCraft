@@ -5728,6 +5728,7 @@ dependencies = [
 name = "retirecraft-ui"
 version = "0.0.0"
 dependencies = [
+ "chrono",
  "craft",
  "retirecraft-charts",
  "retirecraft-icon",
