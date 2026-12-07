@@ -8,6 +8,7 @@ mod events;
 mod figures;
 mod home_debts;
 mod income;
+mod manage;
 mod outline;
 mod overview;
 // The tester build's limit: a build with `all-packs` offers every pack.

@@ -37,6 +37,7 @@ const NOT_TEXT: &[&str] = &[
     "trash",
     "close",
     "copy",
+    "pencil",
     "refresh",
     "reset",
     "arrow_up",
@@ -274,6 +275,12 @@ const NOT_TEXT: &[&str] = &[
     "snapshot_not_removed",
     "staging_not_swept",
     "file",
+    // Start's Delete (#390): the preview's warning of unsaved changes, which the question says in its own words, the
+    // delete's warning that the snapshots stayed behind, which the shell says in a sentence, and the argument that loses
+    // the unsaved changes.
+    "unsaved_changes",
+    "history_not_trashed",
+    "discard_unsaved",
     // The keys of `compare`'s results, which the Scenarios screen names in words, and the start of the codes of the
     // warnings about moves between regions; the codes of the warnings that set a conversion aside, and the field that
     // says which.

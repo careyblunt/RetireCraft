@@ -42,6 +42,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-21 | craft-ui `ui-shell`: `AppShell` | Choose the body's and the slots' surface, and turn a slot's rule off | The content is shown in a chrome-surface `Stack` that fills the body (`one_surface`, #387) | Low |
 | CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom variant with control corners, filled in light and flat in dark (`flat::CONTENT`, #387) | Low |
 | CL-24 | craft-ui side menu (`ControlPlace::SideMenu`) | Set the row's type role and its height | The app paints the rail rows' face on plain buttons 32 px high (`show_rail_row`, #397) | Medium |
+| CL-26 | craft-ui `ui-widgets`: list row trailing parts | Trailing parts drawn in the order the keyboard walks them | None; the order is kept for the keyboard and screen reader (Start's row actions, #390) | Low |
 | CL-27 | craft-ui: focus; `Text` | A heading the keyboard focus can be moved to, which is not a Tab stop | An app widget over the step heading takes the focus (`step_heading`, #391) | Medium |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
@@ -317,6 +318,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   - The buttons paint no name, so they measure only the side menu's least width. `rail()` makes the rail as wide as its widest face as well (`rail_widest`, from `rail_face_width`: the padding, icon, gaps, name and Preferences' chord, laid out as `paint_rail_row` lays them out), so a long name or a large text size widens the rail as craft-ui's rows did. Where the window is too narrow and a name is cut, `show_rail_row` gives the button the whole name as its tooltip.
   - The comments on `show_rail_row` and `RAIL_ROW` cite CL-24.
 - **Undo:** set the role and height through craft-ui; then show the rows as buttons with their icon in `ControlPlace::SideMenu` again (`Sizing::FillWidth`, `HAlign::Start`, Preferences with `ButtonChord::Trailing` and `room_for` its name and chord), and delete `RailRow`'s painting (`paint_rail_row` but CL-16's tone), `rail_widest`, `rail_face_width` and the rail-width term that uses them, the tooltip of a cut name, the `Row` around each row, the three alpha constants, and the clear fill in `rail_row_look`.
+
+### CL-26: a row's trailing parts are drawn in the reverse of their focus order
+
+- **Part:** craft-ui `ListRow::trailing_part` (`ui-widgets`, `list/row/placement.rs`, where the trailing items are placed `from_end`), with the roving focus of `behavior`, `nav/step.rs` (`linear`), at rev 58cc5b81.
+- **Problem:** a row's trailing parts are placed from the row's end edge, the first added nearest the end, but the roving focus walks them in the order they were added. So the parts read one way on screen and the other way to the keyboard and a screen reader (WCAG 2.4.3, focus order). Start's household rows show it (#390): the parts are added Rename, Duplicate, Delete, and drawn Delete, Duplicate, Rename from left to right.
+- **We ask for:** trailing parts drawn in the order they are added, reading from the start edge, or a focus order that follows where they are drawn.
+- **Workaround:** none. The parts are added Rename, Duplicate, Delete, so the keyboard and the accessibility tree have that order; the screen shows it reversed.
+- **Undo:** none needed if craft-ui draws the parts in their added order; if it changes the focus order instead, reverse `MANAGE` in `crates/ui-egui/src/shell/view.rs` so both read Rename, Duplicate, Delete.
 
 ### CL-27: a heading can't take the focus
 

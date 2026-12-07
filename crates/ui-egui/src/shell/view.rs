@@ -9,7 +9,8 @@
 
 use super::commands::ShellCommand;
 use super::create_view::{self, CreateScreen};
-use super::model::{Intent, OpenAnswer, ShellModel, Source, ToastKind};
+use super::manage_view;
+use super::model::{Intent, Manage, ManageAnswer, Managing, OpenAnswer, ShellModel, Source, ToastKind};
 use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
 use super::start::{self, NotListed, StartList};
 use crate::flat::{self, flat};
@@ -49,7 +50,7 @@ use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
 use craft::ui::layout::measure_slot;
 use craft::ui::layout_components::{Row, Stack};
-use craft::ui::list::{List, ListRow, RowInk, ThumbSize};
+use craft::ui::list::{List, ListRow, RowEvent, RowInk, ThumbSize, TrailingFace, TrailingPart};
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
 use craft::ui::primitives::textures::Revision;
@@ -75,6 +76,24 @@ const RAIL: &str = "rail";
 const TOP: &str = "top";
 /// The key of the warnings panel's slot.
 const PANEL: &str = "warnings";
+
+/// Start's actions on a household's row, in the order the keyboard walks them, each with its trailing part and its icon
+/// (#390). craft-ui draws trailing parts from the end edge, so the screen shows them reversed (CL-26).
+const MANAGE: [(Manage, TrailingPart, IconId); 3] = [
+    (Manage::Rename, TrailingPart::new(1), flat::RENAME),
+    (Manage::Duplicate, TrailingPart::new(2), flat::COPY),
+    (Manage::Delete, TrailingPart::new(3), flat::REMOVE),
+];
+
+/// The name of an action on a household's row, with the household it acts on: "Delete Smith household" (rule 21).
+pub fn manage_label(what: Manage, household: &str) -> String {
+    let name = [("household", household)];
+    match what {
+        Manage::Rename => trf("Rename {household}", &name),
+        Manage::Duplicate => trf("Duplicate {household}", &name),
+        Manage::Delete => trf("Delete {household}", &name),
+    }
+}
 
 /// A region of the window, in the order F6 visits them (C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,6 +170,10 @@ struct Keep {
     say_preferences: bool,
     /// The view changed away from the focus: its title is to be said.
     say_view: bool,
+    /// Start's list is to take the focus: the row whose action had it was deleted.
+    focus_list: bool,
+    /// The name typed in Start's rename or duplicate question, and the question it is for.
+    typed: Option<(u64, String)>,
 }
 
 /// The window's shell: the view model and what the view keeps.
@@ -297,6 +320,7 @@ impl Shell {
         // The unsaved-changes question holds the focus until it is answered: F6 does not take it out of the dialog.
         if let Some(forward) = step
             && self.model.pending().is_none()
+            && self.model.managing().is_none()
         {
             self.cycle(&ctx, forward);
         }
@@ -310,6 +334,8 @@ impl Shell {
     /// Carries out an intent, with what it means for the focus.
     fn apply(&mut self, intent: Intent) {
         let banner = matches!(intent, Intent::KeepWhatIf | Intent::DiscardWhatIf);
+        // A household deleted takes its row, and the action that had the focus, away: the list takes it.
+        let deleted = matches!(intent, Intent::AnswerManage(ManageAnswer::Delete { .. }));
         let say = matches!(intent, Intent::OpenPreferences) && std::mem::take(&mut self.keep.say_preferences);
         let before = self.model.view();
         match intent {
@@ -318,6 +344,9 @@ impl Shell {
             _ => {}
         }
         self.model.apply(intent);
+        if deleted && self.model.managing().is_none() {
+            self.keep.focus_list = true;
+        }
         // Keep or Discard took the banner, and its focused action, away: the focus goes to the switch, not nowhere.
         if banner && !self.model.what_if() {
             self.keep.focus_what_if = true;
@@ -551,6 +580,9 @@ impl Shell {
                     if mode.clicks > 0 {
                         drawn.intents.push(Intent::SetWhatIf(!what_if));
                     }
+                }
+                // With no household open, a household renamed on Start can still be saved, and its rename undone (#390).
+                if open || unsaved || can_undo || can_redo {
                     // The unsaved state shows in the button's words, not in a colour alone (C9).
                     let (label, why) = if what_if {
                         (tr("Save"), tr("Nothing is saved in what-if mode."))
@@ -759,7 +791,22 @@ impl Shell {
                 drawn.intents.push(Intent::AnswerOpen(answer));
             }
         }
+        if let Some(managing) = self.model.managing().cloned()
+            && let Some(answer) = self.manage_question(ui, &managing)
+        {
+            drawn.intents.push(Intent::AnswerManage(answer));
+        }
         self.drawn(Region::Content, drawn);
+    }
+
+    /// Start's question about renaming, duplicating or deleting a household, with the name typed so far kept across
+    /// passes for it alone.
+    fn manage_question(&mut self, ui: &mut Ui, managing: &Managing) -> Option<ManageAnswer> {
+        if self.keep.typed.as_ref().map(|(serial, _)| *serial) != Some(managing.serial) {
+            self.keep.typed = Some((managing.serial, manage_view::first_name(managing)));
+        }
+        let (_, typed) = self.keep.typed.as_mut()?;
+        manage_view::question(ui, managing, typed)
     }
 
     /// Start: the households of the data folder, the samples and create (§11.2), each saying plainly what is not built
@@ -778,8 +825,13 @@ impl Shell {
         let samples = self.samples.clone();
         let listed = self.model.start_rows();
         let open = self.model.household().map(str::to_owned);
+        // In the what-if mode Start offers no Rename, Duplicate or Delete, and says why (§11.8, C4).
+        let refusal = self.model.manage_refusal();
+        let focus_list = std::mem::take(&mut self.keep.focus_list);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
+            // Whether the list is drawn to take the focus a delete left; with no row left, the first sample takes it.
+            let mut listed_rows = false;
             for note in &notes {
                 Notice::new(Tone::Warn, note.clone()).show(ui);
             }
@@ -809,38 +861,71 @@ impl Shell {
                             } else {
                                 (flat::WARNINGS, Tone::Warn, RowInk::Muted)
                             };
-                            let line = ListRow::new(row.name.clone())
+                            let mut line = ListRow::new(row.name.clone())
                                 .detail(row.details.clone())
                                 .icon(IconSpec::svg(icon))
                                 .tone(tone)
                                 .ink(ink);
-                            match &row.reason {
-                                Some(reason) => line.lines(reason.clone()).line_limit(4),
-                                None => line,
+                            if let Some(reason) = &row.reason {
+                                line = line.lines(reason.clone()).line_limit(4);
                             }
+                            // Each action is a stop of its own, reached from the row by the arrow that goes forward, and
+                            // named with the household it acts on (rule 21).
+                            if refusal.is_none() {
+                                for (what, part, face) in MANAGE {
+                                    let offered = if what == Manage::Delete { row.deletes() } else { row.renames() };
+                                    if offered {
+                                        let name = manage_label(what, &row.name);
+                                        line = line.trailing_part(part, TrailingFace::Icon(IconSpec::svg(face)), name);
+                                    }
+                                }
+                            }
+                            line
                         });
                     drawn.first = Some(list.response.id);
+                    listed_rows = true;
+                    if focus_list {
+                        focus::request(ui.ctx(), FocusTarget::Id(list.response.id));
+                    }
                     for event in list.events {
-                        let CollectionEvent::Activate(id) = event else { continue };
-                        // The open household is already open: choosing it goes to it.
-                        let intent = if open.as_deref() == Some(id.as_str()) {
-                            Intent::Show(View::Overview)
-                        } else {
-                            Intent::Open(Source::Stored(id))
-                        };
-                        drawn.intents.push(intent);
+                        match event {
+                            CollectionEvent::Activate(id) => {
+                                // The open household is already open: choosing it goes to it.
+                                let intent = if open.as_deref() == Some(id.as_str()) {
+                                    Intent::Show(View::Overview)
+                                } else {
+                                    Intent::Open(Source::Stored(id))
+                                };
+                                drawn.intents.push(intent);
+                            }
+                            CollectionEvent::Item(id, RowEvent::Trailing { part, .. }) => {
+                                if let Some((what, _, _)) = MANAGE.into_iter().find(|(_, p, _)| *p == part) {
+                                    drawn.intents.push(Intent::Manage(what, id));
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
-            Text::new(tr("Renaming, copying, deleting and otherwise organizing households comes in a later release."))
-                .shade(Shade::Muted)
-                .show(ui);
+            if let Some(refusal) = refusal {
+                Text::new(refusal).shade(Shade::Muted).show(ui);
+            }
+            Text::new(tr(
+                "Restoring an earlier saved copy of a household, and other ways of organizing households, come in a later release.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
             outline::heading(ui, tr("Try a sample household"));
             Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
                 .shade(Shade::Muted)
                 .show(ui);
             let sample = flat::icon_button(tr("Open the sample household"), flat::OPEN_HOUSEHOLD).show(ui);
             drawn.first = drawn.first.or(Some(sample.response.id));
+            // The last household was deleted, and its action with it: the next stop on Start takes the focus (rule 21).
+            if focus_list && !listed_rows {
+                focus::request(ui.ctx(), FocusTarget::Id(sample.response.id));
+            }
             if sample.clicks > 0 {
                 drawn.intents.push(Intent::Open(Source::Sample));
             }
