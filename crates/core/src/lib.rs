@@ -38,8 +38,9 @@ pub mod warning_text;
 
 pub use debt::{DebtObservation, Liability, LiabilityKind, RateStep, Repayment};
 pub use figures::{
-    Citation, FigureId, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures, FiguresSource,
-    FiguresTimeline, LaterYears, ScheduledChange, figures_timeline,
+    Citation, CitedDefault, DefaultAssumptions, DefaultSource, FigureId, FigureIndexing, FigureInfo, FigureOverrides,
+    FigureUnit, FigureValue, Figures, FiguresSource, FiguresTimeline, LaterYears, LifeExpectancyDefault,
+    ScheduledChange, figures_timeline,
 };
 pub use grid::Period;
 pub use income::{Character, IncomeBreakdown, Margin, TaxLine, TaxResult};

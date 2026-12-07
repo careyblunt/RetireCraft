@@ -759,6 +759,9 @@ impl Jurisdiction for Ledger {
     fn regions(&self) -> &[RegionSpec] {
         self.flat.regions()
     }
+    fn currency(&self) -> &'static str {
+        self.flat.currency()
+    }
     fn fiscal_year(&self) -> FiscalYear {
         self.flat.fiscal_year()
     }

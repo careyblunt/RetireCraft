@@ -173,6 +173,20 @@ pub enum Command {
         #[command(flatten)]
         at: Data,
     },
+    /// Describe a pack for creating a household: its regions, currency, fields, and cited default assumptions.
+    ///
+    /// With `--birth-years`, also the pack's life expectancy default for a person born in each year, where it has one.
+    /// The defaults are the cited sources' figures, starting values to change, not advice.
+    DescribePack {
+        /// The pack's id, as `about` lists it.
+        #[arg(value_name = "PACK")]
+        pack: String,
+        /// Birth years, comma-separated.
+        #[arg(long, value_name = "YEARS", value_delimiter = ',')]
+        birth_years: Vec<i32>,
+        #[command(flatten)]
+        at: Data,
+    },
     /// Check for a newer version. Not available yet: it answers `not_yet`.
     Updates {
         #[command(flatten)]

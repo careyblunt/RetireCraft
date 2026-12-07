@@ -12,6 +12,7 @@
 pub mod analysis;
 pub mod app;
 pub mod cascade;
+pub mod describe;
 pub mod edit;
 pub mod error;
 pub mod events;
@@ -530,6 +531,12 @@ pub const OPERATIONS: &[Op] = &[
         description: "This build's version and engine version, and each pack with the tax years it has figures for.",
         schema: history::empty_schema,
         run: app::about,
+    },
+    Op {
+        name: describe::DESCRIBE_PACK,
+        description: "Describe a pack before any household exists, for a form that creates one: its regions (`id`, and `label_key`, the English name the interface translates), its own currency, `person_fields` and `scenario_fields` (as `list_kinds` gives them), and its cited default assumptions for its latest figures year, `figures_year`. `defaults` has `inflation`, `returns` and `volatility` by tier, `correlation` and `deterministic_rate` (`Arithmetic` when a cited return is given), each `{value, source: {id, title, figures_year}}` and absent where the pack has no default; an assumption with no default starts not entered. For each of `birth_years`, `life_expectancy` gives `{birth_year, default}`, where `default` is `{age, source}` or null where the pack has none. The defaults are the cited sources' figures, starting values the user can change, not advice. Changes nothing.",
+        schema: describe::describe_pack_schema,
+        run: describe::describe_pack,
     },
     Op {
         name: app::UPDATES,

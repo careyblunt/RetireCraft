@@ -2,6 +2,7 @@
 
 mod cgt;
 mod death;
+mod defaults;
 mod defined_benefit;
 mod figures;
 mod fixture;
