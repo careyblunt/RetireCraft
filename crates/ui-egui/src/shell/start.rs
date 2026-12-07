@@ -43,6 +43,17 @@ impl StartRow {
     pub fn opens(&self) -> bool {
         self.reason.is_none()
     }
+
+    /// Whether Start offers Rename and Duplicate on the row (§11.8): only for a household that opens here. A file that
+    /// does not read, and a household of a pack this build hides, offer Delete alone.
+    pub fn renames(&self) -> bool {
+        self.opens()
+    }
+
+    /// Whether Start offers Delete on the row: for every row that names a file in the data folder.
+    pub fn deletes(&self) -> bool {
+        !self.id.is_empty()
+    }
 }
 
 /// The rows in the order Start's list shows them, each keyed by its household's id, its name the text type-ahead reads.
@@ -134,7 +145,7 @@ fn unreadable(code: &str, message: &str, data: Option<&Value>) -> StartRow {
 }
 
 /// Why a file whose read failed with `code` does not open.
-fn why(code: &str) -> &'static str {
+pub(crate) fn why(code: &str) -> &'static str {
     match code {
         "newer_schema" => tr("It was saved by a newer version of RetireCraft. Update RetireCraft to open it."),
         "store" => tr(

@@ -4,6 +4,7 @@
 
 pub mod commands;
 pub mod errors;
+pub mod manage_view;
 pub mod model;
 pub mod results;
 pub mod screens;
@@ -12,6 +13,6 @@ pub mod view;
 pub mod warnings;
 
 pub use commands::ShellCommand;
-pub use model::{Committed, HeldEdit, Intent, OpenAnswer, ShellModel, Source};
+pub use model::{Committed, HeldEdit, Intent, Manage, ManageAnswer, OpenAnswer, ShellModel, Source};
 pub use screens::{Destination, Group, View};
-pub use view::{AccentSeed, Region, Shell, key_overrides, rail_tone};
+pub use view::{AccentSeed, Region, Shell, key_overrides, manage_label, rail_tone};
