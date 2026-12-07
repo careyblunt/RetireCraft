@@ -391,6 +391,9 @@ pub struct ShellModel {
     unread: Option<String>,
     /// The view a household opened from Start lands on in place of Overview: Income, for one just created (§11.8).
     landing: Option<View>,
+    /// The name of the household just created while the question before it is opened waits, to say it was not opened
+    /// if the question is cancelled.
+    created: Option<String>,
     /// Start's question about renaming, duplicating or deleting a household, while it waits (#390).
     managing: Option<Managing>,
     /// Counts Start's questions, so each opens afresh.
@@ -500,6 +503,7 @@ impl ShellModel {
             households: Ok(Households { households: Vec::new(), warnings: Vec::new() }),
             unread: None,
             landing: None,
+            created: None,
             managing: None,
             asked: 0,
         };
@@ -1734,7 +1738,12 @@ impl ShellModel {
     fn answer_open(&mut self, answer: OpenAnswer) {
         let Some(pending) = self.pending.take() else { return };
         match answer {
-            OpenAnswer::Cancel => self.landing = None,
+            OpenAnswer::Cancel => {
+                self.landing = None;
+                if let Some(name) = self.created.take() {
+                    self.announcements.push(trf("Created {household}. It was not opened.", &[("household", &name)]));
+                }
+            }
             OpenAnswer::DontSave => self.open_now(pending.source),
             OpenAnswer::Save => {
                 // The real household's changes: the what-if mode's edits never reached the session, and the open
@@ -1742,6 +1751,11 @@ impl ShellModel {
                 self.save_now();
                 // A save that left changes unsaved keeps the household open, with the question's error toast said.
                 if self.unsaved() {
+                    self.landing = None;
+                    if let Some(name) = self.created.take() {
+                        self.announcements
+                            .push(trf("Created {household}. It was not opened.", &[("household", &name)]));
+                    }
                     return;
                 }
                 self.open_now(pending.source);
@@ -1820,6 +1834,7 @@ impl ShellModel {
             Some(Open { id: id.clone(), name: id, sample, scenarios: list.scenarios, figures: None, balances: None });
         self.refresh();
         let landing = self.landing.take();
+        self.created = None;
         if self.view == View::Start {
             self.view = landing.unwrap_or(View::Overview);
         }
@@ -1884,10 +1899,12 @@ impl ShellModel {
             }
         }
         self.landing = Some(View::Income);
+        self.created = Some(name);
         self.ask_open(Source::Stored(id.clone()));
         // Opened, or not opened and said why: only a question still open keeps where it is to land.
         if self.pending.is_none() {
             self.landing = None;
+            self.created = None;
         }
         self.list_households();
         Ok(id)

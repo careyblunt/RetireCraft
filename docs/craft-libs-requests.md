@@ -43,7 +43,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom variant with control corners, filled in light and flat in dark (`flat::CONTENT`, #387) | Low |
 | CL-24 | craft-ui side menu (`ControlPlace::SideMenu`) | Set the row's type role and its height | The app paints the rail rows' face on plain buttons 32 px high (`show_rail_row`, #397) | Medium |
 | CL-26 | craft-ui `ui-widgets`: list row trailing parts | Trailing parts drawn in the order the keyboard walks them | None; the order is kept for the keyboard and screen reader (Start's row actions, #390) | Low |
-| CL-27 | craft-ui: focus; `Text` | A heading the keyboard focus can be moved to, which is not a Tab stop | An app widget over the step heading takes the focus (`step_heading`, #391) | Medium |
+| CL-27 | craft-ui: focus; `Text` | A heading the keyboard focus can be moved to, which is not a Tab stop | App widgets over the step and screen headings take the focus; an empty `Lazy` at the form's top brings it into view (`step_heading`, `screen_heading`, #391) | Medium |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -333,7 +333,9 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **Problem:** when a form moves to its next step, the focus should move to the step's heading, so a screen reader says where the user is and Tab goes on to the step's first field (standards/accessibility.md, #391). craft-ui's `Text` takes no focus, and a focus requested for a component that has no Tab stop is dropped on the next frame, so the focus falls back to the window and the next Tab starts again at the top of the screen.
 - **We ask for:** a heading (or `Text` with a heading role, CL-13) that the focus can be moved to by the app and holds until the user moves it, without being a Tab stop of its own.
 - **Workaround (#391):** `step_heading` in `crates/ui-egui/src/shell/create_view.rs` draws the heading as `Text` whose own AccessKit node is hidden, and over the same place an egui widget of the app's own (`ui.interact`) that carries the Heading role, its name and its level. It senses the focus (`Sense::focusable_noninteractive`) only while it holds the focus or is about to take it, so it is never a Tab stop. Its comment cites CL-27.
-- **Undo:** draw the step heading as craft-ui's focusable heading, request the focus for it, and delete the overlay widget.
+  - `outline::screen_heading` does the same for a screen's heading, which takes the focus when a created household lands on Income. It asks again in the next passes until it has the focus, at most four times.
+  - Neither widget is a craft-ui component, so craft-ui's scroll owner does not bring it into view as it does a focused component, and egui's `scroll_to_me` does not reach craft-ui's scroll area. The Create form puts an empty `Lazy` child at its top and sets `reveal` on it when the step heading takes the focus, so the area glides to the top.
+- **Undo:** draw the step and screen headings as craft-ui's focusable heading, request the focus for them, and delete the overlay widgets, the retries and the empty `Lazy` at the form's top.
 
 ## Smaller notes
 

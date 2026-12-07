@@ -104,6 +104,8 @@ fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_
     type_into(&mut window, "Spending that continues after the first death", "60");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     press(&mut window, "Create the household");
+    window.idle(4);
+    assert!(focused_name(&window).starts_with("Income"), "the landing screen's heading: {}", focused_name(&window));
 
     let id = shell.borrow().model.household().map(str::to_owned).ok_or("the household is open")?;
     assert_eq!(shell.borrow().model.view(), View::Income, "it lands on Income");
@@ -330,5 +332,119 @@ fn a_refused_person_field_keeps_what_was_typed_and_goes_to_its_step() -> Got<()>
             && tree.description_of(*k).is_some_and(|d| d.contains(&said))
     });
     assert!(beside.count() > 0, "the field says its problem: {said}");
+    Ok(())
+}
+
+/// The value of the field labelled `label`, as the window's tree gives it.
+fn field_value(window: &Fixture, label: &str) -> Option<String> {
+    let field = window.by_label(label)?;
+    window.tree().value_of(field.node).map(str::to_owned)
+}
+
+/// Whether any control's name starts with `start`.
+fn has_control(window: &Fixture, start: &str) -> bool {
+    let tree = window.tree();
+    tree.keys().into_iter().any(|k| tree.name_of(k).is_some_and(|n| n.starts_with(start)))
+}
+
+/// The window with the Create form open and filled in as [`uk_couple`], on `step`.
+fn filled_on(step: Step) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    {
+        let mut shell = shell.borrow_mut();
+        let filled = uk_couple(&shell.model);
+        let Shell { model, create, .. } = &mut *shell;
+        let form = create.form_mut().ok_or("the form is open")?;
+        *form = filled;
+        form.apply(model.session(), CreateIntent::Show(step));
+    }
+    window.idle(4);
+    Ok((dir, window, shell))
+}
+
+#[test]
+fn removing_the_first_person_or_dependant_shows_the_next_ones_values_in_its_fields() -> Got<()> {
+    // The plan step is drawn first, so its fields hold what they show before the person they are for is removed.
+    let (_dir, mut window, _shell) = filled_on(Step::Plan)?;
+    assert!(field_value(&window, "Retirement month, Alex").is_some_and(|v| v.contains("2035")));
+    press(&mut window, "Back: Dependants");
+    press(&mut window, "Add a dependant");
+    window.type_text("Kim").key(Key::Enter, Modifiers::NONE).idle(2);
+    press(&mut window, "Remove dependant 1");
+    assert_eq!(field_value(&window, "Name, dependant 1").as_deref(), Some("Kim"), "the second dependant moves up");
+    press(&mut window, "Back: People");
+    press(&mut window, "Remove person 1");
+    assert_eq!(field_value(&window, "Name, person 1").as_deref(), Some("Sam"), "the second person moves up");
+    let born = field_value(&window, "Date of birth, person 1").unwrap_or_default();
+    assert!(born.contains("1972"), "Sam's date of birth: {born}");
+    assert!(!has_control(&window, "Name, person 2"), "one person is left");
+    press(&mut window, "Next: Dependants");
+    press(&mut window, "Next: The first plan");
+    let retires = field_value(&window, "Retirement month, Sam").unwrap_or_default();
+    assert!(retires.contains("2037"), "Sam's retirement, not Alex's: {retires}");
+    let age = field_value(&window, "Life expectancy, Sam").unwrap_or_default();
+    assert!(age.contains(&life_default(1972)?.to_string()), "Sam's default age: {age}");
+    Ok(())
+}
+
+#[test]
+fn a_date_of_birth_typed_after_the_plan_step_was_seen_moves_the_default_age_shown() -> Got<()> {
+    let (_dir, mut window, shell) = filled_on(Step::Plan)?;
+    let before = field_value(&window, "Life expectancy, Alex").unwrap_or_default();
+    assert!(before.contains(&life_default(1970)?.to_string()), "{before}");
+    press(&mut window, "Back: Dependants");
+    press(&mut window, "Back: People");
+    type_into(&mut window, "Date of birth, person 1", "1940-02-01");
+    press(&mut window, "Next: Dependants");
+    press(&mut window, "Next: The first plan");
+    let sent = shell.borrow().create.form().and_then(|f| f.life_expectancy(0)).ok_or("an age to send")?;
+    let shown = field_value(&window, "Life expectancy, Alex").unwrap_or_default();
+    assert!(shown.contains(&sent.to_string()), "the field shows the age that is sent, {sent}: {shown}");
+    assert_ne!(Some(u64::from(sent)), life_default(1970).ok(), "the default moved with the year of birth");
+    Ok(())
+}
+
+#[test]
+fn a_refusal_on_two_steps_goes_to_the_earlier_and_names_each_step_once() -> Got<()> {
+    let (_dir, mut window, shell) = filled_on(Step::Plan)?;
+    {
+        let mut shell = shell.borrow_mut();
+        let Shell { model, create, .. } = &mut *shell;
+        let form = create.form_mut().ok_or("the form is open")?;
+        // Problems on the household (its name and its region, apart in path order), on the people and on the plan.
+        for intent in [
+            CreateIntent::SetName(String::new()),
+            CreateIntent::SetRegion(None),
+            CreateIntent::SetPersonName(1, String::new()),
+            CreateIntent::SetSurvivor(None),
+        ] {
+            form.apply(model.session(), intent);
+        }
+    }
+    window.idle(4);
+    press(&mut window, "Create the household");
+    assert_eq!(shell.borrow().create.form().map(CreateForm::step), Some(Step::Household), "the earliest step");
+    let tree = window.tree();
+    let notice = tree
+        .keys()
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .find(|n| n.starts_with("The household was not created."))
+        .ok_or("the notice of the steps with problems")?;
+    assert_eq!(notice.matches("The household,").count(), 1, "each step named once: {notice}");
+    Ok(())
+}
+
+#[test]
+fn a_refusal_on_the_people_and_the_plan_goes_to_the_people() -> Got<()> {
+    let (_dir, mut model) = empty_folder()?;
+    let mut form = uk_couple(&model);
+    form.apply(model.session(), CreateIntent::SetPersonName(1, String::new()));
+    form.apply(model.session(), CreateIntent::SetSurvivor(None));
+    form.apply(model.session(), CreateIntent::Show(Step::Plan));
+    assert!(!form.create(&mut model), "refused");
+    assert_eq!(form.step(), Step::People, "the earlier of the two steps with problems");
     Ok(())
 }

@@ -96,6 +96,15 @@ impl Buffers {
         self.dates.remove(key);
     }
 
+    /// Drops what every field whose key `matches` holds as typed, and why its value was not taken: for fields that now
+    /// stand for something else, such as the second person's after the first is removed.
+    pub fn refill_where(&mut self, matches: impl Fn(&str) -> bool) {
+        self.numbers.retain(|key, _| !matches(key));
+        self.texts.retain(|key, _| !matches(key));
+        self.dates.retain(|key, _| !matches(key));
+        self.alerts.retain(|key, _| !matches(key));
+    }
+
     /// Drops what the money fields hold when the region in use is no longer the one their text was written for, so a
     /// field never shows one region's money and reads it with another's marks (`£10,001` read in de-DE as 10.001).
     fn follow_region(&mut self, now: &Region) {

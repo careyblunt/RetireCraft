@@ -14,16 +14,17 @@ use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
 use crate::pass;
 use crate::screens::data::Birth;
+use crate::screens::data::FieldType;
 use crate::screens::fields::{
     Buffers, Number, NumberInput, choice_alerted, day_field, month_field, number_field, pack_form_labelled,
     text_field_at,
 };
 use craft::behavior::IconId;
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Align, Id, Sense, Ui, WidgetInfo};
+use craft::egui::{Id, Sense, Ui, WidgetInfo};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Entry, Gap, Lazy, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
@@ -144,6 +145,13 @@ impl CreateScreen {
         let wanted = self.focus.clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn { focus: wanted.clone(), ..Drawn::default() };
+            // The step's top, with its problems, comes into view when its heading takes the focus: a refusal made at
+            // the foot of a long step is read from its top. The heading's widget is the app's own, so craft-ui's scroll
+            // owner does not bring it into view as it does a focused component, and egui's `scroll_to_me` does not
+            // reach craft-ui's scroll area (CL-27).
+            // An empty child at the top, which the area glides to; the heading itself is always drawn, so it takes the
+            // focus at once.
+            Lazy::new("retirecraft.create.top", 0.0).reveal(*focus_heading).show(ui, |_| ());
             outline::heading(ui, tr("Create a household"));
             step_heading(ui, form.step(), focus_heading);
             problems(ui, form);
@@ -173,7 +181,9 @@ impl CreateScreen {
             };
         }
         for intent in drawn.intents {
+            let refill = Refill::after(&intent);
             form.apply(shell.session(), intent);
+            refill.apply(&mut self.buffers, form);
         }
         match drawn.action {
             Some(Action::Show(step)) => {
@@ -230,7 +240,6 @@ fn step_heading(ui: &mut Ui, step: Step, focus: &mut bool) {
     });
     if std::mem::take(focus) {
         focus::request(&ctx, FocusTarget::Id(id));
-        heading.scroll_to_me(Some(Align::Min));
         pass::announce(&ctx, || [text.clone()]);
     }
 }
@@ -244,6 +253,7 @@ fn problems(ui: &mut Ui, form: &CreateForm) {
         return;
     }
     let mut steps: Vec<Step> = form.errors().keys().map(|path| Step::of(path)).collect();
+    steps.sort();
     steps.dedup();
     let named: Vec<&str> = steps.iter().map(|s| s.title()).collect();
     Notice::new(
@@ -467,6 +477,21 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         for (name, value) in pack_form_labelled(ui, &prefix, &fields, &values, buffers, &d.currency, &|l| l) {
             drawn.intents.push(CreateIntent::SetScenarioPack(name, value));
         }
+        // A text field of the plan's rules names a person by their id; the ids are made from the names typed.
+        if fields.fields.iter().any(|f| f.ty == FieldType::Text) {
+            let (ids, _) = form.ids();
+            let listed: Vec<String> = ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| trf("{id} ({name})", &[("id", id), ("name", &who(form, i))]))
+                .collect();
+            Text::new(trf(
+                "A field that names a person takes their id. The people's ids: {ids}.",
+                &[("ids", &listed.join(", "))],
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        }
     }
     outline::subheading_at(ui, tr("Assumptions"), outline::SUBSECTION_LEVEL + 1);
     Text::new(tr(
@@ -615,4 +640,56 @@ pub fn opener(ui: &mut Ui, take_focus: bool, enabled: bool) -> (bool, Id) {
     }
     let out = button.show(ui);
     (out.clicks > 0, out.response.id)
+}
+
+/// The fields whose typed text no longer stands for what the form holds after an edit, to fill again from it.
+enum Refill {
+    None,
+    /// The life expectancy of every person who typed no age of their own: a date of birth changed their default.
+    LifeDefaults,
+    /// Every field of the people, or of the dependants: one was removed, and those after it moved up.
+    Under(&'static [&'static str]),
+    /// Every field the country decides: its pack's fields, the region, the currency, the assumptions and the life
+    /// expectancies. The names and dates typed stay.
+    Country,
+}
+
+impl Refill {
+    /// What `intent` leaves to fill again.
+    fn after(intent: &CreateIntent) -> Refill {
+        match intent {
+            CreateIntent::SetBirth(..) => Refill::LifeDefaults,
+            CreateIntent::RemovePerson(_) => Refill::Under(&["people[", "scenario.people["]),
+            CreateIntent::RemoveDependant(_) => Refill::Under(&["dependants["]),
+            CreateIntent::SetPack(_) => Refill::Country,
+            _ => Refill::None,
+        }
+    }
+
+    /// Fills the fields again from `form`, which the edit has changed.
+    fn apply(self, buffers: &mut Buffers, form: &CreateForm) {
+        let life = |i: usize| key(&format!("scenario.people[{i}].life_expectancy_age"));
+        match self {
+            Refill::None => {}
+            Refill::LifeDefaults => {
+                for (i, person) in form.draft().people.iter().enumerate() {
+                    if person.life_expectancy.is_none() {
+                        buffers.refill(&life(i));
+                    }
+                }
+            }
+            Refill::Under(paths) => {
+                let keys: Vec<String> = paths.iter().map(|path| key(path)).collect();
+                buffers.refill_where(|k| keys.iter().any(|under| k.starts_with(under.as_str())));
+            }
+            Refill::Country => {
+                let fixed = [key("currency"), key("region"), key("scenario.assumptions.")];
+                buffers.refill_where(|k| {
+                    fixed.iter().any(|f| k.starts_with(f.as_str()))
+                        || k.contains(".pack/")
+                        || k.ends_with(".life_expectancy_age")
+                });
+            }
+        }
+    }
 }

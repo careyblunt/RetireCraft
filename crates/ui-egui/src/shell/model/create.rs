@@ -11,7 +11,7 @@
 //! shows it beside that input. A refusal keeps everything typed. The operation may refuse twice in turn, the plan's
 //! own checks first and then the household's and the pack's: each refusal replaces the last.
 
-use crate::i18n::{region, tr, tr_text, trf};
+use crate::i18n::{tr, tr_text, trf};
 use crate::screens::common::new_id;
 use crate::screens::data::{Birth, FieldSet};
 use crate::screens::fields::missing_required;
@@ -20,14 +20,10 @@ use crate::shell::model::ShellModel;
 use crate::shell::results::{Month, read};
 use craft::i18n::{DateTime, TimeZone};
 use retirecraft_ops::{Assumption, OpError, Session, Tier, app, describe};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::time::SystemTime;
-
-/// The pack the window would offer for a country of the Settings region, by the region's country code (§12.1): the
-/// packs `retirecraft-ops` has are named by their own ids, which say nothing of a country.
-const COUNTRY_PACKS: &[(&str, &str)] = &[("GB", "uk"), ("US", "us")];
 
 /// The pack the form never offers: the flat test pack stays for the samples and the tests (§11.8).
 const TEST_PACK: &str = "flat";
@@ -224,8 +220,9 @@ pub enum Figure {
     NotEntered,
 }
 
-/// How a dependant is related to the household: labels only (docs/07 §5.8).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a dependant is related to the household: labels only (docs/07 §5.8). It is sent as the household stores it, by
+/// its variant's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum Relationship {
     /// A child.
     Child,
@@ -245,15 +242,6 @@ impl Relationship {
             Relationship::Child => tr("Child"),
             Relationship::Parent => tr("Parent"),
             Relationship::Other => tr("Other"),
-        }
-    }
-
-    /// As the household stores it.
-    fn stored(self) -> &'static str {
-        match self {
-            Relationship::Child => "Child",
-            Relationship::Parent => "Parent",
-            Relationship::Other => "Other",
         }
     }
 }
@@ -379,21 +367,16 @@ pub struct CreateForm {
 }
 
 impl CreateForm {
-    /// A new form over the packs this build offers for creation (#164), the country of the Settings region chosen when
-    /// the build has it, everything else empty or at the pack's cited defaults.
+    /// A new form over the packs this build offers for creation (#164), the first of them chosen, everything else empty
+    /// or at the pack's cited defaults.
     pub fn open(session: &Session) -> CreateForm {
         let packs: Vec<String> = retirecraft_ops::call(session, app::ABOUT, Value::Null)
             .and_then(read::<About>)
             .map(|about| about.packs.into_iter().map(|p| p.id).collect())
             .unwrap_or_default();
         let packs: Vec<String> = packs.into_iter().filter(|id| id != TEST_PACK && crate::packs::offered(id)).collect();
-        let country = region().numbers.rsplit(['-', '_']).next().unwrap_or_default().to_ascii_uppercase();
-        let preferred = COUNTRY_PACKS.iter().find(|(code, _)| *code == country).map(|(_, pack)| *pack);
-        let pack = preferred
-            .filter(|p| packs.iter().any(|id| id == p))
-            .map(str::to_owned)
-            .or_else(|| packs.first().cloned())
-            .unwrap_or_default();
+        // The first pack offered: a pack's id says nothing of a country, so none is matched to the Settings region.
+        let pack = packs.first().cloned().unwrap_or_default();
         // This month on the system's clock, as craft-i18n reads it (its calendar is chrono's).
         let today = DateTime::from_system(SystemTime::now(), TimeZone::Local).date;
         let draft = Draft {
@@ -685,7 +668,7 @@ impl CreateForm {
     }
 
     /// The ids the people and dependants are given, in order: made from their names, each one free.
-    fn ids(&self) -> (Vec<String>, Vec<String>) {
+    pub fn ids(&self) -> (Vec<String>, Vec<String>) {
         let mut taken: Vec<String> = Vec::new();
         let next = |name: &str, taken: &mut Vec<String>| {
             let refs: Vec<&str> = taken.iter().map(String::as_str).collect();
@@ -789,7 +772,7 @@ impl CreateForm {
             .map(|(x, id)| {
                 json!({
                     "id": id, "name": x.name.trim(), "birth": x.birth,
-                    "relationship": x.relationship.stored(), "pack": {},
+                    "relationship": x.relationship, "pack": {},
                 })
             })
             .collect();

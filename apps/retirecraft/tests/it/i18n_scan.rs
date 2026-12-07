@@ -175,21 +175,14 @@ const NOT_TEXT: &[&str] = &[
     "unknown_currency",
     "unknown_region",
     "volatility",
-    // The Create form (#391): the stored forms it sends (a dependant's relationship, an assumption's source, a
-    // correlation, `describe_pack`'s deterministic rate), the countries of the Settings region whose pack it
-    // preselects, and the icon of its Back button.
+    // The Create form (#391): the stored forms it sends (an assumption's source, a correlation, `describe_pack`'s
+    // deterministic rate), and the icon of its Back button.
     "Arithmetic",
-    "Child",
     "Cited",
     "Entered",
-    "GB",
     "NotEntered",
-    "Other",
-    "Parent",
-    "US",
     "Uniform",
     "chevron_left",
-    "us",
     // The Create form (#391): the mark its fields keep what is typed under; and a warning's message, which the shell
     // says when a household is created.
     ".pack/",
@@ -201,6 +194,14 @@ const NOT_TEXT: &[&str] = &[
     "people[1].name",
     "dependants[{}].name",
     "retirecraft.create.step-heading",
+    // The Create form (#391): the empty child at its top that the area is brought back to, and the keys of the fields
+    // filled again after an edit moves what they stand for.
+    "retirecraft.create.top",
+    "scenario.people[",
+    "dependants[",
+    ".life_expectancy_age",
+    // The count of passes a screen's heading has asked for the focus, kept under its id (#391).
+    "focus-tries",
     // The keys of the shell's slots.
     "rail",
     "top",

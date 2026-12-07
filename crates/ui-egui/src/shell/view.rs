@@ -172,6 +172,8 @@ struct Keep {
     say_view: bool,
     /// Start's list is to take the focus: the row whose action had it was deleted.
     focus_list: bool,
+    /// The screen's heading is to take the focus: a household was created and opened on it (#391).
+    focus_screen: bool,
     /// The name typed in Start's rename or duplicate question, and the question it is for.
     typed: Option<(u64, String)>,
 }
@@ -664,7 +666,7 @@ impl Shell {
         let mut drawn = Drawn::default();
         let pending = self.model.pending().map(|p| p.name.clone());
         // The screen's name heads the content for a screen reader; the top bar no longer shows it (#388).
-        outline::screen_heading(ui, view.title());
+        outline::screen_heading(ui, view.title(), &mut self.keep.focus_screen);
         let mut shown = Stack::new().show(ui, |ui, _| {
             let mut drawn = Drawn::default();
             // A destination of one view has no strip of one tab, which would repeat the rail's entry (rule 21).
@@ -815,8 +817,13 @@ impl Shell {
     fn start(&mut self, ui: &mut Ui) -> Drawn {
         // The Create form, while it is open, takes Start's place (§11.8).
         if self.create.is_open() {
-            let Shell { model, create, .. } = self;
-            return Drawn { first: create.show(ui, model), ..Drawn::default() };
+            let Shell { model, create, keep, .. } = self;
+            let first = create.show(ui, model);
+            // Created and opened: the focus goes to the heading of the screen it landed on.
+            if !create.is_open() && model.view() != View::Start {
+                keep.focus_screen = true;
+            }
+            return Drawn { first, ..Drawn::default() };
         }
         let focus_create = self.create.take_focus_opener(ui);
         let what_if = self.model.what_if();
