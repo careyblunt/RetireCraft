@@ -82,6 +82,7 @@ const READ_ONLY: &[&str] = &[
     "check_figures",
     "import_history",
     "about",
+    "describe_pack",
     "session_status",
     // These answer `not_yet` and change nothing today.
     "export_csv",
