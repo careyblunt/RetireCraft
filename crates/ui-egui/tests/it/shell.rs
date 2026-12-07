@@ -1960,13 +1960,27 @@ type PaintedRow = (String, Rect, Vec<craft::egui::epaint::TextShape>);
 fn painted_rail(mode: Mode, density: Size) -> (Vec<PaintedRow>, Vec<Shape>, UiTokens) {
     let mut model = with_sample();
     model.apply(Intent::Show(View::Income));
+    let root = RootEnv::new().mode(mode).density(density).accent(Some(SEED));
+    let (rows, shapes, tokens) = seen_rail(model, root, vec2(1280.0, 720.0));
+    (rows.into_iter().map(|row| (row.name, row.rect, row.texts)).collect(), shapes, tokens)
+}
+
+/// A rail row as painted and as AccessKit reports it.
+struct SeenRow {
+    name: String,
+    rect: Rect,
+    /// The text painted in the row.
+    texts: Vec<craft::egui::epaint::TextShape>,
+    disabled: bool,
+}
+
+/// The rail's rows showing `model` under `root` in a window of `size`, with the window's accent from [`SEED`]; with
+/// what the window painted, and its tokens.
+fn seen_rail(model: ShellModel, root: RootEnv, size: craft::egui::Vec2) -> (Vec<SeenRow>, Vec<Shape>, UiTokens) {
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    window
-        .overrides(key_overrides())
-        .window(vec2(1280.0, 720.0))
-        .root(RootEnv::new().mode(mode).density(density).accent(Some(SEED)));
+    window.overrides(key_overrides()).window(size).root(root);
     window.root_value(AccentSeed(Some(SEED)));
     window.idle(4);
     let shapes = window.frame_shapes();
@@ -1983,7 +1997,7 @@ fn painted_rail(mode: Mode, density: Size) -> (Vec<PaintedRow>, Vec<Shape>, UiTo
                     _ => None,
                 })
                 .collect();
-            Some((name, rect, texts))
+            Some(SeenRow { name, rect, texts, disabled: tree.is_disabled_key(key) })
         })
         .collect();
     (rows, shapes, (*Env::of_root(window.ctx()).tokens).clone())
@@ -2049,6 +2063,65 @@ fn rail_rows_name_their_screens_at_the_title_size_in_regular_weight_in_32_px_row
             let ratio = contrast_ratio(ink, plate);
             assert!(ratio >= 4.5, "{at}: Income's name is {ratio:.2}:1 on its plate {}", plate.to_hex());
         }
+    }
+}
+
+#[test]
+fn the_rail_widens_for_names_and_a_chord_the_side_menu_width_cannot_hold() {
+    // At the largest text size the names and Preferences' chord need more than the side menu's least width: the rail
+    // widens to hold each whole, with the chord after Preferences.
+    let mut root = RootEnv::new().density(Size::Compact).accent(Some(SEED));
+    root.text_size = craft::theme::TextSize::Large;
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Income));
+    let (rows, _, tokens) = seen_rail(model, root, vec2(1280.0, 720.0));
+    let least = craft::ui::contract::LeastWidth::SideMenu.points(&tokens);
+    assert!(rows.iter().any(|row| row.rect.width() > least), "the rail is wider than the side menu's least width");
+    for row in &rows {
+        let inner = row.rect.shrink2(vec2(tokens.space.pad.roomy, 0.0)).expand(0.5);
+        assert!(
+            row.texts.iter().any(|text| text.galley.text() == row.name && !text.galley.elided),
+            "{}: its whole name is painted, not cut: {:?}",
+            row.name,
+            row.texts.iter().map(|text| text.galley.text().to_owned()).collect::<Vec<_>>()
+        );
+        for text in &row.texts {
+            let painted = text.visual_bounding_rect();
+            assert!(
+                inner.min.x <= painted.min.x && painted.max.x <= inner.max.x,
+                "{:?} fits in {}'s row",
+                text.galley.text(),
+                row.name
+            );
+        }
+    }
+    let preferences = rows.iter().find(|row| row.name == Destination::Preferences.title());
+    assert!(preferences.is_some_and(|row| row.texts.len() >= 2), "Preferences keeps its chord");
+}
+
+#[test]
+fn without_a_household_the_rail_dims_the_destinations_it_disables_but_not_households() {
+    set_lang(craft::i18n::Lang::EN);
+    for mode in [Mode::Light, Mode::Dark] {
+        let model = ShellModel::new(Session::without_store);
+        let (rows, _, tokens) = seen_rail(model, RootEnv::new().mode(mode).accent(Some(SEED)), vec2(1280.0, 720.0));
+        let rail = tokens.color.surface.chrome;
+        let [r, g, b, _] = rail.0;
+        // How far a row's name stands out from the rail, as painted over it.
+        let reads = |name: &str| {
+            let row = rows.iter().find(|row| row.name == name)?;
+            let text = row.texts.iter().find(|text| text.galley.text() == name)?;
+            let colour = text.galley.job.sections.first()?.format.color;
+            Some((contrast_ratio(rgba(blend(colour, Color32::from_rgb(r, g, b))), rail), row.disabled))
+        };
+        let households = reads(tr("Households"));
+        let income = reads(Destination::Income.title());
+        assert_eq!(households.map(|(_, disabled)| disabled), Some(false), "{mode:?}: Households works");
+        assert_eq!(income.map(|(_, disabled)| disabled), Some(true), "{mode:?}: Income is disabled");
+        assert!(
+            households.zip(income).is_some_and(|((on, _), (off, _))| off < on),
+            "{mode:?}: Income's name {income:?} is fainter than Households' {households:?}"
+        );
     }
 }
 

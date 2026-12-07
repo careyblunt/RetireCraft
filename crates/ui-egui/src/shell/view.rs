@@ -28,7 +28,9 @@ use crate::screens::withdrawals_view::WithdrawalsScreen;
 use crate::sentences::{self, Said};
 use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::egui::text::{LayoutJob, TextWrapping};
-use craft::egui::{ColorImage, Context, FontId, Id, Key, Modifiers, Rect, Shape, TextFormat, Ui, Vec2, pos2, vec2};
+use craft::egui::{
+    Color32, ColorImage, Context, FontId, Galley, Id, Key, Modifiers, Rect, Shape, TextFormat, Ui, Vec2, pos2, vec2,
+};
 use craft::keymap::Overrides;
 use craft::quit::{CloseAnswer, CloseScope};
 use craft::theme::Variant;
@@ -58,7 +60,7 @@ use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
 use craft::ui::shell::{AppShell, Slot, SlotSize};
-use craft::ui::style::{DataColor, Ink, StyleColor, StyleCx, SurfaceKind};
+use craft::ui::style::{DataColor, Ink, StyleCx, SurfaceKind};
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 use retirecraft_ops::sample;
 use std::borrow::Cow;
@@ -418,8 +420,8 @@ impl Shell {
     }
 
     /// The left rail (§11.1): the brand banner, then Households and the destinations under their group headings, which
-    /// scroll when the window is short, and Preferences at the foot. The rows are craft-ui's side-menu rows: flat, each
-    /// with its icon, the open one on a band. Without a household open only Households works, and the rest say so by
+    /// scroll when the window is short, and Preferences at the foot. The rows are painted by the app on craft-ui buttons
+    /// (craft-libs CL-24): flat, each with its icon, the open one on a band. Without a household open only Households works, and the rest say so by
     /// being disabled.
     fn rail(&mut self, ui: &mut Ui) {
         let model = &self.model;
@@ -435,7 +437,11 @@ impl Shell {
                 preferences_row(ui, view, open);
             });
         });
-        let width = rows.x.max(LeastWidth::SideMenu.points(&Env::of(ui).tokens)).min(room.width());
+        // The rows' buttons paint no name, so they measure no wider than the side menu's least width: the rail is also
+        // made as wide as its widest row's icon, name and chord, inside the rail's own padding (`Pad::Control`).
+        let tokens = Env::of(ui).tokens.clone();
+        let inset = tokens.space.pad.control * 2.0;
+        let width = rows.x.max(rail_widest(ui) + inset).max(LeastWidth::SideMenu.points(&tokens)).min(room.width());
         let rect = Rect::from_min_size(room.min, vec2(width, room.height()));
         let mut shown = Stack::new()
             .fill()
@@ -968,8 +974,24 @@ fn preferences_row(ui: &mut Ui, view: View, open: bool) {
     let on = view.destination() == Some(Destination::Preferences);
     let mut row = RailRow::new(Destination::Preferences.title(), Destination::Preferences.icon(), on, open);
     row.command = Some(ShellCommand::Preferences);
-    row.chord = commands::resolve(ui.ctx(), ShellCommand::Preferences).chord_text.as_deref().map(str::to_owned);
+    row.chord = preferences_chord(ui);
     show_rail_row(ui, &row);
+}
+
+/// The chord Preferences' row shows: its command's, in the scope's notation.
+fn preferences_chord(ui: &Ui) -> Option<String> {
+    commands::resolve(ui.ctx(), ShellCommand::Preferences).chord_text.as_deref().map(str::to_owned)
+}
+
+/// The width of the rail's widest row face: Households, each destination, and Preferences with its chord.
+fn rail_widest(ui: &Ui) -> f32 {
+    let chord = preferences_chord(ui);
+    let destinations =
+        Group::ALL.iter().flat_map(|group| group.destinations().iter().map(|destination| destination.title()));
+    std::iter::once(rail_face_width(ui, tr("Households"), None))
+        .chain(destinations.map(|title| rail_face_width(ui, title, None)))
+        .chain(std::iter::once(rail_face_width(ui, Destination::Preferences.title(), chord.as_deref())))
+        .fold(0.0, f32::max)
 }
 
 /// The rail's brand banner: the app icon and the name, "Retire" in ink and "Craft" in the accent. The name is set in
@@ -1137,18 +1159,26 @@ const RAIL_DISABLED_ALPHA: u8 = 110;
 /// the band under the pointer, of a press and of the open row; and, craft-libs CL-16, the light tone of the accent
 /// under the open row's band. The button keeps the row's role, name, description, state, focus ring, activation and
 /// command. Undo: show the button with its icon in `ControlPlace::SideMenu` again once the side-menu row takes its type
-/// role and height from the app, and delete [`RailRow`]'s painting, the three alpha constants and the fill of
+/// role and height from the app, and delete [`RailRow`]'s painting, [`rail_widest`] and [`rail_face_width`] with the
+/// rail-width term and the tooltip that use them, the three alpha constants and the fill of
 /// [`rail_row_look`].
 // The tone assumes standard contrast: gate it on the contrast if a high-contrast setting is ever wired (CL-16).
 fn show_rail_row(ui: &mut Ui, row: &RailRow) -> Option<ButtonOutput> {
     // A bar's large tab is the theme's 32 px control height (38 px comfortable), the height of FigCraft's rows; the
     // rail and list row tokens are 30 px or less.
     let height = Env::of(ui).tokens.size.bar.tab_large;
+    // A name cut to fit the row shows whole in the button's tooltip, as craft-ui's own cut labels do. The row takes the
+    // width its parent offers, so that is the room it has.
+    let cut = rail_face_width(ui, &row.label, None) > ui.available_width();
     let mut shown = None;
     Row::new().fill_width().least_height(height).show(ui, |ui, _| {
         // A place in the paint order before the row's own shapes, filled once the row's rect is known.
         let behind = ui.painter().add(Shape::Noop);
-        let out = row.button().show(ui);
+        let mut button = row.button();
+        if cut {
+            button = button.tooltip(row.label.clone());
+        }
+        let out = button.show(ui);
         paint_rail_row(ui, row, &out, behind);
         shown = Some(out);
     });
@@ -1197,7 +1227,7 @@ fn paint_rail_row(ui: &Ui, row: &RailRow, out: &ButtonOutput, behind: craft::egu
         Rect::from_min_max(pos2(left, rect.min.y), pos2(left + width, rect.max.y))
     };
     let (pad, side) = (tokens.space.pad.roomy, tokens.size.icon.lg);
-    let gap = tokens.space.gap.section.max(style.control().gap);
+    let gap = rail_gap(ui);
     let icon = span(pad, side);
     paint_icon(
         ui.painter(),
@@ -1208,16 +1238,11 @@ fn paint_rail_row(ui: &Ui, row: &RailRow, out: &ButtonOutput, behind: craft::egu
     );
     let start = pad + side + gap;
     let room = (rect.width() - start - pad).max(0.0);
-    let line = |words: &str, size: f32, colour: StyleColor, width: f32| {
-        let mut job =
-            LayoutJob::single_section(words.to_owned(), TextFormat::simple(FontId::proportional(size), colour.egui()));
-        job.wrap = TextWrapping::truncate_at_width(width);
-        ui.painter().layout_job(job)
-    };
-    let name = |width| line(&row.label, tokens.typography.title.size, text, width);
+    let name = |width| rail_name(ui, &row.label, text.egui(), width);
     // The chord goes after the whole name where both fit, and is dropped before the name is cut.
-    let muted = style.variant_look().muted.off.rest;
-    let chord = row.chord.as_deref().map(|chord| line(chord, tokens.typography.caption.size, muted, f32::INFINITY));
+    let muted = style.variant_look().muted.off;
+    let muted = if row.enabled { muted.rest } else { muted.disabled };
+    let chord = row.chord.as_deref().map(|chord| rail_chord(ui, chord, muted.egui()));
     let whole = name(f32::INFINITY);
     let (label, chord) = match chord {
         Some(chord) if whole.size().x + gap + chord.size().x <= room => (whole, Some(chord)),
@@ -1232,6 +1257,44 @@ fn paint_rail_row(ui: &Ui, row: &RailRow, out: &ButtonOutput, behind: craft::egu
         let slot = span(chord_from, chord.size().x);
         ui.painter().galley(pos2(slot.min.x, middle - chord.size().y / 2.0), chord, muted.egui());
     }
+}
+
+/// The gap between a rail row's icon and its name, and between its name and its chord: a section gap, or the control's
+/// own where that is larger, as craft-ui's side menu sets it.
+fn rail_gap(ui: &Ui) -> f32 {
+    let env = Env::of(ui);
+    let gap = StyleCx::of_env(ui.ctx(), &env).control().gap;
+    env.tokens.space.gap.section.max(gap)
+}
+
+/// `words` laid out on one line in the regular face at `size`, in `colour`, cut with an ellipsis to `width`.
+fn rail_line(ui: &Ui, words: &str, size: f32, colour: Color32, width: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::single_section(words.to_owned(), TextFormat::simple(FontId::proportional(size), colour));
+    job.wrap = TextWrapping::truncate_at_width(width);
+    ui.painter().layout_job(job)
+}
+
+/// A rail row's name, at the title's size in the regular face (craft-libs CL-24).
+fn rail_name(ui: &Ui, name: &str, colour: Color32, width: f32) -> Arc<Galley> {
+    rail_line(ui, name, Env::of(ui).tokens.typography.title.size, colour, width)
+}
+
+/// A rail row's chord, at the caption's size.
+fn rail_chord(ui: &Ui, chord: &str, colour: Color32) -> Arc<Galley> {
+    rail_line(ui, chord, Env::of(ui).tokens.typography.caption.size, colour, f32::INFINITY)
+}
+
+/// The width of a rail row's face showing `name` whole, and `chord` after it: the icon and the name, and the chord,
+/// with their gaps, inside the row's padding at each side. A row narrower than this cuts its name, or drops its chord.
+fn rail_face_width(ui: &Ui, name: &str, chord: Option<&str>) -> f32 {
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
+    let gap = rail_gap(ui);
+    // The colour doesn't change the width; the rail's ink is as good as any.
+    let ink = StyleCx::of_env(ui.ctx(), &env).color(tokens.color.text.normal).egui();
+    let name = rail_name(ui, name, ink, f32::INFINITY).size().x;
+    let chord = chord.map_or(0.0, |chord| gap + rail_chord(ui, chord, ink).size().x);
+    tokens.space.pad.roomy * 2.0 + tokens.size.icon.lg + gap + name + chord
 }
 
 /// The variant of a rail row: a ghost with the control's small corners (`radius.control`), so the focus ring is a
@@ -1335,4 +1398,47 @@ pub fn next_region(available: &[Region], here: Option<Region>, forward: bool) ->
         })
         .filter_map(|index| all.get(index).copied())
         .find(|region| available.contains(region))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HOUSEHOLDS_ICON, RailRow, show_rail_row};
+    use craft::egui::{Event, Rect, Shape, vec2};
+    use craft::ui::contract::Role;
+    use craft::ui::runtime::env::in_room;
+    use craft::ui::testing::Fixture;
+
+    /// A name too long for its row is cut with an ellipsis, and shows whole in the button's tooltip, as craft-ui's own
+    /// cut labels do (craft-libs CL-24). No built-in name is that long, so
+    /// the row is given one here.
+    #[test]
+    fn a_rail_name_cut_to_its_row_shows_whole_in_the_tooltip() {
+        let name = "A destination named at far greater length than any rail row can hold";
+        // The row in a room the side menu's least width across, as the rail gives it in a window too narrow for the name.
+        let mut window = Fixture::new(move |ui| {
+            let room = Rect::from_min_size(ui.max_rect().min, vec2(200.0, 40.0));
+            in_room(ui, room, |ui| show_rail_row(ui, &RailRow::new(name, HOUSEHOLDS_ICON, false, true)));
+        });
+        window.window(vec2(320.0, 120.0));
+        window.idle(3);
+        // A cut galley keeps its whole text and says it was cut.
+        let painted: Vec<(String, bool)> = window
+            .frame_shapes()
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(text) => Some((text.galley.text().to_owned(), text.galley.elided)),
+                _ => None,
+            })
+            .collect();
+        assert!(painted.iter().any(|(text, cut)| text == name && *cut), "the name is cut: {painted:?}");
+        // Under the pointer, once the tooltip's delay has passed, the whole name shows uncut.
+        let row = window.by_role(Role::BUTTON).into_iter().next();
+        let Some(row) = row else { panic!("the row shows") };
+        window.frame(vec![Event::PointerMoved(row.center())]).advance(2.0).idle(3);
+        let whole = window.frame_shapes().iter().any(|shape| match shape {
+            Shape::Text(text) => text.galley.text() == name && !text.galley.elided,
+            _ => false,
+        });
+        assert!(whole, "the tooltip shows the whole name");
+    }
 }
