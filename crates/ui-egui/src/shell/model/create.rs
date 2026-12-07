@@ -11,7 +11,7 @@
 //! shows it beside that input. A refusal keeps everything typed. The operation may refuse twice in turn, the plan's
 //! own checks first and then the household's and the pack's: each refusal replaces the last.
 
-use crate::i18n::{tr, tr_text, trf};
+use crate::i18n::{region, tr, tr_text, trf};
 use crate::screens::common::new_id;
 use crate::screens::data::{Birth, FieldSet};
 use crate::screens::fields::missing_required;
@@ -24,6 +24,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::time::SystemTime;
+
+/// The pack the form preselects for a country of the Settings region (§11.8): one line each, the region's two-letter
+/// country code, a space, and the pack's id. A pack's id says nothing of a country, and the packs carry no country, so
+/// the window keeps this as data.
+const COUNTRY_PACKS: &str = include_str!("country_packs.txt");
+
+/// The pack the form preselects for the country with code `country`, if any.
+fn pack_for_country(country: &str) -> Option<&'static str> {
+    COUNTRY_PACKS
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find(|(code, _)| *code == country)
+        .map(|(_, pack)| pack)
+}
 
 /// The pack the form never offers: the flat test pack stays for the samples and the tests (§11.8).
 const TEST_PACK: &str = "flat";
@@ -367,16 +381,21 @@ pub struct CreateForm {
 }
 
 impl CreateForm {
-    /// A new form over the packs this build offers for creation (#164), the first of them chosen, everything else empty
-    /// or at the pack's cited defaults.
+    /// A new form over the packs this build offers for creation (#164), the country of the Settings region chosen when
+    /// the build offers it, everything else empty or at the pack's cited defaults.
     pub fn open(session: &Session) -> CreateForm {
         let packs: Vec<String> = retirecraft_ops::call(session, app::ABOUT, Value::Null)
             .and_then(read::<About>)
             .map(|about| about.packs.into_iter().map(|p| p.id).collect())
             .unwrap_or_default();
         let packs: Vec<String> = packs.into_iter().filter(|id| id != TEST_PACK && crate::packs::offered(id)).collect();
-        // The first pack offered: a pack's id says nothing of a country, so none is matched to the Settings region.
-        let pack = packs.first().cloned().unwrap_or_default();
+        // The pack of the Settings region's country where the build offers it, else the first offered.
+        let country = region().numbers.rsplit(['-', '_']).next().unwrap_or_default().to_ascii_uppercase();
+        let pack = pack_for_country(&country)
+            .filter(|p| packs.iter().any(|id| id == p))
+            .map(str::to_owned)
+            .or_else(|| packs.first().cloned())
+            .unwrap_or_default();
         // This month on the system's clock, as craft-i18n reads it (its calendar is chrono's).
         let today = DateTime::from_system(SystemTime::now(), TimeZone::Local).date;
         let draft = Draft {

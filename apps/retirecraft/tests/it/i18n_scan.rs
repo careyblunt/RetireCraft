@@ -200,8 +200,8 @@ const NOT_TEXT: &[&str] = &[
     "scenario.people[",
     "dependants[",
     ".life_expectancy_age",
-    // The count of passes a screen's heading has asked for the focus, kept under its id (#391).
-    "focus-tries",
+    // The frame a screen's heading first asked for the focus in, kept under its id (#391).
+    "focus-since",
     // The keys of the shell's slots.
     "rail",
     "top",

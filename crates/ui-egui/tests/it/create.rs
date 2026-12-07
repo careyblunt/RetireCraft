@@ -386,6 +386,14 @@ fn removing_the_first_person_or_dependant_shows_the_next_ones_values_in_its_fiel
     assert!(retires.contains("2037"), "Sam's retirement, not Alex's: {retires}");
     let age = field_value(&window, "Life expectancy, Sam").unwrap_or_default();
     assert!(age.contains(&life_default(1972)?.to_string()), "Sam's default age: {age}");
+    // The couple's survivor share went with the second person; a person added again has to be asked for it afresh.
+    press(&mut window, "Back: Dependants");
+    press(&mut window, "Back: People");
+    press(&mut window, "Add a second person");
+    press(&mut window, "Next: Dependants");
+    press(&mut window, "Next: The first plan");
+    let share = field_value(&window, "Spending that continues after the first death").unwrap_or_default();
+    assert!(!share.contains("60"), "the share the form no longer holds is not shown: {share}");
     Ok(())
 }
 
@@ -446,5 +454,21 @@ fn a_refusal_on_the_people_and_the_plan_goes_to_the_people() -> Got<()> {
     form.apply(model.session(), CreateIntent::Show(Step::Plan));
     assert!(!form.create(&mut model), "refused");
     assert_eq!(form.step(), Step::People, "the earlier of the two steps with problems");
+    Ok(())
+}
+
+#[test]
+fn without_an_accessibility_client_the_form_brings_its_top_into_view_once() -> Got<()> {
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    window.ctx().disable_accesskit();
+    {
+        let mut shell = shell.borrow_mut();
+        let Shell { model, create, .. } = &mut *shell;
+        create.open(model.session());
+        assert!(create.reveals_top(), "a form that opens shows its top");
+    }
+    window.idle(4);
+    assert!(!shell.borrow().create.reveals_top(), "and then leaves the scroll where the user puts it");
     Ok(())
 }

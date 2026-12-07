@@ -121,6 +121,11 @@ impl CreateScreen {
         self.focus_heading = true;
     }
 
+    /// Whether the form is still bringing its top into view: only until its step heading has asked for the focus.
+    pub fn reveals_top(&self) -> bool {
+        self.form.is_some() && self.focus_heading
+    }
+
     /// Whether the button that opens the form is to take the focus, once: after the form closed.
     pub fn take_focus_opener(&mut self, ui: &Ui) -> bool {
         pass::take_flag(ui.ctx(), &mut self.focus_opener)
@@ -221,8 +226,8 @@ fn step_heading(ui: &mut Ui, step: Step, focus: &mut bool) {
     let text = step.heading();
     let shown = Text::new(text.clone()).role(TypeRole::Heading).show(ui);
     let ctx = ui.ctx().clone();
-    // Only in the real run: a measuring run makes no node, and the widget would be made twice in one pass.
-    if !pass::real(&ctx) || !ctx.has_accesskit_node(shown.id) {
+    // Only in the real run: the widget would be made twice in one pass.
+    if !pass::real(&ctx) {
         return;
     }
     let id = Id::unique(HEADING);
@@ -231,13 +236,17 @@ fn step_heading(ui: &mut Ui, step: Step, focus: &mut bool) {
     let holds = *focus || ctx.memory(|m| m.has_focus(id));
     let sense = if holds { Sense::focusable_noninteractive() } else { Sense::hover() };
     let heading = ui.interact(shown.rect, id, sense);
-    heading.widget_info(|| WidgetInfo::labeled(AccessRole::Heading, true, &text));
-    ctx.accesskit_node_builder(shown.id, |node| node.set_hidden());
-    ctx.accesskit_node_builder(id, |node| {
-        node.set_role(AccessRole::Heading);
-        // AccessKit's level is zero-based (CL-1).
-        node.set_level(outline::SUBSECTION_LEVEL.saturating_sub(1));
-    });
+    // The nodes only where the text wrote one: with no accessibility client there are none, and the focus still moves.
+    if ctx.has_accesskit_node(shown.id) {
+        heading.widget_info(|| WidgetInfo::labeled(AccessRole::Heading, true, &text));
+        ctx.accesskit_node_builder(shown.id, |node| node.set_hidden());
+        ctx.accesskit_node_builder(id, |node| {
+            node.set_role(AccessRole::Heading);
+            // AccessKit's level is zero-based (CL-1).
+            node.set_level(outline::SUBSECTION_LEVEL.saturating_sub(1));
+        });
+    }
+    // Taken in the first real pass, so the top is brought into view once and then left where the user scrolls.
     if std::mem::take(focus) {
         focus::request(&ctx, FocusTarget::Id(id));
         pass::announce(&ctx, || [text.clone()]);
@@ -659,7 +668,10 @@ impl Refill {
     fn after(intent: &CreateIntent) -> Refill {
         match intent {
             CreateIntent::SetBirth(..) => Refill::LifeDefaults,
-            CreateIntent::RemovePerson(_) => Refill::Under(&["people[", "scenario.people["]),
+            // A plan of one person has no survivor share: the field shows none when a second is added again.
+            CreateIntent::RemovePerson(_) => {
+                Refill::Under(&["people[", "scenario.people[", "scenario.survivor_expense_factor"])
+            }
             CreateIntent::RemoveDependant(_) => Refill::Under(&["dependants["]),
             CreateIntent::SetPack(_) => Refill::Country,
             _ => Refill::None,

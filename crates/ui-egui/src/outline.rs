@@ -68,8 +68,9 @@ pub fn group_heading(ui: &mut Ui, text: impl Into<Label>) -> Response {
     response
 }
 
-/// How many passes the screen's heading asks for the focus before it gives up.
-const FOCUS_TRIES: u8 = 4;
+/// How many frames the screen's heading asks for the focus before it gives up. egui runs more than one pass in some
+/// frames, so frames are counted, not passes.
+const FOCUS_FRAMES: u64 = 10;
 
 /// The screen's name as its heading at outline level 1, for a screen reader alone: no text is drawn and no room is
 /// taken (#388). On screen the rail's selected entry, and the selected tab where there are tabs, already name the
@@ -90,25 +91,25 @@ pub fn screen_heading(ui: &mut Ui, text: &str, focus: &mut bool) -> Response {
     let holds = *focus || ui.ctx().memory(|m| m.has_focus(id));
     let sense = if holds { Sense::focusable_noninteractive() } else { Sense::hover() };
     let response = ui.interact(rect, id, sense);
-    // Asked for until the heading has it, a request being carried out in a later pass, and at most a few times, so it
-    // never takes the focus back from where the user put it.
-    let tries = id.with("focus-tries");
-    if ui.ctx().memory(|m| m.has_focus(id)) {
+    // Asked for until the heading has it, a request being carried out in a later frame, and for a few frames at most, so
+    // it never takes the focus back from where the user put it. Each frame asks for the next: a window at rest draws
+    // none until something changes.
+    let since = id.with("focus-since");
+    let ctx = ui.ctx().clone();
+    if ctx.memory(|m| m.has_focus(id)) {
         *focus = false;
-    } else if *focus && crate::pass::real(ui.ctx()) {
-        let tried = ui.ctx().data_mut(|d| {
-            let n = d.get_temp_mut_or_default::<u8>(tries);
-            *n = n.saturating_add(1);
-            *n
-        });
-        if tried > FOCUS_TRIES {
+    } else if *focus && crate::pass::real(&ctx) {
+        let now = ctx.cumulative_frame_nr();
+        let first = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(since, || now));
+        if now.saturating_sub(first) > FOCUS_FRAMES {
             *focus = false;
         } else {
-            focus::request(ui.ctx(), FocusTarget::Id(id));
+            focus::request(&ctx, FocusTarget::Id(id));
+            ctx.request_repaint();
         }
     }
     if !*focus {
-        ui.ctx().data_mut(|d| d.remove::<u8>(tries));
+        ctx.data_mut(|d| d.remove::<u64>(since));
     }
     // Made a heading from the start: egui writes a label's text as its value, and a heading is named by its label.
     response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
