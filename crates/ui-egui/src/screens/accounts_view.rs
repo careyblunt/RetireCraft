@@ -12,7 +12,8 @@ use super::data::{
 };
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
+    pack_form, pack_form_alerted, reading_notices, removal_question, required_text_field, series_chart_with,
+    text_field_at,
 };
 use super::income_view::{Ctx, Held, boundary_field};
 use super::needs::AddForm;
@@ -425,6 +426,24 @@ impl AccountsScreen {
             let first = settings.name_field;
             apply_to_draft(&mut next, settings);
             let currency = model.currency().to_owned();
+            // The kind's policy fields, given to every scenario. A required choice starts unanswered: the add waits
+            // for it, and says so beside it. Keyed by the kind, so another kind's fields never show what was typed.
+            if let Some(fields) = model.new_policy_fields() {
+                let policy = Value::Object(draft.policy.clone());
+                let alerts = model.policy_alerts();
+                let key = field_key(&format!("{NEW}/{}", draft.kind), 8);
+                let edits = form(ui, 4, tr("Decisions in every scenario"), |ui| {
+                    Text::new(tr("Each scenario is given these for the account.")).shade(Shade::Muted).show(ui);
+                    pack_form_alerted(ui, &key, fields, &policy, buffers, &currency, &alerts)
+                });
+                for (name, value) in edits {
+                    if value.is_null() {
+                        next.policy.remove(&name);
+                    } else {
+                        next.policy.insert(name, value);
+                    }
+                }
+            }
             let key = field_key(NEW, 5);
             let input = NumberInput::new(tr("Balance"), &key, draft.balance, Number::Money(&currency))
                 .help(tr("Optional: the balance to record with the account."));

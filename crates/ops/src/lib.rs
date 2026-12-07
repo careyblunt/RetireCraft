@@ -192,7 +192,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::ADD_ACCOUNT,
-        description: "Add an account, owned by one person, of one of the pack's kinds. Every scenario gets an empty policy for it. Can be undone.",
+        description: "Add an account, owned by one person, of one of the pack's kinds. Pass `policy` (the kind's policy fields, in `pack`) to give each scenario its policy for it; without it every scenario gets an empty policy. Can be undone.",
         schema: edit::add_account_schema,
         run: edit::add_account,
     },

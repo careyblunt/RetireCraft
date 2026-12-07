@@ -1267,6 +1267,10 @@ pub struct PutAccount<'a> {
     pub household: &'a str,
     /// The whole account.
     pub account: &'a AccountItem,
+    /// The policy every scenario is given for it, whose `pack` holds the kind's policy fields (`add_account` only;
+    /// `update_account` refuses it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<&'a AccountPolicyItem>,
 }
 
 /// `add_liability`, `update_liability`.
