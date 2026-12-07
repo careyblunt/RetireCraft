@@ -149,9 +149,9 @@ pub(crate) const PICK_CONTRAST: f64 = 3.1;
 const FILL_STEPS: [(f32, f32); 7] =
     [(0.18, 0.30), (0.14, 0.24), (0.10, 0.18), (0.07, 0.13), (0.05, 0.09), (0.03, 0.06), (0.02, 0.04)];
 
-/// The faintest of [`FILL_STEPS`] an accent tone's bands are first tried at, so the bands show as tints and not as the
-/// bare surface.
-const ACCENT_FILL_FLOOR: usize = 2;
+/// The faintest outer band an accent tone's bands are first tried at, as an opacity, so the bands show as tints and not
+/// as the bare surface.
+const ACCENT_MIN_BAND_OPACITY: f32 = 0.10;
 
 /// The colours a fan's marks are drawn over on `surface`: the surface itself, the outer band's fill over it, and the
 /// inner band's fill over that (the inner band lies inside the outer one).
@@ -194,7 +194,7 @@ fn band_candidates(tokens: &Tokens, palette: Palette) -> Vec<Rgba> {
 /// whose colour holds [`PICK_CONTRAST`] as an edge over the surface and both fills; else the colour and fills that come
 /// closest. The fills are faint tints of that colour.
 ///
-/// With [`Palette::Accent`], a tone is first tried only at fills that still show ([`ACCENT_FILL_FLOOR`]) and leave normal
+/// With [`Palette::Accent`], a tone is first tried only at fills that still show ([`ACCENT_MIN_BAND_OPACITY`]) and leave normal
 /// text its contrast: where the strong accent would hold only over fills too faint to see, a lighter accent tone takes
 /// the edges and the fills are tints of it.
 fn band_colours(tokens: &Tokens, surface: Rgba, candidates: &[Rgba], palette: Palette) -> (Rgba, [Rgba; 2]) {
@@ -203,8 +203,9 @@ fn band_colours(tokens: &Tokens, surface: Rgba, candidates: &[Rgba], palette: Pa
     };
     let score = |(series, fills): &(Rgba, [Rgba; 2])| least_contrast(*series, &backdrops(surface, fills));
     if palette == Palette::Accent {
-        let firm = FILL_STEPS.get(..=ACCENT_FILL_FLOOR).unwrap_or(&FILL_STEPS);
-        let mut firm = candidates.iter().flat_map(|series| firm.iter().map(|step| (*series, fills_of(*series, *step))));
+        let firm = FILL_STEPS.iter().filter(|(outer, _)| *outer >= ACCENT_MIN_BAND_OPACITY);
+        let mut firm =
+            candidates.iter().flat_map(|series| firm.clone().map(|step| (*series, fills_of(*series, *step))));
         // The single line and the marker, in normal text, must still hold over the firmer fills.
         let text_holds = |(_, fills): &(Rgba, [Rgba; 2])| {
             least_contrast(tokens.color.text.normal, &backdrops(surface, fills)) >= PICK_CONTRAST
@@ -262,11 +263,6 @@ impl FanColours {
     /// The grid, text, widths, dash, font and gap are [`ChartStyle::on_surface`]'s.
     pub fn on_surface(tokens: &Tokens, surface: Rgba) -> FanColours {
         FanColours::on_surface_in(tokens, surface, Palette::Data)
-    }
-
-    /// [`FanColours::on_surface_in`] on the window's background.
-    pub fn from_tokens_in(tokens: &Tokens, palette: Palette) -> FanColours {
-        FanColours::on_surface_in(tokens, tokens.color.surface.background, palette)
     }
 
     /// [`FanColours::on_surface`] with the bands and median taken from `palette`. With [`Palette::Accent`] the bands'

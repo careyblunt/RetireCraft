@@ -145,9 +145,9 @@ pub struct ChartStyle {
 /// The fill opacities to try, the strongest first. A fainter fill leaves the edges more contrast.
 const FILL_STEPS: [f32; 8] = [0.40, 0.32, 0.25, 0.18, 0.13, 0.09, 0.06, 0.03];
 
-/// The faintest of [`FILL_STEPS`] an accent tone's fill is first tried at, so the fill shows as a tint and not as the
-/// bare surface.
-const ACCENT_FILL_FLOOR: usize = 3;
+/// The faintest fill an accent tone is first tried at, as an opacity, so the fill shows as a tint and not as the bare
+/// surface.
+const ACCENT_MIN_FILL_OPACITY: f32 = 0.18;
 
 /// The colours a mark is drawn over: `surface`, then each of `fills` over it. (The charts here never lay one fill over
 /// another; the fan's `backdrops` is for bands that do.)
@@ -173,11 +173,6 @@ impl ChartStyle {
     /// [`TEXT_CONTRAST`] on the surface.
     pub fn on_surface(tokens: &Tokens, surface: Rgba) -> ChartStyle {
         ChartStyle::on_surface_in(tokens, surface, Palette::Data)
-    }
-
-    /// [`ChartStyle::on_surface_in`] on the window's background.
-    pub fn from_tokens_in(tokens: &Tokens, palette: Palette) -> ChartStyle {
-        ChartStyle::on_surface_in(tokens, tokens.color.surface.background, palette)
     }
 
     /// [`ChartStyle::on_surface`] with the series colours taken from `palette`. With [`Palette::Accent`] there is one
@@ -224,9 +219,9 @@ impl ChartStyle {
             Palette::Accent => {
                 // Each tone at fills that still show, the strong accent first; then the tone that holds on the
                 // surface, at any fill.
-                let firm = FILL_STEPS.get(..=ACCENT_FILL_FLOOR).unwrap_or(&FILL_STEPS);
+                let firm = FILL_STEPS.iter().filter(|s| **s >= ACCENT_MIN_FILL_OPACITY);
                 let tones = accent_tones(tokens);
-                let firm = tones.iter().flat_map(|t| firm.iter().map(move |s| (*t, *s)));
+                let firm = tones.iter().flat_map(|t| firm.clone().map(move |s| (*t, *s)));
                 firm.map(|(tone, step)| own(&[tone], step))
                     .chain(FILL_STEPS.iter().map(|s| own(data, *s)))
                     .find(|o| o.2 >= PICK_CONTRAST)
