@@ -1,7 +1,14 @@
 //! The UK pack's cited defaults for a new plan (docs/07 §11.8, #401): the default assumptions of
 //! `docs/rules/uk.md` §21 and the life expectancy default of §22. They are figures data, like the
-//! rest of the built-in year (R4): they change only through the yearly figures procedure, and a
-//! built-in year's only by raising its `revision`. Each figure comes from the cited publication,
+//! rest of the built-in year (R4), and change only through the yearly figures procedure:
+//! - a figures year's defaults are kept, by year, for as long as that year is built in, so a
+//!   scenario that cites them stays checkable;
+//! - a year's default value is never changed in place. A new value comes with a new figures year
+//!   or a new source id; otherwise one stored `Cited` source would stand for two values, and a copy
+//!   of a scenario citing the old one would be refused. A built-in year's `revision` is raised for
+//!   a correction of figures already shipped, not for a first shipment of defaults.
+//!
+//! Each figure comes from the cited publication,
 //! never from whoever wrote the code (R21). They are starting values the user can change, not
 //! advice (R17).
 //!
@@ -150,11 +157,12 @@ pub const COHORT_EX_2026: [(u8, f64, f64); 83] = [
 /// x + eₓ, rounded to the nearest whole year, an exact half rounding up. The arithmetic is done in
 /// hundredths, the precision ONS publishes, so a half is exact. `None` if the age does not fit.
 pub fn blended_age(age: u8, male_ex: f64, female_ex: f64) -> Option<u8> {
+    // A value too large for `i64` saturates; the checked sums below then give `None`.
     let hundredths = |ex: f64| (ex * 100.0).round() as i64;
     // Twice the average, in hundredths: (x + male eₓ) + (x + female eₓ).
-    let twice = 2 * i64::from(age) * 100 + hundredths(male_ex) + hundredths(female_ex);
+    let twice = (200 * i64::from(age)).checked_add(hundredths(male_ex))?.checked_add(hundredths(female_ex))?;
     // The nearest whole year of `twice / 200`, a half rounding up.
-    u8::try_from((twice + 100).div_euclid(200)).ok()
+    u8::try_from(twice.checked_add(100)?.div_euclid(200)).ok()
 }
 
 /// The default life expectancy age for a person born in `birth_year`, in the figures year

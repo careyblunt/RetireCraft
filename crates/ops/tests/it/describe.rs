@@ -131,7 +131,34 @@ fn a_cited_source_is_accepted_only_as_the_pack_s_own_default() {
         assert_eq!(scenario_count(&session), before, "{what}: nothing is written");
     }
     create(&session, &scenario, "cited", 0.02, cite("uk", "S150", UK_YEAR)).unwrap();
-    assert_eq!(scenario_count(&session), before + 1);
+    // A value a form works out from typed text may differ from the default in its last bits.
+    create(&session, &scenario, "typed", 2.0 * 0.01 + 1e-15, cite("uk", "S150", UK_YEAR)).unwrap();
+    assert_eq!(scenario_count(&session), before + 2);
+}
+
+#[test]
+fn an_unchanged_value_at_the_default_keeps_its_own_source() {
+    let mut h = sample::household_of(sample::UK_ENGLAND_COUPLE).unwrap();
+    let a = &mut h.scenarios[0].assumptions;
+    a.inflation = Some(0.02);
+    a.sources.inflation = AssumptionSource::Entered;
+    let scenario = h.scenarios[0].id.clone();
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    let read = || {
+        let got = call(&session, "get_household", json!({"household": sample::UK_ENGLAND_COUPLE})).unwrap();
+        got["household"]["scenarios"][0]["assumptions"].clone()
+    };
+    let mut a = read();
+    a["returns"]["moderate"] = json!(0.06);
+    call(
+        &session,
+        "set_assumptions",
+        json!({"household": sample::UK_ENGLAND_COUPLE, "scenario": scenario, "assumptions": a}),
+    )
+    .unwrap();
+    // Only the return changed, so inflation is still the user's own figure, though it equals the default.
+    assert_eq!(read()["sources"]["inflation"], json!("Entered"));
 }
 
 #[test]

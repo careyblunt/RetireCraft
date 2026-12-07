@@ -7,10 +7,10 @@
 //!
 //! **A cited source must be real.** A scenario written with a `Cited` source is accepted only when the source is the
 //! pack's own default for that assumption exactly: the household's pack, the source id, a figures year the pack has the
-//! default for, and the value. Anything else is refused with `assumption_source_mismatch` (an `invalid_plan` issue),
+//! default for, and the value (within 1e-12). Anything else is refused with `assumption_source_mismatch` (an `invalid_plan` issue),
 //! rather than recorded as `Entered`: relabelling a figure would hide that the caller's claim was wrong.
 //!
-//! **Back to the cited default.** In `set_assumptions`, a value that changes to exactly the pack's default for the
+//! **Back to the cited default.** In `set_assumptions`, a value that changes to the pack's default (within 1e-12) for the
 //! defaults' figures year takes back the pack's `Cited` source, so typing the default in again is not recorded as the
 //! user's own figure. A value that does not change keeps its source, as before.
 
@@ -127,6 +127,12 @@ fn number(a: &Assumptions, assumption: Assumption) -> Option<f64> {
     }
 }
 
+/// Whether `value` is the default `default`, within a tolerance far below any figure's precision, so a value a form
+/// works out from text (`7.0 * 0.01` is not `0.07` exactly) still matches.
+fn same(value: Option<f64>, default: f64) -> bool {
+    value.is_some_and(|v| (v - default).abs() <= 1e-12)
+}
+
 /// The problems with each `Cited` source in `a`, a scenario's assumptions at `base` (such as `scenarios[1]`), in a
 /// household under the pack `household_pack`: each must be that pack's default for the assumption, for the figures
 /// year it names, with the same source id and the same value.
@@ -139,9 +145,7 @@ pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> 
         let found = (cited_pack == household_pack).then(|| pack(household_pack)).flatten();
         let matches = found.is_some_and(|p| {
             p.figures().default_assumptions(*figures_year).get(assumption).is_some_and(|d| {
-                d.source.id == source
-                    && d.source.figures_year == *figures_year
-                    && number(a, assumption) == Some(d.value)
+                d.source.id == source && d.source.figures_year == *figures_year && same(number(a, assumption), d.value)
             })
         });
         if !matches {
@@ -149,7 +153,7 @@ pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> 
                 code: "assumption_source_mismatch".to_owned(),
                 path: format!("{base}.assumptions.sources.{}", assumption.path()),
                 message: format!(
-                    "A cited source must be the household's pack's own default, exactly: {source} of the pack \
+                    "A cited source must be the household's pack's own default: {source} of the pack \
                      {cited_pack:?} for {figures_year} is not the default of the pack {household_pack:?} for this \
                      assumption with this value."
                 ),
@@ -160,7 +164,7 @@ pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> 
     out
 }
 
-/// After `set_assumptions` has stamped `a` from `before`: each value that changed to exactly the default of the
+/// After `set_assumptions` has stamped `a` from `before`: each value that changed to the default (within 1e-12) of the
 /// household's pack, for the defaults' figures year, takes back the pack's `Cited` source.
 pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumptions) {
     let Some(found) = pack(household_pack) else { return };
@@ -170,7 +174,7 @@ pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumpt
     for assumption in Assumption::all() {
         let Some(d) = defaults.get(assumption) else { continue };
         let now = number(a, assumption);
-        if now != number(before, assumption) && now == Some(d.value) {
+        if now != number(before, assumption) && same(now, d.value) {
             let slot = match assumption {
                 Assumption::Inflation => &mut sources.inflation,
                 Assumption::Return(t) => sources.returns.get_mut(t),

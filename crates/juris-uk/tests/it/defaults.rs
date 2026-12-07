@@ -34,4 +34,7 @@ fn an_exact_half_rounds_up_and_less_than_half_down() {
     assert_eq!(blended_age(65, 20.0, 21.0), Some(86));
     assert_eq!(blended_age(65, 20.0, 20.98), Some(85));
     assert_eq!(blended_age(65, 20.0, 21.02), Some(86));
+    // Figures no table holds give no age rather than overflow (R19).
+    assert_eq!(blended_age(65, f64::MAX, f64::MAX), None);
+    assert_eq!(blended_age(65, 200.0, 200.0), None);
 }
