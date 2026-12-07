@@ -19,16 +19,24 @@
 //! Households are named by id, never by path (§9.4): every id goes through the store's check, so `..`, a separator or a
 //! drive letter is refused as `bad_household_id`.
 
-use retirecraft_core::YearMonth;
+use std::collections::BTreeMap;
+
+use retirecraft_core::model::assumptions::{
+    AssumptionSource, AssumptionSources, Assumptions, Correlation, DeterministicRate, ReturnShape, Tier, TierRates,
+};
 use retirecraft_core::model::dependant::Dependant;
-use retirecraft_core::model::household::{Household, JurisRef};
-use retirecraft_core::model::ids::RegionId;
+use retirecraft_core::model::drawdown::DrawdownPolicy;
+use retirecraft_core::model::household::{DisplayPrefs, Household, JurisRef, PersonPolicy, Scenario};
+use retirecraft_core::model::ids::{PersonId, RegionId};
 use retirecraft_core::model::person::Person;
+use retirecraft_core::spending::SpendingRule;
+use retirecraft_core::{Issue, PackData, YearMonth};
 use retirecraft_money::Currency;
 use retirecraft_store::CURRENT_SCHEMA_VERSION;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::describe;
 use crate::edit::parse;
 use crate::error::OpError;
 use crate::packs;
@@ -79,6 +87,38 @@ struct Create {
     people: Vec<Person>,
     #[serde(default)]
     dependants: Vec<Dependant>,
+    #[serde(default)]
+    scenario: Option<FirstPlan>,
+}
+
+/// `create_household`'s optional first plan (§11.8, #401): what the Create form asks for, and nothing else.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirstPlan {
+    name: String,
+    people: BTreeMap<PersonId, PersonPolicy>,
+    #[serde(default)]
+    survivor_expense_factor: Option<f64>,
+    #[serde(default)]
+    pack: PackData,
+    assumptions: FirstAssumptions,
+}
+
+/// The first plan's assumptions: the ones that may be not entered, and their sources. A value left out is not entered;
+/// `sources` left out reads each value as `Entered` and each absent one as `NotEntered`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FirstAssumptions {
+    #[serde(default)]
+    inflation: Option<f64>,
+    #[serde(default)]
+    returns: TierRates,
+    #[serde(default)]
+    volatility: TierRates,
+    #[serde(default)]
+    correlation: Option<Correlation>,
+    #[serde(default)]
+    sources: Option<AssumptionSources>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +192,11 @@ fn checked_name(name: &str) -> Result<String, OpError> {
 /// An id made from `name`: its letters and digits in lower case, with one `-` for each run of anything else, cut to 48
 /// characters; `household` when that leaves nothing that is an id. The store's check of ids decides what is one.
 fn id_from(name: &str) -> String {
+    id_or(name, "household")
+}
+
+/// As [`id_from`], with `fallback` when `name` makes no id.
+fn id_or(name: &str, fallback: &str) -> String {
     let mut id = String::new();
     for c in name.chars().flat_map(char::to_lowercase) {
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -161,7 +206,7 @@ fn id_from(name: &str) -> String {
         }
     }
     let id = id.get(..id.len().min(48)).unwrap_or(&id).trim_end_matches('-').to_owned();
-    if retirecraft_store::check_id(&id).is_ok() { id } else { "household".to_owned() }
+    if retirecraft_store::check_id(&id).is_ok() { id } else { fallback.to_owned() }
 }
 
 /// The id a new household gets: `id` when given, which must be free; else one made from `name`, made free.
@@ -263,10 +308,118 @@ pub fn list_snapshots(session: &Session, args: Value, _: Option<&RunControl>) ->
 
 // ---- new files ----
 
-/// `create_household`: a household with the people and dependants given and nothing else, no scenario among it,
-/// written to the data root at once. Gives `{id, name}`.
+/// An issue on the first plan, at `path`.
+fn plan_issue(code: &str, path: &str, message: &str) -> Issue {
+    Issue { code: code.to_owned(), path: path.to_owned(), message: message.to_owned(), citation: None }
+}
+
+/// The first plan as a scenario of a household of `people` people under the pack `pack`, with everything the form does
+/// not ask for empty or at the core's default (§11.8): no streams or events, drawdown `Proportional`, no spending
+/// rule, the display defaults. Refused with the plan's own problems: a survivor factor missing for a couple or given
+/// for one person, and a `Cited` source that is not the pack's own default.
+fn first_scenario(plan: FirstPlan, pack: &str, people: usize) -> Result<Scenario, OpError> {
+    let FirstPlan { name, people: policies, survivor_expense_factor, pack: decisions, assumptions } = plan;
+    let mut issues = Vec::new();
+    let name = name.trim().to_owned();
+    if name.is_empty() {
+        issues.push(plan_issue("missing_field", "scenario.name", "The plan's name can't be empty."));
+    }
+    let survivor = match (people, survivor_expense_factor) {
+        (2, Some(f)) => f,
+        (2, None) => {
+            issues.push(plan_issue(
+                "missing_field",
+                SURVIVOR_PATH,
+                "A couple's plan needs the share of spending that continues after the first death.",
+            ));
+            1.0
+        }
+        (_, Some(_)) => {
+            issues.push(plan_issue(
+                "field_not_applicable",
+                SURVIVOR_PATH,
+                "The share of spending after the first death applies to a couple only; leave it out for one person.",
+            ));
+            1.0
+        }
+        // One person: all spending continues, a value the projection never uses (§11.8).
+        (_, None) => 1.0,
+    };
+    let FirstAssumptions { inflation, returns, volatility, correlation, sources } = assumptions;
+    let mut a = Assumptions {
+        inflation,
+        returns,
+        volatility,
+        shape: ReturnShape::default(),
+        deterministic_rate: DeterministicRate::default(),
+        correlation,
+        sweep_surplus_from: None,
+        reinvest_into: None,
+        survivor_expense_factor: survivor,
+        sources: AssumptionSources::entered(),
+    };
+    a.sources = sources.unwrap_or_else(|| a.sources_from_values());
+    // A plan made with a cited return grows its deterministic line at the rate as entered (§11.8, §7.5), as
+    // `describe_pack`'s `deterministic_rate` says.
+    if Tier::ALL.iter().any(|t| matches!(a.sources.returns.get(*t), AssumptionSource::Cited { .. })) {
+        a.deterministic_rate = DeterministicRate::Arithmetic;
+    }
+    issues.extend(describe::check_cited(pack, &a, SCENARIO_PATH));
+    if !issues.is_empty() {
+        return Err(OpError::Invalid(issues));
+    }
+    Ok(Scenario {
+        id: id_or(&name, "plan"),
+        name,
+        people: policies,
+        accounts: BTreeMap::new(),
+        entitlements: BTreeMap::new(),
+        streams: Vec::new(),
+        events: Vec::new(),
+        event_overrides: BTreeMap::new(),
+        assumptions: a,
+        drawdown: DrawdownPolicy::Proportional,
+        moves: Vec::new(),
+        annuities: Vec::new(),
+        conversions: Vec::new(),
+        spending_rule: SpendingRule::None,
+        stress: Vec::new(),
+        pack: decisions,
+        display: DisplayPrefs::default(),
+    })
+}
+
+/// Where `create_household`'s first plan is, in the paths of its errors.
+const SCENARIO_PATH: &str = "scenario";
+/// Where its survivor factor is.
+const SURVIVOR_PATH: &str = "scenario.survivor_expense_factor";
+
+/// A path of a problem with a household created with its first plan, as the arguments name the input (§11.8): the
+/// country-free checks' `scenarios[0]…` becomes `scenario…` (its survivor factor `scenario.survivor_expense_factor`),
+/// and the pack's plan paths `people[i].person.pack…` and `pack…` become `people[i].pack…` and `scenario.pack…`.
+fn form_path(path: &str) -> String {
+    let survivor = "scenarios[0].assumptions.survivor_expense_factor";
+    if path == survivor {
+        return SURVIVOR_PATH.to_owned();
+    }
+    if let Some(rest) = path.strip_prefix("scenarios[0]") {
+        return format!("{SCENARIO_PATH}{rest}");
+    }
+    if path == "pack" || path.starts_with("pack.") || path.starts_with("pack[") {
+        return format!("{SCENARIO_PATH}.{path}");
+    }
+    if path.starts_with("people[")
+        && let Some((person, rest)) = path.split_once("].person.pack")
+    {
+        return format!("{person}].pack{rest}");
+    }
+    path.to_owned()
+}
+
+/// `create_household`: a household with the people and dependants given and, with `scenario`, its first plan, written
+/// to the data root at once, or nothing written when either fails a check. Gives `{id, name}`.
 pub fn create_household(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
-    let Create { id, name, pack, region, currency, as_of, people, dependants } = parse(args)?;
+    let Create { id, name, pack, region, currency, as_of, people, dependants, scenario } = parse(args)?;
     let name = checked_name(&name)?;
     let jurisdiction = packs::pack(&pack).ok_or_else(|| OpError::UnknownPack(pack.clone()))?;
     let regions: Vec<&str> = jurisdiction.regions().iter().map(|r| r.id.as_str()).collect();
@@ -279,6 +432,11 @@ pub fn create_household(session: &Session, args: Value, _: Option<&RunControl>) 
         _ => {}
     }
     Currency::from_code(&currency).map_err(|_| OpError::UnknownCurrency(currency.clone()))?;
+    let scenarios = match scenario {
+        Some(plan) => vec![first_scenario(plan, &pack, people.len())?],
+        None => Vec::new(),
+    };
+    let with_plan = !scenarios.is_empty();
     let (id, explicit) = new_id(id, &name);
     let household = Household {
         schema_version: CURRENT_SCHEMA_VERSION,
@@ -296,9 +454,14 @@ pub fn create_household(session: &Session, args: Value, _: Option<&RunControl>) 
         events: Vec::new(),
         entitlements: Vec::new(),
         sources: Vec::new(),
-        scenarios: Vec::new(),
+        scenarios,
     };
-    let (id, warnings) = session.create_file(household, explicit)?;
+    let (id, warnings) = session.create_file(household, explicit).map_err(|e| match e {
+        OpError::Invalid(issues) if with_plan => {
+            OpError::Invalid(issues.into_iter().map(|i| Issue { path: form_path(&i.path), ..i }).collect())
+        }
+        other => other,
+    })?;
     Ok(created(&id, &name, warnings))
 }
 
@@ -556,10 +719,42 @@ pub fn create_household_schema() -> Value {
             "currency": {"type": "string", "description": "An ISO 4217 code."},
             "as_of": {"type": "object", "description": "The month the household's balances describe: `{year, month}`."},
             "people": {"type": "array", "description": "One or two people, each as stored: `{id, name, birth, pack}`.", "items": {"type": "object"}},
-            "dependants": {"type": "array", "description": "Dependants, each as stored.", "items": {"type": "object"}}
+            "dependants": {"type": "array", "description": "Dependants, each as stored.", "items": {"type": "object"}},
+            "scenario": first_plan_schema()
         }),
         &["name", "pack", "currency", "as_of", "people"],
     )
+}
+
+/// The schema of `create_household`'s optional first plan.
+fn first_plan_schema() -> Value {
+    let rate = json!({"type": ["number", "null"]});
+    let tiers = json!({
+        "type": "object", "additionalProperties": false,
+        "properties": Tier::ALL.iter().map(|t| (t.name().to_owned(), rate.clone())).collect::<serde_json::Map<_, _>>(),
+    });
+    json!({
+        "type": "object", "additionalProperties": false,
+        "description": "The household's first plan, written with it or not at all. Everything else in it starts empty or at the core's default: no streams or events, drawdown `Proportional`, no spending rule, the display defaults. Left out, the household has no scenario.",
+        "required": ["name", "people", "assumptions"],
+        "properties": {
+            "name": {"type": "string", "description": "The plan's name; its id is made from it."},
+            "people": {"type": "object", "description": "For each person, by id: `{retirement: {year, month}, life_expectancy_age}`.", "additionalProperties": {"type": "object"}},
+            "survivor_expense_factor": {"type": "number", "description": "For a couple, required: the share of spending that continues after the first death, 0 to 1. Left out for one person, for whom 1 is stored."},
+            "pack": {"type": "object", "description": "The pack's scenario fields (`describe_pack`'s `scenario_fields`); `{}` when left out."},
+            "assumptions": {
+                "type": "object", "additionalProperties": false,
+                "description": "Inflation, each tier's return and volatility, and the correlation; each left out or null is not entered. `sources` gives each one's source as stored (`Entered`, `NotEntered` or `{Cited: {pack, source, figures_year}}`), and may be left out, when each value reads as `Entered`. A `Cited` source must be the household's pack's own default as `describe_pack` gives it, or the call is refused with `assumption_source_mismatch`. A cited return makes the deterministic rate `Arithmetic`.",
+                "properties": {
+                    "inflation": rate,
+                    "returns": tiers,
+                    "volatility": tiers,
+                    "correlation": {"description": "`{Uniform: <value>}` or `{Matrix: [[...]]}`, or null."},
+                    "sources": {"type": "object"}
+                }
+            }
+        }
+    })
 }
 
 /// The schema of `create_sample`.
