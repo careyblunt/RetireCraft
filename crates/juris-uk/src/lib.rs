@@ -12,6 +12,7 @@
 
 pub mod book;
 pub mod data;
+pub mod defaults;
 pub mod entitlements;
 pub mod figures;
 pub mod income_tax;
@@ -542,6 +543,11 @@ impl Jurisdiction for UkPack {
 
     fn regions(&self) -> &[RegionSpec] {
         &self.regions
+    }
+
+    /// Pounds sterling.
+    fn currency(&self) -> &'static str {
+        "GBP"
     }
 
     /// 6 April to 5 April, modelled as April to March (uk.md §1).

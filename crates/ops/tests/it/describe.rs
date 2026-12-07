@@ -1,0 +1,206 @@
+//! `describe_pack` and the packs' cited defaults through the registry (docs/07 §9.2, §11.8, #401). The expected
+//! defaults are the figures of docs/rules/uk.md §21.3 and the sample ages of §22.7, from the cited publications (R21).
+
+use retirecraft_core::model::assumptions::AssumptionSource;
+use retirecraft_ops::{OpError, Session, call, sample};
+use serde_json::{Value, json};
+
+/// The figures year the UK defaults belong to (uk.md §21.6, §22.7).
+const UK_YEAR: i32 = 2026;
+
+fn describe(pack: &str, birth_years: &[i32]) -> Value {
+    call(&Session::without_store(), "describe_pack", json!({"pack": pack, "birth_years": birth_years})).unwrap()
+}
+
+fn cited(id: &str, value: f64) -> Value {
+    json!({"value": value, "source": {"id": id, "figures_year": UK_YEAR}})
+}
+
+/// `entry` without its source's title, which is the pack's wording, not a figure.
+fn untitled(entry: &Value) -> Value {
+    let mut out = entry.clone();
+    if let Some(source) = out["source"].as_object_mut() {
+        source.remove("title");
+    }
+    out
+}
+
+#[test]
+fn describe_pack_uk_gives_the_cited_defaults_and_nothing_else() {
+    let d = describe("uk", &[]);
+    assert_eq!(d["currency"], "GBP");
+    assert!(d["regions"].as_array().is_some_and(|r| !r.is_empty()), "the UK pack has regions");
+    let defaults = &d["defaults"];
+    // uk.md §21.3: inflation 2.0% [S150]; the moderate tier's return 5% [S143].
+    assert_eq!(untitled(&defaults["inflation"]), cited("S150", 0.02));
+    assert_eq!(untitled(&defaults["returns"]["moderate"]), cited("S143", 0.05));
+    assert!(defaults["inflation"]["source"]["title"].as_str().is_some_and(|t| !t.is_empty()));
+    // Every other tier's return, all volatility and the correlation have no default (§21.5).
+    assert_eq!(defaults["returns"].as_object().map(|m| m.len()), Some(1));
+    assert_eq!(defaults["volatility"], json!({}));
+    assert!(defaults.get("correlation").is_none());
+    // A cited return grows the deterministic line at the rate as entered (§21.6 decision 4).
+    assert_eq!(defaults["deterministic_rate"], "Arithmetic");
+}
+
+#[test]
+fn the_life_expectancy_default_matches_the_rules_table_and_stops_at_its_ages() {
+    // uk.md §22.7: 86 at 55, 86 at 60, 87 at 65, 87 at 70 and 88 at 75, for the 2026 figures year.
+    let table = [(55, 86), (60, 86), (65, 87), (70, 87), (75, 88)];
+    // Outside 18 to 100 there is no default (§22.7).
+    let outside = [17, 101];
+    let births: Vec<i32> = table.iter().map(|(age, _)| UK_YEAR - age).chain(outside.map(|age| UK_YEAR - age)).collect();
+    let d = describe("uk", &births);
+    let rows = d["life_expectancy"].as_array().unwrap();
+    assert_eq!(rows.len(), births.len());
+    for ((age, expected), row) in table.iter().zip(rows) {
+        assert_eq!(row["birth_year"], UK_YEAR - age);
+        assert_eq!(row["default"]["age"], *expected, "aged {age} in {UK_YEAR}");
+        assert_eq!(row["default"]["source"]["id"], "S154");
+        assert_eq!(row["default"]["source"]["figures_year"], UK_YEAR);
+    }
+    for (age, row) in outside.iter().zip(&rows[table.len()..]) {
+        assert!(row["default"].is_null(), "aged {age} in {UK_YEAR}: {row}");
+    }
+}
+
+#[test]
+fn the_us_and_test_packs_give_no_defaults() {
+    for pack in ["us", "flat"] {
+        let d = describe(pack, &[UK_YEAR - 65]);
+        assert_eq!(d["defaults"], json!({"returns": {}, "volatility": {}}), "{pack}");
+        assert!(d["life_expectancy"][0]["default"].is_null(), "{pack}");
+        assert!(d["currency"].as_str().is_some_and(|c| c.len() == 3), "{pack}");
+    }
+}
+
+#[test]
+fn an_unknown_pack_is_refused() {
+    let error = call(&Session::without_store(), "describe_pack", json!({"pack": "nowhere"})).unwrap_err();
+    assert_eq!(error.code(), "unknown_pack");
+}
+
+/// The England sample, held, and its first scenario as JSON.
+fn uk_session() -> (Session, Value) {
+    let h = sample::household_of(sample::UK_ENGLAND_COUPLE).unwrap();
+    let scenario = serde_json::to_value(&h.scenarios[0]).unwrap();
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    (session, scenario)
+}
+
+fn scenario_count(session: &Session) -> usize {
+    let got = call(session, "get_household", json!({"household": sample::UK_ENGLAND_COUPLE})).unwrap();
+    got["household"]["scenarios"].as_array().unwrap().len()
+}
+
+/// `scenario` as a new scenario `id` whose inflation is `inflation` with the source `source`.
+fn create(session: &Session, scenario: &Value, id: &str, inflation: f64, source: Value) -> Result<Value, OpError> {
+    let mut s = scenario.clone();
+    s["id"] = json!(id);
+    s["assumptions"]["inflation"] = json!(inflation);
+    s["assumptions"]["sources"]["inflation"] = source;
+    call(session, "create_scenario", json!({"household": sample::UK_ENGLAND_COUPLE, "scenario": s}))
+}
+
+fn cite(pack: &str, source: &str, year: i32) -> Value {
+    json!({"Cited": {"pack": pack, "source": source, "figures_year": year}})
+}
+
+#[test]
+fn a_cited_source_is_accepted_only_as_the_pack_s_own_default() {
+    let (session, scenario) = uk_session();
+    let before = scenario_count(&session);
+    let forged = [
+        ("another value", 0.03, cite("uk", "S150", UK_YEAR)),
+        ("another source", 0.02, cite("uk", "S143", UK_YEAR)),
+        ("another figures year", 0.02, cite("uk", "S150", UK_YEAR - 1)),
+        ("another pack", 0.02, cite("us", "S150", UK_YEAR)),
+    ];
+    for (what, value, source) in forged {
+        let error = create(&session, &scenario, "forged", value, source).unwrap_err();
+        assert_eq!(error.code(), "invalid_plan", "{what}");
+        assert!(
+            error
+                .issues()
+                .iter()
+                .any(|i| i.code == "assumption_source_mismatch" && i.path.ends_with("sources.inflation")),
+            "{what}: {:?}",
+            error.issues()
+        );
+        assert_eq!(scenario_count(&session), before, "{what}: nothing is written");
+    }
+    create(&session, &scenario, "cited", 0.02, cite("uk", "S150", UK_YEAR)).unwrap();
+    // A value a form works out from typed text may differ from the default in its last bits.
+    create(&session, &scenario, "typed", 2.0 * 0.01 + 1e-15, cite("uk", "S150", UK_YEAR)).unwrap();
+    assert_eq!(scenario_count(&session), before + 2);
+}
+
+#[test]
+fn an_unchanged_value_at_the_default_keeps_its_own_source() {
+    let mut h = sample::household_of(sample::UK_ENGLAND_COUPLE).unwrap();
+    let a = &mut h.scenarios[0].assumptions;
+    a.inflation = Some(0.02);
+    a.sources.inflation = AssumptionSource::Entered;
+    let scenario = h.scenarios[0].id.clone();
+    let session = Session::without_store();
+    session.hold(h).unwrap();
+    let read = || {
+        let got = call(&session, "get_household", json!({"household": sample::UK_ENGLAND_COUPLE})).unwrap();
+        got["household"]["scenarios"][0]["assumptions"].clone()
+    };
+    let mut a = read();
+    a["returns"]["moderate"] = json!(0.06);
+    call(
+        &session,
+        "set_assumptions",
+        json!({"household": sample::UK_ENGLAND_COUPLE, "scenario": scenario, "assumptions": a}),
+    )
+    .unwrap();
+    // Only the return changed, so inflation is still the user's own figure, though it equals the default.
+    assert_eq!(read()["sources"]["inflation"], json!("Entered"));
+}
+
+#[test]
+fn typing_the_default_back_restores_its_citation() {
+    let (session, _) = uk_session();
+    let read = || {
+        let got = call(&session, "get_household", json!({"household": sample::UK_ENGLAND_COUPLE})).unwrap();
+        got["household"]["scenarios"][0]["assumptions"].clone()
+    };
+    let set = |assumptions: &Value| {
+        let id = read_id(&session);
+        call(
+            &session,
+            "set_assumptions",
+            json!({"household": sample::UK_ENGLAND_COUPLE, "scenario": id, "assumptions": assumptions}),
+        )
+        .unwrap();
+    };
+    let mut a = read();
+    // The sample's own figures are not the defaults, so they are the user's.
+    assert_eq!(a["sources"]["inflation"], json!("Entered"));
+    a["inflation"] = json!(0.02);
+    a["returns"]["moderate"] = json!(0.05);
+    a["volatility"]["moderate"] = json!(0.05);
+    set(&a);
+    let after = read();
+    let source = |v: &Value| serde_json::from_value::<AssumptionSource>(v.clone()).unwrap();
+    let cited_as = |id: &str| AssumptionSource::Cited { pack: "uk".into(), source: id.into(), figures_year: UK_YEAR };
+    assert_eq!(source(&after["sources"]["inflation"]), cited_as("S150"));
+    assert_eq!(source(&after["sources"]["returns"]["moderate"]), cited_as("S143"));
+    // 5% is a default for the moderate return, not for its volatility, which has none.
+    assert_eq!(source(&after["sources"]["volatility"]["moderate"]), AssumptionSource::Entered);
+
+    let mut away = after.clone();
+    away["inflation"] = json!(0.03);
+    set(&away);
+    assert_eq!(source(&read()["sources"]["inflation"]), AssumptionSource::Entered);
+    set(&after);
+    assert_eq!(source(&read()["sources"]["inflation"]), cited_as("S150"), "and back again");
+}
+
+fn read_id(session: &Session) -> String {
+    let got = call(session, "get_household", json!({"household": sample::UK_ENGLAND_COUPLE})).unwrap();
+    got["household"]["scenarios"][0]["id"].as_str().unwrap().to_owned()
+}

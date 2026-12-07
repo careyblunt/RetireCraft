@@ -8,6 +8,7 @@
 
 use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
 use super::fields::{Buffers, ChartKind, SeriesChart, series_chart_with, what_if_notice};
+use super::needs::{self, AddForm};
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
 use crate::format::{basis, integer, money, rate};
@@ -46,6 +47,8 @@ struct Drawn {
     inspect: bool,
     run_again: bool,
     picker: Option<Id>,
+    /// The form a button of what the plan still needs asked for.
+    go: Option<AddForm>,
 }
 
 impl CashFlowScreen {
@@ -53,6 +56,15 @@ impl CashFlowScreen {
     /// for: the inspector, or another run.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel, view: View) -> Option<Intent> {
         let ctx = ui.ctx().clone();
+        // A plan with nothing to project shows what it still needs, not a year of zeros (#392, rule 15).
+        let needs = shell.needs();
+        if needs::blocks(&needs) {
+            if let Some(form) = needs::page(ui, &needs, view) {
+                shell.ask_form(form);
+            }
+            return None;
+        }
+        let spending = !needs::no_spending(&needs);
         let run = shell.cash_flow()?;
         if run.running() {
             ctx.request_repaint_after(PROGRESS_REPAINT);
@@ -60,9 +72,12 @@ impl CashFlowScreen {
         let buffers = &mut self.buffers;
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn { run_again: run_status(ui, run), ..Drawn::default() };
+            if !needs.is_empty() {
+                drawn.go = needs::show(ui, &needs, view);
+            }
             match view {
                 View::TaxYear => inspector(ui, run, &mut drawn),
-                _ => cash_flow(ui, run, buffers, &mut drawn),
+                _ => cash_flow(ui, run, buffers, spending, &mut drawn),
             }
             if let Some(landed) = run.landed() {
                 figures_and_disclaimer(ui, &landed.output.figures, &landed.output.disclaimer);
@@ -70,6 +85,10 @@ impl CashFlowScreen {
             drawn
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        if let Some(form) = drawn.go {
+            shell.ask_form(form);
+            return None;
+        }
         // The chart and the picker offer only the years of the run shown, so the year is one it has.
         if let Some(index) = drawn.select {
             run.select(index);
@@ -174,7 +193,8 @@ pub fn run_status(ui: &mut Ui, run: &CashFlowRun) -> bool {
 }
 
 /// The Cash flow screen: money in and out by tax year, as stacked bars or a table, and the way into the inspector.
-fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, drawn: &mut Drawn) {
+/// `spending`: whether the plan has spending, against which shortfalls are measured.
+fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, spending: bool, drawn: &mut Drawn) {
     let Some(model) = run.model() else { return };
     let labels: Vec<String> = model.years.iter().map(|y| y.label.clone()).collect();
     let series: Vec<(String, Vec<f64>)> = model.series.iter().map(|s| (s.name.clone(), s.values.clone())).collect();
@@ -204,7 +224,11 @@ fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, drawn: &mut 
             ))
             .show(ui);
         inspect |= button.clicks > 0;
-        shortfalls(ui, &model);
+        if spending {
+            shortfalls(ui, &model);
+        } else {
+            needs::needs_spending(ui);
+        }
     });
     drawn.select = Some(pick.clicked.unwrap_or(pick.index));
     if pick.clicked.is_some() || inspect {

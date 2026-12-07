@@ -75,7 +75,8 @@ fn a_newer_schema_version_is_refused_and_the_file_is_left_alone() {
     saved(&store, &h, None);
     let path = file_of(&store, &h.id);
     let text = fs::read_to_string(&path).unwrap_or_default();
-    let newer = text.replace("schema_version: 1", "schema_version: 99");
+    let newer =
+        text.replace(&format!("schema_version: {}", retirecraft_store::CURRENT_SCHEMA_VERSION), "schema_version: 99");
     assert_ne!(text, newer);
     fs::write(&path, &newer).unwrap_or_else(|e| panic!("{e}"));
 

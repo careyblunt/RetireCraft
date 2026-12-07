@@ -25,7 +25,7 @@ use serde_json::json;
 use crate::figures::FiguresTimeline;
 use crate::issue::Issue;
 use crate::juris::Jurisdiction;
-use crate::model::assumptions::StrategyRates;
+use crate::model::assumptions::{RunKind, StrategyRates};
 use crate::model::event::Effect;
 use crate::model::plan::Plan;
 use crate::model::price_level::PriceLevel;
@@ -271,7 +271,13 @@ pub(crate) fn attach(run: &mut PreparedRun) {
     }
     // The scenario's deterministic projection, run without the rule and without any stress test's
     // scripted returns, so a stress is a departure from the plan on every path (§7.5, §7.9).
-    let a = &run.plan.assumptions;
+    // A caller refuses a run whose assumptions are not entered before it prepares it (§11.8); one that does not still
+    // gets no rule, and is told so, rather than a rule measured against made-up rates.
+    // The reference path needs what a back-test with a rule needs: each used tier's return, and at `Median` its spread;
+    // its prices are the run's own.
+    let Ok(a) = run.plan.assumptions.resolve(&run.plan.tiers_used(), RunKind::Backtest) else {
+        return skip(run, "spending_rule_invalid", "assumption_not_entered");
+    };
     let rates = deterministic_rates(&a.returns, &a.volatility, a.deterministic_rate);
     let deterministic = run_path(run, &FixedReturns::new(rates), 0);
     let opening: f64 = run.accounts.iter().map(|a| a.balance).sum();

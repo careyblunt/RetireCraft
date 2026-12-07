@@ -1895,23 +1895,29 @@ fn each_screen_is_named_by_a_level_one_heading_that_heads_its_content() {
     let views = Destination::ALL.into_iter().flat_map(|d| d.views().iter().copied());
     for view in views {
         let (window, _shell) = window(view);
-        let headings = crate::outline::headings_in_order(&window);
-        let titled: Vec<usize> = headings
-            .iter()
-            .enumerate()
-            .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
-            .map(|(at, _)| at)
-            .collect();
-        assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
-        // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
-        let after = &headings[titled[0]..];
-        assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
-        assert!(heads_the_content(&window, view), "{view:?}: the content region starts with its heading");
+        named_by_its_heading(&window, view);
     }
     // Start, with nothing open, is named too.
     set_lang(craft::i18n::Lang::EN);
     let (window, _shell) = window_of(ShellModel::new(Session::without_store));
     assert!(heads_the_content(&window, View::Start), "Start: the content region starts with its heading");
+}
+
+/// Checks that `view` in `window` is named by one level-1 heading, that every heading after it sits below it, and that
+/// the heading heads the content region.
+pub fn named_by_its_heading(window: &Fixture, view: View) {
+    let headings = crate::outline::headings_in_order(window);
+    let titled: Vec<usize> = headings
+        .iter()
+        .enumerate()
+        .filter(|(_, (name, level))| name == view.title() && *level == Some(1))
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(titled.len(), 1, "{view:?}: one level-1 heading names it: {headings:?}");
+    // Every heading after it sits below it. (Whether a folded section skips a level is #356.)
+    let after = titled.first().and_then(|at| headings.get(*at..)).unwrap_or_default();
+    assert!(after.iter().skip(1).all(|(_, level)| level.is_some_and(|l| l > 1)), "{view:?}: {headings:?}");
+    assert!(heads_the_content(window, view), "{view:?}: the content region starts with its heading");
 }
 
 /// Whether the content region, the group named by `view`'s title, has as its first child the level-1 heading named so.
@@ -1949,6 +1955,179 @@ fn the_open_rail_row_has_small_corners_that_its_tone_and_band_share_in_both_size
                 "{density:?} {mode:?}: corners of {round} are rounded but well short of a pill's {pill}"
             );
         }
+    }
+}
+
+// The rail's rows at 13 pt in rows about 32 px high, as FigCraft has them (#397, craft-libs CL-24).
+
+/// Each rail row as painted in `mode` and the `density` size set, with Income open and the window's accent from
+/// [`SEED`]: its name, its rect, and the text painted in it; with what the window painted, and its tokens.
+type PaintedRow = (String, Rect, Vec<craft::egui::epaint::TextShape>);
+fn painted_rail(mode: Mode, density: Size) -> (Vec<PaintedRow>, Vec<Shape>, UiTokens) {
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Income));
+    let root = RootEnv::new().mode(mode).density(density).accent(Some(SEED));
+    let (rows, shapes, tokens) = seen_rail(model, root, vec2(1280.0, 720.0));
+    (rows.into_iter().map(|row| (row.name, row.rect, row.texts)).collect(), shapes, tokens)
+}
+
+/// A rail row as painted and as AccessKit reports it.
+struct SeenRow {
+    name: String,
+    rect: Rect,
+    /// The text painted in the row.
+    texts: Vec<craft::egui::epaint::TextShape>,
+    disabled: bool,
+}
+
+/// The rail's rows showing `model` under `root` in a window of `size`, with the window's accent from [`SEED`]; with
+/// what the window painted, and its tokens.
+fn seen_rail(model: ShellModel, root: RootEnv, size: craft::egui::Vec2) -> (Vec<SeenRow>, Vec<Shape>, UiTokens) {
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(size).root(root);
+    window.root_value(AccentSeed(Some(SEED)));
+    window.idle(4);
+    let shapes = window.frame_shapes();
+    let tree = window.tree();
+    let rows = rail_nodes(&window)
+        .into_iter()
+        .filter(|(_, key)| tree.role_of(*key) == Some(Role::BUTTON))
+        .filter_map(|(name, key)| {
+            let rect = tree.bounds_of(key)?;
+            let texts = shapes
+                .iter()
+                .filter_map(|shape| match shape {
+                    Shape::Text(text) if rect.contains(text.visual_bounding_rect().center()) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            Some(SeenRow { name, rect, texts, disabled: tree.is_disabled_key(key) })
+        })
+        .collect();
+    (rows, shapes, (*Env::of_root(window.ctx()).tokens).clone())
+}
+
+#[test]
+fn rail_rows_name_their_screens_at_the_title_size_in_regular_weight_in_32_px_rows() {
+    for density in [Size::Compact, Size::Comfortable] {
+        for mode in [Mode::Light, Mode::Dark] {
+            let (rows, shapes, tokens) = painted_rail(mode, density);
+            let at = format!("{density:?} {mode:?}");
+            let names: Vec<_> = rows.iter().map(|(name, ..)| name.as_str()).collect();
+            for wanted in [tr("Households"), Destination::Income.title(), Destination::Preferences.title()] {
+                assert!(names.contains(&wanted), "{at}: the rail shows {wanted}: {names:?}");
+            }
+            let type_size = &tokens.typography;
+            for (name, rect, texts) in &rows {
+                // A row stands 32 px high in the compact set (`size.bar.tab_large`), not the side menu's padded 40 px.
+                assert!(
+                    (rect.height() - tokens.size.bar.tab_large).abs() < 0.5,
+                    "{at}: {name} is {} high, a large bar tab is {}",
+                    rect.height(),
+                    tokens.size.bar.tab_large
+                );
+                let Some(label) = texts.iter().find(|text| text.galley.text() == name.as_str()) else {
+                    panic!("{at}: {name} is painted in its row: {texts:?}");
+                };
+                let font = label.galley.job.sections.first().map(|section| section.format.font_id.clone());
+                let Some(font) = font else { panic!("{at}: {name} has a font") };
+                // The title's size, a step above body text, in the regular face rather than the title's semibold.
+                assert_eq!(font.size, type_size.title.size, "{at}: {name} is set at the title's size");
+                assert!(font.size > type_size.body.size, "{at}: {name} is larger than body text");
+                assert!(
+                    font.size < type_size.body_large.size,
+                    "{at}: {name} is smaller than the side menu's large body"
+                );
+                assert_eq!(font.family, craft::egui::FontFamily::Proportional, "{at}: {name} is in the regular face");
+                // The name, and the chord after it, fit inside the row's padding: the rail is wide enough for them.
+                let inner = rect.shrink2(vec2(tokens.space.pad.roomy, 0.0)).expand(0.5);
+                for text in texts {
+                    let painted = text.visual_bounding_rect();
+                    assert!(
+                        inner.min.x <= painted.min.x && painted.max.x <= inner.max.x,
+                        "{at}: {:?} fits in {name}'s row",
+                        text.galley.text()
+                    );
+                }
+            }
+            let preferences = rows.iter().find(|(name, ..)| name == Destination::Preferences.title());
+            assert!(
+                preferences.is_some_and(|(_, _, texts)| texts.len() >= 2),
+                "{at}: Preferences shows its chord after its name"
+            );
+            // The open row's name reads on its plate: the tone of the accent under the band.
+            let open = rows.iter().find(|(name, ..)| name == Destination::Income.title());
+            let Some((_, rect, texts)) = open else { panic!("{at}: Income's row") };
+            let (plate, _) = plate_of(&shapes, *rect, tokens.color.surface.chrome);
+            let ink = texts
+                .iter()
+                .find(|text| text.galley.text() == Destination::Income.title())
+                .and_then(|text| text.galley.job.sections.first().map(|section| rgba(section.format.color)));
+            let Some(ink) = ink else { panic!("{at}: Income's name has a colour") };
+            let ratio = contrast_ratio(ink, plate);
+            assert!(ratio >= 4.5, "{at}: Income's name is {ratio:.2}:1 on its plate {}", plate.to_hex());
+        }
+    }
+}
+
+#[test]
+fn the_rail_widens_for_names_and_a_chord_the_side_menu_width_cannot_hold() {
+    // At the largest text size the names and Preferences' chord need more than the side menu's least width: the rail
+    // widens to hold each whole, with the chord after Preferences.
+    let mut root = RootEnv::new().density(Size::Compact).accent(Some(SEED));
+    root.text_size = craft::theme::TextSize::Large;
+    let mut model = with_sample();
+    model.apply(Intent::Show(View::Income));
+    let (rows, _, tokens) = seen_rail(model, root, vec2(1280.0, 720.0));
+    let least = craft::ui::contract::LeastWidth::SideMenu.points(&tokens);
+    assert!(rows.iter().any(|row| row.rect.width() > least), "the rail is wider than the side menu's least width");
+    for row in &rows {
+        let inner = row.rect.shrink2(vec2(tokens.space.pad.roomy, 0.0)).expand(0.5);
+        assert!(
+            row.texts.iter().any(|text| text.galley.text() == row.name && !text.galley.elided),
+            "{}: its whole name is painted, not cut: {:?}",
+            row.name,
+            row.texts.iter().map(|text| text.galley.text().to_owned()).collect::<Vec<_>>()
+        );
+        for text in &row.texts {
+            let painted = text.visual_bounding_rect();
+            assert!(
+                inner.min.x <= painted.min.x && painted.max.x <= inner.max.x,
+                "{:?} fits in {}'s row",
+                text.galley.text(),
+                row.name
+            );
+        }
+    }
+    let preferences = rows.iter().find(|row| row.name == Destination::Preferences.title());
+    assert!(preferences.is_some_and(|row| row.texts.len() >= 2), "Preferences keeps its chord");
+}
+
+#[test]
+fn without_a_household_the_rail_dims_the_destinations_it_disables_but_not_households() {
+    set_lang(craft::i18n::Lang::EN);
+    for mode in [Mode::Light, Mode::Dark] {
+        let model = ShellModel::new(Session::without_store);
+        let (rows, _, tokens) = seen_rail(model, RootEnv::new().mode(mode).accent(Some(SEED)), vec2(1280.0, 720.0));
+        let rail = tokens.color.surface.chrome;
+        let [r, g, b, _] = rail.0;
+        // How far a row's name stands out from the rail, as painted over it.
+        let reads = |name: &str| {
+            let row = rows.iter().find(|row| row.name == name)?;
+            let text = row.texts.iter().find(|text| text.galley.text() == name)?;
+            let colour = text.galley.job.sections.first()?.format.color;
+            Some((contrast_ratio(rgba(blend(colour, Color32::from_rgb(r, g, b))), rail), row.disabled))
+        };
+        let households = reads(tr("Households"));
+        let income = reads(Destination::Income.title());
+        assert_eq!(households.map(|(_, disabled)| disabled), Some(false), "{mode:?}: Households works");
+        assert_eq!(income.map(|(_, disabled)| disabled), Some(true), "{mode:?}: Income is disabled");
+        assert!(
+            households.zip(income).is_some_and(|((on, _), (off, _))| off < on),
+            "{mode:?}: Income's name {income:?} is fainter than Households' {households:?}"
+        );
     }
 }
 

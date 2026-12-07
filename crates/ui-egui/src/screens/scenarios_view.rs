@@ -4,14 +4,15 @@
 //! what the user does into [`ScenariosIntent`]s, which it hands to the model once the pass has drawn. It changes nothing
 //! itself.
 
-use super::compare::{CompareRun, Landed};
+use super::compare::{CompareRun, Landed, RESULTS, result_name};
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
     Buffers, deletion_question, field_key, form, reading_notices, required_text_field, text_field_at, what_if_notice,
 };
+use super::needs::{self, AddForm, Need};
 use super::scenarios::{
     Comparison, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent, ScenariosModel,
-    points_text,
+    points_text, result_text,
 };
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -21,7 +22,7 @@ use crate::outline::{self, SUBSECTION_LEVEL};
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::ShellModel;
+use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
@@ -76,7 +77,12 @@ struct Drawn {
     clone_field: Option<Id>,
     move_field: Option<Id>,
     add_move: Option<Id>,
+    /// The form a button of what the plan still needs asked for.
+    go: Option<AddForm>,
 }
+
+/// The key results of spending or measured against it: with no spending they mean nothing yet, and are left out (#392).
+const SPENDING_MEASURED: [&str; 4] = ["lifetime_spending", "shortfall_total", "success_rate", "cut_share"];
 
 /// The key prefix of the clone form's field.
 const CLONE: &str = "+1";
@@ -122,6 +128,9 @@ impl ScenariosScreen {
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
+        }
+        if let Some(form) = drawn.go {
+            shell.ask_form(form);
         }
         for intent in drawn.intents {
             if let ScenariosIntent::OpenClone(id) | ScenariosIntent::AskDelete(id) = &intent {
@@ -302,13 +311,18 @@ impl ScenariosScreen {
         }
         let currency = self.model.currency().to_owned();
         let mut share = sliders.spending.clamp(SPENDING_FROM, SPENDING_TO);
-        let spending_text = trf(
-            "{share} of the saved spending: {amount} a year in plan-start money",
-            &[
-                ("share", &percent(sliders.spending)),
-                ("amount", &money(&currency, sliders.saved_spending * sliders.spending, Style::NoMinor)),
-            ],
-        );
+        // A plan with no expenses yet has no amount to scale: £0 a year would read as a level it was set to (#392).
+        let spending_text = if sliders.saved_spending > 0.0 {
+            trf(
+                "{share} of the saved spending: {amount} a year in plan-start money",
+                &[
+                    ("share", &percent(sliders.spending)),
+                    ("amount", &money(&currency, sliders.saved_spending * sliders.spending, Style::NoMinor)),
+                ],
+            )
+        } else {
+            trf("{share} of the saved spending: the plan has no expenses yet", &[("share", &percent(sliders.spending))])
+        };
         let shown = Field::new(tr("Spending level")).show(ui, |ui, _| {
             Slider::new(Bind::bound(&mut share), SPENDING_FROM..=SPENDING_TO)
                 .step(0.05)
@@ -398,13 +412,63 @@ impl ScenariosScreen {
         if let Some(replayed) = &landed.what_if {
             what_if_notice(ui, replayed);
         }
-        self.landed_comparison(ui, landed);
+        out.go = self.landed_comparison(ui, landed);
     }
 
     /// A comparison that landed: its key results and the scenarios' assumptions and decisions, both as the run read the
     /// household, so the two tables are of the same moment.
-    fn landed_comparison(&self, ui: &mut Ui, landed: &Landed) {
-        let comparison = self.model.comparison(landed);
+    ///
+    /// What the scenarios still need, together, as the run read the household (#392, rule 15): with nothing to project,
+    /// it is said in place of the key results; otherwise above them, and with no spending the results measured against
+    /// spending are left out. The form a button of it asked for.
+    fn landed_comparison(&self, ui: &mut Ui, landed: &Landed) -> Option<AddForm> {
+        let mut comparison = self.model.comparison(landed);
+        // Each scenario's own needs, in the order of the columns: a scenario is judged on what it has, not its siblings.
+        let scenarios = &landed.result.scenarios;
+        let needs: Vec<Vec<Need>> =
+            scenarios.iter().map(|row| needs::of(&landed.household, &row.scenario.id)).collect();
+        if !needs.is_empty() && needs.iter().all(|n| needs::blocks(n)) {
+            outline::heading(ui, trf("Key results, {basis}", &[("basis", basis(comparison.real))]));
+            return needs.first().and_then(|n| needs::show(ui, n, View::Scenarios));
+        }
+        let mut form = None;
+        for (row, need) in scenarios.iter().zip(&needs).filter(|(_, n)| !n.is_empty()) {
+            let title = trf("What {scenario} still needs", &[("scenario", &row.scenario.name)]);
+            form = form.or(needs::notice(ui, &title, need, View::Scenarios, needs::blocks(need)));
+        }
+        // A scenario with nothing to project has no results, and what is measured against spending means nothing for
+        // one with no spending: their cells say so, and a difference from a first scenario left blank is no difference.
+        let blocked: Vec<bool> = needs.iter().map(|n| needs::blocks(n)).collect();
+        let unmeasured: Vec<bool> = needs.iter().map(|n| needs::no_spending(n)).collect();
+        for line in &mut comparison.results {
+            let Some(key) = RESULTS.iter().copied().find(|key| result_name(key) == line.label) else { continue };
+            let measured = SPENDING_MEASURED.contains(&key);
+            let blank: Vec<Option<&str>> = (0..line.cells.len())
+                .map(|at| {
+                    if blocked.get(at).copied().unwrap_or(false) {
+                        Some(tr("no result: nothing to project yet"))
+                    } else if measured && unmeasured.get(at).copied().unwrap_or(false) {
+                        Some(tr("not measured: no spending yet"))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let first_blank = blank.first().is_some_and(Option::is_some);
+            for (at, cell) in line.cells.iter_mut().enumerate() {
+                if let Some(words) = blank.get(at).copied().flatten() {
+                    *cell = words.to_owned();
+                    if let Some(value) = line.values.get_mut(at) {
+                        *value = None;
+                    }
+                } else if first_blank && let Some(Some(value)) = line.values.get(at) {
+                    *cell = result_text(key, *value, &comparison.currency);
+                }
+            }
+            if first_blank || blank.iter().skip(1).all(Option::is_some) {
+                line.differs = false;
+            }
+        }
         let first = comparison.columns.first().cloned().unwrap_or_default();
         Text::new(trf(
             "Each scenario is set beside {first}, the current scenario. A difference says how much more or less it is; it does not say which to choose.",
@@ -441,6 +505,7 @@ impl ScenariosScreen {
             crate::sentences::show(ui, warning);
         }
         figures_and_disclaimer(ui, &landed.result.figures, &landed.result.disclaimer);
+        form
     }
 
     /// The current scenario's moves between regions, as a dated list, with the form for a new one.

@@ -400,9 +400,13 @@ fn a_file_from_a_newer_version_is_never_promised_a_restore_but_can_be_deleted() 
     let (dir, session) = folder();
     let id = with_two_snapshots(&session);
     let text = std::fs::read_to_string(household_path(&dir, &id)).unwrap();
-    let newer = text.replacen(
-        "schema_version: 1
+    let current = format!(
+        "schema_version: {}
 ",
+        retirecraft_store::CURRENT_SCHEMA_VERSION
+    );
+    let newer = text.replacen(
+        &current,
         "schema_version: 999
 ",
         1,

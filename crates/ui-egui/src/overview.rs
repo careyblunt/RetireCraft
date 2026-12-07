@@ -16,7 +16,7 @@ use crate::outline;
 use crate::panel::Panel;
 use crate::screens::data::{
     Allocation, Assumptions, Birth, Correlation, DeterministicRate, HouseholdData, HouseholdResult, PersonRow, Shape,
-    TargetData, TargetsResult,
+    Source, TargetData, TargetsResult,
 };
 use crate::sentences::{self, Context, Raised, Said, said};
 use crate::shell::results::{Month, OpWarning, read};
@@ -432,7 +432,8 @@ fn assumptions(output: &Output, facts: Option<&Facts>) -> Vec<(String, String)> 
     let Some(facts) = facts else { return lines };
     let Some(scenario) = facts.household.scenarios.iter().find(|s| s.id == facts.scenario) else { return lines };
     let a = &scenario.assumptions;
-    lines.push((tr("Inflation").to_owned(), trf("{rate} a year", &[("rate", &rate(a.inflation))])));
+    let inflation = a.inflation.map(|r| trf("{rate} a year", &[("rate", &rate(r))]));
+    lines.push((tr("Inflation").to_owned(), sourced(inflation, &a.sources.inflation)));
     let mut used: Vec<Allocation> = Vec::new();
     for account in &facts.household.accounts {
         if !used.contains(&account.allocation) {
@@ -452,35 +453,76 @@ fn assumptions(output: &Output, facts: Option<&Facts>) -> Vec<(String, String)> 
         DeterministicRate::Arithmetic => tr("the simple (arithmetic) average return"),
     };
     lines.push((tr("The single path grows at").to_owned(), rate_kind.to_owned()));
-    let correlation = match &a.correlation {
+    let correlation = a.correlation.as_ref().map(|c| match c {
         Correlation::Uniform(c) => decimal(*c, 2),
         Correlation::Matrix(_) => tr("a value for each pair, from the household's file").to_owned(),
-    };
-    lines.push((tr("Correlation between allocations").to_owned(), correlation));
+    });
+    lines.push((tr("Correlation between allocations").to_owned(), sourced(correlation, &a.sources.correlation)));
     lines
 }
 
-/// The card's line for an allocation (docs/07 §7.5): its name, and its returns under `a`; a fixed rate has no spread.
+/// The card's line for an allocation (docs/07 §7.5): its name, and its returns under `a`, each with where it came from
+/// or "not entered" (§11.8); a fixed rate has no spread.
 fn allocation_line(allocation: Allocation, a: &Assumptions) -> (String, String) {
-    let tier = |name: &str, mean: f64, spread: f64| {
+    let tier = |name: &str, mean: Option<f64>, spread: Option<f64>, sources: (&Source, &Source)| {
+        let mean = part(mean.map(|m| trf("{rate} a year", &[("rate", &rate(m))])), sources.0);
+        let spread = part(spread.map(rate), sources.1);
         (
             trf("{allocation} returns", &[("allocation", name)]),
-            trf(
-                "{mean} a year on average, with a yearly spread of {spread}",
-                &[("mean", &rate(mean)), ("spread", &rate(spread))],
-            ),
+            trf("mean {mean}; yearly spread {spread}", &[("mean", &mean), ("spread", &spread)]),
         )
     };
-    let (r, v) = (&a.returns, &a.volatility);
+    let (r, v, rs, vs) = (&a.returns, &a.volatility, &a.sources.returns, &a.sources.volatility);
     match allocation {
-        Allocation::VeryAggressive => tier(tr("Very aggressive"), r.very_aggressive, v.very_aggressive),
-        Allocation::Aggressive => tier(tr("Aggressive"), r.aggressive, v.aggressive),
-        Allocation::Moderate => tier(tr("Moderate"), r.moderate, v.moderate),
-        Allocation::Conservative => tier(tr("Conservative"), r.conservative, v.conservative),
-        Allocation::VeryConservative => tier(tr("Very conservative"), r.very_conservative, v.very_conservative),
+        Allocation::VeryAggressive => tier(
+            tr("Very aggressive"),
+            r.very_aggressive,
+            v.very_aggressive,
+            (&rs.very_aggressive, &vs.very_aggressive),
+        ),
+        Allocation::Aggressive => tier(tr("Aggressive"), r.aggressive, v.aggressive, (&rs.aggressive, &vs.aggressive)),
+        Allocation::Moderate => tier(tr("Moderate"), r.moderate, v.moderate, (&rs.moderate, &vs.moderate)),
+        Allocation::Conservative => {
+            tier(tr("Conservative"), r.conservative, v.conservative, (&rs.conservative, &vs.conservative))
+        }
+        Allocation::VeryConservative => tier(
+            tr("Very conservative"),
+            r.very_conservative,
+            v.very_conservative,
+            (&rs.very_conservative, &vs.very_conservative),
+        ),
         Allocation::FixedRate(fixed) => {
             (tr("Fixed rate").to_owned(), trf("{rate} a year, with no spread", &[("rate", &rate(fixed))]))
         }
+    }
+}
+
+/// Where an assumption's figure came from, in words (§11.8).
+fn source_words(source: &Source) -> String {
+    match source {
+        Source::Cited { source, figures_year, .. } => trf(
+            "cited: source {source}, figures for {year}",
+            &[("source", source), ("year", &figures_year.to_string())],
+        ),
+        Source::Entered => tr("your own figure").to_owned(),
+        Source::NotEntered => tr("not entered").to_owned(),
+    }
+}
+
+/// A whole line's value with where it came from, or "Not entered".
+fn sourced(value: Option<String>, source: &Source) -> String {
+    with_source(value, source, tr("Not entered"))
+}
+
+/// A part of a line with where it came from, or "not entered" within the sentence.
+fn part(value: Option<String>, source: &Source) -> String {
+    with_source(value, source, tr("not entered"))
+}
+
+fn with_source(value: Option<String>, source: &Source, none: &str) -> String {
+    match value {
+        Some(value) => trf("{value} ({source})", &[("value", &value), ("source", &source_words(source))]),
+        None => none.to_owned(),
     }
 }
 
@@ -647,8 +689,9 @@ fn fan_table(heading: &str, output: &Output, fan: &Fan<'_>) -> TableData {
 }
 
 /// The net-worth fan: its heading, the chart or its table, the key, the toggle, and the year slider that steps along
-/// the tax years and speaks each one (§11.4, C9).
-pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut bool) {
+/// the tax years and speaks each one (§11.4, C9). `spending`: whether the plan has spending; without it, the line that
+/// says whether it is paid in full is left out (#392).
+pub fn show_fan(ui: &mut Ui, output: &Output, spending: bool, selected: &mut f64, as_table: &mut bool) {
     let labels: Vec<String> = output.periods.iter().map(|p| p.label.clone()).collect();
     if labels.is_empty() {
         Text::new(tr("The projection has no tax years.")).show(ui);
@@ -671,7 +714,7 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
         fan = fan.bands(&bands).median(&median);
     }
     let heading = trf("Net worth, {basis}", &[("basis", basis(output.real))]);
-    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &heading, &fan, &bands, selected, as_table));
+    Panel::new(heading.clone()).show(ui, |ui| fan_body(ui, output, &fan, &bands, spending, selected, as_table));
 }
 
 /// What the fan's panel holds under its title: the chart or its table, the key, the toggle, the year slider and the
@@ -679,12 +722,13 @@ pub fn show_fan(ui: &mut Ui, output: &Output, selected: &mut f64, as_table: &mut
 fn fan_body(
     ui: &mut Ui,
     output: &Output,
-    heading: &str,
     fan: &Fan<'_>,
     bands: &[Band],
+    spending: bool,
     selected: &mut f64,
     as_table: &mut bool,
 ) {
+    let heading = &trf("Net worth, {basis}", &[("basis", basis(output.real))]);
     let last = output.periods.len().saturating_sub(1);
     let index = (selected.round().max(0.0) as usize).min(last);
     if *as_table {
@@ -723,7 +767,7 @@ fn fan_body(
         Slider::new(Bind::bound(selected), 0.0..=top).step(1.0).value_text(current.clone()).show(ui);
     });
     Text::new(current).show(ui);
-    if output.summary.first_shortfall.is_none() {
+    if spending && output.summary.first_shortfall.is_none() {
         Text::new(tr("On the single path at the scenario's assumptions, spending is paid in full in every tax year."))
             .show(ui);
     }

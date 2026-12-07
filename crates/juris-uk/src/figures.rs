@@ -10,8 +10,8 @@
 use std::collections::BTreeMap;
 
 use retirecraft_core::{
-    Citation, Date, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures, FiguresSource,
-    Issue, LaterYears, PackData, ScheduledChange, Warning,
+    Citation, Date, DefaultAssumptions, FigureIndexing, FigureInfo, FigureOverrides, FigureUnit, FigureValue, Figures,
+    FiguresSource, Issue, LaterYears, LifeExpectancyDefault, PackData, ScheduledChange, Warning,
 };
 use serde_json::{Map, Value, json};
 
@@ -724,5 +724,14 @@ impl FiguresSource for UkFigures {
             Some(f) => f.indexing.info(label, unit),
             None => FigureInfo { label: label.to_owned(), unit, indexing: FigureIndexing::Held, editable: false },
         })
+    }
+    /// uk.md §21's cited defaults ([`crate::defaults`]).
+    fn default_assumptions(&self, figures_year: i32) -> DefaultAssumptions {
+        crate::defaults::default_assumptions(figures_year)
+    }
+
+    /// uk.md §22's life expectancy default ([`crate::defaults`]).
+    fn life_expectancy(&self, figures_year: i32, birth_year: i32) -> Option<LifeExpectancyDefault> {
+        crate::defaults::life_expectancy(figures_year, birth_year)
     }
 }

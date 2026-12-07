@@ -9,7 +9,7 @@
 //! the period's start. None of them ranks, recommends or names a best scenario or level (R17, §15.1).
 
 use retirecraft_core::historical::{self, BacktestResult, CohortStatus, HistoricalYear, History};
-use retirecraft_core::model::assumptions::StrategyRates;
+use retirecraft_core::model::assumptions::{Resolved, RunKind, StrategyRates};
 use retirecraft_core::model::household::Household;
 use retirecraft_core::monte_carlo::{
     MonteCarloDiagnostics, MonteCarloResult, RunError, Spread, monte_carlo as run_monte_carlo,
@@ -28,8 +28,9 @@ use crate::edit::parse;
 use crate::error::OpError;
 use crate::project::{
     DEFAULT_PATHS, DEFAULT_SEED, FiguresOut, MAX_PATHS, MAX_SEED, Method, RunControl, disclaimer, figures_out, round,
+    run_kind,
 };
-use crate::queries::{Figs, Prepared, prepare_in};
+use crate::queries::{Figs, Need, Prepared, prepare_in};
 use crate::session::Session;
 use crate::warning::{OpWarning, Words, with_warnings};
 
@@ -51,6 +52,8 @@ const NOT_ADVICE: &str = "These are projections of your own assumptions, not adv
 
 /// One run, prepared from a snapshot of the household.
 struct Ctx<'a> {
+    /// The assumptions the run uses, every one it needs entered.
+    assumptions: Resolved,
     figs: &'a Figs,
     prepared: Prepared,
     display_real: bool,
@@ -72,10 +75,14 @@ impl Snapshot {
         Ok(Snapshot { household, figs })
     }
 
-    fn ctx(&self, scenario: &str) -> Result<Ctx<'_>, OpError> {
-        let prepared = prepare_in(&self.household, scenario, &self.figs)?;
+    /// The run of `scenario`, refused with `assumption_not_entered` unless every assumption a run of `kind` needs is
+    /// entered (§11.8).
+    fn ctx(&self, scenario: &str, kind: RunKind) -> Result<Ctx<'_>, OpError> {
+        let prepared = prepare_in(&self.household, scenario, &self.figs, Need::Run(kind))?;
+        let assumptions = prepared.run.plan().resolve_assumptions(kind)?;
         let chosen = self.household.scenarios.iter().find(|s| s.id == scenario);
         Ok(Ctx {
+            assumptions,
             figs: &self.figs,
             digits: i32::from(prepared.currency.minor_digits()),
             prepared,
@@ -106,7 +113,7 @@ impl Ctx<'_> {
 
     /// The deterministic projection: the scenario's rate every year (§7.5).
     fn deterministic(&self) -> Projection {
-        let a = &self.run().plan().assumptions;
+        let a = &self.assumptions;
         simulate(
             self.run(),
             &FixedReturns::new(deterministic_rates(&a.returns, &a.volatility, a.deterministic_rate)),
@@ -115,7 +122,7 @@ impl Ctx<'_> {
     }
 
     fn stochastic(&self, seed: u64) -> Result<StochasticReturns, OpError> {
-        let a = &self.run().plan().assumptions;
+        let a = &self.assumptions;
         StochasticReturns::new(&a.returns, &a.volatility, a.shape, &a.correlation, seed)
             .map_err(|issue| OpError::Invalid(vec![issue]))
     }
@@ -233,7 +240,7 @@ pub fn explain_year(session: &Session, args: Value, control: Option<&RunControl>
     let ExplainArgs { household, scenario, tax_year, real } = parse(args)?;
     cancelled_before(control)?;
     let snapshot = Snapshot::take(session, &household)?;
-    let ctx = snapshot.ctx(&scenario)?;
+    let ctx = snapshot.ctx(&scenario, RunKind::Projection)?;
     let projection = ctx.deterministic();
     let p = period_of(&projection, tax_year)?;
     cancelled_before(control)?;
@@ -370,7 +377,7 @@ pub fn explain_purchases(session: &Session, args: Value, control: Option<&RunCon
             .map(|s| s.id.clone())
             .ok_or_else(|| crate::scenarios::no_scenario(&snapshot.household, ""))?,
     };
-    let ctx = snapshot.ctx(&scenario)?;
+    let ctx = snapshot.ctx(&scenario, RunKind::Projection)?;
     let projection = ctx.deterministic();
     cancelled_before(control)?;
     let digits = ctx.digits;
@@ -511,7 +518,7 @@ pub fn monte_carlo(session: &Session, args: Value, control: Option<&RunControl>)
     let MonteCarloArgs { household, scenario, real, paths, seed } = parse(args)?;
     check_paths_and_seed(paths, seed)?;
     let snapshot = Snapshot::take(session, &household)?;
-    let ctx = snapshot.ctx(&scenario)?;
+    let ctx = snapshot.ctx(&scenario, RunKind::MonteCarlo)?;
     let seed = seed.unwrap_or(DEFAULT_SEED);
     let returns = ctx.stochastic(seed)?;
     let result = run_monte_carlo(ctx.run(), &returns, paths.unwrap_or(DEFAULT_PATHS), control)
@@ -615,7 +622,7 @@ pub fn backtest(session: &Session, args: Value, control: Option<&RunControl>) ->
     let history = History::new(history.source, history.years)
         .map_err(|issue| OpError::BadArgs(format!("`history.{}`: {}", issue.path, issue.message)))?;
     let snapshot = Snapshot::take(session, &household)?;
-    let ctx = snapshot.ctx(&scenario)?;
+    let ctx = snapshot.ctx(&scenario, RunKind::Backtest)?;
     let result = historical::backtest(ctx.run().plan(), ctx.pack(), &ctx.figs.figures, &history, stock_share, control)
         .map_err(run_error)?;
     let out = json!({
@@ -627,7 +634,9 @@ pub fn backtest(session: &Session, args: Value, control: Option<&RunControl>) ->
         "figures": ctx.figures_out(),
         "disclaimer": disclaimer(),
     });
-    Ok(with_warnings(out, ctx.warnings()))
+    let mut warnings = ctx.warnings();
+    warnings.extend(ctx.prepared.notes());
+    Ok(with_warnings(out, warnings))
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -695,7 +704,7 @@ pub fn compare(session: &Session, args: Value, control: Option<&RunControl>) -> 
     let mut currency = String::new();
     for (index, id) in scenarios.iter().enumerate() {
         cancelled_before(control)?;
-        let ctx = snapshot.ctx(id)?;
+        let ctx = snapshot.ctx(id, run_kind(method))?;
         currency = ctx.prepared.currency.code().to_owned();
         let m = Money { real: real_used, digits: ctx.digits };
         let projection = ctx.deterministic();
@@ -866,7 +875,7 @@ pub fn sustainable_spending(session: &Session, args: Value, control: Option<&Run
         check_share("band", *share, false)?;
     }
     let snapshot = Snapshot::take(session, &household)?;
-    let ctx = snapshot.ctx(&scenario)?;
+    let ctx = snapshot.ctx(&scenario, RunKind::MonteCarlo)?;
     let seed = seed.unwrap_or(DEFAULT_SEED);
     let defaults = SustainableConfig::default();
     let config = SustainableConfig {

@@ -22,7 +22,7 @@ fn two_scenarios() -> Session {
     let mut other = h.scenarios[0].clone();
     other.id = "other".to_owned();
     other.name = "Other".to_owned();
-    other.assumptions.inflation += 0.02;
+    other.assumptions.inflation = other.assumptions.inflation.map(|i| i + 0.02);
     h.scenarios.push(other);
     let session = Session::without_store();
     session.hold(h).unwrap();

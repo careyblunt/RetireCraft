@@ -3,6 +3,10 @@
 #[cfg(test)]
 mod analysis;
 #[cfg(test)]
+mod assumptions;
+#[cfg(test)]
+mod describe;
+#[cfg(test)]
 mod figures;
 #[cfg(test)]
 mod households;

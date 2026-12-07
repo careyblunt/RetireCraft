@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::debt::Repayment;
 use crate::issue::Issue;
 use crate::model::account::{Account, AccountPolicy, AllocationRef, ContributionRule, Role};
-use crate::model::assumptions::{Correlation, StrategyRates};
+use crate::model::assumptions::{Assumption, AssumptionSource, Assumptions, Correlation, Tier, TierRates};
 use crate::model::drawdown::{DrawdownPolicy, PhaseRule, PhaseStart, StackSource};
 use crate::model::event::{Effect, Event, EventEnd, EventOverride, Overpayment};
 use crate::model::household::{Household, Scenario};
@@ -133,20 +133,15 @@ impl Out {
         }
     }
 
-    fn tiers(&mut self, path: &str, rates: &StrategyRates, volatility: bool) {
-        let StrategyRates { very_aggressive, aggressive, moderate, conservative, very_conservative } = rates;
-        for (name, v) in [
-            ("very_aggressive", very_aggressive),
-            ("aggressive", aggressive),
-            ("moderate", moderate),
-            ("conservative", conservative),
-            ("very_conservative", very_conservative),
-        ] {
-            let at = format!("{path}.{name}");
+    /// Each tier's rate that is entered; one not entered is checked by [`sources`].
+    fn tiers(&mut self, path: &str, rates: &TierRates, volatility: bool) {
+        for tier in Tier::ALL {
+            let Some(v) = *rates.get(tier) else { continue };
+            let at = format!("{path}.{}", tier.name());
             if volatility {
-                self.fraction(&at, *v);
+                self.fraction(&at, v);
             } else {
-                self.rate(&at, *v);
+                self.rate(&at, v);
             }
         }
     }
@@ -750,7 +745,10 @@ fn scenario_into(out: &mut Out, h: &Household, ids: &Ids, s: &Scenario, base: &s
 
 fn assumptions(out: &mut Out, scope: &Scope<'_>, path: &str, s: &Scenario) {
     let a = &s.assumptions;
-    out.rate(&format!("{path}.inflation"), a.inflation);
+    sources(out, path, a);
+    if let Some(inflation) = a.inflation {
+        out.rate(&format!("{path}.inflation"), inflation);
+    }
     out.tiers(&format!("{path}.returns"), &a.returns, false);
     out.tiers(&format!("{path}.volatility"), &a.volatility, true);
     out.fraction(&format!("{path}.survivor_expense_factor"), a.survivor_expense_factor);
@@ -760,8 +758,9 @@ fn assumptions(out: &mut Out, scope: &Scope<'_>, path: &str, s: &Scenario) {
         }
     };
     match &a.correlation {
-        Correlation::Uniform(v) => correlation(out, &format!("{path}.correlation"), *v),
-        Correlation::Matrix(rows) => {
+        None => {}
+        Some(Correlation::Uniform(v)) => correlation(out, &format!("{path}.correlation"), *v),
+        Some(Correlation::Matrix(rows)) => {
             if rows.len() != 5 || rows.iter().any(|r| r.len() != 5) {
                 out.out_of_range(&format!("{path}.correlation"), "The matrix must be 5 by 5, one row for each tier.");
             }
@@ -785,6 +784,32 @@ fn assumptions(out: &mut Out, scope: &Scope<'_>, path: &str, s: &Scenario) {
                 "Leftover income can only be reinvested in a cash or taxable account.".to_string(),
             ),
             None => out.unknown(&at, "account", id),
+        }
+    }
+}
+
+/// Each source agrees with its value (§11.8): `NotEntered` exactly where there is no value, and a citation names a pack
+/// and a source.
+fn sources(out: &mut Out, path: &str, a: &Assumptions) {
+    for assumption in Assumption::all() {
+        let at = format!("{path}.sources.{}", assumption.path());
+        match (a.is_entered(assumption), a.source(assumption)) {
+            (true, AssumptionSource::NotEntered) => out.add(
+                "assumption_source_mismatch",
+                &at,
+                "The assumption has a value, so its source can't be \"not entered\".".to_owned(),
+            ),
+            (false, AssumptionSource::Entered | AssumptionSource::Cited { .. }) => out.add(
+                "assumption_source_mismatch",
+                &at,
+                "The assumption is not entered, so its source must be \"not entered\".".to_owned(),
+            ),
+            (true, AssumptionSource::Cited { pack, source, .. })
+                if pack.trim().is_empty() || source.trim().is_empty() =>
+            {
+                out.add("assumption_source_mismatch", &at, "A cited source names its pack and its source.".to_owned())
+            }
+            _ => {}
         }
     }
 }
@@ -857,7 +882,7 @@ fn stress(out: &mut Out, scope: &Scope<'_>, path: &str, x: &StressSequence) {
     }
     match &x.returns {
         StressReturns::AllTiers(r) => out.rate(&format!("{path}.returns"), *r),
-        StressReturns::PerTier(rates) => out.tiers(&format!("{path}.returns"), rates, false),
+        StressReturns::PerTier(rates) => out.tiers(&format!("{path}.returns"), &TierRates::from(*rates), false),
     }
     if let Some(i) = x.inflation {
         out.rate(&format!("{path}.inflation"), i);
