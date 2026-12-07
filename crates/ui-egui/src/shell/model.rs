@@ -32,6 +32,9 @@ use retirecraft_ops::{OpError, Session, analysis, edit, figures, history, househ
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod manage;
+pub use manage::{Asking, DeletePreview, Manage, ManageAnswer, Managing};
+
 /// `get_household`, read for the household's name and pack only (#164).
 #[derive(Deserialize)]
 struct PackOf {
@@ -104,6 +107,11 @@ pub enum Intent {
     CancelRun,
     /// Run the Cash flow screen's projection and tax years again: after a run was cancelled or failed.
     RerunCashFlow,
+    /// Ask about renaming, duplicating or deleting a household of Start's list, by its id (§11.8, #390): a delete
+    /// first previews through `delete_household`.
+    Manage(Manage, String),
+    /// Answer the question [`Intent::Manage`] asked.
+    AnswerManage(ManageAnswer),
 }
 
 /// What kind of toast a message is.
@@ -373,6 +381,10 @@ pub struct ShellModel {
     households: Result<Households, NotListed>,
     /// What Start says in place of the list when the window has no data folder on purpose (screenshot mode).
     unread: Option<String>,
+    /// Start's question about renaming, duplicating or deleting a household, while it waits (#390).
+    managing: Option<Managing>,
+    /// Counts Start's questions, so each opens afresh.
+    asked: u64,
 }
 
 /// The key the warnings of a household's latest applied edit are kept under: one for every edit operation, so each edit's
@@ -475,6 +487,8 @@ impl ShellModel {
             spending_settings: SpendingSettings::default(),
             households: Ok(Households { households: Vec::new(), warnings: Vec::new() }),
             unread: None,
+            managing: None,
+            asked: 0,
         };
         model.list_households();
         model
@@ -772,11 +786,28 @@ impl ShellModel {
         retirecraft_ops::call(&self.session, history::SESSION_STATUS, Value::Null).and_then(read::<SessionStatus>)
     }
 
-    /// Whether the open household has changes that are not saved, its figures' included, as `session_status` reports
-    /// them. A sample household is never saved, so its own changes never count, but a figures change made while it is
-    /// open does. A status that does not read (a bug) counts as unsaved, so nothing is dropped without asking.
+    /// Whether the session has changes that are not saved, as `session_status` reports them: the open household's, its
+    /// figures', and those of a household renamed on Start that is not open (#390). A sample household is never saved,
+    /// so its own changes never count, but a figures change made while it is open does. With a household open, a status
+    /// that does not read (a bug) counts as unsaved, so nothing is dropped without asking.
     pub fn unsaved(&self) -> bool {
-        self.open.is_some() && self.session_status().map_or(true, |status| status.dirty())
+        self.session_status().map_or(self.open.is_some(), |status| status.dirty())
+    }
+
+    /// Whether the open household itself, or a figures year, has changes that are not saved: what the status bar says
+    /// of it.
+    fn open_unsaved(&self) -> bool {
+        let Some(open) = &self.open else { return false };
+        self.session_status()
+            .map_or(true, |status| status.dirty.households.contains(&open.id) || !status.dirty.figures.is_empty())
+    }
+
+    /// The names of the households with unsaved changes, for the unsaved-changes question: the open household's name
+    /// when only figures are unsaved.
+    fn unsaved_names(&self) -> String {
+        let dirty = self.session_status().map(|status| status.dirty.households).unwrap_or_default();
+        let names: Vec<String> = dirty.iter().map(|id| self.stored_name(id).unwrap_or_else(|| id.clone())).collect();
+        if names.is_empty() { self.household_name().unwrap_or_default().to_owned() } else { names.join(", ") }
     }
 
     /// Whether there is a change to undo, and one to redo: in the what-if mode, a held edit.
@@ -1329,7 +1360,7 @@ impl ShellModel {
         let Some(open) = &self.open else { return Status { hint, ..Status::default() } };
         let place = if open.sample {
             tr("a sample, held in memory and never saved")
-        } else if self.unsaved() {
+        } else if self.open_unsaved() {
             tr("in the data folder, with unsaved changes")
         } else {
             tr("saved in the data folder")
@@ -1612,6 +1643,8 @@ impl ShellModel {
                 }
             }
             Intent::RerunCashFlow => self.rerun_cash_flow(),
+            Intent::Manage(what, household) => self.ask_manage(what, &household),
+            Intent::AnswerManage(answer) => self.answer_manage(answer),
         }
         // Start's list is read when Start shows, and again after anything done while it shows: a save, an undo, an
         // open that was refused. Files changed outside the app are seen the next time Start is shown.
@@ -1639,7 +1672,7 @@ impl ShellModel {
             if self.load(&source).is_none() {
                 return;
             }
-            let name = self.household_name().unwrap_or_default().to_owned();
+            let name = self.unsaved_names();
             self.pending = Some(PendingOpen { source, name });
         } else {
             self.open_now(source);
@@ -1727,6 +1760,23 @@ impl ShellModel {
     /// unsaved changes, nor its undo journal. The household must read before the open one is closed.
     fn open_now(&mut self, source: Source) {
         let Some((session, id, sample, list)) = self.load(&source) else { return };
+        self.forget_open();
+        self.session = session;
+        self.generation += 1;
+        self.scenario = list.scenarios.first().map(|s| s.id.clone());
+        self.open =
+            Some(Open { id: id.clone(), name: id, sample, scenarios: list.scenarios, figures: None, balances: None });
+        self.refresh();
+        if self.view == View::Start {
+            self.view = View::Overview;
+        }
+        let name = self.household_name().unwrap_or_default().to_owned();
+        self.announcements.push(trf("Opened {household}.", &[("household", &name)]));
+    }
+
+    /// Stops the runs of the household that was open and forgets everything the shell kept of it: its results, its
+    /// warnings, the what-if mode's edits (said, as they were never saved) and the panel.
+    fn forget_open(&mut self) {
         if let Some(old) = &mut self.cached {
             old.screen.cancel();
         }
@@ -1745,7 +1795,6 @@ impl ShellModel {
         if let Some(old) = &mut self.purchases {
             old.run.cancel();
         }
-        self.session = session;
         self.cached = None;
         self.uncertainty = None;
         self.cash_flow = None;
@@ -1762,16 +1811,6 @@ impl ShellModel {
             // The edits it held were never saved, and belong to the household that closed.
             self.announcements.push(tr("What-if mode is off. Its edits were discarded.").to_owned());
         }
-        self.generation += 1;
-        self.scenario = list.scenarios.first().map(|s| s.id.clone());
-        self.open =
-            Some(Open { id: id.clone(), name: id, sample, scenarios: list.scenarios, figures: None, balances: None });
-        self.refresh();
-        if self.view == View::Start {
-            self.view = View::Overview;
-        }
-        let name = self.household_name().unwrap_or_default().to_owned();
-        self.announcements.push(trf("Opened {household}.", &[("household", &name)]));
     }
 
     fn select_scenario(&mut self, id: &str) {
@@ -1805,7 +1844,8 @@ impl ShellModel {
     /// figures year changed (#238). Never the what-if mode's edits, which are not in it. What fails is named in an
     /// error toast and stays unsaved; the rest is written.
     fn save_now(&mut self) {
-        if self.household().is_none() {
+        // With no household open, a household renamed on Start may still be unsaved (#390).
+        if self.household().is_none() && !self.unsaved() {
             return;
         }
         // `save` with no household saves every household and figures year the session holds unsaved. A sample

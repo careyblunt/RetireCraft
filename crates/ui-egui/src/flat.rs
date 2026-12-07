@@ -40,6 +40,8 @@ pub const REMOVE: IconId = IconId::new("trash");
 pub const CLOSE: IconId = IconId::new("close");
 /// Makes a copy.
 pub const COPY: IconId = IconId::new("copy");
+/// Renames.
+pub const RENAME: IconId = IconId::new("pencil");
 /// Runs again, or checks again.
 pub const AGAIN: IconId = IconId::new("refresh");
 /// Goes back to the built-in value.
