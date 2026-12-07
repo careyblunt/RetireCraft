@@ -76,7 +76,8 @@ const TOP: &str = "top";
 /// The key of the warnings panel's slot.
 const PANEL: &str = "warnings";
 
-/// Start's actions on a household's row, in the order they stand, each with its trailing part and its icon (#390).
+/// Start's actions on a household's row, in the order the keyboard walks them, each with its trailing part and its icon
+/// (#390). craft-ui draws trailing parts from the end edge, so the screen shows them reversed (CL-26).
 const MANAGE: [(Manage, TrailingPart, IconId); 3] = [
     (Manage::Rename, TrailingPart::new(1), flat::RENAME),
     (Manage::Duplicate, TrailingPart::new(2), flat::COPY),
@@ -817,6 +818,8 @@ impl Shell {
         let focus_list = std::mem::take(&mut self.keep.focus_list);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut drawn = Drawn::default();
+            // Whether the list is drawn to take the focus a delete left; with no row left, the first sample takes it.
+            let mut listed_rows = false;
             for note in &notes {
                 Notice::new(Tone::Warn, note.clone()).show(ui);
             }
@@ -868,6 +871,7 @@ impl Shell {
                             line
                         });
                     drawn.first = Some(list.response.id);
+                    listed_rows = true;
                     if focus_list {
                         focus::request(ui.ctx(), FocusTarget::Id(list.response.id));
                     }
@@ -906,6 +910,10 @@ impl Shell {
                 .show(ui);
             let sample = flat::icon_button(tr("Open the sample household"), flat::OPEN_HOUSEHOLD).show(ui);
             drawn.first = drawn.first.or(Some(sample.response.id));
+            // The last household was deleted, and its action with it: the next stop on Start takes the focus (rule 21).
+            if focus_list && !listed_rows {
+                focus::request(ui.ctx(), FocusTarget::Id(sample.response.id));
+            }
             if sample.clicks > 0 {
                 drawn.intents.push(Intent::Open(Source::Sample));
             }

@@ -313,3 +313,56 @@ fn the_keyboard_reaches_rename_from_the_row_and_the_name_typed_is_taken() -> Got
     assert_eq!(row(model, "first").map(|r| r.name), Some("Keyed household".to_owned()));
     Ok(())
 }
+
+/// The name of the node that has the focus.
+fn focused_name(window: &Fixture) -> String {
+    let tree = window.tree();
+    tree.name_of(tree.focused_key()).unwrap_or_default().to_owned()
+}
+
+#[test]
+fn deleting_the_last_household_gives_the_focus_to_the_next_stop_on_start() -> Got<()> {
+    let (dir, mut model) = data_folder()?;
+    // Leave one household: the others go first, without the window.
+    for id in ["second", "broken"] {
+        model.apply(Intent::Manage(Manage::Delete, id.to_owned()));
+        model.apply(Intent::AnswerManage(ManageAnswer::Delete { discard_unsaved: false }));
+    }
+    model.apply(Intent::Show(View::Start));
+    assert_eq!(rows(&model).len(), 1, "one household is left");
+    let (mut window, shell) = window_of(model);
+    let delete = window.by_label(&manage_label(Manage::Delete, "First household")).ok_or("the row's Delete")?;
+    window.click(&delete).idle(4);
+    let proceed = window.by_label("Delete").ok_or("the question's Delete")?;
+    window.click(&proceed).idle(4);
+    assert!(shell.borrow().model.managing().is_none() && trashed(dir.path(), "first") == 1, "it was deleted");
+    assert!(rows(&shell.borrow().model).is_empty(), "the list is empty");
+    assert_eq!(focused_name(&window), "Open the sample household", "the focus is not lost with the row");
+    Ok(())
+}
+
+#[test]
+fn with_no_household_open_save_writes_a_rename_made_on_start() -> Got<()> {
+    let (dir, mut model) = data_folder()?;
+    rename(&mut model, "first", "Renamed household");
+    let (mut window, shell) = window_of(model);
+    let save = window.by_label("Save changes").ok_or("Save is offered with no household open")?;
+    window.click(&save).idle(4);
+    let written = std::fs::read_to_string(dir.path().join("households").join("first.yaml"))?;
+    assert!(written.contains("Renamed household"), "the click saved the new name");
+    assert!(!shell.borrow().model.unsaved(), "nothing is left unsaved");
+    Ok(())
+}
+
+#[test]
+fn the_delete_question_of_an_unsaved_household_says_the_changes_are_lost_and_its_button_deletes() -> Got<()> {
+    let (dir, mut model) = data_folder()?;
+    rename(&mut model, "first", "Renamed household");
+    let (mut window, _shell) = window_of(model);
+    let delete = window.by_label(&manage_label(Manage::Delete, "Renamed household")).ok_or("the row's Delete")?;
+    window.click(&delete).idle(4);
+    let proceed = window.by_label("Delete and lose the changes").ok_or("the button says the changes are lost")?;
+    window.click(&proceed).idle(4);
+    assert!(!on_disk(dir.path(), "first") && trashed(dir.path(), "first") == 1, "the household is in the trash");
+    Ok(())
+}
