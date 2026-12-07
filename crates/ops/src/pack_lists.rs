@@ -16,7 +16,7 @@ use crate::edit::parse;
 use crate::error::OpError;
 use crate::packs::pack;
 use crate::project::RunControl;
-use crate::queries::{Figs, prepare_in};
+use crate::queries::{Figs, Need, prepare_in};
 use crate::session::Session;
 use crate::warning::{WarningTextOut, WarningTextsOut, texts};
 
@@ -73,9 +73,10 @@ fn listed(session: &Session, args: Value) -> Result<Listed, OpError> {
                 )));
             }
             let figs = Figs::load(session, &h.jurisdiction.pack)?;
-            let prepared = prepare_in(&h, scenario, &figs)?;
+            let prepared = prepare_in(&h, scenario, &figs, Need::Dates)?;
             let plan = prepared.run.plan();
-            let prices = PriceLevel::Constant(plan.assumptions.inflation);
+            // The lists hold ids and labels, which no price changes, so inflation not entered is no refusal (§11.8).
+            let prices = PriceLevel::Constant(plan.assumptions.inflation.unwrap_or(0.0));
             let rules = figs.jurisdiction.prepare(plan, &figs.figures, &prices).map_err(OpError::Invalid)?;
             Ok(Listed::Plan(figs.jurisdiction, rules.targets().to_vec(), rules.conversions().to_vec()))
         }

@@ -5,6 +5,7 @@
 
 use super::events_view::EventsScreen;
 use super::fields::reading_notices;
+use super::needs::AddForm;
 use super::timeline::{MarkKind, Placed, TimelineModel, axis_time};
 use crate::chart::{TableData, TableOptions, table, table_toggle};
 use crate::flat;
@@ -46,9 +47,17 @@ fn year_text(time: f64) -> String {
     if time.fract() == 0.0 { format!("{time:.0}") } else { decimal(time, 1) }
 }
 
+/// What the timeline asked for: an event in the editor, or the editor's new event form.
+enum Go {
+    /// The event of this id.
+    Event(String),
+    /// The editor's new event form.
+    Editor,
+}
+
 impl TimelineScreen {
     /// Shows the timeline over the shell's household. `true` when an event was opened in the event editor, which the
-    /// shell then shows.
+    /// shell then shows; "Add an event" asks the shell for the editor's new event form itself.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> bool {
         self.model.refresh(shell);
         // A timeline with nothing dated has no control.
@@ -57,7 +66,12 @@ impl TimelineScreen {
             Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| self.page(ui));
         // The body may run twice in a pass: what the real run asked for is what counts.
         match shown.settle(|_, open| open.take()).flatten() {
-            Some(id) => self.events.model.open(shell, &id),
+            Some(Go::Event(id)) => self.events.model.open(shell, &id),
+            Some(Go::Editor) => {
+                // The editor opens on its new shared event form, as its own "Add a shared event" does.
+                shell.ask_form(AddForm::Event);
+                false
+            }
             None => false,
         }
     }
@@ -72,8 +86,8 @@ impl TimelineScreen {
         self.events.show(ui, shell);
     }
 
-    /// The page; the id of the event to open in the editor, when one was asked for.
-    fn page(&mut self, ui: &mut Ui) -> Option<String> {
+    /// The page; the event to open in the editor, or the new event form, when one was asked for.
+    fn page(&mut self, ui: &mut Ui) -> Option<Go> {
         if let Some(reading) = self.model.reading() {
             reading_notices(ui, reading);
         }
@@ -90,7 +104,22 @@ impl TimelineScreen {
             "Timeline of {scenario}, from {start} to {last}, the last month of the plan",
             &[("scenario", &scenario), ("start", &month_text(start)), ("last", &month_text(last))],
         );
-        Panel::new(heading.clone()).show(ui, |ui| self.chart(ui, start, &heading)).flatten()
+        let open = Panel::new(heading.clone()).show(ui, |ui| self.chart(ui, start, &heading)).flatten().map(Go::Event);
+        // A new household has no events: say so, with the way to add one (#392).
+        let events = self.model.entries().iter().any(|placed| matches!(placed.mark.kind, MarkKind::Event(_)));
+        if !events {
+            Text::new(tr("No events yet. A dated change, such as a move, a gift or a sale, is an event."))
+                .shade(Shade::Muted)
+                .show(ui);
+            let add = flat::icon_button(tr("Add an event"), flat::ADD)
+                .description(tr("Opens the event editor on the form for a new shared event."))
+                .show(ui);
+            self.first = self.first.or(Some(add.response.id));
+            if add.clicks > 0 {
+                return Some(Go::Editor);
+            }
+        }
+        open
     }
 
     /// What the timeline's panel holds under its title: the lanes' key, the chart or its table, the readout and the

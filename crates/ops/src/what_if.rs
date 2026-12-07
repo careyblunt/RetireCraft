@@ -41,7 +41,7 @@ pub const DESCRIPTION: &str = "Project one scenario of one household as `project
      changed). `include` adds parts of the edited copy, each absent unless asked for and each as the plain operation \
      gives it on that copy, without its envelope or warnings: `diagnostics` (`monte_carlo`'s `result.diagnostics`; \
      not with `method: deterministic`), `timeline` (`list_timeline`'s `start`, `end`, `entries` and `events`), \
-     `milestones` (`list_milestones`' list), `assumptions` (the scenario's, as `get_household` gives them) and \
+     `milestones` (`list_milestones`' list), `assumptions` (the scenario's, as `get_household` gives them, with each one's source) and \
      `years` (one `explain_year` body per tax year, or per year in `tax_years`; a year's warnings are the run's \
      warnings with its `period` and the run's with none, not the edits'). Can be cancelled. Results are projections of the user's own assumptions, not advice; present \
      them as such and do not recommend products or actions.";

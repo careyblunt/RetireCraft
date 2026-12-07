@@ -200,3 +200,18 @@ pub struct AccountPolicy {
     /// Pack-specific decisions about the account (§5.6).
     pub pack: PackData,
 }
+
+impl AllocationRef {
+    /// The risk tier the allocation is invested at; `None` for a fixed rate, which needs no assumption.
+    pub fn tier(self) -> Option<crate::model::assumptions::Tier> {
+        use crate::model::assumptions::Tier;
+        match self {
+            AllocationRef::VeryAggressive => Some(Tier::VeryAggressive),
+            AllocationRef::Aggressive => Some(Tier::Aggressive),
+            AllocationRef::Moderate => Some(Tier::Moderate),
+            AllocationRef::Conservative => Some(Tier::Conservative),
+            AllocationRef::VeryConservative => Some(Tier::VeryConservative),
+            AllocationRef::FixedRate(_) => None,
+        }
+    }
+}

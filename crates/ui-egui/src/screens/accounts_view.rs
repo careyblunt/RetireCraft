@@ -15,6 +15,7 @@ use super::fields::{
     pack_form, reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
 };
 use super::income_view::{Ctx, Held, boundary_field};
+use super::needs::AddForm;
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{money, month_text};
@@ -233,7 +234,11 @@ impl AccountsScreen {
             self.page(ui, shell, &mut out);
             out
         });
-        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        if pass::real(&ctx) && shell.take_form(AddForm::Account) {
+            drawn.intents.push(AccountsIntent::OpenAdd);
+        }
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to the add button when the item it was on is gone. The form opened last pass: the focus goes to its
         // first field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it for the
@@ -339,10 +344,13 @@ impl AccountsScreen {
             point: tr("Month shown"),
         };
         let total = money(&currency, self.model.total(), Style::NoMinor);
-        // The total is what the chart adds up to: in its panel.
+        // The total is what the chart adds up to: in its panel, once there is something to add up (#392, rule 15).
+        let charted = !labels.is_empty() && !recorded.series.is_empty();
         series_chart_with(ui, "accounts", &chart, &mut self.buffers, |ui, _| {
-            Text::new(trf("All accounts: {amount}, each at its latest recorded balance.", &[("amount", &total)]))
-                .show(ui);
+            if charted {
+                Text::new(trf("All accounts: {amount}, each at its latest recorded balance.", &[("amount", &total)]))
+                    .show(ui);
+            }
         });
     }
 

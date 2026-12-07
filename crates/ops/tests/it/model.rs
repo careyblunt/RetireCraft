@@ -525,7 +525,7 @@ fn every_write_undoes_and_redoes() {
     let session = held(sample::household().unwrap());
     let base = sample::household().unwrap().scenarios.remove(0);
     let mut assumptions = base.assumptions.clone();
-    assumptions.inflation += 0.01;
+    assumptions.inflation = assumptions.inflation.map(|i| i + 0.01);
     let mut liability = rich().liabilities[0].clone();
     liability.owners = vec![("alex".to_owned(), 1.0)];
     liability.secured_on = None;

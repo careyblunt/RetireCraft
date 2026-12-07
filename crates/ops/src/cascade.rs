@@ -43,7 +43,7 @@ use retirecraft_core::spending::{GuardrailMeasure, SpendingRule};
 use serde::Serialize;
 
 use crate::error::OpError;
-use crate::queries::{Figs, Prepared, prepare_in};
+use crate::queries::{Figs, Need, Prepared, prepare_in};
 use crate::scenarios::no_scenario;
 
 /// What is being removed.
@@ -212,7 +212,7 @@ impl<'a> Dates<'a> {
         let mut cache = self.prepared.borrow_mut();
         let made = cache.entry(scenario.to_owned()).or_insert_with(|| match self.figs {
             Err(e) => Err(issues_of(e)),
-            Ok(figs) => prepare_in(&self.household, scenario, figs).map_err(|e| issues_of(&e)),
+            Ok(figs) => prepare_in(&self.household, scenario, figs, Need::Dates).map_err(|e| issues_of(&e)),
         });
         match made {
             Ok(p) => match p.run.timeline().resolve(p.run.plan(), b) {

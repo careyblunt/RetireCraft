@@ -224,6 +224,8 @@ const NOT_TEXT: &[&str] = &[
     "restore",
     "values",
     "no_planned_withdrawal_at_reference",
+    // The reason a spending rule was set aside when an assumption its reference path needs is not entered (#401).
+    "assumption_not_entered",
 ];
 
 /// A string literal and where it stands.

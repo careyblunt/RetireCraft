@@ -9,7 +9,9 @@
 
 use std::collections::BTreeMap;
 
-use retirecraft_core::model::assumptions::{Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates};
+use retirecraft_core::model::assumptions::{
+    AssumptionSources, Assumptions, Correlation, DeterministicRate, ReturnShape, StrategyRates,
+};
 use retirecraft_core::model::dependant::{Dependant, Relationship, dependant_warnings};
 use retirecraft_core::model::drawdown::DrawdownPolicy;
 use retirecraft_core::model::event::{
@@ -67,15 +69,16 @@ fn plan() -> Plan {
         streams: vec![],
         events: vec![],
         assumptions: Assumptions {
-            inflation: 0.02,
-            returns: StrategyRates::default(),
-            volatility: StrategyRates::default(),
+            inflation: Some(0.02),
+            returns: StrategyRates::default().into(),
+            volatility: StrategyRates::default().into(),
             shape: ReturnShape::LogNormal,
             deterministic_rate: DeterministicRate::Median,
-            correlation: Correlation::Uniform(1.0),
+            correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
             survivor_expense_factor: 0.7,
+            sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Proportional,
         moves: vec![],
