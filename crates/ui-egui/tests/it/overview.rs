@@ -320,3 +320,137 @@ fn the_keyboard_opens_each_fold_its_content_shows_and_the_focus_stays_on_its_hea
     }
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
 }
+
+// The Results charts in the accent's purple (#411): their marks hold 3:1 on the surface actually painted behind them.
+
+/// The app's accent seed (#359).
+const SEED: craft::theme::Rgba = craft::theme::Rgba::rgb(0x74, 0x09, 0xB1);
+
+/// Each stroke painted inside `within`: its colour, its bounds and where in the paint order it is.
+fn strokes(
+    shapes: &[craft::egui::Shape],
+    within: &[craft::egui::Rect],
+) -> Vec<(craft::egui::Color32, craft::egui::Rect, usize)> {
+    use craft::egui::Shape;
+    use craft::egui::epaint::ColorMode;
+    let mut out = Vec::new();
+    for (at, shape) in shapes.iter().enumerate() {
+        let colour = match shape {
+            Shape::Path(path) => match path.stroke.color {
+                ColorMode::Solid(c) if path.stroke.width > 0.0 => Some(c),
+                _ => None,
+            },
+            Shape::LineSegment { stroke, .. } if stroke.width > 0.0 => Some(stroke.color),
+            Shape::Rect(rect) if rect.stroke.width > 0.0 => Some(rect.stroke.color),
+            _ => None,
+        };
+        let bounds = shape.visual_bounding_rect();
+        if let Some(c) = colour.filter(|c| c.a() > 0)
+            && within.iter().any(|r| r.expand(4.0).contains_rect(bounds))
+        {
+            out.push((c, bounds, at));
+        }
+    }
+    out
+}
+
+/// The opaque surface painted under `bounds` before paint step `before`: every rect fill that covers it, blended in
+/// paint order over the window's background.
+fn behind(
+    shapes: &[craft::egui::Shape],
+    bounds: craft::egui::Rect,
+    before: usize,
+    base: craft::theme::Rgba,
+) -> craft::theme::Rgba {
+    let mut under = base;
+    for shape in shapes.iter().take(before) {
+        if let craft::egui::Shape::Rect(rect) = shape
+            && rect.fill.a() > 0
+            && rect.rect.contains_rect(bounds)
+        {
+            under = craft::theme::over(craft::theme::Rgba(rect.fill.to_srgba_unmultiplied()), under);
+        }
+    }
+    under
+}
+
+#[test]
+fn the_gauge_and_the_fan_draw_in_the_accent_and_hold_3_to_1_on_the_surface_behind_them_in_light_and_dark()
+-> Result<(), Box<dyn std::error::Error>> {
+    use craft::theme::{Mode, Rgba, contrast_ratio};
+    use craft::ui::runtime::env::{Env, RootEnv};
+    for mode in [Mode::Light, Mode::Dark] {
+        let (_dir, mut model) = crate::accounts::uk_shell()?;
+        model.apply(Intent::Show(View::Overview));
+        let screen = model.projection().ok_or("the Overview makes its results")?;
+        screen.set_paths(QUICK_PATHS);
+        screen.wait();
+        let shell = Rc::new(RefCell::new(Shell::new(model)));
+        let shown = shell.clone();
+        let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+        window
+            .overrides(key_overrides())
+            .window(vec2(1280.0, 3000.0))
+            .root(RootEnv::new().mode(mode).accent(Some(SEED)))
+            .idle(4);
+        let tree = window.tree();
+        let charts: Vec<_> = tree
+            .with_role(Role::Node(AccessRole::Image))
+            .into_iter()
+            .filter(|key| {
+                tree.name_of(*key)
+                    .is_some_and(|n| n.starts_with("Simulated paths that last") || n.starts_with("Net worth"))
+            })
+            .filter_map(|key| tree.bounds_of(key))
+            .collect();
+        assert_eq!(charts.len(), 2, "{mode:?}: the gauge and the fan are shown");
+        let tokens = (*Env::of_root(window.ctx()).tokens).clone();
+        let accent = tokens.color.accent.solid;
+        let shapes = window.frame_shapes();
+        // A colour in the accent's hue, not a grey.
+        let in_hue = |colour: Rgba| {
+            let d = (colour.to_oklch().h - accent.to_oklch().h).rem_euclid(360.0);
+            colour.to_oklch().c > 0.04 && d.min(360.0 - d) < 20.0
+        };
+        let purple: Vec<_> =
+            strokes(&shapes, &charts).into_iter().filter(|(c, _, _)| in_hue(Rgba(c.to_srgba_unmultiplied()))).collect();
+        for chart in &charts {
+            let marks: Vec<_> = purple.iter().filter(|(_, b, _)| chart.expand(4.0).contains_rect(*b)).collect();
+            assert!(!marks.is_empty(), "{mode:?}: the chart at {chart:?} draws its marks in the accent's hue");
+            // The fills the marks lie on: the chart's meshes in the accent's hue, each colour once, in paint order.
+            let mut fills: Vec<Rgba> = Vec::new();
+            for shape in &shapes {
+                if let craft::egui::Shape::Mesh(mesh) = shape
+                    && let Some(vertex) = mesh.vertices.first()
+                    && chart.expand(4.0).contains_rect(shape.visual_bounding_rect())
+                {
+                    let colour = Rgba(vertex.color.to_srgba_unmultiplied());
+                    if vertex.color.a() > 0 && in_hue(colour) && !fills.contains(&colour) {
+                        fills.push(colour);
+                    }
+                }
+            }
+            assert!(!fills.is_empty(), "{mode:?}: the chart at {chart:?} has a tint fill");
+            for (colour, bounds, at) in marks {
+                let mark = Rgba(colour.to_srgba_unmultiplied());
+                // The surface behind the chart, then each fill laid over it in turn, as the nested bands are.
+                let mut under = behind(&shapes, *bounds, *at, tokens.color.surface.background);
+                let mut backdrops = vec![under];
+                for fill in &fills {
+                    under = craft::theme::over(*fill, under);
+                    backdrops.push(under);
+                }
+                for backdrop in backdrops {
+                    let ratio = contrast_ratio(mark, backdrop);
+                    assert!(
+                        ratio >= 3.0,
+                        "{mode:?}: a mark {} is {ratio:.2}:1 on {}",
+                        mark.to_hex(),
+                        backdrop.to_hex()
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}

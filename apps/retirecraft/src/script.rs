@@ -34,6 +34,8 @@ const UNFOLD_LOOKS: usize = 30;
 /// A form a run can open (`RETIRECRAFT_FORM`), by the button a user presses to open it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
+    /// Start: a new household (§11.8).
+    Household,
     /// Accounts: a new account.
     Account,
     /// Home and debts: a new property.
@@ -63,8 +65,9 @@ pub enum Form {
 }
 
 impl Form {
-    /// Every form, in the order the rail lists their screens.
-    pub const ALL: [Form; 13] = [
+    /// Every form: Create on Start, then the rest in the order the rail lists their screens.
+    pub const ALL: [Form; 14] = [
+        Form::Household,
         Form::Account,
         Form::Property,
         Form::Debt,
@@ -83,6 +86,7 @@ impl Form {
     /// The form's key, which `RETIRECRAFT_FORM` takes.
     pub fn key(self) -> &'static str {
         match self {
+            Form::Household => "new-household",
             Form::Account => "new-account",
             Form::Property => "new-property",
             Form::Debt => "new-debt",
@@ -107,6 +111,7 @@ impl Form {
     /// The view the form is on.
     pub fn view(self) -> View {
         match self {
+            Form::Household => View::Start,
             Form::Account => View::Accounts,
             Form::Property | Form::Debt => View::HomeAndDebts,
             Form::Person | Form::Entitlement | Form::Income | Form::Annuity => View::Income,
@@ -120,6 +125,7 @@ impl Form {
     /// The button that opens the form, in the language in use.
     pub fn opener(self) -> &'static str {
         match self {
+            Form::Household => tr("Create a household"),
             Form::Account => tr("Add an account"),
             Form::Property => tr("Add a property"),
             Form::Debt => tr("Add a debt"),
@@ -139,6 +145,7 @@ impl Form {
     /// The button that adds what the form holds, in the language in use: it is drawn only while the form is open.
     pub fn submit(self) -> &'static str {
         match self {
+            Form::Household => tr("Create the household"),
             Form::Account => tr("Add the account"),
             Form::Property => tr("Add the property"),
             Form::Debt => tr("Add the debt"),

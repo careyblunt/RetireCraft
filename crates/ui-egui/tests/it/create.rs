@@ -1,0 +1,484 @@
+//! Start's Create form (docs/07 §11.8, #391): a household and its first plan, made by keyboard through one
+//! `create_household` call, landing on Income; the same file as the operation makes; a refusal that keeps what was
+//! typed; and the cited defaults sent as `Cited` until they are changed.
+
+use crate::accounts::{focused_name, tab_to};
+use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::testing::Fixture;
+use craft::ui::testing::access::violations;
+use retirecraft_ops::{Assumption, Session, call, describe, households, project};
+use retirecraft_store::Store;
+use retirecraft_ui::i18n::set_lang;
+use retirecraft_ui::screens::data::Birth;
+use retirecraft_ui::shell::model::create::{CreateForm, CreateIntent, Relationship, Step};
+use retirecraft_ui::shell::results::Month;
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
+use serde_json::{Value, json};
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+type Got<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// An empty data folder, and a shell over it with no household open, on Start.
+fn empty_folder() -> Got<(tempfile::TempDir, ShellModel)> {
+    set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().to_path_buf();
+    Ok((dir, ShellModel::new(move || Session::new(Store::new(root.clone())))))
+}
+
+/// The shell over `model`, in a window, drawn for a few frames.
+fn window_of(model: ShellModel) -> (Fixture, Rc<RefCell<Shell>>) {
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut fixture = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fixture.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    (fixture, shell)
+}
+
+/// The household `id` as a new session over the data folder at `root` reads it from its file.
+fn stored(root: &Path, id: &str) -> Got<Value> {
+    let session = Session::new(Store::new(root));
+    let got = call(&session, households::GET_HOUSEHOLD, json!({ "household": id }))?;
+    got.get("household").cloned().ok_or_else(|| "the household".into())
+}
+
+/// Tabs to the control named `start`, checking it was reached.
+fn reach(window: &mut Fixture, start: &str) {
+    let reached = tab_to(window, start);
+    assert!(focused_name(window).starts_with(start), "Tab reaches {start}: {reached:?}");
+}
+
+/// Tabs to the field named `start`, types `text` into it and commits it with Enter.
+fn type_into(window: &mut Fixture, start: &str, text: &str) {
+    reach(window, start);
+    window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).idle(2);
+}
+
+/// Presses the button named `start`, reached by Tab.
+fn press(window: &mut Fixture, start: &str) {
+    reach(window, start);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
+/// The UK pack's default life expectancy for a year of birth, as `describe_pack` gives it.
+fn life_default(year: i32) -> Got<u64> {
+    let session = Session::without_store();
+    let found = call(&session, describe::DESCRIBE_PACK, json!({ "pack": "uk", "birth_years": [year] }))?;
+    found
+        .pointer("/life_expectancy/0/default/age")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "a default for the year".into())
+}
+
+#[test]
+fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_and_reopens_the_same() -> Got<()> {
+    let (dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    assert!(focused_name(&window).starts_with("Step 1 of 4"), "the step's heading takes the focus");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    type_into(&mut window, "Household name", "Test household");
+    reach(&mut window, "Region");
+    // The list starts on "Choose a region"; the next entry is England.
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(2);
+    press(&mut window, "Next: People");
+    assert!(focused_name(&window).starts_with("Step 2 of 4"), "moving on puts the focus on the step's heading");
+    type_into(&mut window, "Name, person 1", "Alex");
+    type_into(&mut window, "Date of birth, person 1", "1970-02-01");
+    press(&mut window, "Add a second person");
+    assert!(focused_name(&window).starts_with("Name, person 2"), "the new person's name takes the focus");
+    window.type_text("Sam").key(Key::Enter, Modifiers::NONE).idle(2);
+    type_into(&mut window, "Date of birth, person 2", "1972-06-15");
+    press(&mut window, "Next: Dependants");
+    press(&mut window, "Add a dependant");
+    assert!(focused_name(&window).starts_with("Name, dependant 1"), "the new dependant's name takes the focus");
+    window.type_text("Robin").key(Key::Enter, Modifiers::NONE).idle(2);
+    type_into(&mut window, "Date of birth, dependant 1", "2015-03-10");
+    press(&mut window, "Next: The first plan");
+    assert!(focused_name(&window).starts_with("Step 4 of 4"), "{}", focused_name(&window));
+    type_into(&mut window, "Retirement month, Alex", "2035-02");
+    type_into(&mut window, "Retirement month, Sam", "2037-06");
+    type_into(&mut window, "Spending that continues after the first death", "60");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    press(&mut window, "Create the household");
+    window.idle(4);
+    // The landing screen's heading is asked for the focus and holds it in the test window. It does not yet hold it in
+    // the running app, where the window keeps the focus (CL-27, docs/gaps.d/391-landing-focus.md).
+    assert!(
+        focused_name(&window).starts_with("Income"),
+        "the landing heading is asked for the focus and holds it in the test window: {}",
+        focused_name(&window)
+    );
+
+    let id = shell.borrow().model.household().map(str::to_owned).ok_or("the household is open")?;
+    assert_eq!(shell.borrow().model.view(), View::Income, "it lands on Income");
+    assert!(!shell.borrow().model.unsaved(), "it is saved as it is created");
+    let file = stored(dir.path(), &id)?;
+    assert_eq!(file["name"], "Test household");
+    assert_eq!(file["jurisdiction"], json!({ "pack": "uk", "region": "eng" }));
+    let people: Vec<&str> =
+        file["people"].as_array().ok_or("people")?.iter().filter_map(|p| p["name"].as_str()).collect();
+    assert_eq!(people, ["Alex", "Sam"]);
+    assert_eq!(file["people"][0]["birth"], json!({ "year": 1970, "month": 2, "day": 1 }));
+    assert_eq!(file["dependants"][0]["name"], "Robin");
+    assert_eq!(file["dependants"][0]["relationship"], "Child");
+    let plan = &file["scenarios"][0];
+    let alex = file["people"][0]["id"].as_str().ok_or("an id")?;
+    assert_eq!(plan["people"][alex]["retirement"], json!({ "year": 2035, "month": 2 }));
+    assert_eq!(plan["people"][alex]["life_expectancy_age"].as_u64(), Some(life_default(1970)?), "the default age");
+    assert_eq!(plan["assumptions"]["survivor_expense_factor"].as_f64(), Some(0.6));
+    // The cited defaults were left as they were: each goes with its source.
+    assert!(plan["assumptions"]["sources"]["inflation"].get("Cited").is_some(), "{}", plan["assumptions"]);
+
+    let scenario = plan["id"].as_str().ok_or("a plan")?;
+    let args = json!({ "household": id, "scenario": scenario, "method": "deterministic" });
+    let projected = call(shell.borrow().model.session(), project::NAME, args);
+    assert!(projected.is_ok(), "a projection runs on it: {projected:?}");
+
+    let root = dir.path().to_path_buf();
+    let mut again = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    again.apply(Intent::Open(Source::Stored(id.clone())));
+    assert_eq!(again.household(), Some(id.as_str()), "it opens again");
+    let reread = call(again.session(), households::GET_HOUSEHOLD, json!({ "household": id }))?["household"].clone();
+    assert_eq!(reread, file, "reopened, it holds the same values");
+    Ok(())
+}
+
+#[test]
+fn the_step_heading_holds_the_focus_without_trapping_it() -> Got<()> {
+    let (_dir, model) = empty_folder()?;
+    let (mut window, _shell) = window_of(model);
+    press(&mut window, "Create a household");
+    assert!(focused_name(&window).starts_with("Step 1 of 4"), "{}", focused_name(&window));
+    window.key(Key::Tab, Modifiers::NONE).idle(2);
+    assert!(focused_name(&window).starts_with("Household name"), "Tab goes on: {}", focused_name(&window));
+    window.key(Key::Tab, Modifiers::SHIFT).idle(2);
+    window.key(Key::Tab, Modifiers::SHIFT).idle(2);
+    let back = focused_name(&window);
+    assert!(!back.starts_with("Step 1 of 4") && !back.starts_with("Household name"), "Shift+Tab goes back: {back}");
+    press(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Create a household"), "Cancel gives the focus back");
+    Ok(())
+}
+
+/// A form over `model`'s session filled in as a UK couple with a dependant, every default left as it is.
+fn uk_couple(model: &ShellModel) -> CreateForm {
+    let session = model.session();
+    let mut form = CreateForm::open(session);
+    let birth = |year, month, day| Birth { year, month, day };
+    for intent in [
+        CreateIntent::SetPack("uk".to_owned()),
+        CreateIntent::SetName("Test household".to_owned()),
+        CreateIntent::SetRegion(Some("eng".to_owned())),
+        CreateIntent::SetAsOf(Month { year: 2026, month: 12 }),
+        CreateIntent::SetPersonName(0, "Alex".to_owned()),
+        CreateIntent::SetBirth(0, birth(1970, 2, 1)),
+        CreateIntent::AddPerson,
+        CreateIntent::SetPersonName(1, "Sam".to_owned()),
+        CreateIntent::SetBirth(1, birth(1972, 6, 15)),
+        CreateIntent::AddDependant,
+        CreateIntent::SetDependantName(0, "Robin".to_owned()),
+        CreateIntent::SetDependantBirth(0, birth(2015, 3, 10)),
+        CreateIntent::SetRelationship(0, Relationship::Child),
+        CreateIntent::SetRetirement(0, Month { year: 2035, month: 2 }),
+        CreateIntent::SetRetirement(1, Month { year: 2037, month: 6 }),
+        CreateIntent::SetSurvivor(Some(0.6)),
+    ] {
+        form.apply(session, intent);
+    }
+    form
+}
+
+/// Creates `form`'s household in `model`; its file.
+fn created(form: &mut CreateForm, model: &mut ShellModel, root: &Path) -> Got<Value> {
+    assert!(form.create(model), "created: {:?} {:?}", form.errors(), form.other_problems());
+    let id = model.household().ok_or("the household is open")?.to_owned();
+    stored(root, &id)
+}
+
+#[test]
+fn the_form_and_the_operation_make_the_same_file() -> Got<()> {
+    let (dir, mut model) = empty_folder()?;
+    let mut form = uk_couple(&model);
+    let by_form = created(&mut form, &mut model, dir.path())?;
+
+    // The same household, written as a caller of the operation would, with the pack's defaults cited as given.
+    let (other, model) = empty_folder()?;
+    let session = model.session();
+    let pack = call(session, describe::DESCRIBE_PACK, json!({ "pack": "uk", "birth_years": [1970, 1972] }))?;
+    let age = |i: usize| pack["life_expectancy"][i]["default"]["age"].clone();
+    let cited = |d: &Value| json!({ "Cited": { "pack": "uk", "source": d["source"]["id"], "figures_year": d["source"]["figures_year"] } });
+    let defaults = &pack["defaults"];
+    let tiers = |value: &dyn Fn(Option<&Value>) -> Value, of: &str| -> Value {
+        ["very_aggressive", "aggressive", "moderate", "conservative", "very_conservative"]
+            .iter()
+            .map(|t| ((*t).to_owned(), value(defaults[of].get(*t))))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    let value = |d: Option<&Value>| d.map_or(Value::Null, |d| d["value"].clone());
+    let source = |d: Option<&Value>| d.map_or(json!("NotEntered"), cited);
+    let args = json!({
+        "name": "Test household", "pack": "uk", "region": "eng", "currency": "GBP", "as_of": { "year": 2026, "month": 12 },
+        "people": [
+            { "id": "alex", "name": "Alex", "birth": { "year": 1970, "month": 2, "day": 1 }, "pack": {} },
+            { "id": "sam", "name": "Sam", "birth": { "year": 1972, "month": 6, "day": 15 }, "pack": {} },
+        ],
+        "dependants": [
+            { "id": "robin", "name": "Robin", "birth": { "year": 2015, "month": 3, "day": 10 }, "relationship": "Child", "pack": {} },
+        ],
+        "scenario": {
+            "name": "My plan",
+            "people": {
+                "alex": { "retirement": { "year": 2035, "month": 2 }, "life_expectancy_age": age(0) },
+                "sam": { "retirement": { "year": 2037, "month": 6 }, "life_expectancy_age": age(1) },
+            },
+            "survivor_expense_factor": 0.6,
+            "assumptions": {
+                "inflation": value(defaults.get("inflation")),
+                "returns": tiers(&value, "returns"),
+                "volatility": tiers(&value, "volatility"),
+                "correlation": defaults.get("correlation").map(|d| json!({ "Uniform": d["value"] })),
+                "sources": {
+                    "inflation": source(defaults.get("inflation")),
+                    "returns": tiers(&source, "returns"),
+                    "volatility": tiers(&source, "volatility"),
+                    "correlation": source(defaults.get("correlation")),
+                },
+            },
+        },
+    });
+    let made = call(session, households::CREATE_HOUSEHOLD, args)?;
+    let by_ops = stored(other.path(), made["id"].as_str().ok_or("an id")?)?;
+    assert_eq!(by_form, by_ops, "the form writes what the operation writes");
+    Ok(())
+}
+
+#[test]
+fn a_changed_default_goes_as_entered_and_an_unchanged_one_as_cited() -> Got<()> {
+    let (dir, mut model) = empty_folder()?;
+    let mut form = uk_couple(&model);
+    let cited = form.value(Assumption::Inflation).ok_or("a cited inflation")?;
+    form.apply(model.session(), CreateIntent::SetFigure(Assumption::Inflation, Some(cited + 0.01)));
+    // The moderate return is typed as it was: still the cited figure.
+    let moderate = Assumption::Return(retirecraft_ops::Tier::Moderate);
+    let typed = form.value(moderate).ok_or("a cited moderate return")?;
+    form.apply(model.session(), CreateIntent::SetFigure(moderate, Some(typed)));
+    let file = created(&mut form, &mut model, dir.path())?;
+    let a = &file["scenarios"][0]["assumptions"];
+    assert_eq!(a["sources"]["inflation"], "Entered", "{a}");
+    assert!((a["inflation"].as_f64().unwrap_or_default() - (cited + 0.01)).abs() < 1e-12, "{a}");
+    assert!(a["sources"]["returns"]["moderate"].get("Cited").is_some(), "{a}");
+    Ok(())
+}
+
+#[test]
+fn a_refused_plan_field_keeps_what_was_typed_and_says_the_problem_beside_it() -> Got<()> {
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    {
+        let mut shell = shell.borrow_mut();
+        let filled = uk_couple(&shell.model);
+        let Shell { model, create, .. } = &mut *shell;
+        let form = create.form_mut().ok_or("the form is open")?;
+        *form = filled;
+        form.apply(model.session(), CreateIntent::Show(Step::Plan));
+    }
+    window.idle(4);
+    type_into(&mut window, "Marriage Allowance: who transfers it", "nobody");
+    press(&mut window, "Create the household");
+    let shell_now = shell.borrow();
+    assert_eq!(shell_now.model.household(), None, "nothing was created");
+    let form = shell_now.create.form().ok_or("the form stays open")?;
+    assert_eq!(form.step(), Step::Plan);
+    assert_eq!(form.draft().scenario_pack.get("marriage_allowance_from"), Some(&json!("nobody")), "the input is kept");
+    let said = form.error("scenario.pack.marriage_allowance_from").ok_or("the problem is kept by its field")?.clone();
+    drop(shell_now);
+    let tree = window.tree();
+    let beside = tree.keys().into_iter().filter(|k| {
+        tree.name_of(*k).is_some_and(|n| n.starts_with("Marriage Allowance: who transfers it"))
+            && tree.description_of(*k).is_some_and(|d| d.contains(&said))
+    });
+    assert!(beside.count() > 0, "the field says its problem: {said}");
+    Ok(())
+}
+
+#[test]
+fn a_refused_person_field_keeps_what_was_typed_and_goes_to_its_step() -> Got<()> {
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    {
+        let mut shell = shell.borrow_mut();
+        let filled = uk_couple(&shell.model);
+        let Shell { model, create, .. } = &mut *shell;
+        let form = create.form_mut().ok_or("the form is open")?;
+        *form = filled;
+        // A figure the pack refuses, as a file or another caller could send it: the field itself would not take it.
+        let field = "lump_sum_allowance_used".to_owned();
+        form.apply(model.session(), CreateIntent::SetPersonPack(1, field, json!(-5.0)));
+        form.apply(model.session(), CreateIntent::Show(Step::Plan));
+    }
+    window.idle(4);
+    press(&mut window, "Create the household");
+    assert!(focused_name(&window).starts_with("Step 2 of 4"), "the person's step: {}", focused_name(&window));
+    let shell_now = shell.borrow();
+    assert_eq!(shell_now.model.household(), None, "nothing was created");
+    let form = shell_now.create.form().ok_or("the form stays open")?;
+    assert_eq!(form.draft().people[1].pack.get("lump_sum_allowance_used"), Some(&json!(-5.0)), "the input is kept");
+    let said = form.error("people[1].pack.lump_sum_allowance_used").ok_or("the problem is kept by its field")?.clone();
+    drop(shell_now);
+    let tree = window.tree();
+    let beside = tree.keys().into_iter().filter(|k| {
+        tree.name_of(*k).is_some_and(|n| n.starts_with("Lump sum allowance used, person 2"))
+            && tree.description_of(*k).is_some_and(|d| d.contains(&said))
+    });
+    assert!(beside.count() > 0, "the field says its problem: {said}");
+    Ok(())
+}
+
+/// The value of the field labelled `label`, as the window's tree gives it.
+fn field_value(window: &Fixture, label: &str) -> Option<String> {
+    let field = window.by_label(label)?;
+    window.tree().value_of(field.node).map(str::to_owned)
+}
+
+/// Whether any control's name starts with `start`.
+fn has_control(window: &Fixture, start: &str) -> bool {
+    let tree = window.tree();
+    tree.keys().into_iter().any(|k| tree.name_of(k).is_some_and(|n| n.starts_with(start)))
+}
+
+/// The window with the Create form open and filled in as [`uk_couple`], on `step`.
+fn filled_on(step: Step) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    {
+        let mut shell = shell.borrow_mut();
+        let filled = uk_couple(&shell.model);
+        let Shell { model, create, .. } = &mut *shell;
+        let form = create.form_mut().ok_or("the form is open")?;
+        *form = filled;
+        form.apply(model.session(), CreateIntent::Show(step));
+    }
+    window.idle(4);
+    Ok((dir, window, shell))
+}
+
+#[test]
+fn removing_the_first_person_or_dependant_shows_the_next_ones_values_in_its_fields() -> Got<()> {
+    // The plan step is drawn first, so its fields hold what they show before the person they are for is removed. Dates
+    // are written for the system's region, so each field is compared with what Sam's own field showed before.
+    let (_dir, mut window, _shell) = filled_on(Step::Plan)?;
+    let sams_retirement = field_value(&window, "Retirement month, Sam").ok_or("Sam's retirement")?;
+    assert_ne!(field_value(&window, "Retirement month, Alex"), Some(sams_retirement.clone()), "two months apart");
+    press(&mut window, "Back: Dependants");
+    press(&mut window, "Add a dependant");
+    window.type_text("Kim").key(Key::Enter, Modifiers::NONE).idle(2);
+    press(&mut window, "Remove dependant 1");
+    assert_eq!(field_value(&window, "Name, dependant 1").as_deref(), Some("Kim"), "the second dependant moves up");
+    press(&mut window, "Back: People");
+    let sams_birth = field_value(&window, "Date of birth, person 2").ok_or("Sam's date of birth")?;
+    assert_ne!(field_value(&window, "Date of birth, person 1"), Some(sams_birth.clone()), "two dates apart");
+    press(&mut window, "Remove person 1");
+    assert_eq!(field_value(&window, "Name, person 1").as_deref(), Some("Sam"), "the second person moves up");
+    let born = field_value(&window, "Date of birth, person 1").unwrap_or_default();
+    assert_eq!(born, sams_birth, "Sam's date of birth");
+    assert!(!has_control(&window, "Name, person 2"), "one person is left");
+    press(&mut window, "Next: Dependants");
+    press(&mut window, "Next: The first plan");
+    let retires = field_value(&window, "Retirement month, Sam").unwrap_or_default();
+    assert_eq!(retires, sams_retirement, "Sam's retirement, not Alex's");
+    let age = field_value(&window, "Life expectancy, Sam").unwrap_or_default();
+    assert!(age.contains(&life_default(1972)?.to_string()), "Sam's default age: {age}");
+    // The couple's survivor share went with the second person; a person added again has to be asked for it afresh.
+    press(&mut window, "Back: Dependants");
+    press(&mut window, "Back: People");
+    press(&mut window, "Add a second person");
+    press(&mut window, "Next: Dependants");
+    press(&mut window, "Next: The first plan");
+    let share = field_value(&window, "Spending that continues after the first death").unwrap_or_default();
+    assert!(!share.contains("60"), "the share the form no longer holds is not shown: {share}");
+    Ok(())
+}
+
+#[test]
+fn a_date_of_birth_typed_after_the_plan_step_was_seen_moves_the_default_age_shown() -> Got<()> {
+    let (_dir, mut window, shell) = filled_on(Step::Plan)?;
+    let before = field_value(&window, "Life expectancy, Alex").unwrap_or_default();
+    assert!(before.contains(&life_default(1970)?.to_string()), "{before}");
+    press(&mut window, "Back: Dependants");
+    press(&mut window, "Back: People");
+    type_into(&mut window, "Date of birth, person 1", "1940-02-01");
+    press(&mut window, "Next: Dependants");
+    press(&mut window, "Next: The first plan");
+    let sent = shell.borrow().create.form().and_then(|f| f.life_expectancy(0)).ok_or("an age to send")?;
+    let shown = field_value(&window, "Life expectancy, Alex").unwrap_or_default();
+    assert!(shown.contains(&sent.to_string()), "the field shows the age that is sent, {sent}: {shown}");
+    assert_ne!(Some(u64::from(sent)), life_default(1970).ok(), "the default moved with the year of birth");
+    Ok(())
+}
+
+#[test]
+fn a_refusal_on_two_steps_goes_to_the_earlier_and_names_each_step_once() -> Got<()> {
+    let (_dir, mut window, shell) = filled_on(Step::Plan)?;
+    {
+        let mut shell = shell.borrow_mut();
+        let Shell { model, create, .. } = &mut *shell;
+        let form = create.form_mut().ok_or("the form is open")?;
+        // Problems on the household (its name and its region, apart in path order), on the people and on the plan.
+        for intent in [
+            CreateIntent::SetName(String::new()),
+            CreateIntent::SetRegion(None),
+            CreateIntent::SetPersonName(1, String::new()),
+            CreateIntent::SetSurvivor(None),
+        ] {
+            form.apply(model.session(), intent);
+        }
+    }
+    window.idle(4);
+    press(&mut window, "Create the household");
+    assert_eq!(shell.borrow().create.form().map(CreateForm::step), Some(Step::Household), "the earliest step");
+    let tree = window.tree();
+    let notice = tree
+        .keys()
+        .into_iter()
+        .filter_map(|k| tree.name_of(k).map(str::to_owned))
+        .find(|n| n.starts_with("The household was not created."))
+        .ok_or("the notice of the steps with problems")?;
+    assert_eq!(notice.matches("The household,").count(), 1, "each step named once: {notice}");
+    Ok(())
+}
+
+#[test]
+fn a_refusal_on_the_people_and_the_plan_goes_to_the_people() -> Got<()> {
+    let (_dir, mut model) = empty_folder()?;
+    let mut form = uk_couple(&model);
+    form.apply(model.session(), CreateIntent::SetPersonName(1, String::new()));
+    form.apply(model.session(), CreateIntent::SetSurvivor(None));
+    form.apply(model.session(), CreateIntent::Show(Step::Plan));
+    assert!(!form.create(&mut model), "refused");
+    assert_eq!(form.step(), Step::People, "the earlier of the two steps with problems");
+    Ok(())
+}
+
+#[test]
+fn without_an_accessibility_client_the_form_brings_its_top_into_view_once() -> Got<()> {
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    window.ctx().disable_accesskit();
+    {
+        let mut shell = shell.borrow_mut();
+        let Shell { model, create, .. } = &mut *shell;
+        create.open(model.session());
+        assert!(create.reveals_top(), "a form that opens shows its top");
+    }
+    window.idle(4);
+    assert!(!shell.borrow().create.reveals_top(), "and then leaves the scroll where the user puts it");
+    Ok(())
+}

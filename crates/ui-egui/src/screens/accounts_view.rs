@@ -12,8 +12,7 @@ use super::data::{
 };
 use super::fields::{
     Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, pack_form_alerted, reading_notices, removal_question, required_text_field, series_chart_with,
-    text_field_at,
+    pack_form, reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
 };
 use super::income_view::{Ctx, Held, boundary_field};
 use super::needs::AddForm;
@@ -439,11 +438,14 @@ impl AccountsScreen {
             // dropped (`new_serial`), so a field shows only what the draft holds.
             if let Some(fields) = model.new_policy_fields() {
                 let policy = Value::Object(draft.policy.clone());
-                let alerts = model.policy_alerts();
                 let key = field_key(&format!("{NEW}/{}", draft.kind), 8);
+                // Said beside each field through its buffer, as a refusal is: picking a value clears it.
+                for (name, why) in model.policy_alerts() {
+                    buffers.alert(&format!("{key}/{name}"), why);
+                }
                 let edits = form(ui, 4, tr("Decisions in every scenario"), |ui| {
                     Text::new(tr("Each scenario is given these for the account.")).shade(Shade::Muted).show(ui);
-                    pack_form_alerted(ui, &key, fields, &policy, buffers, &currency, &alerts)
+                    pack_form(ui, &key, fields, &policy, buffers, &currency)
                 });
                 for (name, value) in edits {
                     if value.is_null() {

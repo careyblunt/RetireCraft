@@ -38,6 +38,6 @@ pub use frame::PlotLayout;
 pub use histogram::{Bin, Binned, Histogram, HistogramSummary, bin_values};
 pub use line::Line;
 pub use stacked::{Slice, StackedArea, StackedBar, column_span, stack_at};
-pub use style::{ChartStyle, Dash, Marker, Pattern, drawable, fill_backdrops};
+pub use style::{ChartStyle, Dash, Marker, Palette, Pattern, accent_tones, drawable, fill_backdrops};
 pub use ticks::nice_ticks;
 pub use timeline::{Entry, Item, Row, RowSummary, Timeline, TimelineLayout, TimelineSummary};

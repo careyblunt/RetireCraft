@@ -96,6 +96,15 @@ impl Buffers {
         self.dates.remove(key);
     }
 
+    /// Drops what every field whose key `matches` holds as typed, and why its value was not taken: for fields that now
+    /// stand for something else, such as the second person's after the first is removed.
+    pub fn refill_where(&mut self, matches: impl Fn(&str) -> bool) {
+        self.numbers.retain(|key, _| !matches(key));
+        self.texts.retain(|key, _| !matches(key));
+        self.dates.retain(|key, _| !matches(key));
+        self.alerts.retain(|key, _| !matches(key));
+    }
+
     /// Drops what the money fields hold when the region in use is no longer the one their text was written for, so a
     /// field never shows one region's money and reads it with another's marks (`£10,001` read in de-DE as 10.001).
     fn follow_region(&mut self, now: &Region) {
@@ -119,6 +128,17 @@ impl Buffers {
     pub fn typed(&self, key: &str) -> Typed {
         Typed(self.numbers.get(key).copied(), self.texts.get(key).cloned())
     }
+
+    /// Says `why` beside the field under `key`, as a refusal of what was typed there, until a value is typed into it
+    /// again: for a problem an operation found with a form's field, which keeps what was typed (C9).
+    pub fn alert(&mut self, key: &str, why: String) {
+        self.alerts.insert(key.to_owned(), why);
+    }
+
+    /// Why the field under `key` was last refused, until a value is typed into it again.
+    pub fn alert_of(&self, key: &str) -> Option<&String> {
+        self.alerts.get(key)
+    }
 }
 
 /// What a field holds as typed, a number or a text, compared to see whether it was typed in since ([`Buffers::typed`]).
@@ -134,7 +154,7 @@ fn refuse(ui: &Ui, buffers: &mut Buffers, key: &str, why: String) {
 }
 
 /// A field labelled `label` with its help line: why the last typed value was not taken, when it was not, else `help`.
-fn labelled(label: &str, alert: Option<&String>, help: Option<&str>) -> Field {
+pub(crate) fn labelled(label: &str, alert: Option<&String>, help: Option<&str>) -> Field {
     let field = Field::new(label.to_owned());
     match (alert, help) {
         (Some(alert), _) => field.help(Help::Status(Tone::Bad, alert.clone().into())),
@@ -157,24 +177,19 @@ pub fn text_field_at(
     key: &str,
     current: &str,
 ) -> (Option<String>, Option<Id>) {
-    text_field_alerted(ui, label, buffers, key, current, None)
-}
-
-/// [`text_field_at`], saying `alert` beside the field while there is one.
-fn text_field_alerted(
-    ui: &mut Ui,
-    label: &str,
-    buffers: &mut Buffers,
-    key: &str,
-    current: &str,
-    alert: Option<&str>,
-) -> (Option<String>, Option<Id>) {
     let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| current.to_owned());
-    let alert = alert.map(str::to_owned);
+    let alert = buffers.alerts.get(key).cloned();
     let out = labelled(label, alert.as_ref(), None)
         .show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
     match out.inner {
-        Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
+        Some(o) => {
+            let committed = o.events.committed().cloned();
+            // A value typed in again is no longer the one a problem was found with.
+            if committed.is_some() {
+                buffers.alerts.remove(key);
+            }
+            (committed, Some(o.response.id))
+        }
         None => (None, None),
     }
 }
@@ -216,6 +231,8 @@ pub enum Number<'a> {
     Percent,
     /// A whole number, with a unit after it.
     Whole(Option<&'a str>),
+    /// A number with a fraction and no unit, such as a correlation.
+    Plain,
 }
 
 /// A number field: its label, which names it; the key its typing is kept under; the value in force; how it shows it;
@@ -238,15 +255,13 @@ pub struct NumberInput<'a> {
     pub help: Option<&'a str>,
     /// Whether it needs a value: emptied, it commits nothing and says so.
     pub required: bool,
-    /// Why the form can't go on without it, said beside it; a typed value it refused is said instead.
-    pub alert: Option<&'a str>,
 }
 
 impl<'a> NumberInput<'a> {
     /// A field labelled `label`, kept under `key`, showing `current` as `kind`, with no range or help, that may be
     /// emptied.
     pub fn new(label: &'a str, key: &'a str, current: Option<f64>, kind: Number<'a>) -> Self {
-        NumberInput { label, key, current, kind, min: None, max: None, help: None, required: false, alert: None }
+        NumberInput { label, key, current, kind, min: None, max: None, help: None, required: false }
     }
 
     /// The field needs a value: emptied, it commits nothing and says so beside it.
@@ -294,13 +309,14 @@ pub fn number_field_at(
         Number::Money(currency) => return money_field_at(ui, buffers, input, currency),
         Number::Percent => (Some(tr("%")), false),
         Number::Whole(unit) => (unit, true),
+        Number::Plain => (None, false),
     };
-    let NumberInput { label, key, current, kind, min, max, help, required, alert } = input;
+    let NumberInput { label, key, current, kind, min, max, help, required } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
     let low = min.map_or(f64::MIN, |v| v * scale);
     let high = max.map_or(f64::MAX, |v| v * scale);
-    let alert = buffers.alerts.get(key).cloned().or_else(|| alert.map(str::to_owned));
+    let alert = buffers.alerts.get(key).cloned();
     let field = labelled(label, alert.as_ref(), help);
     let out = field.show(ui, |ui, _| {
         let number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high).whole_only(whole);
@@ -356,12 +372,12 @@ fn money_field_at(
     input: NumberInput<'_>,
     currency: &str,
 ) -> (Option<Option<f64>>, Option<Id>) {
-    let NumberInput { label, key, current, min, max, help, required, alert, .. } = input;
+    let NumberInput { label, key, current, min, max, help, required, .. } = input;
     buffers.follow_region(&region());
     buffers.money.insert(key.to_owned());
     let written = |amount: Option<f64>| amount.map(|v| money(currency, v, Style::Entry)).unwrap_or_default();
     let text = buffers.texts.entry(key.to_owned()).or_insert_with(|| written(current));
-    let alert = buffers.alerts.get(key).cloned().or_else(|| alert.map(str::to_owned));
+    let alert = buffers.alerts.get(key).cloned();
     let out = labelled(label, alert.as_ref(), help)
         .show(ui, |ui, _| TextField::new(label.to_owned(), Bind::bound(text)).show(ui));
     let Some(out) = out.inner else { return (None, None) };
@@ -409,7 +425,7 @@ pub fn month_field(
     key: &str,
     current: Option<Month>,
 ) -> Option<Month> {
-    let picked = date_field(ui, label, buffers, key, current.map(|m| (m.year, m.month, None)), MONTH, None)?;
+    let picked = date_field(ui, label, buffers, key, current.map(|m| (m.year, m.month, None)), MONTH)?;
     Some(Month { year: picked.0, month: picked.1 })
 }
 
@@ -422,14 +438,13 @@ pub fn day_field(
     current: Option<(i32, u32, u32)>,
 ) -> Option<(i32, u32, u32)> {
     let current = current.map(|(year, month, day)| (year, month, Some(day)));
-    match date_field(ui, label, buffers, key, current, DAY, None)? {
+    match date_field(ui, label, buffers, key, current, DAY)? {
         (year, month, Some(day)) => Some((year, month, day)),
         _ => None,
     }
 }
 
-/// A date field over `precisions`, saying `alert` beside it while there is one; the year, month and day when an edit
-/// commits.
+/// A date field over `precisions`; the year, month and day when an edit commits.
 fn date_field(
     ui: &mut Ui,
     label: &str,
@@ -437,7 +452,6 @@ fn date_field(
     key: &str,
     current: Option<(i32, u32, Option<u32>)>,
     precisions: &'static [DatePrecision],
-    alert: Option<&str>,
 ) -> Option<(i32, u32, Option<u32>)> {
     let picked = |(year, month, day): (i32, u32, Option<u32>)| {
         let month = u8::try_from(month).ok()?;
@@ -447,11 +461,13 @@ fn date_field(
         })
     };
     let value = buffers.dates.entry(key.to_owned()).or_insert_with(|| current.and_then(picked));
-    let alert = alert.map(str::to_owned);
+    let alert = buffers.alerts.get(key).cloned();
     let out = labelled(label, alert.as_ref(), None).show(ui, |ui, _| {
         craft::ui::pickers::DatePicker::new(label.to_owned(), Bind::bound(value)).precisions(precisions).show(ui)
     });
     let date = out.inner.and_then(|o| o.events.committed().copied()).flatten()?;
+    // A date picked again is no longer the one a problem was found with.
+    buffers.alerts.remove(key);
     Some((date.year, u32::from(date.month?), date.day.map(u32::from)))
 }
 
@@ -475,17 +491,16 @@ pub fn choice_at<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>
     choice_alerted(ui, label, current, entries, None)
 }
 
-/// [`choice_at`], saying `alert` beside the select while there is one.
-fn choice_alerted<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
+/// [`choice_at`], saying `alert` beside it when there is one: a problem an operation found with the value chosen.
+pub fn choice_alerted<T: Clone + PartialEq + Send + Sync + std::fmt::Debug + 'static>(
     ui: &mut Ui,
     label: &str,
     current: T,
     entries: &[Entry<T>],
-    alert: Option<&str>,
+    alert: Option<&String>,
 ) -> (Option<T>, Option<Id>) {
     let mut value = current;
-    let alert = alert.map(str::to_owned);
-    let out = labelled(label, alert.as_ref(), None)
+    let out = labelled(label, alert, None)
         .show(ui, |ui, _| Select::new(label.to_owned(), Bind::bound(&mut value), entries).show(ui));
     match out.inner {
         Some(o) => (o.events.committed().cloned(), Some(o.response.id)),
@@ -638,43 +653,8 @@ pub fn pack_form_labelled(
     currency: &str,
     labelled: &dyn Fn(String) -> String,
 ) -> Vec<(String, Value)> {
-    pack_form_with(ui, prefix, fields, values, buffers, currency, Marks { labelled, alerts: &BTreeMap::new() })
-}
-
-/// [`pack_form`], saying beside each field named in `alerts` why the form can't go on without it, such as a required
-/// field left unanswered when an add was asked for.
-pub fn pack_form_alerted(
-    ui: &mut Ui,
-    prefix: &str,
-    fields: &FieldSet,
-    values: &Value,
-    buffers: &mut Buffers,
-    currency: &str,
-    alerts: &BTreeMap<String, String>,
-) -> Vec<(String, Value)> {
-    pack_form_with(ui, prefix, fields, values, buffers, currency, Marks { labelled: &|label| label, alerts })
-}
-
-/// How a pack form marks its fields: what each label is passed through, and what is said beside each field by name.
-#[derive(Clone, Copy)]
-struct Marks<'a> {
-    labelled: &'a dyn Fn(String) -> String,
-    alerts: &'a BTreeMap<String, String>,
-}
-
-fn pack_form_with(
-    ui: &mut Ui,
-    prefix: &str,
-    fields: &FieldSet,
-    values: &Value,
-    buffers: &mut Buffers,
-    currency: &str,
-    marks: Marks<'_>,
-) -> Vec<(String, Value)> {
-    let Marks { labelled, alerts } = marks;
     let mut edits = Vec::new();
     for field in fields.fields.iter().filter(|f| shown(f, values)) {
-        let alert = alerts.get(&field.name).map(String::as_str);
         let label = labelled(tr_text(&field.label_key));
         let help = field.help_key.as_deref().map(tr_text);
         let key = format!("{prefix}/{}", field.name);
@@ -685,7 +665,6 @@ fn pack_form_with(
             FieldType::Money { min, max } => {
                 let input = NumberInput {
                     help: help.as_deref(),
-                    alert,
                     ..NumberInput::new(&label, &key, number, Number::Money(currency))
                 }
                 .range(*min, *max);
@@ -694,12 +673,9 @@ fn pack_form_with(
                 }
             }
             FieldType::Rate { min, max } => {
-                let input = NumberInput {
-                    help: help.as_deref(),
-                    alert,
-                    ..NumberInput::new(&label, &key, number, Number::Percent)
-                }
-                .range(*min, *max);
+                let input =
+                    NumberInput { help: help.as_deref(), ..NumberInput::new(&label, &key, number, Number::Percent) }
+                        .range(*min, *max);
                 if let Some(v) = number_field(ui, buffers, input) {
                     edits.push((field.name.clone(), committed(v)));
                 }
@@ -708,7 +684,6 @@ fn pack_form_with(
                 let unit = field.unit_key.as_deref().map(tr_text);
                 let input = NumberInput {
                     help: help.as_deref(),
-                    alert,
                     ..NumberInput::new(&label, &key, number, Number::Whole(unit.as_deref()))
                 }
                 .range(min.map(|v| v as f64), max.map(|v| v as f64));
@@ -720,20 +695,24 @@ fn pack_form_with(
                 let mut on = current.and_then(Value::as_bool).unwrap_or(false);
                 let out = Checkbox::new(Bind::bound(&mut on)).label(label.clone()).show(ui);
                 if let Some(v) = out.events.committed() {
+                    buffers.alerts.remove(&key);
                     edits.push((field.name.clone(), json!(*v)));
+                }
+                // A problem an operation found with it, which a check box has no help line to say.
+                if let Some(alert) = buffers.alerts.get(&key) {
+                    Notice::new(Tone::Bad, alert.clone()).show(ui);
                 }
                 if let Some(help) = &help {
                     Text::new(help.clone()).shade(Shade::Muted).show(ui);
-                }
-                if let Some(alert) = alert {
-                    Notice::new(Tone::Bad, alert.to_owned()).show(ui);
                 }
             }
             FieldType::Choice(choices) => {
                 let entries: Vec<Entry<String>> =
                     choices.iter().map(|c| Entry::new(c.code.clone(), tr_text(&c.label_key))).collect();
                 let now = current.and_then(Value::as_str).unwrap_or_default().to_owned();
-                if let Some(code) = choice_alerted(ui, &label, now, &entries, alert).0 {
+                let alert = buffers.alerts.get(&key).cloned();
+                if let Some(code) = choice_alerted(ui, &label, now, &entries, alert.as_ref()).0 {
+                    buffers.alerts.remove(&key);
                     edits.push((field.name.clone(), json!(code)));
                 }
                 if let Some(help) = &help {
@@ -742,21 +721,20 @@ fn pack_form_with(
             }
             FieldType::YearMonth => {
                 let now: Option<Month> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
-                let now = now.map(|m| (m.year, m.month, None));
-                if let Some((year, month, _)) = date_field(ui, &label, buffers, &key, now, MONTH, alert) {
-                    edits.push((field.name.clone(), json!(Month { year, month })));
+                if let Some(month) = month_field(ui, &label, buffers, &key, now) {
+                    edits.push((field.name.clone(), json!(month)));
                 }
             }
             FieldType::Date => {
                 let now: Option<CalendarDate> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
                 let now = now.map(|d| (d.year, d.month, Some(d.day)));
-                if let Some((year, month, Some(day))) = date_field(ui, &label, buffers, &key, now, DAY, alert) {
+                if let Some((year, month, Some(day))) = date_field(ui, &label, buffers, &key, now, DAY) {
                     edits.push((field.name.clone(), json!(CalendarDate { year, month, day })));
                 }
             }
             FieldType::Text => {
                 let now = current.and_then(Value::as_str).unwrap_or_default();
-                if let Some(text) = text_field_alerted(ui, &label, buffers, &key, now, alert).0 {
+                if let Some(text) = text_field(ui, &label, buffers, &key, now) {
                     edits.push((field.name.clone(), json!(text)));
                 }
             }

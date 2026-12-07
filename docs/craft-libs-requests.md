@@ -41,8 +41,11 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-20 | craft-theme / craft-ui: wells | A text field filled with `surface.control`, light grey on a white page | None; fields stay white wells | Visible gap |
 | CL-21 | craft-ui `ui-shell`: `AppShell` | Choose the body's and the slots' surface, and turn a slot's rule off | The content is shown in a chrome-surface `Stack` that fills the body (`one_surface`, #387) | Low |
 | CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom variant with control corners, filled in light and flat in dark (`flat::CONTENT`, #387) | Low |
+| CL-23 | craft-ui `ui-widgets`: `Notice` (centred) | The centred notice's heading before its message in the tree | None | Accessibility gap |
 | CL-24 | craft-ui side menu (`ControlPlace::SideMenu`) | Set the row's type role and its height | The app paints the rail rows' face on plain buttons 32 px high (`show_rail_row`, #397) | Medium |
+| CL-25 | craft-theme: `data` colours | An accent-based data ramp: strong marks and light fills in the accent's hue | `retirecraft-charts` builds an accent palette from the accent tokens (`Palette::Accent`, #411) | Low |
 | CL-26 | craft-ui `ui-widgets`: list row trailing parts | Trailing parts drawn in the order the keyboard walks them | None; the order is kept for the keyboard and screen reader (Start's row actions, #390) | Low |
+| CL-27 | craft-ui: focus; `Text` | A heading the keyboard focus can be moved to, which is not a Tab stop | App widgets over the step and screen headings take the focus; an empty `Lazy` at the form's top brings it into view (`step_heading`, `screen_heading`, #391) | Medium |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -318,6 +321,16 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   - The comments on `show_rail_row` and `RAIL_ROW` cite CL-24.
 - **Undo:** set the role and height through craft-ui; then show the rows as buttons with their icon in `ControlPlace::SideMenu` again (`Sizing::FillWidth`, `HAlign::Start`, Preferences with `ButtonChord::Trailing` and `room_for` its name and chord), and delete `RailRow`'s painting (`paint_rail_row` but CL-16's tone), `rail_widest`, `rail_face_width` and the rail-width term that uses them, the tooltip of a cut name, the `Row` around each row, the three alpha constants, and the clear fill in `rail_row_look`.
 
+### CL-25: no data ramp in the accent's hue
+
+- **Part:** craft-theme's data colours (`ColorTokens::data`, `tokens/color.rs`).
+- **Problem:** the data tokens are eight categorical series (`data.series`), the first a red in `craft.artcraft`. The lead asked for the Results screens' net worth fan and the "Simulated paths that last" bar in purple tones that match the app's accent (#411), with the strong accent on small marks and light tints on large areas (#359). craft-theme has no ramp of chart colours in the accent's hue, and the accent family (`accent.*`) is made for controls, so it gives no tint fit for a chart's fill.
+- **We ask for:** an accent-based data ramp, derived from the accent seed in light and dark: a mark tone that holds 3:1 against the surfaces (the seed itself where it can), and a few lighter fill tones that leave it 3:1 over them.
+- **Workaround (#411):** `retirecraft-charts` has a `Palette` choice. `Palette::Accent` (`accent_tones` in `crates/charts/src/style.rs`, used by `FanColours::on_surface_in` and `ChartStyle::on_surface_in`) takes the marks from `accent.strong`, else the lighter `accent.solid`, `accent.border`, `accent.on_soft` and `accent.text` where the strong one falls short of 3:1 (dark mode), and fades the chosen tone for the fills. Only the fan and the gauge in `crates/ui-egui/src/overview.rs` opt in; every other chart keeps `Palette::Data`. `accent_tones` cites CL-25.
+  - The colours are picked on the surface the chart is drawn on, read from the env (`page_surface` in `crates/ui-egui/src/overview.rs`): since #403 the content's chrome (CL-21), not the window's background.
+  - With the app's purple in the default theme, on that chrome surface: light mode (#f0f0f0) puts the strong #7409b1 on the edges and median, 7.63:1 on the surface and at least 3.29 over the fan's fills and 3.48 over the gauge's. In dark mode (#535353) the strong accent (#9260bf) is 1.70:1, so both charts take `accent.text` (#e5ceff), 5.35:1 on the surface and at least 3.16 over the fan's fills and 3.25 over the gauge's.
+- **Undo:** make `Palette::Accent` take craft-theme's accent data ramp, and delete `accent_tones` and the minimum-fill search (`ACCENT_MIN_BAND_OPACITY` in `fan.rs`, `ACCENT_MIN_FILL_OPACITY` in `style.rs`).
+
 ### CL-26: a row's trailing parts are drawn in the reverse of their focus order
 
 - **Part:** craft-ui `ListRow::trailing_part` (`ui-widgets`, `list/row/placement.rs`, where the trailing items are placed `from_end`), with the roving focus of `behavior`, `nav/step.rs` (`linear`), at rev 58cc5b81.
@@ -325,6 +338,16 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** trailing parts drawn in the order they are added, reading from the start edge, or a focus order that follows where they are drawn.
 - **Workaround:** none. The parts are added Rename, Duplicate, Delete, so the keyboard and the accessibility tree have that order; the screen shows it reversed.
 - **Undo:** none needed if craft-ui draws the parts in their added order; if it changes the focus order instead, reverse `MANAGE` in `crates/ui-egui/src/shell/view.rs` so both read Rename, Duplicate, Delete.
+
+### CL-27: a heading can't take the focus
+
+- **Part:** craft-ui's focus system (`focus::request`) and `Text`, at the pinned rev.
+- **Problem:** when a form moves to its next step, the focus should move to the step's heading, so a screen reader says where the user is and Tab goes on to the step's first field (standards/accessibility.md, #391). craft-ui's `Text` takes no focus, and a focus requested for a component that has no Tab stop is dropped on the next frame, so the focus falls back to the window and the next Tab starts again at the top of the screen.
+- **We ask for:** a heading (or `Text` with a heading role, CL-13) that the focus can be moved to by the app and holds until the user moves it, without being a Tab stop of its own.
+- **Workaround (#391):** `step_heading` in `crates/ui-egui/src/shell/create_view.rs` draws the heading as `Text` whose own AccessKit node is hidden, and over the same place an egui widget of the app's own (`ui.interact`) that carries the Heading role, its name and its level. It senses the focus (`Sense::focusable_noninteractive`) only while it holds the focus or is about to take it, so it is never a Tab stop. Its comment cites CL-27.
+  - `outline::screen_heading` does the same for a screen's heading, which takes the focus when a created household lands on Income. It asks again in each frame until it has the focus, for ten frames at most, and asks for each next frame, since a window at rest draws none. In the test window it takes the focus; in the running app (#420 review) egui's focus stays empty through every request and the window keeps the focus, while the step heading inside the form's `Stack` does take it. Why is not yet known; a craft-ui focusable heading would settle it.
+  - Neither widget is a craft-ui component, so craft-ui's scroll owner does not bring it into view as it does a focused component, and egui's `scroll_to_me` does not reach craft-ui's scroll area. The Create form puts an empty `Lazy` child at its top and sets `reveal` on it when the step heading takes the focus, so the area glides to the top.
+- **Undo:** draw the step and screen headings as craft-ui's focusable heading, request the focus for them, and delete the overlay widgets, the retries and the empty `Lazy` at the form's top.
 
 ## Smaller notes
 

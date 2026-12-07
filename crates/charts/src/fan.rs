@@ -11,7 +11,7 @@ use egui::{Color32, FontFamily, Painter, Pos2, Rect, Shape, Stroke, pos2, vec2};
 
 use crate::data::Stats;
 use crate::frame::{PlotLayout, paint_labels, paint_value_axis, plan};
-use crate::style::{ChartStyle, drawable};
+use crate::style::{ChartStyle, Palette, accent_tones, drawable};
 
 /// One band of the fan: the low and high value at each period, such as the 10th and 90th percentiles.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,6 +149,10 @@ pub(crate) const PICK_CONTRAST: f64 = 3.1;
 const FILL_STEPS: [(f32, f32); 7] =
     [(0.18, 0.30), (0.14, 0.24), (0.10, 0.18), (0.07, 0.13), (0.05, 0.09), (0.03, 0.06), (0.02, 0.04)];
 
+/// The faintest outer band an accent tone's bands are first tried at, as an opacity, so the bands show as tints and not
+/// as the bare surface.
+const ACCENT_MIN_BAND_OPACITY: f32 = 0.10;
+
 /// The colours a fan's marks are drawn over on `surface`: the surface itself, the outer band's fill over it, and the
 /// inner band's fill over that (the inner band lies inside the outer one).
 pub fn backdrops(surface: Rgba, fills: &[Rgba]) -> Vec<Rgba> {
@@ -177,19 +181,42 @@ pub(crate) fn pick(candidates: &[Rgba], backdrops: &[Rgba]) -> Rgba {
     })
 }
 
-/// The data series and fill strength for the bands on `surface`: the first series, at the strongest fills, whose
-/// colour holds [`PICK_CONTRAST`] as an edge over the surface and both fills; else the series and fills that come
-/// closest.
-fn band_colours(tokens: &Tokens, surface: Rgba) -> (Rgba, [Rgba; 2]) {
-    // The data series first, so the bands keep a data colour; normal text last, for a theme whose series are all too
-    // close to its surfaces.
-    let candidates = tokens.color.data.series.iter().copied().chain([tokens.color.text.normal]);
-    let options = candidates.flat_map(|series| {
-        FILL_STEPS
-            .iter()
-            .map(move |(outer, inner)| (series, [painted(series.faded(*outer)), painted(series.faded(*inner))]))
-    });
+/// The colours the bands' edges may take in `palette`, the first preferred: the data series, so the bands keep a data
+/// colour, or the [`accent_tones`].
+fn band_candidates(tokens: &Tokens, palette: Palette) -> Vec<Rgba> {
+    match palette {
+        Palette::Data => tokens.color.data.series.to_vec(),
+        Palette::Accent => accent_tones(tokens).to_vec(),
+    }
+}
+
+/// The series colour and fill strength for the bands on `surface`: the first of `candidates`, at the strongest fills,
+/// whose colour holds [`PICK_CONTRAST`] as an edge over the surface and both fills; else the colour and fills that come
+/// closest. The fills are faint tints of that colour.
+///
+/// With [`Palette::Accent`], a tone is first tried only at fills that still show ([`ACCENT_MIN_BAND_OPACITY`]) and leave normal
+/// text its contrast: where the strong accent would hold only over fills too faint to see, a lighter accent tone takes
+/// the edges and the fills are tints of it.
+fn band_colours(tokens: &Tokens, surface: Rgba, candidates: &[Rgba], palette: Palette) -> (Rgba, [Rgba; 2]) {
+    let fills_of = |series: Rgba, (outer, inner): (f32, f32)| -> [Rgba; 2] {
+        [painted(series.faded(outer)), painted(series.faded(inner))]
+    };
     let score = |(series, fills): &(Rgba, [Rgba; 2])| least_contrast(*series, &backdrops(surface, fills));
+    if palette == Palette::Accent {
+        let firm = FILL_STEPS.iter().filter(|(outer, _)| *outer >= ACCENT_MIN_BAND_OPACITY);
+        let mut firm =
+            candidates.iter().flat_map(|series| firm.clone().map(|step| (*series, fills_of(*series, *step))));
+        // The single line and the marker, in normal text, must still hold over the firmer fills.
+        let text_holds = |(_, fills): &(Rgba, [Rgba; 2])| {
+            least_contrast(tokens.color.text.normal, &backdrops(surface, fills)) >= PICK_CONTRAST
+        };
+        if let Some(option) = firm.find(|o| score(o) >= PICK_CONTRAST && text_holds(o)) {
+            return option;
+        }
+    }
+    // Normal text last, for a theme whose candidates are all too close to its surfaces.
+    let candidates = candidates.iter().copied().chain([tokens.color.text.normal]);
+    let options = candidates.flat_map(|series| FILL_STEPS.iter().map(move |step| (series, fills_of(series, *step))));
     let mut best: Option<((Rgba, [Rgba; 2]), f64)> = None;
     for option in options {
         let s = score(&option);
@@ -235,15 +262,21 @@ impl FanColours {
     ///
     /// The grid, text, widths, dash, font and gap are [`ChartStyle::on_surface`]'s.
     pub fn on_surface(tokens: &Tokens, surface: Rgba) -> FanColours {
-        let (series, fills) = band_colours(tokens, surface);
+        FanColours::on_surface_in(tokens, surface, Palette::Data)
+    }
+
+    /// [`FanColours::on_surface`] with the bands and median taken from `palette`. With [`Palette::Accent`] the bands'
+    /// edges and the median take the first [`accent_tones`] tone that holds 3:1 over the surface and fills that still
+    /// show (the strong accent where it can, a lighter accent tone where it can't), the fills are faint tints of that
+    /// tone, and a mark that needs another colour falls back on other accent tones, not the data series.
+    pub fn on_surface_in(tokens: &Tokens, surface: Rgba, palette: Palette) -> FanColours {
+        let spare = band_candidates(tokens, palette);
+        let (series, fills) = band_colours(tokens, surface, &spare, palette);
         let under = backdrops(surface, &fills);
         let text = &tokens.color.text;
-        // A text colour first, then normal text, then the data series other than the bands'.
+        // A text colour first, then normal text, then the palette's colours other than the bands'.
         let others = |first: Rgba| -> Vec<Rgba> {
-            [first, text.normal]
-                .into_iter()
-                .chain(tokens.color.data.series.iter().copied().filter(|c| *c != series))
-                .collect()
+            [first, text.normal].into_iter().chain(spare.iter().copied().filter(|c| *c != series)).collect()
         };
         FanColours {
             bands: fills.iter().copied().map(color).collect(),

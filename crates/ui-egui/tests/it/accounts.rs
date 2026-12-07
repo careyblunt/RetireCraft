@@ -1024,5 +1024,17 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     assert_eq!(typed(&screen), None, "a reopened form starts afresh");
     let shown = shown_value(&window, drawdown).unwrap_or_default();
     assert!(!shown.contains("500"), "and shows nothing typed before it closed: {shown:?}");
+
+    // A field two kinds share (#423): typed on the workplace pension, it does not follow the switch to a SIPP.
+    let reached = tab_to(&mut window, drawdown);
+    assert!(focused_name(&window).starts_with(drawdown), "Tab reaches the field: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("500").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(typed(&screen).is_some(), "the typed amount is in the draft");
+    to_kind("uk.sipp")?;
+    window.idle(4);
+    assert!(window.by_label(drawdown).is_some(), "a SIPP asks it too");
+    assert_eq!(typed(&screen), None, "the SIPP's draft starts afresh");
+    let shown = shown_value(&window, drawdown).unwrap_or_default();
+    assert!(!shown.contains("500"), "and its field shows nothing typed for the pension: {shown:?}");
     Ok(())
 }
