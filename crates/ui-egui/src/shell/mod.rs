@@ -1,8 +1,9 @@
 //! The app shell (docs/07 §11.1, §11.7): the frame every screen sits in. A view model ([`model`]), the screens of the
-//! rail ([`screens`]), its commands ([`commands`]), the warnings store ([`warnings`]), the typed results of the operations it calls ([`results`]), Start's list of households ([`start`]),
+//! rail ([`screens`]), its commands ([`commands`]), the warnings store ([`warnings`]), the typed results of the operations it calls ([`results`]), Start's list of households ([`start`]), the Create form ([`create_view`], over [`model::create`]),
 //! the operations' errors in words ([`errors`]) and the view ([`view`]).
 
 pub mod commands;
+pub mod create_view;
 pub mod errors;
 pub mod manage_view;
 pub mod model;

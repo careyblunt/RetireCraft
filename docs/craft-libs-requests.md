@@ -45,6 +45,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-24 | craft-ui side menu (`ControlPlace::SideMenu`) | Set the row's type role and its height | The app paints the rail rows' face on plain buttons 32 px high (`show_rail_row`, #397) | Medium |
 | CL-25 | craft-theme: `data` colours | An accent-based data ramp: strong marks and light fills in the accent's hue | `retirecraft-charts` builds an accent palette from the accent tokens (`Palette::Accent`, #411) | Low |
 | CL-26 | craft-ui `ui-widgets`: list row trailing parts | Trailing parts drawn in the order the keyboard walks them | None; the order is kept for the keyboard and screen reader (Start's row actions, #390) | Low |
+| CL-27 | craft-ui: focus; `Text` | A heading the keyboard focus can be moved to, which is not a Tab stop | App widgets over the step and screen headings take the focus; an empty `Lazy` at the form's top brings it into view (`step_heading`, `screen_heading`, #391) | Medium |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -337,6 +338,16 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** trailing parts drawn in the order they are added, reading from the start edge, or a focus order that follows where they are drawn.
 - **Workaround:** none. The parts are added Rename, Duplicate, Delete, so the keyboard and the accessibility tree have that order; the screen shows it reversed.
 - **Undo:** none needed if craft-ui draws the parts in their added order; if it changes the focus order instead, reverse `MANAGE` in `crates/ui-egui/src/shell/view.rs` so both read Rename, Duplicate, Delete.
+
+### CL-27: a heading can't take the focus
+
+- **Part:** craft-ui's focus system (`focus::request`) and `Text`, at the pinned rev.
+- **Problem:** when a form moves to its next step, the focus should move to the step's heading, so a screen reader says where the user is and Tab goes on to the step's first field (standards/accessibility.md, #391). craft-ui's `Text` takes no focus, and a focus requested for a component that has no Tab stop is dropped on the next frame, so the focus falls back to the window and the next Tab starts again at the top of the screen.
+- **We ask for:** a heading (or `Text` with a heading role, CL-13) that the focus can be moved to by the app and holds until the user moves it, without being a Tab stop of its own.
+- **Workaround (#391):** `step_heading` in `crates/ui-egui/src/shell/create_view.rs` draws the heading as `Text` whose own AccessKit node is hidden, and over the same place an egui widget of the app's own (`ui.interact`) that carries the Heading role, its name and its level. It senses the focus (`Sense::focusable_noninteractive`) only while it holds the focus or is about to take it, so it is never a Tab stop. Its comment cites CL-27.
+  - `outline::screen_heading` does the same for a screen's heading, which takes the focus when a created household lands on Income. It asks again in each frame until it has the focus, for ten frames at most, and asks for each next frame, since a window at rest draws none. In the test window it takes the focus; in the running app (#420 review) egui's focus stays empty through every request and the window keeps the focus, while the step heading inside the form's `Stack` does take it. Why is not yet known; a craft-ui focusable heading would settle it.
+  - Neither widget is a craft-ui component, so craft-ui's scroll owner does not bring it into view as it does a focused component, and egui's `scroll_to_me` does not reach craft-ui's scroll area. The Create form puts an empty `Lazy` child at its top and sets `reveal` on it when the step heading takes the focus, so the area glides to the top.
+- **Undo:** draw the step and screen headings as craft-ui's focusable heading, request the focus for them, and delete the overlay widgets, the retries and the empty `Lazy` at the form's top.
 
 ## Smaller notes
 

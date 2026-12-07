@@ -19,6 +19,7 @@ use craft::theme::TypeRole;
 use craft::ui::contract::Show as _;
 use craft::ui::display::{Shade, Text};
 use craft::ui::runtime::env::Label;
+use craft::ui::runtime::focus::{self, FocusTarget};
 
 /// The outline level of the screen's name, which the shell gives the content.
 pub const SCREEN_LEVEL: usize = 1;
@@ -67,6 +68,10 @@ pub fn group_heading(ui: &mut Ui, text: impl Into<Label>) -> Response {
     response
 }
 
+/// How many frames the screen's heading asks for the focus before it gives up. egui runs more than one pass in some
+/// frames, so frames are counted, not passes.
+const FOCUS_FRAMES: u64 = 10;
+
 /// The screen's name as its heading at outline level 1, for a screen reader alone: no text is drawn and no room is
 /// taken (#388). On screen the rail's selected entry, and the selected tab where there are tabs, already name the
 /// screen. Call it first in the content, so the heading is read before what it heads.
@@ -75,10 +80,37 @@ pub fn group_heading(ui: &mut Ui, text: impl Into<Label>) -> Response {
 /// tab stop, and gives its info. Its bounds are a strip a pixel high across the top of the content, not an empty
 /// rectangle: AccessKit leaves out of the tree a node whose bounds miss those of a parent that clips
 /// (`accesskit_consumer` `common_filter`), and an empty rectangle meets no other.
-pub fn screen_heading(ui: &mut Ui, text: &str) -> Response {
+///
+/// When `focus` is set, the heading takes the keyboard's focus, and the flag is cleared once it has it: for a screen a
+/// form landed on (#391). It senses the focus only while it has it or is to take it, so it is never a Tab stop of its
+/// own (craft-ui has no focusable heading: docs/craft-libs-requests.md CL-27).
+pub fn screen_heading(ui: &mut Ui, text: &str, focus: &mut bool) -> Response {
     let pixel = ui.ctx().pixels_per_point().recip();
     let rect = Rect::from_min_size(ui.max_rect().min, vec2(ui.max_rect().width(), pixel));
-    let response = ui.interact(rect, ui.scope_id().with(SCREEN_LEVEL), Sense::hover());
+    let id = ui.scope_id().with(SCREEN_LEVEL);
+    let holds = *focus || ui.ctx().memory(|m| m.has_focus(id));
+    let sense = if holds { Sense::focusable_noninteractive() } else { Sense::hover() };
+    let response = ui.interact(rect, id, sense);
+    // Asked for until the heading has it, a request being carried out in a later frame, and for a few frames at most, so
+    // it never takes the focus back from where the user put it. Each frame asks for the next: a window at rest draws
+    // none until something changes.
+    let since = id.with("focus-since");
+    let ctx = ui.ctx().clone();
+    if ctx.memory(|m| m.has_focus(id)) {
+        *focus = false;
+    } else if *focus && crate::pass::real(&ctx) {
+        let now = ctx.cumulative_frame_nr();
+        let first = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(since, || now));
+        if now.saturating_sub(first) > FOCUS_FRAMES {
+            *focus = false;
+        } else {
+            focus::request(&ctx, FocusTarget::Id(id));
+            ctx.request_repaint();
+        }
+    }
+    if !*focus {
+        ctx.data_mut(|d| d.remove::<u64>(since));
+    }
     // Made a heading from the start: egui writes a label's text as its value, and a heading is named by its label.
     response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
     as_heading(ui, &response, SCREEN_LEVEL);
