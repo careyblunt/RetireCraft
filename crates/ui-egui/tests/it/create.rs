@@ -105,7 +105,13 @@ fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     press(&mut window, "Create the household");
     window.idle(4);
-    assert!(focused_name(&window).starts_with("Income"), "the landing screen's heading: {}", focused_name(&window));
+    // The landing screen's heading is asked for the focus and holds it in the test window. It does not yet hold it in
+    // the running app, where the window keeps the focus (CL-27, docs/gaps.d/391-landing-focus.md).
+    assert!(
+        focused_name(&window).starts_with("Income"),
+        "the landing heading is asked for the focus and holds it in the test window: {}",
+        focused_name(&window)
+    );
 
     let id = shell.borrow().model.household().map(str::to_owned).ok_or("the household is open")?;
     assert_eq!(shell.borrow().model.view(), View::Income, "it lands on Income");
@@ -366,24 +372,28 @@ fn filled_on(step: Step) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)
 
 #[test]
 fn removing_the_first_person_or_dependant_shows_the_next_ones_values_in_its_fields() -> Got<()> {
-    // The plan step is drawn first, so its fields hold what they show before the person they are for is removed.
+    // The plan step is drawn first, so its fields hold what they show before the person they are for is removed. Dates
+    // are written for the system's region, so each field is compared with what Sam's own field showed before.
     let (_dir, mut window, _shell) = filled_on(Step::Plan)?;
-    assert!(field_value(&window, "Retirement month, Alex").is_some_and(|v| v.contains("2035")));
+    let sams_retirement = field_value(&window, "Retirement month, Sam").ok_or("Sam's retirement")?;
+    assert_ne!(field_value(&window, "Retirement month, Alex"), Some(sams_retirement.clone()), "two months apart");
     press(&mut window, "Back: Dependants");
     press(&mut window, "Add a dependant");
     window.type_text("Kim").key(Key::Enter, Modifiers::NONE).idle(2);
     press(&mut window, "Remove dependant 1");
     assert_eq!(field_value(&window, "Name, dependant 1").as_deref(), Some("Kim"), "the second dependant moves up");
     press(&mut window, "Back: People");
+    let sams_birth = field_value(&window, "Date of birth, person 2").ok_or("Sam's date of birth")?;
+    assert_ne!(field_value(&window, "Date of birth, person 1"), Some(sams_birth.clone()), "two dates apart");
     press(&mut window, "Remove person 1");
     assert_eq!(field_value(&window, "Name, person 1").as_deref(), Some("Sam"), "the second person moves up");
     let born = field_value(&window, "Date of birth, person 1").unwrap_or_default();
-    assert!(born.contains("1972"), "Sam's date of birth: {born}");
+    assert_eq!(born, sams_birth, "Sam's date of birth");
     assert!(!has_control(&window, "Name, person 2"), "one person is left");
     press(&mut window, "Next: Dependants");
     press(&mut window, "Next: The first plan");
     let retires = field_value(&window, "Retirement month, Sam").unwrap_or_default();
-    assert!(retires.contains("2037"), "Sam's retirement, not Alex's: {retires}");
+    assert_eq!(retires, sams_retirement, "Sam's retirement, not Alex's");
     let age = field_value(&window, "Life expectancy, Sam").unwrap_or_default();
     assert!(age.contains(&life_default(1972)?.to_string()), "Sam's default age: {age}");
     // The couple's survivor share went with the second person; a person added again has to be asked for it afresh.
