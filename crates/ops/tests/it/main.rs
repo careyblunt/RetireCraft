@@ -9,6 +9,8 @@ mod describe;
 #[cfg(test)]
 mod figures;
 #[cfg(test)]
+mod first_plan;
+#[cfg(test)]
 mod households;
 #[cfg(test)]
 mod model;

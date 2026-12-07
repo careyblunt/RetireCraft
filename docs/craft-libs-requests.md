@@ -44,6 +44,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-23 | craft-ui `ui-widgets`: `Notice` (centred) | The centred notice's heading before its message in the tree | None | Accessibility gap |
 | CL-24 | craft-ui side menu (`ControlPlace::SideMenu`) | Set the row's type role and its height | The app paints the rail rows' face on plain buttons 32 px high (`show_rail_row`, #397) | Medium |
 | CL-25 | craft-theme: `data` colours | An accent-based data ramp: strong marks and light fills in the accent's hue | `retirecraft-charts` builds an accent palette from the accent tokens (`Palette::Accent`, #411) | Low |
+| CL-26 | craft-ui `ui-widgets`: list row trailing parts | Trailing parts drawn in the order the keyboard walks them | None; the order is kept for the keyboard and screen reader (Start's row actions, #390) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -328,6 +329,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   - The colours are picked on the surface the chart is drawn on, read from the env (`page_surface` in `crates/ui-egui/src/overview.rs`): since #403 the content's chrome (CL-21), not the window's background.
   - With the app's purple in the default theme, on that chrome surface: light mode (#f0f0f0) puts the strong #7409b1 on the edges and median, 7.63:1 on the surface and at least 3.29 over the fan's fills and 3.48 over the gauge's. In dark mode (#535353) the strong accent (#9260bf) is 1.70:1, so both charts take `accent.text` (#e5ceff), 5.35:1 on the surface and at least 3.16 over the fan's fills and 3.25 over the gauge's.
 - **Undo:** make `Palette::Accent` take craft-theme's accent data ramp, and delete `accent_tones` and the minimum-fill search (`ACCENT_MIN_BAND_OPACITY` in `fan.rs`, `ACCENT_MIN_FILL_OPACITY` in `style.rs`).
+
+### CL-26: a row's trailing parts are drawn in the reverse of their focus order
+
+- **Part:** craft-ui `ListRow::trailing_part` (`ui-widgets`, `list/row/placement.rs`, where the trailing items are placed `from_end`), with the roving focus of `behavior`, `nav/step.rs` (`linear`), at rev 58cc5b81.
+- **Problem:** a row's trailing parts are placed from the row's end edge, the first added nearest the end, but the roving focus walks them in the order they were added. So the parts read one way on screen and the other way to the keyboard and a screen reader (WCAG 2.4.3, focus order). Start's household rows show it (#390): the parts are added Rename, Duplicate, Delete, and drawn Delete, Duplicate, Rename from left to right.
+- **We ask for:** trailing parts drawn in the order they are added, reading from the start edge, or a focus order that follows where they are drawn.
+- **Workaround:** none. The parts are added Rename, Duplicate, Delete, so the keyboard and the accessibility tree have that order; the screen shows it reversed.
+- **Undo:** none needed if craft-ui draws the parts in their added order; if it changes the focus order instead, reverse `MANAGE` in `crates/ui-egui/src/shell/view.rs` so both read Rename, Duplicate, Delete.
 
 ## Smaller notes
 

@@ -76,7 +76,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: households::CREATE_HOUSEHOLD,
-        description: "Create a household with its pack, region, currency, people and dependants, and no scenario yet. It is checked as an edit is, and written to the data folder at once. A pack or region this build does not have is refused.",
+        description: "Create a household with its pack, region, currency, people and dependants and, optionally, its first plan (`scenario`: a name, each person's retirement month and life expectancy age, a couple's survivor factor, the pack's scenario fields and the assumptions with their sources; see `describe_pack`). Without `scenario` it has no scenario yet. Both are checked as an edit is, the people's and the plan's pack fields included, and written to the data folder at once, or nothing is written; each problem names the input's path, such as `people[1].pack.<field>` or `scenario.people.<id>.retirement`. A pack or region this build does not have is refused.",
         schema: households::create_household_schema,
         run: households::create_household,
     },
