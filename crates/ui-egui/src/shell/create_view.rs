@@ -18,11 +18,11 @@ use crate::screens::fields::{
     Buffers, Number, NumberInput, choice_alerted, day_field, month_field, number_field, pack_form_labelled,
     text_field_at,
 };
+use craft::behavior::IconId;
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Align, Id, Sense, Ui, WidgetInfo};
 use craft::theme::TypeRole;
 use craft::theme::variant::Tone;
-use craft::behavior::IconId;
 use craft::ui::contract::{Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -127,7 +127,7 @@ impl CreateScreen {
 
     /// Draws the form and carries out what was done on it; the first control, where F6 puts the focus.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> Option<Id> {
-        let Some(form) = self.form.as_mut() else { return None };
+        let form = self.form.as_mut()?;
         // A refusal says each problem beside its field, and goes to the first step that has one.
         if form.revision() != self.seen {
             self.seen = form.revision();
@@ -186,12 +186,11 @@ impl CreateScreen {
                 self.focus_opener = true;
                 pass::announce(ui.ctx(), || [tr("The new household was not created.")]);
             }
-            Some(Action::Create) => {
-                if form.create(shell) {
-                    self.form = None;
-                    self.buffers.forget(PREFIX);
-                }
+            Some(Action::Create) if form.create(shell) => {
+                self.form = None;
+                self.buffers.forget(PREFIX);
             }
+            Some(Action::Create) => {}
             None => {}
         }
         drawn.first
@@ -216,7 +215,7 @@ fn step_heading(ui: &mut Ui, step: Step, focus: &mut bool) {
     if !pass::real(&ctx) || !ctx.has_accesskit_node(shown.id) {
         return;
     }
-    let id = Id::new(HEADING);
+    let id = Id::unique(HEADING);
     // It senses the focus only while it has it or is to take it, so it is never a Tab stop of its own: the framework
     // keeps the focus only on a widget that senses it.
     let holds = *focus || ctx.memory(|m| m.has_focus(id));
@@ -308,9 +307,11 @@ fn household(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut 
     if let Some(month) = month_field(ui, tr("Plan starts"), buffers, &key("as_of"), Some(d.as_of)) {
         drawn.intents.push(CreateIntent::SetAsOf(month));
     }
-    Text::new(tr("The month the plan starts from, this month unless changed. Balances entered later are dated against it."))
-        .shade(Shade::Muted)
-        .show(ui);
+    Text::new(tr(
+        "The month the plan starts from, this month unless changed. Balances entered later are dated against it.",
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
 }
 
 /// A person's name for a label: the name typed, else their number.

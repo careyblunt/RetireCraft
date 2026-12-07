@@ -18,11 +18,12 @@ use crate::screens::fields::missing_required;
 use crate::shell::errors::error_text;
 use crate::shell::model::ShellModel;
 use crate::shell::results::{Month, read};
-use chrono::Datelike as _;
+use craft::i18n::{DateTime, TimeZone};
 use retirecraft_ops::{Assumption, OpError, Session, Tier, app, describe};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 /// The pack the window would offer for a country of the Settings region, by the region's country code (§12.1): the
 /// packs `retirecraft-ops` has are named by their own ids, which say nothing of a country.
@@ -385,8 +386,7 @@ impl CreateForm {
             .and_then(read::<About>)
             .map(|about| about.packs.into_iter().map(|p| p.id).collect())
             .unwrap_or_default();
-        let packs: Vec<String> =
-            packs.into_iter().filter(|id| id != TEST_PACK && crate::packs::offered(id)).collect();
+        let packs: Vec<String> = packs.into_iter().filter(|id| id != TEST_PACK && crate::packs::offered(id)).collect();
         let country = region().numbers.rsplit(['-', '_']).next().unwrap_or_default().to_ascii_uppercase();
         let preferred = COUNTRY_PACKS.iter().find(|(code, _)| *code == country).map(|(_, pack)| *pack);
         let pack = preferred
@@ -394,13 +394,14 @@ impl CreateForm {
             .map(str::to_owned)
             .or_else(|| packs.first().cloned())
             .unwrap_or_default();
-        let today = chrono::Local::now().date_naive();
+        // This month on the system's clock, as craft-i18n reads it (its calendar is chrono's).
+        let today = DateTime::from_system(SystemTime::now(), TimeZone::Local).date;
         let draft = Draft {
             name: String::new(),
             pack: String::new(),
             region: None,
             currency: String::new(),
-            as_of: Month { year: today.year(), month: today.month() },
+            as_of: Month { year: i32::try_from(today.year).unwrap_or(i32::MAX), month: u32::from(today.month) },
             people: vec![PersonDraft::default()],
             dependants: Vec::new(),
             plan_name: tr("My plan").to_owned(),
@@ -947,10 +948,8 @@ impl CreateForm {
 
     /// The paths of the form's inputs.
     pub fn paths(&self) -> Vec<String> {
-        let mut paths: Vec<String> = ["name", "pack", "region", "currency", "as_of", "scenario.name"]
-            .iter()
-            .map(|p| (*p).to_owned())
-            .collect();
+        let mut paths: Vec<String> =
+            ["name", "pack", "region", "currency", "as_of", "scenario.name"].iter().map(|p| (*p).to_owned()).collect();
         let fields = |set: &FieldSet| set.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         let (person_fields, plan_fields) = match &self.described {
             Ok(d) => (fields(&d.person_fields), fields(&d.scenario_fields)),

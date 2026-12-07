@@ -40,7 +40,8 @@ fn window_of(model: ShellModel) -> (Fixture, Rc<RefCell<Shell>>) {
 /// The household `id` as a new session over the data folder at `root` reads it from its file.
 fn stored(root: &Path, id: &str) -> Got<Value> {
     let session = Session::new(Store::new(root));
-    Ok(call(&session, households::GET_HOUSEHOLD, json!({ "household": id }))?["household"].clone())
+    let got = call(&session, households::GET_HOUSEHOLD, json!({ "household": id }))?;
+    got.get("household").cloned().ok_or_else(|| "the household".into())
 }
 
 /// Tabs to the control named `start`, checking it was reached.
@@ -65,7 +66,10 @@ fn press(window: &mut Fixture, start: &str) {
 fn life_default(year: i32) -> Got<u64> {
     let session = Session::without_store();
     let found = call(&session, describe::DESCRIBE_PACK, json!({ "pack": "uk", "birth_years": [year] }))?;
-    found["life_expectancy"][0]["default"]["age"].as_u64().ok_or_else(|| "a default for the year".into())
+    found
+        .pointer("/life_expectancy/0/default/age")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "a default for the year".into())
 }
 
 #[test]
@@ -107,7 +111,8 @@ fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_
     let file = stored(dir.path(), &id)?;
     assert_eq!(file["name"], "Test household");
     assert_eq!(file["jurisdiction"], json!({ "pack": "uk", "region": "eng" }));
-    let people: Vec<&str> = file["people"].as_array().ok_or("people")?.iter().filter_map(|p| p["name"].as_str()).collect();
+    let people: Vec<&str> =
+        file["people"].as_array().ok_or("people")?.iter().filter_map(|p| p["name"].as_str()).collect();
     assert_eq!(people, ["Alex", "Sam"]);
     assert_eq!(file["people"][0]["birth"], json!({ "year": 1970, "month": 2, "day": 1 }));
     assert_eq!(file["dependants"][0]["name"], "Robin");
