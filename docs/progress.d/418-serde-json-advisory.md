@@ -1,0 +1,1 @@
+- serde_json moves from 1.0.154 to 1.0.157 in Cargo.lock to clear RUSTSEC-2026-0649, which failed `cargo deny` on every branch (#418).
