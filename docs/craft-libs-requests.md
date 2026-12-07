@@ -41,7 +41,9 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-20 | craft-theme / craft-ui: wells | A text field filled with `surface.control`, light grey on a white page | None; fields stay white wells | Visible gap |
 | CL-21 | craft-ui `ui-shell`: `AppShell` | Choose the body's and the slots' surface, and turn a slot's rule off | The content is shown in a chrome-surface `Stack` that fills the body (`one_surface`, #387) | Low |
 | CL-22 | craft-ui `ui-widgets`: push buttons | A filled push button with small corners | Content buttons take a custom variant with control corners, filled in light and flat in dark (`flat::CONTENT`, #387) | Low |
+| CL-23 | craft-ui `ui-widgets`: `Notice` (centred) | The centred notice's heading before its message in the tree | None | Accessibility gap |
 | CL-24 | craft-ui side menu (`ControlPlace::SideMenu`) | Set the row's type role and its height | The app paints the rail rows' face on plain buttons 32 px high (`show_rail_row`, #397) | Medium |
+| CL-25 | craft-theme: `data` colours | An accent-based data ramp: strong marks and light fills in the accent's hue | `retirecraft-charts` builds an accent palette from the accent tokens (`Palette::Accent`, #411) | Low |
 | CL-26 | craft-ui `ui-widgets`: list row trailing parts | Trailing parts drawn in the order the keyboard walks them | None; the order is kept for the keyboard and screen reader (Start's row actions, #390) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
@@ -317,6 +319,16 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
   - The buttons paint no name, so they measure only the side menu's least width. `rail()` makes the rail as wide as its widest face as well (`rail_widest`, from `rail_face_width`: the padding, icon, gaps, name and Preferences' chord, laid out as `paint_rail_row` lays them out), so a long name or a large text size widens the rail as craft-ui's rows did. Where the window is too narrow and a name is cut, `show_rail_row` gives the button the whole name as its tooltip.
   - The comments on `show_rail_row` and `RAIL_ROW` cite CL-24.
 - **Undo:** set the role and height through craft-ui; then show the rows as buttons with their icon in `ControlPlace::SideMenu` again (`Sizing::FillWidth`, `HAlign::Start`, Preferences with `ButtonChord::Trailing` and `room_for` its name and chord), and delete `RailRow`'s painting (`paint_rail_row` but CL-16's tone), `rail_widest`, `rail_face_width` and the rail-width term that uses them, the tooltip of a cut name, the `Row` around each row, the three alpha constants, and the clear fill in `rail_row_look`.
+
+### CL-25: no data ramp in the accent's hue
+
+- **Part:** craft-theme's data colours (`ColorTokens::data`, `tokens/color.rs`).
+- **Problem:** the data tokens are eight categorical series (`data.series`), the first a red in `craft.artcraft`. The lead asked for the Results screens' net worth fan and the "Simulated paths that last" bar in purple tones that match the app's accent (#411), with the strong accent on small marks and light tints on large areas (#359). craft-theme has no ramp of chart colours in the accent's hue, and the accent family (`accent.*`) is made for controls, so it gives no tint fit for a chart's fill.
+- **We ask for:** an accent-based data ramp, derived from the accent seed in light and dark: a mark tone that holds 3:1 against the surfaces (the seed itself where it can), and a few lighter fill tones that leave it 3:1 over them.
+- **Workaround (#411):** `retirecraft-charts` has a `Palette` choice. `Palette::Accent` (`accent_tones` in `crates/charts/src/style.rs`, used by `FanColours::on_surface_in` and `ChartStyle::on_surface_in`) takes the marks from `accent.strong`, else the lighter `accent.solid`, `accent.border`, `accent.on_soft` and `accent.text` where the strong one falls short of 3:1 (dark mode), and fades the chosen tone for the fills. Only the fan and the gauge in `crates/ui-egui/src/overview.rs` opt in; every other chart keeps `Palette::Data`. `accent_tones` cites CL-25.
+  - The colours are picked on the surface the chart is drawn on, read from the env (`page_surface` in `crates/ui-egui/src/overview.rs`): since #403 the content's chrome (CL-21), not the window's background.
+  - With the app's purple in the default theme, on that chrome surface: light mode (#f0f0f0) puts the strong #7409b1 on the edges and median, 7.63:1 on the surface and at least 3.29 over the fan's fills and 3.48 over the gauge's. In dark mode (#535353) the strong accent (#9260bf) is 1.70:1, so both charts take `accent.text` (#e5ceff), 5.35:1 on the surface and at least 3.16 over the fan's fills and 3.25 over the gauge's.
+- **Undo:** make `Palette::Accent` take craft-theme's accent data ramp, and delete `accent_tones` and the minimum-fill search (`ACCENT_MIN_BAND_OPACITY` in `fan.rs`, `ACCENT_MIN_FILL_OPACITY` in `style.rs`).
 
 ### CL-26: a row's trailing parts are drawn in the reverse of their focus order
 

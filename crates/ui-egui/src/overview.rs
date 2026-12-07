@@ -21,16 +21,18 @@ use crate::screens::data::{
 use crate::sentences::{self, Context, Raised, Said, said};
 use crate::shell::results::{Month, OpWarning, read};
 use craft::egui::Ui;
-use craft::theme::TypeRole;
+use craft::theme::{Rgba, TypeRole};
 use craft::ui::contract::{Bind, Gap, Props as _, SaveKey, Show as _, ShowContainer as _};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::Stack;
 use craft::ui::list::ThumbAspect;
 use craft::ui::primitives::ContentPainterCx;
+use craft::ui::runtime::env::Env;
 use craft::ui::sections::Section;
+use craft::ui::style::StyleCx;
 use craft::ui::value_drag::Slider;
-use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Tier};
+use retirecraft_charts::{Band, BandBar, ChartStyle, Fan, FanColours, FanReadout, Palette, Tier};
 use retirecraft_money::Style;
 use retirecraft_ops::pack_lists::LIST_TARGETS;
 use retirecraft_ops::project::{Method, Output, PeriodOut};
@@ -551,6 +553,15 @@ pub fn show_gauge(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
     Panel::new(tr("Simulated paths that last")).show(ui, |ui| gauge_body(ui, gauge, running));
 }
 
+/// The colour of the surface `ui`'s content is drawn on, which a chart's colours are picked against. Since #403 that is
+/// the content's chrome surface, not the window's background (craft-libs CL-21); a panel has no fill of its own, so the
+/// page's surface shows through it. Read from the env, so it follows wherever the chart is shown.
+pub fn page_surface(ui: &Ui) -> Rgba {
+    let env = Env::of(ui);
+    let kind = env.view().surface();
+    Rgba::from(StyleCx::of_env(ui.ctx(), &env).surface(kind).fill)
+}
+
 /// What the gauge's panel holds under its title.
 fn gauge_body(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
     let Some(gauge) = gauge else {
@@ -564,13 +575,15 @@ fn gauge_body(ui: &mut Ui, gauge: Option<&Gauge>, running: bool) {
     };
     let text = gauge_text(gauge);
     let label = tr("Paths that last");
+    let surface = page_surface(ui);
     let share = gauge.success_rate * 100.0;
     Picture::painter(
         // The name starts with the heading the reader sees above it (rule 21), then the share.
         trf("Simulated paths that last: {text}", &[("text", &text)]),
         ThumbAspect::new(10, 1),
         move |cx: &ContentPainterCx<'_>, rect| {
-            let style = ChartStyle::from_tokens(cx.style_cx().tokens);
+            // In the accent's purple, as the net worth fan is (#411), picked to hold 3:1 on the surface behind it.
+            let style = ChartStyle::on_surface_in(cx.style_cx().tokens, surface, Palette::Accent);
             let tiers = [Tier { label, from: 0.0, to: 100.0 }];
             let axis = |v: f64| rate_trimmed(v / 100.0, 0);
             BandBar::new(&tiers, share).paint(&cx.painter, rect, &style, &axis, None);
@@ -723,13 +736,14 @@ fn fan_body(
     } else {
         let currency = output.currency.clone();
         let axis = move |v: f64| money(&currency, v, Style::Compact);
+        let surface = page_surface(ui);
         Picture::painter(
             chart_summary(heading, output, fan),
             ThumbAspect::new(3, 1),
             |cx: &ContentPainterCx<'_>, rect| {
-                // The shell body draws on the window's background, so the lines are picked to hold 3:1 there.
-                let style = ChartStyle::from_tokens(cx.style_cx().tokens);
-                let colours = FanColours::from_tokens(cx.style_cx().tokens);
+                // The lines are picked to hold 3:1 on the surface behind the chart, in the accent's purple (#411).
+                let style = ChartStyle::on_surface(cx.style_cx().tokens, surface);
+                let colours = FanColours::on_surface_in(cx.style_cx().tokens, surface, Palette::Accent);
                 fan.paint(&cx.painter, rect, &style, &colours, &axis, Some(index));
             },
         )
