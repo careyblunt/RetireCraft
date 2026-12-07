@@ -1410,7 +1410,7 @@ Testers and users need to make their own household, keep it, and come back to it
 2. **Manage** (#390). Each household offers Rename, Duplicate and Delete. Snapshots (list and restore) come later, in their own issue.
    - **Rename** is an edit: it changes the session's copy, is journalled (so Undo takes it back), and Save writes it. Renaming a household that isn't open says that it now has an unsaved change.
    - **Duplicate** asks for a name, and says that unsaved changes are copied too.
-   - **Delete** shows `delete_household`'s preview in a confirmation dialog: the name, whether it has unsaved changes (deleting it then needs `discard_unsaved`, which the dialog asks for in words), and that the file goes to the trash folder. Confirming deletes it and shows any warning the operation gives. Deleting the open household opens what the preview's `next` names.
+   - **Delete** shows `delete_household`'s preview in a confirmation dialog: the name, whether it has unsaved changes (deleting it then needs `discard_unsaved`, which the dialog asks for in words), and that the file goes to the trash folder. Confirming deletes it and shows any warning the operation gives. Deleting the open household closes it and returns to Start with nothing open; the toast says so.
 3. **Try a sample household.** Samples are labelled as samples and never saved.
 4. **Create a household** (#391), in four steps on one form, each under its own heading. Moving to a step moves the focus to its heading and announces it. The form keeps everything typed until it is created or cancelled.
    1. **The household:**
