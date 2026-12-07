@@ -578,7 +578,7 @@ pub fn add_account_schema() -> Value {
         "The account as stored: id, owner (a person's id), name, kind (the pack's), role (set from the kind), fee, allocation, observations and pack.",
         Some((
             "policy",
-            json!({"type": "object", "description": "The account's policy in every scenario, as stored: `pack` holds the kind's policy fields, as `list_kinds` gives them in `policy_fields`, such as `access_method` for a UK workplace pension. Leave out and the scenarios get an empty policy, and a pack that needs a policy field refuses the add, naming it."}),
+            json!({"type": "object", "description": "The account's policy in every scenario, whole, as stored: `contributions` and `one_time` (lists, which may be empty), `employer` (which may be null) and `pack`, which holds the kind's policy fields, as `list_kinds` gives them in `policy_fields`, such as `access_method` for a UK workplace pension. A policy with only `pack` is refused for the missing parts. Leave out and the scenarios get an empty policy, and a pack that needs a policy field refuses the add, naming it."}),
         )),
     )
 }

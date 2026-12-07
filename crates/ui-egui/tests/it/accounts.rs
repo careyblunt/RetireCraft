@@ -879,6 +879,7 @@ fn a_workplace_pension_is_added_through_the_form_with_its_access_method_in_every
     draft.policy.insert("access_method".to_owned(), json!("ufpls"));
     model.apply(&mut shell, AccountsIntent::EditNew(draft));
     assert!(model.policy_alerts().is_empty(), "an answered field says nothing more");
+    assert!(model.problem().is_none(), "and the notice above the form goes: {:?}", model.problem());
     model.apply(&mut shell, AccountsIntent::Add);
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&shell);
@@ -901,8 +902,16 @@ fn changing_the_new_accounts_kind_swaps_its_policy_fields() -> Got<()> {
     let mut model = screen(&shell);
     model.apply(&mut shell, AccountsIntent::OpenAdd);
     let mut draft = model.new_account().cloned().ok_or("the form opens with a draft")?;
+    draft.name = "Swapped".to_owned();
     draft.kind = "uk.dc_workplace".to_owned();
     model.apply(&mut shell, AccountsIntent::EditNew(draft));
+    // An add asked for without the pension's answer: the field says so, until the kind changes.
+    model.apply(&mut shell, AccountsIntent::Add);
+    assert!(model.policy_alerts().contains_key("access_method"), "the unanswered field says so");
+    let mut draft = model.new_account().cloned().ok_or("the draft")?;
+    draft.kind = "uk.sipp".to_owned();
+    model.apply(&mut shell, AccountsIntent::EditNew(draft));
+    assert!(model.policy_alerts().is_empty(), "a newly chosen kind says nothing before an add is asked for");
     let mut draft = model.new_account().cloned().ok_or("the draft")?;
     draft.policy.insert("access_method".to_owned(), json!("drawdown"));
     model.apply(&mut shell, AccountsIntent::EditNew(draft));
@@ -950,5 +959,70 @@ fn a_workplace_pension_is_added_by_keyboard_and_its_missing_field_is_said_beside
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the account").is_none(), "the form closes");
     assert!(shell.borrow().model.unsaved(), "the pension was added");
+    Ok(())
+}
+
+/// The value the field labelled `label` shows, as the accessibility tree reads it.
+fn shown_value(window: &Fixture, label: &str) -> Option<String> {
+    window.by_label(label).and_then(|f| window.tree().value_of(f.node).map(str::to_owned))
+}
+
+/// What is typed into a policy field belongs to the kind it was typed for: after the kind changes and comes back, or
+/// the form is closed and opened again, the field shows only what the draft holds, which is what an add sends.
+#[test]
+fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_form_reopens() -> Got<()> {
+    let (_dir, shell) = uk_shell()?;
+    let shell = Rc::new(RefCell::new(shell));
+    let screen = Rc::new(RefCell::new(AccountsScreen::default()));
+    let (drawn, on) = (screen.clone(), shell.clone());
+    let mut window = Fixture::new(move |ui| drawn.borrow_mut().show(ui, &mut on.borrow_mut()));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    let apply = |intent: AccountsIntent| screen.borrow_mut().model.apply(&mut shell.borrow_mut(), intent);
+    let to_kind = |kind: &str| -> Got<()> {
+        let mut draft = screen.borrow().model.new_account().cloned().ok_or("the form is open")?;
+        draft.kind = kind.to_owned();
+        apply(AccountsIntent::EditNew(draft));
+        Ok(())
+    };
+    let dividends = "Dividend yield";
+    let held = |screen: &Rc<RefCell<AccountsScreen>>| {
+        screen.borrow().model.new_account().and_then(|d| d.policy.get("dividend_yield").cloned())
+    };
+    apply(AccountsIntent::OpenAdd);
+    to_kind("uk.gia")?;
+    window.idle(4);
+    let reached = tab_to(&mut window, dividends);
+    assert!(focused_name(&window).starts_with(dividends), "Tab reaches the field: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(held(&screen).is_some(), "the typed yield is in the draft");
+
+    to_kind("uk.isa")?;
+    window.idle(4);
+    to_kind("uk.gia")?;
+    window.idle(4);
+    assert_eq!(held(&screen), None, "the draft starts afresh with the kind");
+    let shown = shown_value(&window, dividends).unwrap_or_default();
+    assert!(!shown.contains('3'), "so the field shows nothing typed for the old draft: {shown:?}");
+
+    // Closed and opened again on the same kind: the pension's own facts start afresh too.
+    apply(AccountsIntent::CloseAdd);
+    window.idle(4);
+    apply(AccountsIntent::OpenAdd);
+    window.idle(4);
+    let drawdown = "Amount already in drawdown";
+    let reached = tab_to(&mut window, drawdown);
+    assert!(focused_name(&window).starts_with(drawdown), "Tab reaches the field: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("500").key(Key::Enter, Modifiers::NONE).idle(4);
+    let typed = |screen: &Rc<RefCell<AccountsScreen>>| {
+        screen.borrow().model.new_account().and_then(|d| d.pack.get("crystallised").cloned())
+    };
+    assert!(typed(&screen).is_some(), "the typed amount is in the draft");
+    apply(AccountsIntent::CloseAdd);
+    window.idle(4);
+    apply(AccountsIntent::OpenAdd);
+    window.idle(4);
+    assert_eq!(typed(&screen), None, "a reopened form starts afresh");
+    let shown = shown_value(&window, drawdown).unwrap_or_default();
+    assert!(!shown.contains("500"), "and shows nothing typed before it closed: {shown:?}");
     Ok(())
 }

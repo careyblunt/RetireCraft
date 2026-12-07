@@ -266,6 +266,9 @@ pub struct AccountsModel {
     /// Whether the new account was refused for a policy field left unanswered: each one still unanswered then says so
     /// beside its input.
     policy_asked: bool,
+    /// Moves on each time the new account's form starts afresh: opened, closed, or given another kind. What was typed
+    /// into its fields belongs to the draft it replaced.
+    new_serial: u64,
     /// Where the problem and the warnings are said.
     place: Place,
     /// The new contribution's draft, while its form is open.
@@ -379,6 +382,12 @@ impl AccountsModel {
     /// The new account's draft, while its form is open.
     pub fn new_account(&self) -> Option<&AccountDraft> {
         self.new.as_ref()
+    }
+
+    /// Moves on each time the new account's form starts afresh: opened, closed, or given another kind. Its view then
+    /// drops what was typed into the form, so every field shows the draft's value, which is what is sent.
+    pub fn new_serial(&self) -> u64 {
+        self.new_serial
     }
 
     /// Whether the household has a scenario: only then is a new account given a policy, and its form asks the kind's
@@ -635,11 +644,13 @@ impl AccountsModel {
                 self.new = self.fresh_draft();
                 self.problem = None;
                 self.policy_asked = false;
+                self.new_serial += 1;
             }
             AccountsIntent::CloseAdd => {
                 self.new = None;
                 self.problem = None;
                 self.policy_asked = false;
+                self.new_serial += 1;
             }
             AccountsIntent::EditNew(mut draft) => {
                 // A new kind brings its own facts and policy fields: those of the old one would not fit it.
@@ -648,6 +659,12 @@ impl AccountsModel {
                     draft.pack = kind.map(|k| pack_defaults(&k.fields)).unwrap_or_default();
                     draft.policy = kind.map(|k| policy_defaults(&k.policy_fields)).unwrap_or_default();
                     self.policy_asked = false;
+                    self.new_serial += 1;
+                }
+                // The user is answering: what was said about the draft before no longer stands. A field still
+                // unanswered keeps saying so beside it.
+                if self.new.as_ref() != Some(&draft) {
+                    self.problem = None;
                 }
                 self.new = Some(draft);
             }
