@@ -337,7 +337,9 @@ fn deleting_the_last_household_gives_the_focus_to_the_next_stop_on_start() -> Go
     window.click(&proceed).idle(4);
     assert!(shell.borrow().model.managing().is_none() && trashed(dir.path(), "first") == 1, "it was deleted");
     assert!(rows(&shell.borrow().model).is_empty(), "the list is empty");
-    assert_eq!(focused_name(&window), "Open the sample household", "the focus is not lost with the row");
+    // The sample choice, the first stop of the sample panel, has it: its name starts with its label.
+    let focused = focused_name(&window);
+    assert!(focused.starts_with("Sample"), "the focus is not lost with the row: {focused}");
     Ok(())
 }
 

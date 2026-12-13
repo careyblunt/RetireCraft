@@ -16,6 +16,7 @@ use super::start::{self, NotListed, StartList};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
+use crate::panel::Panel;
 use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::figures_view::FiguresScreen;
@@ -29,7 +30,7 @@ use crate::screens::spending_view::SpendingScreen;
 use crate::screens::timeline_view::TimelineScreen;
 use crate::screens::withdrawals_view::WithdrawalsScreen;
 use crate::sentences::{self, Said};
-use craft::behavior::{DisplayOrder, IconId, ItemSource, SelectionChange};
+use craft::behavior::{ColumnWidth, DisplayOrder, IconId, ItemSource, SelectionChange};
 use craft::egui::text::{LayoutJob, TextWrapping};
 use craft::egui::{
     Color32, ColorImage, Context, FontId, Galley, Id, Key, Modifiers, Rect, Shape, TextFormat, Ui, Vec2, pos2, vec2,
@@ -48,8 +49,10 @@ use craft::ui::contract::{
 use craft::ui::dialog::UnsavedChangesDialog;
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::fonts::FontRef;
+use craft::ui::form::Field;
+use craft::ui::layout::CellAlign;
 use craft::ui::layout::measure_slot;
-use craft::ui::layout_components::{Row, Stack};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::list::{List, ListRow, RowEvent, RowInk, ThumbSize, TrailingFace, TrailingPart};
 use craft::ui::notices::{Notice, NoticeAction};
 use craft::ui::pickers::Select;
@@ -176,6 +179,8 @@ struct Keep {
     focus_screen: bool,
     /// The name typed in Start's rename or duplicate question, and the question it is for.
     typed: Option<(u64, String)>,
+    /// The sample chosen in Start's sample choice: its place in the choice, the first by default.
+    sample_choice: usize,
 }
 
 /// The window's shell: the view model and what the view keeps.
@@ -811,9 +816,9 @@ impl Shell {
         manage_view::question(ui, managing, typed)
     }
 
-    /// Start: the households of the data folder, the samples and create (§11.2), each saying plainly what is not built
-    /// yet. The households are a list, one Tab stop whose arrows move along the rows; a click or Enter opens one, through
-    /// the same path as any open, so unsaved changes are asked about first (#389).
+    /// Start: three panels (§11.2, #424), each with its icon, title and description. The households of the data folder
+    /// in the Open panel, full width ([`households`]); under it Create and the samples side by side ([`samples_body`]).
+    /// Each says plainly what is not built yet. Tab and reading order go Open, Create, Sample.
     fn start(&mut self, ui: &mut Ui) -> Drawn {
         // The Create form, while it is open, takes Start's place (§11.8).
         if self.create.is_open() {
@@ -835,131 +840,88 @@ impl Shell {
         // In the what-if mode Start offers no Rename, Duplicate or Delete, and says why (§11.8, C4).
         let refusal = self.model.manage_refusal();
         let focus_list = std::mem::take(&mut self.keep.focus_list);
+        let mut chosen = self.keep.sample_choice;
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
-            let mut drawn = Drawn::default();
-            // Whether the list is drawn to take the focus a delete left; with no row left, the first sample takes it.
-            let mut listed_rows = false;
             for note in &notes {
                 Notice::new(Tone::Warn, note.clone()).show(ui);
             }
-            outline::heading(ui, tr("Your households"));
-            match &listed {
-                // No data folder on purpose: said plainly.
-                Err(NotListed::Unread(line)) => {
-                    Text::new(line.clone()).shade(Shade::Muted).show(ui);
+            // The households, full width; under them Create and the samples side by side, one under the other in a
+            // window too narrow for both (#424). Each panel's body gives back what it drew in its last run.
+            let (mut drawn, listed_rows) = Panel::new(tr("Open a household"))
+                .icon(HOUSEHOLDS_ICON)
+                .description(tr("Opens a household saved in the data folder."))
+                .show(ui, |ui| households(ui, &listed, open.as_deref(), refusal, focus_list))
+                .unwrap_or_default();
+            // The two short panels, each at least `least` high where they sit side by side: the height of the taller
+            // the last pass found, so their edges line up whatever the width and the size of the text (#424).
+            let mut short_panels = |ui: &mut Ui, least: Option<f32>| {
+                let mut create = Panel::new(tr("Create a new household")).icon(flat::ADD).description(tr(
+                    "A household of your own, with its people and a first plan, saved in the data folder.",
+                ));
+                let mut sample = Panel::new(tr("Open a sample household"))
+                    .icon(SAMPLE_ICON)
+                    .description(tr("Opens a household built into the app, to see how a plan looks."));
+                if let Some(least) = least {
+                    create = create.least_height(least);
+                    sample = sample.least_height(least);
                 }
-                // The list could not be read: why, in words (rule 15).
-                Err(NotListed::Failed(error)) => {
-                    Notice::new(Tone::Warn, error.clone()).show(ui);
-                }
-                Ok(rows) if rows.is_empty() => {
-                    Text::new(start::empty_line()).show(ui);
-                }
-                Ok(rows) => {
-                    let list = List::<String>::new(tr("Your households"))
-                        .activate(ActivateOn::Click)
-                        .current(open.clone())
-                        .sizing(Sizing::FillWidth)
-                        .natural_height(true)
-                        .show_items(ui, &StartList(rows), &mut |key, _| {
-                            let Some(row) = rows.iter().find(|row| row.id == *key) else { return ListRow::spacer() };
-                            let (icon, tone, ink) = if row.opens() {
-                                (HOUSEHOLDS_ICON, Tone::Neutral, RowInk::Normal)
-                            } else {
-                                (flat::WARNINGS, Tone::Warn, RowInk::Muted)
-                            };
-                            let mut line = ListRow::new(row.name.clone())
-                                .detail(row.details.clone())
-                                .icon(IconSpec::svg(icon))
-                                .tone(tone)
-                                .ink(ink);
-                            if let Some(reason) = &row.reason {
-                                line = line.lines(reason.clone()).line_limit(4);
-                            }
-                            // Each action is a stop of its own, reached from the row by the arrow that goes forward, and
-                            // named with the household it acts on (rule 21).
-                            if refusal.is_none() {
-                                for (what, part, face) in MANAGE {
-                                    let offered = if what == Manage::Delete { row.deletes() } else { row.renames() };
-                                    if offered {
-                                        let name = manage_label(what, &row.name);
-                                        line = line.trailing_part(part, TrailingFace::Icon(IconSpec::svg(face)), name);
-                                    }
-                                }
-                            }
-                            line
-                        });
-                    drawn.first = Some(list.response.id);
-                    listed_rows = true;
-                    if focus_list {
-                        focus::request(ui.ctx(), FocusTarget::Id(list.response.id));
+                let (create, create_height) = create.show_measured(ui, |ui| {
+                    Text::new(tr("Accounts, income and spending are added after.")).shade(Shade::Muted).show(ui);
+                    // Not in what-if mode, which writes nothing (§11.8, C4): the reason is said.
+                    if what_if {
+                        Text::new(tr(
+                            "A household can't be created in what-if mode. Keep or discard the what-if edits first.",
+                        ))
+                        .shade(Shade::Muted)
+                        .show(ui);
                     }
-                    for event in list.events {
-                        match event {
-                            CollectionEvent::Activate(id) => {
-                                // The open household is already open: choosing it goes to it.
-                                let intent = if open.as_deref() == Some(id.as_str()) {
-                                    Intent::Show(View::Overview)
-                                } else {
-                                    Intent::Open(Source::Stored(id))
-                                };
-                                drawn.intents.push(intent);
-                            }
-                            CollectionEvent::Item(id, RowEvent::Trailing { part, .. }) => {
-                                if let Some((what, _, _)) = MANAGE.into_iter().find(|(_, p, _)| *p == part) {
-                                    drawn.intents.push(Intent::Manage(what, id));
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
+                    create_view::opener(ui, focus_create, !what_if)
+                });
+                let (sample, sample_height) = sample.show_measured(ui, |ui| {
+                    // The last household was deleted, and its action with it: the sample choice takes the focus
+                    // (rule 21).
+                    samples_body(ui, &samples, &mut chosen, focus_list && !listed_rows)
+                });
+                (create, sample, create_height.max(sample_height))
+            };
+            // craft-libs CL-29: a grid's fill columns stack only when their cells' least widths don't fit, and a panel
+            // that fills its column has none of its own, so the panels would narrow to a word rather than stack. Side
+            // by side while each can be a dialog's least content wide (`size.dialog.least`), stacked otherwise.
+            let least = LeastWidth::Dialog.points(&Env::of(ui).tokens);
+            let gap = Env::of(ui).tokens.space.gap.section;
+            let tallest = ui.scope_id().with(std::any::TypeId::of::<Panel>());
+            let (create, sample) = if ui.available_width() >= 2.0 * least + gap {
+                let shared = ui.ctx().data(|d| d.get_temp::<f32>(tallest));
+                let shown = Grid::new(SHORT_PANELS)
+                    .cells(CellAlign::Top)
+                    .gap(Gap::Section)
+                    .show(ui, |ui, _| short_panels(ui, shared))
+                    .inner;
+                let (create, sample, height) = shown.unwrap_or_default();
+                // A height that changed is the panels' next pass's: the window draws again to give it them.
+                if crate::pass::real(ui.ctx()) && shared.is_none_or(|shared| (shared - height).abs() > 0.5) {
+                    ui.ctx().data_mut(|d| d.insert_temp(tallest, height));
+                    ui.ctx().request_repaint();
                 }
+                (create, sample)
+            } else {
+                // Stacked, each keeps its own height.
+                ui.ctx().data_mut(|d| d.remove::<f32>(tallest));
+                let (create, sample, _) = short_panels(ui, None);
+                (create, sample)
+            };
+            if let Some((clicked, id)) = create {
+                open_create |= clicked;
+                drawn.first = drawn.first.or(Some(id));
             }
-            if let Some(refusal) = refusal {
-                Text::new(refusal).shade(Shade::Muted).show(ui);
-            }
-            Text::new(tr(
-                "Restoring an earlier saved copy of a household, and other ways of organizing households, come in a later release.",
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
-            outline::heading(ui, tr("Try a sample household"));
-            Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
-                .shade(Shade::Muted)
-                .show(ui);
-            let sample = flat::icon_button(tr("Open the sample household"), flat::OPEN_HOUSEHOLD).show(ui);
-            drawn.first = drawn.first.or(Some(sample.response.id));
-            // The last household was deleted, and its action with it: the next stop on Start takes the focus (rule 21).
-            if focus_list && !listed_rows {
-                focus::request(ui.ctx(), FocusTarget::Id(sample.response.id));
-            }
-            if sample.clicks > 0 {
-                drawn.intents.push(Intent::Open(Source::Sample));
-            }
-            // The other samples of the registry, one button each, named as the sample is (#164 redesigns Start).
-            for (id, name) in &samples {
-                if flat::icon_button(name.clone(), flat::OPEN_HOUSEHOLD).show(ui).clicks > 0 {
-                    drawn.intents.push(Intent::Open(Source::Registry(id.clone())));
-                }
-            }
-            outline::heading(ui, tr("Create a household"));
-            Text::new(tr(
-                "A household of your own, with its people and a first plan, saved in the data folder. Accounts, income and spending are added after.",
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
-            // Not in what-if mode, which writes nothing (§11.8, C4): the reason is said.
-            if what_if {
-                Text::new(tr("A household can't be created in what-if mode. Keep or discard the what-if edits first."))
-                    .shade(Shade::Muted)
-                    .show(ui);
-            }
-            if create_view::opener(ui, focus_create, !what_if).0 {
-                open_create = true;
+            if let Some(sample) = sample {
+                drawn.first = drawn.first.or(sample.first);
+                drawn.intents.extend(sample.intents);
             }
             drawn
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        self.keep.sample_choice = chosen;
         if open_create {
             self.create.open(self.model.session());
         }
@@ -1069,6 +1031,151 @@ impl Shell {
             self.drawn(Region::StatusBar, drawn);
         }
     }
+}
+
+/// The columns Start's two short panels share: an equal share of the width each (#424).
+const SHORT_PANELS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill(1.0)];
+
+/// The icon of Start's sample panel: a household to try, as a play mark.
+const SAMPLE_ICON: IconId = IconId::new("play");
+
+/// The body of Start's Open panel: the households of the data folder as a list, one Tab stop whose arrows move along
+/// the rows, with the row actions while `refusal` is `None` and the reason they are not offered when it is not; then
+/// the line about what comes later. A click or Enter opens a row, through the same path as any open, so unsaved changes
+/// are asked about first (#389). `open` is the household open now; with `focus_list` the list takes the focus a delete
+/// left. Gives back what it drew, and whether it drew any row.
+fn households(
+    ui: &mut Ui,
+    listed: &Result<Vec<start::StartRow>, NotListed>,
+    open: Option<&str>,
+    refusal: Option<&'static str>,
+    focus_list: bool,
+) -> (Drawn, bool) {
+    let mut drawn = Drawn::default();
+    let mut listed_rows = false;
+    match listed {
+        // No data folder on purpose: said plainly.
+        Err(NotListed::Unread(line)) => {
+            Text::new(line.clone()).shade(Shade::Muted).show(ui);
+        }
+        // The list could not be read: why, in words (rule 15).
+        Err(NotListed::Failed(error)) => {
+            Notice::new(Tone::Warn, error.clone()).show(ui);
+        }
+        Ok(rows) if rows.is_empty() => {
+            Text::new(start::empty_line()).show(ui);
+        }
+        Ok(rows) => {
+            let list = List::<String>::new(tr("Your households"))
+                .activate(ActivateOn::Click)
+                .current(open.map(str::to_owned))
+                .sizing(Sizing::FillWidth)
+                .natural_height(true)
+                .show_items(ui, &StartList(rows), &mut |key, _| {
+                    let Some(row) = rows.iter().find(|row| row.id == *key) else { return ListRow::spacer() };
+                    let (icon, tone, ink) = if row.opens() {
+                        (HOUSEHOLDS_ICON, Tone::Neutral, RowInk::Normal)
+                    } else {
+                        (flat::WARNINGS, Tone::Warn, RowInk::Muted)
+                    };
+                    let mut line = ListRow::new(row.name.clone())
+                        .detail(row.details.clone())
+                        .icon(IconSpec::svg(icon))
+                        .tone(tone)
+                        .ink(ink);
+                    if let Some(reason) = &row.reason {
+                        line = line.lines(reason.clone()).line_limit(4);
+                    }
+                    // Each action is a stop of its own, reached from the row by the arrow that goes forward, and named
+                    // with the household it acts on (rule 21).
+                    if refusal.is_none() {
+                        for (what, part, face) in MANAGE {
+                            let offered = if what == Manage::Delete { row.deletes() } else { row.renames() };
+                            if offered {
+                                let name = manage_label(what, &row.name);
+                                line = line.trailing_part(part, TrailingFace::Icon(IconSpec::svg(face)), name);
+                            }
+                        }
+                    }
+                    line
+                });
+            drawn.first = Some(list.response.id);
+            listed_rows = true;
+            if focus_list {
+                focus::request(ui.ctx(), FocusTarget::Id(list.response.id));
+            }
+            for event in list.events {
+                match event {
+                    CollectionEvent::Activate(id) => {
+                        // The open household is already open: choosing it goes to it.
+                        let intent = if open == Some(id.as_str()) {
+                            Intent::Show(View::Overview)
+                        } else {
+                            Intent::Open(Source::Stored(id))
+                        };
+                        drawn.intents.push(intent);
+                    }
+                    CollectionEvent::Item(id, RowEvent::Trailing { part, .. }) => {
+                        if let Some((what, _, _)) = MANAGE.into_iter().find(|(_, p, _)| *p == part) {
+                            drawn.intents.push(Intent::Manage(what, id));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    // In the what-if mode Start offers no Rename, Duplicate or Delete, and says why (§11.8, C4).
+    if let Some(refusal) = refusal {
+        Text::new(refusal).shade(Shade::Muted).show(ui);
+    }
+    Text::new(tr(
+        "Restoring an earlier saved copy of a household, and other ways of organizing households, come in a later release.",
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+    (drawn, listed_rows)
+}
+
+/// The body of Start's sample panel: the line that a sample is invented and never saved, then a choice of the samples
+/// and Go, which opens the one chosen. The choice holds the sample and each other sample of the registry, `samples`, by
+/// its name (#164); `chosen` is its place in the choice, the first by default. With `take_focus` the choice takes the
+/// focus. Gives back what it drew, the choice its first control.
+fn samples_body(ui: &mut Ui, samples: &[(String, String)], chosen: &mut usize, take_focus: bool) -> Drawn {
+    let mut drawn = Drawn::default();
+    Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
+        .shade(Shade::Muted)
+        .show(ui);
+    let sources: Vec<(Source, String)> = std::iter::once((Source::Sample, tr("Sample household").to_owned()))
+        .chain(samples.iter().map(|(id, name)| (Source::Registry(id.clone()), name.clone())))
+        .collect();
+    let entries: Vec<Entry<usize>> =
+        sources.iter().enumerate().map(|(i, (_, name))| Entry::new(i, name.clone())).collect();
+    if *chosen >= sources.len() {
+        *chosen = 0;
+    }
+    Row::new().wrap(true).gap(Gap::Tight).show(ui, |ui, _| {
+        // The choice's label is shown beside it, so its name starts with what is seen.
+        let label = tr("Sample");
+        let choice =
+            Field::new(label).show(ui, |ui, _| Select::new(label, Bind::bound(&mut *chosen), &entries).show(ui));
+        if let Some(choice) = choice.inner {
+            drawn.first = Some(choice.response.id);
+            if take_focus {
+                focus::request(ui.ctx(), FocusTarget::Id(choice.response.id));
+            }
+        }
+        let go = flat::icon_button(tr("Go"), flat::OPEN_HOUSEHOLD).description(tr("Opens the sample chosen.")).show(ui);
+        drawn.first = drawn.first.or(Some(go.response.id));
+        // Once, from the real run: the row's measuring run draws Go too.
+        if go.clicks > 0
+            && crate::pass::real(ui.ctx())
+            && let Some((source, _)) = sources.get(*chosen)
+        {
+            drawn.intents.push(Intent::Open(source.clone()));
+        }
+    });
+    drawn
 }
 
 /// The rail's rows above its foot: Households, then each group's heading and destinations (§11.1). `view` is the view

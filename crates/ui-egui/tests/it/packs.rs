@@ -21,13 +21,16 @@ fn the_tester_build_offers_the_uk_pack_and_not_the_us_pack() {
 }
 
 #[test]
-fn start_has_a_button_for_each_sample_of_an_offered_pack_and_none_for_another() -> Got<()> {
+fn start_offers_each_sample_of_an_offered_pack_and_none_for_another() -> Got<()> {
     set_lang(craft::i18n::Lang::EN);
     let mut window = Fixture::new({
         let mut shell = Shell::new(ShellModel::new(Session::without_store));
         move |ui| shell.show(ui)
     });
     window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    // The samples are the entries of Start's sample choice, read with it open.
+    let choice = window.by_label("Sample").ok_or("Start shows the sample choice")?;
+    window.click(&choice).idle(2);
     let mut shown = 0;
     for found in sample::SAMPLES.iter().filter(|s| s.id != sample::ID) {
         let name = found.household()?.name;

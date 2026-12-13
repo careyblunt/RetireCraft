@@ -38,7 +38,7 @@ fn the_start_view_says_what_is_not_built_yet_and_offers_the_sample() {
     let window = window("en-US");
     let shown = labels(&window);
     assert!(shown.iter().any(|label| label.contains("later release") && label.contains("households")), "{shown:?}");
-    assert!(window.by_label("Open the sample household").is_some(), "Start offers the sample");
+    assert!(window.by_label("Go").is_some(), "Start offers the sample");
 }
 
 #[test]
@@ -59,7 +59,8 @@ fn every_control_has_a_name_and_the_runtime_finds_nothing_wrong() {
 /// The window with the sample household open, from Start, as a user opens it.
 fn with_sample(language: &str) -> Fixture {
     let mut window = window(language);
-    let sample = window.by_label("Open the sample household");
+    // The first sample is chosen to begin with, and Go opens it.
+    let sample = window.by_label("Go");
     assert!(sample.is_some(), "Start offers the sample");
     if let Some(sample) = sample {
         window.click(&sample).idle(4);
@@ -180,20 +181,18 @@ fn start_offers_every_sample_of_the_registry_by_name_and_each_one_opens() {
         if sample.id == retirecraft_ops::sample::ID {
             continue;
         }
-        let button = window.by_label(&household.name);
-        assert!(button.is_some(), "Start offers {}", household.name);
-        let tree = window.tree();
-        let named: Vec<String> = tree
-            .with_role(Role::Node(AccessRole::Button))
-            .into_iter()
-            .filter_map(|key| tree.name_of(key).map(str::to_owned))
-            .collect();
-        assert!(named.iter().any(|name| name.starts_with(&household.name)), "{named:?}");
+        // The sample choice offers it by name, and Go opens the one chosen.
+        let Some(choice) = window.by_label("Sample") else { panic!("Start shows the sample choice") };
+        window.click(&choice).idle(2);
+        let item = window.by_label(&household.name);
+        assert!(item.is_some(), "Start offers {}", household.name);
         let stale = labels(&window).iter().any(|label| label.contains("are not built yet"));
         assert!(!stale, "Start no longer says the samples are not built");
-        if let Some(button) = button {
-            window.click(&button).idle(4);
+        if let Some(item) = item {
+            window.click(&item).idle(4);
         }
+        let Some(go) = window.by_label("Go") else { panic!("Start shows Go") };
+        window.click(&go).idle(4);
         assert!(labels(&window).iter().any(|label| label.contains(&household.name)), "{} is open", household.name);
         assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     }

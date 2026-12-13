@@ -1,7 +1,9 @@
 //! Start's list of the saved households (docs/07 §11.2, §9.2; #389): every household of the data folder, a file that
 //! does not read named with its reason, the open one marked, and opening one through the same path as any open.
 
+use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, sample, scenarios};
 use retirecraft_store::Store;
@@ -197,5 +199,57 @@ fn an_empty_data_folder_shows_the_empty_line() -> Got<()> {
     assert_eq!(model.start_rows().map(|rows| rows.len()), Ok(0));
     let (window, _shell) = window_of(model);
     assert!(window.by_label(empty_line()).is_some(), "Start says there are none");
+    Ok(())
+}
+
+/// The bounds of the group named `name`: a panel of Start.
+fn panel(window: &Fixture, name: &str) -> Option<craft::egui::Rect> {
+    let tree = window.tree();
+    tree.keys()
+        .into_iter()
+        .filter(|k| tree.name_of(*k) == Some(name) && tree.role_of(*k) == Some(Role::Node(AccessRole::Group)))
+        .find_map(|k| tree.bounds_of(k))
+}
+
+#[test]
+fn start_puts_open_above_create_and_sample_which_sit_side_by_side_as_high_as_each_other_when_wide_and_stack_when_narrow()
+-> Got<()> {
+    let (_dir, model) = data_folder()?;
+    let (mut window, _shell) = window_of(model);
+    for (width, side_by_side) in [(1280.0, true), (640.0, false)] {
+        window.window(vec2(width, 900.0)).idle(4);
+        let open = panel(&window, "Open a household").ok_or("the Open panel is a group")?;
+        let create = panel(&window, "Create a new household").ok_or("the Create panel is a group")?;
+        let sample = panel(&window, "Open a sample household").ok_or("the Sample panel is a group")?;
+        // Open is full width over both: neither short panel starts above its bottom, nor reaches past its sides.
+        for short in [create, sample] {
+            assert!(short.top() >= open.bottom(), "{width}: {short:?} is under {open:?}");
+            assert!(short.left() >= open.left() - 0.5 && short.right() <= open.right() + 0.5, "{width}: {short:?}");
+        }
+        if side_by_side {
+            assert!(create.right() <= sample.left(), "{width}: Create {create:?} is left of Sample {sample:?}");
+            // Their edges line up: the shorter is as high as the taller.
+            assert!((create.top() - sample.top()).abs() < 0.5, "{width}: tops line up: {create:?} {sample:?}");
+            assert!((create.bottom() - sample.bottom()).abs() < 0.5, "{width}: bottoms line up: {create:?} {sample:?}");
+        } else {
+            assert!(create.bottom() <= sample.top(), "{width}: Create {create:?} is above Sample {sample:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_sample_choice_opens_the_sample_chosen_not_always_the_first() -> Got<()> {
+    let (_dir, model) = data_folder()?;
+    let (mut window, shell) = window_of(model);
+    // The choice holds the built-in sample first, then the registry's, by name; one past the first is chosen.
+    let second = "Sample: England couple";
+    let choice = window.by_label("Sample").ok_or("the sample choice is drawn")?;
+    window.click(&choice).idle(2);
+    let item = window.by_label(second).ok_or(format!("the choice offers {second}"))?;
+    window.click(&item).idle(4);
+    let go = window.by_label("Go").ok_or("Go is drawn")?;
+    window.click(&go).idle(4);
+    assert_eq!(shell.borrow().model.household(), Some(sample::UK_ENGLAND_COUPLE), "Go opens the sample chosen");
     Ok(())
 }
