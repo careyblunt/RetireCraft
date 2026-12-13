@@ -855,6 +855,8 @@ impl Shell {
                 .unwrap_or_default();
             // The two short panels, each at least `least` high where they sit side by side: the height of the taller
             // the last pass found, so their edges line up whatever the width and the size of the text (#424).
+            // The list had the focus and has no row left.
+            let left_empty = focus_list && !listed_rows;
             let mut short_panels = |ui: &mut Ui, least: Option<f32>| {
                 let mut create = Panel::new(tr("Create a new household")).icon(flat::ADD).description(tr(
                     "A household of your own, with its people and a first plan, saved in the data folder.",
@@ -876,13 +878,12 @@ impl Shell {
                         .shade(Shade::Muted)
                         .show(ui);
                     }
-                    create_view::opener(ui, focus_create, !what_if)
+                    // The last household was deleted, and its action with it: the next stop in Tab order takes the
+                    // focus (rule 21), this button, or the sample choice while what-if mode disables it.
+                    create_view::opener(ui, focus_create || (left_empty && !what_if), !what_if)
                 });
-                let (sample, sample_height) = sample.show_measured(ui, |ui| {
-                    // The last household was deleted, and its action with it: the sample choice takes the focus
-                    // (rule 21).
-                    samples_body(ui, &samples, &mut chosen, focus_list && !listed_rows)
-                });
+                let (sample, sample_height) =
+                    sample.show_measured(ui, |ui| samples_body(ui, &samples, &mut chosen, left_empty && what_if));
                 (create, sample, create_height.max(sample_height))
             };
             // craft-libs CL-29: a grid's fill columns stack only when their cells' least widths don't fit, and a panel

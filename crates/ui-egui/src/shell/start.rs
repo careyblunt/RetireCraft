@@ -90,9 +90,9 @@ pub fn rows(found: &Households, open: Option<&str>, offered: impl Fn(&str) -> bo
     rows
 }
 
-/// What Start says under "Your households" when the data folder holds none.
+/// What Start says in its Open panel when the data folder holds no household.
 pub fn empty_line() -> &'static str {
-    tr("There are no households yet. Try a sample household below.")
+    tr("There are no households yet. Create one, or open a sample household.")
 }
 
 fn readable(household: &HouseholdItem, open: bool, offered: impl Fn(&str) -> bool) -> StartRow {

@@ -3,6 +3,7 @@
 
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
+use craft::theme::TextSize;
 use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, sample, scenarios};
@@ -216,8 +217,12 @@ fn start_puts_open_above_create_and_sample_which_sit_side_by_side_as_high_as_eac
 -> Got<()> {
     let (_dir, model) = data_folder()?;
     let (mut window, _shell) = window_of(model);
-    for (width, side_by_side) in [(1280.0, true), (640.0, false)] {
-        window.window(vec2(width, 900.0)).idle(4);
+    // The wide cases are ones where the panels' own heights differ (the sample panel's line wraps, or the larger text
+    // wraps it), so only the shared height lines their edges up.
+    let cases = [(1100.0, TextSize::Small, true), (1280.0, TextSize::Large, true), (640.0, TextSize::Small, false)];
+    for (width, text, side_by_side) in cases {
+        window.text_size(text).window(vec2(width, 900.0)).idle(6);
+        let width = format!("{width} at {text:?}");
         let open = panel(&window, "Open a household").ok_or("the Open panel is a group")?;
         let create = panel(&window, "Create a new household").ok_or("the Create panel is a group")?;
         let sample = panel(&window, "Open a sample household").ok_or("the Sample panel is a group")?;

@@ -1,7 +1,9 @@
 //! Start's Rename, Duplicate and Delete of a household (docs/07 §11.8 item 2, #390), each through its operation, in a
 //! data folder of the test's own.
 
+use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use retirecraft_ops::{Session, sample};
 use retirecraft_store::Store;
@@ -315,11 +317,6 @@ fn the_keyboard_reaches_rename_from_the_row_and_the_name_typed_is_taken() -> Got
 }
 
 /// The name of the node that has the focus.
-fn focused_name(window: &Fixture) -> String {
-    let tree = window.tree();
-    tree.name_of(tree.focused_key()).unwrap_or_default().to_owned()
-}
-
 #[test]
 fn deleting_the_last_household_gives_the_focus_to_the_next_stop_on_start() -> Got<()> {
     let (dir, mut model) = data_folder()?;
@@ -337,9 +334,11 @@ fn deleting_the_last_household_gives_the_focus_to_the_next_stop_on_start() -> Go
     window.click(&proceed).idle(4);
     assert!(shell.borrow().model.managing().is_none() && trashed(dir.path(), "first") == 1, "it was deleted");
     assert!(rows(&shell.borrow().model).is_empty(), "the list is empty");
-    // The sample choice, the first stop of the sample panel, has it: its name starts with its label.
-    let focused = focused_name(&window);
-    assert!(focused.starts_with("Sample"), "the focus is not lost with the row: {focused}");
+    // The next stop in Tab order has it: the Create a household button.
+    let tree = window.tree();
+    let focused = (tree.name_of(tree.focused_key()).map(str::to_owned), tree.role_of(tree.focused_key()));
+    let expected = (Some("Create a household".to_owned()), Some(Role::Node(AccessRole::Button)));
+    assert_eq!(focused, expected, "the focus is not lost with the row");
     Ok(())
 }
 
