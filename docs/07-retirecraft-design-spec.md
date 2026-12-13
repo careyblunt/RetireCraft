@@ -1260,7 +1260,7 @@ The rail (§11.1) holds them in its groups: Your details (Income; Accounts and H
 
 | Screen | Content |
 |---|---|
-| **Start** | Household list, with open, rename, duplicate and delete; "Try a sample household" (US and UK samples, labelled as samples); "Create a household". §11.8 gives the details. |
+| **Start** | Three panels, each with an icon, a title and a short description (#424). "Open a household" is full width at the top and holds the household list, with open, rename, duplicate and delete. Under it, "Create a new household" sits on the left and "Open a sample household" on the right: a choice of the samples (labelled as samples) and Go. The two short panels are as high as each other, and stack in a narrow window. §11.8 gives the details. |
 | **Overview** | Probability-of-success gauge (Monte Carlo), with how often spending was cut where a guardrail is set, net-worth fan chart (p10–p90, median, deterministic line), key ages and dates, top warnings, "assumptions used" card. |
 | **Cash flow** | Stacked income (by stream and source) against spending, tax and withdrawals by tax year. Click a year to open the Tax year inspector. Table view with the same data. |
 | **Timeline** | One horizontal timeline from today to the last death, with a row for each person and each dependant showing their ages. On it: events as bars or points, retirements and deaths, the pack's milestones, entitlement start dates, annuity purchases, moves, the month each debt is cleared, and after a projection the first shortfall. Selecting an entry opens it; an event opens the event editor (dates, anchors, effects). A shared event that the current scenario overrides is marked, with "Reset" and "Make this scenario's own". Dragging an event changes its date and reruns the projection. A table view lists the same entries. |
@@ -1403,7 +1403,7 @@ Each M3 screen issue cites:
 ### 11.8 Creating and managing households (#393)
 Testers and users need to make their own household, keep it, and come back to it. Start is where they do this. Everything here goes through `retirecraft-ops` (R1, C2), so the CLI and MCP can do the same (AGENTS rule 14). It uses the Households and Scenarios operations of §9.2, plus the contract change below. **Decided by the Orchestrator (#393):** Start's actions that write or rename a household (Create, Rename, Duplicate and Delete) are not offered in What-if mode, and the reason is shown (C4).
 
-**Start, top to bottom.**
+**Start, top to bottom.** Items 1 and 2 are the "Open a household" panel; under it, the panels of items 4 and 3 sit side by side, Create on the left (#424).
 1. **Your households** (#389). The households `list_households` gives, each by its name, then its country and region. Choosing one opens it, through the unsaved-changes question when another household has changes. The open household is marked. A household with unsaved changes in this session says so in words (C9).
    - The operation leaves a file it can't read out of `households` and names it in a `household_unreadable` warning. Start lists a row for each such warning, by its file name (`<id>.yaml`), with the reason translated from the warning's code. The row can't be opened, but it can be deleted (AGENTS rule 15).
    - A file from a newer version says it needs a newer RetireCraft.
@@ -1413,8 +1413,8 @@ Testers and users need to make their own household, keep it, and come back to it
    - **Rename** is an edit: it changes the session's copy, is journalled (so Undo takes it back), and Save writes it. Renaming a household that isn't open says that it now has an unsaved change.
    - **Duplicate** asks for a name, and says that unsaved changes are copied too.
    - **Delete** shows `delete_household`'s preview in a confirmation dialog: the name, whether it has unsaved changes (deleting it then needs `discard_unsaved`, which the dialog asks for in words), and that the file goes to the trash folder. Confirming deletes it and shows any warning the operation gives. Deleting the open household closes it and returns to Start with nothing open; the toast says so.
-3. **Try a sample household.** Samples are labelled as samples and never saved.
-4. **Create a household** (#391), in four steps on one form, each under its own heading. Moving to a step moves the focus to its heading and announces it. The form keeps everything typed until it is created or cancelled.
+3. **Open a sample household.** A choice of the samples by name, the first chosen to begin with, and Go, which opens the one chosen (#424). Samples are labelled as samples and never saved.
+4. **Create a new household** (#391). Its button, "Create a household", opens one form of four steps, each under its own heading. Moving to a step moves the focus to its heading and announces it. The form keeps everything typed until it is created or cancelled.
    1. **The household:**
       - its name;
       - its country, from the packs the build offers for creation (#164). **Decided by the Orchestrator (#393):** the flat test pack is not offered here; it stays for the samples and tests. The country matching the Settings region is preselected when the build has it (§12.1);

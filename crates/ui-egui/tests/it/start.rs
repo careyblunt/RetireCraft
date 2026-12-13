@@ -239,11 +239,28 @@ fn start_puts_open_above_create_and_sample_which_sit_side_by_side_as_high_as_eac
 }
 
 #[test]
-fn the_sample_choice_opens_the_sample_chosen_not_always_the_first() -> Got<()> {
+fn the_sample_choice_has_go_beside_it_and_opens_the_sample_chosen_not_always_the_first() -> Got<()> {
     let (_dir, model) = data_folder()?;
     let (mut window, shell) = window_of(model);
     // The choice holds the built-in sample first, then the registry's, by name; one past the first is chosen.
     let second = "Sample: England couple";
+    // In the wide layout Go sits beside the choice, after it on the same line.
+    let tree = window.tree();
+    let combo = tree.keys().into_iter().find(|k| {
+        tree.name_of(*k).is_some_and(|n| n.starts_with("Sample"))
+            && tree.role_of(*k) == Some(Role::Node(AccessRole::ComboBox))
+    });
+    let combo = combo.and_then(|k| tree.bounds_of(k)).ok_or("the sample choice is a combo box")?;
+    let go_button = tree
+        .keys()
+        .into_iter()
+        .find(|k| tree.name_of(*k) == Some("Go") && tree.role_of(*k) == Some(Role::Node(AccessRole::Button)));
+    let go_button = go_button.and_then(|k| tree.bounds_of(k)).ok_or("Go is a button")?;
+    assert!(go_button.left() >= combo.right(), "Go {go_button:?} is right of the choice {combo:?}");
+    assert!(
+        go_button.top() < combo.bottom() && combo.top() < go_button.bottom(),
+        "on the choice's line: {go_button:?} {combo:?}"
+    );
     let choice = window.by_label("Sample").ok_or("the sample choice is drawn")?;
     window.click(&choice).idle(2);
     let item = window.by_label(second).ok_or(format!("the choice offers {second}"))?;

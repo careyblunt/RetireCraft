@@ -14,7 +14,7 @@ use super::model::{Intent, Manage, ManageAnswer, Managing, OpenAnswer, ShellMode
 use super::screens::{Destination, Group, HOUSEHOLDS_ICON, View};
 use super::start::{self, NotListed, StartList};
 use crate::flat::{self, flat};
-use crate::i18n::{tr, trf, trn};
+use crate::i18n::{tr, tr_text, trf, trn};
 use crate::outline;
 use crate::panel::Panel;
 use crate::screens::accounts_view::AccountsScreen;
@@ -213,19 +213,20 @@ pub struct Shell {
     settings: SettingsScreen,
     /// Start's Create form (§11.8).
     pub create: CreateScreen,
-    /// The id and name of each sample of the registry that Start offers beside the flat one, read once: those of a pack
-    /// the window offers (#164).
-    samples: Vec<(String, String)>,
+    /// The samples Start's sample choice offers, each with where it opens from and its name, read once: the built-in
+    /// sample first, then each sample of the registry of a pack the window offers (#164).
+    samples: Vec<(Source, String)>,
 }
 
 impl Shell {
     /// The shell over `model`.
     pub fn new(model: ShellModel) -> Self {
-        let samples = sample::SAMPLES
+        let builtin = sample::household().ok().map(|household| (Source::Sample, household.name));
+        let registry = sample::SAMPLES
             .iter()
             .filter(|s| s.id != sample::ID && crate::packs::offered(s.pack))
-            .filter_map(|s| s.household().ok().map(|household| (s.id.to_owned(), household.name)))
-            .collect();
+            .filter_map(|s| s.household().ok().map(|household| (Source::Registry(s.id.to_owned()), household.name)));
+        let samples = builtin.into_iter().chain(registry).collect();
         Shell {
             model,
             keep: Keep::default(),
@@ -1137,28 +1138,28 @@ fn households(
     (drawn, listed_rows)
 }
 
-/// The body of Start's sample panel: the line that a sample is invented and never saved, then a choice of the samples
-/// and Go, which opens the one chosen. The choice holds the sample and each other sample of the registry, `samples`, by
-/// its name (#164); `chosen` is its place in the choice, the first by default. With `take_focus` the choice takes the
-/// focus. Gives back what it drew, the choice its first control.
-fn samples_body(ui: &mut Ui, samples: &[(String, String)], chosen: &mut usize, take_focus: bool) -> Drawn {
+/// The body of Start's sample panel: the line that a sample is invented and never saved, then a choice of `samples`
+/// by their names and, beside it where the panel has the room, Go, which opens the one chosen (#424). `chosen` is the
+/// choice's place in `samples`, the first by default. With `take_focus` the choice takes the focus. Gives back what it
+/// drew, the choice its first control.
+fn samples_body(ui: &mut Ui, samples: &[(Source, String)], chosen: &mut usize, take_focus: bool) -> Drawn {
     let mut drawn = Drawn::default();
     Text::new(tr("The sample is invented, and labelled as a sample wherever it is shown. It is never saved."))
         .shade(Shade::Muted)
         .show(ui);
-    let sources: Vec<(Source, String)> = std::iter::once((Source::Sample, tr("Sample household").to_owned()))
-        .chain(samples.iter().map(|(id, name)| (Source::Registry(id.clone()), name.clone())))
-        .collect();
+    // A sample's name is its household's, through the catalogue as any text the app shows.
     let entries: Vec<Entry<usize>> =
-        sources.iter().enumerate().map(|(i, (_, name))| Entry::new(i, name.clone())).collect();
-    if *chosen >= sources.len() {
+        samples.iter().enumerate().map(|(i, (_, name))| Entry::new(i, tr_text(name))).collect();
+    if *chosen >= samples.len() {
         *chosen = 0;
     }
+    // The field takes its content's width, not the row's, so Go sits beside it; they wrap only where both don't fit.
     Row::new().wrap(true).gap(Gap::Tight).show(ui, |ui, _| {
         // The choice's label is shown beside it, so its name starts with what is seen.
         let label = tr("Sample");
-        let choice =
-            Field::new(label).show(ui, |ui, _| Select::new(label, Bind::bound(&mut *chosen), &entries).show(ui));
+        let choice = Field::new(label)
+            .sizing(Sizing::Content)
+            .show(ui, |ui, _| Select::new(label, Bind::bound(&mut *chosen), &entries).show(ui));
         if let Some(choice) = choice.inner {
             drawn.first = Some(choice.response.id);
             if take_focus {
@@ -1170,7 +1171,7 @@ fn samples_body(ui: &mut Ui, samples: &[(String, String)], chosen: &mut usize, t
         // Once, from the real run: the row's measuring run draws Go too.
         if go.clicks > 0
             && crate::pass::real(ui.ctx())
-            && let Some((source, _)) = sources.get(*chosen)
+            && let Some((source, _)) = samples.get(*chosen)
         {
             drawn.intents.push(Intent::Open(source.clone()));
         }
