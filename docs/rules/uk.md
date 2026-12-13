@@ -631,7 +631,7 @@ Accrued pension (or a forecast at normal pension age); normal pension age; the a
 
 ### 12.2 Revaluation before payment (statutory minimum)
 - Each year the Secretary of State makes an order giving a **higher** and a **lower** revaluation percentage for each revaluation period [S90 Sch.3 para 2(1)]. Each is the lesser of the rise in prices over the reference period and a cap: **5% a year compound** for the higher, **2.5% a year compound** for the lower [S90 para 2(3), (3A), (6)]. The member's percentage is the one in the order made in the last calendar year before they reach normal pension age, for the number of complete years in their deferment [S90 para 2(7)].
-- **2026 order** [S91]: for the year 1 January – 31 December 2026, higher 3.5% and lower 2.5% for a one-year period. Each order sets percentages for each revaluation period length; there is no lower percentage for periods starting before 1 January 2009.
+- **2026 order** [S91]: for the revaluation period 1 January – 31 December 2026 (members reaching normal pension age in 2027), higher 3.5% and lower 2.5% [S91 art. 2; S165 paras 5.11, 6.1, 6.3]. Each order sets percentages for each revaluation period length; there is no lower percentage for periods starting before 1 January 2009.
 - Which accrual takes the lower cap (the 2009 amendment that introduced it [S90 amendment note]) and how the percentages are applied under Schedule 3 para 1 were not read (§9 Q24). **Decided (§9 Q24):** no "statutory minimum" choice at 1.0; the user enters the revaluation and indexation rates; listed in §10.
 
 **Model at 1.0.** A deferred DB entitlement grows from the observation date to its start at a rate the user enters: a fixed rate, or prices. There is no "statutory minimum" option at 1.0 (§9 Q24); the rules above are context. An active member's future accrual is the scheme's rule and is entered as a forecast. What the plan assumes when the revaluation isn't entered: §23.4.
@@ -969,7 +969,7 @@ From `crates/core/src/model/assumptions.rs` and docs/07 §7.5 and §7.7:
 6. **Keeping it current (the Orchestrator's decision).** The 5% follows COBS 13 Annex 2 through the yearly figures procedure (R4).
 
 ### 21.7 The survivor spending share (#431)
-Issue #431, the lead's ruling 5 on #429 (2026-12-13). Researched 2026-12-13; nothing in this subsection is decided yet. The share is not UK law, so it sits with the other cited defaults rather than in a rule section.
+Issue #431, the lead's ruling 5 on #429 (2026-12-13). Researched 2026-12-13; decided by the lead 2026-12-13 (below). The share is not UK law, so it sits with the other cited defaults rather than in a rule section.
 
 **What the field is.** `Assumptions::survivor_expense_factor` (`crates/core/src/model/assumptions.rs`) is the share of the household's spending that goes on after the first death of a couple. The projection multiplies spending by it from the month after the first death (`crates/core/src/sim/survivor.rs`, `step_down`). At 1 nothing falls. A one-person plan stores 1 and never uses it (docs/07 §11.8). Today it has no default, by the Orchestrator's decision on #393.
 
@@ -994,12 +994,13 @@ Issue #431, the lead's ruling 5 on #429 (2026-12-13). Researched 2026-12-13; not
 - The Retirement Living Standards exclude rent and mortgage costs. For a survivor who still pays rent, the true share would be higher than these ratios, because rent does not halve.
 - The cited figures run from 0.58 to 0.72. 0.67 is in the middle. The two higher ratios (0.72) are a little more cautious.
 
-**Recommended default (for the lead and Citation Checker): 0.67 (two-thirds), from DWP's HBAI before-housing-costs equivalence scale [S170 §8, Table 4].**
-- It is published as a figure by a UK government department, in accredited official statistics, so no arithmetic of ours stands between the source and the default (R21).
+**Decided by the lead 2026-12-13: 0.67 (two-thirds), from DWP's HBAI before-housing-costs equivalence scale [S170 §8, Table 4].**
+- It is published as a figure by a UK government department, in its official statistics on household income, so no arithmetic of ours stands between the source and the default (R21).
 - It is the scale the UK's official income statistics use to compare one person with a couple, and it is a long-standing convention rather than a figure from one survey year, so it does not move each year.
 - It falls inside the range the Retirement Living Standards give (0.62 to 0.72) [S169].
-- **For the lead:** a default is defensible, as a cited convention shown with its source, like the §21.3 defaults. It is not a measure of any household and not advice (R17). If the lead wants the more cautious cited figure, the alternative is 0.72, the Retirement Living Standards' Moderate ratio [S169]. That is our division of two published figures, so the note beside the control would have to say so, as §22.7 does. 1 (nothing falls) is the most cautious, but no source gives it as typical.
-- **Where it lives and whether it carries a source field** is the Orchestrator's seam decision on #431 (R22). The share is the same idea in every country, and HBAI is UK data. A US default would need its own source.
+- **A default is defensible**, as a cited convention shown with its source, like the §21.3 defaults. It is not a measure of any household and not advice (R17).
+- **Considered alternative, not chosen:** 0.72, the Retirement Living Standards' Moderate ratio [S169], the more cautious cited figure. It is our division of two published figures, where 0.67 is published as it stands. 1 (nothing falls) is the most cautious, but no source gives it as typical.
+- **Where it lives (Orchestrator's seam decision on #431, R22).** The pack supplies the survivor default as a cited figure. A pack with no cited figure supplies none, and the share is then not entered. HBAI is UK data, so the UK pack carries 0.67; a US default would need its own source.
 - **Keeping it current.** HBAI has used the modified OECD scales since they replaced the McClements scales after the FYE 2005 publication [S170 §8]. The yearly figures procedure checks that the latest HBAI report still uses 0.67 (R4).
 
 **Help text for the control (draft).** "When one of you dies, the household usually spends less, but not half as much: the home, heating and many bills cost about the same for one person. This share is how much of your household's spending the plan keeps paying for after the first death. At 67%, a household spending £30,000 a year spends £20,100 a year afterwards."
@@ -1110,11 +1111,11 @@ The lead decided: record the person's age, and use a simple ONS average that ign
 
 ## 23. Stated defaults for pension questions left unanswered (#430)
 
-Issue #430, the lead's rulings 1–4 on #429 (2026-12-13). Four questions on UK pensions become optional. When one is not entered, the run uses a stated default and says so in a warning, as `uk.annuity_fall_not_entered` does (§3.6; AGENTS.md rule 15). This section gives each default's reasoning and sources, and the warning's wording. Researched 2026-12-13 by the Rule Researcher. The Citation Checker checks it, and the lead decides. Nothing here is decided yet.
+Issue #430, the lead's rulings 1–4 on #429 (2026-12-13). Four questions on UK pensions become optional. When one is not entered, the run uses a stated default and says so in a warning, as `uk.annuity_fall_not_entered` does (§3.6; AGENTS.md rule 15). This section gives each default's reasoning and sources, and the warning's wording. Researched 2026-12-13 by the Rule Researcher, checked by the Citation Checker, and decided by the lead 2026-12-13 (each subsection says what).
 
 **What a default here is.** A stated default is the assumption the plan makes about a fact the user hasn't given. It is not a recommendation (R17). It is chosen so that, where the choices differ, the plan errs towards showing less money rather than more ("cautious"), unless this section says otherwise. Each warning names the assumption and says which way it could be wrong.
 
-**How the sources were read.** All pages in this section were read on 2026-12-13. Nothing is quoted, so the section adds no `ATTRIBUTION.md` row. Every source is Crown material under the Open Government Licence, except [S163] (FCA) and [S164] (OBR, also under the OGL).
+**How the sources were read.** All pages in this section were read on 2026-12-13. Nothing is quoted, so the section adds no `ATTRIBUTION.md` row. Every source is Crown material under the Open Government Licence, except [S163] (FCA) and [S169] (Pensions UK); [S164] (OBR) is under the OGL.
 
 ### 23.1 `uk.relief`: relief at source or net pay
 
@@ -1126,10 +1127,10 @@ Issue #430, the lead's rulings 1–4 on #429 (2026-12-13). Four questions on UK 
 
 | The member | Relief at source | Net pay | Which gives more relief |
 |---|---|---|---|
-| Pays no income tax (taxable income below the personal allowance) | 0.80*g*: 20% relief, which HMRC does not take back [S57] | *g*: no relief, since the marginal rate is 0% [S58; S70] | relief at source, by 0.20*g* |
+| Pays no income tax (taxable income below the personal allowance) | 0.80*g*: relief at source still adds 20% for a non-taxpayer [S70] | *g*: no relief, since the marginal rate is 0% [S58; S70] | relief at source, by 0.20*g* |
 | Scottish starter rate (19%) | 0.80*g*: relief at the Scottish basic rate [S57] | 0.81*g* | relief at source, by 0.01*g* |
 | Basic rate (20%) | 0.80*g* | 0.80*g* | the same |
-| Scottish intermediate rate (21%) | 0.79*g*: 20% at source and 1% through the extended Scottish basic limit [S59 s.192(4A)] | 0.79*g* | the same |
+| Scottish intermediate rate (21%) | 0.79*g*: 20% at source and 1% through the extended Scottish basic limit, on a claim [S59 s.192(4A)] | 0.79*g* | the same |
 | Higher (40%) or additional (45%) rate | 0.60*g* or 0.55*g*, through the extended limits, on a claim [S59 s.192(4)] | 0.60*g* or 0.55*g* | the same, as the model assumes the claim is made |
 | Adjusted net income in the personal allowance taper | *g* comes off adjusted net income [S14 s.58] | *g* comes off net income | the same |
 
@@ -1138,28 +1139,26 @@ Issue #430, the lead's rulings 1–4 on #429 (2026-12-13). Four questions on UK 
 - **In real life, the gap for net pay is mostly closed.** From 2024-25, HMRC pays the Low Earner's Pension Payment to people in net pay schemes who did not benefit from relief [S60]. The 2022 policy paper puts it at the relief they missed at the basic rate [S70]. The pack does not model it (§5.3, §9 Q17). So for a low earner in a net pay scheme, the model's net pay shows less relief than they will receive.
 - **The law's default method.** A registered scheme must operate relief at source unless its rules allow net pay or gross contributions [S57]. A SIPP always uses relief at source (`crates/juris-uk/src/kinds.rs`). So relief at source is the method the law starts from, but an employer's occupational scheme may choose net pay for all its members [S57], and the spec makes no claim about which schemes use which (§5.1).
 
-**Finding.** **Relief at source is not the cautious direction. Net pay is.** The Citation Checker's check, as #430 asks it, does not confirm the lead's provisional choice. For most members (basic rate and above, earning over £3,600) the two give the same result, so the choice rarely changes a plan.
+**Finding.** **Relief at source is not the cautious direction. Net pay is.** The Citation Checker's check, as #430 asks it, did not confirm relief at source as cautious. For most members (basic rate and above, earning over £3,600) the two give the same result, so the choice rarely changes a plan.
 
-**Recommended default (for the lead and Citation Checker): net pay.** Where the two differ, it shows less relief, never more [S57; S58; S70]. The cost is that, for a low earner whose scheme uses net pay, it also leaves out the Low Earner's Pension Payment [S60], which the pack doesn't model in either case.
-- **The lead's alternative: relief at source**, the method the law starts from [S57] and the one a SIPP uses. If chosen, the warning must say that it can overstate relief for someone who pays no income tax, and the run should not describe it as cautious.
+**Decided by the lead 2026-12-13: relief at source**, against the Rule Researcher's recommendation of net pay. It is the method the law starts from [S57] and the one a SIPP uses. The finding above stands: where the two differ, relief at source shows more relief, so the run must not describe it as cautious. The warning names the cases where it can overstate.
+- **The recommendation not taken: net pay.** Where the two differ, it shows less relief, never more [S57; S58; S70].
 
-**Warning, `uk.relief_not_entered` (draft, for net pay).** "How tax relief is given on this pension isn't entered, so the plan assumes net pay: your contribution comes out of your pay before tax, and you get relief at your highest rate of tax. If your scheme uses relief at source and you pay little or no income tax, you get more relief than the plan shows. Your payslip or scheme can tell you which it uses."
-
-**Warning (draft, if the lead keeps relief at source).** "How tax relief is given on this pension isn't entered, so the plan assumes relief at source: you pay in after tax, and the scheme adds basic-rate relief. If your scheme uses net pay and you pay little or no income tax, you may get less relief than the plan shows. Your payslip or scheme can tell you which it uses."
+**Warning, `uk.relief_not_entered`.** "How tax relief is given on this pension isn't entered, so the plan assumes relief at source: you pay in after tax, and the scheme adds basic-rate relief. If your scheme uses net pay, this can show more relief than you get if you pay no income tax, pay Scottish tax at the starter rate, or earn under £3,600 a year. The plan doesn't include the Low Earner's Pension Payment, which HMRC may pay to some people in net pay schemes. Your payslip or scheme can tell you which method it uses."
 
 ### 23.2 `uk.access_method`: flexi-access drawdown
 
 **What the choice changes in the model (§3.4, §3.5, §3.7).**
-- **Tax-free cash.** With drawdown, when the drawdown policy asks for tax-free cash first, the pack takes tax-free cash up front, up to a quarter of what it moves into drawdown, and every later withdrawal is taxable [S49; S51; S52]. With UFPLS, a quarter of each withdrawal is tax-free and three-quarters is taxable [S50]. Over the whole pot the tax-free total is the same (a quarter, up to the lump sum allowances); what differs is when it comes and so which tax years the taxable income falls in.
+- **Tax-free cash.** With drawdown, when the drawdown policy asks for tax-free cash first, the pack takes tax-free cash up front, up to a third of what it moves into drawdown (a quarter of the total taken from the pot), and every later withdrawal is taxable [S49; S51; S52]. With UFPLS, a quarter of each withdrawal is tax-free and three-quarters is taxable [S50]. Over the whole pot the tax-free total is the same (a quarter, up to the lump sum allowances); what differs is when it comes and so which tax years the taxable income falls in.
 - **The money purchase annual allowance.** With drawdown, the MPAA is triggered by the first taxable withdrawal, not by moving money into drawdown or by the tax-free cash [S55 item 1; S56]. With UFPLS, it is triggered by the first UFPLS [S55 item 4]. So a plan that takes only tax-free cash at first, and keeps paying into a pension, keeps the full annual allowance for longer under drawdown.
 
 **Is drawdown cautious?** Not in every case. On tax, neither choice is always better: front-loading the tax-free cash can raise or lower lifetime tax, depending on the person's other income each year. On the MPAA, drawdown is the less cautious choice for someone who takes tax-free cash first and still pays in, because it delays the trigger. For someone who has stopped paying in, the MPAA makes no difference.
 
-**Why drawdown is still the fitting default: it is by far the more common route.** In 2025/26, of the pension pots accessed for the first time, 388,672 entered drawdown and were not fully withdrawn; 63,356 took a first partial UFPLS and were not fully withdrawn; 91,311 bought annuities; and the rest, 45.6%, were cashed in full [S163, Table 1]. Among pots kept invested, drawdown outnumbered partial UFPLS about six to one. 64.2% of the plans entering drawdown took tax-free cash [S163]. The FCA's data cover contract-based schemes reported by firms, not trust-based occupational schemes [S163, methodology sheet], so it says nothing about how often trust-based workplace schemes offer only UFPLS.
+**Why drawdown is still the fitting default: it is by far the more common route.** In 2025/26, of the pension pots accessed for the first time, 388,672 entered drawdown and were not fully withdrawn; 63,356 took a first partial UFPLS and were not fully withdrawn; 91,311 bought annuities; and the rest, 45.6%, were cashed in full [S163, Table 1]. Among pots kept invested, drawdown outnumbered partial UFPLS about six to one (our own arithmetic from Table 1). 64.2% of the plans entering drawdown took tax-free cash [S163]. The FCA's data cover contract-based schemes reported by firms, not trust-based occupational schemes [S163, methodology sheet], so it says nothing about how often trust-based workplace schemes offer only UFPLS.
 
-**Recommended default (for the lead and Citation Checker): flexi-access drawdown**, as the lead ruled, on the ground that it is the common route for a pot that stays invested [S163], not that it is cautious. The warning should name the MPAA difference, since that is the one case where the default can show a plan more room to pay in than it has.
+**Decided by the lead 2026-12-13: flexi-access drawdown**, on the ground that it is the common route for a pot that stays invested [S163], not that it is cautious. The warning should name the MPAA difference, since that is the one case where the default can show a plan more room to pay in than it has.
 
-**Warning, `uk.access_method_not_entered` (draft).** "How money is taken out of this pension isn't entered, so the plan assumes flexi-access drawdown: tax-free cash comes first, up to a quarter of what is moved into drawdown, and later withdrawals are taxed in full. If you take lump sums instead (uncrystallised funds pension lump sums), a quarter of each one is tax-free, the tax falls in different years, and the lower limit on paying into pensions (the money purchase annual allowance) starts with your first lump sum."
+**Warning, `uk.access_method_not_entered`.** "How money is taken out of this pension isn't entered, so the plan assumes flexi-access drawdown: tax-free cash comes first, up to a third of what is moved into drawdown (a quarter of the total taken from the pot), and later withdrawals are taxed in full. If you take lump sums instead (uncrystallised funds pension lump sums), a quarter of each one is tax-free, the tax falls in different years, and the lower limit on paying into pensions (the money purchase annual allowance) starts with your first lump sum."
 
 ### 23.3 State Pension `uprating`: "with inflation"
 
@@ -1170,39 +1169,40 @@ Issue #430, the lead's rulings 1–4 on #429 (2026-12-13). Four questions on UK 
 - The law's floor is the rise in earnings [S83 s.150A(2)]. The OBR's long-term projections assume average earnings grow 3.7% a year, with labour productivity growth of 1.4% a year [S164 Table 2.1], so faster than prices.
 - The OBR's baseline also assumes the triple lock (the highest of earnings growth, CPI and 2.5%) stays in place beyond this Parliament, in the absence of a firm alternative policy [S164 paras 1.22, 3.51]. Budget 2026 announced an adjusted triple lock from April 2030 [S73] (§11.4).
 - So on the law's floor and on current policy, the State Pension is expected to rise faster than "with inflation" shows. The default understates it, which is the cautious direction. It is not certain: in a year when earnings rise less than prices, the law's floor is below CPI.
-- **One edge for the Orchestrator.** The law only ever raises the rate (s.150A(2) applies "if earnings have risen") [S83]. If a stress test sets inflation below zero, "with inflation" would cut the State Pension, which the law doesn't do. Whether the engine lets an inflation-linked stream fall is not settled here.
+- **Never a cut.** The law only provides for raising the rate: s.150A(2) requires an increase if earnings have risen, and nothing in it lowers the rate [S83]. So the pack floors State Pension uprating at zero: when a stress test's inflation goes below zero, the State Pension stays level rather than falling.
 
-**Recommended default (for the lead and Citation Checker): "with inflation"** (the stored value `prices`), as the lead ruled. It is the cautious choice against both the statutory floor [S83] and current policy [S164; S73], and it is simple to explain.
+**Decided by the lead 2026-12-13: "with inflation"** (the stored value `prices`). It is the cautious choice against both the statutory floor [S83] and current policy [S164; S73], and it is simple to explain.
 
-**Warning, `uk.uprating_not_entered` (draft).** "How this State Pension rises each year isn't entered, so the plan assumes it rises with inflation, keeping its value in today's money. The law requires it to rise at least as fast as average earnings, and government policy (the triple lock) can raise it by more, so it may rise faster than the plan shows."
+**Warning, `uk.uprating_not_entered`.** "How this State Pension rises each year isn't entered, so the plan assumes it rises with inflation, keeping its value in today's money. The law requires it to rise at least as fast as average earnings, and government policy (the triple lock) can raise it by more, so it may rise faster than the plan shows."
 
 ### 23.4 Defined-benefit `revaluation` and `indexation`: "with inflation"
 
 **The statutory minimums, for a private-sector (non-public-service) scheme.**
-- **Revaluation in deferment** (for a member who has left the scheme before normal pension age, on the pension above any guaranteed minimum pension): the rise in prices, capped at **5% a year** for pension built up before the 2008 Act commencement day and **2.5% a year** for pension built up on or after it [S166 Sch 3 para 1(1D), para 2(3), (3A)]. DWP gives that day as 6 April 2009, and says CPI has been the measure of prices since 2010 [S165 paras 5.2, 5.4]. For the year to 30 September 2026, CPI was 3.5%, so the one-year rates for 2027 are 3.5% (higher) and 2.5% (lower) [S91; S165 paras 5.11–5.12, 6.3].
+- **Revaluation in deferment** (for a member who has left the scheme before normal pension age, on the pension above any guaranteed minimum pension): the rise in prices, capped at **5% a year** for pension built up before the 2008 Act commencement day and **2.5% a year** for pension built up on or after it [S166 Sch 3 para 1(1D), para 2(3), (3A)]. DWP gives that day as 6 April 2009, and says CPI has been the measure of prices since 2010 [S165 paras 5.2, 5.4]. For the revaluation period 1 January – 31 December 2026 (members reaching normal pension age in 2027), the Order sets 3.5% (higher) and 2.5% (lower) [S91 art. 2; S165 paras 5.11, 6.1, 6.3].
 - **Indexation in payment:** CPI capped at **5% a year** for pension built up from 6 April 1997 to 5 April 2005, and **2.5% a year** for pension built up from 6 April 2005; **no statutory increase** for pension built up before 6 April 1997 [S165 para 5.8; S89 s.51]. The indexation rate is the same as the order's one-year revaluation rate [S165 para 5.10]. Schemes may pay more [S165 para 5.9].
-- **Public service schemes** are outside s.51 (§12.3). Their pensions rise each April with the September-to-September rise in CPI, with no cap: 3.8% from 6 April 2026 [S167].
+- **Public service schemes** are outside s.51 (§12.3). Their pensions rise each April with the September-to-September rise in CPI, 3.8% from 6 April 2026; [S167] gives no cap.
 - **Guaranteed minimum pensions** (from contracted-out service before 6 April 1997) have their own rules, which were not read. The revaluation order excludes them [S165 para 4.1].
 - This answers part of §9 Q24 (which service takes which cap). The Citation Checker should confirm it against [S165] and [S166] before Q24 is closed.
 
 **Is "with inflation", uncapped, a fair stand-in?**
 - **At the default inflation it matches the law for most service.** With the plan's inflation at 2.0% [S150], below both caps, "with inflation" gives the same growth as the statutory minimum for revaluation of any service, and for indexation of pension built up from 6 April 1997.
 - **It is optimistic** in three cases: when inflation is above a cap (a stress test with high inflation, or a year like 2026, when CPI of 3.5% was above the 2.5% cap [S165 para 5.12]); for pension built up before 6 April 1997, which has no statutory increase in payment, though schemes may pay one; and for any guaranteed minimum pension.
-- **It is exact** for a public service scheme [S167].
+- **It is exact** for a public service scheme, as far as [S167] shows (it gives no cap).
 - **It is pessimistic** for a scheme whose rules pay more, such as increases linked to RPI.
+- **Never a cut.** The revaluation rules give an additional amount, the lesser of the rise in prices and the cap [S166 Sch 3 para 1(1D), para 2(3), (3A)], and s.51 requires pensions in payment to be increased [S89 s.51(2)]; neither provides for a reduction. So the pack floors DB revaluation and indexation at zero when a stress test's inflation goes below zero. What the rules do in a year of falling prices was not read, so the zero floor is our modelling choice, consistent with those sources rather than taken from them.
 - So it is a fair stand-in at the plan's default inflation, and slightly optimistic in general. The cautious alternative that never overstates the law, "not at all", would understate almost every real scheme by the whole of inflation, so it is not a fair stand-in. A capped "statutory minimum" choice is not offered at 1.0 (§9 Q24, §10).
 
-**Recommended default (for the lead and Citation Checker): "with inflation"** for both, as the lead ruled. The warning must state the simplification: that the law's minimum is capped and leaves out service before 6 April 1997, and that the scheme's own rules decide.
+**Decided by the lead 2026-12-13: "with inflation"** for both. The warning must state the simplification: that the law's minimum is capped and leaves out service before 6 April 1997, and that the scheme's own rules decide.
 
-**Warning, `uk.revaluation_not_entered` (draft).** "How this pension grows before it is paid isn't entered, so the plan assumes it grows with inflation. For many private-sector schemes the law only requires growth with prices capped at 5% a year for pension built up before 6 April 2009, and 2.5% a year after. If inflation is above the cap, or your scheme gives less, it grows more slowly than the plan shows. Your scheme can tell you which applies."
+**Warning, `uk.revaluation_not_entered`.** "How this pension grows before it is paid isn't entered, so the plan assumes it grows with inflation. For many private-sector schemes the law only requires growth with prices capped at 5% a year for pension built up before 6 April 2009, and 2.5% a year after. If inflation is above the cap, or your scheme gives less, it grows more slowly than the plan shows. Your scheme can tell you which applies."
 
-**Warning, `uk.indexation_not_entered` (draft).** "How this pension rises once paid isn't entered, so the plan assumes it rises with inflation each year. For many private-sector schemes the law only requires rises with prices capped at 5% a year for pension built up from 6 April 1997 to 5 April 2005, and 2.5% a year after that, and none for pension built up before 6 April 1997. If your scheme gives less, your pension rises more slowly than the plan shows. Your scheme can tell you which applies."
+**Warning, `uk.indexation_not_entered`.** "How this pension rises once paid isn't entered, so the plan assumes it rises with inflation each year. For many private-sector schemes the law only requires rises with prices capped at 5% a year for pension built up from 6 April 1997 to 5 April 2005, and 2.5% a year after that, and none for pension built up before 6 April 1997. If your scheme gives less, your pension rises more slowly than the plan shows. Your scheme can tell you which applies."
 
-### 23.5 Summary for the lead
+### 23.5 Summary (decided by the lead 2026-12-13)
 
-| Field | #430's provisional default | Recommended | Cautious? | Main source |
+| Field | #430's provisional default | Decided | Cautious? | Main source |
 |---|---|---|---|---|
-| `uk.relief` | relief at source | **net pay** (or relief at source, if the lead prefers the law's starting method, with the warning saying it can overstate) | net pay is; relief at source is not | [S57; S58; S60; S70] |
+| `uk.relief` | relief at source | **relief at source** (the Rule Researcher recommended net pay) | no: net pay is; the warning says where relief at source can overstate | [S57; S58; S60; S70] |
 | `uk.access_method` | drawdown | **drawdown** | not always (it can delay the MPAA); chosen as the common route | [S163; S55; S56] |
 | State Pension `uprating` | with inflation | **with inflation** | yes, in expectation | [S83; S164] |
 | DB `revaluation` | with inflation | **with inflation** | matches the law at 2% inflation for post-1997 service; slightly optimistic otherwise | [S165; S166; S167] |
