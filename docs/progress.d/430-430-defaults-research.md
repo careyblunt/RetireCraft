@@ -1,0 +1,1 @@
+- **uk.md: researched defaults for unanswered UK pension questions and the survivor share (#430, #431).** New §23 covers relief method, access method, State Pension uprating and DB revaluation and indexation. New §21.7 covers the survivor spending share. Sources S163–S170 are added. All of it awaits the Citation Checker and the lead.
