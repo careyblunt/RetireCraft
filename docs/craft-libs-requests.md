@@ -47,6 +47,8 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-26 | craft-ui `ui-widgets`: list row trailing parts | Trailing parts drawn in the order the keyboard walks them | None; the order is kept for the keyboard and screen reader (Start's row actions, #390) | Low |
 | CL-27 | craft-ui: focus; `Text` | A heading the keyboard focus can be moved to, which is not a Tab stop | App widgets over the step and screen headings take the focus; an empty `Lazy` at the form's top brings it into view (`step_heading`, `screen_heading`, #391) | Medium |
 | CL-28 | craft-ui `ui-widgets`: `DatePicker` (its `DateCodec`) | Month and year values written and read in the region's numeric form | None; month fields show and take ISO `YYYY-MM` (#425) | Visible gap |
+| CL-29 | craft-ui `ui-widgets`: `Grid` | Fill columns that stack below a least width the app gives, and cells as high as their row | Start lays its two short panels in a grid only while each can be `size.dialog.least` wide, and gives both the taller's height from the last pass (`start`, `Panel::least_height`, #424) | Medium |
+| CL-30 | craft-ui `ui-widgets`: display | An icon on an accent tile, as a card's or a home screen's mark | The app's panel paints the tile and its icon from tokens (`panel::tile`, #424) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -357,6 +359,23 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** month (and year) values written in the region's numeric month-and-year form (`09/2035` for en-GB, `9/2035` for en-US), from a numeric `yM` form added to `craft_i18n::DateFormat`, which today has only the long form `year_month` uses,, and read in that form as well as ISO, at the precisions the picker offers and inside its bounds. The field's sizing sample (`SAMPLE`) would then measure the region's form. If a region form isn't wanted by default, an option on `DatePicker` to choose it, or to supply the codec, would do.
 - **Workaround:** none. Asking for a day the value doesn't have, or drawing an app month field without craft's calendar (AGENTS rule 9), would both be worse. Text the app writes itself already follows the region (`format::month_text`, "September 2035").
 - **Undo:** nothing to delete. After the `rev` move, check the month fields' screenshots and the tests that type a month (`2035-09` must still be accepted), and remove the gap entry `docs/gaps.d/425-month-field-format.md`.
+
+### CL-29: a grid's fill columns never stack for a panel that fills them, and its cells keep their own heights
+
+- **Part:** craft-ui `Grid` with `GridFit::Stack` (`ui-contract`, `layout/body.rs`, `run_grid`), at rev 58cc5b81.
+- **Problem:** a grid stacks its cells only when the sum of its columns' least widths does not fit. A cell that fills its column, as a bordered panel does, has a least width of its longest word, and `Stack::least_width` applies only to a stack sized from its content. So Start's two short panels (#424) narrowed side by side to a word's width in a narrow window rather than going one under the other.
+- **Problem 2:** a cell shorter than its row stands at the row's top or middle (`CellAlign`), at its own height. Panels side by side should be as high as each other, so their edges line up (#424), and no cell can fill its row's height.
+- **We ask for:** a least width for a `Fill` column (or a cell), from a size role, below which the grid stacks; and a `CellAlign` that stretches a cell to its row's height.
+- **Workaround (#424):** `start` in `crates/ui-egui/src/shell/view.rs` shows the two panels in the grid while the room holds two of `size.dialog.least` and a section gap, and one under the other in the page's stack otherwise. Side by side, each panel's content height is measured (`Panel::show_measured`), the taller is kept in egui's memory, and the next pass gives both that height (`Panel::least_height`, a `Row` that high whose panel fills its line), drawing again when it changes. Stacked, each keeps its own height.
+- **Undo:** give the columns the least width and the cells the stretch, show the panels in the grid always, and delete the kept height, `Panel::least_height` and `Panel::show_measured`.
+
+### CL-30: no icon on an accent tile
+
+- **Part:** craft-ui `ui-widgets` display parts (`Icon`, `Badge`), at rev 58cc5b81.
+- **Problem:** a home screen's panels carry an icon on a small square of the strong accent, as the lead asked for Start (#424, #359). craft-ui's `Icon` draws the icon alone, and nothing draws it on a filled tile.
+- **We ask for:** an icon tile: an icon on `accent.strong` in `text.on_strong`, at a thumbnail size, with control corners, as decoration.
+- **Workaround (#424):** `tile` in `crates/ui-egui/src/panel.rs` allocates a `size.thumb.md` square, fills it with `accent.strong` at `radius.control` and paints the icon at `size.icon.lg` in `text.on_strong` with craft-ui's `paint_icon`. It has no node; the panel's title beside it names the panel.
+- **Undo:** show craft-ui's tile in its place and delete `tile`.
 
 ## Smaller notes
 

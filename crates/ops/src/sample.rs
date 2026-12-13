@@ -1,4 +1,4 @@
-//! The sample households built into the app (docs/07 §11.2, "Try a sample household"): invented, and labelled as
+//! The sample households built into the app (docs/07 §11.2, "Open a sample household"): invented, and labelled as
 //! samples wherever they are shown. [`SAMPLES`] is the registry `create_sample` and `list_households` read, so a new
 //! sample is one more entry there and neither operation changes.
 //!

@@ -2169,12 +2169,10 @@ fn the_rail_and_the_content_share_one_surface_and_content_buttons_are_small_corn
         let inset = vec2(4.0, 4.0);
         let rail = largest(&window, Region::Rail.title(), AccessRole::Group).map(|r| r.min + inset);
         let content = largest(&window, View::Start.title(), AccessRole::Group).map(|r| r.min + inset);
-        let button = largest(&window, "Open the sample household", AccessRole::Button)
+        let button = largest(&window, "Go", AccessRole::Button)
             .filter(|b| Rect::from_min_size(craft::egui::Pos2::ZERO, vec2(1280.0, 720.0)).contains_rect(*b));
         let (Some(rail), Some(content), Some(button)) = (rail, content, button) else {
-            panic!(
-                "{mode:?}: the window shows the rail, the content and its Open the sample household button, in sight"
-            );
+            panic!("{mode:?}: the window shows the rail, the content and its Go button, in sight");
         };
         let shapes = window.frame_shapes();
         let (rail, content) = (paint_at(&shapes, rail), paint_at(&shapes, content));

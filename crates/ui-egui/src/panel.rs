@@ -20,11 +20,17 @@
 //! which is what the charts' colours are checked against. It is not a Tab stop, has no scroll and is no F6 region: Tab
 //! and F6 go through it to the controls inside. A titled panel is a group named by its title, as craft-ui's titled
 //! containers are, so a screen reader can tell where the chart and its parts end.
+//!
+//! A panel may also carry an icon on an accent tile before its title, with a short description under the title, as
+//! the cards of a home screen have them (Start's panels, #424): [`Panel::icon`] and [`Panel::description`].
 
 use crate::outline;
-use craft::egui::{Stroke, StrokeKind, Ui};
-use craft::ui::contract::{Gap, Pad, Props as _, ShowContainer as _};
-use craft::ui::layout_components::Stack;
+use craft::behavior::IconId;
+use craft::egui::{Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use craft::ui::contract::{Gap, Pad, Props as _, Show as _, ShowContainer as _};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::primitives::{IconSpec, paint_icon};
 use craft::ui::runtime::env::{Env, Label};
 use craft::ui::style::StyleCx;
 
@@ -41,6 +47,12 @@ enum Look {
 #[derive(Clone, Debug)]
 pub struct Panel {
     title: Option<(Label, usize, Look)>,
+    /// The icon shown in an accent tile before the title.
+    icon: Option<IconId>,
+    /// The line under the title that says what the panel holds.
+    description: Option<Label>,
+    /// The least height of the panel, edge to edge.
+    least_height: Option<f32>,
 }
 
 impl Panel {
@@ -51,40 +63,132 @@ impl Panel {
 
     /// A panel titled `title` in heading type at outline `level`: inside a section, a level below it.
     pub fn at(title: impl Into<Label>, level: usize) -> Panel {
-        Panel { title: Some((title.into(), level, Look::Heading)) }
+        Panel { title: Some((title.into(), level, Look::Heading)), icon: None, description: None, least_height: None }
     }
 
     /// A panel titled `title` in strong body type at outline `level`, where the screen showed the chart's or table's
     /// title as a sub-heading.
     pub fn sub_at(title: impl Into<Label>, level: usize) -> Panel {
-        Panel { title: Some((title.into(), level, Look::Subheading)) }
+        Panel {
+            title: Some((title.into(), level, Look::Subheading)),
+            icon: None,
+            description: None,
+            least_height: None,
+        }
     }
 
     /// A panel with no title of its own: a table whose section heading also covers what is around it, which the table
     /// is named for.
     pub fn untitled() -> Panel {
-        Panel { title: None }
+        Panel { title: None, icon: None, description: None, least_height: None }
+    }
+
+    /// The panel with `icon` in an accent tile before its title, as a card of a home screen has it (#424). The icon is
+    /// decoration: the title beside it names the panel.
+    pub fn icon(mut self, icon: IconId) -> Panel {
+        self.icon = Some(icon);
+        self
+    }
+
+    /// The panel with `description`, a short line in muted type under its title saying what the panel holds.
+    pub fn description(mut self, description: impl Into<Label>) -> Panel {
+        self.description = Some(description.into());
+        self
+    }
+
+    /// The panel at least `points` high, edge to edge: panels side by side given the height of the tallest, which
+    /// [`Panel::show_measured`] gives back, so their edges line up (#424).
+    pub fn least_height(mut self, points: f32) -> Panel {
+        self.least_height = Some(points);
+        self
     }
 
     /// Shows the panel in the flow of `ui`: its title, then what `body` draws. `body` may run twice in a pass, as any
     /// craft-ui body does (the measuring run, then the real run); the last run's value comes back.
-    pub fn show<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui) -> R) -> Option<R> {
-        let mut stack = Stack::new().fill_width().pad(Pad::Regular).gap(Gap::Stack);
-        if let Some((title, _, _)) = &self.title {
-            stack = stack.label(title.clone());
-        }
-        let shown = stack.show(ui, |ui, _| {
-            if let Some((title, level, look)) = &self.title {
-                match look {
-                    Look::Heading => outline::heading_at(ui, title.clone(), *level),
-                    Look::Subheading => outline::subheading_at(ui, title.clone(), *level),
-                };
-            }
-            body(ui)
-        });
-        edge(ui, shown.output.rect);
-        shown.inner
+    pub fn show<R>(self, ui: &mut Ui, body: impl FnMut(&mut Ui) -> R) -> Option<R> {
+        self.show_measured(ui, body).0
     }
+
+    /// [`Panel::show`], and the height the panel's content takes, edge to edge, whatever [`Panel::least_height`] adds:
+    /// the height panels side by side share.
+    pub fn show_measured<R>(self, ui: &mut Ui, mut body: impl FnMut(&mut Ui) -> R) -> (Option<R>, f32) {
+        let pad = Env::of(ui).tokens.space.pad.regular;
+        let mut natural = 0.0;
+        let named = self.title.as_ref().map(|(title, _, _)| title.clone());
+        let stack = || {
+            let stack = Stack::new().pad(Pad::Regular).gap(Gap::Stack);
+            match named.clone() {
+                Some(title) => stack.label(title),
+                None => stack,
+            }
+        };
+        let mut content = |ui: &mut Ui| {
+            let top = ui.min_rect().top();
+            match self.icon.clone() {
+                // The tile, then the title with the description under it.
+                Some(icon) => {
+                    Row::new().fill_width().gap(Gap::Section).show(ui, |ui, _| {
+                        tile(ui, icon.clone());
+                        Stack::new().fill_width().gap(Gap::Tight).show(ui, |ui, _| self.head(ui));
+                    });
+                }
+                None => self.head(ui),
+            }
+            let inner = body(ui);
+            natural = ui.min_rect().bottom() - top + 2.0 * pad;
+            inner
+        };
+        // A panel given a least height fills the line of a row that high, as a child that fills a row's line does.
+        let shown = match self.least_height {
+            Some(least) => {
+                let mut inner = None;
+                Row::new().fill_width().least_height(least).show(ui, |ui, _| {
+                    let shown = stack().fill().show(ui, |ui, _| content(ui));
+                    edge(ui, shown.output.rect);
+                    inner = shown.inner;
+                });
+                inner
+            }
+            None => {
+                let shown = stack().fill_width().show(ui, |ui, _| content(ui));
+                edge(ui, shown.output.rect);
+                shown.inner
+            }
+        };
+        (shown, natural)
+    }
+}
+
+impl Panel {
+    /// The panel's title, at its level in the outline, and its description under it.
+    fn head(&self, ui: &mut Ui) {
+        if let Some((title, level, look)) = &self.title {
+            match look {
+                Look::Heading => outline::heading_at(ui, title.clone(), *level),
+                Look::Subheading => outline::subheading_at(ui, title.clone(), *level),
+            };
+        }
+        if let Some(description) = &self.description {
+            Text::new(description.clone()).shade(Shade::Muted).show(ui);
+        }
+    }
+}
+
+/// The accent tile a panel's `icon` stands on: a square a medium thumbnail high (`size.thumb.md`, the app icon's side in
+/// the rail's banner), filled with the strong accent and its corners the controls' (`radius.control`), with the icon at
+/// the rail's side (`size.icon.lg`) in the ink made for it (`text.on_strong`, which meets the text minimum on
+/// `accent.strong`). The tile is decoration, so it has no node; the title beside it names the panel.
+///
+/// craft-libs CL-30: craft-ui has no icon tile, so this paints one. Undo: show craft-ui's tile here.
+fn tile(ui: &mut Ui, icon: IconId) {
+    let env = Env::of(ui);
+    let tokens = &env.tokens;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(tokens.size.thumb.md), Sense::hover());
+    let cx = StyleCx::of_env(ui.ctx(), &env);
+    ui.painter().rect_filled(rect, tokens.shape.radius.control, cx.color(tokens.color.accent.strong).egui());
+    let ink = cx.color(tokens.color.text.on_strong);
+    let glyph = Rect::from_center_size(rect.center(), Vec2::splat(tokens.size.icon.lg));
+    paint_icon(ui.painter(), tokens, env.view().direction(), glyph, &IconSpec::from(icon).color(ink));
 }
 
 /// Draws the panel's edge just inside `rect`, from theme tokens (CL-2).
