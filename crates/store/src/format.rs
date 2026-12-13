@@ -15,8 +15,9 @@ use crate::error::StoreError;
 /// The schema version this build writes, and the newest it reads. A file with a higher one is refused (R7).
 ///
 /// Version 2 (#401) records where each assumption came from (`assumptions.sources`), and lets inflation, a tier's
-/// return or volatility and the correlation be `null`, not entered. Version 1 is migrated by [`v1_to_v2`].
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+/// return or volatility and the correlation be `null`, not entered. Version 3 (#431) does the same for the survivor
+/// expense factor. Version 1 is migrated by [`v1_to_v2`], version 2 by [`v2_to_v3`].
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 /// The schema version of figures files this build writes, and the newest it reads (docs/07 §8.2). It is kept apart
 /// from [`CURRENT_SCHEMA_VERSION`], so a household migration never refuses a figures file. Version 2 records the
@@ -32,7 +33,7 @@ pub type Migration = fn(&mut Value) -> Result<(), String>;
 
 /// The migrations of this build: entry `i` takes version `i + 1` to `i + 2`. Each one comes with a test that opens a
 /// file of the old version (docs/07 §8.2, `tests/migrations/`).
-pub const MIGRATIONS: &[Migration] = &[v1_to_v2];
+pub const MIGRATIONS: &[Migration] = &[v1_to_v2, v2_to_v3];
 
 /// Version 1 to 2 (#401): every scenario's assumptions get `sources`, each `Entered`, since a version 1 file holds
 /// the user's own figures and none is missing. Assumptions that already have `sources`, or that are not a mapping, are
@@ -46,6 +47,25 @@ fn v1_to_v2(value: &mut Value) -> Result<(), String> {
             continue;
         }
         assumptions.insert(Value::from("sources"), entered_sources());
+    }
+    Ok(())
+}
+
+/// Version 2 to 3 (#431): every scenario's assumption sources get `survivor_expense_factor: Entered`, since a version 2
+/// file always gives the factor. Sources that already have it, or that are not a mapping, are left as they are for the
+/// typed reading to judge.
+fn v2_to_v3(value: &mut Value) -> Result<(), String> {
+    let Some(scenarios) = value.get_mut("scenarios").and_then(Value::as_sequence_mut) else { return Ok(()) };
+    for scenario in scenarios {
+        let Some(sources) =
+            scenario.get_mut("assumptions").and_then(|a| a.get_mut("sources")).and_then(Value::as_mapping_mut)
+        else {
+            continue;
+        };
+        let key = Value::from("survivor_expense_factor");
+        if !sources.contains_key(&key) {
+            sources.insert(key, Value::from("Entered"));
+        }
     }
     Ok(())
 }

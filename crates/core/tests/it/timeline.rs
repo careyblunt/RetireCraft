@@ -77,7 +77,7 @@ fn plan() -> Plan {
             correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
-            survivor_expense_factor: 0.7,
+            survivor_expense_factor: Some(0.7),
             sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Proportional,

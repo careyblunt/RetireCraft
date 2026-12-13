@@ -76,7 +76,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: households::CREATE_HOUSEHOLD,
-        description: "Create a household with its pack, region, currency, people and dependants and, optionally, its first plan (`scenario`: a name, each person's retirement month and life expectancy age, a couple's survivor factor, the pack's scenario fields and the assumptions with their sources; see `describe_pack`). Without `scenario` it has no scenario yet. Both are checked as an edit is, the people's and the plan's pack fields included, and written to the data folder at once, or nothing is written; each problem names the input's path, such as `people[1].pack.<field>` or `scenario.people.<id>.retirement`. A pack or region this build does not have is refused.",
+        description: "Create a household with its pack, region, currency, people and dependants and, optionally, its first plan (`scenario`: a name, each person's retirement month and life expectancy age, a couple's survivor factor if it is not to be the pack's cited default, the pack's scenario fields and the assumptions with their sources; see `describe_pack`). Without `scenario` it has no scenario yet. Both are checked as an edit is, the people's and the plan's pack fields included, and written to the data folder at once, or nothing is written; each problem names the input's path, such as `people[1].pack.<field>` or `scenario.people.<id>.retirement`. A pack or region this build does not have is refused.",
         schema: households::create_household_schema,
         run: households::create_household,
     },
@@ -156,7 +156,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::ADD_PERSON,
-        description: "Add a person (one or two planners) to a household. Pass `policy` (retirement month and life expectancy age) when the household has scenarios. Can be undone.",
+        description: "Add a person (one or two planners) to a household. Pass `policy` (retirement month and life expectancy age) when the household has scenarios. A second person makes a couple: each scenario's survivor factor becomes the pack's cited default (`Cited`), or not entered when the pack has none, to be set with `set_assumptions`. Can be undone.",
         schema: edit::add_person_schema,
         run: edit::add_person,
     },
@@ -390,7 +390,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: scenarios::SET_ASSUMPTIONS,
-        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, and the correlation may be null, meaning not entered; a key left out, at any level (`inflation`, `correlation`, or a tier under `returns` or `volatility`), is read as null. Each records its source: a value that changes becomes `Entered`, and one that does not keeps its source. Can be undone.",
+        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, the correlation and the survivor expense factor may be null, meaning not entered; a key left out, at any level (`inflation`, `correlation`, `survivor_expense_factor`, or a tier under `returns` or `volatility`), is read as null. Each records its source: a value that changes becomes `Entered`, one that changes to the pack's cited default takes back its `Cited` source, and one that does not change keeps its source. Can be undone.",
         schema: scenarios::set_assumptions_schema,
         run: scenarios::set_assumptions,
     },
@@ -534,7 +534,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: describe::DESCRIBE_PACK,
-        description: "Describe a pack before any household exists, for a form that creates one: its regions (`id`, and `label_key`, the English name the interface translates), its own currency, `person_fields` and `scenario_fields` (as `list_kinds` gives them, each field with `required` and `advanced`; a form creating a household asks no `advanced` field), and its cited default assumptions for its latest figures year, `figures_year`. `defaults` has `inflation`, `returns` and `volatility` by tier, `correlation` and `deterministic_rate` (`Arithmetic` when a cited return is given), each `{value, source: {id, title, figures_year}}` and absent where the pack has no default; an assumption with no default starts not entered. For each of `birth_years`, `life_expectancy` gives `{birth_year, default}`, where `default` is `{age, source}` or null where the pack has none. The defaults are the cited sources' figures, starting values the user can change, not advice. Changes nothing.",
+        description: "Describe a pack before any household exists, for a form that creates one: its regions (`id`, and `label_key`, the English name the interface translates), its own currency, `person_fields` and `scenario_fields` (as `list_kinds` gives them, each field with `required` and `advanced`; a form creating a household asks no `advanced` field), and its cited default assumptions for its latest figures year, `figures_year`. `defaults` has `inflation`, `returns` and `volatility` by tier, `correlation`, `survivor_expense_factor` (the share of a couple's spending that continues after the first death) and `deterministic_rate` (`Arithmetic` when a cited return is given), each `{value, source: {id, title, figures_year}}` and absent where the pack has no default; an assumption with no default starts not entered. For each of `birth_years`, `life_expectancy` gives `{birth_year, default}`, where `default` is `{age, source}` or null where the pack has none. The defaults are the cited sources' figures, starting values the user can change, not advice. Changes nothing.",
         schema: describe::describe_pack_schema,
         run: describe::describe_pack,
     },

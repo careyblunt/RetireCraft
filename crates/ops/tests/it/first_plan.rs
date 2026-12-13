@@ -149,15 +149,88 @@ fn one_person_s_plan_stores_all_spending_continuing_and_refuses_a_survivor_facto
     let (dir, session) = folder();
     let id = call(&session, "create_household", args).unwrap()["id"].as_str().unwrap().to_owned();
     let stored = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].assumptions.survivor_expense_factor;
-    assert!((stored - 1.0).abs() < f64::EPSILON, "all spending continues: {stored}");
+    assert_eq!(stored, Some(1.0), "all spending continues");
+}
+
+/// The UK pack's survivor share, 0.67 from DWP's HBAI before-housing-costs scale (uk.md §21.7, the lead's decision)
+/// [S170].
+const UK_SURVIVOR: f64 = 0.67;
+
+#[test]
+fn a_uk_couple_s_plan_left_without_a_survivor_factor_starts_at_the_cited_share_and_projects() {
+    let mut args = valid();
+    args["scenario"].as_object_mut().unwrap().remove("survivor_expense_factor");
+    let (dir, session) = folder();
+    let id = call(&session, "create_household", args).unwrap()["id"].as_str().unwrap().to_owned();
+    let plan = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].clone();
+    let a = &plan.assumptions;
+    assert_eq!(a.survivor_expense_factor, Some(UK_SURVIVOR));
+    assert_eq!(
+        a.sources.survivor_expense_factor,
+        AssumptionSource::Cited { pack: "uk".to_owned(), source: "S170".to_owned(), figures_year: UK_YEAR },
+        "recorded as the pack's, not the user's own"
+    );
+    let projected =
+        call(&session, "project", json!({"household": id, "scenario": plan.id, "method": "deterministic"})).unwrap();
+    assert!(projected["periods"].as_array().is_some_and(|p| !p.is_empty()), "the plan projects");
 }
 
 #[test]
-fn a_couple_s_plan_needs_its_survivor_factor() {
+fn a_couple_s_own_survivor_factor_is_kept_as_their_own() {
+    let (dir, session) = folder();
+    let id = call(&session, "create_household", valid()).unwrap()["id"].as_str().unwrap().to_owned();
+    let a = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].assumptions.clone();
+    assert_eq!(a.survivor_expense_factor, Some(0.7));
+    assert_eq!(a.sources.survivor_expense_factor, AssumptionSource::Entered);
+}
+
+/// A US couple and a first plan with nothing entered: the US pack has no cited survivor share.
+fn us_couple() -> Value {
+    let person =
+        |id: &str, year: i32| json!({"id": id, "name": id, "birth": {"year": year, "month": 5, "day": 20}, "pack": {}});
+    let policy = json!({"retirement": {"year": 2030, "month": 1}, "life_expectancy_age": 90});
+    json!({
+        "name": "The Lees", "pack": "us", "region": "oh", "currency": "USD", "as_of": {"year": 2026, "month": 1},
+        "people": [person("ann", 1964), person("bo", 1966)],
+        "scenario": {
+            "name": "My plan", "people": {"ann": policy, "bo": policy}, "pack": {"filing_status": "married_filing_jointly"},
+            "assumptions": {"inflation": 0.025},
+        }
+    })
+}
+
+#[test]
+fn a_us_couple_s_plan_is_created_with_the_survivor_factor_not_entered_and_the_run_says_so() {
+    let (dir, session) = folder();
+    let id = call(&session, "create_household", us_couple()).unwrap()["id"].as_str().unwrap().to_owned();
+    let plan = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].clone();
+    assert_eq!(plan.assumptions.survivor_expense_factor, None, "no figure is invented");
+    assert_eq!(plan.assumptions.sources.survivor_expense_factor, AssumptionSource::NotEntered);
+    let refused = call(&session, "project", json!({"household": id, "scenario": plan.id, "method": "deterministic"}))
+        .unwrap_err();
+    assert_eq!(refused.code(), "assumption_not_entered");
+    assert_eq!(refused.data().unwrap()["assumption"], json!("survivor_expense_factor"));
+}
+
+#[test]
+fn a_second_person_gives_each_plan_the_cited_survivor_share() {
     let mut args = valid();
+    let people = args["people"].as_array().unwrap().clone();
+    let second = people[1].clone();
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    args["people"] = json!([people[0]]);
+    args["scenario"]["people"].as_object_mut().unwrap().remove(&second_id);
     args["scenario"].as_object_mut().unwrap().remove("survivor_expense_factor");
-    let (_, paths) = refused(args);
-    assert_eq!(paths, ["scenario.survivor_expense_factor"]);
+    let (dir, session) = folder();
+    let id = call(&session, "create_household", args).unwrap()["id"].as_str().unwrap().to_owned();
+    let policy = json!({"retirement": {"year": 2032, "month": 4}, "life_expectancy_age": 90});
+    call(&session, "add_person", json!({"household": id, "person": second, "policy": policy})).unwrap();
+    call(&session, "save", json!({"household": id})).unwrap();
+    let plan = Store::new(dir.path()).load(&id).unwrap().household.scenarios[0].clone();
+    assert_eq!(plan.assumptions.survivor_expense_factor, Some(UK_SURVIVOR), "the one-person plan's 1 is not kept");
+    assert!(
+        matches!(&plan.assumptions.sources.survivor_expense_factor, AssumptionSource::Cited { source, .. } if source == "S170")
+    );
 }
 
 #[test]

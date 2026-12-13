@@ -91,6 +91,21 @@ pub fn not_entered_text(assumption: Assumption, run: RunKind) -> String {
             trf("the yearly spread of the {allocation} allocation", &[("allocation", allocation(tier))])
         }
         Assumption::Correlation => tr("the correlation between allocations").to_owned(),
+        // The share is set on the Plans screen, not with the other assumptions (#431).
+        Assumption::SurvivorExpenseFactor => {
+            return match run {
+                RunKind::Projection => tr(
+                    "The projection can't run until the share of spending that continues after the first death is entered on the Plans screen.",
+                ),
+                RunKind::MonteCarlo => tr(
+                    "The simulated paths can't be run until the share of spending that continues after the first death is entered on the Plans screen.",
+                ),
+                RunKind::Backtest => tr(
+                    "The back-test can't run until the share of spending that continues after the first death is entered on the Plans screen.",
+                ),
+            }
+            .to_owned();
+        }
     };
     match run {
         RunKind::Projection => trf(

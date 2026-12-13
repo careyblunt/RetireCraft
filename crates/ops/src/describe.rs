@@ -77,6 +77,9 @@ pub fn describe_pack(_: &Session, args: Value, _: Option<&RunControl>) -> Result
     if let Some(x) = &d.correlation {
         defaults.insert("correlation".to_owned(), cited_json(x));
     }
+    if let Some(x) = &d.survivor_expense_factor {
+        defaults.insert("survivor_expense_factor".to_owned(), cited_json(x));
+    }
     // A cited return is the rate the source describes, so the deterministic line grows at it as entered (§7.5, §11.8).
     if Tier::ALL.iter().any(|t| d.returns.get(*t).is_some()) {
         defaults.insert("deterministic_rate".to_owned(), json!("Arithmetic"));
@@ -114,7 +117,8 @@ pub fn describe_pack_schema() -> Value {
     })
 }
 
-/// The value `assumption` has in `a`, when it is one number: a rate, or a correlation that is one value for every pair.
+/// The value `assumption` has in `a`, when it is one number: a rate, a correlation that is one value for every pair, or
+/// the survivor expense factor.
 fn number(a: &Assumptions, assumption: Assumption) -> Option<f64> {
     match assumption {
         Assumption::Inflation => a.inflation,
@@ -124,6 +128,7 @@ fn number(a: &Assumptions, assumption: Assumption) -> Option<f64> {
             Some(Correlation::Uniform(v)) => Some(*v),
             Some(Correlation::Matrix(_)) | None => None,
         },
+        Assumption::SurvivorExpenseFactor => a.survivor_expense_factor,
     }
 }
 
@@ -175,6 +180,20 @@ pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> 
     Ok(out)
 }
 
+/// The pack `household_pack`'s cited survivor expense factor for the defaults' figures year, with its `Cited` source:
+/// what a couple's plan starts with when the caller gives none (#431). `None` when the pack has none, or the build does
+/// not have the pack.
+pub(crate) fn cited_survivor(household_pack: &str) -> Option<(f64, AssumptionSource)> {
+    let found = pack(household_pack)?;
+    let d = found.figures().default_assumptions(defaults_year(found)?).survivor_expense_factor?;
+    let source = AssumptionSource::Cited {
+        pack: found.id().to_owned(),
+        source: d.source.id.to_owned(),
+        figures_year: d.source.figures_year,
+    };
+    Some((d.value, source))
+}
+
 /// After `set_assumptions` has stamped `a` from `before`: each value that changed to the default (within 1e-12) of the
 /// household's pack, for the defaults' figures year, takes back the pack's `Cited` source.
 pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumptions) {
@@ -191,6 +210,7 @@ pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumpt
                 Assumption::Return(t) => sources.returns.get_mut(t),
                 Assumption::Volatility(t) => sources.volatility.get_mut(t),
                 Assumption::Correlation => &mut sources.correlation,
+                Assumption::SurvivorExpenseFactor => &mut sources.survivor_expense_factor,
             };
             *slot = AssumptionSource::Cited {
                 pack: found.id().to_owned(),

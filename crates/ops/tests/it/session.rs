@@ -142,8 +142,17 @@ fn people_dependants_and_entitlements_are_added_updated_and_removed() {
     let with_sam = household(&session);
     assert_eq!(with_sam.people.len(), 2);
     assert!(with_sam.scenarios.iter().all(|s| s.people.contains_key("sam")));
+    // A couple's plans start at the pack's cited survivor share, and the flat pack has none (#431): not entered.
+    assert!(with_sam.scenarios.iter().all(|s| s.assumptions.survivor_expense_factor.is_none()));
     call(&session, "remove_person", json!({"household": sample::ID, "id": "sam", "confirm": true})).unwrap();
-    assert_eq!(household(&session), start);
+    // Removing the person takes out everything the add put in except the share, which the add set for the couple.
+    let mut without_sam = household(&session);
+    for (after, before) in without_sam.scenarios.iter_mut().zip(&start.scenarios) {
+        after.assumptions.survivor_expense_factor = before.assumptions.survivor_expense_factor;
+        after.assumptions.sources.survivor_expense_factor = before.assumptions.sources.survivor_expense_factor.clone();
+    }
+    assert_eq!(without_sam, start);
+    let start = household(&session);
 
     let mut entitlement = json!({"id": "state", "owner": "alex", "name": "State pension", "kind": "flat.fixed_amount", "pack": {"annual_amount": 5000.0}});
     call(&session, "add_entitlement", json!({"household": sample::ID, "entitlement": entitlement})).unwrap();

@@ -13,6 +13,7 @@
 use retirecraft_core::Jurisdiction;
 use retirecraft_core::YearMonth;
 use retirecraft_core::model::account::{Account, AccountPolicy, Observation, ObservationSource, Role};
+use retirecraft_core::model::assumptions::AssumptionSource;
 use retirecraft_core::model::dependant::Dependant;
 use retirecraft_core::model::household::{Entitlement, EntitlementPolicy, Household, PersonPolicy};
 use retirecraft_core::model::person::Person;
@@ -201,8 +202,19 @@ pub fn add_person(session: &Session, args: Value, _: Option<&RunControl>) -> Res
                         .to_owned(),
                 )
             })?;
+            // A second person makes a couple, whose plans need the survivor expense factor. A one-person plan's
+            // stored 1 was never used, so each plan starts at the pack's cited default, or not entered when the pack
+            // has none (#431), as a couple's first plan does.
+            let couple = (h.people.len() == 2).then(|| crate::describe::cited_survivor(&h.jurisdiction.pack));
             for scenario in &mut h.scenarios {
                 scenario.people.insert(id.clone(), policy.clone());
+                if let Some(cited) = &couple {
+                    let a = &mut scenario.assumptions;
+                    (a.survivor_expense_factor, a.sources.survivor_expense_factor) = match cited {
+                        Some((value, source)) => (Some(*value), source.clone()),
+                        None => (None, AssumptionSource::NotEntered),
+                    };
+                }
             }
         }
         Ok(())

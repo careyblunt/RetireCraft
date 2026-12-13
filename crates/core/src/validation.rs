@@ -803,7 +803,9 @@ fn assumptions(out: &mut Out, scope: &Scope<'_>, path: &str, s: &Scenario) {
     }
     out.tiers(&format!("{path}.returns"), &a.returns, false);
     out.tiers(&format!("{path}.volatility"), &a.volatility, true);
-    out.fraction(&format!("{path}.survivor_expense_factor"), a.survivor_expense_factor);
+    if let Some(factor) = a.survivor_expense_factor {
+        out.fraction(&format!("{path}.survivor_expense_factor"), factor);
+    }
     let correlation = |out: &mut Out, at: &str, v: f64| {
         if out.finite(at, v) && !(-1.0..=1.0).contains(&v) {
             out.out_of_range(at, "A correlation is between -1 and 1.");

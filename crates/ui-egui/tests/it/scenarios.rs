@@ -536,3 +536,61 @@ fn each_try_a_change_slider_shows_its_value_with_its_unit_and_reports_it_in_the_
         assert!(texts.contains(&value), "{name}'s value {value:?} is shown on screen: {texts:?}");
     }
 }
+
+/// The UK pack's survivor share, 0.67 from DWP's HBAI before-housing-costs scale (uk.md §21.7, the lead's decision)
+/// [S170].
+const UK_SURVIVOR: f64 = 0.67;
+
+/// The current scenario's survivor share and its source, as the household is saved.
+fn saved_share(shell: &ShellModel) -> Got<(Value, Value)> {
+    let household = saved(shell)?;
+    let scenario = shell.scenario().ok_or("a scenario")?;
+    let found = household
+        .pointer("/household/scenarios")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(scenario)))
+        .ok_or("the scenario is saved")?;
+    let share = found.pointer("/assumptions/survivor_expense_factor").cloned().unwrap_or(Value::Null);
+    let source = found.pointer("/assumptions/sources/survivor_expense_factor").cloned().unwrap_or(Value::Null);
+    Ok((share, source))
+}
+
+#[test]
+fn the_plans_screen_changes_the_survivor_share_and_the_default_typed_back_is_cited_again() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    let shown = model.plan_assumptions();
+    let share = shown.first().ok_or("a couple's plan shows its survivor share")?;
+    let default = share.default.as_ref().ok_or("the pack's cited share is shown beside it")?;
+    assert_eq!((default.value, default.source.id.as_str()), (UK_SURVIVOR, "S170"));
+
+    model.apply(&mut shell, ScenariosIntent::SurvivorShare(Some(0.5)));
+    assert_eq!(saved_share(&shell)?, (json!(0.5), json!("Entered")), "the user's own figure");
+    let shown = model.plan_assumptions();
+    assert_eq!(shown.first().map(|s| s.value), Some(Some(0.5)), "the screen shows the change");
+
+    model.apply(&mut shell, ScenariosIntent::SurvivorShare(Some(UK_SURVIVOR)));
+    let (value, source) = saved_share(&shell)?;
+    assert_eq!(value, json!(UK_SURVIVOR));
+    assert_eq!(source["Cited"]["source"], "S170", "the default typed back is cited again: {source}");
+    Ok(())
+}
+
+#[test]
+fn the_survivor_share_is_reached_by_keyboard_named_by_its_label_and_says_its_source() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let label = "Spending that continues after the first death";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches the share: {reached:?}");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("Your own figure.") && t.contains("S170")), "{texts:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("67").key(Key::Enter, Modifiers::NONE).idle(4);
+    let (value, source) = saved_share(&shell.borrow().model)?;
+    assert!(value.as_f64().is_some_and(|v| (v - UK_SURVIVOR).abs() < 1e-12), "{value}");
+    assert_eq!(source["Cited"]["source"], "S170", "typed by keyboard, the default is cited again: {source}");
+    window.idle(4);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("Published figure, from") && t.contains("S170")), "{texts:?}");
+    Ok(())
+}

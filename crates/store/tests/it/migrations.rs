@@ -48,6 +48,29 @@ fn a_version_1_file_reads_every_assumption_as_entered() {
     }
 }
 
+/// Version 2 (#431) recorded no source for the survivor expense factor, which it always gave: it reads as the user's
+/// own, and the other sources stay as the file gives them.
+#[test]
+fn a_version_2_file_reads_its_survivor_factor_as_entered() {
+    let file = fixture_dir().join("v2.yaml");
+    let text = std::fs::read_to_string(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+    assert!(
+        text.contains(
+            "
+    sources:"
+        ),
+        "the version 2 file gives the other assumptions a source"
+    );
+    assert!(!text.contains("      survivor_expense_factor:"), "but not the survivor factor");
+    let decoded = decode(&text, &file).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(decoded.migrated_from, Some(2));
+    assert!(!decoded.household.scenarios.is_empty());
+    for scenario in &decoded.household.scenarios {
+        assert!(scenario.assumptions.survivor_expense_factor.is_some(), "{}", scenario.id);
+        assert_eq!(scenario.assumptions.sources, AssumptionSources::entered(), "{}", scenario.id);
+    }
+}
+
 /// The real chain, then a made-up step from the current version to the next.
 fn chain_past_current(step: Migration) -> Vec<Migration> {
     MIGRATIONS.iter().copied().chain(std::iter::once(step)).collect()

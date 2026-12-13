@@ -14,6 +14,11 @@
 //!
 //! **Moves.** No operation lists a pack's regions (gap `160-pack-regions`), so a move's region is typed as the pack's
 //! code, and the list shows codes.
+//!
+//! **The plan's assumptions (#431).** The current scenario's assumptions this screen changes, each with its value, where
+//! the value came from and the pack's cited default beside it ([`ScenariosModel::plan_assumptions`]). Today that is a
+//! couple's survivor share. A change goes through `set_assumptions`, which records it as the user's own figure, or as
+//! the pack's `Cited` default again when the default is typed back.
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, scenario_names, stamp,
@@ -28,9 +33,11 @@ use super::data::{
 use crate::format::{decimal, money, month_text, percent, rate};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::{Context, Raised, Said, said};
+use crate::shell::model::create::{Cited, Defaults, describe};
 use crate::shell::results::{Month, read};
 use crate::shell::{Intent, ShellModel};
 use retirecraft_money::Style;
+use retirecraft_ops::Assumption;
 use retirecraft_ops::households::GET_HOUSEHOLD;
 use retirecraft_ops::queries::{LIST_MILESTONES, LIST_TIMELINE};
 use retirecraft_ops::scenarios::{
@@ -105,6 +112,21 @@ pub enum ScenariosIntent {
     AddMove,
     /// Remove the move at an index of the current scenario's list.
     RemoveMove(usize),
+    /// Set the current scenario's survivor share; `None` leaves it not entered.
+    SurvivorShare(Option<f64>),
+}
+
+/// One of the current scenario's assumptions, as the screen shows it beside its control (#431).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanAssumption {
+    /// Which assumption.
+    pub assumption: Assumption,
+    /// Its value; `None` when not entered.
+    pub value: Option<f64>,
+    /// Where the value came from.
+    pub source: super::data::Source,
+    /// The pack's cited default, when it has one.
+    pub default: Option<Cited>,
 }
 
 /// The clone form's state: the scenario it copies and the copy's name.
@@ -211,6 +233,8 @@ pub struct ScenariosModel {
     asked: u64,
     /// In the what-if mode: the scenario the mode works on, the only one it lets be renamed or copied.
     what_if_base: Option<String>,
+    /// The household's pack's cited defaults, or why they could not be read.
+    defaults: Option<Result<Defaults, String>>,
 }
 
 impl ScenariosModel {
@@ -237,6 +261,10 @@ impl ScenariosModel {
         };
         self.error = None;
         let household = reading.household.id.clone();
+        self.defaults =
+            Some(describe(&reading.session, &reading.household.jurisdiction.pack, &[]).map(|d| d.defaults).map_err(
+                |error| trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())]),
+            ));
         self.saved = if reading.what_if.is_some() {
             retirecraft_ops::call(shell.session(), GET_HOUSEHOLD, args(&OfHousehold { household: &household }))
                 .and_then(read::<HouseholdResult>)
@@ -403,6 +431,40 @@ impl ScenariosModel {
         let mut scenarios = vec![current.clone()];
         scenarios.extend(self.scenarios().iter().map(|s| s.id.clone()).filter(|id| *id != current));
         (scenarios.len() >= 2).then_some(CompareAsk { scenarios, paths: self.paths })
+    }
+
+    /// Why the pack's cited defaults could not be read, when they could not.
+    pub fn defaults_error(&self) -> Option<&str> {
+        match &self.defaults {
+            Some(Err(why)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// The current scenario's assumptions this screen changes, in the order it shows them (#431): for a couple, the
+    /// share of spending that continues after the first death. A one-person plan never uses the share, so it is not
+    /// shown. Empty with no scenario.
+    pub fn plan_assumptions(&self) -> Vec<PlanAssumption> {
+        let (Some(scenario), Some(reading)) = (self.current(), self.reading.as_ref()) else { return Vec::new() };
+        if reading.household.people.len() < 2 {
+            return Vec::new();
+        }
+        let default = match &self.defaults {
+            Some(Ok(d)) => d.of(Assumption::SurvivorExpenseFactor).cloned(),
+            _ => None,
+        };
+        let a = &scenario.assumptions;
+        vec![PlanAssumption {
+            assumption: Assumption::SurvivorExpenseFactor,
+            value: a.survivor_expense_factor,
+            source: a.sources.survivor_expense_factor.clone(),
+            default,
+        }]
+    }
+
+    /// The current scenario's spending each year, in plan-start money: what the survivor share's example is worked on.
+    pub fn spending(&self) -> f64 {
+        self.current().map_or(0.0, spending_of)
     }
 
     /// The current scenario's moves, in its order, each with the month the timeline places it at.
@@ -582,6 +644,7 @@ impl ScenariosModel {
             ScenariosIntent::EditMove(draft) => self.new_move = Some(draft),
             ScenariosIntent::AddMove => self.add_move(shell),
             ScenariosIntent::RemoveMove(index) => self.remove_move(shell, index),
+            ScenariosIntent::SurvivorShare(share) => self.set_survivor(shell, share),
         }
     }
 
@@ -795,6 +858,29 @@ impl ScenariosModel {
         let household = self.household();
         let request = SetAssumptions { household: &household, scenario: &shown.id, assumptions: &assumptions };
         let done = trf("Mean returns set {shift} against those saved.", &[("shift", &points_text(shift))]);
+        let outcome = commit(shell, self.reading.as_ref(), SET_ASSUMPTIONS, args(&request), &done);
+        self.took(outcome);
+    }
+
+    /// Sets the current scenario's survivor share through `set_assumptions`, the rest of its assumptions as they are:
+    /// the pack's default typed back is recorded as cited again (§11.8).
+    fn set_survivor(&mut self, shell: &mut ShellModel, share: Option<f64>) {
+        let Some(scenario) = self.current().cloned() else { return };
+        if scenario.assumptions.survivor_expense_factor == share {
+            return;
+        }
+        let assumptions = Assumptions { survivor_expense_factor: share, ..scenario.assumptions.clone() };
+        let household = self.household();
+        let request = SetAssumptions { household: &household, scenario: &scenario.id, assumptions: &assumptions };
+        let done = match share {
+            Some(share) => trf(
+                "Spending after the first death set to {share} in {scenario}.",
+                &[("share", &percent(share)), ("scenario", &scenario.name)],
+            ),
+            None => {
+                trf("Spending after the first death is not entered in {scenario} now.", &[("scenario", &scenario.name)])
+            }
+        };
         let outcome = commit(shell, self.reading.as_ref(), SET_ASSUMPTIONS, args(&request), &done);
         self.took(outcome);
     }
