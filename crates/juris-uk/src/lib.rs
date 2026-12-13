@@ -42,8 +42,8 @@ use crate::data::{check, issue};
 use crate::figures::BUILT_IN_YEAR;
 pub use crate::figures::{PACK_ID, UkFigures};
 use crate::kinds::{
-    ANNUITY_FALL, DC_WORKPLACE, DEFINED_BENEFIT, DIVIDEND_YIELD, GIA, INTEREST_YIELD, LIFETIME_ALLOWANCE_USED,
-    LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM, SCOTLAND, SIPP,
+    ACCESS_METHOD, ANNUITY_FALL, DC_WORKPLACE, DEFINED_BENEFIT, DIVIDEND_YIELD, GIA, INTEREST_YIELD,
+    LIFETIME_ALLOWANCE_USED, LIFETIME_ISA, MARRIAGE_ALLOWANCE_FROM, RELIEF, SCOTLAND, SIPP,
 };
 use crate::milestones::{FISCAL, MIN_PENSION_AGE};
 use crate::pensions::Method;
@@ -167,7 +167,8 @@ fn pension_accounts(plan: &Plan) -> BTreeMap<String, PensionAccount> {
         .iter()
         .filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP))
         .map(|a| {
-            let method = match a.policy.pack.0.get("access_method").and_then(Value::as_str) {
+            // Not entered, drawdown: the stated default (§23.2), which `run_warnings` names.
+            let method = match a.policy.pack.0.get(ACCESS_METHOD).and_then(Value::as_str) {
                 Some("ufpls") => Method::Ufpls,
                 _ => Method::Drawdown,
             };
@@ -424,7 +425,7 @@ impl UkPack {
                 continue;
             }
             for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
-                let ufpls = a.policy.pack.0.get("access_method").and_then(Value::as_str) == Some("ufpls");
+                let ufpls = a.policy.pack.0.get(ACCESS_METHOD).and_then(Value::as_str) == Some("ufpls");
                 if ufpls && person.as_ref().is_none_or(|p| *p == a.account.owner) {
                     issues.push(issue(
                         "tax_free_only_with_ufpls",
@@ -504,6 +505,25 @@ impl UkPack {
                 out.push(Warning {
                     account: Some(a.account.id.clone()),
                     ..warning("uk.annuity_fall_not_entered", Some(a.account.owner.clone()), json!({}))
+                });
+            }
+        }
+        // uk.md §23.1, §23.2: a pension whose access method or relief method isn't entered takes the
+        // stated default, drawdown or relief at source, and the pack says so (AGENTS.md rule 15). A
+        // SIPP always takes relief at source, so only a workplace pension has a relief method.
+        for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
+            let not_entered = |data: &PackData, field| data.0.get(field).and_then(Value::as_str).is_none();
+            let owner = Some(a.account.owner.clone());
+            if not_entered(&a.policy.pack, ACCESS_METHOD) {
+                out.push(Warning {
+                    account: Some(a.account.id.clone()),
+                    ..warning("uk.access_method_not_entered", owner.clone(), json!({}))
+                });
+            }
+            if a.account.kind == DC_WORKPLACE && not_entered(&a.account.pack, RELIEF) {
+                out.push(Warning {
+                    account: Some(a.account.id.clone()),
+                    ..warning("uk.relief_not_entered", owner, json!({}))
                 });
             }
         }

@@ -260,11 +260,16 @@ fn an_add_held_for_a_decision_is_announced_as_well_as_shown() {
     tab_to(&mut window, "Add an entitlement");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(focused_name(&window).starts_with("Name"), "the form opens on its name: {}", focused_name(&window));
-    window.type_text("Extra State Pension").key(Key::Enter, Modifiers::NONE).idle(2);
+    window.type_text("Extra scheme pension").key(Key::Enter, Modifiers::NONE).idle(2);
+    // A defined benefit pension, whose lump sum is a decision the add needs (a State Pension needs none since #430).
+    let reached = tab_to(&mut window, "Kind");
+    assert!(focused_name(&window).starts_with("Kind"), "Tab reaches the kind: {reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
     let reached = tab_to(&mut window, "Add the entitlement");
     assert!(focused_name(&window).starts_with("Add the entitlement"), "Tab reaches Add: {reached:?}");
     // The decisions are on the form, each named by its label.
-    for label in ["Month you claim", "How it rises each year"] {
+    for label in ["Month it starts", "Tax-free lump sum"] {
         assert!(reached.iter().any(|n| n.starts_with(label)), "Tab passes {label}: {reached:?}");
     }
     take_output(window.ctx());
@@ -276,7 +281,7 @@ fn an_add_held_for_a_decision_is_announced_as_well_as_shown() {
     }
     assert_eq!(shell.borrow().model.generation(), generation, "nothing was committed");
     assert!(window.by_label("Add the entitlement").is_some(), "the form stays open");
-    assert!(said.iter().any(|s| s.contains("How it rises each year")), "the problem is announced: {said:?}");
+    assert!(said.iter().any(|s| s.contains("Tax-free lump sum")), "the problem is announced: {said:?}");
 }
 
 #[test]
@@ -1312,4 +1317,43 @@ fn a_detached_copy_of_a_shared_event_is_offered_once_under_its_own_name() -> Got
     assert_eq!(trips.len(), 1, "the id is offered once: {trips:?}");
     assert!(trips.iter().all(|(_, name)| name == "Long trip, here"), "as the copy the plan holds: {trips:?}");
     Ok(())
+}
+
+/// A field that only an advanced field's answer shows is folded with that field (#430): the yearly rate of a UK growth
+/// choice set to "A fixed rate" closes with the fold, rather than standing above it, apart from its choice.
+#[test]
+fn a_field_shown_by_an_advanced_answer_is_folded_with_it() {
+    use retirecraft_ui::screens::data::{ChoiceSpec, CmpOp, Condition, FieldSet, FieldSpec, FieldValue};
+    use retirecraft_ui::screens::fields::{Buffers, pack_form};
+    let field = |name: &str, ty, advanced, shown_when| FieldSpec {
+        name: name.to_owned(),
+        label_key: name.to_owned(),
+        ty,
+        required: false,
+        shown_when,
+        help_key: None,
+        unit_key: None,
+        advanced,
+    };
+    let choice = |code: &str, label: &str| ChoiceSpec { code: code.to_owned(), label_key: label.to_owned() };
+    let growth = FieldType::Choice(vec![choice("prices", "With inflation"), choice("fixed", "A fixed rate")]);
+    let fixed = Condition { field: "growth".to_owned(), op: CmpOp::Eq, value: FieldValue::Choice("fixed".to_owned()) };
+    let rate = FieldType::Rate { min: Some(0.0), max: Some(1.0) };
+    let fields =
+        FieldSet { fields: vec![field("growth", growth, true, None), field("Yearly rate", rate, false, Some(fixed))] };
+    let values = json!({ "growth": "fixed", "Yearly rate": 0.03 });
+    let mut buffers = Buffers::default();
+    let mut window = Fixture::new(move |ui| {
+        pack_form(ui, "db", &fields, &values, &mut buffers, "GBP");
+    });
+    window.overrides(key_overrides()).window(vec2(800.0, 600.0)).idle(4);
+    let has_rate = |window: &Fixture| control_names(window).iter().any(|n| n.starts_with("Yearly rate"));
+    assert_eq!(expanded(&window, "Advanced"), Some(true), "the fold holds a value, so it starts open");
+    assert!(has_rate(&window), "the rate is shown with its choice: {:?}", control_names(&window));
+    let reached = tab_to(&mut window, "Advanced");
+    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
+    // Long enough for the fold's closing animation to end.
+    window.key(Key::Enter, Modifiers::NONE).idle(30);
+    assert_eq!(expanded(&window, "Advanced"), Some(false), "Enter closes it");
+    assert!(!has_rate(&window), "and the rate is folded away with its choice: {:?}", control_names(&window));
 }

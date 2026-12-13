@@ -847,16 +847,13 @@ fn a_chart_and_a_table_each_sit_in_a_panel_titled_once_at_the_level_their_headin
     Ok(())
 }
 
-/// The label of the UK pension kinds' required policy field, `access_method`.
-const ACCESS: &str = "How money is taken out";
-
 /// The names of the policy fields the new account's form asks.
 fn policy_field_names(model: &AccountsModel) -> Vec<String> {
     model.new_policy_fields().map(|f| f.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default()
 }
 
-/// A Workplace pension added through the form is given its required policy field in every scenario (#421): before it
-/// is answered the add is refused, and the form says so beside the field.
+/// A Workplace pension added through the form is given the policy answered in it in every scenario (#421). Its access
+/// method is optional since #430 (uk.md §23.2), so nothing is said beside it before it is answered.
 #[test]
 fn a_workplace_pension_is_added_through_the_form_with_its_access_method_in_every_scenario() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
@@ -869,17 +866,10 @@ fn a_workplace_pension_is_added_through_the_form_with_its_access_method_in_every
     assert!(policy_field_names(&model).contains(&"access_method".to_owned()), "the form asks how money is taken out");
     assert!(model.policy_alerts().is_empty(), "nothing is said beside a field before an add is asked for");
 
-    model.apply(&mut shell, AccountsIntent::Add);
-    assert!(model.problem().is_some_and(|p| p.contains(ACCESS)), "the add waits for it: {:?}", model.problem());
-    let alert = model.policy_alerts().remove("access_method");
-    assert!(alert.as_deref().is_some_and(|a| a.contains(ACCESS)), "and says so beside the field: {alert:?}");
-    assert!(!shell.unsaved(), "nothing was added");
-
     let mut draft = model.new_account().cloned().ok_or("the draft stays")?;
     draft.policy.insert("access_method".to_owned(), json!("ufpls"));
     model.apply(&mut shell, AccountsIntent::EditNew(draft));
     assert!(model.policy_alerts().is_empty(), "an answered field says nothing more");
-    assert!(model.problem().is_none(), "and the notice above the form goes: {:?}", model.problem());
     model.apply(&mut shell, AccountsIntent::Add);
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&shell);
@@ -905,9 +895,6 @@ fn changing_the_new_accounts_kind_swaps_its_policy_fields() -> Got<()> {
     draft.name = "Swapped".to_owned();
     draft.kind = "uk.dc_workplace".to_owned();
     model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    // An add asked for without the pension's answer: the field says so, until the kind changes.
-    model.apply(&mut shell, AccountsIntent::Add);
-    assert!(model.policy_alerts().contains_key("access_method"), "the unanswered field says so");
     let mut draft = model.new_account().cloned().ok_or("the draft")?;
     draft.kind = "uk.sipp".to_owned();
     model.apply(&mut shell, AccountsIntent::EditNew(draft));
@@ -933,32 +920,31 @@ fn changing_the_new_accounts_kind_swaps_its_policy_fields() -> Got<()> {
     Ok(())
 }
 
-/// By keyboard alone: the form shows the pension's policy field, an add without it says why beside the field (in its
-/// description, which a screen reader reads with it), and once it is picked the pension is added.
+/// The label of the UK pension kinds' policy field `access_method`, optional and advanced since #430.
+const ACCESS: &str = "How money is taken out";
+
+/// By keyboard alone: the form folds the pension's access method under "Advanced", since it has a stated default (#430,
+/// uk.md §23.2); Tab reaches its fold and opens it to show the field, and an add without an answer adds the pension.
 #[test]
-fn a_workplace_pension_is_added_by_keyboard_and_its_missing_field_is_said_beside_it() -> Got<()> {
+fn a_workplace_pension_is_added_by_keyboard_with_its_access_method_folded_away() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Accounts)?;
     add_form_takes_the_focus(&mut window, "Add an account", "Name");
     window.type_text("Keyboard pension").key(Key::Enter, Modifiers::NONE).idle(2);
-    assert!(window.by_label(ACCESS).is_some(), "the default kind, a workplace pension, asks {ACCESS}");
-    let reached = tab_to(&mut window, "Add the account");
-    assert!(focused_name(&window).starts_with("Add the account"), "Tab reaches the add button: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(!shell.borrow().model.unsaved(), "nothing was added");
-    let select = window.by_label(ACCESS).ok_or("the field stays")?;
-    let why = window.tree().description_of(select.node).map(str::to_owned);
-    assert!(why.as_deref().is_some_and(|d| d.contains("needs an answer")), "said beside the field: {why:?}");
+    assert!(window.by_label(ACCESS).is_none(), "the default kind, a workplace pension, folds {ACCESS} away");
+    // The kind's own facts come first, their relief method in a fold of its own; the decisions' fold is the next.
+    for _ in 0..2 {
+        let reached = tab_to(&mut window, "Advanced");
+        assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches a fold: {reached:?}");
+    }
+    window.key(Key::Enter, Modifiers::NONE).idle(30);
+    assert!(window.by_label(ACCESS).is_some(), "Enter opens it, showing {ACCESS}");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
 
-    let reached = tab_to(&mut window, ACCESS);
-    assert!(focused_name(&window).starts_with(ACCESS), "Tab reaches the field: {reached:?}");
-    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
     let reached = tab_to(&mut window, "Add the account");
     assert!(focused_name(&window).starts_with("Add the account"), "Tab reaches the add button: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(window.by_label("Add the account").is_none(), "the form closes");
-    assert!(shell.borrow().model.unsaved(), "the pension was added");
+    assert!(shell.borrow().model.unsaved(), "the pension was added without an answer");
     Ok(())
 }
 

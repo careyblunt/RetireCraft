@@ -679,8 +679,14 @@ pub fn pack_form_labelled(
 ) -> Vec<(String, Value)> {
     let cx = FormCx { prefix, values, currency, labelled };
     let mut edits = Vec::new();
+    // A field shown only by an advanced field's answer, such as the rate of a UK growth choice set to "a fixed rate"
+    // (#430), goes in the fold beside it.
+    let folded = |f: &&FieldSpec| {
+        f.advanced
+            || f.shown_when.as_ref().is_some_and(|c| fields.fields.iter().any(|g| g.advanced && g.name == c.field))
+    };
     let (advanced, basic): (Vec<&FieldSpec>, Vec<&FieldSpec>) =
-        fields.fields.iter().filter(|f| shown(f, values)).partition(|f| f.advanced);
+        fields.fields.iter().filter(|f| shown(f, values)).partition(folded);
     for field in basic {
         pack_field(ui, cx, field, buffers, &mut edits);
     }

@@ -216,6 +216,12 @@ fn settings_form(
         .required();
     let fee = number_field(ui, buffers, input).flatten();
     let fields = model.kind(shape.kind).map(|k| k.fields.clone()).unwrap_or_default();
+    // A shown account's form is at outline level 2, and an "Advanced" fold's title has a fixed level of 4 (#356), so
+    // when its kind has advanced facts (a workplace pension's relief method, #430) they sit under a sub-heading at
+    // level 3, and no level is skipped.
+    if shape.existing && fields.fields.iter().any(|f| f.advanced) {
+        outline::subheading(ui, tr("About this account"));
+    }
     let pack = pack_form(ui, &field_key(prefix, 4), &fields, shape.pack, buffers, &currency);
     Settings { name, owner, kind, allocation, fee, pack, name_field }
 }

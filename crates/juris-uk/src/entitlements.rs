@@ -113,14 +113,21 @@ fn month(data: &PackData, field: &str) -> Option<YearMonth> {
 
 /// How a stream rises from a choice of `prices`, `fixed` (with the rate in `rate_field`) or `none`
 /// (uk.md §11.4, §12.2, §12.3; §9 Q23, Q24: the user enters the rate; no statutory minimum and no
-/// triple lock at 1.0).
-fn growth(data: &PackData, field: &str, rate_field: &str) -> GrowthRule {
+/// triple lock at 1.0). Not entered, it rises with inflation, the stated default (§23.3, §23.4),
+/// and the second value is false so the caller can say so.
+fn growth(data: &PackData, field: &str, rate_field: &str) -> (GrowthRule, bool) {
     match text(data, field) {
-        Some("prices") => GrowthRule::Inflation { floor: None, cap: None },
-        Some("fixed") => GrowthRule::Fixed(number(data, rate_field).unwrap_or(0.0)),
-        _ => GrowthRule::None,
+        None => (WITH_INFLATION, false),
+        Some("prices") => (WITH_INFLATION, true),
+        Some("fixed") => (GrowthRule::Fixed(number(data, rate_field).unwrap_or(0.0)), true),
+        Some(_) => (GrowthRule::None, true),
     }
 }
+
+/// "With inflation" for the State Pension's uprating and a DB pension's revaluation and
+/// indexation: each year's rate is the plan's inflation, never below zero, so a year of falling
+/// prices leaves the amount level rather than cutting it (uk.md §23.3, §23.4).
+const WITH_INFLATION: GrowthRule = GrowthRule::Inflation { floor: Some(0.0), cap: None };
 
 /// Prices with no floor or cap: protected payments and deferral increments rise with CPI (uk.md
 /// §11.1, §11.3, §11.4 [S71; S72; S80]).
@@ -184,7 +191,10 @@ fn state_pension(plan: &Plan, book: &Book, curve: &PriceCurve, e: &PlanEntitleme
     let ent = &e.entitlement;
     let owner = &ent.owner;
     let facts = &ent.pack;
-    let uprating = growth(&e.policy.pack, "uprating", "uprating_rate");
+    let (uprating, entered) = growth(&e.policy.pack, "uprating", "uprating_rate");
+    if !entered {
+        out.warnings.push(warn("uk.uprating_not_entered", owner, json!({ "entitlement": ent.id })));
+    }
     let claim = month(&e.policy.pack, "claim");
     let basis = text(facts, "basis").unwrap_or("forecast");
     let weekly = match basis {
@@ -282,9 +292,17 @@ fn defined_benefit(plan: &Plan, curve: &PriceCurve, e: &PlanEntitlement, out: &m
     let npa = number(facts, "normal_pension_age").map_or(65, |n| n.clamp(0.0, 255.0) as u8);
     let at_npa = birth.month_reaching_age(npa);
     let Some(start) = month(policy, "start").or(at_npa) else { return };
-    let revaluation = growth(facts, "revaluation", "revaluation_rate");
-    let indexation = growth(facts, "indexation", "indexation_rate");
+    let (revaluation, revaluation_entered) = growth(facts, "revaluation", "revaluation_rate");
+    let (indexation, indexation_entered) = growth(facts, "indexation", "indexation_rate");
     let already_paid = start < plan.start;
+    // uk.md §23.4: the stated default, said where it is used. A pension already in payment is not
+    // revalued, so its revaluation is not assumed.
+    if !revaluation_entered && !already_paid {
+        out.warnings.push(warn("uk.revaluation_not_entered", owner, json!({ "entitlement": ent.id })));
+    }
+    if !indexation_entered {
+        out.warnings.push(warn("uk.indexation_not_entered", owner, json!({ "entitlement": ent.id })));
+    }
     // §12.2: revalued from today to the start; a pension already in payment is as entered.
     let revalued = growth_factor(revaluation, curve, 0.0, years_between(plan.start, start));
     let pension = number(facts, "annual_pension").unwrap_or(0.0).max(0.0) * revalued;

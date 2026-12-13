@@ -7,7 +7,7 @@ use retirecraft_core::model::stream::StreamBoundary;
 use retirecraft_juris_uk::UkPack;
 use serde_json::json;
 
-use crate::fixture::{account, date, figures, person, plan, state_pension, workplace_pension};
+use crate::fixture::{account, date, entitlement, figures, person, plan, state_pension, workplace_pension};
 
 fn issues(p: &retirecraft_core::model::plan::Plan) -> Vec<retirecraft_core::Issue> {
     let pack = UkPack::new();
@@ -58,12 +58,14 @@ fn each_problem_in_pack_data_is_reported_with_its_path() {
     let mut sp = state_pension("a");
     sp.entitlement.pack.0 = json!({ "basis": "qualifying_years", "qualifying_years": 20.5, "weekly_forecast": 100 });
     p.entitlements.push(sp);
+    p.entitlements.push(entitlement("db", "a", "uk.defined_benefit", json!({ "normal_pension_age": 65 }), json!({})));
     let found = issues(&p);
     let has = |code: &str, path: &str| found.iter().any(|i| i.code == code && i.path == path);
     assert!(has("uk.out_of_range", "people[0].person.pack.lump_sum_allowance_used"), "{found:?}");
     assert!(has("uk.unknown_field", "people[0].person.pack.nickname"), "{found:?}");
-    assert!(has("uk.missing_field", "accounts[0].account.pack.relief"), "{found:?}");
-    assert!(has("uk.missing_field", "accounts[0].policy.pack.access_method"), "{found:?}");
+    assert!(has("uk.missing_field", "entitlements[1].entitlement.pack.annual_pension"), "{found:?}");
+    // uk.md §23: the relief and access methods are optional, with a stated default.
+    assert!(!found.iter().any(|i| i.path.starts_with("accounts[0]")), "{found:?}");
     assert!(has("uk.wrong_role", "accounts[1].account.role"), "{found:?}");
     assert!(has("uk.wrong_type", "entitlements[0].entitlement.pack.qualifying_years"), "{found:?}");
     assert!(has("uk.field_not_applicable", "entitlements[0].entitlement.pack.weekly_forecast"), "{found:?}");
