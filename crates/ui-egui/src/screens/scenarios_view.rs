@@ -5,14 +5,16 @@
 //! itself.
 
 use super::compare::{CompareRun, Landed, RESULTS, result_name};
+use super::data::Source;
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, deletion_question, field_key, form, reading_notices, required_text_field, text_field_at, what_if_notice,
+    Buffers, Number, NumberInput, deletion_question, field_key, form, number_field, reading_notices,
+    required_text_field, text_field_at, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
 use super::scenarios::{
-    Comparison, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent, ScenariosModel,
-    points_text, result_text,
+    Comparison, PlanAssumption, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent,
+    ScenariosModel, points_text, result_text, share_text,
 };
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -22,6 +24,7 @@ use crate::outline::{self, SUBSECTION_LEVEL};
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
+use crate::shell::create_view::source_line;
 use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
@@ -88,6 +91,8 @@ const SPENDING_MEASURED: [&str; 4] = ["lifetime_spending", "shortfall_total", "s
 const CLONE: &str = "+1";
 /// The key prefix of the move form's fields.
 const MOVE: &str = "+2";
+/// The key prefix of the plan's assumptions' fields.
+const ASSUMPTIONS: &str = "+3";
 
 impl ScenariosScreen {
     /// Shows the Scenarios screen over the shell's household and carries out what the user asked in it.
@@ -191,6 +196,7 @@ impl ScenariosScreen {
                 None => {}
             }
         }
+        self.assumptions(ui, out);
         self.sliders(ui, what_if, out);
         self.comparison(ui, run, out);
         self.moves(ui, out);
@@ -276,6 +282,61 @@ impl ScenariosScreen {
             out.intents.extend(intents);
             out.clone_field = first;
         }
+    }
+
+    /// The current scenario's assumptions this screen changes, each with what it is, its value and where the value came
+    /// from (#431). Nothing is drawn when there are none, as for one person.
+    fn assumptions(&mut self, ui: &mut Ui, out: &mut Drawn) {
+        let shown = self.model.plan_assumptions();
+        let Some(scenario) = self.model.current().map(|s| s.name.clone()) else { return };
+        if shown.is_empty() {
+            return;
+        }
+        outline::heading(ui, trf("Assumptions in {scenario}", &[("scenario", &scenario)]));
+        if let Some(why) = self.model.defaults_error() {
+            Notice::new(Tone::Warn, trf("The country's published figures could not be read: {why}", &[("why", why)]))
+                .show(ui);
+        }
+        for (i, item) in shown.iter().enumerate() {
+            let key = field_key(ASSUMPTIONS, u8::try_from(i + 1).unwrap_or(u8::MAX));
+            if let Some(share) = self.survivor_share(ui, &key, item) {
+                out.intents.push(ScenariosIntent::SurvivorShare(share));
+            }
+        }
+    }
+
+    /// The survivor share's field, with a short line under it saying where its value came from (the full reference in
+    /// its tooltip and in the field's accessible description), then what the share is and an example worked on the
+    /// plan's own spending. What was committed, if anything.
+    fn survivor_share(&mut self, ui: &mut Ui, key: &str, item: &PlanAssumption) -> Option<Option<f64>> {
+        let (short, full) = source_lines(item);
+        let input =
+            NumberInput::new(tr("Spending that continues after the first death"), key, item.value, Number::Percent)
+                .range(Some(0.0), Some(1.0))
+                .description(&full);
+        let committed = number_field(ui, &mut self.buffers, input);
+        Text::new(short).shade(Shade::Muted).show(ui).on_hover_text(full);
+        Text::new(tr(
+            "When one of you dies, the household usually spends less, but not half as much: the home, heating and many bills cost about the same for one person. This share is how much of your household's spending the plan keeps paying for after the first death.",
+        ))
+        .show(ui);
+        let spending = self.model.spending();
+        if let Some(share) = item.value
+            && spending > 0.0
+        {
+            let currency = self.model.currency().to_owned();
+            Text::new(trf(
+                "At {share}, this plan's spending of {before} a year becomes {after} a year after the first death, in plan-start money.",
+                &[
+                    ("share", &share_text(share)),
+                    ("before", &money(&currency, spending, Style::NoMinor)),
+                    ("after", &money(&currency, spending * share, Style::NoMinor)),
+                ],
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        }
+        committed
     }
 
     /// The what-if sliders: each person's retirement age, the spending and the return.
@@ -601,6 +662,58 @@ impl ScenariosScreen {
         });
         out.intents.extend(intents);
         out.move_field = first;
+    }
+}
+
+/// Who published a cited source, short: its title up to the first comma ("DWP" for "DWP, Households Below Average
+/// Income: …"), the way the packs' titles start; the whole title when it has no comma.
+fn publisher(title: &str) -> &str {
+    title.split_once(", ").map_or(title, |(head, _)| head).trim()
+}
+
+/// Where a plan assumption's value came from: the short line shown under its field, and the full reference, given in
+/// the line's tooltip and as the field's accessible description so the keyboard and a screen reader reach it.
+fn source_lines(item: &PlanAssumption) -> (String, String) {
+    let published = item.default.as_ref().map(|c| {
+        let short = trf(
+            "Published figure: {value} ({publisher})",
+            &[("value", &share_text(c.value)), ("publisher", &tr_text(publisher(&c.source.title)))],
+        );
+        let full = trf(
+            "The published figure is {value}, from {source}.",
+            &[
+                ("value", &share_text(c.value)),
+                ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
+            ],
+        );
+        (short, full)
+    });
+    match (&item.source, published) {
+        (Source::Cited { .. }, Some((short, full))) => (short, full),
+        // A cited source the pack no longer offers as its default.
+        (Source::Cited { source, figures_year, .. }, None) => {
+            let full = trf(
+                "Published figure, from source {source}, figures for {year}.",
+                &[("source", source), ("year", &figures_year.to_string())],
+            );
+            (tr("Published figure").to_owned(), full)
+        }
+        (Source::Entered, Some((short, full))) => (
+            trf("Your own figure. {published}", &[("published", &short)]),
+            trf("Your own figure. {published} Type it to use it.", &[("published", &full)]),
+        ),
+        (Source::Entered, None) => (
+            tr("Your own figure.").to_owned(),
+            tr("Your own figure. This country has no published figure for it.").to_owned(),
+        ),
+        (Source::NotEntered, Some((short, full))) => (
+            trf("Not entered: the plan can't be projected. {published}", &[("published", &short)]),
+            trf("Not entered: the plan can't be projected until it is. {published} Type it to use it.", &[("published", &full)]),
+        ),
+        (Source::NotEntered, None) => (
+            tr("Not entered: the plan can't be projected.").to_owned(),
+            tr("Not entered: the plan can't be projected until it is. This country has no published figure for it, so type the share you expect.").to_owned(),
+        ),
     }
 }
 

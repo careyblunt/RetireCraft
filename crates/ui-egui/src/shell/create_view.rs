@@ -7,7 +7,7 @@
 //! beside its input, and nothing typed is lost.
 
 use super::model::ShellModel;
-use super::model::create::{CreateForm, CreateIntent, Figure, Relationship, Step};
+use super::model::create::{CreateForm, CreateIntent, Figure, Relationship, Step, asked};
 use crate::flat;
 use crate::format::{decimal, rate};
 use crate::i18n::{tr, tr_text, trf};
@@ -428,12 +428,12 @@ fn dependants(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut
 }
 
 /// A source as the form names it beside a figure: its title, its id and its figures year.
-fn source_line(title: &str, id: &str, year: i32) -> String {
+pub(crate) fn source_line(title: &str, id: &str, year: i32) -> String {
     trf("{title} [{id}], figures for {year}", &[("title", &tr_text(title)), ("id", id), ("year", &year.to_string())])
 }
 
-/// The first plan: its name, each person's retirement and life expectancy, the survivor share for a couple, the pack's
-/// decisions, and the assumptions.
+/// The first plan: its name, each person's retirement and life expectancy, what a couple's survivor share starts at,
+/// the pack's decisions, and the assumptions.
 fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn) {
     let d = form.draft();
     let (name, id) = text_field_at(ui, tr("Plan name"), buffers, &key("scenario.name"), &d.plan_name);
@@ -462,21 +462,22 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
             drawn.intents.push(CreateIntent::SetLifeExpectancy(i, age));
         }
     }
+    // The form asks no survivor share (#431): it says what a couple's plan starts at, and where it is changed.
     if d.people.len() == 2 {
-        let path = key("scenario.survivor_expense_factor");
-        let input = NumberInput::new(
-            tr("Spending that continues after the first death"),
-            &path,
-            d.survivor,
-            Number::Percent,
-        )
-        .range(Some(0.0), Some(1.0))
-        .help(tr(
-            "The share of the household's spending that goes on after one of the two dies. There is no default: it is the household's own choice.",
-        ));
-        if let Some(share) = number_field(ui, buffers, input) {
-            drawn.intents.push(CreateIntent::SetSurvivor(share));
-        }
+        let text = match form.default_of(Assumption::SurvivorExpenseFactor) {
+            Some(c) => trf(
+                "Spending after the first death starts at {share} of the household's spending, the published figure from {source}. You can change it later on the Plans screen.",
+                &[
+                    ("share", &crate::screens::scenarios::share_text(c.value)),
+                    ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
+                ],
+            ),
+            None => tr(
+                "The share of spending that continues after the first death is not entered: this country has no published figure for it. Set it on the Plans screen before the plan can be projected.",
+            )
+            .to_owned(),
+        };
+        Text::new(text).shade(Shade::Muted).show(ui);
     }
     let Ok(described) = form.described() else { return };
     // Create asks no advanced field (§11.3, #428).
@@ -517,7 +518,7 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         .shade(Shade::Muted)
         .show(ui);
     }
-    for assumption in Assumption::all() {
+    for assumption in asked() {
         figure_field(ui, form, assumption, buffers, drawn);
     }
 }
@@ -562,6 +563,7 @@ fn figure_label(assumption: Assumption) -> String {
         Assumption::Return(t) => trf("Mean yearly return, {allocation} allocation", &[("allocation", allocation(t))]),
         Assumption::Volatility(t) => trf("Yearly spread, {allocation} allocation", &[("allocation", allocation(t))]),
         Assumption::Correlation => tr("Correlation between allocations").to_owned(),
+        Assumption::SurvivorExpenseFactor => tr("Spending that continues after the first death").to_owned(),
     }
 }
 
@@ -574,6 +576,7 @@ fn blocks(assumption: Assumption) -> &'static str {
             tr("Not entered: the simulated paths can't run for accounts in this allocation until it is.")
         }
         Assumption::Correlation => tr("Not entered: the simulated paths can't run until it is."),
+        Assumption::SurvivorExpenseFactor => tr("Not entered: a couple's plan can't be projected until it is."),
     }
 }
 
@@ -670,10 +673,7 @@ impl Refill {
     fn after(intent: &CreateIntent) -> Refill {
         match intent {
             CreateIntent::SetBirth(..) => Refill::LifeDefaults,
-            // A plan of one person has no survivor share: the field shows none when a second is added again.
-            CreateIntent::RemovePerson(_) => {
-                Refill::Under(&["people[", "scenario.people[", "scenario.survivor_expense_factor"])
-            }
+            CreateIntent::RemovePerson(_) => Refill::Under(&["people[", "scenario.people["]),
             CreateIntent::RemoveDependant(_) => Refill::Under(&["dependants["]),
             CreateIntent::SetPack(_) => Refill::Country,
             _ => Refill::None,

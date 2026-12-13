@@ -536,3 +536,154 @@ fn each_try_a_change_slider_shows_its_value_with_its_unit_and_reports_it_in_the_
         assert!(texts.contains(&value), "{name}'s value {value:?} is shown on screen: {texts:?}");
     }
 }
+
+/// The UK pack's survivor share, 0.67 from DWP's HBAI before-housing-costs scale (uk.md §21.7, the lead's decision)
+/// [S170].
+const UK_SURVIVOR: f64 = 0.67;
+
+/// The current scenario's survivor share and its source, as the household is saved.
+fn saved_share(shell: &ShellModel) -> Got<(Value, Value)> {
+    let open = shell.household().ok_or("a household is open")?;
+    let household = call(shell.session(), retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": open }))?;
+    let scenario = shell.scenario().ok_or("a scenario")?;
+    let found = household
+        .pointer("/household/scenarios")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(scenario)))
+        .ok_or("the scenario is saved")?;
+    let share = found.pointer("/assumptions/survivor_expense_factor").cloned().unwrap_or(Value::Null);
+    let source = found.pointer("/assumptions/sources/survivor_expense_factor").cloned().unwrap_or(Value::Null);
+    Ok((share, source))
+}
+
+#[test]
+fn the_plans_screen_changes_the_survivor_share_and_the_default_typed_back_is_cited_again() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    let shown = model.plan_assumptions();
+    let share = shown.first().ok_or("a couple's plan shows its survivor share")?;
+    let default = share.default.as_ref().ok_or("the pack's cited share is shown beside it")?;
+    assert_eq!((default.value, default.source.id.as_str()), (UK_SURVIVOR, "S170"));
+
+    model.apply(&mut shell, ScenariosIntent::SurvivorShare(Some(0.5)));
+    assert_eq!(saved_share(&shell)?, (json!(0.5), json!("Entered")), "the user's own figure");
+    let shown = model.plan_assumptions();
+    assert_eq!(shown.first().map(|s| s.value), Some(Some(0.5)), "the screen shows the change");
+
+    model.apply(&mut shell, ScenariosIntent::SurvivorShare(Some(UK_SURVIVOR)));
+    let (value, source) = saved_share(&shell)?;
+    assert_eq!(value, json!(UK_SURVIVOR));
+    assert_eq!(source["Cited"]["source"], "S170", "the default typed back is cited again: {source}");
+    Ok(())
+}
+
+#[test]
+fn the_survivor_share_is_reached_by_keyboard_named_by_its_label_and_says_its_source() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let label = "Spending that continues after the first death";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches the share: {reached:?}");
+    // The line under the field is short; the full reference is the field's accessible description (and the line's
+    // tooltip), so a screen reader reaches it from the field.
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "Your own figure. Published figure: 67% (DWP)"), "{texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("S170")), "the full reference is not on the line: {texts:?}");
+    let tree = window.tree();
+    let field = tree
+        .with_role(Role::Node(AccessRole::SpinButton))
+        .into_iter()
+        .find(|k| tree.name_of(*k).is_some_and(|n| n.starts_with(label)))
+        .ok_or("the share is a spin button")?;
+    let full = tree.description_of(field).unwrap_or_default().to_owned();
+    assert!(full.contains("S170") && full.contains("Table 4"), "the description holds the full reference: {full}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("67").key(Key::Enter, Modifiers::NONE).idle(4);
+    let (value, source) = saved_share(&shell.borrow().model)?;
+    assert!(value.as_f64().is_some_and(|v| (v - UK_SURVIVOR).abs() < 1e-12), "{value}");
+    assert_eq!(source["Cited"]["source"], "S170", "typed by keyboard, the default is cited again: {source}");
+    window.idle(4);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "Published figure: 67% (DWP)"), "cited again, in short: {texts:?}");
+    Ok(())
+}
+
+#[test]
+fn a_typed_share_is_said_as_typed_not_rounded_down() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    model.take_said();
+    model.apply(&mut shell, ScenariosIntent::SurvivorShare(Some(0.58)));
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("58%")), "58% is said as 58%: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn the_published_share_typed_over_an_equal_share_of_ones_own_is_cited() -> Got<()> {
+    // The England sample with its plans' share at 0.67 as the user's own figure, as a file can hold it.
+    retirecraft_ui::i18n::set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let found = retirecraft_ops::sample::SAMPLES.iter().find(|s| s.id == UK).ok_or("the England sample")?;
+    let mut household = found.household()?;
+    for scenario in &mut household.scenarios {
+        scenario.assumptions.survivor_expense_factor = Some(UK_SURVIVOR);
+    }
+    retirecraft_store::Store::new(dir.path()).save(&household, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || retirecraft_ops::Session::new(retirecraft_store::Store::new(root.clone())));
+    shell.apply(Intent::Open(retirecraft_ui::shell::Source::Stored(UK.to_owned())));
+    assert_eq!(saved_share(&shell)?.1, json!("Entered"), "the user's own to start with");
+    let mut model = screen(&shell);
+    model.apply(&mut shell, ScenariosIntent::SurvivorShare(Some(UK_SURVIVOR)));
+    let (value, source) = saved_share(&shell)?;
+    assert_eq!(value, json!(UK_SURVIVOR));
+    assert_eq!(source["Cited"]["source"], "S170", "typing the published figure cites it: {source}");
+    Ok(())
+}
+
+#[test]
+fn a_couple_under_a_pack_without_a_published_share_is_told_it_is_not_entered_and_then_that_it_is_their_own() -> Got<()>
+{
+    // The flat pack, like the US pack, publishes no survivor share; the tester build's window opens only UK and flat
+    // households, so the flat sample with a second person stands in for a US couple.
+    retirecraft_ui::i18n::set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let id = retirecraft_ops::sample::ID;
+    let found = retirecraft_ops::sample::SAMPLES.iter().find(|s| s.id == id).ok_or("the flat sample")?;
+    // The flat sample's single person holds a share of 0.7; cleared, a second person gets the pack's default: none.
+    let mut household = found.household()?;
+    for scenario in &mut household.scenarios {
+        scenario.assumptions.survivor_expense_factor = None;
+    }
+    retirecraft_store::Store::new(dir.path()).save(&household, None)?;
+    let session = retirecraft_ops::Session::new(retirecraft_store::Store::new(dir.path()));
+    let person = json!({"id": "sam", "name": "Sam", "birth": {"year": 1968, "month": 2, "day": 3}, "pack": {}});
+    let policy = json!({"retirement": {"year": 2034, "month": 2}, "life_expectancy_age": 90});
+    call(&session, "add_person", json!({"household": id, "person": person, "policy": policy}))?;
+    session.save(Some(id))?;
+    drop(session);
+    let root = dir.path().to_path_buf();
+    let mut model = ShellModel::new(move || retirecraft_ops::Session::new(retirecraft_store::Store::new(root.clone())));
+    model.apply(Intent::Open(retirecraft_ui::shell::Source::Stored(id.to_owned())));
+    assert_eq!(saved_share(&model)?, (Value::Null, json!("NotEntered")), "the couple's share starts not entered");
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 1400.0)).idle(4);
+
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "Not entered: the plan can't be projected."), "{texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("Published figure")), "there is no published figure to name: {texts:?}");
+
+    let label = "Spending that continues after the first death";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches the share: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("60").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(saved_share(&shell.borrow().model)?.1, json!("Entered"), "the typed share is the user's own");
+    window.idle(4);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "Your own figure."), "{texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("Published figure")), "there is no published figure to name: {texts:?}");
+    Ok(())
+}

@@ -128,7 +128,7 @@ fn scenario(id: &str) -> Scenario {
             correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
-            survivor_expense_factor: 0.7,
+            survivor_expense_factor: Some(0.7),
             sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Proportional,
@@ -862,7 +862,7 @@ fn a_nan_anywhere_is_reported() {
         s.assumptions.returns.moderate = Some(nan);
         s.assumptions.volatility.aggressive = Some(nan);
         s.assumptions.correlation = Some(Correlation::Matrix(vec![vec![nan; 5]; 5]));
-        s.assumptions.survivor_expense_factor = nan;
+        s.assumptions.survivor_expense_factor = Some(nan);
         if let Some(stream) = s.streams.first_mut() {
             stream.growth = GrowthRule::Inflation { floor: Some(nan), cap: Some(nan) };
         }

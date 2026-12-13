@@ -205,7 +205,7 @@ fn plan(rate: f64, people: Vec<PlanPerson>) -> Plan {
             correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
-            survivor_expense_factor: 1.0,
+            survivor_expense_factor: Some(1.0),
             sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Proportional,
@@ -473,7 +473,7 @@ fn death_plan() -> Plan {
         0.2,
         vec![person("a", date(1960, 6, 15), ym(2026, 1), 67), person("b", date(1960, 3, 10), ym(2026, 1), 70)],
     );
-    plan.assumptions.survivor_expense_factor = 0.8;
+    plan.assumptions.survivor_expense_factor = Some(0.8);
     plan.accounts.push(account("pot", "a", PRETAX, 100_000.0, None, AllocationRef::FixedRate(0.0)));
     let mut pension = flow(
         "pension",
@@ -587,7 +587,7 @@ fn invariant_plan(inflation: f64, sweep: bool, spend: f64) -> Plan {
         vec![person("a", date(1962, 6, 15), ym(2028, 1), 72), person("b", date(1964, 3, 10), ym(2030, 1), 80)],
     );
     plan.assumptions.inflation = Some(inflation);
-    plan.assumptions.survivor_expense_factor = 0.7;
+    plan.assumptions.survivor_expense_factor = Some(0.7);
     plan.assumptions.sweep_surplus_from = sweep.then_some(StreamBoundary::PlanStart);
     let indexed = GrowthRule::Inflation { floor: None, cap: None };
 

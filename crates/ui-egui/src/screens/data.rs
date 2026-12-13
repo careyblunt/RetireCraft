@@ -716,9 +716,10 @@ pub struct Assumptions {
     pub sweep_surplus_from: Option<Boundary>,
     /// The account leftover income is reinvested in.
     pub reinvest_into: Option<String>,
-    /// The share of expenses that continues after the first death.
-    pub survivor_expense_factor: f64,
-    /// Where inflation, each mean and spread, and the correlation came from. `set_assumptions` works them out again.
+    /// The share of a couple's expenses that continues after the first death; `None` when not entered (#431).
+    pub survivor_expense_factor: Option<f64>,
+    /// Where inflation, each mean and spread, the correlation and the survivor share came from. `set_assumptions` works
+    /// them out again.
     pub sources: Sources,
 }
 
@@ -804,6 +805,8 @@ pub struct Sources {
     pub volatility: TierSources,
     /// The correlation's.
     pub correlation: Source,
+    /// The survivor share's.
+    pub survivor_expense_factor: Source,
 }
 
 /// The shape of the yearly returns' distribution.

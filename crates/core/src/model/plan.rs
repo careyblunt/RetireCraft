@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::debt::Liability;
 use crate::model::account::{Account, AccountPolicy};
-use crate::model::assumptions::{Assumptions, NotEntered, Resolved, RunKind, Tier};
+use crate::model::assumptions::{Assumption, Assumptions, NotEntered, Resolved, RunKind, Tier};
 use crate::model::dependant::Dependant;
 use crate::model::drawdown::DrawdownPolicy;
 use crate::model::event::Event;
@@ -119,7 +119,9 @@ impl Plan {
     }
 
     /// The assumptions `run` uses (§11.8): [`Assumptions::resolve`] for the tiers the plan's accounts use. A back-test
-    /// with no spending rule uses none of the scenario's returns, so it is given no tiers.
+    /// with no spending rule uses none of the scenario's returns, so it is given no tiers. Every run of a couple's plan
+    /// also needs the survivor expense factor, named after the rest, since spending steps down at the first death
+    /// (#431); a one-person plan never uses it.
     ///
     /// # Errors
     /// [`NotEntered`] naming the first assumption the run needs that is not entered.
@@ -128,7 +130,11 @@ impl Plan {
             (RunKind::Backtest, SpendingRule::None) => BTreeSet::new(),
             _ => self.tiers_used(),
         };
-        self.assumptions.resolve(&tiers, run)
+        let resolved = self.assumptions.resolve(&tiers, run)?;
+        if self.people.len() > 1 && !self.assumptions.is_entered(Assumption::SurvivorExpenseFactor) {
+            return Err(NotEntered { assumption: Assumption::SurvivorExpenseFactor, run });
+        }
+        Ok(resolved)
     }
 }
 

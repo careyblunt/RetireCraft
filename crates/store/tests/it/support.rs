@@ -153,7 +153,7 @@ pub fn household() -> Household {
             correlation: Some(Correlation::Matrix(vec![vec![1.0, 0.3], vec![0.3, 1.0]])),
             sweep_surplus_from: Some(StreamBoundary::DebtCleared("mortgage".into())),
             reinvest_into: Some("cash".into()),
-            survivor_expense_factor: 0.7,
+            survivor_expense_factor: Some(0.7),
             sources: AssumptionSources::entered(),
         },
         drawdown: DrawdownPolicy::Phased(vec![DrawdownPhase {

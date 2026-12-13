@@ -1,5 +1,6 @@
-//! The UK pack's cited defaults for a new plan (docs/07 §11.8, #401): the default assumptions of
-//! `docs/rules/uk.md` §21 and the life expectancy default of §22. They are figures data, like the
+//! The UK pack's cited defaults for a new plan (docs/07 §11.8, #401, #431): the default assumptions
+//! of `docs/rules/uk.md` §21, the survivor spending share of §21.7 among them, and the life
+//! expectancy default of §22. They are figures data, like the
 //! rest of the built-in year (R4), and change only through the yearly figures procedure:
 //! - a figures year's defaults are kept, by year, for as long as that year is built in, so a
 //!   scenario that cites them stays checkable;
@@ -41,6 +42,14 @@ const S143: DefaultSource = DefaultSource {
     figures_year: ASSUMPTIONS_YEAR,
 };
 
+/// The survivor spending share's source: DWP's HBAI before-housing-costs equivalence scale, on which a single adult
+/// counts 0.67 of a couple (uk.md §21.7, the lead's decision) [S170 §8, Table 4].
+const S170: DefaultSource = DefaultSource {
+    id: "S170",
+    title: "DWP, Households Below Average Income: Background Information and Methodology report FYE 2025, §8, Table 4: the before-housing-costs equivalence scale",
+    figures_year: ASSUMPTIONS_YEAR,
+};
+
 /// The life table's source (uk.md §22.2, §22.7) [S154].
 const S154: DefaultSource = DefaultSource {
     id: "S154",
@@ -49,7 +58,8 @@ const S154: DefaultSource = DefaultSource {
 };
 
 /// The default assumptions of uk.md §21.3: inflation 2.0% and the moderate tier's return 5%. Every
-/// other tier's return, all volatility and the correlation have no default (§21.5, §21.6).
+/// other tier's return, all volatility and the correlation have no default (§21.5, §21.6). The
+/// survivor spending share is 0.67 (§21.7).
 pub fn default_assumptions(figures_year: i32) -> DefaultAssumptions {
     if figures_year != ASSUMPTIONS_YEAR {
         return DefaultAssumptions::default();
@@ -59,6 +69,7 @@ pub fn default_assumptions(figures_year: i32) -> DefaultAssumptions {
         returns: PerTier { moderate: Some(CitedDefault { value: 0.05, source: S143 }), ..PerTier::default() },
         volatility: PerTier::default(),
         correlation: None,
+        survivor_expense_factor: Some(CitedDefault { value: 0.67, source: S170 }),
     }
 }
 

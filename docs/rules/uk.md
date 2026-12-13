@@ -971,7 +971,7 @@ From `crates/core/src/model/assumptions.rs` and docs/07 §7.5 and §7.7:
 ### 21.7 The survivor spending share (#431)
 Issue #431, the lead's ruling 5 on #429 (2026-12-13). Researched 2026-12-13; decided by the lead 2026-12-13 (below). The share is not UK law, so it sits with the other cited defaults rather than in a rule section.
 
-**What the field is.** `Assumptions::survivor_expense_factor` (`crates/core/src/model/assumptions.rs`) is the share of the household's spending that goes on after the first death of a couple. The projection multiplies spending by it from the month after the first death (`crates/core/src/sim/survivor.rs`, `step_down`). At 1 nothing falls. A one-person plan stores 1 and never uses it (docs/07 §11.8). Today it has no default, by the Orchestrator's decision on #393.
+**What the field is.** `Assumptions::survivor_expense_factor` (`crates/core/src/model/assumptions.rs`) is the share of the household's spending that goes on after the first death of a couple. The projection multiplies spending by it from the month after the first death (`crates/core/src/sim/survivor.rs`, `step_down`). At 1 nothing falls. A one-person plan stores 1 and never uses it (docs/07 §11.8).
 
 **Which way is cautious.** A higher share means the plan has to pay for more spending after the first death, so a higher share is the cautious direction. At 1 (100%), nothing falls, which is the most cautious figure. No source gives 1 as a typical figure.
 

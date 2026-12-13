@@ -6,9 +6,9 @@
 //
 //! The economic assumptions on a scenario (docs/07 §5.3, §7.5). Issue #26 owns this file.
 //!
-//! Inflation, each tier's return and volatility, and the correlation may be "not entered" (`None`), and each records
-//! where its value came from (§11.8, #401). A run that needs one that is not entered is refused before it starts
-//! ([`Assumptions::resolve`]).
+//! Inflation, each tier's return and volatility, the correlation and the survivor expense factor may be "not entered"
+//! (`None`), and each records where its value came from (§11.8, #401, #431). A run that needs one that is not entered is
+//! refused before it starts ([`Assumptions::resolve`], [`crate::model::plan::Plan::resolve_assumptions`]).
 
 use std::collections::BTreeSet;
 
@@ -223,6 +223,15 @@ pub struct AssumptionSources {
     pub volatility: TierSources,
     /// The correlation's.
     pub correlation: AssumptionSource,
+    /// The survivor expense factor's (#431). Left out when read, it is `Entered`: a file from before it is migrated to
+    /// give it, and a caller that leaves it out has given the factor or has it set for them (`create_household`).
+    #[serde(default = "entered")]
+    pub survivor_expense_factor: AssumptionSource,
+}
+
+/// `Entered`, a source's default when it is left out.
+fn entered() -> AssumptionSource {
+    AssumptionSource::Entered
 }
 
 impl AssumptionSources {
@@ -233,6 +242,7 @@ impl AssumptionSources {
             returns: PerTier::all(AssumptionSource::Entered),
             volatility: PerTier::all(AssumptionSource::Entered),
             correlation: AssumptionSource::Entered,
+            survivor_expense_factor: AssumptionSource::Entered,
         }
     }
 }
@@ -248,6 +258,8 @@ pub enum Assumption {
     Volatility(Tier),
     /// The correlation between tiers.
     Correlation,
+    /// The share of a couple's spending that continues after the first death.
+    SurvivorExpenseFactor,
 }
 
 impl Assumption {
@@ -256,16 +268,18 @@ impl Assumption {
         std::iter::once(Assumption::Inflation)
             .chain(Tier::ALL.map(Assumption::Return))
             .chain(Tier::ALL.map(Assumption::Volatility))
-            .chain(std::iter::once(Assumption::Correlation))
+            .chain([Assumption::Correlation, Assumption::SurvivorExpenseFactor])
     }
 
-    /// Its path within the assumptions: `inflation`, `returns.moderate`, `volatility.moderate` or `correlation`.
+    /// Its path within the assumptions: `inflation`, `returns.moderate`, `volatility.moderate`, `correlation` or
+    /// `survivor_expense_factor`.
     pub fn path(self) -> String {
         match self {
             Assumption::Inflation => "inflation".to_owned(),
             Assumption::Return(t) => format!("returns.{}", t.name()),
             Assumption::Volatility(t) => format!("volatility.{}", t.name()),
             Assumption::Correlation => "correlation".to_owned(),
+            Assumption::SurvivorExpenseFactor => "survivor_expense_factor".to_owned(),
         }
     }
 }
@@ -357,9 +371,10 @@ pub struct Assumptions {
     pub sweep_surplus_from: Option<StreamBoundary>,
     /// The account leftover income is reinvested in.
     pub reinvest_into: Option<AccountId>,
-    /// The share of expenses that continues after the first death (ported step-down).
-    pub survivor_expense_factor: f64,
-    /// Where each of inflation, the returns, the volatility and the correlation came from.
+    /// The share of a couple's expenses that continues after the first death (ported step-down), as a fraction; `None`
+    /// when not entered. A one-person plan stores 1, which the projection never uses (§11.8).
+    pub survivor_expense_factor: Option<f64>,
+    /// Where each of inflation, the returns, the volatility, the correlation and the survivor expense factor came from.
     pub sources: AssumptionSources,
 }
 
@@ -375,7 +390,7 @@ struct AssumptionsIn {
     correlation: Option<Correlation>,
     sweep_surplus_from: Option<StreamBoundary>,
     reinvest_into: Option<AccountId>,
-    survivor_expense_factor: f64,
+    survivor_expense_factor: Option<f64>,
     #[serde(default)]
     sources: Option<AssumptionSources>,
 }
@@ -416,7 +431,7 @@ impl Assumptions {
             correlation: Some(correlation),
             sweep_surplus_from: None,
             reinvest_into: None,
-            survivor_expense_factor: 1.0,
+            survivor_expense_factor: Some(1.0),
             sources: AssumptionSources::entered(),
         }
     }
@@ -428,6 +443,7 @@ impl Assumptions {
             Assumption::Return(t) => self.returns.get(t).is_some(),
             Assumption::Volatility(t) => self.volatility.get(t).is_some(),
             Assumption::Correlation => self.correlation.is_some(),
+            Assumption::SurvivorExpenseFactor => self.survivor_expense_factor.is_some(),
         }
     }
 
@@ -439,6 +455,7 @@ impl Assumptions {
             Assumption::Return(t) => s.returns.get(t),
             Assumption::Volatility(t) => s.volatility.get(t),
             Assumption::Correlation => &s.correlation,
+            Assumption::SurvivorExpenseFactor => &s.survivor_expense_factor,
         }
     }
 
@@ -449,6 +466,7 @@ impl Assumptions {
             Assumption::Return(t) => s.returns.get_mut(t),
             Assumption::Volatility(t) => s.volatility.get_mut(t),
             Assumption::Correlation => &mut s.correlation,
+            Assumption::SurvivorExpenseFactor => &mut s.survivor_expense_factor,
         }
     }
 
@@ -459,6 +477,7 @@ impl Assumptions {
             Assumption::Return(t) => self.returns.get(t) == other.returns.get(t),
             Assumption::Volatility(t) => self.volatility.get(t) == other.volatility.get(t),
             Assumption::Correlation => self.correlation == other.correlation,
+            Assumption::SurvivorExpenseFactor => self.survivor_expense_factor == other.survivor_expense_factor,
         }
     }
 
@@ -472,6 +491,7 @@ impl Assumptions {
                 Assumption::Return(t) => out.returns.get_mut(t),
                 Assumption::Volatility(t) => out.volatility.get_mut(t),
                 Assumption::Correlation => &mut out.correlation,
+                Assumption::SurvivorExpenseFactor => &mut out.survivor_expense_factor,
             };
             *slot = if entered { AssumptionSource::Entered } else { AssumptionSource::NotEntered };
         }
@@ -502,6 +522,9 @@ impl Assumptions {
     /// The back-test runs on its history's returns and inflation. What it needs is what its spending rule's reference
     /// path, a deterministic path, needs: each tier's return, and at `Median` its volatility. A plan with no spending
     /// rule passes no tiers ([`crate::model::plan::Plan::resolve_assumptions`]), so it needs nothing.
+    ///
+    /// The survivor expense factor is not listed: whether a run needs it turns on the plan's people, which the
+    /// assumptions do not know, so [`crate::model::plan::Plan::resolve_assumptions`] asks for it for a couple.
     pub fn needed(&self, tiers: &BTreeSet<Tier>, run: RunKind) -> Vec<Assumption> {
         let median = self.deterministic_rate == DeterministicRate::Median;
         let (inflation, volatility) = match run {
