@@ -27,6 +27,8 @@ thiserror = { workspace = true }
 [dev-dependencies]
 # The tests project the flat pack's sample, so they turn the feature on for themselves.
 retirecraft-ops = { workspace = true, features = ["flat"] }
+# The tests add an account whose kind needs a policy field, which only the flat pack's test kinds have (#421, #430).
+retirecraft-flat = { workspace = true, features = ["test-kinds"] }
 tempfile = { workspace = true }
 
 [lints]

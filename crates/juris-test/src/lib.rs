@@ -138,7 +138,12 @@ impl FlatPack {
             }
             issues.extend(expect_empty(&a.account.pack, &format!("accounts[{i}].account.pack")));
             let policy = format!("accounts[{i}].policy.pack");
-            if a.account.kind == kinds::DECIDED_PENSION {
+            // The test-only pension with a required decision (`kinds::DECIDED_PENSION`) is built with `test-kinds`.
+            #[cfg(feature = "test-kinds")]
+            let decided = a.account.kind == kinds::DECIDED_PENSION;
+            #[cfg(not(feature = "test-kinds"))]
+            let decided = false;
+            if decided {
                 issues.extend(data::decided_policy(&a.policy.pack, &policy));
             } else {
                 issues.extend(expect_empty(&a.policy.pack, &policy));

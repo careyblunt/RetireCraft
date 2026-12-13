@@ -181,24 +181,30 @@ fn a_price_linked_annuity_with_its_fall_not_entered_is_named() {
 #[test]
 fn a_pension_s_access_and_relief_methods_not_entered_are_each_named_on_the_account() {
     // uk.md §23.1, §23.2: each stated default is said on the account it is assumed for. A SIPP
-    // always takes relief at source (§5.1), so it has no relief method to assume.
+    // always takes relief at source (§5.1), so it has no relief method to assume, and a workplace
+    // pension no one pays into gives no relief, so its method isn't assumed either.
     let mut p = one("eng");
     let bare = |id: &str, kind: &str| account(id, "a", kind, Role::PreTaxPension, json!({}), json!({}));
-    p.accounts.push(bare("dc", "uk.dc_workplace"));
+    let mut paid = bare("dc", "uk.dc_workplace");
+    paid.policy.contributions.push(Contribution {
+        id: "c".to_owned(),
+        name: "c".to_owned(),
+        rule: ContributionRule::FlatAmount { amount: 1_000.0, growth: GrowthRule::None },
+        start: StreamBoundary::PlanStart,
+        end: StreamBoundary::AtRetirement("a".to_owned()),
+    });
+    p.accounts.push(paid);
+    p.accounts.push(bare("unpaid", "uk.dc_workplace"));
     p.accounts.push(bare("sipp", "uk.sipp"));
     let entered = json!({ "relief": "net_pay" });
-    p.accounts.push(account(
-        "set",
-        "a",
-        "uk.dc_workplace",
-        Role::PreTaxPension,
-        entered,
-        json!({ "access_method": "ufpls" }),
-    ));
+    let mut set =
+        account("set", "a", "uk.dc_workplace", Role::PreTaxPension, entered, json!({ "access_method": "ufpls" }));
+    set.policy.contributions = p.accounts[0].policy.contributions.clone();
+    p.accounts.push(set);
     let warnings = run_warnings(&p).unwrap();
     let named = |code: &str| {
         warnings.iter().filter(|w| w.code == code).filter_map(|w| w.account.as_deref()).collect::<Vec<_>>()
     };
-    assert_eq!(named("uk.access_method_not_entered"), ["dc", "sipp"]);
+    assert_eq!(named("uk.access_method_not_entered"), ["dc", "unpaid", "sipp"]);
     assert_eq!(named("uk.relief_not_entered"), ["dc"]);
 }

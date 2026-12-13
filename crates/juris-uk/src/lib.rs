@@ -510,7 +510,10 @@ impl UkPack {
         }
         // uk.md §23.1, §23.2: a pension whose access method or relief method isn't entered takes the
         // stated default, drawdown or relief at source, and the pack says so (AGENTS.md rule 15). A
-        // SIPP always takes relief at source, so only a workplace pension has a relief method.
+        // SIPP always takes relief at source, so only a workplace pension has a relief method, and it
+        // is said only where the member pays in: the method gives relief on the member's own
+        // contributions, and no event adds any. Whether the run will take money from a pot is for
+        // the solver to find later, so the access method is said wherever it isn't entered.
         for a in plan.accounts.iter().filter(|a| matches!(a.account.kind.as_str(), DC_WORKPLACE | SIPP)) {
             let not_entered = |data: &PackData, field| data.0.get(field).and_then(Value::as_str).is_none();
             let owner = Some(a.account.owner.clone());
@@ -520,7 +523,8 @@ impl UkPack {
                     ..warning("uk.access_method_not_entered", owner.clone(), json!({}))
                 });
             }
-            if a.account.kind == DC_WORKPLACE && not_entered(&a.account.pack, RELIEF) {
+            let pays_in = !a.policy.contributions.is_empty() || !a.policy.one_time.is_empty();
+            if a.account.kind == DC_WORKPLACE && pays_in && not_entered(&a.account.pack, RELIEF) {
                 out.push(Warning {
                     account: Some(a.account.id.clone()),
                     ..warning("uk.relief_not_entered", owner, json!({}))

@@ -403,7 +403,7 @@ pub(super) fn growth_field(ui: &mut Ui, cx: &mut Ctx<'_>, key: &str, current: &G
     let set = Rise::of(current);
     let shown = if cx.held.get(key) == Some(&Held::FixedRate) { Rise::Fixed } else { set };
     let entries = vec![
-        Entry::new(Rise::Prices, tr("With prices")),
+        Entry::new(Rise::Prices, tr("With inflation")),
         Entry::new(Rise::Fixed, tr("By a fixed yearly rate")),
         Entry::new(Rise::Flat, tr("Not at all")),
     ];
@@ -487,7 +487,7 @@ fn escalation_field(ui: &mut Ui, cx: &mut Ctx<'_>, key: &str, current: Escalatio
 fn escalation_entries() -> Vec<Entry<EscalationKind>> {
     vec![
         Entry::new(EscalationKind::Level, tr("Level")),
-        Entry::new(EscalationKind::Inflation, tr("With prices")),
+        Entry::new(EscalationKind::Inflation, tr("With inflation")),
         Entry::new(EscalationKind::Fixed, tr("By a fixed yearly rate")),
     ]
 }

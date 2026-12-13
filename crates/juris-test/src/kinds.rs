@@ -2,9 +2,9 @@
 //! and the schemas of its data (docs/07 §6.5).
 
 use retirecraft_core::model::account::Role;
-use retirecraft_core::{ChoiceSpec, ConversionSpec, EntitlementSpec, FieldSet, FieldSpec, FieldType, KindSpec};
+use retirecraft_core::{ConversionSpec, EntitlementSpec, FieldSet, FieldSpec, FieldType, KindSpec};
 
-use crate::data::{FIXED_AMOUNT_KIND, GAIN_EXEMPT_SHARE, PAYOUT};
+use crate::data::{FIXED_AMOUNT_KIND, GAIN_EXEMPT_SHARE};
 
 /// The pre-tax pension kind.
 pub const PRETAX: &str = "flat.pretax";
@@ -20,10 +20,11 @@ pub const HEALTH: &str = "flat.health";
 pub const OTHER: &str = "flat.other";
 /// A pre-tax pension whose scenario policy must say how it pays out: a required account policy field, so the seam's
 /// path for one (#421: an add without it refused, naming it) has a pack to run on once no country pack has one (#430).
-/// The pack reads the answer and checks it, but it changes nothing in a run.
+/// The pack reads the answer and checks it, but it changes nothing in a run, so the kind is built only with the
+/// `test-kinds` feature, which only the workspace's tests turn on: no app's pack offers it (rule 15).
 pub const DECIDED_PENSION: &str = "flat.decided_pension";
 
-/// One kind for each role, and the pension with a required decision.
+/// One kind for each role, and with `test-kinds` the pension with a required decision.
 pub fn kind_specs() -> Vec<KindSpec> {
     let kind = |id: &str, role, label_key| KindSpec {
         id: id.to_owned(),
@@ -39,14 +40,15 @@ pub fn kind_specs() -> Vec<KindSpec> {
         kind(CASH, Role::Cash, "Cash"),
         kind(HEALTH, Role::HealthWrapper, "Health wrapper"),
         kind(OTHER, Role::Other, "Other"),
+        #[cfg(feature = "test-kinds")]
         KindSpec {
             policy_fields: FieldSet {
                 fields: vec![FieldSpec {
-                    name: PAYOUT,
+                    name: crate::data::PAYOUT,
                     label_key: "How it pays out",
                     ty: FieldType::Choice(vec![
-                        ChoiceSpec { code: "lump_sums", label_key: "Lump sums" },
-                        ChoiceSpec { code: "income", label_key: "An income" },
+                        retirecraft_core::ChoiceSpec { code: "lump_sums", label_key: "Lump sums" },
+                        retirecraft_core::ChoiceSpec { code: "income", label_key: "An income" },
                     ]),
                     required: true,
                     shown_when: None,

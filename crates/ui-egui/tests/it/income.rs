@@ -1319,15 +1319,14 @@ fn a_detached_copy_of_a_shared_event_is_offered_once_under_its_own_name() -> Got
     Ok(())
 }
 
-/// A field that only an advanced field's answer shows is folded with that field (#430): the yearly rate of a UK growth
-/// choice set to "A fixed rate" closes with the fold, rather than standing above it, apart from its choice.
-#[test]
-fn a_field_shown_by_an_advanced_answer_is_folded_with_it() {
+/// A form of two choices, each with a field it shows: an advanced growth choice set to "A fixed rate" with its yearly
+/// rate, and a basic choice set to "Another" with its amount. Drawn over `buffers`, which the test may reach.
+fn growth_form(buffers: Rc<RefCell<retirecraft_ui::screens::fields::Buffers>>) -> Fixture {
     use retirecraft_ui::screens::data::{ChoiceSpec, CmpOp, Condition, FieldSet, FieldSpec, FieldValue};
-    use retirecraft_ui::screens::fields::{Buffers, pack_form};
-    let field = |name: &str, ty, advanced, shown_when| FieldSpec {
+    use retirecraft_ui::screens::fields::pack_form;
+    let field = |name: &str, label: &str, ty, advanced, shown_when| FieldSpec {
         name: name.to_owned(),
-        label_key: name.to_owned(),
+        label_key: label.to_owned(),
         ty,
         required: false,
         shown_when,
@@ -1336,24 +1335,66 @@ fn a_field_shown_by_an_advanced_answer_is_folded_with_it() {
         advanced,
     };
     let choice = |code: &str, label: &str| ChoiceSpec { code: code.to_owned(), label_key: label.to_owned() };
+    let when = |field: &str, code: &str| {
+        Some(Condition { field: field.to_owned(), op: CmpOp::Eq, value: FieldValue::Choice(code.to_owned()) })
+    };
     let growth = FieldType::Choice(vec![choice("prices", "With inflation"), choice("fixed", "A fixed rate")]);
-    let fixed = Condition { field: "growth".to_owned(), op: CmpOp::Eq, value: FieldValue::Choice("fixed".to_owned()) };
+    let basis = FieldType::Choice(vec![choice("one", "One"), choice("other", "Another")]);
     let rate = FieldType::Rate { min: Some(0.0), max: Some(1.0) };
-    let fields =
-        FieldSet { fields: vec![field("growth", growth, true, None), field("Yearly rate", rate, false, Some(fixed))] };
-    let values = json!({ "growth": "fixed", "Yearly rate": 0.03 });
-    let mut buffers = Buffers::default();
+    let money = FieldType::Money { min: Some(0.0), max: None };
+    let fields = FieldSet {
+        fields: vec![
+            field("basis", "Basis", basis, false, None),
+            field("amount", "Other amount", money, false, when("basis", "other")),
+            field("growth", "Growth", growth, true, None),
+            field("rate", "Yearly rate", rate, false, when("growth", "fixed")),
+        ],
+    };
+    let values = json!({ "basis": "other", "amount": 100.0, "growth": "fixed", "rate": 0.03 });
     let mut window = Fixture::new(move |ui| {
-        pack_form(ui, "db", &fields, &values, &mut buffers, "GBP");
+        pack_form(ui, "db", &fields, &values, &mut buffers.borrow_mut(), "GBP");
     });
     window.overrides(key_overrides()).window(vec2(800.0, 600.0)).idle(4);
-    let has_rate = |window: &Fixture| control_names(window).iter().any(|n| n.starts_with("Yearly rate"));
-    assert_eq!(expanded(&window, "Advanced"), Some(true), "the fold holds a value, so it starts open");
-    assert!(has_rate(&window), "the rate is shown with its choice: {:?}", control_names(&window));
-    let reached = tab_to(&mut window, "Advanced");
-    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
-    // Long enough for the fold's closing animation to end.
+    window
+}
+
+/// Closes the fold "Advanced" by keyboard, long enough for its closing animation to end.
+fn close_the_fold(window: &mut Fixture) {
+    assert_eq!(expanded(window, "Advanced"), Some(true), "the fold holds a value, so it starts open");
+    let reached = tab_to(window, "Advanced");
+    assert!(focused_name(window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(30);
-    assert_eq!(expanded(&window, "Advanced"), Some(false), "Enter closes it");
-    assert!(!has_rate(&window), "and the rate is folded away with its choice: {:?}", control_names(&window));
+    assert_eq!(expanded(window, "Advanced"), Some(false), "Enter closes it");
+}
+
+/// A field that only an advanced field's answer shows is folded with that field (#430): the yearly rate of a UK growth
+/// choice set to "A fixed rate" closes with the fold, rather than standing above it, apart from its choice. A field a
+/// basic answer shows stays with the basic fields.
+#[test]
+fn a_field_shown_by_an_advanced_answer_is_folded_with_it() {
+    let mut window = growth_form(Rc::default());
+    let has = |window: &Fixture, label: &str| control_names(window).iter().any(|n| n.starts_with(label));
+    assert!(has(&window, "Yearly rate"), "the rate is shown with its choice: {:?}", control_names(&window));
+    close_the_fold(&mut window);
+    assert!(!has(&window, "Yearly rate"), "the rate is folded away with its choice: {:?}", control_names(&window));
+    assert!(has(&window, "Other amount"), "a basic answer's field is not: {:?}", control_names(&window));
+}
+
+/// A fold the user closed opens on its own, and says so, when one of its fields newly has a problem, though it already
+/// held a value (#428, #430 review): the user picks "A fixed rate", closes the fold, and an add then finds the rate
+/// wanting.
+#[test]
+fn a_closed_fold_opens_when_a_field_in_it_newly_has_a_problem() {
+    let buffers = Rc::new(RefCell::new(retirecraft_ui::screens::fields::Buffers::default()));
+    let mut window = growth_form(buffers.clone());
+    close_the_fold(&mut window);
+    take_output(window.ctx());
+    buffers.borrow_mut().alert("db/rate", "Yearly rate needs a value.".to_owned());
+    let mut said = Vec::new();
+    for _ in 0..30 {
+        window.frame(vec![]);
+        said.extend(take_output(window.ctx()).announcements);
+    }
+    assert_eq!(expanded(&window, "Advanced"), Some(true), "the fold opens");
+    assert!(said.iter().any(|s| s.starts_with("Advanced")), "and says so: {said:?}");
 }
