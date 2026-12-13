@@ -256,6 +256,7 @@ const NOT_TEXT: &[&str] = &[
     "household_not_found",
     "scenario_not_found",
     "unknown_pack",
+    "pack_refused",
     "depleted",
     "stopped",
     "internal",

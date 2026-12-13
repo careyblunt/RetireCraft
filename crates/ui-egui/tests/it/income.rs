@@ -1,16 +1,21 @@
 //! The Income screen: its view model run headless over the England UK sample (docs/07 §11.7 C11), the typed results it
 //! reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell, window};
+use crate::accounts::{
+    Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell, window,
+};
+use crate::overview::{disclosure, expanded};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers};
+use craft::egui::{Event, Key, Modifiers, accesskit, vec2};
 use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use craft::ui::testing::input::key_press;
 use retirecraft_ops::{Session, call, edit, events, queries};
+use retirecraft_store::Store;
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{
     Birth, Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, StreamKind, TimelineItem,
@@ -23,8 +28,10 @@ use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
-use retirecraft_ui::shell::{Intent, ShellModel, View};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
 use serde_json::json;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 fn screen(shell: &mut ShellModel) -> IncomeModel {
     let mut model = IncomeModel::default();
@@ -511,17 +518,34 @@ fn an_emptied_life_expectancy_commits_nothing_and_says_why() {
 
 #[test]
 fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one_is_saved() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (dir, mut window, shell) = window(View::Income).expect("the window opens");
     let kinds =
         call(shell.borrow().model.session(), edit::LIST_KINDS, json!({ "household": UK })).and_then(read::<Kinds>);
     let fields = kinds.expect("list_kinds reads as Kinds").person_fields.fields;
     assert!(!fields.is_empty(), "the UK pack keeps facts about a person");
-    // The first person is shown, with a control for each of the pack's person fields, named by its label.
-    let names = control_names(&window);
-    for field in &fields {
-        assert!(names.iter().any(|n| n.starts_with(&field.label_key)), "{} has a control: {names:?}", field.label_key);
+    let (advanced, basic): (Vec<_>, Vec<_>) = fields.iter().partition(|f| f.advanced);
+    assert!(!advanced.is_empty(), "the UK pack's person facts are advanced (#428)");
+    let has_control = |window: &Fixture, label: &str| control_names(window).iter().any(|n| n.starts_with(label));
+    // The first person is shown: a control for each basic field, named by its label, and the advanced ones folded away
+    // under "Advanced", closed, for no person in the sample has a value for one.
+    for field in &basic {
+        assert!(has_control(&window, &field.label_key), "{} has a control", field.label_key);
     }
-    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
+    assert_eq!(expanded(&window, "Advanced"), Some(false), "the fold starts closed");
+    for field in &advanced {
+        assert!(!has_control(&window, &field.label_key), "{} is folded away", field.label_key);
+    }
+
+    // The keyboard reaches the fold and opens it: each advanced field then has a control.
+    let reached = tab_to(&mut window, "Advanced");
+    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(expanded(&window, "Advanced"), Some(true), "Enter opens it");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "with the fold open");
+    for field in &advanced {
+        assert!(has_control(&window, &field.label_key), "{} has a control once open", field.label_key);
+    }
+    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
 
     // An amount typed into a money field is written to the person's pack under the field's name.
     let money = fields.iter().find(|f| matches!(f.ty, FieldType::Money { .. })).expect("a money field");
@@ -534,6 +558,59 @@ fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one
     let person = model.people().first().expect("a person");
     let written = person.pack.get(money.name.as_str()).and_then(serde_json::Value::as_f64);
     assert_eq!(written, Some(1500.0), "{}", person.pack);
+
+    // The user may close it again, value and all. When a value comes back to it, by Redo here, it opens on its own and
+    // says so, so nothing set is hidden.
+    let reached = tab_to(&mut window, "Advanced");
+    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(expanded(&window, "Advanced"), Some(false), "the user closed it");
+    shell.borrow_mut().model.apply(Intent::Undo);
+    window.idle(4);
+    let said = said_after(&mut window, 4, |_| shell.borrow_mut().model.apply(Intent::Redo));
+    assert_eq!(expanded(&window, "Advanced"), Some(true), "a value back in it opens it");
+    assert!(said.iter().any(|s| s.starts_with("Advanced")), "and it is announced: {said:?}");
+
+    // Opened afresh over a person with a value in it, the fold starts open.
+    shell.borrow_mut().model.apply(Intent::Save);
+    assert!(!shell.borrow().model.unsaved(), "saved");
+    let root = dir.path().to_path_buf();
+    let mut reopened = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    reopened.apply(Intent::Open(Source::Stored(UK.to_owned())));
+    reopened.apply(Intent::Show(View::Income));
+    let again = Rc::new(RefCell::new(Shell::new(reopened)));
+    let shown = again.clone();
+    let mut fresh = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    fresh.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    assert_eq!(expanded(&fresh, "Advanced"), Some(true), "a fold holding a value starts open");
+}
+
+/// A screen reader closes the fold in the same frame a value typed into it commits: the fold takes the value as its own
+/// edit, not as one that came from outside it, so it stays closed and says nothing (#436 review).
+#[test]
+fn the_fold_closed_by_a_screen_reader_as_a_value_commits_stays_closed() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let reached = tab_to(&mut window, "Advanced");
+    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(expanded(&window, "Advanced"), Some(true), "Enter opens it");
+    let label = "Lump sum allowance used";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches it: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("1500").idle(1);
+    let header = disclosure(&window, "Advanced").expect("the fold's disclosure");
+    let close = Event::AccessKitActionRequest(accesskit::ActionRequest {
+        action: accesskit::Action::Click,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: accesskit::NodeId(header.node.raw()),
+        data: None,
+    });
+    let said = said_after(&mut window, 6, |w| {
+        w.frame(vec![key_press(Key::Enter, Modifiers::NONE), close]);
+    });
+    assert!(shell.borrow().model.unsaved(), "the value committed in that frame");
+    assert_eq!(expanded(&window, "Advanced"), Some(false), "the fold stays closed");
+    assert!(!said.iter().any(|s| s.starts_with("Advanced")), "and says nothing of opening: {said:?}");
 }
 
 /// The shell over the England sample with half of a pension's pot used to buy an annuity, added through the screen's

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::OpError;
-use crate::packs::{self, pack};
+use crate::packs;
 use crate::session::Session;
 use crate::warning::{OpWarning, Words};
 /// How a pack fills the tax years after its last known one (§6.4): `indexed` or `held`. It comes from the figures
@@ -301,6 +301,10 @@ pub struct FieldOut {
     pub max: Option<f64>,
     /// Whether a value must be given.
     pub required: bool,
+    /// Whether the field is advanced (§11.3, #428): a technical fact most users won't know offhand. A form that creates a
+    /// household asks none, and every other form folds them away under "Advanced". Never `true` with `required`.
+    #[serde(default)]
+    pub advanced: bool,
     /// The options of a choice.
     pub choices: Vec<ChoiceOut>,
     /// The fields of a group.
@@ -460,8 +464,7 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
         }
         scenario.pack = PackData(draft.clone());
     }
-    let jurisdiction =
-        pack(&household.jurisdiction.pack).ok_or_else(|| OpError::UnknownPack(household.jurisdiction.pack.clone()))?;
+    let jurisdiction = packs::find(&household.jurisdiction.pack)?;
     let currency =
         Currency::from_code(&household.currency).map_err(|_| OpError::UnknownCurrency(household.currency.clone()))?;
 
@@ -719,6 +722,7 @@ fn field_out(spec: &FieldSpec) -> FieldOut {
         min: None,
         max: None,
         required: spec.required,
+        advanced: spec.advanced,
         help: spec.help_key.map(str::to_owned),
         unit: spec.unit_key.map(str::to_owned),
         choices: Vec::new(),

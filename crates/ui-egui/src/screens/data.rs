@@ -1043,6 +1043,9 @@ pub struct FieldSpec {
     pub help_key: Option<String>,
     /// English unit, the catalogue key.
     pub unit_key: Option<String>,
+    /// Whether it is advanced (docs/07 §11.3): left out of the Create form, and folded under "Advanced" elsewhere.
+    #[serde(default)]
+    pub advanced: bool,
 }
 
 /// The fields of one place pack data appears.

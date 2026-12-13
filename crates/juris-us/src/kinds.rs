@@ -159,7 +159,16 @@ pub const CLAIM_MONTH: &str = "claim_month";
 pub const COLA_RATE: &str = "cola_rate";
 
 fn field(name: &'static str, label_key: &'static str, ty: FieldType, help_key: &'static str) -> FieldSpec {
-    FieldSpec { name, label_key, ty, required: false, shown_when: None, help_key: Some(help_key), unit_key: None }
+    FieldSpec {
+        name,
+        label_key,
+        ty,
+        required: false,
+        shown_when: None,
+        help_key: Some(help_key),
+        unit_key: None,
+        advanced: false,
+    }
 }
 
 fn money() -> FieldType {
@@ -360,6 +369,7 @@ pub fn person_fields() -> FieldSet {
                      covers. Leave a field empty for nothing so far.",
                 ),
                 unit_key: None,
+                advanced: false,
             },
             field(
                 GOVERNMENT_PENSION,

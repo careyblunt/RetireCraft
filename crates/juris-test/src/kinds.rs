@@ -52,6 +52,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                 shown_when: None,
                 help_key: None,
                 unit_key: None,
+                advanced: false,
             }],
         },
         policy_fields: FieldSet {
@@ -63,6 +64,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                 shown_when: None,
                 help_key: Some("Leave empty to start paying from the plan's start."),
                 unit_key: Some("years"),
+                advanced: false,
             }],
         },
     }]
@@ -79,6 +81,7 @@ pub fn scenario_fields() -> FieldSet {
             shown_when: None,
             help_key: Some("The share of each person's taxable income above the zero-rate band paid in tax."),
             unit_key: None,
+            advanced: false,
         }],
     }
 }
@@ -93,6 +96,7 @@ pub fn property_schema() -> Vec<FieldSpec> {
         shown_when: None,
         help_key: Some("The share of the gain on selling this property that the flat pack does not tax."),
         unit_key: None,
+        advanced: false,
     }]
 }
 

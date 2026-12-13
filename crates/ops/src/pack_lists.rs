@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::edit::parse;
 use crate::error::OpError;
-use crate::packs::pack;
+use crate::packs;
 use crate::project::RunControl;
 use crate::queries::{Figs, Need, prepare_in};
 use crate::session::Session;
@@ -53,7 +53,7 @@ fn listed(session: &Session, args: Value) -> Result<Listed, OpError> {
     match (&a.household, &a.scenario) {
         (None, None) => {
             let id = a.pack.ok_or_else(|| OpError::BadArgs("pass `pack`, or `household` and `scenario`".to_owned()))?;
-            let found = pack(&id).ok_or(OpError::UnknownPack(id))?;
+            let found = packs::find(&id)?;
             let year = match a.tax_year {
                 Some(year) => year,
                 None => found.figures().built_in_years().iter().max().copied().ok_or_else(|| {
@@ -124,7 +124,7 @@ struct OfPack {
 /// `list_warning_texts`: the English text of each warning the core and the pack can raise, the core's first (§7.6).
 pub fn list_warning_texts(_: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfPack { pack: id } = parse(args)?;
-    let found = pack(&id).ok_or(OpError::UnknownPack(id))?;
+    let found = packs::find(&id)?;
     let out = WarningTextsOut { pack: found.id().to_owned(), texts: texts(found).map(WarningTextOut::from).collect() };
     serde_json::to_value(out).map_err(|e| OpError::Internal(format!("the result could not be written as JSON: {e}")))
 }

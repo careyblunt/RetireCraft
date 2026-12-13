@@ -267,6 +267,7 @@ fn a_field_s_help_and_unit_reach_the_form() {
         shown_when: None,
         help_key: Some("How many years"),
         unit_key: Some("years"),
+        advanced: false,
     };
     let out = FieldOut::from(&spec);
     assert_eq!((out.help.as_deref(), out.unit.as_deref()), (spec.help_key, spec.unit_key));

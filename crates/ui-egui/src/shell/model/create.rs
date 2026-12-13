@@ -897,7 +897,7 @@ impl CreateForm {
         let field = match error.code() {
             "unknown_currency" => Some("currency"),
             "unknown_region" => Some("region"),
-            "unknown_pack" => Some("pack"),
+            "unknown_pack" | "pack_refused" => Some("pack"),
             _ => None,
         };
         if let Some(path) = field {
@@ -948,11 +948,13 @@ impl CreateForm {
         }
     }
 
-    /// The paths of the form's inputs.
+    /// The paths of the form's inputs. An advanced pack field is not one (§11.3, #428), so a problem with it is said with
+    /// the form's other problems rather than beside a field the form does not show.
     pub fn paths(&self) -> Vec<String> {
         let mut paths: Vec<String> =
             ["name", "pack", "region", "currency", "as_of", "scenario.name"].iter().map(|p| (*p).to_owned()).collect();
-        let fields = |set: &FieldSet| set.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        let fields =
+            |set: &FieldSet| set.fields.iter().filter(|f| !f.advanced).map(|f| f.name.clone()).collect::<Vec<_>>();
         let (person_fields, plan_fields) = match &self.described {
             Ok(d) => (fields(&d.person_fields), fields(&d.scenario_fields)),
             Err(_) => (Vec::new(), Vec::new()),

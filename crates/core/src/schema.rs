@@ -118,6 +118,11 @@ pub struct FieldSpec {
     /// Translatable unit shown after the value where the type doesn't imply one, such as "years"
     /// or "months" on an `Integer`. Money and Rate fields take their unit from the type.
     pub unit_key: Option<&'static str>,
+    /// Whether the field is advanced: a technical fact most users won't know offhand and that
+    /// matters only to some households (§11.3, #428). The form that creates a household asks no
+    /// advanced field; every other form folds them away under "Advanced". A required field is
+    /// never advanced, which [`crate::validation::validate_pack_schemas`] checks.
+    pub advanced: bool,
 }
 
 /// The fields of one place pack data appears (§5.6).

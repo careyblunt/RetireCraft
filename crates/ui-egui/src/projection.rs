@@ -16,7 +16,7 @@ use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
-use crate::screens::fields::{Buffers, Number, NumberInput, Typed, holds, number_field_at, settled_by};
+use crate::screens::fields::{Buffers, Number, NumberInput, Typed, advanced_fold, holds, number_field_at, settled_by};
 use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::errors::not_entered_text;
@@ -718,11 +718,42 @@ fn scenario_form(
     }
     outline::subheading(ui, tr("The scenario's choices under the pack"));
     let values = values(output, draft);
+    let (advanced, basic): (Vec<&FieldOut>, Vec<&FieldOut>) =
+        output.scenario_fields.iter().filter(|f| shown(f, &values)).partition(|f| f.advanced);
     Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-        for field in output.scenario_fields.iter().filter(|f| shown(f, &values)) {
+        for field in &basic {
             field_control(ui, field, current(&field.name, output, draft), &output.currency, inputs, filled, edits);
         }
     });
+    // The advanced fields after the basic ones, folded away as on every other pack form (§11.3, #428).
+    if !advanced.is_empty() {
+        let held = |edits: &[(String, Value)], inputs: &Buffers| {
+            advanced.iter().any(|f| {
+                let edited = edits.iter().rev().find(|(name, _)| *name == f.name).map(|(_, v)| !v.is_null());
+                edited.unwrap_or_else(|| current(&f.name, output, draft).is_some_and(|v| !v.is_null()))
+                    || inputs.alert_of(&f.name).is_some()
+            })
+        };
+        // Keyed by the scenario, so a fold left closed in one is not carried to another, and apart from every field,
+        // whose key is its name.
+        let key = format!("#{}", output.scenario.id);
+        let more = advanced_fold(ui, &key, tr("Advanced"), &held, inputs, |ui, inputs| {
+            let mut more = Vec::new();
+            for field in &advanced {
+                field_control(
+                    ui,
+                    field,
+                    current(&field.name, output, draft),
+                    &output.currency,
+                    inputs,
+                    filled,
+                    &mut more,
+                );
+            }
+            more
+        });
+        edits.extend(more);
+    }
 }
 
 /// The control of one pack field. A number is drawn by the shared fields ([`number_field_at`]), so a value outside the
@@ -817,6 +848,7 @@ fn failure_notice(ui: &mut Ui, failure: &Failure) {
         "household_not_found" => tr("The household was not found.").to_owned(),
         "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
+        "pack_refused" => tr("This build's rules for the household's country have a fault in their questions, so they can't be used. This is a bug in RetireCraft.").to_owned(),
         STOPPED => tr("The projection stopped before it finished. This is a bug in RetireCraft.").to_owned(),
         "internal" => tr("Something went wrong inside RetireCraft. This is a bug in RetireCraft.").to_owned(),
         code => trf("The projection could not run ({code}).", &[("code", code)]),
@@ -973,6 +1005,7 @@ mod tests {
                 min: Some(0.0),
                 max: Some(max),
                 required: false,
+                advanced: false,
                 choices: Vec::new(),
                 fields: Vec::new(),
                 shown_when: None,

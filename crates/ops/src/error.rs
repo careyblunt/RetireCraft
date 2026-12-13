@@ -34,6 +34,14 @@ pub enum OpError {
     /// The household plans under a pack this build does not have.
     #[error("the household plans under the pack {0:?}, which this build does not have")]
     UnknownPack(String),
+    /// The pack is in this build, but the core refused its field schemas (#428): each problem with its code and path.
+    #[error("the pack {pack:?} is in this build but can't be used, for its field schemas have problems: {}", describe(.issues))]
+    PackRefused {
+        /// The pack's id.
+        pack: String,
+        /// What the core found.
+        issues: Vec<Issue>,
+    },
     /// The household's currency is not an ISO 4217 code this build knows.
     #[error("the household's currency {0:?} is not a currency this build knows")]
     UnknownCurrency(String),
@@ -280,6 +288,7 @@ impl OpError {
             OpError::NoDataRoot => "no_data_root",
             OpError::NoScenario { .. } => "scenario_not_found",
             OpError::UnknownPack(_) => "unknown_pack",
+            OpError::PackRefused { .. } => "pack_refused",
             OpError::UnknownCurrency(_) => "unknown_currency",
             OpError::Invalid(_) => "invalid_plan",
             OpError::NothingToUndo => "nothing_to_undo",
@@ -322,10 +331,11 @@ impl OpError {
         }
     }
 
-    /// The problems behind an [`OpError::Invalid`], or behind an edit refused with one; empty for every other error.
+    /// The problems behind an [`OpError::Invalid`] or an [`OpError::PackRefused`], or behind an edit refused with one; empty
+    /// for every other error.
     pub fn issues(&self) -> &[Issue] {
         match self {
-            OpError::Invalid(issues) => issues,
+            OpError::Invalid(issues) | OpError::PackRefused { issues, .. } => issues,
             OpError::InEdit { error, .. } => error.issues(),
             OpError::NotSaved { first, .. } => first.error().issues(),
             _ => &[],
