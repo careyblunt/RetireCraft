@@ -316,7 +316,6 @@ fn the_keyboard_reaches_rename_from_the_row_and_the_name_typed_is_taken() -> Got
     Ok(())
 }
 
-/// The name of the node that has the focus.
 #[test]
 fn deleting_the_last_household_gives_the_focus_to_the_next_stop_on_start() -> Got<()> {
     let (dir, mut model) = data_folder()?;

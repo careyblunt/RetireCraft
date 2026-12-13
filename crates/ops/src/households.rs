@@ -367,7 +367,7 @@ fn first_scenario(plan: FirstPlan, pack: &str, people: usize) -> Result<Scenario
     if cited || spreadless {
         a.deterministic_rate = DeterministicRate::Arithmetic;
     }
-    issues.extend(describe::check_cited(pack, &a, SCENARIO_PATH));
+    issues.extend(describe::check_cited(pack, &a, SCENARIO_PATH)?);
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }
@@ -424,7 +424,7 @@ fn form_path(path: &str) -> String {
 pub fn create_household(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let Create { id, name, pack, region, currency, as_of, people, dependants, scenario } = parse(args)?;
     let name = checked_name(&name)?;
-    let jurisdiction = packs::pack(&pack).ok_or_else(|| OpError::UnknownPack(pack.clone()))?;
+    let jurisdiction = packs::find(&pack)?;
     let regions: Vec<&str> = jurisdiction.regions().iter().map(|r| r.id.as_str()).collect();
     let known = if regions.is_empty() { "none".to_owned() } else { regions.join(", ") };
     match &region {

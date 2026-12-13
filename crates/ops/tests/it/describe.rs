@@ -44,6 +44,34 @@ fn describe_pack_uk_gives_the_cited_defaults_and_nothing_else() {
 }
 
 #[test]
+fn describe_pack_uk_marks_the_four_person_allowance_facts_advanced_and_nothing_required() {
+    let d = describe("uk", &[]);
+    let fields = |set: &str| d[set]["fields"].as_array().cloned().unwrap_or_default();
+    let advanced = |set: &str| -> Vec<String> {
+        fields(set)
+            .iter()
+            .filter(|f| f["advanced"] == true)
+            .filter_map(|f| f["name"].as_str().map(str::to_owned))
+            .collect()
+    };
+    // The lead's four (#428): kept out of Create, folded away on Income's person editor.
+    assert_eq!(
+        advanced("person_fields"),
+        [
+            "lump_sum_allowance_used",
+            "lump_sum_and_death_benefit_allowance_used",
+            "lifetime_allowance_used_before_2024",
+            "mpaa_triggered"
+        ]
+    );
+    assert!(advanced("scenario_fields").is_empty(), "no scenario field is marked yet");
+    // Every field says whether it is advanced, so a caller never has to guess.
+    for set in ["person_fields", "scenario_fields"] {
+        assert!(fields(set).iter().all(|f| f["advanced"].is_boolean()), "{set}");
+    }
+}
+
+#[test]
 fn the_life_expectancy_default_matches_the_rules_table_and_stops_at_its_ages() {
     // uk.md §22.7: 86 at 55, 86 at 60, 87 at 65, 87 at 70 and 88 at 75, for the 2026 figures year.
     let table = [(55, 86), (60, 86), (65, 87), (70, 87), (75, 88)];

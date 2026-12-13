@@ -15,6 +15,8 @@ mod households;
 #[cfg(test)]
 mod model;
 #[cfg(test)]
+mod packs;
+#[cfg(test)]
 mod project;
 #[cfg(test)]
 mod samples;

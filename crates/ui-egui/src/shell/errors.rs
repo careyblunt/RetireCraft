@@ -64,6 +64,7 @@ fn sentence(error: &OpError) -> Option<String> {
         "household_not_found" => tr("The household was not found.").to_owned(),
         "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
+        "pack_refused" => tr("This build's rules for the household's country have a fault in their questions, so they can't be used. This is a bug in RetireCraft.").to_owned(),
         "no_data_root" => tr("There is no data folder to read households from or save them to.").to_owned(),
         "nothing_to_undo" => tr("There is nothing to undo.").to_owned(),
         "nothing_to_redo" => tr("There is nothing to redo.").to_owned(),

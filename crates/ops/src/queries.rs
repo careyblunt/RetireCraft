@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::edit::parse;
 use crate::error::OpError;
-use crate::packs::{self, pack};
+use crate::packs;
 use crate::project::{RunControl, round};
 use crate::session::Session;
 use crate::warning::{OpWarning, Words, with_warnings};
@@ -77,7 +77,7 @@ pub(crate) struct Figs {
 impl Figs {
     /// The pack `pack_id` and its figures, with the user's files applied.
     pub(crate) fn load(session: &Session, pack_id: &str) -> Result<Figs, OpError> {
-        let jurisdiction = pack(pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.to_owned()))?;
+        let jurisdiction = packs::find(pack_id)?;
         let files = session.figures_files(pack_id)?;
         let (figures, warnings) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
         Ok(Figs { jurisdiction, figures, warnings })

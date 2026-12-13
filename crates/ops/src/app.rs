@@ -8,7 +8,7 @@ use retirecraft_core::ENGINE_VERSION;
 use serde_json::{Value, json};
 
 use crate::error::OpError;
-use crate::packs::packs;
+use crate::packs::{packs, refused};
 use crate::project::RunControl;
 use crate::session::Session;
 
@@ -23,8 +23,8 @@ pub const EXPORT_REPORT: &str = "export_report";
 /// `export_household`.
 pub const EXPORT_HOUSEHOLD: &str = "export_household";
 
-/// `about`: this build's version and engine version, and each pack with its figure years and how later years are
-/// filled.
+/// `about`: this build's version and engine version, each pack with its figure years and how later years are filled,
+/// and each pack the build has but refused (`refused_packs`), with the core's problems.
 pub fn about(_: &Session, _: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let packs: Vec<Value> = packs()
         .map(|p| {
@@ -36,7 +36,21 @@ pub fn about(_: &Session, _: Value, _: Option<&RunControl>) -> Result<Value, OpE
             })
         })
         .collect();
-    Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "engine_version": ENGINE_VERSION, "packs": packs }))
+    // A pack the build has but the core refused is listed apart, with why, rather than left out (rule 15, #428).
+    let refused: Vec<Value> = refused()
+        .iter()
+        .map(|r| {
+            let issues: Vec<Value> =
+                r.issues.iter().map(|i| json!({ "code": i.code, "path": i.path, "message": i.message })).collect();
+            json!({ "id": r.id, "issues": issues })
+        })
+        .collect();
+    Ok(json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "engine_version": ENGINE_VERSION,
+        "packs": packs,
+        "refused_packs": refused,
+    }))
 }
 
 /// `updates`: not built yet.

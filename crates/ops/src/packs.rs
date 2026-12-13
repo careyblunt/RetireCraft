@@ -3,15 +3,84 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use retirecraft_core::validation::validate_pack_schemas;
 use retirecraft_core::{FigureOverrides, FiguresTimeline, Issue, Jurisdiction, Warning, figures_timeline};
 use retirecraft_store::FiguresFile;
 
-/// Every pack this build has: the UK and US packs, and the flat test pack behind the `flat` feature (§12.7).
-static PACKS: LazyLock<Vec<Box<dyn Jurisdiction>>> = LazyLock::new(|| {
+use crate::error::OpError;
+
+/// A pack this build has but whose own schemas the core refused (`validate_pack_schemas`, such as a field both
+/// required and advanced, #428): it is kept by id with its problems, so a call that names it says why it can't be used
+/// (`pack_refused`) rather than that the build lacks it.
+#[derive(Clone, Debug)]
+pub struct Refused {
+    /// The pack's id.
+    pub id: &'static str,
+    /// What the core found, each with its code and the field's path.
+    pub issues: Vec<Issue>,
+}
+
+/// A set of packs, each one checked by the core as it registers: those it accepts, and those it refuses with why.
+pub struct Registry {
+    accepted: Vec<Box<dyn Jurisdiction>>,
+    refused: Vec<Refused>,
+}
+
+impl Registry {
+    /// Registers each of `candidates`: accepted when the core finds nothing wrong with its schemas, else refused.
+    pub fn new(candidates: Vec<Box<dyn Jurisdiction>>) -> Self {
+        let mut registry = Registry { accepted: Vec::new(), refused: Vec::new() };
+        for pack in candidates {
+            let issues = validate_pack_schemas(pack.as_ref());
+            if issues.is_empty() {
+                registry.accepted.push(pack);
+            } else {
+                registry.refused.push(Refused { id: pack.id(), issues });
+            }
+        }
+        registry
+    }
+
+    /// The packs it accepted.
+    pub fn packs(&self) -> impl Iterator<Item = &dyn Jurisdiction> {
+        self.accepted.iter().map(|pack| pack.as_ref())
+    }
+
+    /// The packs it refused, with why.
+    pub fn refused(&self) -> &[Refused] {
+        &self.refused
+    }
+
+    /// The accepted pack with id `id`.
+    pub fn pack(&self, id: &str) -> Option<&dyn Jurisdiction> {
+        self.packs().find(|pack| pack.id() == id)
+    }
+
+    /// The accepted pack with id `id`.
+    ///
+    /// # Errors
+    /// `pack_refused`, with the core's problems, for a pack it refused; `unknown_pack` for one it does not have.
+    pub fn find(&self, id: &str) -> Result<&dyn Jurisdiction, OpError> {
+        if let Some(found) = self.pack(id) {
+            return Ok(found);
+        }
+        match self.refused.iter().find(|r| r.id == id) {
+            Some(refused) => Err(OpError::PackRefused { pack: id.to_owned(), issues: refused.issues.clone() }),
+            None => Err(OpError::UnknownPack(id.to_owned())),
+        }
+    }
+}
+
+/// Every pack built in: the UK and US packs, and the flat test pack behind the `flat` feature (§12.7), before the core
+/// has checked them.
+pub fn built_in() -> Vec<Box<dyn Jurisdiction>> {
     let uk: Box<dyn Jurisdiction> = Box::new(retirecraft_juris_uk::UkPack::new());
     let us: Box<dyn Jurisdiction> = Box::new(retirecraft_juris_us::UsPack::new());
     [uk, us].into_iter().chain(flat()).collect()
-});
+}
+
+/// This build's registry of the packs [`built_in`].
+static PACKS: LazyLock<Registry> = LazyLock::new(|| Registry::new(built_in()));
 
 #[cfg(feature = "flat")]
 fn flat() -> Option<Box<dyn Jurisdiction>> {
@@ -23,14 +92,27 @@ fn flat() -> Option<Box<dyn Jurisdiction>> {
     None
 }
 
-/// Every pack this build has.
+/// Every pack this build has and can use.
 pub fn packs() -> impl Iterator<Item = &'static dyn Jurisdiction> {
-    PACKS.iter().map(|pack| pack.as_ref())
+    PACKS.packs()
 }
 
-/// The pack with id `id`.
+/// The packs this build has but refused, with why (`about` lists them).
+pub fn refused() -> &'static [Refused] {
+    PACKS.refused()
+}
+
+/// The usable pack with id `id`.
 pub fn pack(id: &str) -> Option<&'static dyn Jurisdiction> {
-    packs().find(|pack| pack.id() == id)
+    PACKS.pack(id)
+}
+
+/// The usable pack with id `id`.
+///
+/// # Errors
+/// `pack_refused` for a pack this build has but refused, `unknown_pack` for one it does not have.
+pub fn find(id: &str) -> Result<&'static dyn Jurisdiction, OpError> {
+    PACKS.find(id)
 }
 
 /// The figures a run uses (§6.4): every built-in year of the pack with the user's changes from `files` applied by the

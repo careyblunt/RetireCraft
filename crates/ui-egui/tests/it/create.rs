@@ -72,6 +72,18 @@ fn life_default(year: i32) -> Got<u64> {
         .ok_or_else(|| "a default for the year".into())
 }
 
+/// The labels of the UK pack's advanced person fields, as `describe_pack` gives them.
+fn advanced_person_labels() -> Got<Vec<String>> {
+    let session = Session::without_store();
+    let found = call(&session, describe::DESCRIBE_PACK, json!({ "pack": "uk" }))?;
+    let fields = found.pointer("/person_fields/fields").and_then(Value::as_array).ok_or("the person fields")?;
+    Ok(fields
+        .iter()
+        .filter(|f| f["advanced"] == true)
+        .filter_map(|f| f["label_key"].as_str().map(str::to_owned))
+        .collect())
+}
+
 #[test]
 fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_and_reopens_the_same() -> Got<()> {
     let (dir, model) = empty_folder()?;
@@ -92,6 +104,12 @@ fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_
     assert!(focused_name(&window).starts_with("Name, person 2"), "the new person's name takes the focus");
     window.type_text("Sam").key(Key::Enter, Modifiers::NONE).idle(2);
     type_into(&mut window, "Date of birth, person 2", "1972-06-15");
+    // The step asks only the basic person details: none of the pack's advanced facts, not even folded away (#428).
+    let advanced = advanced_person_labels()?;
+    assert!(!advanced.is_empty(), "the UK pack has advanced person facts");
+    for label in advanced.iter().map(String::as_str).chain(["Advanced"]) {
+        assert!(!has_control(&window, label), "step 2 does not ask {label}");
+    }
     press(&mut window, "Next: Dependants");
     press(&mut window, "Add a dependant");
     assert!(focused_name(&window).starts_with("Name, dependant 1"), "the new dependant's name takes the focus");
@@ -133,6 +151,15 @@ fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_
     // The cited defaults were left as they were: each goes with its source.
     assert!(plan["assumptions"]["sources"]["inflation"].get("Cited").is_some(), "{}", plan["assumptions"]);
 
+    let asked: Vec<&str> = file["people"]
+        .as_array()
+        .ok_or("people")?
+        .iter()
+        .filter_map(|p| p["pack"].as_object())
+        .flat_map(|p| p.keys())
+        .map(String::as_str)
+        .collect();
+    assert!(asked.is_empty(), "no person fact is sent, not even a default: {asked:?}");
     let scenario = plan["id"].as_str().ok_or("a plan")?;
     let args = json!({ "household": id, "scenario": scenario, "method": "deterministic" });
     let projected = call(shell.borrow().model.session(), project::NAME, args);
@@ -308,7 +335,7 @@ fn a_refused_plan_field_keeps_what_was_typed_and_says_the_problem_beside_it() ->
 }
 
 #[test]
-fn a_refused_person_field_keeps_what_was_typed_and_goes_to_its_step() -> Got<()> {
+fn a_refused_advanced_person_field_keeps_what_was_sent_and_is_said_with_the_form_s_other_problems() -> Got<()> {
     let (_dir, model) = empty_folder()?;
     let (mut window, shell) = window_of(model);
     press(&mut window, "Create a household");
@@ -318,26 +345,28 @@ fn a_refused_person_field_keeps_what_was_typed_and_goes_to_its_step() -> Got<()>
         let Shell { model, create, .. } = &mut *shell;
         let form = create.form_mut().ok_or("the form is open")?;
         *form = filled;
-        // A figure the pack refuses, as a file or another caller could send it: the field itself would not take it.
+        // A figure the pack refuses, as another caller could send it: the form itself asks no advanced field (#428).
         let field = "lump_sum_allowance_used".to_owned();
         form.apply(model.session(), CreateIntent::SetPersonPack(1, field, json!(-5.0)));
         form.apply(model.session(), CreateIntent::Show(Step::Plan));
     }
     window.idle(4);
     press(&mut window, "Create the household");
-    assert!(focused_name(&window).starts_with("Step 2 of 4"), "the person's step: {}", focused_name(&window));
     let shell_now = shell.borrow();
     assert_eq!(shell_now.model.household(), None, "nothing was created");
     let form = shell_now.create.form().ok_or("the form stays open")?;
     assert_eq!(form.draft().people[1].pack.get("lump_sum_allowance_used"), Some(&json!(-5.0)), "the input is kept");
-    let said = form.error("people[1].pack.lump_sum_allowance_used").ok_or("the problem is kept by its field")?.clone();
+    // Step 2 has no field to say it beside, so it is said with the form's other problems, naming the field's path.
+    assert_eq!(form.error("people[1].pack.lump_sum_allowance_used"), None, "not kept for a field the form hides");
+    let said = form
+        .other_problems()
+        .iter()
+        .find(|p| p.contains("lump_sum_allowance_used"))
+        .ok_or("the problem is with the form's others")?
+        .clone();
     drop(shell_now);
-    let tree = window.tree();
-    let beside = tree.keys().into_iter().filter(|k| {
-        tree.name_of(*k).is_some_and(|n| n.starts_with("Lump sum allowance used, person 2"))
-            && tree.description_of(*k).is_some_and(|d| d.contains(&said))
-    });
-    assert!(beside.count() > 0, "the field says its problem: {said}");
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.contains(&said)), "the form shows it: {said} in {texts:?}");
     Ok(())
 }
 

@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::edit::parse;
 use crate::error::OpError;
-use crate::packs::{self, pack};
+use crate::packs;
 use crate::project::RunControl;
 use crate::session::Session;
 use crate::warning::{Words, with_warnings};
@@ -77,7 +77,7 @@ fn pack_of(session: &Session, pack_id: Option<String>, household: Option<String>
 pub fn get_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let GetArgs { pack: pack_id, household, tax_year } = parse(args)?;
     let pack_id = pack_of(session, pack_id, household)?;
-    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let jurisdiction = packs::find(&pack_id)?;
     let source = jurisdiction.figures();
     let files = session.figures_files(&pack_id)?;
     let (timeline, found) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
@@ -152,7 +152,7 @@ fn join(years: &[i32]) -> String {
 pub fn set_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let SetArgs { pack: pack_id, household, tax_year, figures } = parse(args)?;
     let pack_id = pack_of(session, pack_id, household)?;
-    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let jurisdiction = packs::find(&pack_id)?;
     if figures.is_empty() || figures.contains_key(REVISIONS) {
         return Err(OpError::BadArgs(
             "`figures` names the figures to set (a value) or clear (null), and not `revisions`, which records the \
@@ -250,7 +250,7 @@ pub fn reset_figures(session: &Session, args: Value, _: Option<&RunControl>) -> 
     let pack_id = pack_of(session, pack_id, household)?;
     let year_key = tax_year.to_string();
     if !confirm {
-        pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+        packs::find(&pack_id)?;
         let files = session.figures_files(&pack_id)?;
         let file: Option<Value> =
             files.iter().find(|f| f.tax_year == tax_year).and_then(|f| serde_json::from_str(&f.text).ok());
@@ -312,7 +312,7 @@ struct OfPack {
 pub fn list_figures(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OfPack { pack: pack_id, household } = parse(args)?;
     let pack_id = pack_of(session, pack_id, household)?;
-    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let jurisdiction = packs::find(&pack_id)?;
     let files = session.figures_files(&pack_id)?;
     let years: Vec<Value> = year_rows(jurisdiction, &files)
         .into_iter()
@@ -349,13 +349,16 @@ struct CheckArgs {
 }
 
 /// The pack and tax year a figures file's name gives, when it is named as a user's figures file is
-/// (`<pack>-<year>.yaml`, the year in digits with no leading zero) for a pack this build has.
+/// (`<pack>-<year>.yaml`, the year in digits with no leading zero) for a pack this build has, usable or refused: a
+/// refused pack's file is then refused with `pack_refused`, not read as unnamed (#428).
 fn named_by(name: &str) -> Option<(&str, i32)> {
     let (pack_id, year) = name.strip_suffix(".yaml")?.rsplit_once('-')?;
     if year.is_empty() || year.starts_with('0') || !year.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    pack(pack_id)?;
+    if let Err(OpError::UnknownPack(_)) = packs::find(pack_id) {
+        return None;
+    }
     Some((pack_id, year.parse().ok()?))
 }
 
@@ -393,7 +396,7 @@ fn file_to_check(given: Option<String>, file: FileToCheck) -> Result<(String, Ve
             )));
         }
     };
-    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let jurisdiction = packs::find(&pack_id)?;
     let path = PathBuf::from(&base);
     let decoded = decode_figures(&text, &path).map_err(|e| OpError::Invalid(vec![unreadable(&base, &e)]))?;
     if let Some((_, tax_year)) = named {
@@ -433,12 +436,12 @@ pub fn check_figures(session: &Session, args: Value, _: Option<&RunControl>) -> 
         Some(file) => file_to_check(pack_id, file)?,
         None => {
             let pack_id = pack_of(session, pack_id, household)?;
-            pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+            packs::find(&pack_id)?;
             let files = session.figures_files(&pack_id)?;
             (pack_id, files)
         }
     };
-    let jurisdiction = pack(&pack_id).ok_or_else(|| OpError::UnknownPack(pack_id.clone()))?;
+    let jurisdiction = packs::find(&pack_id)?;
     let (_, found) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
     let years: Vec<Value> = year_rows(jurisdiction, &files)
         .into_iter()

@@ -1,0 +1,1 @@
+- Recorded craft-libs request CL-28 (month fields show and take only ISO `YYYY-MM`) with its gap entry, for the lead to raise (#425).

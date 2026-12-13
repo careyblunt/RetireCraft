@@ -210,7 +210,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::LIST_KINDS,
-        description: "List the account and entitlement kinds the household's pack offers, with the fields each takes, and the fields of a property's and a person's pack facts.",
+        description: "List the account and entitlement kinds the household's pack offers, with the fields each takes, and the fields of a property's and a person's pack facts. Each field says whether it is `required` and whether it is `advanced`: a technical fact most people won't know offhand, which a form creating a household leaves out and other forms fold away; a field is never both.",
         schema: edit::list_kinds_schema,
         run: edit::list_kinds,
     },
@@ -528,13 +528,13 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: app::ABOUT,
-        description: "This build's version and engine version, and each pack with the tax years it has figures for.",
+        description: "This build's version and engine version, and each pack with the tax years it has figures for. `refused_packs` lists each pack the build has but can't use, because the core refused its field schemas, with each problem's `code`, `path` and `message`; any call that names such a pack fails with `pack_refused` and the same problems.",
         schema: history::empty_schema,
         run: app::about,
     },
     Op {
         name: describe::DESCRIBE_PACK,
-        description: "Describe a pack before any household exists, for a form that creates one: its regions (`id`, and `label_key`, the English name the interface translates), its own currency, `person_fields` and `scenario_fields` (as `list_kinds` gives them), and its cited default assumptions for its latest figures year, `figures_year`. `defaults` has `inflation`, `returns` and `volatility` by tier, `correlation` and `deterministic_rate` (`Arithmetic` when a cited return is given), each `{value, source: {id, title, figures_year}}` and absent where the pack has no default; an assumption with no default starts not entered. For each of `birth_years`, `life_expectancy` gives `{birth_year, default}`, where `default` is `{age, source}` or null where the pack has none. The defaults are the cited sources' figures, starting values the user can change, not advice. Changes nothing.",
+        description: "Describe a pack before any household exists, for a form that creates one: its regions (`id`, and `label_key`, the English name the interface translates), its own currency, `person_fields` and `scenario_fields` (as `list_kinds` gives them, each field with `required` and `advanced`; a form creating a household asks no `advanced` field), and its cited default assumptions for its latest figures year, `figures_year`. `defaults` has `inflation`, `returns` and `volatility` by tier, `correlation` and `deterministic_rate` (`Arithmetic` when a cited return is given), each `{value, source: {id, title, figures_year}}` and absent where the pack has no default; an assumption with no default starts not entered. For each of `birth_years`, `life_expectancy` gives `{birth_year, default}`, where `default` is `{age, source}` or null where the pack has none. The defaults are the cited sources' figures, starting values the user can change, not advice. Changes nothing.",
         schema: describe::describe_pack_schema,
         run: describe::describe_pack,
     },

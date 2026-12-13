@@ -16,8 +16,8 @@ use crate::pass;
 use crate::screens::data::Birth;
 use crate::screens::data::FieldType;
 use crate::screens::fields::{
-    Buffers, Number, NumberInput, choice_alerted, day_field, month_field, number_field, pack_form_labelled,
-    text_field_at,
+    Buffers, Number, NumberInput, basic_fields, choice_alerted, day_field, month_field, number_field,
+    pack_form_labelled, text_field_at,
 };
 use craft::behavior::IconId;
 use craft::egui::accesskit::Role as AccessRole;
@@ -339,11 +339,12 @@ fn who(form: &CreateForm, i: usize) -> String {
     if name.is_empty() { trf("person {n}", &[("n", &(i + 1).to_string())]) } else { name.to_owned() }
 }
 
-/// One or two people, each with a name, a date of birth and the pack's facts about them.
+/// One or two people, each with a name, a date of birth and the pack's basic facts about them.
 fn people(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn) {
     let d = form.draft();
     let currency = d.currency.clone();
-    let fields = form.described().map(|x| x.person_fields.clone()).unwrap_or_default();
+    // The pack's basic facts about them: Create asks no advanced field (§11.3, #428).
+    let fields = form.described().map(|x| basic_fields(&x.person_fields)).unwrap_or_default();
     Text::new(tr("A household has one or two people, whose plan it is.")).shade(Shade::Muted).show(ui);
     for (i, person) in d.people.iter().enumerate() {
         let n = (i + 1).to_string();
@@ -478,10 +479,11 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         }
     }
     let Ok(described) = form.described() else { return };
-    if !described.scenario_fields.fields.is_empty() {
+    // Create asks no advanced field (§11.3, #428).
+    let fields = basic_fields(&described.scenario_fields);
+    if !fields.fields.is_empty() {
         outline::subheading_at(ui, tr("The country's rules for this plan"), outline::SUBSECTION_LEVEL + 1);
         let values = Value::Object(d.scenario_pack.clone());
-        let fields = described.scenario_fields.clone();
         let prefix = key("scenario.pack");
         for (name, value) in pack_form_labelled(ui, &prefix, &fields, &values, buffers, &d.currency, &|l| l) {
             drawn.intents.push(CreateIntent::SetScenarioPack(name, value));
