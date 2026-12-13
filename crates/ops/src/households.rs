@@ -424,7 +424,7 @@ fn form_path(path: &str) -> String {
 pub fn create_household(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let Create { id, name, pack, region, currency, as_of, people, dependants, scenario } = parse(args)?;
     let name = checked_name(&name)?;
-    let jurisdiction = packs::pack(&pack).ok_or_else(|| OpError::UnknownPack(pack.clone()))?;
+    let jurisdiction = packs::find(&pack)?;
     let regions: Vec<&str> = jurisdiction.regions().iter().map(|r| r.id.as_str()).collect();
     let known = if regions.is_empty() { "none".to_owned() } else { regions.join(", ") };
     match &region {

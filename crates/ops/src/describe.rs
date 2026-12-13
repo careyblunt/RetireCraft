@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 use crate::edit::parse;
 use crate::error::OpError;
-use crate::packs::pack;
+use crate::packs::{self, pack};
 use crate::project::RunControl;
 use crate::session::Session;
 
@@ -65,7 +65,7 @@ fn tiers_json(of: impl Fn(Tier) -> Option<CitedDefault>) -> Value {
 /// given, the life expectancy default.
 pub fn describe_pack(_: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let Args { pack: id, birth_years } = parse(args)?;
-    let found = pack(&id).ok_or(OpError::UnknownPack(id))?;
+    let found = packs::find(&id)?;
     let year = defaults_year(found);
     let d = defaults_of(found);
     let mut defaults = Map::new();

@@ -425,7 +425,7 @@ impl Session {
         tax_year: i32,
         change: impl FnOnce(Option<Value>) -> Result<Option<Value>, OpError>,
     ) -> Result<Vec<OpWarning>, OpError> {
-        let jurisdiction = packs::pack(pack).ok_or_else(|| OpError::UnknownPack(pack.to_owned()))?;
+        let jurisdiction = packs::find(pack)?;
         let _writer = self.writer();
         let key = (pack.to_owned(), tax_year);
         // The state once, then the disk once (see `figures_files`); the writer lock keeps other writers out meanwhile.
@@ -562,7 +562,7 @@ impl Session {
             };
             let mut nothing = household.clone();
             nothing.scenarios.clear();
-            let pack = self.pack_problems(&nothing, &household, &figures, &mut warnings);
+            let pack = self.pack_problems(&nothing, &household, &figures, &mut warnings)?;
             if !pack.is_empty() {
                 return Err(OpError::Invalid(pack));
             }
@@ -711,7 +711,7 @@ impl Session {
         }
         let mut warnings = Vec::new();
         if after != before {
-            let pack = self.pack_problems(&before, &after, &figures, &mut warnings);
+            let pack = self.pack_problems(&before, &after, &figures, &mut warnings)?;
             if !pack.is_empty() {
                 return Err(OpError::Invalid(pack));
             }
@@ -722,14 +722,15 @@ impl Session {
     /// The pack's problems with the household's `pack` fields that `after` has and `before` did not (R2): the pack
     /// checks each scenario's plan, as `project` does. A check that cannot run (the pack is not one this build has, its
     /// figures do not load, no scenario composes into a plan) is not a refusal, since `project` reports those; it is
-    /// said in `warnings` (R15).
+    /// said in `warnings` (R15). A pack this build has but refused (#428) refuses the write with `pack_refused`, for no
+    /// form or check of it can be trusted.
     fn pack_problems(
         &self,
         before: &Household,
         after: &Household,
         loader: &Figures<'_>,
         warnings: &mut Vec<OpWarning>,
-    ) -> Vec<Issue> {
+    ) -> Result<Vec<Issue>, OpError> {
         let other;
         let loaded = if after.jurisdiction.pack == before.jurisdiction.pack {
             loader.get()
@@ -739,6 +740,9 @@ impl Session {
         };
         let figs = match loaded {
             Ok(figs) => figs,
+            Err(OpError::PackRefused { pack, issues }) => {
+                return Err(OpError::PackRefused { pack: pack.clone(), issues: issues.clone() });
+            }
             Err(OpError::UnknownPack(pack)) => {
                 warnings.push(
                     OpWarning::new(
@@ -747,14 +751,14 @@ impl Session {
                     )
                     .at("jurisdiction.pack"),
                 );
-                return Vec::new();
+                return Ok(Vec::new());
             }
             Err(why) => {
                 warnings.push(OpWarning::new(
                     "pack_check_skipped_figures",
                     format!("The pack's figures could not be used ({why}), so its checks did not run."),
                 ));
-                return Vec::new();
+                return Ok(Vec::new());
             }
         };
         let composed = std::cell::Cell::new(false);
@@ -788,7 +792,7 @@ impl Session {
                 "No scenario could be composed into a plan, so the pack's checks did not run.",
             ));
         }
-        found
+        Ok(found)
     }
 
     /// Undoes the latest change.

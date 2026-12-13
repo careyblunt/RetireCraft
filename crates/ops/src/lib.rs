@@ -528,7 +528,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: app::ABOUT,
-        description: "This build's version and engine version, and each pack with the tax years it has figures for.",
+        description: "This build's version and engine version, and each pack with the tax years it has figures for. `refused_packs` lists each pack the build has but can't use, because the core refused its field schemas, with each problem's `code`, `path` and `message`; any call that names such a pack fails with `pack_refused` and the same problems.",
         schema: history::empty_schema,
         run: app::about,
     },

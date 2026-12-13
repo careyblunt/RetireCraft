@@ -493,7 +493,7 @@ fn field_set(out: &mut Out, path: &str, fields: &[FieldSpec]) {
 /// and scenario fields, and each account and entitlement kind's fact and policy fields. Paths
 /// start `person_fields`, `dependant_fields`, `property_fields`, `scenario_fields`,
 /// `kinds.<id>.fields`, `kinds.<id>.policy_fields`, `entitlement_kinds.<id>.fields` and
-/// `entitlement_kinds.<id>.policy_fields`. The registry of packs refuses a pack with a problem.
+/// `entitlement_kinds.<id>.policy_fields`. The registry of packs keeps a pack with a problem apart, as refused.
 #[must_use]
 pub fn validate_pack_schemas(pack: &dyn Jurisdiction) -> Vec<Issue> {
     let mut out = Out(Vec::new());

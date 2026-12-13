@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::cascade::{self, Change, Target};
 use crate::error::OpError;
-use crate::packs::pack;
+use crate::packs::{self, pack};
 use crate::project::RunControl;
 use crate::session::{Figures, Session};
 use crate::warning::OpWarning;
@@ -402,7 +402,7 @@ struct ListBalances {
 pub fn list_kinds(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     let OnlyHousehold { household } = parse(args)?;
     let h = session.household(&household)?;
-    let pack = pack_of(&h).ok_or_else(|| OpError::UnknownPack(h.jurisdiction.pack.clone()))?;
+    let pack = packs::find(&h.jurisdiction.pack)?;
     Ok(json!({
         "pack": pack.id(),
         "account_kinds": pack.kinds(),

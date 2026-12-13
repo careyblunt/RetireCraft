@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::error::OpError;
-use crate::packs::{self, pack};
+use crate::packs;
 use crate::session::Session;
 use crate::warning::{OpWarning, Words};
 /// How a pack fills the tax years after its last known one (§6.4): `indexed` or `held`. It comes from the figures
@@ -464,8 +464,7 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
         }
         scenario.pack = PackData(draft.clone());
     }
-    let jurisdiction =
-        pack(&household.jurisdiction.pack).ok_or_else(|| OpError::UnknownPack(household.jurisdiction.pack.clone()))?;
+    let jurisdiction = packs::find(&household.jurisdiction.pack)?;
     let currency =
         Currency::from_code(&household.currency).map_err(|_| OpError::UnknownCurrency(household.currency.clone()))?;
 

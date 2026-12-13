@@ -842,6 +842,7 @@ fn failure_notice(ui: &mut Ui, failure: &Failure) {
         "household_not_found" => tr("The household was not found.").to_owned(),
         "scenario_not_found" => tr("The household has no such scenario.").to_owned(),
         "unknown_pack" => tr("This build has no rules for the household's country.").to_owned(),
+        "pack_refused" => tr("This build's rules for the household's country have a fault in their questions, so they can't be used. This is a bug in RetireCraft.").to_owned(),
         STOPPED => tr("The projection stopped before it finished. This is a bug in RetireCraft.").to_owned(),
         "internal" => tr("Something went wrong inside RetireCraft. This is a bug in RetireCraft.").to_owned(),
         code => trf("The projection could not run ({code}).", &[("code", code)]),

@@ -897,7 +897,7 @@ impl CreateForm {
         let field = match error.code() {
             "unknown_currency" => Some("currency"),
             "unknown_region" => Some("region"),
-            "unknown_pack" => Some("pack"),
+            "unknown_pack" | "pack_refused" => Some("pack"),
             _ => None,
         };
         if let Some(path) = field {
