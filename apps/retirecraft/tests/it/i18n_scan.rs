@@ -28,6 +28,9 @@ const NOT_TEXT: &[&str] = &[
     "adjustments",
     // The icon of Start's sample panel (crates/ui-egui/src/shell/view.rs).
     "play",
+    // The icons of the Create form's step panels (crates/ui-egui/src/shell/create_view.rs).
+    "star",
+    "sun",
     // The names of craft-ui's icons that the flat buttons show (crates/ui-egui/src/flat.rs).
     "save",
     "undo",
