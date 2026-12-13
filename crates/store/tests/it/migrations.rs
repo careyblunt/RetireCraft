@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use retirecraft_core::model::assumptions::AssumptionSources;
+use retirecraft_core::model::assumptions::{AssumptionSource, AssumptionSources};
 use retirecraft_store::format::{CURRENT_SCHEMA_VERSION, MIGRATIONS, Migration, decode, decode_with, encode};
 use retirecraft_store::{Store, StoreError};
 use serde_yaml_ng::Value;
@@ -66,8 +66,17 @@ fn a_version_2_file_reads_its_survivor_factor_as_entered() {
     assert_eq!(decoded.migrated_from, Some(2));
     assert!(!decoded.household.scenarios.is_empty());
     for scenario in &decoded.household.scenarios {
-        assert!(scenario.assumptions.survivor_expense_factor.is_some(), "{}", scenario.id);
-        assert_eq!(scenario.assumptions.sources, AssumptionSources::entered(), "{}", scenario.id);
+        let a = &scenario.assumptions;
+        assert_eq!(a.survivor_expense_factor, Some(0.7), "the file's factor: {}", scenario.id);
+        assert_eq!(a.sources.survivor_expense_factor, AssumptionSource::Entered, "{}", scenario.id);
+        // A source the file gives is kept as it is.
+        assert_eq!(a.inflation, None);
+        assert_eq!(
+            a.sources,
+            AssumptionSources { inflation: AssumptionSource::NotEntered, ..AssumptionSources::entered() },
+            "{}",
+            scenario.id
+        );
     }
 }
 

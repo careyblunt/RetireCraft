@@ -14,7 +14,7 @@ use super::fields::{
 use super::needs::{self, AddForm, Need};
 use super::scenarios::{
     Comparison, PlanAssumption, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent,
-    ScenariosModel, points_text, result_text,
+    ScenariosModel, points_text, result_text, share_text,
 };
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -305,43 +305,17 @@ impl ScenariosScreen {
         }
     }
 
-    /// The survivor share's field, with where its value came from under it, then what the share is and an example
-    /// worked on the plan's own spending. What was committed, if anything.
+    /// The survivor share's field, with a short line under it saying where its value came from (the full reference in
+    /// its tooltip and in the field's accessible description), then what the share is and an example worked on the
+    /// plan's own spending. What was committed, if anything.
     fn survivor_share(&mut self, ui: &mut Ui, key: &str, item: &PlanAssumption) -> Option<Option<f64>> {
-        let published = item
-            .default
-            .as_ref()
-            .map(|c| (percent(c.value), source_line(&c.source.title, &c.source.id, c.source.figures_year)));
-        let help = match (&item.source, &published) {
-            (Source::Cited { .. }, Some((_, source))) => {
-                trf("Published figure, from {source}.", &[("source", source)])
-            }
-            // A cited source the pack no longer offers as its default.
-            (Source::Cited { source, figures_year, .. }, None) => trf(
-                "Published figure, from source {source}, figures for {year}.",
-                &[("source", source), ("year", &figures_year.to_string())],
-            ),
-            (Source::Entered, Some((value, source))) => trf(
-                "Your own figure. The published figure is {value}, from {source}: type it to use it.",
-                &[("value", value), ("source", source)],
-            ),
-            (Source::Entered, None) => {
-                tr("Your own figure. This country has no published figure for it.").to_owned()
-            }
-            (Source::NotEntered, Some((value, source))) => trf(
-                "Not entered: this plan can't be projected until it is. The published figure is {value}, from {source}: type it to use it.",
-                &[("value", value), ("source", source)],
-            ),
-            (Source::NotEntered, None) => tr(
-                "Not entered: this plan can't be projected until it is. This country has no published figure for it, so type the share you expect.",
-            )
-            .to_owned(),
-        };
+        let (short, full) = source_lines(item);
         let input =
             NumberInput::new(tr("Spending that continues after the first death"), key, item.value, Number::Percent)
                 .range(Some(0.0), Some(1.0))
-                .help(&help);
+                .description(&full);
         let committed = number_field(ui, &mut self.buffers, input);
+        Text::new(short).shade(Shade::Muted).show(ui).on_hover_text(full);
         Text::new(tr(
             "When one of you dies, the household usually spends less, but not half as much: the home, heating and many bills cost about the same for one person. This share is how much of your household's spending the plan keeps paying for after the first death.",
         ))
@@ -354,7 +328,7 @@ impl ScenariosScreen {
             Text::new(trf(
                 "At {share}, this plan's spending of {before} a year becomes {after} a year after the first death, in plan-start money.",
                 &[
-                    ("share", &percent(share)),
+                    ("share", &share_text(share)),
                     ("before", &money(&currency, spending, Style::NoMinor)),
                     ("after", &money(&currency, spending * share, Style::NoMinor)),
                 ],
@@ -688,6 +662,58 @@ impl ScenariosScreen {
         });
         out.intents.extend(intents);
         out.move_field = first;
+    }
+}
+
+/// Who published a cited source, short: its title up to the first comma ("DWP" for "DWP, Households Below Average
+/// Income: …"), the way the packs' titles start; the whole title when it has no comma.
+fn publisher(title: &str) -> &str {
+    title.split_once(", ").map_or(title, |(head, _)| head).trim()
+}
+
+/// Where a plan assumption's value came from: the short line shown under its field, and the full reference, given in
+/// the line's tooltip and as the field's accessible description so the keyboard and a screen reader reach it.
+fn source_lines(item: &PlanAssumption) -> (String, String) {
+    let published = item.default.as_ref().map(|c| {
+        let short = trf(
+            "Published figure: {value} ({publisher})",
+            &[("value", &share_text(c.value)), ("publisher", &tr_text(publisher(&c.source.title)))],
+        );
+        let full = trf(
+            "The published figure is {value}, from {source}.",
+            &[
+                ("value", &share_text(c.value)),
+                ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
+            ],
+        );
+        (short, full)
+    });
+    match (&item.source, published) {
+        (Source::Cited { .. }, Some((short, full))) => (short, full),
+        // A cited source the pack no longer offers as its default.
+        (Source::Cited { source, figures_year, .. }, None) => {
+            let full = trf(
+                "Published figure, from source {source}, figures for {year}.",
+                &[("source", source), ("year", &figures_year.to_string())],
+            );
+            (tr("Published figure").to_owned(), full)
+        }
+        (Source::Entered, Some((short, full))) => (
+            trf("Your own figure. {published}", &[("published", &short)]),
+            trf("Your own figure. {published} Type it to use it.", &[("published", &full)]),
+        ),
+        (Source::Entered, None) => (
+            tr("Your own figure.").to_owned(),
+            tr("Your own figure. This country has no published figure for it.").to_owned(),
+        ),
+        (Source::NotEntered, Some((short, full))) => (
+            trf("Not entered: the plan can't be projected. {published}", &[("published", &short)]),
+            trf("Not entered: the plan can't be projected until it is. {published} Type it to use it.", &[("published", &full)]),
+        ),
+        (Source::NotEntered, None) => (
+            tr("Not entered: the plan can't be projected.").to_owned(),
+            tr("Not entered: the plan can't be projected until it is. This country has no published figure for it, so type the share you expect.").to_owned(),
+        ),
     }
 }
 

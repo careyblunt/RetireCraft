@@ -12,7 +12,8 @@
 //!
 //! **Back to the cited default.** In `set_assumptions`, a value that changes to the pack's default (within 1e-12) for the
 //! defaults' figures year takes back the pack's `Cited` source, so typing the default in again is not recorded as the
-//! user's own figure. A value that does not change keeps its source, as before.
+//! user's own figure; so does a value that was the default already, recorded `Entered` (#431). Any other value that does
+//! not change keeps its source, as before.
 
 use retirecraft_core::model::assumptions::{Assumption, AssumptionSource, Assumptions, Correlation, Tier};
 use retirecraft_core::{CitedDefault, DefaultAssumptions, DefaultSource, Issue, Jurisdiction};
@@ -194,8 +195,10 @@ pub(crate) fn cited_survivor(household_pack: &str) -> Option<(f64, AssumptionSou
     Some((d.value, source))
 }
 
-/// After `set_assumptions` has stamped `a` from `before`: each value that changed to the default (within 1e-12) of the
-/// household's pack, for the defaults' figures year, takes back the pack's `Cited` source.
+/// After `set_assumptions` has stamped `a` from `before`: each value that is the default (within 1e-12) of the
+/// household's pack, for the defaults' figures year, takes back the pack's `Cited` source when it changed to it, or when
+/// it was the default already but recorded as the user's own (`Entered`), so typing the published figure over an equal
+/// value of one's own cites it (#431). An unchanged value with any other source keeps it.
 pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumptions) {
     let Some(found) = pack(household_pack) else { return };
     let Some(year) = defaults_year(found) else { return };
@@ -204,7 +207,9 @@ pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumpt
     for assumption in Assumption::all() {
         let Some(d) = defaults.get(assumption) else { continue };
         let now = number(a, assumption);
-        if now != number(before, assumption) && same(now, d.value) {
+        let changed = now != number(before, assumption);
+        let own = matches!(before.source(assumption), AssumptionSource::Entered);
+        if (changed || own) && same(now, d.value) {
             let slot = match assumption {
                 Assumption::Inflation => &mut sources.inflation,
                 Assumption::Return(t) => sources.returns.get_mut(t),

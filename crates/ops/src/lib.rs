@@ -156,7 +156,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: edit::ADD_PERSON,
-        description: "Add a person (one or two planners) to a household. Pass `policy` (retirement month and life expectancy age) when the household has scenarios. A second person makes a couple: each scenario's survivor factor becomes the pack's cited default (`Cited`), or not entered when the pack has none, to be set with `set_assumptions`. Can be undone.",
+        description: "Add a person (one or two planners) to a household. Pass `policy` (retirement month and life expectancy age) when the household has scenarios. A second person makes a couple: each scenario that holds the one-person survivor factor (1, `Entered`, or not entered) gets the pack's cited default (`Cited`), or not entered when the pack has none, to be set with `set_assumptions`; a factor the user entered otherwise is kept. Can be undone.",
         schema: edit::add_person_schema,
         run: edit::add_person,
     },
@@ -390,7 +390,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: scenarios::SET_ASSUMPTIONS,
-        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, the correlation and the survivor expense factor may be null, meaning not entered; a key left out, at any level (`inflation`, `correlation`, `survivor_expense_factor`, or a tier under `returns` or `volatility`), is read as null. Each records its source: a value that changes becomes `Entered`, one that changes to the pack's cited default takes back its `Cited` source, and one that does not change keeps its source. Can be undone.",
+        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, the correlation and the survivor expense factor may be null, meaning not entered; a key left out, at any level (`inflation`, `correlation`, `survivor_expense_factor`, or a tier under `returns` or `volatility`), is read as null. Each records its source: a value that changes becomes `Entered`, one that changes to the pack's cited default, or is that default already but recorded `Entered`, takes back its `Cited` source, and any other that does not change keeps its source. Can be undone.",
         schema: scenarios::set_assumptions_schema,
         run: scenarios::set_assumptions,
     },

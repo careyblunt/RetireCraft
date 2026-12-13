@@ -314,8 +314,9 @@ fn set_in<T: serde::de::DeserializeOwned>(
 }
 
 /// `set_assumptions`. The sources are worked out, not taken (§11.8, #401): a value that changed becomes `Entered`, or
-/// `NotEntered` when it was taken away, and one that did not change keeps its source. A value that changed to exactly
-/// the pack's cited default takes back the pack's `Cited` source ([`describe::recite`]).
+/// `NotEntered` when it was taken away, and one that did not change keeps its source. A value that changed to the
+/// pack's cited default, or is that default already but recorded `Entered`, takes back the pack's `Cited` source
+/// ([`describe::recite`]).
 pub fn set_assumptions(session: &Session, args: Value, _: Option<&RunControl>) -> Result<Value, OpError> {
     set_in(session, SET_ASSUMPTIONS, args, "assumptions", |pack, s, mut v: Assumptions| {
         v.restamp_from(&s.assumptions);
@@ -440,7 +441,7 @@ pub fn set_assumptions_schema() -> Value {
     set_schema(
         "assumptions",
         json!("object"),
-        "The assumptions as stored: inflation, returns and volatility by tier, shape, deterministic rate, correlation, surplus rule and survivor factor. Inflation, each tier's return and volatility, the correlation and the survivor factor may be null: not entered, so a run that needs it is refused with `assumption_not_entered` (a couple's run needs the survivor factor; a one-person plan's is never used). Leaving out a key, at any level (`inflation`, `correlation`, `survivor_expense_factor`, or a tier under `returns` or `volatility`), is the same as null. `sources` may be left out and is not used: a value that changes becomes `Entered` (`NotEntered` when set to null), one that changes to the pack's cited default takes back the pack's `Cited` source, and one that does not change keeps its source.",
+        "The assumptions as stored: inflation, returns and volatility by tier, shape, deterministic rate, correlation, surplus rule and survivor factor. Inflation, each tier's return and volatility, the correlation and the survivor factor may be null: not entered, so a run that needs it is refused with `assumption_not_entered` (a couple's run needs the survivor factor; a one-person plan's is never used). Leaving out a key, at any level (`inflation`, `correlation`, `survivor_expense_factor`, or a tier under `returns` or `volatility`), is the same as null. `sources` may be left out and is not used: a value that changes becomes `Entered` (`NotEntered` when set to null), one that changes to the pack's cited default, or is that default already but recorded `Entered`, takes back the pack's `Cited` source, and any other that does not change keeps its source.",
     )
 }
 /// The schema of `set_drawdown`.

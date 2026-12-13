@@ -9,7 +9,7 @@
 use super::model::ShellModel;
 use super::model::create::{CreateForm, CreateIntent, Figure, Relationship, Step, asked};
 use crate::flat;
-use crate::format::{decimal, percent, rate};
+use crate::format::{decimal, rate};
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
 use crate::pass;
@@ -468,7 +468,7 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
             Some(c) => trf(
                 "Spending after the first death starts at {share} of the household's spending, the published figure from {source}. You can change it later on the Plans screen.",
                 &[
-                    ("share", &percent(c.value)),
+                    ("share", &crate::screens::scenarios::share_text(c.value)),
                     ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
                 ],
             ),

@@ -30,7 +30,7 @@ use super::data::{
     PersonPolicyItem, PolicyKind, PutStream, RegionMoveData, RemovalPreview, Remove, RenameScenario, ScenarioItem,
     SetAssumptions, SetMoves, SetPolicy, StreamDirection, TimelineItem, TimelineResult, args,
 };
-use crate::format::{decimal, money, month_text, percent, rate};
+use crate::format::{decimal, money, month_text, percent, rate, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::{Context, Raised, Said, said};
 use crate::shell::model::create::{Cited, Defaults, describe};
@@ -863,10 +863,13 @@ impl ScenariosModel {
     }
 
     /// Sets the current scenario's survivor share through `set_assumptions`, the rest of its assumptions as they are:
-    /// the pack's default typed back is recorded as cited again (§11.8).
+    /// the pack's default typed back is recorded as cited again (§11.8), also over an equal value of the user's own.
     fn set_survivor(&mut self, shell: &mut ShellModel, share: Option<f64>) {
         let Some(scenario) = self.current().cloned() else { return };
-        if scenario.assumptions.survivor_expense_factor == share {
+        let default = self.plan_assumptions().first().and_then(|a| a.default.as_ref().map(|d| d.value));
+        let recites = share.zip(default).is_some_and(|(v, d)| (v - d).abs() <= 1e-12)
+            && !matches!(scenario.assumptions.sources.survivor_expense_factor, super::data::Source::Cited { .. });
+        if scenario.assumptions.survivor_expense_factor == share && !recites {
             return;
         }
         let assumptions = Assumptions { survivor_expense_factor: share, ..scenario.assumptions.clone() };
@@ -875,7 +878,7 @@ impl ScenariosModel {
         let done = match share {
             Some(share) => trf(
                 "Spending after the first death set to {share} in {scenario}.",
-                &[("share", &percent(share)), ("scenario", &scenario.name)],
+                &[("share", &share_text(share)), ("scenario", &scenario.name)],
             ),
             None => {
                 trf("Spending after the first death is not entered in {scenario} now.", &[("scenario", &scenario.name)])
@@ -927,6 +930,12 @@ impl ScenariosModel {
         let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
         self.took(outcome);
     }
+}
+
+/// A share the user types, such as the survivor share, as a percentage rounded to one decimal and trimmed: `0.58` is
+/// `58%` and `0.675` is `67.5%`. Not [`percent`], which floors, as a share of paths must not read higher than it is.
+pub fn share_text(share: f64) -> String {
+    rate_trimmed(share, 1)
 }
 
 /// The whole years from `birth` to `month`: the age someone born then is in that month.

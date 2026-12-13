@@ -270,13 +270,15 @@ pub struct NumberInput<'a> {
     pub help: Option<&'a str>,
     /// Whether it needs a value: emptied, it commits nothing and says so.
     pub required: bool,
+    /// The field's accessible description, which a screen reader gives after its name and value.
+    pub description: Option<&'a str>,
 }
 
 impl<'a> NumberInput<'a> {
     /// A field labelled `label`, kept under `key`, showing `current` as `kind`, with no range or help, that may be
     /// emptied.
     pub fn new(label: &'a str, key: &'a str, current: Option<f64>, kind: Number<'a>) -> Self {
-        NumberInput { label, key, current, kind, min: None, max: None, help: None, required: false }
+        NumberInput { label, key, current, kind, min: None, max: None, help: None, required: false, description: None }
     }
 
     /// The field needs a value: emptied, it commits nothing and says so beside it.
@@ -298,6 +300,13 @@ impl<'a> NumberInput<'a> {
     #[must_use]
     pub fn help(mut self, help: &'a str) -> Self {
         self.help = Some(help);
+        self
+    }
+
+    /// The accessible description (number fields only; a money field has none yet).
+    #[must_use]
+    pub fn description(mut self, description: &'a str) -> Self {
+        self.description = Some(description);
         self
     }
 }
@@ -326,7 +335,7 @@ pub fn number_field_at(
         Number::Whole(unit) => (unit, true),
         Number::Plain => (None, false),
     };
-    let NumberInput { label, key, current, kind, min, max, help, required } = input;
+    let NumberInput { label, key, current, kind, min, max, help, required, description } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
     let low = min.map_or(f64::MIN, |v| v * scale);
@@ -334,7 +343,10 @@ pub fn number_field_at(
     let alert = buffers.alerts.get(key).cloned();
     let field = labelled(label, alert.as_ref(), help);
     let out = field.show(ui, |ui, _| {
-        let number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high).whole_only(whole);
+        let mut number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high).whole_only(whole);
+        if let Some(description) = description {
+            number = number.description(description.to_owned());
+        }
         match unit {
             Some(unit) => number.unit(unit.to_owned()).show(ui),
             None => number.show(ui),

@@ -51,22 +51,11 @@ fn v1_to_v2(value: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Version 2 to 3 (#431): every scenario's assumption sources get `survivor_expense_factor: Entered`, since a version 2
-/// file always gives the factor. Sources that already have it, or that are not a mapping, are left as they are for the
-/// typed reading to judge.
-fn v2_to_v3(value: &mut Value) -> Result<(), String> {
-    let Some(scenarios) = value.get_mut("scenarios").and_then(Value::as_sequence_mut) else { return Ok(()) };
-    for scenario in scenarios {
-        let Some(sources) =
-            scenario.get_mut("assumptions").and_then(|a| a.get_mut("sources")).and_then(Value::as_mapping_mut)
-        else {
-            continue;
-        };
-        let key = Value::from("survivor_expense_factor");
-        if !sources.contains_key(&key) {
-            sources.insert(key, Value::from("Entered"));
-        }
-    }
+/// Version 2 to 3 (#431): nothing to change in the text. A version 2 file always gives the survivor expense factor and
+/// no source for it, and the typed reading takes a source left out as `Entered`
+/// (`AssumptionSources::survivor_expense_factor`), which is what it is. The step exists so that version 3 files, which
+/// may leave the factor not entered, are refused as newer by a version 2 build (R7) rather than misread.
+fn v2_to_v3(_: &mut Value) -> Result<(), String> {
     Ok(())
 }
 

@@ -202,13 +202,19 @@ pub fn add_person(session: &Session, args: Value, _: Option<&RunControl>) -> Res
                         .to_owned(),
                 )
             })?;
-            // A second person makes a couple, whose plans need the survivor expense factor. A one-person plan's
-            // stored 1 was never used, so each plan starts at the pack's cited default, or not entered when the pack
-            // has none (#431), as a couple's first plan does.
+            // A second person makes a couple, whose plans need the survivor expense factor. A plan that holds the
+            // one-person value (1, the user's own, or nothing) never used it, so it starts at the pack's cited default,
+            // or not entered when the pack has none (#431), as a couple's first plan does. A share the user entered
+            // otherwise, such as one kept from before a person was removed, stays with its source.
             let couple = (h.people.len() == 2).then(|| crate::describe::cited_survivor(&h.jurisdiction.pack));
             for scenario in &mut h.scenarios {
                 scenario.people.insert(id.clone(), policy.clone());
-                if let Some(cited) = &couple {
+                let a = &scenario.assumptions;
+                let one_person = match a.survivor_expense_factor {
+                    None => true,
+                    Some(v) => v == 1.0 && a.sources.survivor_expense_factor == AssumptionSource::Entered,
+                };
+                if let (Some(cited), true) = (&couple, one_person) {
                     let a = &mut scenario.assumptions;
                     (a.survivor_expense_factor, a.sources.survivor_expense_factor) = match cited {
                         Some((value, source)) => (Some(*value), source.clone()),

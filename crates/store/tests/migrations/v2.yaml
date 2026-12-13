@@ -1,6 +1,6 @@
 # A household file of schema version 2, as RetireCraft wrote it before #431: our own invented flat-pack household,
 # copied from tests/migrations/v1.yaml with another id and name. Its assumptions have `sources` with no entry for the
-# survivor expense factor, which is given. It must keep opening (docs/07 §8.2).
+# survivor expense factor, which is given, and its inflation is not entered. It must keep opening (docs/07 §8.2).
 schema_version: 2
 id: v2-household
 name: Version 2 household
@@ -142,7 +142,7 @@ scenarios:
   events: []
   event_overrides: {}
   assumptions:
-    inflation: 0.025
+    inflation: null
     returns:
       very_aggressive: 0.08
       aggressive: 0.07
@@ -163,7 +163,7 @@ scenarios:
     reinvest_into: null
     survivor_expense_factor: 0.7
     sources:
-      inflation: Entered
+      inflation: NotEntered
       returns:
         very_aggressive: Entered
         aggressive: Entered

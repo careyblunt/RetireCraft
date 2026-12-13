@@ -264,3 +264,41 @@ fn a_cited_source_that_is_not_the_pack_s_default_is_refused() {
     assert!(error.issues().iter().all(|i| i.code == "assumption_source_mismatch"), "{:?}", error.issues());
     assert_eq!(paths, ["scenario.assumptions.sources.inflation"]);
 }
+
+#[test]
+fn a_share_entered_before_a_person_was_removed_is_kept_when_one_is_added_back() {
+    let (_dir, session) = folder();
+    let mut args = valid();
+    args["scenario"].as_object_mut().unwrap().remove("survivor_expense_factor");
+    let id = call(&session, "create_household", args).unwrap()["id"].as_str().unwrap().to_owned();
+    let h = call(&session, "get_household", json!({"household": id})).unwrap()["household"].clone();
+    let scenario = h["scenarios"][0]["id"].as_str().unwrap().to_owned();
+    let mut a = h["scenarios"][0]["assumptions"].clone();
+    a["survivor_expense_factor"] = json!(0.5);
+    call(&session, "set_assumptions", json!({"household": id, "scenario": scenario, "assumptions": a})).unwrap();
+    let second = h["people"][1].clone();
+    let second_id = second["id"].as_str().unwrap().to_owned();
+    call(&session, "remove_person", json!({"household": id, "id": second_id, "confirm": true})).unwrap();
+    let policy = json!({"retirement": {"year": 2032, "month": 4}, "life_expectancy_age": 90});
+    call(&session, "add_person", json!({"household": id, "person": second, "policy": policy})).unwrap();
+    let a =
+        &call(&session, "get_household", json!({"household": id})).unwrap()["household"]["scenarios"][0]["assumptions"];
+    assert_eq!(a["survivor_expense_factor"], json!(0.5), "the user's share is kept");
+    assert_eq!(a["sources"]["survivor_expense_factor"], json!("Entered"));
+}
+
+#[test]
+fn the_published_share_sent_over_an_equal_share_of_ones_own_is_cited() {
+    let (_dir, session) = folder();
+    let mut args = valid();
+    args["scenario"]["survivor_expense_factor"] = json!(UK_SURVIVOR);
+    let id = call(&session, "create_household", args).unwrap()["id"].as_str().unwrap().to_owned();
+    let h = call(&session, "get_household", json!({"household": id})).unwrap()["household"].clone();
+    let a = h["scenarios"][0]["assumptions"].clone();
+    assert_eq!(a["sources"]["survivor_expense_factor"], json!("Entered"), "given on Create: the user's own");
+    let scenario = h["scenarios"][0]["id"].clone();
+    call(&session, "set_assumptions", json!({"household": id, "scenario": scenario, "assumptions": a})).unwrap();
+    let after =
+        &call(&session, "get_household", json!({"household": id})).unwrap()["household"]["scenarios"][0]["assumptions"];
+    assert_eq!(after["sources"]["survivor_expense_factor"]["Cited"]["source"], json!("S170"), "{after}");
+}
