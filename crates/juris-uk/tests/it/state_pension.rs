@@ -13,7 +13,7 @@ use retirecraft_juris_uk::entitlements::{deferral_increment, deferral_weeks, new
 use retirecraft_juris_uk::milestones::state_pension_age;
 use serde_json::{Value, json};
 
-use crate::fixture::{date, entitlement, person, plan, prepared, project};
+use crate::fixture::{date, entitlement, person, plan, prepared, project, project_at};
 
 pub(crate) const FULL: f64 = 241.30;
 
@@ -229,4 +229,41 @@ fn a_protected_payment_with_under_nine_weeks_of_deferral_gets_no_increment() {
         json!({ "claim": ym(2028, 8), "uprating": "none" }),
     );
     assert!(stream(&output(&p).unwrap(), "sp.deferral").is_none());
+}
+
+/// What a State Pension in payment from 2026/27 pays in each of its first two tax years, at
+/// `inflation` a year: born 15 May 1958, State Pension age in May 2024 (§11.2), £200 a week.
+fn first_two_years(
+    policy: Value,
+    inflation: f64,
+) -> Result<(f64, f64, Vec<&'static str>), Vec<retirecraft_core::Issue>> {
+    let p = with_state_pension(date(1958, 5, 15), json!({ "basis": "forecast", "weekly_forecast": 200.0 }), policy);
+    let run = project_at(&p, inflation)?;
+    let paid = |i: usize| run.periods.get(i).and_then(|p| p.income_by_stream.get("sp")).copied().unwrap_or(0.0);
+    Ok((paid(0), paid(1), run.warnings.iter().map(|w| w.code).collect()))
+}
+
+#[test]
+fn an_uprating_not_entered_rises_with_inflation_and_the_run_says_so() {
+    // uk.md §23.3, decided by the lead: not entered, "with inflation". £200 × 52 = £10,400 in
+    // 2026/27; at the plan's 2% inflation the next year pays 10,400 × 1.02 = £10,608.
+    let (first, second, codes) = first_two_years(json!({}), 0.02).unwrap();
+    close(first, 10_400.0);
+    close(second, 10_608.0);
+    assert!(codes.contains(&"uk.uprating_not_entered"), "{codes:?}");
+    // Entered, there is nothing to say.
+    let (_, _, codes) = first_two_years(json!({ "uprating": "prices" }), 0.02).unwrap();
+    assert!(!codes.contains(&"uk.uprating_not_entered"), "{codes:?}");
+}
+
+#[test]
+fn with_prices_falling_the_state_pension_stays_level() {
+    // uk.md §23.3: the pack floors uprating with inflation at zero, consistent with s.150A [S83],
+    // which provides only for raising the rate. At −2% a year the £10,400 of 2026/27 is £10,400
+    // again in 2027/28, not 10,400 × 0.98 = £10,192. Entered as "with inflation" or not entered.
+    for policy in [json!({}), json!({ "uprating": "prices" })] {
+        let (first, second, _) = first_two_years(policy.clone(), -0.02).unwrap();
+        close(first, 10_400.0);
+        close(second, 10_400.0);
+    }
 }

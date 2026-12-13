@@ -101,6 +101,49 @@ pub const WARNING_TEXTS: &[WarningText] = &[
          money purchase annual allowance.",
         &[("account", Account)],
     ),
+    // uk.md §23.1–§23.4: the stated defaults for a pension question left unanswered, in §23's words.
+    WarningText::new(
+        "uk.access_method_not_entered",
+        "How money is taken out of this pension isn't entered, so the plan assumes flexi-access drawdown: tax-free \
+         cash comes first, up to a third of what is moved into drawdown (a quarter of the total taken from the pot), \
+         and later withdrawals are taxed in full. If you take lump sums instead (uncrystallised funds pension lump \
+         sums), a quarter of each one is tax-free, the tax falls in different years, and the lower limit on paying \
+         into pensions (the money purchase annual allowance) starts with your first lump sum.",
+        &[],
+    ),
+    WarningText::new(
+        "uk.relief_not_entered",
+        "How tax relief is given on this pension isn't entered, so the plan assumes relief at source: you pay in \
+         after tax, and the scheme adds basic-rate relief. If your scheme uses net pay, this can show more relief \
+         than you get if you pay no income tax, pay Scottish tax at the starter rate, or earn under £3,600 a year. \
+         The plan doesn't include the Low Earner's Pension Payment, which HMRC may pay to some people in net pay \
+         schemes. Your payslip or scheme can tell you which method it uses.",
+        &[],
+    ),
+    WarningText::new(
+        "uk.uprating_not_entered",
+        "How this State Pension rises each year isn't entered, so the plan assumes it rises with inflation, keeping \
+         its value in today's money. The law requires it to rise at least as fast as average earnings, and \
+         government policy (the triple lock) can raise it by more, so it may rise faster than the plan shows.",
+        &[],
+    ),
+    WarningText::new(
+        "uk.revaluation_not_entered",
+        "How this pension grows before it is paid isn't entered, so the plan assumes it grows with inflation. For \
+         many private-sector schemes the law only requires growth with prices capped at 5% a year for pension built \
+         up before 6 April 2009, and 2.5% a year after. If inflation is above the cap, or your scheme gives less, it \
+         grows more slowly than the plan shows. Your scheme can tell you which applies.",
+        &[],
+    ),
+    WarningText::new(
+        "uk.indexation_not_entered",
+        "How this pension rises once paid isn't entered, so the plan assumes it rises with inflation each year. For \
+         many private-sector schemes the law only requires rises with prices capped at 5% a year for pension built \
+         up from 6 April 1997 to 5 April 2005, and 2.5% a year after that, and none for pension built up before 6 \
+         April 1997. If your scheme gives less, your pension rises more slowly than the plan shows. Your scheme can \
+         tell you which applies.",
+        &[],
+    ),
     WarningText::new(
         "uk.thresholds_held_after_freeze",
         "This scenario keeps tax thresholds frozen after the freeze in law ends.",

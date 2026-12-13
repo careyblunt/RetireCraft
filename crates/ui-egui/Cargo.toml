@@ -36,6 +36,9 @@ craft = { workspace = true, features = ["i18n-build"] }
 
 [dev-dependencies]
 craft = { workspace = true, features = ["ui-testing"] }
+# The accounts tests add an account whose kind needs a policy field, which only the flat pack's test kinds have (#421,
+# #430).
+retirecraft-flat = { workspace = true, features = ["test-kinds"] }
 # The what_if bench reads its household file as the store does; the shell's tests write households to a data folder.
 retirecraft-store = { workspace = true }
 tempfile = { workspace = true }

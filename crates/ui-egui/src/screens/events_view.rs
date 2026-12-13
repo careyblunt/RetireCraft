@@ -814,7 +814,7 @@ fn rise_field(
     let set = Rise::of(current);
     let shown = if state.fixed.contains(key) { Rise::Fixed } else { set };
     let entries = vec![
-        Entry::new(Rise::Prices, tr("With prices")),
+        Entry::new(Rise::Prices, tr("With inflation")),
         Entry::new(Rise::Fixed, tr("By a fixed yearly rate")),
         Entry::new(Rise::Flat, tr("Not at all")),
     ];
