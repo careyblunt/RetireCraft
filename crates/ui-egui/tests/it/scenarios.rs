@@ -543,7 +543,8 @@ const UK_SURVIVOR: f64 = 0.67;
 
 /// The current scenario's survivor share and its source, as the household is saved.
 fn saved_share(shell: &ShellModel) -> Got<(Value, Value)> {
-    let household = saved(shell)?;
+    let open = shell.household().ok_or("a household is open")?;
+    let household = call(shell.session(), retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": open }))?;
     let scenario = shell.scenario().ok_or("a scenario")?;
     let found = household
         .pointer("/household/scenarios")
@@ -637,5 +638,52 @@ fn the_published_share_typed_over_an_equal_share_of_ones_own_is_cited() -> Got<(
     let (value, source) = saved_share(&shell)?;
     assert_eq!(value, json!(UK_SURVIVOR));
     assert_eq!(source["Cited"]["source"], "S170", "typing the published figure cites it: {source}");
+    Ok(())
+}
+
+#[test]
+fn a_couple_under_a_pack_without_a_published_share_is_told_it_is_not_entered_and_then_that_it_is_their_own() -> Got<()>
+{
+    // The flat pack, like the US pack, publishes no survivor share; the tester build's window opens only UK and flat
+    // households, so the flat sample with a second person stands in for a US couple.
+    retirecraft_ui::i18n::set_lang(craft::i18n::Lang::EN);
+    let dir = tempfile::tempdir()?;
+    let id = retirecraft_ops::sample::ID;
+    let found = retirecraft_ops::sample::SAMPLES.iter().find(|s| s.id == id).ok_or("the flat sample")?;
+    // The flat sample's single person holds a share of 0.7; cleared, a second person gets the pack's default: none.
+    let mut household = found.household()?;
+    for scenario in &mut household.scenarios {
+        scenario.assumptions.survivor_expense_factor = None;
+    }
+    retirecraft_store::Store::new(dir.path()).save(&household, None)?;
+    let session = retirecraft_ops::Session::new(retirecraft_store::Store::new(dir.path()));
+    let person = json!({"id": "sam", "name": "Sam", "birth": {"year": 1968, "month": 2, "day": 3}, "pack": {}});
+    let policy = json!({"retirement": {"year": 2034, "month": 2}, "life_expectancy_age": 90});
+    call(&session, "add_person", json!({"household": id, "person": person, "policy": policy}))?;
+    session.save(Some(id))?;
+    drop(session);
+    let root = dir.path().to_path_buf();
+    let mut model = ShellModel::new(move || retirecraft_ops::Session::new(retirecraft_store::Store::new(root.clone())));
+    model.apply(Intent::Open(retirecraft_ui::shell::Source::Stored(id.to_owned())));
+    assert_eq!(saved_share(&model)?, (Value::Null, json!("NotEntered")), "the couple's share starts not entered");
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 1400.0)).idle(4);
+
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "Not entered: the plan can't be projected."), "{texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("Published figure")), "there is no published figure to name: {texts:?}");
+
+    let label = "Spending that continues after the first death";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches the share: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("60").key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(saved_share(&shell.borrow().model)?.1, json!("Entered"), "the typed share is the user's own");
+    window.idle(4);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t == "Your own figure."), "{texts:?}");
+    assert!(texts.iter().all(|t| !t.contains("Published figure")), "there is no published figure to name: {texts:?}");
     Ok(())
 }
