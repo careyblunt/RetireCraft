@@ -885,6 +885,48 @@ fn a_workplace_pension_is_added_through_the_form_with_its_access_method_in_every
     Ok(())
 }
 
+/// An account whose kind needs a policy field, added through the form (#421): before the field is answered the add is
+/// refused and the form says so beside the field; answered, every scenario is given it. The test pack's pension with a
+/// decision has such a field; no country pack does since #430.
+#[test]
+fn an_account_whose_kind_needs_a_policy_field_waits_for_it_and_says_so_beside_it() -> Got<()> {
+    const PAYOUT: &str = "How it pays out";
+    let (_dir, mut shell) = sample_shell(sample::ID)?;
+    let mut model = screen(&shell);
+    model.apply(&mut shell, AccountsIntent::OpenAdd);
+    let mut draft = model.new_account().cloned().ok_or("the form opens with a draft")?;
+    draft.name = "Decided pension".to_owned();
+    draft.kind = "flat.decided_pension".to_owned();
+    model.apply(&mut shell, AccountsIntent::EditNew(draft));
+    assert!(policy_field_names(&model).contains(&"payout".to_owned()), "the form asks how it pays out");
+    assert!(model.policy_alerts().is_empty(), "nothing is said beside a field before an add is asked for");
+
+    model.apply(&mut shell, AccountsIntent::Add);
+    assert!(model.problem().is_some_and(|p| p.contains(PAYOUT)), "the add waits for it: {:?}", model.problem());
+    let alert = model.policy_alerts().remove("payout");
+    assert!(alert.as_deref().is_some_and(|a| a.contains(PAYOUT)), "and says so beside the field: {alert:?}");
+    assert!(!shell.unsaved(), "nothing was added");
+
+    let mut draft = model.new_account().cloned().ok_or("the draft stays")?;
+    draft.policy.insert("payout".to_owned(), json!("income"));
+    model.apply(&mut shell, AccountsIntent::EditNew(draft));
+    assert!(model.policy_alerts().is_empty(), "an answered field says nothing more");
+    assert!(model.problem().is_none(), "and the notice above the form goes: {:?}", model.problem());
+    model.apply(&mut shell, AccountsIntent::Add);
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.refresh(&shell);
+    let id = model.accounts().iter().find(|a| a.name == "Decided pension").map(|a| a.id.clone());
+    let id = id.ok_or("the pension is listed")?;
+    let got = call(shell.session(), households::GET_HOUSEHOLD, json!({ "household": sample::ID }))?;
+    let scenarios = got.pointer("/household/scenarios").and_then(Value::as_array).ok_or("scenarios")?;
+    assert!(!scenarios.is_empty());
+    for scenario in scenarios {
+        let payout = scenario.pointer(&format!("/accounts/{id}/pack/payout"));
+        assert_eq!(payout, Some(&json!("income")), "{:?}", scenario.get("id"));
+    }
+    Ok(())
+}
+
 /// The form asks the policy fields of the kind chosen, and a new kind brings its own, starting unanswered.
 #[test]
 fn changing_the_new_accounts_kind_swaps_its_policy_fields() -> Got<()> {

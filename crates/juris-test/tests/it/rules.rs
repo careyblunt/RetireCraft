@@ -36,12 +36,15 @@ fn sum_of(parts: &retirecraft_core::IncomeParts) -> f64 {
 }
 
 #[test]
-fn there_is_one_kind_for_each_role_and_every_kind_is_namespaced() {
+fn there_is_one_kind_for_each_role_besides_the_pension_with_a_decision_and_every_kind_is_namespaced() {
     let pack = FlatPack::new();
+    let decided = retirecraft_flat::kinds::DECIDED_PENSION;
     for role in [Role::PreTaxPension, Role::TaxFreeWrapper, Role::Taxable, Role::Cash, Role::HealthWrapper, Role::Other]
     {
-        assert_eq!(pack.kinds().iter().filter(|k| k.role == role).count(), 1, "{role:?}");
+        assert_eq!(pack.kinds().iter().filter(|k| k.role == role && k.id != decided).count(), 1, "{role:?}");
     }
+    // The pension with a required decision (#421, #430) is a second pre-tax pension.
+    assert!(pack.kinds().iter().any(|k| k.id == decided && k.role == Role::PreTaxPension));
     assert!(pack.kinds().iter().all(|k| k.id.starts_with("flat.")));
     assert!(pack.regions().is_empty());
 }

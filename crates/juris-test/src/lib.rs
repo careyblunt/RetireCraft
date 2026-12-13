@@ -137,7 +137,12 @@ impl FlatPack {
                 Some(_) => {}
             }
             issues.extend(expect_empty(&a.account.pack, &format!("accounts[{i}].account.pack")));
-            issues.extend(expect_empty(&a.policy.pack, &format!("accounts[{i}].policy.pack")));
+            let policy = format!("accounts[{i}].policy.pack");
+            if a.account.kind == kinds::DECIDED_PENSION {
+                issues.extend(data::decided_policy(&a.policy.pack, &policy));
+            } else {
+                issues.extend(expect_empty(&a.policy.pack, &policy));
+            }
         }
 
         let mut streams = Vec::new();
