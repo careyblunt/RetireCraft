@@ -181,6 +181,7 @@ impl CreateScreen {
                 drawn.intents.extend(fields.intents);
                 drawn.first = fields.first;
                 drawn.focus = fields.focus;
+                drawn.action = drawn.action.or(fields.action);
             }
             buttons(ui, step, &mut drawn);
             drawn
