@@ -367,7 +367,7 @@ fn first_scenario(plan: FirstPlan, pack: &str, people: usize) -> Result<Scenario
     if cited || spreadless {
         a.deterministic_rate = DeterministicRate::Arithmetic;
     }
-    issues.extend(describe::check_cited(pack, &a, SCENARIO_PATH));
+    issues.extend(describe::check_cited(pack, &a, SCENARIO_PATH)?);
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }

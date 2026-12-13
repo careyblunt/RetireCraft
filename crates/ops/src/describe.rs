@@ -136,13 +136,24 @@ fn same(value: Option<f64>, default: f64) -> bool {
 /// The problems with each `Cited` source in `a`, a scenario's assumptions at `base` (such as `scenarios[1]`), in a
 /// household under the pack `household_pack`: each must be that pack's default for the assumption, for the figures
 /// year it names, with the same source id and the same value.
-pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> Vec<Issue> {
+///
+/// # Errors
+/// `pack_refused` when a source cites the household's pack and the build refused that pack (#428).
+pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> Result<Vec<Issue>, OpError> {
     let mut out = Vec::new();
     for assumption in Assumption::all() {
         let AssumptionSource::Cited { pack: cited_pack, source, figures_year } = a.source(assumption) else {
             continue;
         };
-        let found = (cited_pack == household_pack).then(|| pack(household_pack)).flatten();
+        let found = if cited_pack == household_pack {
+            match packs::find(household_pack) {
+                Ok(found) => Some(found),
+                Err(OpError::UnknownPack(_)) => None,
+                Err(other) => return Err(other),
+            }
+        } else {
+            None
+        };
         let matches = found.is_some_and(|p| {
             p.figures().default_assumptions(*figures_year).get(assumption).is_some_and(|d| {
                 d.source.id == source && d.source.figures_year == *figures_year && same(number(a, assumption), d.value)
@@ -161,7 +172,7 @@ pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> 
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// After `set_assumptions` has stamped `a` from `before`: each value that changed to the default (within 1e-12) of the

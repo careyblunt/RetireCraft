@@ -521,6 +521,11 @@ impl Session {
     ) -> Result<(String, Vec<OpWarning>), OpError> {
         let store = self.store()?;
         retirecraft_store::check_id(&household.id)?;
+        // A pack the build has but refused is said as such, even for a household with no scenario to check yet (#428);
+        // one the build lacks is left to the checks that follow, as before.
+        if let Err(refused @ OpError::PackRefused { .. }) = packs::find(&household.jurisdiction.pack) {
+            return Err(refused);
+        }
         let _writer = self.writer();
         let mut taken: std::collections::BTreeSet<String> = store.list()?.into_iter().collect();
         taken.extend(self.lock().open.iter().filter(|(_, o)| o.held || o.dirty()).map(|(id, _)| id.clone()));

@@ -727,11 +727,17 @@ fn scenario_form(
     });
     // The advanced fields after the basic ones, folded away as on every other pack form (§11.3, #428).
     if !advanced.is_empty() {
-        let held = advanced.iter().any(|f| {
-            current(&f.name, output, draft).is_some_and(|v| !v.is_null()) || inputs.alert_of(&f.name).is_some()
-        });
-        // Keyed apart from every field, whose key is its name.
-        let more = advanced_fold(ui, "#", tr("Advanced"), held, inputs, |ui, inputs| {
+        let held = |edits: &[(String, Value)], inputs: &Buffers| {
+            advanced.iter().any(|f| {
+                let edited = edits.iter().rev().find(|(name, _)| *name == f.name).map(|(_, v)| !v.is_null());
+                edited.unwrap_or_else(|| current(&f.name, output, draft).is_some_and(|v| !v.is_null()))
+                    || inputs.alert_of(&f.name).is_some()
+            })
+        };
+        // Keyed by the scenario, so a fold left closed in one is not carried to another, and apart from every field,
+        // whose key is its name.
+        let key = format!("#{}", output.scenario.id);
+        let more = advanced_fold(ui, &key, tr("Advanced"), &held, inputs, |ui, inputs| {
             let mut more = Vec::new();
             for field in &advanced {
                 field_control(

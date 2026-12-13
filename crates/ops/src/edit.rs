@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::cascade::{self, Change, Target};
 use crate::error::OpError;
-use crate::packs::{self, pack};
+use crate::packs;
 use crate::project::RunControl;
 use crate::session::{Figures, Session};
 use crate::warning::OpWarning;
@@ -110,8 +110,16 @@ struct Remove {
 
 /// The pack a household plans under, when this build has it. An unknown pack is not an error here: a household can be
 /// edited without its pack, and `project` reports the pack.
-fn pack_of(h: &Household) -> Option<&'static dyn Jurisdiction> {
-    pack(&h.jurisdiction.pack)
+/// The household's pack: `None` for one this build does not have, whose checks are left to `project` as before.
+///
+/// # Errors
+/// `pack_refused` for a pack the build has but refused (#428).
+fn pack_of(h: &Household) -> Result<Option<&'static dyn Jurisdiction>, OpError> {
+    match packs::find(&h.jurisdiction.pack) {
+        Ok(found) => Ok(Some(found)),
+        Err(OpError::UnknownPack(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
 }
 
 pub(crate) fn add<T>(list: &mut Vec<T>, item: T, id_of: impl Fn(&T) -> &str, what: &str) -> Result<(), OpError> {
@@ -252,7 +260,7 @@ pub fn remove_dependant(session: &Session, args: Value, _: Option<&RunControl>) 
 /// A dependant carries no pack data at 1.0, and a pack rejects any (§5.8, R2).
 fn reject_pack_data(h: &Household, dependant: &Dependant) -> Result<(), OpError> {
     let empty = dependant.pack.0.as_object().is_some_and(|m| m.is_empty());
-    if pack_of(h).is_some() && !empty {
+    if pack_of(h)?.is_some() && !empty {
         return Err(OpError::BadArgs("a dependant has no pack fields at 1.0, so `pack` must be empty".to_owned()));
     }
     Ok(())
@@ -265,7 +273,7 @@ fn check_account(h: &Household, account: &mut Account) -> Result<(), OpError> {
     if !h.people.iter().any(|p| p.id == account.owner) {
         return Err(OpError::BadArgs(format!("the owner {:?} is not a person of this household", account.owner)));
     }
-    if let Some(pack) = pack_of(h) {
+    if let Some(pack) = pack_of(h)? {
         let spec = pack.kinds().iter().find(|k| k.id == account.kind).ok_or_else(|| {
             let known: Vec<&str> = pack.kinds().iter().map(|k| k.id.as_str()).collect();
             OpError::BadArgs(format!(
@@ -321,7 +329,7 @@ fn check_entitlement(h: &Household, entitlement: &Entitlement) -> Result<(), OpE
     if !h.people.iter().any(|p| p.id == entitlement.owner) {
         return Err(OpError::BadArgs(format!("the owner {:?} is not a person of this household", entitlement.owner)));
     }
-    if let Some(pack) = pack_of(h)
+    if let Some(pack) = pack_of(h)?
         && !pack.entitlement_kinds().iter().any(|k| k.id == entitlement.kind)
     {
         let known: Vec<&str> = pack.entitlement_kinds().iter().map(|k| k.id.as_str()).collect();

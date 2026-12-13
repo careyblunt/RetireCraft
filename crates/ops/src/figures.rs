@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use crate::edit::parse;
 use crate::error::OpError;
-use crate::packs::{self, pack};
+use crate::packs;
 use crate::project::RunControl;
 use crate::session::Session;
 use crate::warning::{Words, with_warnings};
@@ -349,13 +349,16 @@ struct CheckArgs {
 }
 
 /// The pack and tax year a figures file's name gives, when it is named as a user's figures file is
-/// (`<pack>-<year>.yaml`, the year in digits with no leading zero) for a pack this build has.
+/// (`<pack>-<year>.yaml`, the year in digits with no leading zero) for a pack this build has, usable or refused: a
+/// refused pack's file is then refused with `pack_refused`, not read as unnamed (#428).
 fn named_by(name: &str) -> Option<(&str, i32)> {
     let (pack_id, year) = name.strip_suffix(".yaml")?.rsplit_once('-')?;
     if year.is_empty() || year.starts_with('0') || !year.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    pack(pack_id)?;
+    if let Err(OpError::UnknownPack(_)) = packs::find(pack_id) {
+        return None;
+    }
     Some((pack_id, year.parse().ok()?))
 }
 

@@ -685,12 +685,15 @@ pub fn pack_form_labelled(
         pack_field(ui, cx, field, buffers, &mut edits);
     }
     if !advanced.is_empty() {
-        let held = advanced.iter().any(|f| {
-            value_of(values, &f.name).is_some_and(|v| !v.is_null())
-                || buffers.alerts.contains_key(&format!("{prefix}/{}", f.name))
-        });
+        let held = |edits: &[(String, Value)], buffers: &Buffers| {
+            advanced.iter().any(|f| {
+                let edited = edits.iter().rev().find(|(name, _)| *name == f.name).map(|(_, v)| !v.is_null());
+                edited.unwrap_or_else(|| value_of(values, &f.name).is_some_and(|v| !v.is_null()))
+                    || buffers.alerts.contains_key(&format!("{prefix}/{}", f.name))
+            })
+        };
         let title = labelled(tr("Advanced").to_owned());
-        let inner = advanced_fold(ui, &fold_key(prefix), &title, held, buffers, |ui, buffers| {
+        let inner = advanced_fold(ui, &fold_key(prefix), &title, &held, buffers, |ui, buffers| {
             let mut inner = Vec::new();
             for field in &advanced {
                 pack_field(ui, cx, field, buffers, &mut inner);
@@ -708,32 +711,40 @@ fn fold_key(prefix: &str) -> String {
     format!("{prefix}/#")
 }
 
+/// Whether one of a fold's fields holds a value or an alert, given the edits made to them.
+pub(crate) type Held<'a> = dyn Fn(&[(String, Value)], &Buffers) -> bool + 'a;
+
 /// A fold headed `title` around a form's advanced fields (docs/07 §11.3, #428), drawn with craft-ui's `Section`, so it is
 /// reached and opened by keyboard and a screen reader hears its name and whether it is open. It starts closed unless
-/// `held`: one of its fields has a value or an alert. It then stays as the user leaves it, except that it opens on its
-/// own, and says so, when a field comes to hold one, so nothing set is hidden. Its state is kept in `buffers` under
-/// `key`. What `body` returns comes back from the real run, or empty while the fold is closed.
-pub(crate) fn advanced_fold<R: Default>(
+/// `held`: one of its fields has a value or an alert, given the edits made to them (none, before they are drawn). It
+/// then stays as the user leaves it, except that it opens on its own, and says so, when a field comes to hold one from
+/// outside the fold, so nothing set is hidden. What is held is taken again after the body, with its edits, so a value
+/// committed in the pass the user closes the fold is not read as one that came later. Its state is kept in `buffers`
+/// under `key`. The edits `body` makes come back from the real run, or none while the fold is closed.
+pub(crate) fn advanced_fold(
     ui: &mut Ui,
     key: &str,
     title: &str,
-    held: bool,
+    held: &Held<'_>,
     buffers: &mut Buffers,
-    mut body: impl FnMut(&mut Ui, &mut Buffers) -> R,
-) -> R {
+    mut body: impl FnMut(&mut Ui, &mut Buffers) -> Vec<(String, Value)>,
+) -> Vec<(String, Value)> {
     let before = buffers.folds.get(key).copied();
-    let opens_itself = before.is_some_and(|f| !f.open && held && !f.held);
-    let mut open = before.map_or(held, |f| f.open || opens_itself);
+    let held_now = held(&[], buffers);
+    let opens_itself = before.is_some_and(|f| !f.open && held_now && !f.held);
+    let mut open = before.map_or(held_now, |f| f.open || opens_itself);
     let shown =
         Section::new(title.to_owned()).id_salt(key).open(Bind::bound(&mut open)).show(ui, |ui, _| body(ui, buffers));
+    let edits = shown.inner.unwrap_or_default();
     if pass::real(ui.ctx()) {
+        let held = held(&edits, buffers);
         buffers.folds.insert(key.to_owned(), Fold { open, held });
         if opens_itself {
             let said = trf("{fold} is open: one of its fields has a value or a problem.", &[("fold", title)]);
             pass::announce(ui.ctx(), || [said]);
         }
     }
-    shown.inner.unwrap_or_default()
+    edits
 }
 
 /// What every field of one pack form shares: the form's prefix, its values, the currency of its money and how its labels

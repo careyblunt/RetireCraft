@@ -4,15 +4,16 @@
 use crate::accounts::{
     Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell, window,
 };
-use crate::overview::expanded;
+use crate::overview::{disclosure, expanded};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Event, Key, Modifiers, accesskit, vec2};
 use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use craft::ui::testing::input::key_press;
 use retirecraft_ops::{Session, call, edit, events, queries};
 use retirecraft_store::Store;
 use retirecraft_ui::screens::common::DatedRow;
@@ -582,6 +583,34 @@ fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one
     let mut fresh = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     fresh.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
     assert_eq!(expanded(&fresh, "Advanced"), Some(true), "a fold holding a value starts open");
+}
+
+/// A screen reader closes the fold in the same frame a value typed into it commits: the fold takes the value as its own
+/// edit, not as one that came from outside it, so it stays closed and says nothing (#436 review).
+#[test]
+fn the_fold_closed_by_a_screen_reader_as_a_value_commits_stays_closed() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let reached = tab_to(&mut window, "Advanced");
+    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(expanded(&window, "Advanced"), Some(true), "Enter opens it");
+    let label = "Lump sum allowance used";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches it: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("1500").idle(1);
+    let header = disclosure(&window, "Advanced").expect("the fold's disclosure");
+    let close = Event::AccessKitActionRequest(accesskit::ActionRequest {
+        action: accesskit::Action::Click,
+        target_tree: accesskit::TreeId::ROOT,
+        target_node: accesskit::NodeId(header.node.raw()),
+        data: None,
+    });
+    let said = said_after(&mut window, 6, |w| {
+        w.frame(vec![key_press(Key::Enter, Modifiers::NONE), close]);
+    });
+    assert!(shell.borrow().model.unsaved(), "the value committed in that frame");
+    assert_eq!(expanded(&window, "Advanced"), Some(false), "the fold stays closed");
+    assert!(!said.iter().any(|s| s.starts_with("Advanced")), "and says nothing of opening: {said:?}");
 }
 
 /// The shell over the England sample with half of a pension's pot used to buy an annuity, added through the screen's

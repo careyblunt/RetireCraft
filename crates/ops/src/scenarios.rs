@@ -174,7 +174,7 @@ pub fn create_scenario(session: &Session, args: Value, _: Option<&RunControl>) -
             &h.jurisdiction.pack,
             &scenario.assumptions,
             &format!("scenarios[{}]", h.scenarios.len()),
-        );
+        )?;
         if !found.is_empty() {
             return Err(OpError::Invalid(found));
         }
