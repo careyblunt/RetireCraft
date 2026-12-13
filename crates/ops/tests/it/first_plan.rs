@@ -297,6 +297,13 @@ fn the_published_share_sent_over_an_equal_share_of_ones_own_is_cited() {
     let a = h["scenarios"][0]["assumptions"].clone();
     assert_eq!(a["sources"]["survivor_expense_factor"], json!("Entered"), "given on Create: the user's own");
     let scenario = h["scenarios"][0]["id"].clone();
+    // Sent unchanged, it stays the user's own; sent with the pack's citation asked for, it is cited.
+    call(&session, "set_assumptions", json!({"household": id, "scenario": scenario, "assumptions": a})).unwrap();
+    let kept =
+        &call(&session, "get_household", json!({"household": id})).unwrap()["household"]["scenarios"][0]["assumptions"];
+    assert_eq!(kept["sources"]["survivor_expense_factor"], json!("Entered"));
+    let mut a = a;
+    a["sources"]["survivor_expense_factor"] = cite("S170");
     call(&session, "set_assumptions", json!({"household": id, "scenario": scenario, "assumptions": a})).unwrap();
     let after =
         &call(&session, "get_household", json!({"household": id})).unwrap()["household"]["scenarios"][0]["assumptions"];

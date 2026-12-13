@@ -390,7 +390,7 @@ pub const OPERATIONS: &[Op] = &[
     },
     Op {
         name: scenarios::SET_ASSUMPTIONS,
-        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, the correlation and the survivor expense factor may be null, meaning not entered; a key left out, at any level (`inflation`, `correlation`, `survivor_expense_factor`, or a tier under `returns` or `volatility`), is read as null. Each records its source: a value that changes becomes `Entered`, one that changes to the pack's cited default, or is that default already but recorded `Entered`, takes back its `Cited` source, and any other that does not change keeps its source. Can be undone.",
+        description: "Replace a scenario's assumptions (inflation, returns, volatility and the rest). Inflation, each tier's return and volatility, the correlation and the survivor expense factor may be null, meaning not entered; a key left out, at any level (`inflation`, `correlation`, `survivor_expense_factor`, or a tier under `returns` or `volatility`), is read as null. Each records its source: a value that changes becomes `Entered`, one that changes to the pack's cited default takes back its `Cited` source, and one that does not change keeps its source, except that a value at the pack's default recorded `Entered` takes back the `Cited` source when `sources` gives it a `Cited` one. Can be undone.",
         schema: scenarios::set_assumptions_schema,
         run: scenarios::set_assumptions,
     },

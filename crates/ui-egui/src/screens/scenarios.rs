@@ -866,13 +866,20 @@ impl ScenariosModel {
     /// the pack's default typed back is recorded as cited again (§11.8), also over an equal value of the user's own.
     fn set_survivor(&mut self, shell: &mut ShellModel, share: Option<f64>) {
         let Some(scenario) = self.current().cloned() else { return };
-        let default = self.plan_assumptions().first().and_then(|a| a.default.as_ref().map(|d| d.value));
-        let recites = share.zip(default).is_some_and(|(v, d)| (v - d).abs() <= 1e-12)
-            && !matches!(scenario.assumptions.sources.survivor_expense_factor, super::data::Source::Cited { .. });
-        if scenario.assumptions.survivor_expense_factor == share && !recites {
+        let default = self.plan_assumptions().first().and_then(|a| a.default.clone());
+        let pack = self.reading.as_ref().map(|r| r.household.jurisdiction.pack.clone()).unwrap_or_default();
+        // The published figure typed over an equal figure of the user's own asks for its citation (§9.2).
+        let cite = default.filter(|d| share.is_some_and(|v| (v - d.value).abs() <= 1e-12)).filter(|_| {
+            !matches!(scenario.assumptions.sources.survivor_expense_factor, super::data::Source::Cited { .. })
+        });
+        if scenario.assumptions.survivor_expense_factor == share && cite.is_none() {
             return;
         }
-        let assumptions = Assumptions { survivor_expense_factor: share, ..scenario.assumptions.clone() };
+        let mut assumptions = Assumptions { survivor_expense_factor: share, ..scenario.assumptions.clone() };
+        if let Some(d) = cite {
+            assumptions.sources.survivor_expense_factor =
+                super::data::Source::Cited { pack, source: d.source.id, figures_year: d.source.figures_year };
+        }
         let household = self.household();
         let request = SetAssumptions { household: &household, scenario: &scenario.id, assumptions: &assumptions };
         let done = match share {
