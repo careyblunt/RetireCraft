@@ -121,7 +121,8 @@ fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_
     assert!(focused_name(&window).starts_with("Step 4 of 4"), "{}", focused_name(&window));
     type_into(&mut window, "Retirement month, Alex", "2035-02");
     type_into(&mut window, "Retirement month, Sam", "2037-06");
-    type_into(&mut window, "Spending that continues after the first death", "60");
+    // The form asks no survivor share (#431).
+    assert!(!has_control(&window, "Spending that continues after the first death"), "no survivor share is asked");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     press(&mut window, "Create the household");
     window.idle(4);
@@ -149,7 +150,10 @@ fn a_uk_couple_with_a_dependant_is_created_by_keyboard_lands_on_income_projects_
     let alex = file["people"][0]["id"].as_str().ok_or("an id")?;
     assert_eq!(plan["people"][alex]["retirement"], json!({ "year": 2035, "month": 2 }));
     assert_eq!(plan["people"][alex]["life_expectancy_age"].as_u64(), Some(life_default(1970)?), "the default age");
-    assert_eq!(plan["assumptions"]["survivor_expense_factor"].as_f64(), Some(0.6));
+    // A couple's plan starts at the UK pack's cited share, 0.67 from DWP's HBAI scale (uk.md §21.7) [S170], recorded
+    // as cited.
+    assert_eq!(plan["assumptions"]["survivor_expense_factor"].as_f64(), Some(0.67));
+    assert_eq!(plan["assumptions"]["sources"]["survivor_expense_factor"]["Cited"]["source"], "S170");
     // The cited defaults were left as they were: each goes with its source.
     assert!(plan["assumptions"]["sources"]["inflation"].get("Cited").is_some(), "{}", plan["assumptions"]);
 
@@ -214,7 +218,6 @@ fn uk_couple(model: &ShellModel) -> CreateForm {
         CreateIntent::SetRelationship(0, Relationship::Child),
         CreateIntent::SetRetirement(0, Month { year: 2035, month: 2 }),
         CreateIntent::SetRetirement(1, Month { year: 2037, month: 6 }),
-        CreateIntent::SetSurvivor(Some(0.6)),
     ] {
         form.apply(session, intent);
     }
@@ -265,7 +268,6 @@ fn the_form_and_the_operation_make_the_same_file() -> Got<()> {
                 "alex": { "retirement": { "year": 2035, "month": 2 }, "life_expectancy_age": age(0) },
                 "sam": { "retirement": { "year": 2037, "month": 6 }, "life_expectancy_age": age(1) },
             },
-            "survivor_expense_factor": 0.6,
             "assumptions": {
                 "inflation": value(defaults.get("inflation")),
                 "returns": tiers(&value, "returns"),
@@ -427,14 +429,6 @@ fn removing_the_first_person_or_dependant_shows_the_next_ones_values_in_its_fiel
     assert_eq!(retires, sams_retirement, "Sam's retirement, not Alex's");
     let age = field_value(&window, "Life expectancy, Sam").unwrap_or_default();
     assert!(age.contains(&life_default(1972)?.to_string()), "Sam's default age: {age}");
-    // The couple's survivor share went with the second person; a person added again has to be asked for it afresh.
-    press(&mut window, "Back: Dependants");
-    press(&mut window, "Back: People");
-    press(&mut window, "Add a second person");
-    press(&mut window, "Next: Dependants");
-    press(&mut window, "Next: The first plan");
-    let share = field_value(&window, "Spending that continues after the first death").unwrap_or_default();
-    assert!(!share.contains("60"), "the share the form no longer holds is not shown: {share}");
     Ok(())
 }
 
@@ -467,7 +461,7 @@ fn a_refusal_on_two_steps_goes_to_the_earlier_and_names_each_step_once() -> Got<
             CreateIntent::SetName(String::new()),
             CreateIntent::SetRegion(None),
             CreateIntent::SetPersonName(1, String::new()),
-            CreateIntent::SetSurvivor(None),
+            CreateIntent::SetPlanName(String::new()),
         ] {
             form.apply(model.session(), intent);
         }
@@ -491,7 +485,7 @@ fn a_refusal_on_the_people_and_the_plan_goes_to_the_people() -> Got<()> {
     let (_dir, mut model) = empty_folder()?;
     let mut form = uk_couple(&model);
     form.apply(model.session(), CreateIntent::SetPersonName(1, String::new()));
-    form.apply(model.session(), CreateIntent::SetSurvivor(None));
+    form.apply(model.session(), CreateIntent::SetPlanName(String::new()));
     form.apply(model.session(), CreateIntent::Show(Step::Plan));
     assert!(!form.create(&mut model), "refused");
     assert_eq!(form.step(), Step::People, "the earlier of the two steps with problems");

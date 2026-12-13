@@ -11,6 +11,9 @@ pub const DEFAULT_RATE: f64 = 0.2;
 /// The property fact: the share of a gain the pack does not tax (#104).
 pub const GAIN_EXEMPT_SHARE: &str = "gain_exempt_share";
 
+/// The policy field of the pension with a required decision (`kinds::DECIDED_PENSION`).
+pub const PAYOUT: &str = "payout";
+
 /// The kind of entitlement the pack offers.
 pub const FIXED_AMOUNT_KIND: &str = "flat.fixed_amount";
 
@@ -216,6 +219,21 @@ impl ClaimData {
         });
         finish(age.map(|claim_age| Self { claim_age }), issues)
     }
+}
+
+/// Checks the scenario policy of the pension with a required decision, found at `path`: `payout` must be `lump_sums`
+/// or `income`.
+pub fn decided_policy(data: &PackData, path: &str) -> Vec<Issue> {
+    let mut issues = Vec::new();
+    if let Some(map) = object(&data.0, path, &[PAYOUT], &mut issues) {
+        let at = child(path, PAYOUT);
+        match map.get(PAYOUT).map(Value::as_str) {
+            None => issues.push(issue("missing_field", &at, format!("Missing field `{PAYOUT}`"))),
+            Some(Some("lump_sums" | "income")) => {}
+            Some(_) => issues.push(issue("wrong_type", &at, format!("`{PAYOUT}` must be `lump_sums` or `income`"))),
+        }
+    }
+    issues
 }
 
 /// Reports every field of data that must be empty, such as a person's or an account's facts: the

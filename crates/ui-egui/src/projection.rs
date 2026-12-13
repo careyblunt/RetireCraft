@@ -16,7 +16,9 @@ use crate::overview::{self, Facts, OverviewModel};
 use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
-use crate::screens::fields::{Buffers, Number, NumberInput, Typed, advanced_fold, holds, number_field_at, settled_by};
+use crate::screens::fields::{
+    Buffers, Holds, Number, NumberInput, Typed, advanced_fold, holds, number_field_at, settled_by,
+};
 use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
 use crate::shell::errors::not_entered_text;
@@ -728,11 +730,12 @@ fn scenario_form(
     // The advanced fields after the basic ones, folded away as on every other pack form (§11.3, #428).
     if !advanced.is_empty() {
         let held = |edits: &[(String, Value)], inputs: &Buffers| {
-            advanced.iter().any(|f| {
+            let alerted = advanced.iter().any(|f| inputs.alert_of(&f.name).is_some());
+            let valued = advanced.iter().any(|f| {
                 let edited = edits.iter().rev().find(|(name, _)| *name == f.name).map(|(_, v)| !v.is_null());
                 edited.unwrap_or_else(|| current(&f.name, output, draft).is_some_and(|v| !v.is_null()))
-                    || inputs.alert_of(&f.name).is_some()
-            })
+            });
+            Holds { any: valued || alerted, alerted }
         };
         // Keyed by the scenario, so a fold left closed in one is not carried to another, and apart from every field,
         // whose key is its name.

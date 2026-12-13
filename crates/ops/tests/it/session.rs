@@ -655,3 +655,23 @@ fn the_flat_pack_lists_no_person_facts_so_a_person_round_trips_without_any_and_o
     );
     assert_eq!(household(&session), before);
 }
+
+/// `add_account` gives every scenario the policy it is passed, and without it a pack that needs a policy field refuses
+/// the add, naming the field (#421). The test pack's pension with a decision has one; no country pack does since #430.
+#[test]
+fn adding_an_account_whose_kind_needs_a_policy_field_is_refused_without_it_and_given_it_in_every_scenario() {
+    let session = session();
+    let mut account = new_account("decided");
+    account["kind"] = json!("flat.decided_pension");
+    account["role"] = json!("PreTaxPension");
+    let without = json!({"household": sample::ID, "account": account.clone()});
+    let error = call(&session, "add_account", without).unwrap_err().to_string();
+    assert!(error.contains("payout"), "{error}");
+    let policy = json!({"contributions": [], "one_time": [], "employer": null, "pack": {"payout": "income"}});
+    call(&session, "add_account", json!({"household": sample::ID, "account": account, "policy": policy})).unwrap();
+    let held = household(&session);
+    assert!(!held.scenarios.is_empty());
+    for scenario in &held.scenarios {
+        assert_eq!(scenario.accounts.get("decided").map(|p| &p.pack.0), Some(&policy["pack"]), "{}", scenario.id);
+    }
+}

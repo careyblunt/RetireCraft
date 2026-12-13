@@ -92,7 +92,7 @@ pub fn plan(scenario: Value, people: &[&str]) -> Plan {
             correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
-            survivor_expense_factor: 1.0,
+            survivor_expense_factor: Some(1.0),
             sources: AssumptionSources::entered(),
         },
         drawdown: Default::default(),

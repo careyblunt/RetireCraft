@@ -163,11 +163,12 @@ fn adding_uk_entitlements_with_a_policy_gives_every_scenario_that_policy() {
 fn adding_a_uk_entitlement_without_a_policy_is_refused_naming_the_missing_field() {
     let session = england();
     let [sp, db] = new_entitlements();
-    for (entitlement, field) in [(sp, "uprating"), (db, "lump_sum")] {
-        let args = json!({"household": sample::UK_ENGLAND_COUPLE, "entitlement": entitlement});
-        let error = call(&session, "add_entitlement", args).unwrap_err().to_string();
-        assert!(error.contains(field), "{error}");
-    }
+    let args = json!({"household": sample::UK_ENGLAND_COUPLE, "entitlement": db});
+    let error = call(&session, "add_entitlement", args).unwrap_err().to_string();
+    assert!(error.contains("lump_sum"), "{error}");
+    // uk.md §23.3: the State Pension's uprating is optional, with a stated default, so it needs no policy (#430).
+    let args = json!({"household": sample::UK_ENGLAND_COUPLE, "entitlement": sp});
+    call(&session, "add_entitlement", args).unwrap_or_else(|e| panic!("{e}"));
 }
 
 #[test]
@@ -186,15 +187,16 @@ fn new_workplace_pension() -> serde_json::Value {
            "pack": {"relief": "relief_at_source"}})
 }
 
-/// `add_account` gives every scenario the policy it is passed, so a kind with a required policy field can be added
-/// (#421); without it the pack refuses the add, naming the field, as before.
+/// `add_account` gives every scenario the policy it is passed (#421). A workplace pension's access method is optional
+/// since #430, with a stated default (uk.md §23.2), so the pension can be added without one too.
 #[test]
-fn adding_a_workplace_pension_needs_its_access_method_in_the_policy() {
+fn adding_a_workplace_pension_gives_every_scenario_its_policy_and_needs_none() {
     let session = england();
     let id = sample::UK_ENGLAND_COUPLE;
-    let without = json!({"household": id, "account": new_workplace_pension()});
-    let error = call(&session, "add_account", without).unwrap_err().to_string();
-    assert!(error.contains("access_method"), "{error}");
+    let mut bare = new_workplace_pension();
+    bare["id"] = json!("wp-bare");
+    let without = json!({"household": id, "account": bare});
+    call(&session, "add_account", without).unwrap_or_else(|e| panic!("{e}"));
     let policy = json!({"contributions": [], "one_time": [], "employer": null, "pack": {"access_method": "ufpls"}});
     let with = json!({"household": id, "account": new_workplace_pension(), "policy": policy});
     call(&session, "add_account", with).unwrap_or_else(|e| panic!("{e}"));

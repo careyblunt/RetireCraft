@@ -274,6 +274,7 @@ mod resolved {
     use retirecraft_core::model::account::Role;
     use retirecraft_core::model::policy::Escalation;
     use retirecraft_core::model::price_level::PriceLevel;
+    use retirecraft_core::model::stream::GrowthRule;
     use retirecraft_core::{Character, Jurisdiction, YearMonth};
     use retirecraft_juris_uk::UkPack;
     use serde_json::json;
@@ -337,7 +338,10 @@ mod resolved {
         let p = with_state_pension(born_july_1961(), facts, json!({ "claim": ym(2029, 7), "uprating": "prices" }));
         let out = output(&p).unwrap();
         let (base, protected) = (stream(&out, "sp").unwrap(), stream(&out, "sp.protected").unwrap());
-        assert_eq!(base.growth, protected.growth);
+        // Both rise with prices. The full rate's is floored at zero (uk.md §23.3), which the plan's
+        // 2% a year never reaches, so here the two rise alike.
+        assert_eq!(base.growth, GrowthRule::Inflation { floor: Some(0.0), cap: None });
+        assert_eq!(protected.growth, GrowthRule::Inflation { floor: None, cap: None });
         let increment = stream(&out, "sp.deferral").unwrap();
         close(increment.annual_amount, 52.0 / 900.0 * (base.annual_amount + protected.annual_amount) * at_claim);
     }

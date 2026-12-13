@@ -13,7 +13,7 @@ use retirecraft_core::{
 use retirecraft_juris_uk::entitlements::{bridging_limit, commutation_maximum};
 use serde_json::{Value, json};
 
-use crate::fixture::{date, entitlement, person, plan, prepared, project};
+use crate::fixture::{date, entitlement, person, plan, prepared, project, project_at};
 
 fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-6, "{actual} is not {expected}");
@@ -259,4 +259,58 @@ fn a_start_away_from_the_normal_pension_age_says_the_scheme_s_factor_is_not_appl
     let out = output(&p).unwrap();
     assert!(out.warnings.iter().any(|w| w.code == "uk.db_retirement_factor_not_applied"));
     close(stream(&out, "db").unwrap().annual_amount, 10_000.0);
+}
+
+/// What the deferred DB pension of [`with_db`], £10,000 a year with neither growth entered unless
+/// `growth` says, pays in 2031/32 and 2032/33 at `inflation` a year, with the run's warnings.
+fn deferred_at(growth: Value, inflation: f64) -> Result<(f64, f64, Vec<&'static str>), Vec<retirecraft_core::Issue>> {
+    let mut facts = json!({ "annual_pension": 10_000.0, "normal_pension_age": 65 });
+    if let (Some(facts), Some(growth)) = (facts.as_object_mut(), growth.as_object()) {
+        facts.extend(growth.clone());
+    }
+    let run = project_at(&with_db(facts, json!({ "lump_sum": "none" }), json!({})), inflation)?;
+    let paid = |year: i32| {
+        run.periods
+            .iter()
+            .find(|p| p.tax_year == year)
+            .and_then(|p| p.income_by_stream.get("db"))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    Ok((paid(2031), paid(2032), run.warnings.iter().map(|w| w.code).collect()))
+}
+
+#[test]
+fn revaluation_and_indexation_not_entered_rise_with_inflation_and_the_run_says_so() {
+    // uk.md §23.4, decided by the lead: not entered, both "with inflation". £10,000 in today's
+    // money, revalued at the plan's 2% for the five years to April 2031: 10,000 × 1.02^5 =
+    // £11,040.81; then indexed in payment at 2%, so 2032/33 pays 11,040.81 × 1.02 = £11,261.62.
+    let (first, second, codes) = deferred_at(json!({}), 0.02).unwrap();
+    close(first, 10_000.0 * 1.02_f64.powi(5));
+    close(second, 10_000.0 * 1.02_f64.powi(6));
+    assert!(codes.contains(&"uk.revaluation_not_entered"), "{codes:?}");
+    assert!(codes.contains(&"uk.indexation_not_entered"), "{codes:?}");
+    // Entered, there is nothing to say.
+    let (_, _, codes) = deferred_at(json!({ "revaluation": "prices", "indexation": "none" }), 0.02).unwrap();
+    assert!(!codes.iter().any(|c| c.ends_with("ation_not_entered")), "{codes:?}");
+    // §23.4: a pension already in payment is not revalued, so only its indexation is assumed.
+    let mut p = plan(Some("eng"), vec![person("a", date(1955, 4, 10))]);
+    let facts = json!({ "annual_pension": 10_000.0, "normal_pension_age": 65 });
+    p.entitlements.push(entitlement("db", "a", "uk.defined_benefit", facts, json!({ "lump_sum": "none" })));
+    let codes: Vec<&str> = output(&p).unwrap().warnings.iter().map(|w| w.code).collect();
+    assert!(!codes.contains(&"uk.revaluation_not_entered"), "{codes:?}");
+    assert!(codes.contains(&"uk.indexation_not_entered"), "{codes:?}");
+}
+
+#[test]
+fn with_prices_falling_a_db_pension_is_neither_revalued_nor_indexed_down() {
+    // uk.md §23.4: the pack floors revaluation and indexation with inflation at zero, consistent
+    // with Sch 3 [S166] and s.51 [S89], which give only increases. At −2% a year the £10,000 is
+    // still £10,000 at its start in April 2031, not 10,000 × 0.98^5 = £9,039.21, and 2032/33 pays
+    // £10,000 again, not £9,800. Entered as "with inflation" or not entered.
+    for growth in [json!({}), json!({ "revaluation": "prices", "indexation": "prices" })] {
+        let (first, second, _) = deferred_at(growth.clone(), -0.02).unwrap();
+        close(first, 10_000.0);
+        close(second, 10_000.0);
+    }
 }

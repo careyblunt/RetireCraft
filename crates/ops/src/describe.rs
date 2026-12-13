@@ -12,7 +12,8 @@
 //!
 //! **Back to the cited default.** In `set_assumptions`, a value that changes to the pack's default (within 1e-12) for the
 //! defaults' figures year takes back the pack's `Cited` source, so typing the default in again is not recorded as the
-//! user's own figure. A value that does not change keeps its source, as before.
+//! user's own figure; so does a value that was the default already, recorded `Entered`, when the call's `sources` give
+//! it a `Cited` one (#431). Any other value that does not change keeps its source, as before.
 
 use retirecraft_core::model::assumptions::{Assumption, AssumptionSource, Assumptions, Correlation, Tier};
 use retirecraft_core::{CitedDefault, DefaultAssumptions, DefaultSource, Issue, Jurisdiction};
@@ -77,6 +78,9 @@ pub fn describe_pack(_: &Session, args: Value, _: Option<&RunControl>) -> Result
     if let Some(x) = &d.correlation {
         defaults.insert("correlation".to_owned(), cited_json(x));
     }
+    if let Some(x) = &d.survivor_expense_factor {
+        defaults.insert("survivor_expense_factor".to_owned(), cited_json(x));
+    }
     // A cited return is the rate the source describes, so the deterministic line grows at it as entered (§7.5, §11.8).
     if Tier::ALL.iter().any(|t| d.returns.get(*t).is_some()) {
         defaults.insert("deterministic_rate".to_owned(), json!("Arithmetic"));
@@ -114,7 +118,8 @@ pub fn describe_pack_schema() -> Value {
     })
 }
 
-/// The value `assumption` has in `a`, when it is one number: a rate, or a correlation that is one value for every pair.
+/// The value `assumption` has in `a`, when it is one number: a rate, a correlation that is one value for every pair, or
+/// the survivor expense factor.
 fn number(a: &Assumptions, assumption: Assumption) -> Option<f64> {
     match assumption {
         Assumption::Inflation => a.inflation,
@@ -124,6 +129,7 @@ fn number(a: &Assumptions, assumption: Assumption) -> Option<f64> {
             Some(Correlation::Uniform(v)) => Some(*v),
             Some(Correlation::Matrix(_)) | None => None,
         },
+        Assumption::SurvivorExpenseFactor => a.survivor_expense_factor,
     }
 }
 
@@ -175,9 +181,26 @@ pub(crate) fn check_cited(household_pack: &str, a: &Assumptions, base: &str) -> 
     Ok(out)
 }
 
-/// After `set_assumptions` has stamped `a` from `before`: each value that changed to the default (within 1e-12) of the
-/// household's pack, for the defaults' figures year, takes back the pack's `Cited` source.
-pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumptions) {
+/// The pack `household_pack`'s cited survivor expense factor for the defaults' figures year, with its `Cited` source:
+/// what a couple's plan starts with when the caller gives none (#431). `None` when the pack has none, or the build does
+/// not have the pack.
+pub(crate) fn cited_survivor(household_pack: &str) -> Option<(f64, AssumptionSource)> {
+    let found = pack(household_pack)?;
+    let d = found.figures().default_assumptions(defaults_year(found)?).survivor_expense_factor?;
+    let source = AssumptionSource::Cited {
+        pack: found.id().to_owned(),
+        source: d.source.id.to_owned(),
+        figures_year: d.source.figures_year,
+    };
+    Some((d.value, source))
+}
+
+/// After `set_assumptions` has stamped `a` from `before`: each value that is the default (within 1e-12) of the
+/// household's pack, for the defaults' figures year, takes back the pack's `Cited` source when it changed to it, or when
+/// it was the default already, recorded as the user's own (`Entered`), and the call's `sent` sources ask for a `Cited`
+/// one for it: so typing the published figure over an equal value of one's own cites it (#431). Any other unchanged
+/// value keeps its source, the user's own figure at the default included.
+pub(crate) fn recite(household_pack: &str, before: &Assumptions, sent: &Assumptions, a: &mut Assumptions) {
     let Some(found) = pack(household_pack) else { return };
     let Some(year) = defaults_year(found) else { return };
     let defaults = found.figures().default_assumptions(year);
@@ -185,12 +208,16 @@ pub(crate) fn recite(household_pack: &str, before: &Assumptions, a: &mut Assumpt
     for assumption in Assumption::all() {
         let Some(d) = defaults.get(assumption) else { continue };
         let now = number(a, assumption);
-        if now != number(before, assumption) && same(now, d.value) {
+        let changed = now != number(before, assumption);
+        let own = matches!(before.source(assumption), AssumptionSource::Entered)
+            && matches!(sent.source(assumption), AssumptionSource::Cited { .. });
+        if (changed || own) && same(now, d.value) {
             let slot = match assumption {
                 Assumption::Inflation => &mut sources.inflation,
                 Assumption::Return(t) => sources.returns.get_mut(t),
                 Assumption::Volatility(t) => sources.volatility.get_mut(t),
                 Assumption::Correlation => &mut sources.correlation,
+                Assumption::SurvivorExpenseFactor => &mut sources.survivor_expense_factor,
             };
             *slot = AssumptionSource::Cited {
                 pack: found.id().to_owned(),

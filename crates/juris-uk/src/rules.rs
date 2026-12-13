@@ -26,7 +26,7 @@ use crate::entitlements::DB_LUMP_SUM;
 use crate::income_tax::room_to;
 use crate::income_tax::{self, Marriage, MarriageOutcome, PersonIncome, YearFigures};
 use crate::isas::{Lifetime, subscribe};
-use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, GIA, ISA, LIFETIME_ISA, SCOTLAND, SIPP};
+use crate::kinds::{BENEFICIARY_DRAWDOWN, CASH, DC_WORKPLACE, GIA, ISA, LIFETIME_ISA, RELIEF, SCOTLAND, SIPP};
 use crate::milestones::{FISCAL, lisa_open_for_period, pension_open, pension_open_for_period};
 use crate::pensions::{
     Allowances, AnnualAllowance, Method, PriceFall, buy_annuity, relief_before_75, share_after, share_before,
@@ -244,11 +244,12 @@ fn issue(code: &str, message: &str) -> Issue {
 }
 
 /// Whether a relief-at-source scheme takes this account's contributions (uk.md §5.1): a SIPP always,
-/// a workplace pension when its relief field says so.
+/// a workplace pension unless its relief field says net pay. Not entered, the plan assumes relief
+/// at source, the stated default (§23.1), and the run says so.
 fn relief_at_source(acct: &AccountView) -> bool {
     match acct.kind.as_str() {
         SIPP => true,
-        DC_WORKPLACE => acct.pack.0.get("relief").and_then(Value::as_str) == Some("relief_at_source"),
+        DC_WORKPLACE => acct.pack.0.get(RELIEF).and_then(Value::as_str) != Some("net_pay"),
         _ => false,
     }
 }

@@ -127,18 +127,24 @@ pub fn person_fields() -> FieldSet {
     }
 }
 
+/// `relief` on a workplace pension: how its contributions get tax relief (uk.md §5.1).
+pub const RELIEF: &str = "relief";
+
 /// The relief method on a workplace pension (uk.md §5.1: a fact of the scheme, entered per account).
+/// Optional and advanced: not entered, the plan assumes relief at source and says so (§23.1).
 fn relief_field() -> FieldSpec {
     FieldSpec {
+        advanced: true,
         help_key: Some(
             "Your scheme decides this. With relief at source you pay in after tax and the scheme claims basic-rate \
-             relief; with net pay your employer takes the contribution before tax.",
+             relief; with net pay your employer takes the contribution before tax. If you don't say, the plan \
+             assumes relief at source.",
         ),
         ..field(
-            "relief",
+            RELIEF,
             "How tax relief is given",
             choice(&[("relief_at_source", "Relief at source"), ("net_pay", "Net pay")]),
-            true,
+            false,
         )
     }
 }
@@ -178,18 +184,24 @@ fn interest_yield_field() -> FieldSpec {
     }
 }
 
+/// `access_method` on a workplace pension or SIPP: how money comes out of it (uk.md §3.5).
+pub const ACCESS_METHOD: &str = "access_method";
+
 /// How money comes out of a defined contribution pension (uk.md §3.5): a scenario decision.
+/// Optional and advanced: not entered, the plan assumes flexi-access drawdown and says so (§23.2).
 fn access_method_field() -> FieldSpec {
     FieldSpec {
+        advanced: true,
         help_key: Some(
             "With drawdown, tax-free cash comes first and later withdrawals are taxed. With an uncrystallised funds \
-             pension lump sum, a quarter of each withdrawal is tax-free.",
+             pension lump sum, a quarter of each withdrawal is tax-free. If you don't say, the plan assumes \
+             drawdown.",
         ),
         ..field(
-            "access_method",
+            ACCESS_METHOD,
             "How money is taken out",
             choice(&[("drawdown", "Flexi-access drawdown"), ("ufpls", "Uncrystallised funds pension lump sums")]),
-            true,
+            false,
         )
     }
 }
@@ -272,15 +284,21 @@ pub fn kind_specs() -> Vec<KindSpec> {
     ]
 }
 
-/// How a stream is uprated, with a fixed rate when chosen (uk.md §11.4, §12.2, §12.3).
+/// How a stream is uprated, with a fixed rate when chosen (uk.md §11.4, §12.2, §12.3). Optional and
+/// advanced: not entered, it rises with inflation and the run says so (§23.3, §23.4). The stored
+/// code for "with inflation" stays `prices`, so files saved before #430 still load.
 fn growth_fields(name: &'static str, label_key: &'static str, rate_name: &'static str) -> [FieldSpec; 2] {
     [
-        field(
-            name,
-            label_key,
-            choice(&[("prices", "With prices (CPI)"), ("fixed", "A fixed rate"), ("none", "Not at all")]),
-            true,
-        ),
+        FieldSpec {
+            advanced: true,
+            help_key: Some("If you don't say, the plan assumes it rises with inflation."),
+            ..field(
+                name,
+                label_key,
+                choice(&[("prices", "With inflation"), ("fixed", "A fixed rate"), ("none", "Not at all")]),
+                false,
+            )
+        },
         FieldSpec { shown_when: when(name, "fixed"), ..field(rate_name, "Yearly rate", rate(), true) },
     ]
 }

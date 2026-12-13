@@ -315,8 +315,9 @@ fn plan_issue(code: &str, path: &str, message: &str) -> Issue {
 
 /// The first plan as a scenario of a household of `people` people under the pack `pack`, with everything the form does
 /// not ask for empty or at the core's default (§11.8): no streams or events, drawdown `Proportional`, no spending
-/// rule, the display defaults. Refused with the plan's own problems: a survivor factor missing for a couple or given
-/// for one person, and a `Cited` source that is not the pack's own default.
+/// rule, the display defaults. A couple's survivor factor left out is the pack's cited default, recorded `Cited`, or
+/// not entered when the pack has none (#431). Refused with the plan's own problems: a survivor factor given for one
+/// person, and a `Cited` source that is not the pack's own default.
 fn first_scenario(plan: FirstPlan, pack: &str, people: usize) -> Result<Scenario, OpError> {
     let FirstPlan { name, people: policies, survivor_expense_factor, pack: decisions, assumptions } = plan;
     let mut issues = Vec::new();
@@ -324,26 +325,23 @@ fn first_scenario(plan: FirstPlan, pack: &str, people: usize) -> Result<Scenario
     if name.is_empty() {
         issues.push(plan_issue("missing_field", "scenario.name", "The plan's name can't be empty."));
     }
-    let survivor = match (people, survivor_expense_factor) {
-        (2, Some(f)) => f,
-        (2, None) => {
-            issues.push(plan_issue(
-                "missing_field",
-                SURVIVOR_PATH,
-                "A couple's plan needs the share of spending that continues after the first death.",
-            ));
-            1.0
-        }
+    // The survivor factor, and its source where the call's `sources` does not give it.
+    let (survivor, survivor_source) = match (people, survivor_expense_factor) {
+        (2, Some(f)) => (Some(f), None),
+        (2, None) => match describe::cited_survivor(pack) {
+            Some((value, source)) => (Some(value), Some(source)),
+            None => (None, Some(AssumptionSource::NotEntered)),
+        },
         (_, Some(_)) => {
             issues.push(plan_issue(
                 "field_not_applicable",
                 SURVIVOR_PATH,
                 "The share of spending after the first death applies to a couple only; leave it out for one person.",
             ));
-            1.0
+            (Some(1.0), Some(AssumptionSource::Entered))
         }
         // One person: all spending continues, a value the projection never uses (§11.8).
-        (_, None) => 1.0,
+        (_, None) => (Some(1.0), Some(AssumptionSource::Entered)),
     };
     let FirstAssumptions { inflation, returns, volatility, correlation, sources } = assumptions;
     let mut a = Assumptions {
@@ -359,6 +357,9 @@ fn first_scenario(plan: FirstPlan, pack: &str, people: usize) -> Result<Scenario
         sources: AssumptionSources::entered(),
     };
     a.sources = sources.unwrap_or_else(|| a.sources_from_values());
+    if let Some(source) = survivor_source {
+        a.sources.survivor_expense_factor = source;
+    }
     // The deterministic line grows at the rate as entered (§11.8, §7.5) when a return is cited, as `describe_pack`'s
     // `deterministic_rate` says, or when a tier with a return has no volatility, since `Median` can't be worked out
     // without one and the single projection would be refused.
@@ -743,7 +744,7 @@ fn first_plan_schema() -> Value {
         "properties": {
             "name": {"type": "string", "description": "The plan's name; its id is made from it."},
             "people": {"type": "object", "description": "For each person, by id: `{retirement: {year, month}, life_expectancy_age}`.", "additionalProperties": {"type": "object"}},
-            "survivor_expense_factor": {"type": "number", "description": "For a couple, required: the share of spending that continues after the first death, 0 to 1. Left out for one person, for whom 1 is stored."},
+            "survivor_expense_factor": {"type": "number", "description": "For a couple, optional: the share of spending that continues after the first death, 0 to 1, recorded `Entered` unless `assumptions.sources.survivor_expense_factor` says otherwise. Left out for a couple, it is the pack's cited default (`describe_pack`'s `defaults.survivor_expense_factor`), recorded `Cited`, or not entered when the pack has none, so a run is refused with `assumption_not_entered` until it is set with `set_assumptions`. Left out for one person, for whom 1 is stored."},
             "pack": {"type": "object", "description": "The pack's scenario fields (`describe_pack`'s `scenario_fields`); `{}` when left out."},
             "assumptions": {
                 "type": "object", "additionalProperties": false,

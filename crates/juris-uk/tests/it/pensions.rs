@@ -288,6 +288,21 @@ fn drawdown_takes_tax_free_cash_first_by_designating_three_times_it() {
 }
 
 #[test]
+fn a_pension_with_no_access_method_takes_tax_free_cash_first_as_drawdown() {
+    // uk.md §23.2, decided by the lead: not entered, flexi-access drawdown. So PTM063240 example 1
+    // [S49] holds as above: £100,000 asked from a £400,000 pot is all tax-free cash, where a UFPLS
+    // would make a quarter of it, £25,000, tax-free (§3.5 [S50]).
+    let r =
+        rules_for(retired(), json!({}), vec![account("dc", "a", "uk.sipp", Role::PreTaxPension, json!({}), json!({}))])
+            .unwrap();
+    let mut state = r.initial_state();
+    let pot = View::new("dc", "uk.sipp", 400_000.0, json!({}));
+    let parts = withdraw(r.as_ref(), &mut state, 2026, &pot, 100_000.0);
+    close(amount(&parts, &Character::PensionTaxFree), 100_000.0);
+    close(amount(&parts, &Character::PensionTaxable), 0.0);
+}
+
+#[test]
 fn tax_free_cash_stops_where_the_lump_sum_allowance_runs_out() {
     // PTM063300 [S50]: the tax-free part of a UFPLS is the lower of 25% and the allowances left.
     // £268,275 − £263,275 = £5,000 left; a UFPLS of £40,000 would be £10,000 tax-free, so £5,000 is
@@ -424,6 +439,18 @@ fn relief_at_source_grosses_up_eighty_pounds_to_one_hundred() {
     close(result.to_pot, 100.0);
     close(result.cost_to_member, 80.0);
     assert!(result.warnings.is_empty());
+}
+
+#[test]
+fn a_workplace_pension_with_no_relief_method_takes_relief_at_source() {
+    // uk.md §23.1, decided by the lead: not entered, relief at source. So PTM044220 [S57] holds:
+    // £100 gross costs the member £80, where net pay would cost the whole £100 (§5.3 [S58]).
+    let r = rules_for(retired(), json!({}), vec![pension("dc", "uk.dc_workplace", json!({}), "drawdown")]).unwrap();
+    let mut state = r.initial_state();
+    let dc = View::new("dc", "uk.dc_workplace", 0.0, json!({}));
+    let result = contribute(r.as_ref(), &mut state, 2026, &dc, 30_000.0, 100.0, 0.0);
+    close(result.to_pot, 100.0);
+    close(result.cost_to_member, 80.0);
 }
 
 #[test]

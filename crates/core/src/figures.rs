@@ -177,8 +177,8 @@ pub struct DefaultSource {
 /// One of a pack's cited default assumptions (§11.8, #401): a value and where it comes from.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
 pub struct CitedDefault {
-    /// The value, as the assumption holds it: a yearly rate as a fraction, or the one correlation of
-    /// every pair of tiers.
+    /// The value, as the assumption holds it: a yearly rate as a fraction, the one correlation of
+    /// every pair of tiers, or a share as a fraction.
     pub value: f64,
     /// Where it comes from.
     pub source: DefaultSource,
@@ -196,6 +196,8 @@ pub struct DefaultAssumptions {
     pub volatility: PerTier<Option<CitedDefault>>,
     /// One correlation for every pair of tiers.
     pub correlation: Option<CitedDefault>,
+    /// The share of a couple's spending that continues after the first death (#431).
+    pub survivor_expense_factor: Option<CitedDefault>,
 }
 
 impl DefaultAssumptions {
@@ -206,6 +208,7 @@ impl DefaultAssumptions {
             Assumption::Return(t) => self.returns.get(t).as_ref(),
             Assumption::Volatility(t) => self.volatility.get(t).as_ref(),
             Assumption::Correlation => self.correlation.as_ref(),
+            Assumption::SurvivorExpenseFactor => self.survivor_expense_factor.as_ref(),
         }
     }
 }

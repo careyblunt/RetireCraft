@@ -99,7 +99,7 @@ pub fn plan(region: Option<&str>, people: Vec<PlanPerson>) -> Plan {
             correlation: Some(Correlation::Uniform(1.0)),
             sweep_surplus_from: None,
             reinvest_into: None,
-            survivor_expense_factor: 1.0,
+            survivor_expense_factor: Some(1.0),
             sources: AssumptionSources::entered(),
         },
         drawdown: Default::default(),
@@ -153,10 +153,18 @@ pub fn prepared(p: &Plan) -> Result<Box<dyn retirecraft_core::Rules>, Vec<retire
 
 /// The plan run through the core at 2% inflation and no investment return.
 pub fn project(p: &Plan) -> Result<retirecraft_core::sim::projection::Projection, Vec<retirecraft_core::Issue>> {
+    project_at(p, 0.02)
+}
+
+/// The plan run through the core at `inflation` a year and no investment return.
+pub fn project_at(
+    p: &Plan,
+    inflation: f64,
+) -> Result<retirecraft_core::sim::projection::Projection, Vec<retirecraft_core::Issue>> {
     use retirecraft_core::model::assumptions::StrategyRates;
     use retirecraft_core::returns::FixedReturns;
     let uk = UkPack::new();
-    let price = retirecraft_core::model::price_level::PriceLevel::Constant(0.02);
+    let price = retirecraft_core::model::price_level::PriceLevel::Constant(inflation);
     let run = retirecraft_core::sim::prepare_run(p, &uk, &figures(&uk), &price)?;
     Ok(retirecraft_core::sim::simulate(&run, &FixedReturns::new(StrategyRates::default()), 0))
 }

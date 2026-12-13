@@ -5,7 +5,8 @@
 //! its cited default assumptions and the life expectancy default for each person's year of birth. A default is shown
 //! with its source and never as advice (R17): an assumption left at its default is sent `Cited` with the source and
 //! the value `describe_pack` gave, unchanged; one the user changed is sent `Entered`; one left empty is not entered.
-//! The retirement month and the survivor share have no default.
+//! The retirement month has no default. The form asks no survivor share (#431): a couple's plan starts at the pack's
+//! cited share, or not entered where the pack has none, and the share is changed later on the Plans screen.
 //!
 //! Every problem is kept by the path of the input it is about, the same path the operation's issues name, so the view
 //! shows it beside that input. A refusal keeps everything typed. The operation may refuse twice in turn, the plan's
@@ -149,6 +150,9 @@ pub struct Defaults {
     /// One correlation for every pair of tiers.
     #[serde(default)]
     pub correlation: Option<Cited>,
+    /// The share of a couple's spending that continues after the first death.
+    #[serde(default)]
+    pub survivor_expense_factor: Option<Cited>,
     /// `Arithmetic` when a cited return is present.
     #[serde(default)]
     pub deterministic_rate: Option<String>,
@@ -162,8 +166,14 @@ impl Defaults {
             Assumption::Return(tier) => self.returns.get(tier.name()),
             Assumption::Volatility(tier) => self.volatility.get(tier.name()),
             Assumption::Correlation => self.correlation.as_ref(),
+            Assumption::SurvivorExpenseFactor => self.survivor_expense_factor.as_ref(),
         }
     }
+}
+
+/// The assumptions the form asks for: every one but the survivor share, which it leaves to the pack's default (#431).
+pub fn asked() -> impl Iterator<Item = Assumption> {
+    Assumption::all().filter(|a| *a != Assumption::SurvivorExpenseFactor)
 }
 
 /// One of the pack's regions.
@@ -305,8 +315,6 @@ pub struct Draft {
     pub dependants: Vec<DependantDraft>,
     /// The first plan's name.
     pub plan_name: String,
-    /// For a couple, the share of spending that continues after the first death: no default (§11.8).
-    pub survivor: Option<f64>,
     /// The pack's decisions on the plan.
     pub scenario_pack: Map<String, Value>,
     /// Each assumption's figure, by its path (`inflation`, `returns.moderate`, …).
@@ -352,8 +360,6 @@ pub enum CreateIntent {
     SetRetirement(usize, Month),
     /// Sets the life expectancy age of the person at the index; `None` goes back to the default.
     SetLifeExpectancy(usize, Option<u8>),
-    /// Sets the survivor share; `None` empties it.
-    SetSurvivor(Option<f64>),
     /// Sets one of the pack's decisions on the plan; `null` empties it.
     SetScenarioPack(String, Value),
     /// Sets an assumption's figure; `None` leaves it not entered.
@@ -407,7 +413,6 @@ impl CreateForm {
             people: vec![PersonDraft::default()],
             dependants: Vec::new(),
             plan_name: tr("My plan").to_owned(),
-            survivor: None,
             scenario_pack: Map::new(),
             figures: BTreeMap::new(),
         };
@@ -543,8 +548,6 @@ impl CreateForm {
                     if i < self.life.len() {
                         self.life.remove(i);
                     }
-                    // A plan of one person has no survivor share (§11.8).
-                    d.survivor = None;
                     // The problems found with the people that moved are no longer theirs.
                     self.errors.retain(|path, _| !path.starts_with("people") && !path.starts_with("scenario.people"));
                 }
@@ -618,10 +621,6 @@ impl CreateForm {
                 }
                 format!("scenario.people[{i}].life_expectancy_age")
             }
-            CreateIntent::SetSurvivor(share) => {
-                d.survivor = share;
-                "scenario.survivor_expense_factor".to_owned()
-            }
             CreateIntent::SetScenarioPack(name, value) => {
                 set_or_remove(&mut d.scenario_pack, &name, value);
                 format!("scenario.pack.{name}")
@@ -655,7 +654,7 @@ impl CreateForm {
         for person in &mut self.draft.people {
             person.pack = Map::new();
         }
-        self.draft.figures = Assumption::all()
+        self.draft.figures = asked()
             .map(|a| {
                 let figure = if self.default_of(a).is_some() { Figure::Cited } else { Figure::NotEntered };
                 (a.path(), figure)
@@ -758,12 +757,6 @@ impl CreateForm {
         if d.plan_name.trim().is_empty() {
             need("scenario.name".to_owned(), tr("Give the plan a name."));
         }
-        if d.people.len() == 2 && d.survivor.is_none() {
-            need(
-                "scenario.survivor_expense_factor".to_owned(),
-                tr("Type the share of spending that continues after the first death. There is no default."),
-            );
-        }
         let plan_pack = Value::Object(d.scenario_pack.clone());
         for field in &described.scenario_fields.fields {
             let one = FieldSet { fields: vec![field.clone()] };
@@ -804,17 +797,13 @@ impl CreateForm {
                 (id.clone(), json!({ "retirement": p.retirement, "life_expectancy_age": self.life_expectancy(i) }))
             })
             .collect();
-        let mut scenario = json!({
+        // No survivor share: a couple's plan starts at the pack's cited share, or not entered (#431).
+        let scenario = json!({
             "name": d.plan_name.trim(),
             "people": policies,
             "pack": d.scenario_pack,
             "assumptions": self.assumptions(described),
         });
-        if d.people.len() == 2
-            && let Some(map) = scenario.as_object_mut()
-        {
-            map.insert("survivor_expense_factor".to_owned(), json!(d.survivor));
-        }
         let mut args = json!({
             "name": d.name.trim(),
             "pack": d.pack,
@@ -971,11 +960,8 @@ impl CreateForm {
             paths.push(format!("dependants[{i}].birth"));
             paths.push(format!("dependants[{i}].relationship"));
         }
-        if self.draft.people.len() == 2 {
-            paths.push("scenario.survivor_expense_factor".to_owned());
-        }
         paths.extend(plan_fields.iter().map(|f| format!("scenario.pack.{f}")));
-        paths.extend(Assumption::all().map(|a| format!("scenario.assumptions.{}", a.path())));
+        paths.extend(asked().map(|a| format!("scenario.assumptions.{}", a.path())));
         paths
     }
 
@@ -994,7 +980,7 @@ impl CreateForm {
 }
 
 /// `describe_pack` for `pack`, with the life expectancy default for each of `years`.
-fn describe(session: &Session, pack: &str, years: &[i32]) -> Result<Described, OpError> {
+pub(crate) fn describe(session: &Session, pack: &str, years: &[i32]) -> Result<Described, OpError> {
     let args = if years.is_empty() { json!({ "pack": pack }) } else { json!({ "pack": pack, "birth_years": years }) };
     retirecraft_ops::call(session, describe::DESCRIBE_PACK, args).and_then(read::<Described>)
 }

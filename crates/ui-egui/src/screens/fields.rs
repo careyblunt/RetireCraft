@@ -77,6 +77,8 @@ struct Fold {
     open: bool,
     /// One of its fields held a value or an alert.
     held: bool,
+    /// One of its fields held an alert.
+    alerted: bool,
 }
 
 impl Buffers {
@@ -270,13 +272,15 @@ pub struct NumberInput<'a> {
     pub help: Option<&'a str>,
     /// Whether it needs a value: emptied, it commits nothing and says so.
     pub required: bool,
+    /// The field's accessible description, which a screen reader gives after its name and value.
+    pub description: Option<&'a str>,
 }
 
 impl<'a> NumberInput<'a> {
     /// A field labelled `label`, kept under `key`, showing `current` as `kind`, with no range or help, that may be
     /// emptied.
     pub fn new(label: &'a str, key: &'a str, current: Option<f64>, kind: Number<'a>) -> Self {
-        NumberInput { label, key, current, kind, min: None, max: None, help: None, required: false }
+        NumberInput { label, key, current, kind, min: None, max: None, help: None, required: false, description: None }
     }
 
     /// The field needs a value: emptied, it commits nothing and says so beside it.
@@ -298,6 +302,13 @@ impl<'a> NumberInput<'a> {
     #[must_use]
     pub fn help(mut self, help: &'a str) -> Self {
         self.help = Some(help);
+        self
+    }
+
+    /// The accessible description (number fields only; a money field has none yet).
+    #[must_use]
+    pub fn description(mut self, description: &'a str) -> Self {
+        self.description = Some(description);
         self
     }
 }
@@ -326,7 +337,7 @@ pub fn number_field_at(
         Number::Whole(unit) => (unit, true),
         Number::Plain => (None, false),
     };
-    let NumberInput { label, key, current, kind, min, max, help, required } = input;
+    let NumberInput { label, key, current, kind, min, max, help, required, description } = input;
     let scale = if kind == Number::Percent { 100.0 } else { 1.0 };
     let shown = buffers.numbers.entry(key.to_owned()).or_insert_with(|| current.map(|v| v * scale));
     let low = min.map_or(f64::MIN, |v| v * scale);
@@ -334,7 +345,10 @@ pub fn number_field_at(
     let alert = buffers.alerts.get(key).cloned();
     let field = labelled(label, alert.as_ref(), help);
     let out = field.show(ui, |ui, _| {
-        let number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high).whole_only(whole);
+        let mut number = NumberField::new(label.to_owned(), Bind::bound(shown)).range(low..=high).whole_only(whole);
+        if let Some(description) = description {
+            number = number.description(description.to_owned());
+        }
         match unit {
             Some(unit) => number.unit(unit.to_owned()).show(ui),
             None => number.show(ui),
@@ -679,18 +693,25 @@ pub fn pack_form_labelled(
 ) -> Vec<(String, Value)> {
     let cx = FormCx { prefix, values, currency, labelled };
     let mut edits = Vec::new();
+    // A field shown only by an advanced field's answer, such as the rate of a UK growth choice set to "a fixed rate"
+    // (#430), goes in the fold beside it.
+    let folded = |f: &&FieldSpec| {
+        f.advanced
+            || f.shown_when.as_ref().is_some_and(|c| fields.fields.iter().any(|g| g.advanced && g.name == c.field))
+    };
     let (advanced, basic): (Vec<&FieldSpec>, Vec<&FieldSpec>) =
-        fields.fields.iter().filter(|f| shown(f, values)).partition(|f| f.advanced);
+        fields.fields.iter().filter(|f| shown(f, values)).partition(folded);
     for field in basic {
         pack_field(ui, cx, field, buffers, &mut edits);
     }
     if !advanced.is_empty() {
         let held = |edits: &[(String, Value)], buffers: &Buffers| {
-            advanced.iter().any(|f| {
+            let alerted = advanced.iter().any(|f| buffers.alerts.contains_key(&format!("{prefix}/{}", f.name)));
+            let valued = advanced.iter().any(|f| {
                 let edited = edits.iter().rev().find(|(name, _)| *name == f.name).map(|(_, v)| !v.is_null());
                 edited.unwrap_or_else(|| value_of(values, &f.name).is_some_and(|v| !v.is_null()))
-                    || buffers.alerts.contains_key(&format!("{prefix}/{}", f.name))
-            })
+            });
+            Holds { any: valued || alerted, alerted }
         };
         let title = labelled(tr("Advanced").to_owned());
         let inner = advanced_fold(ui, &fold_key(prefix), &title, &held, buffers, |ui, buffers| {
@@ -711,14 +732,24 @@ fn fold_key(prefix: &str) -> String {
     format!("{prefix}/#")
 }
 
-/// Whether one of a fold's fields holds a value or an alert, given the edits made to them.
-pub(crate) type Held<'a> = dyn Fn(&[(String, Value)], &Buffers) -> bool + 'a;
+/// What a fold's fields hold, given the edits made to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Holds {
+    /// One of them holds a value or an alert.
+    pub(crate) any: bool,
+    /// One of them holds an alert.
+    pub(crate) alerted: bool,
+}
+
+/// What a fold's fields hold ([`Holds`]), given the edits made to them.
+pub(crate) type Held<'a> = dyn Fn(&[(String, Value)], &Buffers) -> Holds + 'a;
 
 /// A fold headed `title` around a form's advanced fields (docs/07 §11.3, #428), drawn with craft-ui's `Section`, so it is
 /// reached and opened by keyboard and a screen reader hears its name and whether it is open. It starts closed unless
 /// `held`: one of its fields has a value or an alert, given the edits made to them (none, before they are drawn). It
 /// then stays as the user leaves it, except that it opens on its own, and says so, when a field comes to hold one from
-/// outside the fold, so nothing set is hidden. What is held is taken again after the body, with its edits, so a value
+/// outside the fold, or a field newly has an alert though the fold already held a value (#430 review), so nothing set
+/// and no problem is hidden. What is held is taken again after the body, with its edits, so a value
 /// committed in the pass the user closes the fold is not read as one that came later. Its state is kept in `buffers`
 /// under `key`. The edits `body` makes come back from the real run, or none while the fold is closed.
 pub(crate) fn advanced_fold(
@@ -730,15 +761,15 @@ pub(crate) fn advanced_fold(
     mut body: impl FnMut(&mut Ui, &mut Buffers) -> Vec<(String, Value)>,
 ) -> Vec<(String, Value)> {
     let before = buffers.folds.get(key).copied();
-    let held_now = held(&[], buffers);
-    let opens_itself = before.is_some_and(|f| !f.open && held_now && !f.held);
-    let mut open = before.map_or(held_now, |f| f.open || opens_itself);
+    let now = held(&[], buffers);
+    let opens_itself = before.is_some_and(|f| !f.open && ((now.any && !f.held) || (now.alerted && !f.alerted)));
+    let mut open = before.map_or(now.any, |f| f.open || opens_itself);
     let shown =
         Section::new(title.to_owned()).id_salt(key).open(Bind::bound(&mut open)).show(ui, |ui, _| body(ui, buffers));
     let edits = shown.inner.unwrap_or_default();
     if pass::real(ui.ctx()) {
-        let held = held(&edits, buffers);
-        buffers.folds.insert(key.to_owned(), Fold { open, held });
+        let after = held(&edits, buffers);
+        buffers.folds.insert(key.to_owned(), Fold { open, held: after.any, alerted: after.alerted });
         if opens_itself {
             let said = trf("{fold} is open: one of its fields has a value or a problem.", &[("fold", title)]);
             pass::announce(ui.ctx(), || [said]);

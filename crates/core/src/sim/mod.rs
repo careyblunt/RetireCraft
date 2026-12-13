@@ -756,7 +756,9 @@ pub fn prepare_run(
 
     let retirements: BTreeMap<PersonId, YearMonth> =
         plan.people.iter().map(|p| (p.person.id.clone(), p.policy.retirement)).collect();
-    let step_down = survivor::step_down(&deaths, plan.assumptions.survivor_expense_factor);
+    // A couple's run is refused before it starts when the factor is not entered (`Plan::resolve_assumptions`); with
+    // none, all spending continues, which is what a one-person plan's stored 1 says.
+    let step_down = survivor::step_down(&deaths, plan.assumptions.survivor_expense_factor.unwrap_or(1.0));
 
     // The surplus rule (§7.7).
     let sweep_from = match &plan.assumptions.sweep_surplus_from {
