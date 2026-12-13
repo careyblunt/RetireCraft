@@ -23,12 +23,13 @@
 //! `unknown_override`, `flow_without_end`, `income_account_missing`, `income_account_role`
 //! (a lump sum's account or a property sale's `proceeds_to`), `retirement_before_birth`,
 //! `one_time_date`, `survivor_without_owner`, `reinvest_account_role`, `no_phases`,
-//! `first_phase_start`.
+//! `first_phase_start`; on a pack's own schemas, `advanced_required`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::debt::Repayment;
 use crate::issue::Issue;
+use crate::juris::Jurisdiction;
 use crate::model::account::{Account, AccountPolicy, AllocationRef, ContributionRule, Role};
 use crate::model::assumptions::{Assumption, AssumptionSource, Assumptions, Correlation, Tier, TierRates};
 use crate::model::drawdown::{DrawdownPolicy, PhaseRule, PhaseStart, StackSource};
@@ -37,6 +38,7 @@ use crate::model::household::{Household, Scenario};
 use crate::model::policy::{AnnuityAmount, ConversionRule, Escalation};
 use crate::model::stream::{GrowthRule, StreamBoundary, StreamDirection, Who};
 use crate::returns::{StressReturns, StressSequence, StressStart};
+use crate::schema::{FieldSet, FieldSpec, FieldType};
 use crate::spending::{GuardrailMeasure, Restore, SpendingRule};
 use crate::time::{Date, FiscalYear, YearMonth};
 
@@ -456,6 +458,56 @@ pub fn validate_fiscal_year(fiscal: FiscalYear) -> Vec<Issue> {
             "fiscal_year.start_month",
             format!("Month {} is not between 1 and 12.", fiscal.start_month),
         );
+    }
+    out.0
+}
+
+/// Checks the fields of one of a pack's schemas, at `path` (such as `person_fields`), and of the
+/// groups inside it: a field may not be both required and advanced (code `advanced_required`,
+/// path `<path>.<field>`), since the form that creates a household asks no advanced field and a
+/// required one would leave it unable to finish (§11.3, #428).
+#[must_use]
+pub fn validate_field_set(path: &str, set: &FieldSet) -> Vec<Issue> {
+    let mut out = Out(Vec::new());
+    field_set(&mut out, path, &set.fields);
+    out.0
+}
+
+fn field_set(out: &mut Out, path: &str, fields: &[FieldSpec]) {
+    for field in fields {
+        let here = format!("{path}.{}", field.name);
+        if field.required && field.advanced {
+            out.add(
+                "advanced_required",
+                &here,
+                format!("The field {} is required, so it can't be advanced.", field.name),
+            );
+        }
+        if let FieldType::Group { fields: inner, .. } = &field.ty {
+            field_set(out, &here, &inner.fields);
+        }
+    }
+}
+
+/// Checks every schema a pack declares ([`validate_field_set`]): its person, dependant, property
+/// and scenario fields, and each account and entitlement kind's fact and policy fields. Paths
+/// start `person_fields`, `dependant_fields`, `property_fields`, `scenario_fields`,
+/// `kinds.<id>.fields`, `kinds.<id>.policy_fields`, `entitlement_kinds.<id>.fields` and
+/// `entitlement_kinds.<id>.policy_fields`. The registry of packs refuses a pack with a problem.
+#[must_use]
+pub fn validate_pack_schemas(pack: &dyn Jurisdiction) -> Vec<Issue> {
+    let mut out = Out(Vec::new());
+    field_set(&mut out, "person_fields", &pack.person_fields().fields);
+    field_set(&mut out, "dependant_fields", &pack.dependant_fields().fields);
+    field_set(&mut out, "property_fields", &pack.property_schema());
+    field_set(&mut out, "scenario_fields", &pack.scenario_fields().fields);
+    for kind in pack.kinds() {
+        field_set(&mut out, &format!("kinds.{}.fields", kind.id), &kind.fields.fields);
+        field_set(&mut out, &format!("kinds.{}.policy_fields", kind.id), &kind.policy_fields.fields);
+    }
+    for kind in pack.entitlement_kinds() {
+        field_set(&mut out, &format!("entitlement_kinds.{}.fields", kind.id), &kind.fields.fields);
+        field_set(&mut out, &format!("entitlement_kinds.{}.policy_fields", kind.id), &kind.policy_fields.fields);
     }
     out.0
 }

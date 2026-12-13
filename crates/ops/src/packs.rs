@@ -3,14 +3,17 @@
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+use retirecraft_core::validation::validate_pack_schemas;
 use retirecraft_core::{FigureOverrides, FiguresTimeline, Issue, Jurisdiction, Warning, figures_timeline};
 use retirecraft_store::FiguresFile;
 
-/// Every pack this build has: the UK and US packs, and the flat test pack behind the `flat` feature (§12.7).
+/// Every pack this build has: the UK and US packs, and the flat test pack behind the `flat` feature (§12.7). A pack
+/// whose own schemas the core refuses (`validate_pack_schemas`, such as a field both required and advanced, #428) is
+/// not registered, so no form is built from them.
 static PACKS: LazyLock<Vec<Box<dyn Jurisdiction>>> = LazyLock::new(|| {
     let uk: Box<dyn Jurisdiction> = Box::new(retirecraft_juris_uk::UkPack::new());
     let us: Box<dyn Jurisdiction> = Box::new(retirecraft_juris_us::UsPack::new());
-    [uk, us].into_iter().chain(flat()).collect()
+    [uk, us].into_iter().chain(flat()).filter(|pack| validate_pack_schemas(pack.as_ref()).is_empty()).collect()
 });
 
 #[cfg(feature = "flat")]

@@ -29,6 +29,7 @@ use craft::ui::notices::Notice;
 use craft::ui::pickers::{DatePrecision, PickedDate, Select};
 use craft::ui::primitives::ContentPainterCx;
 use craft::ui::runtime::env::Label;
+use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::timeline::{Entry as TimelineEntry, Item as TimelineItem, Row as TimelineRow};
@@ -64,6 +65,18 @@ pub struct Buffers {
     money: BTreeSet<String>,
     /// The region the money fields' text was written for.
     region: Option<Region>,
+    /// Each "Advanced" fold of a pack form, by its key: whether it is open, and whether one of its fields held a value
+    /// or an alert when it was last drawn.
+    folds: BTreeMap<String, Fold>,
+}
+
+/// What a pack form's "Advanced" fold was when it was last drawn.
+#[derive(Clone, Copy, Debug)]
+struct Fold {
+    /// It is open.
+    open: bool,
+    /// One of its fields held a value or an alert.
+    held: bool,
 }
 
 impl Buffers {
@@ -86,6 +99,7 @@ impl Buffers {
         self.texts.retain(|key, _| !under(key));
         self.dates.retain(|key, _| !under(key));
         self.alerts.retain(|key, _| !under(key));
+        self.folds.retain(|key, _| !under(key));
     }
 
     /// Drops what the field under `key` holds as typed, so it is filled again from the value in force, and keeps why
@@ -103,6 +117,7 @@ impl Buffers {
         self.texts.retain(|key, _| !matches(key));
         self.dates.retain(|key, _| !matches(key));
         self.alerts.retain(|key, _| !matches(key));
+        self.folds.retain(|key, _| !matches(key));
     }
 
     /// Drops what the money fields hold when the region in use is no longer the one their text was written for, so a
@@ -627,10 +642,18 @@ pub fn missing_fields<'a>(fields: &'a FieldSet, values: &Value) -> Vec<&'a Field
         .collect()
 }
 
+/// The fields of `fields` that the form creating a household asks: every field but the advanced ones (docs/07 §11.3,
+/// #428). An optional advanced field is left unset there, and set later on the item's own screen.
+pub fn basic_fields(fields: &FieldSet) -> FieldSet {
+    FieldSet { fields: fields.fields.iter().filter(|f| !f.advanced).cloned().collect() }
+}
+
 /// A form of a pack's fields over `values` (docs/07 §11.3): one control for each field its condition shows, with the
 /// pack's label, help and unit through the translation catalogue. Each field's committed edit comes back as its name
 /// and new value; an emptied optional field as `null`. When an edit hides a field that holds a value, the field comes
 /// back as `null` too, and an edit to a field no longer shown is left out (#219).
+///
+/// The advanced fields come after the basic ones, in a fold headed "Advanced" ([`advanced_fold`]).
 pub fn pack_form(
     ui: &mut Ui,
     prefix: &str,
@@ -644,6 +667,7 @@ pub fn pack_form(
 
 /// [`pack_form`], each field's label (its translated name) passed through `labelled` first: for a form drawn more than
 /// once on a screen, such as the facts of each property an event buys, whose fields must not share a name (rule 21).
+/// The "Advanced" fold's name is passed through it too.
 pub fn pack_form_labelled(
     ui: &mut Ui,
     prefix: &str,
@@ -653,100 +677,168 @@ pub fn pack_form_labelled(
     currency: &str,
     labelled: &dyn Fn(String) -> String,
 ) -> Vec<(String, Value)> {
+    let cx = FormCx { prefix, values, currency, labelled };
     let mut edits = Vec::new();
-    for field in fields.fields.iter().filter(|f| shown(f, values)) {
-        let label = labelled(tr_text(&field.label_key));
-        let help = field.help_key.as_deref().map(tr_text);
-        let key = format!("{prefix}/{}", field.name);
-        let current = value_of(values, &field.name);
-        let number = current.and_then(Value::as_f64);
-        let committed = |v: Option<f64>| v.map_or(Value::Null, |v| json!(v));
-        match &field.ty {
-            FieldType::Money { min, max } => {
-                let input = NumberInput {
-                    help: help.as_deref(),
-                    ..NumberInput::new(&label, &key, number, Number::Money(currency))
-                }
-                .range(*min, *max);
-                if let Some(v) = number_field(ui, buffers, input) {
-                    edits.push((field.name.clone(), committed(v)));
-                }
+    let (advanced, basic): (Vec<&FieldSpec>, Vec<&FieldSpec>) =
+        fields.fields.iter().filter(|f| shown(f, values)).partition(|f| f.advanced);
+    for field in basic {
+        pack_field(ui, cx, field, buffers, &mut edits);
+    }
+    if !advanced.is_empty() {
+        let held = advanced.iter().any(|f| {
+            value_of(values, &f.name).is_some_and(|v| !v.is_null())
+                || buffers.alerts.contains_key(&format!("{prefix}/{}", f.name))
+        });
+        let title = labelled(tr("Advanced").to_owned());
+        let inner = advanced_fold(ui, &fold_key(prefix), &title, held, buffers, |ui, buffers| {
+            let mut inner = Vec::new();
+            for field in &advanced {
+                pack_field(ui, cx, field, buffers, &mut inner);
             }
-            FieldType::Rate { min, max } => {
-                let input =
-                    NumberInput { help: help.as_deref(), ..NumberInput::new(&label, &key, number, Number::Percent) }
-                        .range(*min, *max);
-                if let Some(v) = number_field(ui, buffers, input) {
-                    edits.push((field.name.clone(), committed(v)));
-                }
-            }
-            FieldType::Integer { min, max } => {
-                let unit = field.unit_key.as_deref().map(tr_text);
-                let input = NumberInput {
-                    help: help.as_deref(),
-                    ..NumberInput::new(&label, &key, number, Number::Whole(unit.as_deref()))
-                }
-                .range(min.map(|v| v as f64), max.map(|v| v as f64));
-                if let Some(v) = number_field(ui, buffers, input) {
-                    edits.push((field.name.clone(), v.map_or(Value::Null, |v| json!(v.round() as i64))));
-                }
-            }
-            FieldType::Bool => {
-                let mut on = current.and_then(Value::as_bool).unwrap_or(false);
-                let out = Checkbox::new(Bind::bound(&mut on)).label(label.clone()).show(ui);
-                if let Some(v) = out.events.committed() {
-                    buffers.alerts.remove(&key);
-                    edits.push((field.name.clone(), json!(*v)));
-                }
-                // A problem an operation found with it, which a check box has no help line to say.
-                if let Some(alert) = buffers.alerts.get(&key) {
-                    Notice::new(Tone::Bad, alert.clone()).show(ui);
-                }
-                if let Some(help) = &help {
-                    Text::new(help.clone()).shade(Shade::Muted).show(ui);
-                }
-            }
-            FieldType::Choice(choices) => {
-                let entries: Vec<Entry<String>> =
-                    choices.iter().map(|c| Entry::new(c.code.clone(), tr_text(&c.label_key))).collect();
-                let now = current.and_then(Value::as_str).unwrap_or_default().to_owned();
-                let alert = buffers.alerts.get(&key).cloned();
-                if let Some(code) = choice_alerted(ui, &label, now, &entries, alert.as_ref()).0 {
-                    buffers.alerts.remove(&key);
-                    edits.push((field.name.clone(), json!(code)));
-                }
-                if let Some(help) = &help {
-                    Text::new(help.clone()).shade(Shade::Muted).show(ui);
-                }
-            }
-            FieldType::YearMonth => {
-                let now: Option<Month> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
-                if let Some(month) = month_field(ui, &label, buffers, &key, now) {
-                    edits.push((field.name.clone(), json!(month)));
-                }
-            }
-            FieldType::Date => {
-                let now: Option<CalendarDate> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
-                let now = now.map(|d| (d.year, d.month, Some(d.day)));
-                if let Some((year, month, Some(day))) = date_field(ui, &label, buffers, &key, now, DAY) {
-                    edits.push((field.name.clone(), json!(CalendarDate { year, month, day })));
-                }
-            }
-            FieldType::Text => {
-                let now = current.and_then(Value::as_str).unwrap_or_default();
-                if let Some(text) = text_field(ui, &label, buffers, &key, now) {
-                    edits.push((field.name.clone(), json!(text)));
-                }
-            }
-            FieldType::Group { .. } => {
-                // A nested group has no control here yet: say so rather than hide it (rule 15).
-                Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
-                    .shade(Shade::Muted)
-                    .show(ui);
-            }
-        }
+            inner
+        });
+        edits.extend(inner);
     }
     settled(fields, values, edits)
+}
+
+/// The key a form's "Advanced" fold keeps its state under: one under the form's prefix that no field's name can be, so
+/// [`Buffers::forget`] drops it with the form's fields.
+fn fold_key(prefix: &str) -> String {
+    format!("{prefix}/#")
+}
+
+/// A fold headed `title` around a form's advanced fields (docs/07 §11.3, #428), drawn with craft-ui's `Section`, so it is
+/// reached and opened by keyboard and a screen reader hears its name and whether it is open. It starts closed unless
+/// `held`: one of its fields has a value or an alert. It then stays as the user leaves it, except that it opens on its
+/// own, and says so, when a field comes to hold one, so nothing set is hidden. Its state is kept in `buffers` under
+/// `key`. What `body` returns comes back from the real run, or empty while the fold is closed.
+pub(crate) fn advanced_fold<R: Default>(
+    ui: &mut Ui,
+    key: &str,
+    title: &str,
+    held: bool,
+    buffers: &mut Buffers,
+    mut body: impl FnMut(&mut Ui, &mut Buffers) -> R,
+) -> R {
+    let before = buffers.folds.get(key).copied();
+    let opens_itself = before.is_some_and(|f| !f.open && held && !f.held);
+    let mut open = before.map_or(held, |f| f.open || opens_itself);
+    let shown =
+        Section::new(title.to_owned()).id_salt(key).open(Bind::bound(&mut open)).show(ui, |ui, _| body(ui, buffers));
+    if pass::real(ui.ctx()) {
+        buffers.folds.insert(key.to_owned(), Fold { open, held });
+        if opens_itself {
+            let said = trf("{fold} is open: one of its fields has a value or a problem.", &[("fold", title)]);
+            pass::announce(ui.ctx(), || [said]);
+        }
+    }
+    shown.inner.unwrap_or_default()
+}
+
+/// What every field of one pack form shares: the form's prefix, its values, the currency of its money and how its labels
+/// are named.
+#[derive(Clone, Copy)]
+struct FormCx<'a> {
+    prefix: &'a str,
+    values: &'a Value,
+    currency: &'a str,
+    labelled: &'a dyn Fn(String) -> String,
+}
+
+/// The control of one pack field of the form `cx`, its committed edit pushed to `edits`.
+fn pack_field(ui: &mut Ui, cx: FormCx<'_>, field: &FieldSpec, buffers: &mut Buffers, edits: &mut Vec<(String, Value)>) {
+    let FormCx { prefix, values, currency, labelled } = cx;
+    let label = labelled(tr_text(&field.label_key));
+    let help = field.help_key.as_deref().map(tr_text);
+    let key = format!("{prefix}/{}", field.name);
+    let current = value_of(values, &field.name);
+    let number = current.and_then(Value::as_f64);
+    let committed = |v: Option<f64>| v.map_or(Value::Null, |v| json!(v));
+    match &field.ty {
+        FieldType::Money { min, max } => {
+            let input = NumberInput {
+                help: help.as_deref(),
+                ..NumberInput::new(&label, &key, number, Number::Money(currency))
+            }
+            .range(*min, *max);
+            if let Some(v) = number_field(ui, buffers, input) {
+                edits.push((field.name.clone(), committed(v)));
+            }
+        }
+        FieldType::Rate { min, max } => {
+            let input =
+                NumberInput { help: help.as_deref(), ..NumberInput::new(&label, &key, number, Number::Percent) }
+                    .range(*min, *max);
+            if let Some(v) = number_field(ui, buffers, input) {
+                edits.push((field.name.clone(), committed(v)));
+            }
+        }
+        FieldType::Integer { min, max } => {
+            let unit = field.unit_key.as_deref().map(tr_text);
+            let input = NumberInput {
+                help: help.as_deref(),
+                ..NumberInput::new(&label, &key, number, Number::Whole(unit.as_deref()))
+            }
+            .range(min.map(|v| v as f64), max.map(|v| v as f64));
+            if let Some(v) = number_field(ui, buffers, input) {
+                edits.push((field.name.clone(), v.map_or(Value::Null, |v| json!(v.round() as i64))));
+            }
+        }
+        FieldType::Bool => {
+            let mut on = current.and_then(Value::as_bool).unwrap_or(false);
+            let out = Checkbox::new(Bind::bound(&mut on)).label(label.clone()).show(ui);
+            if let Some(v) = out.events.committed() {
+                buffers.alerts.remove(&key);
+                edits.push((field.name.clone(), json!(*v)));
+            }
+            // A problem an operation found with it, which a check box has no help line to say.
+            if let Some(alert) = buffers.alerts.get(&key) {
+                Notice::new(Tone::Bad, alert.clone()).show(ui);
+            }
+            if let Some(help) = &help {
+                Text::new(help.clone()).shade(Shade::Muted).show(ui);
+            }
+        }
+        FieldType::Choice(choices) => {
+            let entries: Vec<Entry<String>> =
+                choices.iter().map(|c| Entry::new(c.code.clone(), tr_text(&c.label_key))).collect();
+            let now = current.and_then(Value::as_str).unwrap_or_default().to_owned();
+            let alert = buffers.alerts.get(&key).cloned();
+            if let Some(code) = choice_alerted(ui, &label, now, &entries, alert.as_ref()).0 {
+                buffers.alerts.remove(&key);
+                edits.push((field.name.clone(), json!(code)));
+            }
+            if let Some(help) = &help {
+                Text::new(help.clone()).shade(Shade::Muted).show(ui);
+            }
+        }
+        FieldType::YearMonth => {
+            let now: Option<Month> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
+            if let Some(month) = month_field(ui, &label, buffers, &key, now) {
+                edits.push((field.name.clone(), json!(month)));
+            }
+        }
+        FieldType::Date => {
+            let now: Option<CalendarDate> = current.and_then(|v| serde_json::from_value(v.clone()).ok());
+            let now = now.map(|d| (d.year, d.month, Some(d.day)));
+            if let Some((year, month, Some(day))) = date_field(ui, &label, buffers, &key, now, DAY) {
+                edits.push((field.name.clone(), json!(CalendarDate { year, month, day })));
+            }
+        }
+        FieldType::Text => {
+            let now = current.and_then(Value::as_str).unwrap_or_default();
+            if let Some(text) = text_field(ui, &label, buffers, &key, now) {
+                edits.push((field.name.clone(), json!(text)));
+            }
+        }
+        FieldType::Group { .. } => {
+            // A nested group has no control here yet: say so rather than hide it (rule 15).
+            Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
+                .shade(Shade::Muted)
+                .show(ui);
+        }
+    }
 }
 
 /// A calendar date in a pack's data, as the core writes one.

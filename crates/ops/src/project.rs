@@ -301,6 +301,10 @@ pub struct FieldOut {
     pub max: Option<f64>,
     /// Whether a value must be given.
     pub required: bool,
+    /// Whether the field is advanced (§11.3, #428): a technical fact most users won't know offhand. A form that creates a
+    /// household asks none, and every other form folds them away under "Advanced". Never `true` with `required`.
+    #[serde(default)]
+    pub advanced: bool,
     /// The options of a choice.
     pub choices: Vec<ChoiceOut>,
     /// The fields of a group.
@@ -719,6 +723,7 @@ fn field_out(spec: &FieldSpec) -> FieldOut {
         min: None,
         max: None,
         required: spec.required,
+        advanced: spec.advanced,
         help: spec.help_key.map(str::to_owned),
         unit: spec.unit_key.map(str::to_owned),
         choices: Vec::new(),

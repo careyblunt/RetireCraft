@@ -22,8 +22,9 @@ use retirecraft_core::model::stream::{
     CashFlowStream, GrowthRule, SpendingClass, StreamBoundary, StreamDirection, Who,
 };
 use retirecraft_core::returns::{ReturnBasis, StressReturns, StressSequence, StressStart};
+use retirecraft_core::schema::{FieldSet, FieldSpec, FieldType};
 use retirecraft_core::spending::SpendingRule;
-use retirecraft_core::validation::{validate_fiscal_year, validate_household, validate_scenario};
+use retirecraft_core::validation::{validate_field_set, validate_fiscal_year, validate_household, validate_scenario};
 use retirecraft_core::{Character, Date, FiscalYear, Issue, PackData, Property, PropertyUse, YearMonth};
 
 fn ym(year: i32, month: u8) -> YearMonth {
@@ -515,6 +516,36 @@ fn a_fiscal_year_starting_in_no_month_is_an_issue() {
         let issues = validate_fiscal_year(FiscalYear { start_month: bad });
         assert!(issues.iter().any(|i| i.code == "month_invalid" && i.path == "fiscal_year.start_month"), "{bad}");
     }
+}
+
+#[test]
+fn a_pack_field_both_required_and_advanced_is_refused_also_inside_a_group() {
+    let spec = |name, required, advanced| FieldSpec {
+        name,
+        label_key: name,
+        ty: FieldType::Bool,
+        required,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced,
+    };
+    let refused = |set: &FieldSet| -> Vec<String> {
+        validate_field_set("person_fields", set)
+            .into_iter()
+            .filter(|i| i.code == "advanced_required")
+            .map(|i| i.path)
+            .collect()
+    };
+    let set = |fields| FieldSet { fields };
+    // Required and advanced may each be set alone.
+    assert!(refused(&set(vec![spec("a", true, false), spec("b", false, true)])).is_empty());
+    assert_eq!(refused(&set(vec![spec("a", true, true)])), ["person_fields.a"]);
+    let group = FieldSpec {
+        ty: FieldType::Group { fields: set(vec![spec("inner", true, true)]), optional: true },
+        ..spec("facts", false, false)
+    };
+    assert_eq!(refused(&set(vec![group])), ["person_fields.facts.inner"]);
 }
 
 // ---- Review of #39: decompose keeps the scenario, overrides survive edits, validation is total.

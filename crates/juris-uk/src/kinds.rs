@@ -50,7 +50,7 @@ pub fn regions() -> Vec<RegionSpec> {
 }
 
 fn field(name: &'static str, label_key: &'static str, ty: FieldType, required: bool) -> FieldSpec {
-    FieldSpec { name, label_key, ty, required, shown_when: None, help_key: None, unit_key: None }
+    FieldSpec { name, label_key, ty, required, shown_when: None, help_key: None, unit_key: None, advanced: false }
 }
 
 fn money() -> FieldType {
@@ -74,11 +74,13 @@ pub const LIFETIME_ALLOWANCE_USED: &str = "lifetime_allowance_used_before_2024";
 
 /// Per-person facts (docs/07 §5.6 `UkPersonFacts`; uk.md §3.3, §3.7): the allowances a person has
 /// used across all schemes, the pre-2024 lifetime allowance percentage the standard transitional
-/// rule converts, and when they first took money flexibly.
+/// rule converts, and when they first took money flexibly. All four are advanced (docs/07 §11.3,
+/// #428): a technical fact most people won't know offhand, asked only after the household exists.
 pub fn person_fields() -> FieldSet {
     FieldSet {
         fields: vec![
             FieldSpec {
+                advanced: true,
                 help_key: Some(
                     "The tax-free cash you have already taken from pensions since 6 April 2024, which counts against \
                      your lump sum allowance.",
@@ -86,6 +88,7 @@ pub fn person_fields() -> FieldSet {
                 ..field("lump_sum_allowance_used", "Lump sum allowance used", money(), false)
             },
             FieldSpec {
+                advanced: true,
                 help_key: Some(
                     "Tax-free lump sums already counted against your lump sum and death benefit allowance since 6 \
                      April 2024.",
@@ -98,6 +101,7 @@ pub fn person_fields() -> FieldSet {
                 )
             },
             FieldSpec {
+                advanced: true,
                 help_key: Some(
                     "If you took pension benefits before 6 April 2024: the percentage of the lifetime allowance \
                      they used, from your scheme's statements. A quarter of the allowance this used comes off both \
@@ -112,6 +116,7 @@ pub fn person_fields() -> FieldSet {
                 )
             },
             FieldSpec {
+                advanced: true,
                 help_key: Some(
                     "The month you first took taxable money flexibly from a pension, if you have. From then on the \
                      money purchase annual allowance applies.",
