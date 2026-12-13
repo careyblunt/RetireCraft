@@ -274,9 +274,9 @@ const PANEL_LEVEL: usize = outline::SUBSECTION_LEVEL + 1;
 /// The outline level of a heading inside a step's panel: a person, a dependant, a part of the plan.
 const INNER_LEVEL: usize = PANEL_LEVEL + 1;
 
-/// The icon of the panel of the step that asks for the people.
+/// The icon of the panel of the step that asks for the people: a stand-in until craft-ui has one of a person (CL-31).
 const PEOPLE_ICON: IconId = IconId::new("star");
-/// The icon of the panel of the step that asks for the dependants.
+/// The icon of the panel of the step that asks for the dependants: a stand-in until craft-ui has a child (CL-31).
 const DEPENDANTS_ICON: IconId = IconId::new("sun");
 /// The icon of the panel of the first plan's step: the rail's Plans icon.
 const PLAN_ICON: IconId = IconId::new("compass");
