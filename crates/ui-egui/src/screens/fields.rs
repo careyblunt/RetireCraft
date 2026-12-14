@@ -996,9 +996,10 @@ const NO_ONE: &str = "";
 
 /// A choice labelled `label`, keyed `key`, of the people [`Buffers::offer_people`] gave, by name, each standing for their
 /// id (`FieldType::Person`, #434). A person with no name is offered as "Person 1", "Person 2" by their place in the
-/// household, never as their id. An optional field also offers "No one", which empties it. A value naming no one in
-/// the household shows as such, so it can be seen and changed. The id chosen comes back, or `null` for "No one". With no
-/// people offered it says it can't be changed on this screen (rule 15).
+/// household, never as their id. An optional field also offers "No one", which empties it. A required field with no
+/// value asks "Choose a person" and stores nothing until one is chosen. An id naming no one in the household shows as
+/// such, so it can be seen and changed. The id chosen comes back, or `null` for "No one". With no people offered it
+/// says it can't be changed on this screen (rule 15).
 pub fn person_field(
     ui: &mut Ui,
     label: &str,
@@ -1024,12 +1025,21 @@ pub fn person_field(
     }
     let now = current.unwrap_or(NO_ONE).to_owned();
     if !entries.iter().any(|e| e.value() == Some(&now)) {
-        entries.push(Entry::new(now.clone(), tr("Someone not in the household").to_owned()));
+        if now == NO_ONE {
+            // Only a required field gets here with no value: it has no "No one".
+            entries.insert(0, Entry::new(now.clone(), tr("Choose a person").to_owned()));
+        } else {
+            entries.push(Entry::new(now.clone(), tr("Someone not in the household").to_owned()));
+        }
     }
     let alert = buffers.alerts.get(key).cloned();
     let picked = choice_alerted(ui, label, now, &entries, alert.as_ref()).0?;
     buffers.alerts.remove(key);
-    Some(if picked == NO_ONE { Value::Null } else { json!(picked) })
+    if picked == NO_ONE {
+        // "No one" empties an optional field; the prompt of a required one stores nothing.
+        return (!required).then_some(Value::Null);
+    }
+    Some(json!(picked))
 }
 
 /// A calendar date in a pack's data, as the core writes one.

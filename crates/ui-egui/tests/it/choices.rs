@@ -24,13 +24,18 @@ const MARRIAGE: &str = "Marriage Allowance: who transfers it";
 /// A form of one optional field that names a person, over the people `people`, each an id and a name; the edits it
 /// sends are kept in `sent`.
 fn person_form(people: Vec<(String, String)>, sent: Rc<RefCell<Vec<(String, Value)>>>) -> Fixture {
+    person_form_of(people, false, sent)
+}
+
+/// [`person_form`], its field required when `required`.
+fn person_form_of(people: Vec<(String, String)>, required: bool, sent: Rc<RefCell<Vec<(String, Value)>>>) -> Fixture {
     set_lang(craft::i18n::Lang::EN);
     let fields = FieldSet {
         fields: vec![FieldSpec {
             name: "who".to_owned(),
             label_key: "Who it is".to_owned(),
             ty: FieldType::Person,
-            required: false,
+            required,
             shown_when: None,
             help_key: None,
             unit_key: None,
@@ -58,6 +63,20 @@ fn a_field_that_names_a_person_offers_the_people_by_name_and_the_choice_stores_t
     assert_eq!(offered, ["Alex", "No one", "Person 2"]);
     pick(&mut window, "Who it is", "Person 2")?;
     assert_eq!(sent.borrow().last(), Some(&("who".to_owned(), json!("p2"))), "the id is stored");
+    Ok(())
+}
+
+#[test]
+fn a_required_person_field_with_no_value_asks_for_a_person_rather_than_naming_someone_not_in_the_household() -> Got<()>
+{
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let mut window = person_form_of(vec![("alex".to_owned(), "Alex".to_owned())], true, sent.clone());
+    assert_eq!(value_shown(&window, "Who it is")?, "Choose a person", "an empty value is not someone unknown");
+    let offered = offered_by(&mut window, "Who it is")?;
+    assert!(!offered.iter().any(|o| o == "Someone not in the household" || o == "No one"), "{offered:?}");
+    assert!(sent.borrow().is_empty(), "nothing is stored until a person is chosen");
+    pick(&mut window, "Who it is", "Alex")?;
+    assert_eq!(sent.borrow().last(), Some(&("who".to_owned(), json!("alex"))));
     Ok(())
 }
 
