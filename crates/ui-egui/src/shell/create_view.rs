@@ -8,10 +8,12 @@
 
 use super::model::ShellModel;
 use super::model::create::{CreateForm, CreateIntent, Figure, Relationship, Step, asked};
+use super::screens::HOUSEHOLDS_ICON;
 use crate::flat;
 use crate::format::{decimal, rate};
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
 use crate::screens::data::Birth;
 use crate::screens::data::FieldType;
@@ -160,13 +162,28 @@ impl CreateScreen {
             outline::heading(ui, tr("Create a household"));
             step_heading(ui, form.step(), focus_heading);
             problems(ui, form);
-            match form.step() {
-                Step::Household => household(ui, form, buffers, &mut drawn),
-                Step::People => people(ui, form, buffers, &mut drawn),
-                Step::Dependants => dependants(ui, form, buffers, &mut drawn),
-                Step::Plan => plan(ui, form, buffers, &mut drawn),
+            // The step's fields in one panel under its heading, the buttons under the panel (#427). The panel's body
+            // may run twice in a pass, so each run draws into a `Drawn` of its own and the last run's is kept.
+            let step = form.step();
+            let (icon, title, description) = panel_of(step);
+            let focus = drawn.focus.clone();
+            let fields = Panel::at(title, PANEL_LEVEL).icon(icon).description(description).show(ui, |ui| {
+                let mut fields = Drawn { focus: focus.clone(), ..Drawn::default() };
+                match step {
+                    Step::Household => household(ui, form, buffers, &mut fields),
+                    Step::People => people(ui, form, buffers, &mut fields),
+                    Step::Dependants => dependants(ui, form, buffers, &mut fields),
+                    Step::Plan => plan(ui, form, buffers, &mut fields),
+                }
+                fields
+            });
+            if let Some(fields) = fields {
+                drawn.intents.extend(fields.intents);
+                drawn.first = fields.first;
+                drawn.focus = fields.focus;
+                drawn.action = drawn.action.or(fields.action);
             }
-            buttons(ui, form.step(), &mut drawn);
+            buttons(ui, step, &mut drawn);
             drawn
         });
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
@@ -250,6 +267,44 @@ fn step_heading(ui: &mut Ui, step: Step, focus: &mut bool) {
     if std::mem::take(focus) {
         focus::request(&ctx, FocusTarget::Id(id));
         pass::announce(&ctx, || [text.clone()]);
+    }
+}
+
+/// The outline level of a step panel's title: under the step's heading.
+const PANEL_LEVEL: usize = outline::SUBSECTION_LEVEL + 1;
+/// The outline level of a heading inside a step's panel: a person, a dependant, a part of the plan.
+const INNER_LEVEL: usize = PANEL_LEVEL + 1;
+
+/// The icon of the panel of the step that asks for the people: a stand-in until craft-ui has one of a person (CL-31).
+const PEOPLE_ICON: IconId = IconId::new("star");
+/// The icon of the panel of the step that asks for the dependants: a stand-in until craft-ui has a child (CL-31).
+const DEPENDANTS_ICON: IconId = IconId::new("sun");
+/// The icon of the panel of the first plan's step: the rail's Plans icon.
+const PLAN_ICON: IconId = IconId::new("compass");
+
+/// The icon, the title and the description of the panel `step`'s fields sit in (#427).
+fn panel_of(step: Step) -> (IconId, &'static str, &'static str) {
+    match step {
+        Step::Household => (
+            HOUSEHOLDS_ICON,
+            tr("Household details"),
+            tr("The household's name, its country, its currency and the month its plan starts."),
+        ),
+        Step::People => (
+            PEOPLE_ICON,
+            tr("People's details"),
+            tr("The name, date of birth and basic facts of each person whose plan it is."),
+        ),
+        Step::Dependants => (
+            DEPENDANTS_ICON,
+            tr("Dependants' details"),
+            tr("The name, date of birth and relationship of each person the household supports."),
+        ),
+        Step::Plan => (
+            PLAN_ICON,
+            tr("Plan details"),
+            tr("The plan's name, when each person retires, and the figures it assumes."),
+        ),
     }
 }
 
@@ -348,7 +403,7 @@ fn people(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Dra
     Text::new(tr("A household has one or two people, whose plan it is.")).shade(Shade::Muted).show(ui);
     for (i, person) in d.people.iter().enumerate() {
         let n = (i + 1).to_string();
-        outline::subheading_at(ui, trf("Person {n}", &[("n", &n)]), outline::SUBSECTION_LEVEL + 1);
+        outline::subheading_at(ui, trf("Person {n}", &[("n", &n)]), INNER_LEVEL);
         let path = format!("people[{i}].name");
         let label = trf("Name, person {n}", &[("n", &n)]);
         let (name, id) = text_field_at(ui, &label, buffers, &key(&path), &person.name);
@@ -394,7 +449,7 @@ fn dependants(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut
         Relationship::ALL.iter().map(|r| Entry::new(*r, r.label().to_owned())).collect();
     for (i, dependant) in d.dependants.iter().enumerate() {
         let n = (i + 1).to_string();
-        outline::subheading_at(ui, trf("Dependant {n}", &[("n", &n)]), outline::SUBSECTION_LEVEL + 1);
+        outline::subheading_at(ui, trf("Dependant {n}", &[("n", &n)]), INNER_LEVEL);
         let label = trf("Name, dependant {n}", &[("n", &n)]);
         let path = key(&format!("dependants[{i}].name"));
         let (name, id) = text_field_at(ui, &label, buffers, &path, &dependant.name);
@@ -443,7 +498,7 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
     }
     for (i, person) in d.people.iter().enumerate() {
         let name = who(form, i);
-        outline::subheading_at(ui, name.clone(), outline::SUBSECTION_LEVEL + 1);
+        outline::subheading_at(ui, name.clone(), INNER_LEVEL);
         let label = trf("Retirement month, {person}", &[("person", &name)]);
         let path = format!("scenario.people[{i}].retirement");
         if let Some(month) = month_field(ui, &label, buffers, &key(&path), person.retirement) {
@@ -483,7 +538,7 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
     // Create asks no advanced field (§11.3, #428).
     let fields = basic_fields(&described.scenario_fields);
     if !fields.fields.is_empty() {
-        outline::subheading_at(ui, tr("The country's rules for this plan"), outline::SUBSECTION_LEVEL + 1);
+        outline::subheading_at(ui, tr("The country's rules for this plan"), INNER_LEVEL);
         let values = Value::Object(d.scenario_pack.clone());
         let prefix = key("scenario.pack");
         for (name, value) in pack_form_labelled(ui, &prefix, &fields, &values, buffers, &d.currency, &|l| l) {
@@ -505,7 +560,7 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
             .show(ui);
         }
     }
-    outline::subheading_at(ui, tr("Assumptions"), outline::SUBSECTION_LEVEL + 1);
+    outline::subheading_at(ui, tr("Assumptions"), INNER_LEVEL);
     Text::new(tr(
         "A figure filled in here is a published figure, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
     ))

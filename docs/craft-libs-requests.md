@@ -49,6 +49,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-28 | craft-ui `ui-widgets`: `DatePicker` (its `DateCodec`) | Month and year values written and read in the region's numeric form | None; month fields show and take ISO `YYYY-MM` (#425) | Visible gap |
 | CL-29 | craft-ui `ui-widgets`: `Grid` | Fill columns that stack below a least width the app gives, and cells as high as their row | Start lays its two short panels in a grid only while each can be `size.dialog.least` wide, and gives both the taller's height from the last pass (`start`, `Panel::least_height`, #424) | Medium |
 | CL-30 | craft-ui `ui-widgets`: display | An icon on an accent tile, as a card's or a home screen's mark | The app's panel paints the tile and its icon from tokens (`panel::tile`, #424) | Low |
+| CL-31 | craft-ui `ui-contract`: icons | Icons that show a person: `person`, `people` and `child` | Create steps 2 and 3 use `star` and `sun` (#427) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -376,6 +377,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** an icon tile: an icon on `accent.strong` in `text.on_strong`, at a thumbnail size, with control corners, as decoration.
 - **Workaround (#424):** `tile` in `crates/ui-egui/src/panel.rs` allocates a `size.thumb.md` square, fills it with `accent.strong` at `radius.control` and paints the icon at `size.icon.lg` in `text.on_strong` with craft-ui's `paint_icon`. It has no node; the panel's title beside it names the panel.
 - **Undo:** show craft-ui's tile in its place and delete `tile`.
+
+### CL-31: no icon that shows a person
+
+- **Part:** craft-ui `ui-contract` icons (`icons/icons.toml`), at rev 58cc5b81.
+- **Problem:** the icon set has no icon that shows a person. The Create form's People and Dependants panels (#427) need a mark for one or two people and for a child.
+- **We ask for:** `person`, `people` and `child` icons.
+- **Workaround (#427):** the People step's panel uses `star` and the Dependants step's uses `sun` (`PEOPLE_ICON` and `DEPENDANTS_ICON` in `crates/ui-egui/src/shell/create_view.rs`), as stand-ins the lead accepted for now.
+- **Undo:** switch `PEOPLE_ICON` to `person` or `people` and `DEPENDANTS_ICON` to `child`, and drop `star` and `sun` from the icon names in `apps/retirecraft/tests/it/i18n_scan.rs` if nothing else uses them.
 
 ## Smaller notes
 

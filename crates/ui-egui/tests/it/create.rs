@@ -3,7 +3,9 @@
 //! typed; and the cited defaults sent as `Cited` until they are changed.
 
 use crate::accounts::{focused_name, tab_to};
+use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
+use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Assumption, Session, call, describe, households, project};
@@ -503,5 +505,81 @@ fn without_an_accessibility_client_the_form_brings_its_top_into_view_once() -> G
     }
     window.idle(4);
     assert!(!shell.borrow().create.reveals_top(), "and then leaves the scroll where the user puts it");
+    Ok(())
+}
+
+/// Whether the group named `group` holds, at any depth, a node whose name starts with `start`.
+fn group_holds(window: &Fixture, group: &str, start: &str) -> bool {
+    let tree = window.tree();
+    let named = |k| tree.name_of(k) == Some(group) && tree.role_of(k) == Some(Role::Node(AccessRole::Group));
+    let Some(panel) = tree.keys().into_iter().find(|k| named(*k)) else { return false };
+    let mut pending = tree.seen_children_of(panel);
+    while let Some(key) = pending.pop() {
+        if tree.name_of(key).is_some_and(|n| n.starts_with(start)) {
+            return true;
+        }
+        pending.extend(tree.seen_children_of(key));
+    }
+    false
+}
+
+#[test]
+fn each_step_s_fields_sit_in_its_panel_which_tab_enters_from_the_heading_and_the_buttons_stay_outside() -> Got<()> {
+    let (_dir, model) = empty_folder()?;
+    let (mut window, _shell) = window_of(model);
+    press(&mut window, "Create a household");
+    // Each step: its heading, its panel, its first field, its Back and Next, and what it adds to show the headings
+    // inside the panel (the button, then the heading it brings).
+    let steps = [
+        ("Step 1 of 4", "Household details", "Household name", None, Some("Next: People"), None),
+        (
+            "Step 2 of 4",
+            "People's details",
+            "Name, person 1",
+            Some("Back: The household"),
+            Some("Next: Dependants"),
+            Some(("Add a second person", "Person 2")),
+        ),
+        (
+            "Step 3 of 4",
+            "Dependants' details",
+            "Add a dependant",
+            Some("Back: People"),
+            Some("Next: The first plan"),
+            Some(("Add a dependant", "Dependant 1")),
+        ),
+        ("Step 4 of 4", "Plan details", "Plan name", Some("Back: Dependants"), None, None),
+    ];
+    for (heading, panel, field, back, next, add) in steps {
+        assert!(focused_name(&window).starts_with(heading), "{heading} takes the focus: {}", focused_name(&window));
+        assert!(group_holds(&window, panel, field), "{heading}: the {panel} group holds {field}");
+        // Tab goes from the heading into the panel, to the step's first field.
+        window.key(Key::Tab, Modifiers::NONE).idle(2);
+        assert!(focused_name(&window).starts_with(field), "{heading}: Tab reaches {field}: {}", focused_name(&window));
+        let mut inner = None;
+        if let Some((button, added)) = add {
+            press(&mut window, button);
+            inner = Some(added);
+        }
+        let buttons = [back, next, Some("Create the household"), Some("Cancel")];
+        for outside in std::iter::once(heading).chain(buttons.into_iter().flatten()) {
+            assert!(has_control(&window, outside), "{heading}: {outside} is shown");
+            assert!(!group_holds(&window, panel, outside), "{heading}: {outside} is outside the {panel} group");
+        }
+        // The step's headings nest: the panel's title under the step's heading, a heading inside the panel under the
+        // panel's title, and none skips a level.
+        let headings = crate::outline::headings_in_order(&window);
+        let level = |start: &str| headings.iter().find(|(n, _)| n.starts_with(start)).and_then(|(_, l)| *l);
+        assert!(level(panel) > level(heading), "{heading}: the panel's title is under it: {headings:?}");
+        if let Some(inner) = inner {
+            assert!(group_holds(&window, panel, inner), "{heading}: {inner} is inside the {panel} group");
+            assert!(level(inner) > level(panel), "{heading}: {inner} is under the panel's title: {headings:?}");
+        }
+        let skipped = crate::outline::skipped_levels(&headings);
+        assert_eq!(skipped, Vec::<String>::new(), "{heading}: no level skipped");
+        if let Some(next) = next {
+            press(&mut window, next);
+        }
+    }
     Ok(())
 }
