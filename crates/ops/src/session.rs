@@ -771,7 +771,7 @@ impl Session {
             match compose(h, scenario) {
                 Ok(plan) => {
                     composed.set(true);
-                    figs.jurisdiction.validate(&plan, &figs.figures)
+                    retirecraft_core::validation::validate_plan(figs.jurisdiction, &plan, &figs.figures)
                 }
                 Err(_) => Vec::new(),
             }

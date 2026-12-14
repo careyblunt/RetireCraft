@@ -98,6 +98,10 @@ pub enum FieldType {
     },
     /// Free text.
     Text,
+    /// Names one of the household's people, stored as their id (#434). The interface offers the
+    /// people by name; [`crate::validation::validate_plan`] refuses an id that names no one in the
+    /// household.
+    Person,
 }
 
 /// One field of a pack schema (§5.6).

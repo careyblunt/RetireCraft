@@ -85,6 +85,23 @@ fn marriage_allowance_needs_a_couple_and_a_giver_in_it() {
     assert!(issues(&couple).is_empty(), "{:?}", issues(&couple));
 }
 
+#[test]
+fn marriage_allowance_names_a_person_so_one_not_in_the_household_is_refused_by_the_core_and_said_once() {
+    // #434: the field names a person, so the core checks it as it checks every such field.
+    use retirecraft_core::validation::{validate_plan, validate_plan_people};
+    let pack = UkPack::new();
+    let path = "pack.marriage_allowance_from";
+    let mut couple = plan(Some("eng"), vec![person("a", date(1965, 1, 1)), person("b", date(1966, 2, 2))]);
+    couple.pack.0 = json!({ "marriage_allowance_from": "c" });
+    let core: Vec<(String, String)> =
+        validate_plan_people(&pack, &couple).into_iter().map(|i| (i.code, i.path)).collect();
+    assert_eq!(core, [("unknown_person".to_owned(), path.to_owned())]);
+    let all = validate_plan(&pack, &couple, &figures(&pack));
+    assert_eq!(all.iter().filter(|i| i.path == path).count(), 1, "one fault is said once: {all:?}");
+    couple.pack.0 = json!({ "marriage_allowance_from": "b" });
+    assert!(validate_plan_people(&pack, &couple).is_empty());
+}
+
 /// The targets and conversion pairs the pack gives without a plan are the ones a prepared run's rules give (#106).
 #[test]
 fn the_targets_and_conversion_pairs_without_a_plan_are_the_prepared_rules_own() {

@@ -988,6 +988,8 @@ pub enum FieldType {
     },
     /// Free text.
     Text,
+    /// One of the household's people, stored as their id (#434).
+    Person,
 }
 
 /// A comparison of a `shown_when` condition.

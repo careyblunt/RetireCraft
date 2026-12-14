@@ -2,6 +2,7 @@
 
 mod accounts;
 mod cash_flow;
+mod choices;
 mod create;
 mod empty;
 mod events;

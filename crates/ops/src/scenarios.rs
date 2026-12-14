@@ -493,7 +493,7 @@ pub fn set_scenario_pack_schema() -> Value {
         "properties": {
             "household": {"type": "string", "description": "The household's id."},
             "scenario": scenario_id(),
-            "pack": {"type": "object", "description": "The pack's decisions for the scenario, replacing them; `list_kinds` and the pack's scenario fields say which."}
+            "pack": {"type": "object", "description": "The pack's decisions for the scenario, replacing them; `list_kinds` and the pack's scenario fields say which. A field of type `Person` takes the id of one of the household's people."}
         }
     })
 }

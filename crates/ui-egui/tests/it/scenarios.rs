@@ -391,7 +391,7 @@ fn the_move_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn(
     let (_dir, shell) = uk_shell()?;
     let mut screen = ScenariosScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    add_form_takes_the_focus(&mut window, "Add a move", "Region code");
+    add_form_takes_the_focus(&mut window, "Add a move", "Region moved to");
     Ok(())
 }
 
@@ -455,13 +455,13 @@ fn removing_a_move_while_the_move_form_is_open_gives_the_focus_to_the_form() {
     .expect("the window opens");
     tab_to(&mut window, "Add a move");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Region code"), "the form is open: {}", focused_name(&window));
+    assert!(focused_name(&window).starts_with("Region moved to"), "the form is open: {}", focused_name(&window));
     let reached = tab_to(&mut window, "Remove the move");
     assert!(focused_name(&window).starts_with("Remove the move"), "Tab reaches Remove: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.starts_with("Remove the move")), "the move is gone: {names:?}");
-    assert!(focused_name(&window).starts_with("Region code"), "the focus: {}", focused_name(&window));
+    assert!(focused_name(&window).starts_with("Region moved to"), "the focus: {}", focused_name(&window));
 }
 
 #[test]

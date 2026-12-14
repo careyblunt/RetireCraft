@@ -176,6 +176,7 @@ const NOT_TEXT: &[&str] = &[
     "source",
     "sources",
     "unknown_currency",
+    "unknown_person",
     "unknown_region",
     "volatility",
     // The Create form (#391): the stored forms it sends (an assumption's source, a correlation, `describe_pack`'s
@@ -255,6 +256,8 @@ const NOT_TEXT: &[&str] = &[
     "money",
     "integer",
     "bool",
+    // The kind `project` gives a scenario field that names one of the household's people (#434).
+    "person",
     "invalid_plan",
     "household_not_found",
     "scenario_not_found",

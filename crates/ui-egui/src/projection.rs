@@ -17,7 +17,7 @@ use crate::pass;
 use crate::run_guard::CancelOnDrop;
 use crate::screens::data::{CmpOp, Condition, FieldValue};
 use crate::screens::fields::{
-    Buffers, Holds, Number, NumberInput, Typed, advanced_fold, holds, number_field_at, settled_by,
+    Buffers, Holds, Number, NumberInput, Typed, advanced_fold, holds, number_field_at, person_field, settled_by,
 };
 use crate::screens::needs::{self, AddForm, Need};
 use crate::shell::View;
@@ -719,6 +719,8 @@ fn scenario_form(
         return;
     }
     outline::subheading(ui, tr("The scenario's choices under the pack"));
+    // A choice that names a person offers the household's people by name (#434).
+    inputs.offer_people(output.people.iter().map(|p| (p.id.clone(), p.name.clone())));
     let values = values(output, draft);
     let (advanced, basic): (Vec<&FieldOut>, Vec<&FieldOut>) =
         output.scenario_fields.iter().filter(|f| shown(f, &values)).partition(|f| f.advanced);
@@ -812,6 +814,16 @@ fn field_control(
             let out = Checkbox::new(Bind::bound(&mut on)).label(label).show(ui);
             if let Some(v) = out.events.committed() {
                 edits.push((field.name.clone(), json!(*v)));
+            }
+        }
+        "person" => {
+            if let Some(v) =
+                person_field(ui, &label, &field.name, value.and_then(Value::as_str), field.required, inputs)
+            {
+                edits.push((field.name.clone(), v));
+            }
+            if let Some(help) = &field.help {
+                Text::new(tr_text(help)).shade(Shade::Muted).show(ui);
             }
         }
         _ => {
