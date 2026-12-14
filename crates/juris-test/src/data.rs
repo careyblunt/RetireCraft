@@ -13,6 +13,10 @@ pub const GAIN_EXEMPT_SHARE: &str = "gain_exempt_share";
 
 /// The policy field of the pension with a required decision (`kinds::DECIDED_PENSION`).
 pub const PAYOUT: &str = "payout";
+/// The optional policy field of the same pension that names who it is paid to: a person field (`FieldType::Person`,
+/// #434). The pack takes any text there and never checks that it names a person, so only the core's check refuses an
+/// id of no one in the household, and a test can see that the operations make it.
+pub const PAID_TO: &str = "paid_to";
 
 /// The kind of entitlement the pack offers.
 pub const FIXED_AMOUNT_KIND: &str = "flat.fixed_amount";
@@ -222,15 +226,18 @@ impl ClaimData {
 }
 
 /// Checks the scenario policy of the pension with a required decision, found at `path`: `payout` must be `lump_sums`
-/// or `income`.
+/// or `income`, and `paid_to`, if given, text. Whether `paid_to` names a person is left to the core (#434).
 pub fn decided_policy(data: &PackData, path: &str) -> Vec<Issue> {
     let mut issues = Vec::new();
-    if let Some(map) = object(&data.0, path, &[PAYOUT], &mut issues) {
+    if let Some(map) = object(&data.0, path, &[PAYOUT, PAID_TO], &mut issues) {
         let at = child(path, PAYOUT);
         match map.get(PAYOUT).map(Value::as_str) {
             None => issues.push(issue("missing_field", &at, format!("Missing field `{PAYOUT}`"))),
             Some(Some("lump_sums" | "income")) => {}
             Some(_) => issues.push(issue("wrong_type", &at, format!("`{PAYOUT}` must be `lump_sums` or `income`"))),
+        }
+        if map.get(PAID_TO).is_some_and(|v| !v.is_string()) {
+            issues.push(issue("wrong_type", &child(path, PAID_TO), format!("`{PAID_TO}` must be a person's id")));
         }
     }
     issues
