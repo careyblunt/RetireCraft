@@ -702,7 +702,7 @@ impl HomeDebtsScreen {
             };
             let pack = Value::Object(draft.pack.clone());
             let fields = model.property_fields();
-            let folded = Folded { title: tr("Advanced: new property"), questions: Some(questions) };
+            let folded = Folded { title: tr("Advanced: new property"), questions: Some(questions), scope: "" };
             let edits = pack_form_with(ui, &field_key(NEW, 4), fields, &pack, buffers, &currency, folded);
             for (name, value) in edits {
                 if value.is_null() {
@@ -864,7 +864,7 @@ impl HomeDebtsScreen {
             let questions =
                 Questions { valued: property_valued(growth, basis), alerts: asked.alerts(), body: &mut body };
             let fields = model.property_fields();
-            let folded = Folded { title: tr("Advanced: about this property"), questions: Some(questions) };
+            let folded = Folded { title: tr("Advanced: about this property"), questions: Some(questions), scope: "" };
             let edits = pack_form_with(ui, &field_key(&prefix, 2), fields, &property.pack, buffers, &currency, folded);
             if !edits.is_empty() {
                 let mut pack = next.pack.as_object().cloned().unwrap_or_default();

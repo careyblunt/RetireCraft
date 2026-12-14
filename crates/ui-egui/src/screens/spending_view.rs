@@ -445,6 +445,8 @@ impl SpendingScreen {
     fn rule_editor(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let draft = self.model.rule_draft();
         let heading = trf("Spending rule in {scenario}", &[("scenario", &self.model.scenario_name())]);
+        // The rule is the scenario's, so its fold is kept by it: one closed in a scenario is not carried to another.
+        let fold = format!("{}{}", field_key(RULE, 5), self.model.scenario().map_or("", |s| s.id.as_str()));
         let buffers = &mut self.buffers;
         let mut rule = None;
         let next = form(ui, 2, &heading, |ui| {
@@ -506,7 +508,7 @@ impl SpendingScreen {
                 None
             };
             let questions = Questions { valued: true, alerts, body: &mut body };
-            questions_fold(ui, &field_key(RULE, 5), tr("Advanced: the guardrail"), questions, buffers);
+            questions_fold(ui, &fold, tr("Advanced: the guardrail"), questions, buffers);
             (next != draft).then_some(next)
         });
         if let Some(next) = next {
@@ -639,6 +641,8 @@ impl SpendingScreen {
         let what_if = results.what_if.is_some();
         outline::heading(ui, trf("Sustainable spending, in today's money ({source})", &[("source", source(what_if))]));
         let settings = run.settings();
+        // The settings are the scenario's, so their fold is kept by it, as the rule's is.
+        let fold = format!("{}{}", field_key(SETTINGS, 2), self.model.scenario().map_or("", |s| s.id.as_str()));
         let buffers = &mut self.buffers;
         let chosen = results.chosen();
         let next = form(ui, 3, tr("Settings of the search"), |ui| {
@@ -669,7 +673,7 @@ impl SpendingScreen {
                 (next != settings).then(|| changed(&next))
             };
             let questions = Questions { valued: changed(&settings), alerts: vec![key.clone()], body: &mut body };
-            questions_fold(ui, &field_key(SETTINGS, 2), tr("Advanced: settings of the search"), questions, buffers);
+            questions_fold(ui, &fold, tr("Advanced: settings of the search"), questions, buffers);
             (next != settings).then_some(next)
         });
         out.settings = next;

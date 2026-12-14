@@ -709,12 +709,20 @@ pub(crate) struct Folded<'a> {
     pub(crate) title: &'a str,
     /// The form's own advanced questions, if any, drawn first in it.
     pub(crate) questions: Option<Questions<'a>>,
+    /// What else the fold's state is kept by besides the form, such as the scenario of a form of per-scenario
+    /// decisions, so a fold closed in one scenario is not carried to another. Empty when the form is enough.
+    pub(crate) scope: &'a str,
 }
 
 impl<'a> Folded<'a> {
     /// A fold titled `title` around the pack's advanced fields alone.
     pub(crate) fn plain(title: &'a str) -> Folded<'a> {
-        Folded { title, questions: None }
+        Folded { title, questions: None, scope: "" }
+    }
+
+    /// The same fold, its state kept by `scope` as well as by the form.
+    pub(crate) fn in_scope(self, scope: &'a str) -> Folded<'a> {
+        Folded { scope, ..self }
     }
 }
 
@@ -762,7 +770,7 @@ fn form_of(
     folded: Folded<'_>,
 ) -> Vec<(String, Value)> {
     let FormCx { prefix, values, .. } = cx;
-    let Folded { title, questions } = folded;
+    let Folded { title, questions, scope } = folded;
     let mut edits = Vec::new();
     // A field shown only by an advanced field's answer, such as the rate of a UK growth choice set to "a fixed rate"
     // (#430), goes in the fold beside it.
@@ -790,7 +798,7 @@ fn form_of(
             }) || asked.get().unwrap_or(q_valued);
             Holds { any: valued || alerted, alerted }
         };
-        let inner = advanced_fold(ui, &fold_key(prefix), title, &held, buffers, |ui, buffers| {
+        let inner = advanced_fold(ui, &fold_key(prefix, scope), title, &held, buffers, |ui, buffers| {
             if let Some(q) = questions.as_mut()
                 && let Some(valued) = (q.body)(ui, buffers)
             {
@@ -808,9 +816,9 @@ fn form_of(
 }
 
 /// The key a form's "Advanced" fold keeps its state under: one under the form's prefix that no field's name can be, so
-/// [`Buffers::forget`] drops it with the form's fields.
-fn fold_key(prefix: &str) -> String {
-    format!("{prefix}/#")
+/// [`Buffers::forget`] drops it with the form's fields, and kept by `scope` as well ([`Folded::scope`]).
+fn fold_key(prefix: &str, scope: &str) -> String {
+    format!("{prefix}/#{scope}")
 }
 
 /// What a fold's fields hold, given the edits made to them.

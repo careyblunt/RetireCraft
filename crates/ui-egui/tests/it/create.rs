@@ -340,6 +340,60 @@ fn a_refused_plan_field_keeps_what_was_typed_and_says_the_problem_beside_it() ->
 }
 
 #[test]
+fn a_refused_pack_plan_field_keeps_what_was_chosen_and_says_the_problem_beside_it() -> Got<()> {
+    // A pack's plan field the form asks, the US filing status: married filing jointly for one person is refused by the
+    // pack (`joint_needs_two` at `pack.filing_status`), and the problem is said beside the field, not with the others.
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    {
+        let mut shell = shell.borrow_mut();
+        let Shell { model, create, .. } = &mut *shell;
+        let form = create.form_mut().ok_or("the form is open")?;
+        for intent in [
+            CreateIntent::SetPack("us".to_owned()),
+            CreateIntent::SetName("Test household".to_owned()),
+            CreateIntent::SetRegion(Some("fl".to_owned())),
+            CreateIntent::SetAsOf(Month { year: 2026, month: 12 }),
+            CreateIntent::SetPersonName(0, "Alex".to_owned()),
+            CreateIntent::SetBirth(0, Birth { year: 1970, month: 2, day: 1 }),
+            CreateIntent::SetRetirement(0, Month { year: 2035, month: 2 }),
+            CreateIntent::SetLifeExpectancy(0, Some(90)),
+            CreateIntent::SetScenarioPack("filing_status".to_owned(), json!("married_filing_jointly")),
+            CreateIntent::Show(Step::Plan),
+        ] {
+            form.apply(model.session(), intent);
+        }
+    }
+    window.idle(4);
+    press(&mut window, "Create the household");
+    let shell_now = shell.borrow();
+    assert_eq!(shell_now.model.household(), None, "nothing was created");
+    let form = shell_now.create.form().ok_or("the form stays open")?;
+    assert_eq!(form.step(), Step::Plan);
+    assert_eq!(
+        form.draft().scenario_pack.get("filing_status"),
+        Some(&json!("married_filing_jointly")),
+        "the choice is kept"
+    );
+    let said = form.error("scenario.pack.filing_status").ok_or("the problem is kept by its field")?.clone();
+    assert!(
+        !form.other_problems().iter().any(|p| p.contains("filing_status")),
+        "and not with the form's other problems: {:?}",
+        form.other_problems()
+    );
+    drop(shell_now);
+    window.idle(4);
+    let tree = window.tree();
+    let beside = tree.keys().into_iter().filter(|k| {
+        tree.name_of(*k).is_some_and(|n| n.starts_with("Filing status"))
+            && tree.description_of(*k).is_some_and(|d| d.contains(&said))
+    });
+    assert!(beside.count() > 0, "the field says its problem: {said}");
+    Ok(())
+}
+
+#[test]
 fn marriage_allowance_is_left_to_later_so_a_refused_one_is_said_with_the_form_s_other_problems() -> Got<()> {
     // #429 row 18, #432: an optional plan decision is asked later, on the plan's own choices, not on Create.
     let (_dir, mut window, shell) = filled_on(Step::Plan)?;
@@ -395,7 +449,11 @@ fn the_plan_step_folds_its_assumptions_under_a_line_that_names_the_cited_figures
     let line = text_starting(&window, "The plan assumes").ok_or("the line above the fold")?;
     assert!(line.contains(&format!("[{inflation}]")) && line.contains(&format!("[{moderate}]")), "{line}");
     assert!(line.contains("inflation") && line.contains("the moderate return"), "it names the figures: {line}");
-    assert!(line.contains("Not entered:") && line.contains("the correlation"), "and what is not entered: {line}");
+    assert!(
+        line.contains("Figures not entered") && line.contains("the correlation"),
+        "and what is not entered: {line}"
+    );
+    assert_eq!(line.matches("not entered").count(), 1, "said once: {line}");
     assert!(!line.contains("Your own figures"), "none is the user's own yet: {line}");
 
     // A figure of the user's own: the line says so, and the fold opens on its own, so nothing set is hidden.

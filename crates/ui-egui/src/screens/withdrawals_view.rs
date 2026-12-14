@@ -200,11 +200,11 @@ impl WithdrawalsScreen {
             return;
         };
         let drawn = run.and_then(|run| run.landed().map(|landed| DrawnModel::of(landed, run)));
-        self.policy(ui, &scenario.name, &scenario.drawdown, out);
+        self.policy(ui, (&scenario.id, &scenario.name), &scenario.drawdown, out);
         // The run names a conversion it sets aside by its place in the list it read, so that is matched against the
         // list shown only when the run is of the household as it is now (R15).
         let numbered = drawn.as_ref().filter(|_| current);
-        self.conversions(ui, &scenario.name, &scenario.conversions, numbered, out);
+        self.conversions(ui, (&scenario.id, &scenario.name), &scenario.conversions, numbered, out);
         if needs::blocks(needs) {
             outline::heading(ui, tr("What the plan draws"));
             out.go = needs::show(ui, needs, View::Withdrawals);
@@ -230,7 +230,7 @@ impl WithdrawalsScreen {
     }
 
     /// The drawdown policy: proportional, or phased with each phase's start, rule and order of accounts.
-    fn policy(&mut self, ui: &mut Ui, scenario: &str, policy: &DrawdownData, out: &mut Drawn) {
+    fn policy(&mut self, ui: &mut Ui, (scenario_id, scenario): (&str, &str), policy: &DrawdownData, out: &mut Drawn) {
         outline::heading(ui, trf("How accounts are drawn in {scenario}", &[("scenario", scenario)]));
         let phased = matches!(policy, DrawdownData::Phased(_));
         let entries = vec![
@@ -272,7 +272,7 @@ impl WithdrawalsScreen {
         .show(ui);
         // The phases are advanced (#429 row 73, #432): folded away under the policy's choice. A phased policy needs its
         // phases, so the fold starts open.
-        self.folded(ui, ("1/#", tr("Advanced: phases")), true, |screen, ui| {
+        self.folded(ui, (&format!("1/#{scenario_id}"), tr("Advanced: phases")), true, |screen, ui| {
             let names = screen.model.names();
             for (i, phase) in phases.iter().enumerate() {
                 ui.push_id((1u8, &phase.id), |ui| screen.phase(ui, phases, i, &names, out));
@@ -581,7 +581,7 @@ impl WithdrawalsScreen {
     fn conversions(
         &mut self,
         ui: &mut Ui,
-        scenario: &str,
+        (scenario_id, scenario): (&str, &str),
         list: &[ConversionData],
         drawn: Option<&DrawnModel>,
         out: &mut Drawn,
@@ -620,7 +620,7 @@ impl WithdrawalsScreen {
             Text::new(tr("No conversions: no money is moved between accounts.")).show(ui);
         }
         // The conversions are advanced (#429 row 74, #432): folded away, open when there is one.
-        self.folded(ui, ("2/#", tr("Advanced: conversions")), !list.is_empty(), |screen, ui| {
+        self.folded(ui, (&format!("2/#{scenario_id}"), tr("Advanced: conversions")), !list.is_empty(), |screen, ui| {
             let names = screen.model.names();
             let currency = screen.model.currency().to_owned();
             for (i, conversion) in list.iter().enumerate() {

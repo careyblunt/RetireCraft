@@ -225,6 +225,43 @@ fn open_conversions(window: &mut Fixture) {
     assert!(window.by_label("Add a conversion").is_some(), "Enter opens it");
 }
 
+#[test]
+fn a_conversions_fold_closed_in_one_scenario_is_not_carried_to_another() -> Got<()> {
+    // Each scenario has a conversion, so each one's fold opens on it (#432); one closed in a scenario stays the
+    // scenario's, and another scenario's conversions are not hidden by it.
+    let mut scenarios = Vec::new();
+    let (_dir, mut window, shell) = window_after(|shell| {
+        let reading = retirecraft_ui::screens::common::read_household(shell).expect("the household reads");
+        scenarios = reading.household.scenarios.iter().map(|s| s.id.clone()).collect();
+        for id in scenarios.iter().rev() {
+            shell.apply(Intent::SelectScenario(id.clone()));
+            let mut model = screen(shell);
+            model.apply(shell, WithdrawalsIntent::OpenConversion);
+            let draft = ConversionDraft {
+                from: Some("ellis-dc".to_owned()),
+                to: Some("ellis-cash".to_owned()),
+                amount: Some(5000.0),
+            };
+            model.apply(shell, WithdrawalsIntent::EditConversion(draft));
+            model.apply(shell, WithdrawalsIntent::AddConversion);
+            assert_eq!(model.problem(), None);
+        }
+    })?;
+    let other = scenarios.get(1).cloned().ok_or("a second scenario")?;
+    window.idle(30);
+    let fold = "Advanced: conversions";
+    let amount = "Conversion 1: amount each year";
+    assert!(window.by_label(amount).is_some(), "the fold opened on the conversion");
+    let reached = tab_to(&mut window, fold);
+    assert!(focused_name(&window).starts_with(fold), "Tab reaches {fold}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(30);
+    assert!(window.by_label(amount).is_none(), "Enter closes it");
+    shell.borrow_mut().model.apply(Intent::SelectScenario(other));
+    window.idle(30);
+    assert!(window.by_label(amount).is_some(), "the other scenario's fold opens on its own conversion");
+    Ok(())
+}
+
 fn duplicates(names: &[String]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     names.iter().filter(|n| !seen.insert(n.as_str())).cloned().collect()

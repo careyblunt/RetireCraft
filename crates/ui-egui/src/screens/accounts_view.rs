@@ -248,7 +248,7 @@ fn settings_form(
         outline::subheading(ui, tr("About this account"));
     }
     let title = if shape.existing { tr("Advanced: account settings") } else { tr("Advanced: new account") };
-    let folded = Folded { title, questions: Some(questions) };
+    let folded = Folded { title, questions: Some(questions), scope: "" };
     let pack = pack_form_with(ui, &field_key(prefix, 4), &fields, shape.pack, buffers, &currency, folded);
     Settings { name, owner, kind, allocation, fee, cost_basis, pack, name_field }
 }

@@ -1488,9 +1488,12 @@ impl IncomeScreen {
             let heading =
                 trf("{name} in {scenario}", &[("name", &entitlement.name), ("scenario", &self.model.scenario_name())]);
             let policy = self.model.entitlement_policy(&entitlement.id);
+            // The decisions are the scenario's, so their fold is kept by it: one closed in a scenario is not carried
+            // to another.
+            let scenario = self.model.scenario().map(|s| s.id.clone()).unwrap_or_default();
             let buffers = &mut self.buffers;
             let changed = form(ui, 3, &heading, |ui| {
-                let folded = Folded::plain(tr("Advanced: decisions in this scenario"));
+                let folded = Folded::plain(tr("Advanced: decisions in this scenario")).in_scope(&scenario);
                 let edits = pack_form_with(
                     ui,
                     &field_key(&prefix, 3),

@@ -622,12 +622,17 @@ fn figure_name(assumption: Assumption) -> String {
     }
 }
 
-/// `items` as a list in a sentence: "a", "a and b", "a, b and c".
+/// `items` as a list in a sentence: "a", "a and b", "a, b and c", each joint a translated pattern.
 fn listed(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
-        [rest @ .., last] => trf("{rest} and {last}", &[("rest", &rest.join(", ")), ("last", last)]),
+        [rest @ .., last] => {
+            let mut rest = rest.iter();
+            let first = rest.next().cloned().unwrap_or_default();
+            let joined = rest.fold(first, |list, item| trf("{list}, {item}", &[("list", &list), ("item", item)]));
+            trf("{rest} and {last}", &[("rest", &joined), ("last", last)])
+        }
     }
 }
 
@@ -662,7 +667,7 @@ fn assumptions_summary(form: &CreateForm) -> String {
     } else {
         let names: Vec<String> = missing.iter().map(|a| figure_name(*a)).collect();
         said.push(trf(
-            "Not entered: {count} of the {total} figures ({figures}).",
+            "Figures not entered ({count} of {total}): {figures}.",
             &[
                 ("count", &missing.len().to_string()),
                 ("total", &asked().count().to_string()),
@@ -671,11 +676,11 @@ fn assumptions_summary(form: &CreateForm) -> String {
         ));
         // What they keep from running, most first (§11.8).
         let keeps = if missing.contains(&Assumption::Inflation) {
-            blocks(Assumption::Inflation)
+            tr("Until inflation is entered, no projection can run.")
         } else if missing.iter().any(|a| matches!(a, Assumption::Return(_))) {
-            tr("Accounts in an allocation with no return can't be projected until it is entered.")
+            tr("Until an allocation's return is entered, the accounts invested in it can't be projected.")
         } else {
-            tr("The simulated paths can't run until they are entered; the single projection runs.")
+            tr("Until those figures are entered, the simulated paths can't run; the single projection runs.")
         };
         said.push(keeps.to_owned());
     }
