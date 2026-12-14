@@ -43,17 +43,17 @@ fn describe_pack_uk_gives_the_cited_defaults_and_nothing_else() {
     assert_eq!(defaults["deterministic_rate"], "Arithmetic");
 }
 
+/// The names of the fields of `set` in `described` that are, or are not, advanced.
+fn named(described: &Value, set: &str, advanced: bool) -> Vec<String> {
+    let fields = described[set]["fields"].as_array().cloned().unwrap_or_default();
+    fields.iter().filter(|f| f["advanced"] == advanced).filter_map(|f| f["name"].as_str().map(str::to_owned)).collect()
+}
+
 #[test]
 fn describe_pack_uk_marks_the_four_person_allowance_facts_advanced_and_nothing_required() {
     let d = describe("uk", &[]);
     let fields = |set: &str| d[set]["fields"].as_array().cloned().unwrap_or_default();
-    let advanced = |set: &str| -> Vec<String> {
-        fields(set)
-            .iter()
-            .filter(|f| f["advanced"] == true)
-            .filter_map(|f| f["name"].as_str().map(str::to_owned))
-            .collect()
-    };
+    let advanced = |set: &str| named(&d, set, true);
     // The lead's four (#428): kept out of Create, folded away on Income's person editor.
     assert_eq!(
         advanced("person_fields"),
@@ -64,11 +64,34 @@ fn describe_pack_uk_marks_the_four_person_allowance_facts_advanced_and_nothing_r
             "mpaa_triggered"
         ]
     );
-    assert!(advanced("scenario_fields").is_empty(), "no scenario field is marked yet");
+    // #429's table, as the lead accepted it (#432): the freeze's end is advanced (row 17); Marriage Allowance is asked
+    // later, unfolded, so it is not (row 18).
+    assert_eq!(advanced("scenario_fields"), ["after_freeze"]);
+    assert_eq!(named(&d, "scenario_fields", false), ["marriage_allowance_from"]);
     // Every field says whether it is advanced, so a caller never has to guess.
     for set in ["person_fields", "scenario_fields"] {
         assert!(fields(set).iter().all(|f| f["advanced"].is_boolean()), "{set}");
     }
+}
+
+#[test]
+fn describe_pack_us_marks_the_technical_person_and_plan_facts_advanced_and_leaves_two_for_later() {
+    // #429's table, as the lead accepted it (#432): rows 6 to 10 and 20 are advanced; government pension (row 10) and
+    // Marketplace coverage (row 11) are asked later, unfolded, so they stay basic; filing status is required and basic.
+    let d = describe("us", &[]);
+    assert_eq!(
+        named(&d, "person_fields", true),
+        [
+            "prior_year_wages_over_roth_threshold",
+            "active_participant",
+            "capital_loss_carryforward",
+            "year_to_date",
+            "nc_bailey_vested",
+        ]
+    );
+    assert_eq!(named(&d, "person_fields", false), ["government_pension", "buys_marketplace_coverage"]);
+    assert_eq!(named(&d, "scenario_fields", true), ["state_income_tax_rate"]);
+    assert_eq!(named(&d, "scenario_fields", false), ["filing_status"]);
 }
 
 #[test]

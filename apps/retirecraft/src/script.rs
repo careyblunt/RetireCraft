@@ -205,6 +205,8 @@ pub struct Script {
     outcome: Option<Result<(), String>>,
     /// Whether an event was added for the new effect form.
     seeded: bool,
+    /// Whether the folded sections were opened to find the button of the form.
+    revealed: bool,
     /// How long the window draws between two steps.
     settle: Duration,
 }
@@ -223,7 +225,17 @@ impl Script {
         if let Some(name) = scroll_to {
             steps.extend([Step::Scroll(name.clone(), 0), Step::Rest, Step::Scrolled(name)]);
         }
-        Script { what_if, panel, steps, since: None, frames: 0, outcome: None, seeded: false, settle: SETTLE }
+        Script {
+            what_if,
+            panel,
+            steps,
+            since: None,
+            frames: 0,
+            outcome: None,
+            seeded: false,
+            revealed: false,
+            settle: SETTLE,
+        }
     }
 
     /// The same script with another time between two steps.
@@ -281,6 +293,17 @@ impl Script {
                 self.seeded = true;
                 self.seed();
                 Ok(())
+            }
+            // A form whose button sits in a folded section, such as a conversion's under "Advanced" (#432): the
+            // closed sections are opened, as a user opens them, and the button looked for again once they have.
+            (Step::Open(form), Some(tree))
+                if !self.revealed
+                    && control(tree, form.opener()).is_none()
+                    && disclosures(tree).iter().any(|key| tree.expanded_of(*key) == Some(false)) =>
+            {
+                self.revealed = true;
+                self.steps.push_front(Step::Open(*form));
+                unfold(&host, tree, 0).map(|_| ())
             }
             (Step::Open(form), Some(tree)) => open(&host, tree, *form),
             (Step::Type { field, text }, Some(tree)) => type_into(&host, tree, field, text),

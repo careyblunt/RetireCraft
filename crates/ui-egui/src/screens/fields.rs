@@ -656,10 +656,12 @@ pub fn missing_fields<'a>(fields: &'a FieldSet, values: &Value) -> Vec<&'a Field
         .collect()
 }
 
-/// The fields of `fields` that the form creating a household asks: every field but the advanced ones (docs/07 §11.3,
-/// #428). An optional advanced field is left unset there, and set later on the item's own screen.
-pub fn basic_fields(fields: &FieldSet) -> FieldSet {
-    FieldSet { fields: fields.fields.iter().filter(|f| !f.advanced).cloned().collect() }
+/// The fields of `fields` that the form creating a household asks: the required ones, which are never advanced
+/// (docs/07 §11.3, §11.8, #428, #432). An advanced field is left unset there, and so is an optional basic one, which
+/// the lead's table (#429) asks later, unfolded on the item's own screen, such as US Marketplace coverage on Income's
+/// person editor and UK Marriage Allowance on the plan's own choices.
+pub fn create_fields(fields: &FieldSet) -> FieldSet {
+    FieldSet { fields: fields.fields.iter().filter(|f| f.required && !f.advanced).cloned().collect() }
 }
 
 /// A form of a pack's fields over `values` (docs/07 §11.3): one control for each field its condition shows, with the
@@ -691,7 +693,76 @@ pub fn pack_form_labelled(
     currency: &str,
     labelled: &dyn Fn(String) -> String,
 ) -> Vec<(String, Value)> {
-    let cx = FormCx { prefix, values, currency, labelled };
+    form_of(
+        ui,
+        FormCx { prefix, values, currency, labelled },
+        fields,
+        buffers,
+        Folded::plain(&labelled(tr("Advanced").to_owned())),
+    )
+}
+
+/// What a pack form's "Advanced" fold holds besides the pack's advanced fields, and its title: named after its form
+/// where a screen has more than one, so no two controls share a name (rule 21).
+pub(crate) struct Folded<'a> {
+    /// The fold's title.
+    pub(crate) title: &'a str,
+    /// The form's own advanced questions, if any, drawn first in it.
+    pub(crate) questions: Option<Questions<'a>>,
+}
+
+impl<'a> Folded<'a> {
+    /// A fold titled `title` around the pack's advanced fields alone.
+    pub(crate) fn plain(title: &'a str) -> Folded<'a> {
+        Folded { title, questions: None }
+    }
+}
+
+/// A form's own advanced questions, which the app asks rather than the pack (docs/07 §11.3, #432): drawn first in the
+/// same "Advanced" fold as the pack's advanced fields, so a form has one fold.
+pub(crate) struct Questions<'a> {
+    /// They hold a value before they are drawn: one other than the value a new item starts with.
+    pub(crate) valued: bool,
+    /// The keys of their fields, whose alerts open the fold.
+    pub(crate) alerts: Vec<String>,
+    /// Draws them. It gives back whether they hold a value after the edits it made, or `None` when it made none.
+    pub(crate) body: &'a mut dyn FnMut(&mut Ui, &mut Buffers) -> Option<bool>,
+}
+
+/// A fold headed `title` around a form's own advanced questions ([`Questions`]), where the form has no pack fields to
+/// fold with them, keyed under `key` ([`advanced_fold`]).
+pub(crate) fn questions_fold(ui: &mut Ui, key: &str, title: &str, questions: Questions<'_>, buffers: &mut Buffers) {
+    let Questions { valued, alerts, body } = questions;
+    let held = |edits: &[bool], buffers: &Buffers| {
+        let alerted = alerts.iter().any(|k| buffers.alerts.contains_key(k));
+        Holds { any: edits.last().copied().unwrap_or(valued) || alerted, alerted }
+    };
+    advanced_fold(ui, key, title, &held, buffers, |ui, buffers| body(ui, buffers).into_iter().collect());
+}
+
+/// [`pack_form`], its fold as `folded` says: titled after its form, with the form's own advanced questions first.
+pub(crate) fn pack_form_with(
+    ui: &mut Ui,
+    prefix: &str,
+    fields: &FieldSet,
+    values: &Value,
+    buffers: &mut Buffers,
+    currency: &str,
+    folded: Folded<'_>,
+) -> Vec<(String, Value)> {
+    form_of(ui, FormCx { prefix, values, currency, labelled: &|label| label }, fields, buffers, folded)
+}
+
+/// The form of [`pack_form_with`], its labels as `cx` names them.
+fn form_of(
+    ui: &mut Ui,
+    cx: FormCx<'_>,
+    fields: &FieldSet,
+    buffers: &mut Buffers,
+    folded: Folded<'_>,
+) -> Vec<(String, Value)> {
+    let FormCx { prefix, values, .. } = cx;
+    let Folded { title, questions } = folded;
     let mut edits = Vec::new();
     // A field shown only by an advanced field's answer, such as the rate of a UK growth choice set to "a fixed rate"
     // (#430), goes in the fold beside it.
@@ -704,17 +775,27 @@ pub fn pack_form_labelled(
     for field in basic {
         pack_field(ui, cx, field, buffers, &mut edits);
     }
-    if !advanced.is_empty() {
+    if !advanced.is_empty() || questions.is_some() {
+        let mut questions = questions;
+        // What the form's own questions hold after their edits, once they are drawn.
+        let asked = std::cell::Cell::new(None::<bool>);
+        let q_valued = questions.as_ref().is_some_and(|q| q.valued);
+        let q_alerts: Vec<String> = questions.as_ref().map(|q| q.alerts.clone()).unwrap_or_default();
         let held = |edits: &[(String, Value)], buffers: &Buffers| {
-            let alerted = advanced.iter().any(|f| buffers.alerts.contains_key(&format!("{prefix}/{}", f.name)));
+            let alerted = advanced.iter().any(|f| buffers.alerts.contains_key(&format!("{prefix}/{}", f.name)))
+                || q_alerts.iter().any(|k| buffers.alerts.contains_key(k));
             let valued = advanced.iter().any(|f| {
                 let edited = edits.iter().rev().find(|(name, _)| *name == f.name).map(|(_, v)| !v.is_null());
                 edited.unwrap_or_else(|| value_of(values, &f.name).is_some_and(|v| !v.is_null()))
-            });
+            }) || asked.get().unwrap_or(q_valued);
             Holds { any: valued || alerted, alerted }
         };
-        let title = labelled(tr("Advanced").to_owned());
-        let inner = advanced_fold(ui, &fold_key(prefix), &title, &held, buffers, |ui, buffers| {
+        let inner = advanced_fold(ui, &fold_key(prefix), title, &held, buffers, |ui, buffers| {
+            if let Some(q) = questions.as_mut()
+                && let Some(valued) = (q.body)(ui, buffers)
+            {
+                asked.set(Some(valued));
+            }
             let mut inner = Vec::new();
             for field in &advanced {
                 pack_field(ui, cx, field, buffers, &mut inner);
@@ -742,7 +823,7 @@ pub(crate) struct Holds {
 }
 
 /// What a fold's fields hold ([`Holds`]), given the edits made to them.
-pub(crate) type Held<'a> = dyn Fn(&[(String, Value)], &Buffers) -> Holds + 'a;
+pub(crate) type Held<'a, E = (String, Value)> = dyn Fn(&[E], &Buffers) -> Holds + 'a;
 
 /// A fold headed `title` around a form's advanced fields (docs/07 §11.3, #428), drawn with craft-ui's `Section`, so it is
 /// reached and opened by keyboard and a screen reader hears its name and whether it is open. It starts closed unless
@@ -752,14 +833,14 @@ pub(crate) type Held<'a> = dyn Fn(&[(String, Value)], &Buffers) -> Holds + 'a;
 /// and no problem is hidden. What is held is taken again after the body, with its edits, so a value
 /// committed in the pass the user closes the fold is not read as one that came later. Its state is kept in `buffers`
 /// under `key`. The edits `body` makes come back from the real run, or none while the fold is closed.
-pub(crate) fn advanced_fold(
+pub(crate) fn advanced_fold<E>(
     ui: &mut Ui,
     key: &str,
     title: &str,
-    held: &Held<'_>,
+    held: &Held<'_, E>,
     buffers: &mut Buffers,
-    mut body: impl FnMut(&mut Ui, &mut Buffers) -> Vec<(String, Value)>,
-) -> Vec<(String, Value)> {
+    mut body: impl FnMut(&mut Ui, &mut Buffers) -> Vec<E>,
+) -> Vec<E> {
     let before = buffers.folds.get(key).copied();
     let now = held(&[], buffers);
     let opens_itself = before.is_some_and(|f| !f.open && ((now.any && !f.held) || (now.alerted && !f.alerted)));

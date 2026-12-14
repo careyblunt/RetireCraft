@@ -8,8 +8,9 @@ use super::data::{
 };
 use super::events_view::Anchors;
 use super::fields::{
-    Buffers, Number, NumberInput, choice, choice_at, day_field, field_key, form, month_field, number_field, pack_form,
-    reading_notices, removal_question, required_text_field, text_field_at, timeline_chart,
+    Buffers, Folded, Number, NumberInput, Questions, choice, choice_at, day_field, field_key, form, month_field,
+    number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
+    text_field_at, timeline_chart,
 };
 use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PersonDraft,
@@ -591,6 +592,22 @@ fn annuity_survivor_field(
     out
 }
 
+/// Whether an annuity takes any tax-free share first, which is advanced (#429 row 42, #432): in a fold titled `title`
+/// and keyed `key`, open when it is not the "yes" a purchase starts with. `Some` with the new answer when one is committed.
+fn tax_free_fold(ui: &mut Ui, buffers: &mut Buffers, (key, title): (&str, &str), current: bool) -> Option<bool> {
+    let mut out = None;
+    let mut body = |ui: &mut Ui, _: &mut Buffers| {
+        let mut first = current;
+        let checked = Checkbox::new(Bind::bound(&mut first)).label(tr("Take any tax-free share first")).show(ui);
+        let value = *checked.events.committed()?;
+        out = Some(value);
+        Some(!value)
+    };
+    let questions = Questions { valued: !current, alerts: Vec::new(), body: &mut body };
+    questions_fold(ui, key, title, questions, buffers);
+    out
+}
+
 /// The years an annuity's income is paid even if its owner dies first, labelled "Guaranteed period", with none when it
 /// is empty. `Some` with the new period when one is committed.
 fn guarantee_field(ui: &mut Ui, buffers: &mut Buffers, key: &str, current: Option<u8>) -> Option<Option<u8>> {
@@ -1090,9 +1107,10 @@ impl IncomeScreen {
             }
             // The pack's facts about them, from its person fields (§11.3).
             let pack = Value::Object(draft.pack.clone());
-            if let Value::Object(pack) =
-                merged(&pack, pack_form(ui, &field_key(&prefix, 5), &fields, &pack, buffers, &currency))
-            {
+            if let Value::Object(pack) = merged(&pack, {
+                let folded = Folded::plain(tr("Advanced: new person"));
+                pack_form_with(ui, &field_key(&prefix, 5), &fields, &pack, buffers, &currency, folded)
+            }) {
                 next.pack = pack;
             }
             if next != *draft {
@@ -1129,7 +1147,8 @@ impl IncomeScreen {
             let fields = model.kind(&draft.kind).map(|k| k.fields.clone()).unwrap_or_default();
             let pack = Value::Object(draft.pack.clone());
             let key = field_key(&format!("{prefix}/{}", draft.kind), 2);
-            for (name, value) in pack_form(ui, &key, &fields, &pack, buffers, &currency) {
+            let folded = Folded::plain(tr("Advanced: new entitlement"));
+            for (name, value) in pack_form_with(ui, &key, &fields, &pack, buffers, &currency, folded) {
                 if value.is_null() {
                     next.pack.remove(&name);
                 } else {
@@ -1145,7 +1164,8 @@ impl IncomeScreen {
                     Text::new(tr("Each scenario is given these; change them for one scenario once it is added."))
                         .shade(Shade::Muted)
                         .show(ui);
-                    pack_form(ui, &key, &decisions, &policy, buffers, &currency)
+                    let folded = Folded::plain(tr("Advanced: decisions in every scenario"));
+                    pack_form_with(ui, &key, &decisions, &policy, buffers, &currency, folded)
                 });
                 if let Value::Object(policy) = merged(&policy, edits) {
                     next.policy = policy;
@@ -1184,9 +1204,6 @@ impl IncomeScreen {
             if let Some(owner) = choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)) {
                 next.owner = owner;
             }
-            if let Some(kind) = choice(ui, tr("Amount is"), draft.kind, &kind_entries()) {
-                next.kind = kind;
-            }
             let amount_key = field_key(&prefix, 2);
             let input = NumberInput::new(tr("Yearly amount"), &amount_key, draft.amount, Number::Money(&currency))
                 .range(Some(0.0), None)
@@ -1208,12 +1225,27 @@ impl IncomeScreen {
             {
                 next.character = character;
             }
+            // What the amount stands for and the share that continues are advanced (#429 rows 39 and 40, #432).
             let share_key = field_key(&prefix, 6);
-            if let Some(share) =
-                stream_survivor_field(ui, cx.buffers, &share_key, draft.owner.as_deref(), draft.survivor)
-            {
-                next.survivor = share;
-            }
+            let owner = next.owner.clone();
+            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                let mut edited = false;
+                if let Some(kind) = choice(ui, tr("Amount is"), draft.kind, &kind_entries()) {
+                    next.kind = kind;
+                    edited = true;
+                }
+                if let Some(share) = stream_survivor_field(ui, buffers, &share_key, owner.as_deref(), draft.survivor) {
+                    next.survivor = share;
+                    edited = true;
+                }
+                edited.then(|| next.kind != StreamKind::General || next.survivor.is_some())
+            };
+            let questions = Questions {
+                valued: draft.kind != StreamKind::General || draft.survivor.is_some(),
+                alerts: vec![share_key.clone()],
+                body: &mut body,
+            };
+            questions_fold(ui, &field_key(&prefix, 7), tr("Advanced: new income"), questions, cx.buffers);
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Stream(next)));
             }
@@ -1264,11 +1296,6 @@ impl IncomeScreen {
             if let Some(amount) = number_field(ui, cx.buffers, input) {
                 next.amount = amount;
             }
-            let mut tax_free = draft.tax_free_first;
-            let checked = Checkbox::new(Bind::bound(&mut tax_free)).label(tr("Take any tax-free share first")).show(ui);
-            if let Some(value) = checked.events.committed() {
-                next.tax_free_first = *value;
-            }
             let rate_key = field_key(&prefix, 4);
             let input = NumberInput::new(tr("Annuity rate"), &rate_key, draft.rate, Number::Percent)
                 .range(Some(0.0), Some(1.0))
@@ -1303,6 +1330,14 @@ impl IncomeScreen {
             }
             if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(&prefix, 7), draft.guarantee_years) {
                 next.guarantee_years = years;
+            }
+            if let Some(first) = tax_free_fold(
+                ui,
+                cx.buffers,
+                (&field_key(&prefix, 8), tr("Advanced: new annuity purchase")),
+                draft.tax_free_first,
+            ) {
+                next.tax_free_first = first;
             }
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Annuity(next)));
@@ -1410,7 +1445,16 @@ impl IncomeScreen {
                 next.name = name;
             }
             if let Some(spec) = &spec {
-                let edits = pack_form(ui, &field_key(&prefix, 2), &spec.fields, &entitlement.pack, buffers, &currency);
+                let folded = Folded::plain(tr("Advanced: about this entitlement"));
+                let edits = pack_form_with(
+                    ui,
+                    &field_key(&prefix, 2),
+                    &spec.fields,
+                    &entitlement.pack,
+                    buffers,
+                    &currency,
+                    folded,
+                );
                 if !edits.is_empty() {
                     next.pack = merged(&next.pack, edits);
                 }
@@ -1446,7 +1490,16 @@ impl IncomeScreen {
             let policy = self.model.entitlement_policy(&entitlement.id);
             let buffers = &mut self.buffers;
             let changed = form(ui, 3, &heading, |ui| {
-                let edits = pack_form(ui, &field_key(&prefix, 3), &spec.policy_fields, &policy, buffers, &currency);
+                let folded = Folded::plain(tr("Advanced: decisions in this scenario"));
+                let edits = pack_form_with(
+                    ui,
+                    &field_key(&prefix, 3),
+                    &spec.policy_fields,
+                    &policy,
+                    buffers,
+                    &currency,
+                    folded,
+                );
                 (!edits.is_empty()).then(|| merged(&policy, edits))
             });
             if let Some(pack) = changed {
@@ -1481,9 +1534,6 @@ impl IncomeScreen {
                 }
                 next.owner = owner;
             }
-            if let Some(kind) = choice(ui, tr("Amount is"), stream.kind, &kind_entries()) {
-                next.kind = kind;
-            }
             let help = amount_help(stream.kind);
             let amount_key = field_key(&prefix, 2);
             let input = NumberInput::new(
@@ -1512,11 +1562,28 @@ impl IncomeScreen {
             {
                 next.character = character;
             }
+            // What the amount stands for and the share that continues are advanced (#429 rows 39 and 40, #432).
             let share_key = field_key(&prefix, 6);
-            let owner = stream.owner.as_deref();
-            if let Some(share) = stream_survivor_field(ui, cx.buffers, &share_key, owner, stream.survivor_percentage) {
-                next.survivor_percentage = share;
-            }
+            let owner = next.owner.clone();
+            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                let mut edited = false;
+                if let Some(kind) = choice(ui, tr("Amount is"), stream.kind, &kind_entries()) {
+                    next.kind = kind;
+                    edited = true;
+                }
+                let current = next.survivor_percentage;
+                if let Some(share) = stream_survivor_field(ui, buffers, &share_key, owner.as_deref(), current) {
+                    next.survivor_percentage = share;
+                    edited = true;
+                }
+                edited.then(|| next.kind != StreamKind::General || next.survivor_percentage.is_some())
+            };
+            let questions = Questions {
+                valued: stream.kind != StreamKind::General || stream.survivor_percentage.is_some(),
+                alerts: vec![share_key.clone()],
+                body: &mut body,
+            };
+            questions_fold(ui, &field_key(&prefix, 7), tr("Advanced: about this income"), questions, cx.buffers);
             (next != *stream).then_some(next)
         });
         if let Some(next) = changed {
@@ -1556,11 +1623,6 @@ impl IncomeScreen {
                 next.when = when;
             }
             next.amount = annuity_amount(ui, &mut cx, &prefix, annuity.amount, &currency).unwrap_or(annuity.amount);
-            let mut first = annuity.tax_free_first;
-            let checked = Checkbox::new(Bind::bound(&mut first)).label(tr("Take any tax-free share first")).show(ui);
-            if let Some(value) = checked.events.committed() {
-                next.tax_free_first = *value;
-            }
             let rate_key = field_key(&prefix, 4);
             let input = NumberInput::new(tr("Annuity rate"), &rate_key, Some(annuity.rate), Number::Percent)
                 .range(Some(0.0), Some(1.0))
@@ -1580,6 +1642,14 @@ impl IncomeScreen {
             }
             if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(&prefix, 7), annuity.guarantee_years) {
                 next.guarantee_years = years;
+            }
+            if let Some(first) = tax_free_fold(
+                ui,
+                cx.buffers,
+                (&field_key(&prefix, 8), tr("Advanced: tax-free share")),
+                annuity.tax_free_first,
+            ) {
+                next.tax_free_first = first;
             }
             (next != *annuity).then_some(next)
         });

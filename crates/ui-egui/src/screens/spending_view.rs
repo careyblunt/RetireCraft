@@ -7,8 +7,9 @@
 use super::common::{Names, boundary_words};
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, number_field,
-    reading_notices, removal_question, required_text_field, series_chart_with, text_field_at, what_if_notice,
+    Buffers, ChartKind, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form, number_field,
+    questions_fold, reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
+    what_if_notice,
 };
 use super::income::IncomeModel;
 use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries};
@@ -460,42 +461,52 @@ impl SpendingScreen {
             if draft.kind == RuleKind::None {
                 return (next != draft).then_some(next);
             }
-            let measures = vec![
-                Entry::new(MeasureKind::PlannedPath, tr("The portfolio against the plan's single path")),
-                Entry::new(
-                    MeasureKind::WithdrawalRate,
-                    tr("The withdrawal rate against its rate at the first retirement"),
-                ),
-            ];
-            if let Some(measure) = choice(ui, tr("What the rule measures"), draft.measure, &measures) {
-                next.measure = measure;
-            }
-            let share = |ui: &mut Ui, buffers: &mut Buffers, label: &str, n: u8, now: Option<f64>, max: Option<f64>| {
-                let key = field_key(RULE, n);
-                let input = NumberInput::new(label, &key, now, Number::Percent).range(Some(0.0), max).required();
-                number_field(ui, buffers, input).flatten()
+            // The guardrail's workings are advanced (#429 row 64, #432): folded away after the rule's choice. A chosen
+            // guardrail needs its shares, so its fold starts open.
+            let alerts = (1..=4).map(|n| field_key(RULE, n)).collect();
+            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                let measures = vec![
+                    Entry::new(MeasureKind::PlannedPath, tr("The portfolio against the plan's single path")),
+                    Entry::new(
+                        MeasureKind::WithdrawalRate,
+                        tr("The withdrawal rate against its rate at the first retirement"),
+                    ),
+                ];
+                if let Some(measure) = choice(ui, tr("What the rule measures"), draft.measure, &measures) {
+                    next.measure = measure;
+                }
+                let share =
+                    |ui: &mut Ui, buffers: &mut Buffers, label: &str, n: u8, now: Option<f64>, max: Option<f64>| {
+                        let key = field_key(RULE, n);
+                        let input =
+                            NumberInput::new(label, &key, now, Number::Percent).range(Some(0.0), max).required();
+                        number_field(ui, buffers, input).flatten()
+                    };
+                if let Some(v) = share(ui, buffers, trigger_label(draft.measure), 1, draft.trigger, None) {
+                    next.trigger = Some(v);
+                }
+                if let Some(v) = share(ui, buffers, release_label(draft.measure), 2, draft.release, None) {
+                    next.release = Some(v);
+                }
+                if let Some(v) = share(ui, buffers, tr("Cut to discretionary spending"), 3, draft.cut, Some(1.0)) {
+                    next.cut = Some(v);
+                }
+                let restores = vec![
+                    Entry::new(RestoreKind::AtOnce, tr("At once, in full")),
+                    Entry::new(RestoreKind::InSteps, tr("In steps, a share of the cut each tax year")),
+                ];
+                if let Some(restore) = choice(ui, tr("How spending is restored"), draft.restore, &restores) {
+                    next.restore = restore;
+                }
+                if draft.restore == RestoreKind::InSteps
+                    && let Some(v) = share(ui, buffers, tr("Given back each tax year"), 4, draft.step, Some(1.0))
+                {
+                    next.step = Some(v);
+                }
+                None
             };
-            if let Some(v) = share(ui, buffers, trigger_label(draft.measure), 1, draft.trigger, None) {
-                next.trigger = Some(v);
-            }
-            if let Some(v) = share(ui, buffers, release_label(draft.measure), 2, draft.release, None) {
-                next.release = Some(v);
-            }
-            if let Some(v) = share(ui, buffers, tr("Cut to discretionary spending"), 3, draft.cut, Some(1.0)) {
-                next.cut = Some(v);
-            }
-            let restores = vec![
-                Entry::new(RestoreKind::AtOnce, tr("At once, in full")),
-                Entry::new(RestoreKind::InSteps, tr("In steps, a share of the cut each tax year")),
-            ];
-            if let Some(restore) = choice(ui, tr("How spending is restored"), draft.restore, &restores) {
-                next.restore = restore;
-            }
-            if draft.restore == RestoreKind::InSteps
-                && let Some(v) = share(ui, buffers, tr("Given back each tax year"), 4, draft.step, Some(1.0))
-            {
-                next.step = Some(v);
-            }
+            let questions = Questions { valued: true, alerts, body: &mut body };
+            questions_fold(ui, &field_key(RULE, 5), tr("Advanced: the guardrail"), questions, buffers);
             (next != draft).then_some(next)
         });
         if let Some(next) = next {
@@ -632,25 +643,33 @@ impl SpendingScreen {
         let chosen = results.chosen();
         let next = form(ui, 3, tr("Settings of the search"), |ui| {
             let mut next = settings;
+            // Both settings are advanced (#429 row 65, #432): they start at the operation's defaults, and fold away
+            // until one is changed.
             let key = field_key(SETTINGS, 1);
-            let input = NumberInput::new(
-                tr("Share of simulated paths the level is to reach"),
-                &key,
-                Some(settings.rate.unwrap_or(chosen.target)),
-                Number::Percent,
-            )
-            .range(Some(0.01), Some(1.0))
-            .required();
-            if let Some(Some(rate)) = number_field(ui, buffers, input) {
-                next.rate = Some(rate);
-            }
-            let scopes = vec![
-                Entry::new(Scope::All, tr("All expenses")),
-                Entry::new(Scope::DiscretionaryOnly, tr("Discretionary expenses only")),
-            ];
-            if let Some(scope) = choice(ui, tr("Spending the search scales"), settings.scope, &scopes) {
-                next.scope = scope;
-            }
+            let changed = |s: &Settings| s.rate.is_some() || s.scope != Scope::default();
+            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                let input = NumberInput::new(
+                    tr("Share of simulated paths the level is to reach"),
+                    &key,
+                    Some(settings.rate.unwrap_or(chosen.target)),
+                    Number::Percent,
+                )
+                .range(Some(0.01), Some(1.0))
+                .required();
+                if let Some(Some(rate)) = number_field(ui, buffers, input) {
+                    next.rate = Some(rate);
+                }
+                let scopes = vec![
+                    Entry::new(Scope::All, tr("All expenses")),
+                    Entry::new(Scope::DiscretionaryOnly, tr("Discretionary expenses only")),
+                ];
+                if let Some(scope) = choice(ui, tr("Spending the search scales"), settings.scope, &scopes) {
+                    next.scope = scope;
+                }
+                (next != settings).then(|| changed(&next))
+            };
+            let questions = Questions { valued: changed(&settings), alerts: vec![key.clone()], body: &mut body };
+            questions_fold(ui, &field_key(SETTINGS, 2), tr("Advanced: settings of the search"), questions, buffers);
             (next != settings).then_some(next)
         });
         out.settings = next;

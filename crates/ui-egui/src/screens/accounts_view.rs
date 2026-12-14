@@ -11,8 +11,9 @@ use super::data::{
     PersonRow, Role,
 };
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, field_key, form, month_field, number_field,
-    pack_form, reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
+    Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, choice, field_key, form, month_field,
+    number_field, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
+    series_chart_with, text_field_at,
 };
 use super::income_view::{Ctx, Held, boundary_field};
 use super::needs::AddForm;
@@ -128,6 +129,8 @@ struct Settings {
     kind: Option<String>,
     allocation: Option<Allocation>,
     fee: Option<f64>,
+    /// A new account's cost basis, when one was committed.
+    cost_basis: Option<Option<f64>>,
     pack: Vec<(String, Value)>,
     /// The name field of a new account's draft, as drawn: the form's first field.
     name_field: Option<Id>,
@@ -140,6 +143,9 @@ struct Shape<'a> {
     kind: &'a str,
     allocation: Allocation,
     fee: f64,
+    /// A new account's cost basis, asked when its kind is taxable; `None` for an account that exists, whose cost basis
+    /// is recorded with each balance.
+    cost_basis: Option<Option<f64>>,
     pack: &'a Value,
     /// An account that exists, rather than a new account's draft: its name may not be emptied, and its kind is
     /// shown, not changed.
@@ -209,21 +215,42 @@ fn settings_form(
             *to_fixed = false;
         }
     }
-    let key = field_key(prefix, 3);
-    let input = NumberInput::new(tr("Yearly fee"), &key, Some(shape.fee), Number::Percent)
-        .range(Some(0.0), Some(1.0))
-        .help(tr("The yearly charge, as a share of the balance."))
-        .required();
-    let fee = number_field(ui, buffers, input).flatten();
+    // The fee and a new taxable account's cost basis are advanced (#429 rows 45 and 46, #432): in the fold with the
+    // kind's advanced facts. The fee starts at none, so a fee of the user's own opens it.
+    let taxable = model.kind(kind.as_deref().unwrap_or(shape.kind)).is_some_and(|k| k.role == Role::Taxable);
+    let basis = shape.cost_basis.filter(|_| taxable);
+    let (fee_key, basis_key) = (field_key(prefix, 3), field_key(prefix, 7));
+    let (mut fee, mut cost_basis) = (None, None);
+    let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+        let input = NumberInput::new(tr("Yearly fee"), &fee_key, Some(shape.fee), Number::Percent)
+            .range(Some(0.0), Some(1.0))
+            .help(tr("The yearly charge, as a share of the balance."))
+            .required();
+        fee = number_field(ui, buffers, input).flatten();
+        if let Some(current) = basis {
+            let input = NumberInput::new(tr("Cost basis"), &basis_key, current, Number::Money(&currency))
+                .range(Some(0.0), None)
+                .help(tr("What the investments cost, for the tax on gains."));
+            cost_basis = number_field(ui, buffers, input);
+        }
+        (fee.is_some() || cost_basis.is_some())
+            .then(|| fee.unwrap_or(shape.fee) != 0.0 || cost_basis.unwrap_or(basis.flatten()).is_some())
+    };
+    let questions = Questions {
+        valued: shape.fee != 0.0 || basis.flatten().is_some(),
+        alerts: vec![fee_key.clone(), basis_key.clone()],
+        body: &mut body,
+    };
     let fields = model.kind(shape.kind).map(|k| k.fields.clone()).unwrap_or_default();
     // A shown account's form is at outline level 2, and an "Advanced" fold's title has a fixed level of 4 (#356), so
-    // when its kind has advanced facts (a workplace pension's relief method, #430) they sit under a sub-heading at
-    // level 3, and no level is skipped.
-    if shape.existing && fields.fields.iter().any(|f| f.advanced) {
+    // the fold sits under a sub-heading at level 3, and no level is skipped.
+    if shape.existing {
         outline::subheading(ui, tr("About this account"));
     }
-    let pack = pack_form(ui, &field_key(prefix, 4), &fields, shape.pack, buffers, &currency);
-    Settings { name, owner, kind, allocation, fee, pack, name_field }
+    let title = if shape.existing { tr("Advanced: account settings") } else { tr("Advanced: new account") };
+    let folded = Folded { title, questions: Some(questions) };
+    let pack = pack_form_with(ui, &field_key(prefix, 4), &fields, shape.pack, buffers, &currency, folded);
+    Settings { name, owner, kind, allocation, fee, cost_basis, pack, name_field }
 }
 
 impl AccountsScreen {
@@ -432,6 +459,7 @@ impl AccountsScreen {
                 kind: &draft.kind,
                 allocation: draft.allocation,
                 fee: draft.fee,
+                cost_basis: Some(draft.cost_basis),
                 pack: &pack,
                 existing: false,
             };
@@ -451,7 +479,8 @@ impl AccountsScreen {
                 }
                 let edits = form(ui, 4, tr("Decisions in every scenario"), |ui| {
                     Text::new(tr("Each scenario is given these for the account.")).shade(Shade::Muted).show(ui);
-                    pack_form(ui, &key, fields, &policy, buffers, &currency)
+                    let folded = Folded::plain(tr("Advanced: decisions in every scenario"));
+                    pack_form_with(ui, &key, fields, &policy, buffers, &currency, folded)
                 });
                 for (name, value) in edits {
                     if value.is_null() {
@@ -470,15 +499,6 @@ impl AccountsScreen {
             let key = field_key(NEW, 6);
             if let Some(month) = month_field(ui, tr("Month of the balance"), buffers, &key, Some(draft.as_of)) {
                 next.as_of = month;
-            }
-            let key = field_key(NEW, 7);
-            let input = NumberInput::new(tr("Cost basis"), &key, draft.cost_basis, Number::Money(&currency))
-                .range(Some(0.0), None)
-                .help(tr("What the investments cost, for the tax on gains."));
-            if model.kind(&next.kind).is_some_and(|k| k.role == Role::Taxable)
-                && let Some(basis) = number_field(ui, buffers, input)
-            {
-                next.cost_basis = basis;
             }
             if next != draft {
                 intents.push(AccountsIntent::EditNew(next));
@@ -510,6 +530,7 @@ impl AccountsScreen {
                 kind: &account.kind,
                 allocation: account.allocation,
                 fee: account.fee,
+                cost_basis: None,
                 pack: &account.pack,
                 existing: true,
             };
@@ -559,12 +580,24 @@ impl AccountsScreen {
             if let Some(balance) = number_field(ui, buffers, input) {
                 next.balance = balance;
             }
+            // The cost basis is advanced (#429 row 46, #432): folded away, open when it holds one.
             let basis_key = field_key(&key, 3);
-            let input =
-                NumberInput::new(tr("Cost basis to record"), &basis_key, draft.cost_basis, Number::Money(&currency))
+            if taxable {
+                let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                    let input = NumberInput::new(
+                        tr("Cost basis to record"),
+                        &basis_key,
+                        draft.cost_basis,
+                        Number::Money(&currency),
+                    )
                     .range(Some(0.0), None);
-            if taxable && let Some(basis) = number_field(ui, buffers, input) {
-                next.cost_basis = basis;
+                    let basis = number_field(ui, buffers, input)?;
+                    next.cost_basis = basis;
+                    Some(basis.is_some())
+                };
+                let questions =
+                    Questions { valued: draft.cost_basis.is_some(), alerts: vec![basis_key.clone()], body: &mut body };
+                questions_fold(ui, &field_key(&key, 4), tr("Advanced: cost basis"), questions, buffers);
             }
             if next != draft {
                 intents.push(AccountsIntent::EditBalance(next));
@@ -667,20 +700,16 @@ impl AccountsScreen {
         }
         add_part(ui, adding, Adding::OneTime, tr("Add a one-time contribution"), out);
 
-        let employer = form(ui, 3, tr("Employer contributions"), |ui| employer_form(ui, cx.buffers, &base, &policy));
+        let employer =
+            form(ui, 3, tr("Employer contributions"), |ui| employer_form(ui, cx.buffers, &base, &policy, adding, out));
         if let Some(employer) = employer {
             let mut next = policy.clone();
             next.employer = employer;
             out.intents.push(AccountsIntent::SetContributions(next));
         }
-        if let Some(employer) = &policy.employer {
-            for index in 0..employer.tiers.len() {
-                let name = trf("Remove matching tier {n}…", &[("n", &(index + 1).to_string())]);
-                remove_part(ui, &name, PolicyPart::Tier(index), out);
-            }
+        if policy.employer.is_some() {
             remove_part(ui, tr("Remove the employer's contributions…"), PolicyPart::Employer, out);
         }
-        add_part(ui, adding, Adding::Tier, tr("Add a matching tier"), out);
 
         if let Some(draft) = self.model.new_contribution().cloned() {
             let mut cx =
@@ -837,12 +866,15 @@ fn one_time_form(
 }
 
 /// The employer's share and its matching tiers. With no employer, the share may be left empty; typed, it starts the
-/// employer's contributions. The employer as its committed edit makes it, if it changed.
+/// employer's contributions. The tiers, with their remove and add buttons, are advanced (#429 row 56, #432): folded
+/// away, open when there is one. The employer as its committed edit makes it, if it changed.
 fn employer_form(
     ui: &mut Ui,
     buffers: &mut Buffers,
     base: &str,
     policy: &AccountPolicyItem,
+    adding: Option<Adding>,
+    out: &mut Drawn,
 ) -> Option<Option<EmployerItem>> {
     let employer = policy.employer.clone();
     let key = field_key(base, 7);
@@ -867,8 +899,15 @@ fn employer_form(
             None => EmployerItem { fixed_percent: share, tiers: Vec::new(), rest: Map::new() },
         });
     }
-    if let Some(employer) = &employer {
-        for (index, tier) in employer.tiers.iter().enumerate() {
+    let tiers = employer.as_ref().map(|e| e.tiers.as_slice()).unwrap_or_default();
+    let tier_keys: Vec<String> = (0..tiers.len())
+        .flat_map(|index| {
+            let tier_key = format!("{}/{index}", field_key(base, 8));
+            [field_key(&tier_key, 1), field_key(&tier_key, 2)]
+        })
+        .collect();
+    let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+        for (index, tier) in tiers.iter().enumerate() {
             let n = (index + 1).to_string();
             let tier_key = field_key(base, 8);
             let tier_key = format!("{tier_key}/{index}");
@@ -892,8 +931,15 @@ fn employer_form(
             {
                 slot.match_percent = value;
             }
+            let name = trf("Remove matching tier {n}…", &[("n", &n)]);
+            remove_part(ui, &name, PolicyPart::Tier(index), out);
         }
-    }
+        add_part(ui, adding, Adding::Tier, tr("Add a matching tier"), out);
+        // An edit changes a tier, never whether there is one.
+        None
+    };
+    let questions = Questions { valued: !tiers.is_empty(), alerts: tier_keys, body: &mut body };
+    questions_fold(ui, &field_key(base, 10), tr("Advanced: matching tiers"), questions, buffers);
     (next != employer).then_some(next)
 }
 
@@ -1049,6 +1095,9 @@ fn apply_to_draft(draft: &mut AccountDraft, settings: Settings) {
     }
     if let Some(fee) = settings.fee {
         draft.fee = fee;
+    }
+    if let Some(basis) = settings.cost_basis {
+        draft.cost_basis = basis;
     }
     for (name, value) in settings.pack {
         if value.is_null() {

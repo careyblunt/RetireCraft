@@ -215,6 +215,16 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// Opens the conversions' fold by keyboard: with no conversion, it starts closed (#432).
+fn open_conversions(window: &mut Fixture) {
+    let fold = "Advanced: conversions";
+    assert!(window.by_label("Add a conversion").is_none(), "the fold starts closed");
+    let reached = tab_to(window, fold);
+    assert!(focused_name(window).starts_with(fold), "Tab reaches {fold}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(30);
+    assert!(window.by_label("Add a conversion").is_some(), "Enter opens it");
+}
+
 fn duplicates(names: &[String]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
     names.iter().filter(|n| !seen.insert(n.as_str())).cloned().collect()
@@ -222,10 +232,15 @@ fn duplicates(names: &[String]) -> Vec<String> {
 
 #[test]
 fn the_withdrawals_screen_names_its_controls_once_each_and_the_runtime_finds_nothing_wrong() {
-    let (_dir, window, _shell) = window().expect("the window opens");
+    let (_dir, mut window, _shell) = window().expect("the window opens");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name");
+    // The sample has no conversion, so their fold starts closed (#432); Enter on it shows the add button.
+    open_conversions(&mut window);
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open fold too");
+    let names = control_names(&window);
+    assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name with the fold open");
     for wanted in ["Drawdown policy", "Name of phase 1", "Phase 2 starts at", "Add a phase", "Add a conversion"] {
         assert!(names.iter().any(|n| n.starts_with(wanted)), "{wanted} is reached by name: {names:?}");
     }
@@ -268,6 +283,7 @@ fn the_phase_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn
 #[test]
 fn the_keyboard_opens_the_conversion_form_on_its_first_field() {
     let (_dir, mut window, _shell) = window().expect("the window opens");
+    open_conversions(&mut window);
     let reached = tab_to(&mut window, "Add a conversion");
     assert!(focused_name(&window).starts_with("Add a conversion"), "Tab reaches the add button: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);

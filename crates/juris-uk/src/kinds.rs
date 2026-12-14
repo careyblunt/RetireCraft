@@ -152,6 +152,7 @@ fn relief_field() -> FieldSpec {
 /// The amount already in drawdown at the balance date (docs/07 §5.6 `crystallised`; uk.md §3.2).
 fn crystallised_field() -> FieldSpec {
     FieldSpec {
+        advanced: true,
         help_key: Some("How much of the balance was already in drawdown on the date of the balance."),
         ..field("crystallised", "Amount already in drawdown", money(), false)
     }
@@ -166,6 +167,7 @@ pub const INTEREST_YIELD: &str = "interest_yield";
 
 fn dividend_yield_field() -> FieldSpec {
     FieldSpec {
+        advanced: true,
         help_key: Some(
             "The share of the account's value paid out as dividends each year. Dividends are taxed in the year \
              they are paid, as dividend income.",
@@ -176,6 +178,7 @@ fn dividend_yield_field() -> FieldSpec {
 
 fn interest_yield_field() -> FieldSpec {
     FieldSpec {
+        advanced: true,
         help_key: Some(
             "The share of the account's value paid out as interest each year, from bonds or cash held in it. \
              Interest is taxed in the year it is paid, as savings income.",
@@ -214,6 +217,7 @@ pub const ANNUITY_FALL: &str = "annuity_fall";
 /// fact, since the annuity is a scenario decision.
 fn annuity_fall_field() -> FieldSpec {
     FieldSpec {
+        advanced: true,
         help_key: Some(
             "For an annuity bought from this pension that rises with prices. One whose income can fall by more \
              than the retail prices index starts the money purchase annual allowance. If you don't say, the plan \
@@ -361,6 +365,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                         ..field("weekly_in_payment", "Weekly amount paid now", money(), true)
                     },
                     FieldSpec {
+                        advanced: true,
                         help_key: Some("Any protected payment shown on your forecast, paid on top of the full rate."),
                         ..field("protected_payment", "Weekly protected payment", money(), false)
                     },
@@ -404,10 +409,12 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                     db_indexation,
                     db_indexation_rate,
                     FieldSpec {
+                        advanced: true,
                         help_key: Some("The share of the pension a surviving partner receives."),
                         ..field("survivor_fraction", "Survivor's pension", rate(), false)
                     },
                     FieldSpec {
+                        advanced: true,
                         help_key: Some("The lump sum the scheme pays for each £1 a year of pension given up."),
                         ..field(
                             "commutation_factor",
@@ -417,6 +424,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                         )
                     },
                     FieldSpec {
+                        advanced: true,
                         help_key: Some("A yearly amount paid on top until State Pension age, then stopped."),
                         ..field("bridging_pension", "Bridging pension", money(), false)
                     },
@@ -454,6 +462,7 @@ pub fn scenario_fields() -> FieldSet {
     FieldSet {
         fields: vec![
             FieldSpec {
+                advanced: true,
                 help_key: Some(
                     "The personal allowance and the basic rate limit are frozen in law until 2030/31. After that the \
                      law indexes them with prices; you can assume instead that they stay frozen.",

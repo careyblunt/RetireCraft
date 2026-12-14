@@ -171,12 +171,18 @@ fn field(name: &'static str, label_key: &'static str, ty: FieldType, help_key: &
     }
 }
 
+/// [`field`], advanced (docs/07 §11.3, #428): a technical fact most people won't know offhand, which the form
+/// creating a household leaves out and other forms fold away (#429's table, #432).
+fn advanced(name: &'static str, label_key: &'static str, ty: FieldType, help_key: &'static str) -> FieldSpec {
+    FieldSpec { advanced: true, ..field(name, label_key, ty, help_key) }
+}
+
 fn money() -> FieldType {
     FieldType::Money { min: Some(0.0), max: None }
 }
 
 fn prior_year_end_balance() -> FieldSpec {
-    field(
+    advanced(
         PRIOR_YEAR_END_BALANCE,
         "Balance on 31 December last year",
         money(),
@@ -186,7 +192,7 @@ fn prior_year_end_balance() -> FieldSpec {
 }
 
 fn contribution_basis() -> FieldSpec {
-    field(
+    advanced(
         CONTRIBUTION_BASIS,
         "Contributions and conversions to date",
         money(),
@@ -212,7 +218,7 @@ pub fn kind_specs() -> Vec<KindSpec> {
             "Traditional 401(k) or 403(b)",
             vec![
                 prior_year_end_balance(),
-                field(
+                advanced(
                     IS_403B,
                     "This is a 403(b) plan",
                     FieldType::Bool,
@@ -231,7 +237,7 @@ pub fn kind_specs() -> Vec<KindSpec> {
             "SIMPLE IRA",
             vec![
                 prior_year_end_balance(),
-                field(
+                advanced(
                     HIGHER_LIMIT,
                     "Plan has the higher deferral limit",
                     FieldType::Bool,
@@ -267,7 +273,7 @@ pub fn kind_specs() -> Vec<KindSpec> {
         ),
         KindSpec {
             policy_fields: FieldSet {
-                fields: vec![field(
+                fields: vec![advanced(
                     DIVIDEND_YIELD,
                     "Dividend yield",
                     FieldType::Rate { min: Some(0.0), max: Some(1.0) },
@@ -317,7 +323,7 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
                      Claiming before full retirement age lowers the benefit for life; claiming after it raises it. \
                      Leave it empty to claim at full retirement age.",
                 ),
-                field(
+                advanced(
                     COLA_RATE,
                     "Yearly cost-of-living rise",
                     FieldType::Rate { min: Some(0.0), max: Some(0.2) },
@@ -333,14 +339,14 @@ pub fn entitlement_specs() -> Vec<EntitlementSpec> {
 pub fn person_fields() -> FieldSet {
     FieldSet {
         fields: vec![
-            field(
+            advanced(
                 PRIOR_WAGES_OVER_THRESHOLD,
                 "Last year's wages were over the Roth catch-up threshold",
                 FieldType::Bool,
                 "Whether your wages last year from the employer that runs your workplace plan were over the \
                  threshold above which catch-up contributions must go to a Roth account.",
             ),
-            field(
+            advanced(
                 ACTIVE_PARTICIPANT,
                 "Active participant in a workplace retirement plan",
                 FieldType::Bool,
@@ -349,7 +355,7 @@ pub fn person_fields() -> FieldSet {
                  by income. A year with money paid into such a plan for you always counts, whatever you choose; \
                  a 457(b) doesn't count.",
             ),
-            field(
+            advanced(
                 CAPITAL_LOSS_CARRYFORWARD,
                 "Capital loss carried forward to the plan's first year",
                 money(),
@@ -369,7 +375,7 @@ pub fn person_fields() -> FieldSet {
                      covers. Leave a field empty for nothing so far.",
                 ),
                 unit_key: None,
-                advanced: false,
+                advanced: true,
             },
             field(
                 GOVERNMENT_PENSION,
@@ -380,7 +386,7 @@ pub fn person_fields() -> FieldSet {
                  and a private pension, answer yes only if you accept that all of your defined benefit pension \
                  income is treated as government.",
             ),
-            field(
+            advanced(
                 BAILEY_VESTED,
                 "Vested in a North Carolina government pension by 12 August 1989",
                 FieldType::Bool,
@@ -513,7 +519,7 @@ fn year_to_date_fields() -> FieldSet {
 /// A property's facts (us.md §13.2, §13.3): what the main-home exclusion and the loss rule need.
 pub fn property_fields() -> Vec<FieldSpec> {
     vec![
-        field(
+        advanced(
             MAIN_HOME_TESTS_MET,
             "Owners lived in it as their main home for 2 of the last 5 years",
             FieldType::Bool,
@@ -521,7 +527,7 @@ pub fn property_fields() -> Vec<FieldSpec> {
              the 5 years before the sale. Leave it empty for yes. With no, none of the gain is left out of \
              income.",
         ),
-        field(
+        advanced(
             INVESTMENT_OR_RENTAL,
             "Held for investment or rent",
             FieldType::Bool,
@@ -549,7 +555,7 @@ pub fn scenario_fields() -> FieldSet {
                  from the next tax year.",
                 )
             },
-            field(
+            advanced(
                 STATE_INCOME_TAX_RATE,
                 "State income tax rate",
                 FieldType::Rate { min: Some(0.0), max: Some(1.0) },

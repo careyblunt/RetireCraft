@@ -965,7 +965,7 @@ From `crates/core/src/model/assumptions.rs` and docs/07 §7.5 and §7.7:
 2. **Inflation.** 2.0%, the Bank of England target [S150].
 3. **Volatility and correlation.** No default. A plan without them runs the single (deterministic) projection, and Monte Carlo waits until they are entered; the form says so (AGENTS rule 15).
 4. **The deterministic line.** A plan created with a cited return default uses `deterministic_rate = Arithmetic`, so the line grows at the rate as entered. That fits the sources' rates, which are compound or median rates (§21.4).
-5. **Fees (the Orchestrator's decision).** The cited rates are before charges. So where a cited default is shown, the form does not tell the user to enter returns net of charges: it says that the rate is before charges and asks for each account's fee. The fee default stays 0, and no cited fallback is adopted; TM1 C.2.21's 1% [S148] is context only.
+5. **Fees (the Orchestrator's decision).** The cited rates are before charges. So where a cited default is shown, the form does not tell the user to enter returns net of charges: it says that the rate is before charges and asks for each account's fee. The fee default stays 0, and no cited fallback is adopted; TM1 C.2.21's 1% [S148] is context only. Since #432 (#429 row 45, accepted by the lead 2026-12-13), the fee is asked in the account form's Advanced fold, which opens on its own once a fee other than 0 is entered.
 6. **Keeping it current (the Orchestrator's decision).** The 5% follows COBS 13 Annex 2 through the yearly figures procedure (R4).
 
 ### 21.7 The survivor spending share (#431)
