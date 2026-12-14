@@ -8,6 +8,7 @@
 //! `tests/it/accounts.rs`, not a surprise at run time.
 
 use crate::shell::results::Month;
+use retirecraft_ops::{Assumption, Tier};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -445,6 +446,10 @@ pub struct ScenarioItem {
     /// Its spending rule.
     #[serde(default)]
     pub spending_rule: SpendingRuleItem,
+    /// The pack's decisions for it, such as UK Marriage Allowance (docs/07 §11.3): what `set_scenario_pack` takes back
+    /// whole.
+    #[serde(default)]
+    pub pack: Value,
 }
 
 /// What a guardrail measures (docs/07 §7.9 `GuardrailMeasure`).
@@ -754,6 +759,114 @@ impl Rates {
             moderate: shift(self.moderate),
             conservative: shift(self.conservative),
             very_conservative: shift(self.very_conservative),
+        }
+    }
+}
+
+impl Assumptions {
+    /// The value of `assumption`; `None` when not entered, and for a correlation given as a value for each pair, which
+    /// no one number stands for ([`Assumptions::pairs`]).
+    pub fn value(&self, assumption: Assumption) -> Option<f64> {
+        match assumption {
+            Assumption::Inflation => self.inflation,
+            Assumption::Return(t) => self.returns.get(t),
+            Assumption::Volatility(t) => self.volatility.get(t),
+            Assumption::Correlation => match self.correlation {
+                Some(Correlation::Uniform(v)) => Some(v),
+                _ => None,
+            },
+            Assumption::SurvivorExpenseFactor => self.survivor_expense_factor,
+        }
+    }
+
+    /// Whether the correlation is a value for each pair, as only a household's file can give it.
+    pub fn pairs(&self) -> bool {
+        matches!(self.correlation, Some(Correlation::Matrix(_)))
+    }
+
+    /// Where the value of `assumption` came from.
+    pub fn source(&self, assumption: Assumption) -> &Source {
+        let s = &self.sources;
+        match assumption {
+            Assumption::Inflation => &s.inflation,
+            Assumption::Return(t) => s.returns.get(t),
+            Assumption::Volatility(t) => s.volatility.get(t),
+            Assumption::Correlation => &s.correlation,
+            Assumption::SurvivorExpenseFactor => &s.survivor_expense_factor,
+        }
+    }
+
+    /// The same assumptions with `assumption` set to `value` (`None` leaves it not entered), and its source as
+    /// `source` says: `set_assumptions` works the sources out again, and reads a `Cited` one sent for a value of the
+    /// user's own that is the pack's default as a request to cite it (docs/07 §9.2, #401).
+    pub fn with(&self, assumption: Assumption, value: Option<f64>, source: Option<Source>) -> Assumptions {
+        let mut a = self.clone();
+        match assumption {
+            Assumption::Inflation => a.inflation = value,
+            Assumption::Return(t) => *a.returns.get_mut(t) = value,
+            Assumption::Volatility(t) => *a.volatility.get_mut(t) = value,
+            Assumption::Correlation => a.correlation = value.map(Correlation::Uniform),
+            Assumption::SurvivorExpenseFactor => a.survivor_expense_factor = value,
+        }
+        if let Some(source) = source {
+            let s = &mut a.sources;
+            let slot = match assumption {
+                Assumption::Inflation => &mut s.inflation,
+                Assumption::Return(t) => s.returns.get_mut(t),
+                Assumption::Volatility(t) => s.volatility.get_mut(t),
+                Assumption::Correlation => &mut s.correlation,
+                Assumption::SurvivorExpenseFactor => &mut s.survivor_expense_factor,
+            };
+            *slot = source;
+        }
+        a
+    }
+}
+
+impl Rates {
+    /// The rate of `tier`.
+    pub fn get(&self, tier: Tier) -> Option<f64> {
+        match tier {
+            Tier::VeryAggressive => self.very_aggressive,
+            Tier::Aggressive => self.aggressive,
+            Tier::Moderate => self.moderate,
+            Tier::Conservative => self.conservative,
+            Tier::VeryConservative => self.very_conservative,
+        }
+    }
+
+    /// The rate of `tier`, to change.
+    pub fn get_mut(&mut self, tier: Tier) -> &mut Option<f64> {
+        match tier {
+            Tier::VeryAggressive => &mut self.very_aggressive,
+            Tier::Aggressive => &mut self.aggressive,
+            Tier::Moderate => &mut self.moderate,
+            Tier::Conservative => &mut self.conservative,
+            Tier::VeryConservative => &mut self.very_conservative,
+        }
+    }
+}
+
+impl TierSources {
+    /// The source of `tier`'s figure.
+    pub fn get(&self, tier: Tier) -> &Source {
+        match tier {
+            Tier::VeryAggressive => &self.very_aggressive,
+            Tier::Aggressive => &self.aggressive,
+            Tier::Moderate => &self.moderate,
+            Tier::Conservative => &self.conservative,
+            Tier::VeryConservative => &self.very_conservative,
+        }
+    }
+
+    /// The source of `tier`'s figure, to change.
+    pub fn get_mut(&mut self, tier: Tier) -> &mut Source {
+        match tier {
+            Tier::VeryAggressive => &mut self.very_aggressive,
+            Tier::Aggressive => &mut self.aggressive,
+            Tier::Moderate => &mut self.moderate,
+            Tier::Conservative => &mut self.conservative,
+            Tier::VeryConservative => &mut self.very_conservative,
         }
     }
 }

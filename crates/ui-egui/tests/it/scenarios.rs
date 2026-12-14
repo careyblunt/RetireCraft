@@ -687,3 +687,133 @@ fn a_couple_under_a_pack_without_a_published_share_is_told_it_is_not_entered_and
     assert!(texts.iter().all(|t| !t.contains("Published figure")), "there is no published figure to name: {texts:?}");
     Ok(())
 }
+
+/// The current scenario as the session holds it, saved or not, as JSON.
+fn current_scenario(shell: &ShellModel) -> Got<Value> {
+    let open = shell.household().ok_or("a household is open")?;
+    let household = call(shell.session(), retirecraft_ops::households::GET_HOUSEHOLD, json!({ "household": open }))?;
+    let scenario = shell.scenario().ok_or("a scenario")?;
+    let found = household
+        .pointer("/household/scenarios")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().find(|s| s.get("id").and_then(Value::as_str) == Some(scenario)))
+        .ok_or("the scenario is held")?;
+    Ok(found.clone())
+}
+
+/// An assumption's value and source in the current scenario, by its path (`inflation`, `volatility/moderate`).
+fn saved_figure(shell: &ShellModel, path: &str) -> Got<(Value, Value)> {
+    let scenario = current_scenario(shell)?;
+    let value = scenario.pointer(&format!("/assumptions/{path}")).cloned().unwrap_or(Value::Null);
+    let source = scenario.pointer(&format!("/assumptions/sources/{path}")).cloned().unwrap_or(Value::Null);
+    Ok((value, source))
+}
+
+#[test]
+fn an_assumption_changed_on_plans_reaches_the_plan_and_the_published_figure_typed_back_is_cited_again() -> Got<()> {
+    use retirecraft_ops::{Assumption, Tier};
+    use retirecraft_ui::shell::model::create::{Figure, Figures as _};
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    let figures = model.figures().ok_or("the plan's figures are shown")?;
+    assert!(matches!(figures.figure(Assumption::Inflation), Figure::Entered(_)), "the sample's own inflation");
+    let cited = figures.default_of(Assumption::Inflation).cloned().ok_or("the pack's cited inflation is beside it")?;
+
+    model.apply(&mut shell, ScenariosIntent::Figure(Assumption::Inflation, Some(0.031)));
+    assert_eq!(saved_figure(&shell, "inflation")?, (json!(0.031), json!("Entered")), "the user's own figure");
+    let figures = model.figures().ok_or("the plan's figures are shown")?;
+    assert_eq!(figures.figure(Assumption::Inflation), Figure::Entered(0.031), "the screen shows the change");
+
+    model.apply(&mut shell, ScenariosIntent::Figure(Assumption::Inflation, Some(cited.value)));
+    let (value, source) = saved_figure(&shell, "inflation")?;
+    assert_eq!(value, json!(cited.value));
+    assert_eq!(source["Cited"]["source"], json!(cited.source.id), "the default typed back is cited again: {source}");
+
+    // One allocation's spread emptied is not entered, and the others keep theirs.
+    let others = saved_figure(&shell, "volatility/aggressive")?;
+    model.apply(&mut shell, ScenariosIntent::Figure(Assumption::Volatility(Tier::Moderate), None));
+    assert_eq!(saved_figure(&shell, "volatility/moderate")?, (Value::Null, json!("NotEntered")));
+    assert_eq!(saved_figure(&shell, "volatility/aggressive")?, others, "only the spread emptied changed");
+    assert_ne!(saved_figure(&shell, "returns/moderate")?.0, Value::Null, "the return is not the spread");
+    Ok(())
+}
+
+/// The shell over the England sample with the current plan's moderate spread and correlation not entered, showing the
+/// Scenarios screen in a window tall enough to show its assumptions.
+fn window_missing_figures() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    let (dir, mut model) = uk_shell()?;
+    let mut assumptions = current_scenario(&model)?.get("assumptions").cloned().ok_or("the plan's assumptions")?;
+    for path in ["/volatility/moderate", "/correlation"] {
+        *assumptions.pointer_mut(path).ok_or("the figure is in the assumptions")? = Value::Null;
+    }
+    let scenario = model.scenario().ok_or("a scenario")?.to_owned();
+    let args = json!({ "household": UK, "scenario": scenario, "assumptions": assumptions });
+    model.command(ops_scenarios::SET_ASSUMPTIONS, args)?;
+    model.apply(Intent::Show(View::Scenarios));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(4);
+    Ok((dir, window, shell))
+}
+
+#[test]
+fn figures_not_entered_are_named_with_what_they_keep_from_running_and_one_is_entered_by_keyboard() -> Got<()> {
+    let (_dir, mut window, shell) = window_missing_figures()?;
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let summary = texts.iter().find(|t| t.contains("Figures not entered")).ok_or(format!("a summary: {texts:?}"))?;
+    assert!(summary.contains("(2 of 12): the moderate spread and the correlation."), "{summary}");
+    assert!(
+        summary.contains("the simulated paths can't run; the single projection runs."),
+        "what it blocks: {summary}"
+    );
+    // The rest are the user's own, so the fold is open, and each figure not entered says what it blocks.
+    let blocks = "Not entered: the simulated paths can't run for accounts in this allocation until it is.";
+    assert!(texts.iter().any(|t| t == blocks), "the spread's field says what it blocks: {texts:?}");
+
+    let label = "Yearly spread, moderate allocation";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches the spread: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("12").key(Key::Enter, Modifiers::NONE).idle(4);
+    let (value, source) = saved_figure(&shell.borrow().model, "volatility/moderate")?;
+    assert!(value.as_f64().is_some_and(|v| (v - 0.12).abs() < 1e-12), "{value}");
+    assert_eq!(source, json!("Entered"), "typed by keyboard, the figure is the user's own");
+    window.idle(4);
+    let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
+    let summary = texts.iter().find(|t| t.contains("Figures not entered")).ok_or(format!("a summary: {texts:?}"))?;
+    assert!(summary.contains("(1 of 12): the correlation."), "the spread is entered now: {summary}");
+    Ok(())
+}
+
+#[test]
+fn a_pack_decision_is_changed_on_plans_and_emptied_again() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    let (fields, _) = model.decisions().ok_or("the UK pack's plan decisions are shown")?;
+    assert!(fields.fields.iter().any(|f| f.name == "after_freeze"), "the threshold freeze's end is one");
+    model.apply(&mut shell, ScenariosIntent::Decisions(vec![("after_freeze".to_owned(), json!("held"))]));
+    assert_eq!(current_scenario(&shell)?.pointer("/pack/after_freeze"), Some(&json!("held")));
+    let (_, values) = model.decisions().ok_or("the decisions are still shown")?;
+    assert_eq!(values.get("after_freeze"), Some(&json!("held")), "the screen shows the change");
+    model.apply(&mut shell, ScenariosIntent::Decisions(vec![("after_freeze".to_owned(), Value::Null)]));
+    assert_eq!(current_scenario(&shell)?.pointer("/pack/after_freeze"), None, "emptied, the field is taken out");
+    Ok(())
+}
+
+#[test]
+fn the_plans_advanced_decision_folds_away_and_the_keyboard_opens_it() -> Got<()> {
+    let (_dir, mut window, _shell) = window()?;
+    let names = control_names(&window);
+    assert!(names.iter().any(|n| n.starts_with("Marriage Allowance: who transfers it")), "unfolded: {names:?}");
+    let freeze = "When the threshold freeze ends";
+    assert!(names.iter().all(|n| !n.starts_with(freeze)), "the advanced decision starts folded away: {names:?}");
+    let fold = "Advanced: the country's rules for this plan";
+    let reached = tab_to(&mut window, fold);
+    assert!(focused_name(&window).starts_with(fold), "Tab reaches the fold: {reached:?}");
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    let names = control_names(&window);
+    assert!(names.iter().any(|n| n.starts_with(freeze)), "opened, it shows the freeze's end: {names:?}");
+    assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name");
+    Ok(())
+}

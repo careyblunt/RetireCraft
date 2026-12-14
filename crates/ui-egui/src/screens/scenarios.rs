@@ -15,25 +15,28 @@
 //! **Moves.** No operation lists a pack's regions (gap `160-pack-regions`), so a move's region is typed as the pack's
 //! code, and the list shows codes.
 //!
-//! **The plan's assumptions (#431).** The current scenario's assumptions this screen changes, each with its value, where
-//! the value came from and the pack's cited default beside it ([`ScenariosModel::plan_assumptions`]). Today that is a
-//! couple's survivor share. A change goes through `set_assumptions`, which records it as the user's own figure, or as
-//! the pack's `Cited` default again when the default is typed back.
+//! **The plan's assumptions (#431, #433).** The current scenario's assumptions, each with its value, where the value
+//! came from and the pack's cited default beside it: a couple's survivor share ([`ScenariosModel::plan_assumptions`])
+//! and the twelve figures Create asks ([`ScenariosModel::figures`]). A change goes through `set_assumptions`, which
+//! records it as the user's own figure, or as the pack's `Cited` default again when the default is typed back. The
+//! pack's decisions for the plan, such as UK Marriage Allowance ([`ScenariosModel::decisions`]), go through
+//! `set_scenario_pack`.
 
+use super::assumptions::{figure_name, shown};
 use super::common::{
     Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, scenario_names, stamp,
     warning_text,
 };
 use super::compare::{CompareAsk, Landed, RESULTS, is_share, result_name};
 use super::data::{
-    Assumptions, Boundary, HouseholdData, HouseholdResult, MilestoneData, MilestonesResult, OfHousehold, OfScenario,
-    PersonPolicyItem, PolicyKind, PutStream, RegionMoveData, RemovalPreview, Remove, RenameScenario, ScenarioItem,
-    SetAssumptions, SetMoves, SetPolicy, StreamDirection, TimelineItem, TimelineResult, args,
+    Assumptions, Boundary, FieldSet, HouseholdData, HouseholdResult, MilestoneData, MilestonesResult, OfHousehold,
+    OfScenario, PersonPolicyItem, PolicyKind, PutStream, RegionMoveData, RemovalPreview, Remove, RenameScenario,
+    ScenarioItem, SetAssumptions, SetMoves, SetPolicy, StreamDirection, TimelineItem, TimelineResult, args,
 };
 use crate::format::{decimal, money, month_text, percent, rate, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::{Context, Raised, Said, said};
-use crate::shell::model::create::{Cited, Defaults, describe};
+use crate::shell::model::create::{Cited, Defaults, Described, Figure, Figures, asked, describe};
 use crate::shell::results::{Month, read};
 use crate::shell::{Intent, ShellModel};
 use retirecraft_money::Style;
@@ -41,7 +44,8 @@ use retirecraft_ops::Assumption;
 use retirecraft_ops::households::GET_HOUSEHOLD;
 use retirecraft_ops::queries::{LIST_MILESTONES, LIST_TIMELINE};
 use retirecraft_ops::scenarios::{
-    CLONE_SCENARIO, DELETE_SCENARIO, RENAME_SCENARIO, SET_ASSUMPTIONS, SET_MOVES, SET_POLICY, UPDATE_STREAM,
+    CLONE_SCENARIO, DELETE_SCENARIO, RENAME_SCENARIO, SET_ASSUMPTIONS, SET_MOVES, SET_POLICY, SET_SCENARIO_PACK,
+    UPDATE_STREAM,
 };
 use std::collections::BTreeMap;
 
@@ -114,6 +118,10 @@ pub enum ScenariosIntent {
     RemoveMove(usize),
     /// Set the current scenario's survivor share; `None` leaves it not entered.
     SurvivorShare(Option<f64>),
+    /// Set one of the current scenario's assumptions; `None` leaves it not entered (#433).
+    Figure(Assumption, Option<f64>),
+    /// Change the current scenario's pack decisions: each field's name and new value, `null` to clear it (#433).
+    Decisions(Vec<(String, serde_json::Value)>),
 }
 
 /// One of the current scenario's assumptions, as the screen shows it beside its control (#431).
@@ -233,8 +241,9 @@ pub struct ScenariosModel {
     asked: u64,
     /// In the what-if mode: the scenario the mode works on, the only one it lets be renamed or copied.
     what_if_base: Option<String>,
-    /// The household's pack's cited defaults, or why they could not be read.
-    defaults: Option<Result<Defaults, String>>,
+    /// The household's pack as `describe_pack` gives it: its cited defaults and its scenario fields, or why it could
+    /// not be read.
+    described: Option<Result<Described, String>>,
 }
 
 impl ScenariosModel {
@@ -261,10 +270,9 @@ impl ScenariosModel {
         };
         self.error = None;
         let household = reading.household.id.clone();
-        self.defaults =
-            Some(describe(&reading.session, &reading.household.jurisdiction.pack, &[]).map(|d| d.defaults).map_err(
-                |error| trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())]),
-            ));
+        self.described = Some(describe(&reading.session, &reading.household.jurisdiction.pack, &[]).map_err(|error| {
+            trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])
+        }));
         self.saved = if reading.what_if.is_some() {
             retirecraft_ops::call(shell.session(), GET_HOUSEHOLD, args(&OfHousehold { household: &household }))
                 .and_then(read::<HouseholdResult>)
@@ -435,7 +443,7 @@ impl ScenariosModel {
 
     /// Why the pack's cited defaults could not be read, when they could not.
     pub fn defaults_error(&self) -> Option<&str> {
-        match &self.defaults {
+        match &self.described {
             Some(Err(why)) => Some(why),
             _ => None,
         }
@@ -449,10 +457,7 @@ impl ScenariosModel {
         if reading.household.people.len() < 2 {
             return Vec::new();
         }
-        let default = match &self.defaults {
-            Some(Ok(d)) => d.of(Assumption::SurvivorExpenseFactor).cloned(),
-            _ => None,
-        };
+        let default = self.defaults().and_then(|d| d.of(Assumption::SurvivorExpenseFactor)).cloned();
         let a = &scenario.assumptions;
         vec![PlanAssumption {
             assumption: Assumption::SurvivorExpenseFactor,
@@ -460,6 +465,36 @@ impl ScenariosModel {
             source: a.sources.survivor_expense_factor.clone(),
             default,
         }]
+    }
+
+    /// The pack's cited defaults, when they could be read.
+    fn defaults(&self) -> Option<&Defaults> {
+        match &self.described {
+            Some(Ok(d)) => Some(&d.defaults),
+            _ => None,
+        }
+    }
+
+    /// The current scenario's twelve figures as the shared assumption fields read them (#433): each with where its
+    /// value came from and the pack's cited default. `None` with no scenario.
+    pub fn figures(&self) -> Option<PlanFigures<'_>> {
+        let scenario = self.current()?;
+        Some(PlanFigures { assumptions: &scenario.assumptions, defaults: self.defaults() })
+    }
+
+    /// The pack's decisions for the current scenario (docs/07 §11.3): its scenario fields and the values the scenario
+    /// holds. `None` with no scenario, when the pack could not be read, or when it has no such field.
+    pub fn decisions(&self) -> Option<(&FieldSet, &serde_json::Value)> {
+        let scenario = self.current()?;
+        let Some(Ok(described)) = &self.described else { return None };
+        (!described.scenario_fields.fields.is_empty()).then_some((&described.scenario_fields, &scenario.pack))
+    }
+
+    /// The household's people, each by id with their name: what a decision that names a person takes (#433).
+    pub fn people(&self) -> Vec<(String, String)> {
+        self.reading
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.household.people.iter().map(|p| (p.id.clone(), p.name.clone())).collect())
     }
 
     /// The current scenario's spending each year, in plan-start money: what the survivor share's example is worked on.
@@ -644,7 +679,9 @@ impl ScenariosModel {
             ScenariosIntent::EditMove(draft) => self.new_move = Some(draft),
             ScenariosIntent::AddMove => self.add_move(shell),
             ScenariosIntent::RemoveMove(index) => self.remove_move(shell, index),
-            ScenariosIntent::SurvivorShare(share) => self.set_survivor(shell, share),
+            ScenariosIntent::SurvivorShare(share) => self.set_figure(shell, Assumption::SurvivorExpenseFactor, share),
+            ScenariosIntent::Figure(assumption, value) => self.set_figure(shell, assumption, value),
+            ScenariosIntent::Decisions(edits) => self.set_decisions(shell, edits),
         }
     }
 
@@ -862,36 +899,50 @@ impl ScenariosModel {
         self.took(outcome);
     }
 
-    /// Sets the current scenario's survivor share through `set_assumptions`, the rest of its assumptions as they are:
-    /// the pack's default typed back is recorded as cited again (§11.8), also over an equal value of the user's own.
-    fn set_survivor(&mut self, shell: &mut ShellModel, share: Option<f64>) {
+    /// Sets one of the current scenario's assumptions through `set_assumptions`, the rest as they are: the pack's
+    /// default typed back is recorded as cited again (§11.8), also over an equal value of the user's own.
+    fn set_figure(&mut self, shell: &mut ShellModel, assumption: Assumption, value: Option<f64>) {
         let Some(scenario) = self.current().cloned() else { return };
-        let default = self.plan_assumptions().first().and_then(|a| a.default.clone());
+        let default = self.defaults().and_then(|d| d.of(assumption)).cloned();
         let pack = self.reading.as_ref().map(|r| r.household.jurisdiction.pack.clone()).unwrap_or_default();
+        let a = &scenario.assumptions;
         // The published figure typed over an equal figure of the user's own asks for its citation (§9.2).
-        let cite = default.filter(|d| share.is_some_and(|v| (v - d.value).abs() <= 1e-12)).filter(|_| {
-            !matches!(scenario.assumptions.sources.survivor_expense_factor, super::data::Source::Cited { .. })
-        });
-        if scenario.assumptions.survivor_expense_factor == share && cite.is_none() {
+        let cite = default
+            .filter(|d| value.is_some_and(|v| (v - d.value).abs() <= 1e-12))
+            .filter(|_| !matches!(a.source(assumption), super::data::Source::Cited { .. }));
+        if a.value(assumption) == value && !(assumption == Assumption::Correlation && a.pairs()) && cite.is_none() {
             return;
         }
-        let mut assumptions = Assumptions { survivor_expense_factor: share, ..scenario.assumptions.clone() };
-        if let Some(d) = cite {
-            assumptions.sources.survivor_expense_factor =
-                super::data::Source::Cited { pack, source: d.source.id, figures_year: d.source.figures_year };
-        }
+        let source =
+            cite.map(|d| super::data::Source::Cited { pack, source: d.source.id, figures_year: d.source.figures_year });
+        let assumptions = a.with(assumption, value, source);
         let household = self.household();
         let request = SetAssumptions { household: &household, scenario: &scenario.id, assumptions: &assumptions };
-        let done = match share {
-            Some(share) => trf(
-                "Spending after the first death set to {share} in {scenario}.",
-                &[("share", &share_text(share)), ("scenario", &scenario.name)],
-            ),
-            None => {
-                trf("Spending after the first death is not entered in {scenario} now.", &[("scenario", &scenario.name)])
-            }
-        };
+        let done = figure_said(assumption, value, &scenario.name);
         let outcome = commit(shell, self.reading.as_ref(), SET_ASSUMPTIONS, args(&request), &done);
+        self.took(outcome);
+    }
+
+    /// Sets the current scenario's pack decisions through `set_scenario_pack`: the pack as it is, with each of `edits`
+    /// over it, a `null` taking its field out.
+    fn set_decisions(&mut self, shell: &mut ShellModel, edits: Vec<(String, serde_json::Value)>) {
+        let Some(scenario) = self.current().cloned() else { return };
+        let mut pack = scenario.pack.as_object().cloned().unwrap_or_default();
+        for (name, value) in edits {
+            if value.is_null() {
+                pack.remove(&name);
+            } else {
+                pack.insert(name, value);
+            }
+        }
+        let pack = serde_json::Value::Object(pack);
+        if pack == scenario.pack || (scenario.pack.is_null() && pack.as_object().is_some_and(|p| p.is_empty())) {
+            return;
+        }
+        let household = self.household();
+        let request = serde_json::json!({ "household": household, "scenario": scenario.id, "pack": pack });
+        let done = trf("The country's rules for {scenario} changed.", &[("scenario", &scenario.name)]);
+        let outcome = commit(shell, self.reading.as_ref(), SET_SCENARIO_PACK, request, &done);
         self.took(outcome);
     }
 
@@ -936,6 +987,77 @@ impl ScenariosModel {
         );
         let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
         self.took(outcome);
+    }
+}
+
+/// A scenario's twelve figures as the shared assumption fields read them (#433): where each stands, by its saved source,
+/// and the pack's cited default beside it.
+pub struct PlanFigures<'a> {
+    assumptions: &'a Assumptions,
+    defaults: Option<&'a Defaults>,
+}
+
+impl Figures for PlanFigures<'_> {
+    fn figure(&self, assumption: Assumption) -> Figure {
+        let value = self.assumptions.value(assumption);
+        match (self.assumptions.source(assumption), value) {
+            (super::data::Source::Cited { .. }, Some(_)) => Figure::Cited,
+            (_, Some(v)) => Figure::Entered(v),
+            (_, None) => Figure::NotEntered,
+        }
+    }
+
+    fn default_of(&self, assumption: Assumption) -> Option<&Cited> {
+        self.defaults.and_then(|d| d.of(assumption))
+    }
+
+    fn value(&self, assumption: Assumption) -> Option<f64> {
+        self.assumptions.value(assumption)
+    }
+
+    fn cited_id(&self, assumption: Assumption) -> Option<String> {
+        match self.assumptions.source(assumption) {
+            super::data::Source::Cited { source, .. } => Some(source.clone()),
+            _ => None,
+        }
+    }
+
+    fn pairs(&self) -> bool {
+        self.assumptions.pairs()
+    }
+}
+
+impl PlanFigures<'_> {
+    /// Whether a figure holds a value the fold must not hide: one of the user's own (§11.3). A published figure and one
+    /// not entered are named in the line above the fold.
+    pub fn valued(&self) -> bool {
+        self.assumptions.pairs() || asked().any(|a| matches!(self.figure(a), Figure::Entered(_)))
+    }
+
+    /// Whether the plan's single path grows at the rate as entered (`Arithmetic`, docs/07 §7.5).
+    pub fn arithmetic(&self) -> bool {
+        self.assumptions.deterministic_rate == super::data::DeterministicRate::Arithmetic
+    }
+}
+
+/// What setting `assumption` to `value` in `scenario` says.
+fn figure_said(assumption: Assumption, value: Option<f64>, scenario: &str) -> String {
+    match (assumption, value) {
+        (Assumption::SurvivorExpenseFactor, Some(share)) => trf(
+            "Spending after the first death set to {share} in {scenario}.",
+            &[("share", &share_text(share)), ("scenario", scenario)],
+        ),
+        (Assumption::SurvivorExpenseFactor, None) => {
+            trf("Spending after the first death is not entered in {scenario} now.", &[("scenario", scenario)])
+        }
+        (_, Some(v)) => trf(
+            "In {scenario}, {figure} is now {value}.",
+            &[("figure", &figure_name(assumption)), ("value", &shown(assumption, v)), ("scenario", scenario)],
+        ),
+        (_, None) => trf(
+            "In {scenario}, {figure} is not entered now.",
+            &[("figure", &figure_name(assumption)), ("scenario", scenario)],
+        ),
     }
 }
 
