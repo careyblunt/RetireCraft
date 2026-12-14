@@ -293,7 +293,8 @@ pub struct FieldOut {
     pub name: String,
     /// The English label, which is the translation key (§12.5).
     pub label: String,
-    /// `money`, `rate`, `integer`, `bool`, `choice`, `year_month`, `date`, `group` or `text`.
+    /// `money`, `rate`, `integer`, `bool`, `choice`, `year_month`, `date`, `group`, `text`, or `person`: the id of one
+    /// of the household's people (#434).
     pub kind: String,
     /// The lowest value allowed, for a number.
     pub min: Option<f64>,
@@ -471,7 +472,7 @@ pub(crate) fn run_warned(session: &Session, args: &Args, control: Option<&RunCon
     let plan = retirecraft_core::model::household::compose(&household, &scenario).map_err(OpError::Invalid)?;
     let files = session.figures_files(&household.jurisdiction.pack)?;
     let (figures, figure_warnings) = packs::figures(jurisdiction, &files).map_err(OpError::Invalid)?;
-    let issues = jurisdiction.validate(&plan, &figures);
+    let issues = retirecraft_core::validation::validate_plan(jurisdiction, &plan, &figures);
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }
@@ -768,6 +769,7 @@ fn field_out(spec: &FieldSpec) -> FieldOut {
             "group"
         }
         FieldType::Text => "text",
+        FieldType::Person => "person",
     }
     .to_owned();
     out

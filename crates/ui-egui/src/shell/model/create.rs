@@ -954,7 +954,7 @@ impl CreateForm {
         let fields = self.paths();
         for issue in error.issues() {
             let path = self.form_path(&issue.path, &people);
-            let words = issue_text(&issue.code, &issue.message, &people);
+            let words = issue_text(&issue.code, &issue.message);
             if fields.contains(&path) {
                 let said = match self.errors.remove(&path) {
                     Some(before) => format!("{before} {words}"),
@@ -1048,8 +1048,8 @@ fn set_or_remove(map: &mut Map<String, Value>, name: &str, value: Value) {
 }
 
 /// A problem an operation found with an input, in words, with its code; a code with no sentence here says its English
-/// message (rule 16). `people` are the ids the people were given, which a pack's field that names a person takes.
-pub fn issue_text(code: &str, message: &str, people: &[String]) -> String {
+/// message (rule 16).
+pub fn issue_text(code: &str, message: &str) -> String {
     // A pack prefixes its own codes (`<pack>.<code>`).
     let bare = code.rsplit('.').next().unwrap_or(code);
     let said = match bare {
@@ -1065,10 +1065,9 @@ pub fn issue_text(code: &str, message: &str, people: &[String]) -> String {
         "marriage_allowance_needs_a_couple" => {
             tr("This applies to a couple only: add a second person, or leave it empty.").to_owned()
         }
-        "marriage_allowance_unknown_person" => trf(
-            "This names no one in the household. Type one of the people as the plan names them: {people}.",
-            &[("people", &people.join(", "))],
-        ),
+        "marriage_allowance_unknown_person" | "unknown_person" => {
+            tr("This names no one in the household: choose one of the people.").to_owned()
+        }
         _ => tr_text(message),
     };
     trf("{message} ({code})", &[("message", &said), ("code", code)])

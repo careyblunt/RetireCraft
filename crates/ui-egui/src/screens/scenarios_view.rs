@@ -7,11 +7,10 @@
 use super::assumptions::source_line;
 use super::assumptions_view::{Fold, assumptions};
 use super::compare::{CompareRun, Landed, RESULTS, result_name};
-use super::data::FieldType;
 use super::data::Source;
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, Folded, Number, NumberInput, deletion_question, field_key, form, number_field, pack_form_with,
+    Buffers, Folded, Number, NumberInput, choice_at, deletion_question, field_key, form, number_field, pack_form_with,
     reading_notices, required_text_field, text_field_at, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
@@ -31,7 +30,7 @@ use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Progress, Shade, Text};
 use craft::ui::form::Field;
 use craft::ui::layout_components::{Row, Stack};
@@ -322,22 +321,9 @@ impl ScenariosScreen {
             let title = tr("Advanced: the country's rules for this plan");
             let folded = Folded::plain(title).in_scope(&id);
             let currency = self.model.currency();
+            // A decision that names a person, such as Marriage Allowance, offers the household's people (#434).
+            self.buffers.offer_people(self.model.people());
             let edits = pack_form_with(ui, DECISIONS, fields, values, &mut self.buffers, currency, folded);
-            // A text field of the plan's rules names a person by their id.
-            if fields.fields.iter().any(|f| f.ty == FieldType::Text) {
-                let listed: Vec<String> = self
-                    .model
-                    .people()
-                    .iter()
-                    .map(|(id, name)| trf("{id} ({name})", &[("id", id), ("name", name)]))
-                    .collect();
-                Text::new(trf(
-                    "A field that names a person takes their id. The people's ids: {ids}.",
-                    &[("ids", &listed.join(", "))],
-                ))
-                .shade(Shade::Muted)
-                .show(ui);
-            }
             if !edits.is_empty() {
                 out.intents.push(ScenariosIntent::Decisions(edits));
             }
@@ -644,11 +630,11 @@ impl ScenariosScreen {
         for warning in self.model.moves_warnings() {
             crate::sentences::notice(warning).show(ui);
         }
-        Text::new(tr(
-            "Regions are named by the pack's codes: the list of a pack's regions is not available on this screen yet.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
+        let regions = self.model.regions();
+        if regions.is_empty() {
+            Text::new(tr("This country's rules have no regions to move between.")).shade(Shade::Muted).show(ui);
+            return;
+        }
         let Some(draft) = self.model.new_move().cloned() else {
             let add = flat::icon_button(tr("Add a move"), flat::ADD)
                 .description(tr("Adds a dated move to another region to this scenario."))
@@ -664,23 +650,31 @@ impl ScenariosScreen {
             .reading()
             .map(|r| Anchors::of_household(&r.household, self.model.milestones()))
             .unwrap_or_default();
-        let region_help = match self.model.region() {
-            Some(code) => {
-                trf("The pack's code for the region. This household's own region is {code}.", &[("code", code)])
-            }
-            None => tr("The pack's code for the region.").to_owned(),
-        };
+        let region_help = self
+            .model
+            .region()
+            .map(|code| trf("This household's own region is {region}.", &[("region", &self.model.region_name(code))]));
+        // The regions by name, each standing for the pack's code it is stored as (#434); until one is chosen, a line
+        // that asks for one.
+        let mut entries: Vec<Entry<String>> = Vec::new();
+        if !regions.iter().any(|(code, _)| *code == draft.region) {
+            entries.push(Entry::new(draft.region.clone(), tr("Choose a region").to_owned()));
+        }
+        entries.extend(regions.into_iter().map(|(code, name)| Entry::new(code, name)));
         let heading = trf("New move in {scenario}", &[("scenario", &scenario)]);
         let state = &mut self.state;
         let (intents, first) = form(ui, 3, &heading, |ui| {
             let mut intents = Vec::new();
             let mut next = draft.clone();
-            let (region, first) =
-                text_field_at(ui, tr("Region code"), &mut state.buffers, &field_key(MOVE, 1), &draft.region);
+            let (region, first) = ui
+                .push_id(field_key(MOVE, 1), |ui| choice_at(ui, tr("Region moved to"), draft.region.clone(), &entries))
+                .inner;
             if let Some(region) = region {
                 next.region = region;
             }
-            Text::new(region_help.clone()).shade(Shade::Muted).show(ui);
+            if let Some(help) = &region_help {
+                Text::new(help.clone()).shade(Shade::Muted).show(ui);
+            }
             if let Some(point) =
                 point_field(ui, tr("Moves at"), &field_key(MOVE, 2), draft.from.as_ref(), &anchors, state)
             {

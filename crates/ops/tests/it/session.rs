@@ -656,6 +656,45 @@ fn the_flat_pack_lists_no_person_facts_so_a_person_round_trips_without_any_and_o
     assert_eq!(household(&session), before);
 }
 
+/// A field that names a person is the core's to check, not the pack's (#434): the test pack takes any text in its
+/// pension's `paid_to`, so an id of no one in the household is refused only because the operations run the core's check
+/// beside the pack's, on an edit, on a run (`project`) and on a run's preparation (`list_timeline`).
+#[test]
+fn a_person_field_naming_no_one_in_the_household_is_refused_by_the_core_on_an_edit_and_on_a_run() {
+    let session = session();
+    let mut account = new_account("decided");
+    account["kind"] = json!("flat.decided_pension");
+    account["role"] = json!("PreTaxPension");
+    let policy = |who: &str| json!({"contributions": [], "one_time": [], "employer": null, "pack": {"payout": "income", "paid_to": who}});
+    let refused = |error: &OpError| {
+        error.issues().iter().any(|i| i.code == "unknown_person" && i.path.ends_with("policy.pack.paid_to"))
+    };
+    let add = |who: &str| {
+        let args = json!({"household": sample::ID, "account": account.clone(), "policy": policy(who)});
+        call(&session, "add_account", args)
+    };
+    let error = add("nobody").unwrap_err();
+    assert!(refused(&error), "the edit is refused at the field: {:?}", error.issues());
+    let person = household(&session).people[0].id.clone();
+    add(&person).unwrap();
+
+    // A household that holds an id of no one, as a file can, is refused when it is run.
+    let mut held = household(&session);
+    let scenario = held.scenarios[0].id.clone();
+    for s in &mut held.scenarios {
+        if let Some(p) = s.accounts.get_mut("decided") {
+            p.pack.0["paid_to"] = json!("nobody");
+        }
+    }
+    let other = Session::without_store();
+    other.hold(held).unwrap();
+    let args = json!({"household": sample::ID, "scenario": scenario, "method": "deterministic"});
+    let error = call(&other, "project", args).unwrap_err();
+    assert!(refused(&error), "the run is refused at the field: {:?}", error.issues());
+    let error = call(&other, "list_timeline", json!({"household": sample::ID, "scenario": scenario})).unwrap_err();
+    assert!(refused(&error), "and so is its preparation: {:?}", error.issues());
+}
+
 /// `add_account` gives every scenario the policy it is passed, and without it a pack that needs a policy field refuses
 /// the add, naming the field (#421). The test pack's pension with a decision has one; no country pack does since #430.
 #[test]

@@ -23,11 +23,13 @@
 //! `unknown_override`, `flow_without_end`, `income_account_missing`, `income_account_role`
 //! (a lump sum's account or a property sale's `proceeds_to`), `retirement_before_birth`,
 //! `one_time_date`, `survivor_without_owner`, `reinvest_account_role`, `no_phases`,
-//! `first_phase_start`; on a pack's own schemas, `advanced_required`.
+//! `first_phase_start`; on a pack's own schemas, `advanced_required`; on a plan's pack data,
+//! `unknown_person`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::debt::Repayment;
+use crate::figures::FiguresTimeline;
 use crate::issue::Issue;
 use crate::juris::Jurisdiction;
 use crate::model::account::{Account, AccountPolicy, AllocationRef, ContributionRule, Role};
@@ -35,8 +37,10 @@ use crate::model::assumptions::{Assumption, AssumptionSource, Assumptions, Corre
 use crate::model::drawdown::{DrawdownPolicy, PhaseRule, PhaseStart, StackSource};
 use crate::model::event::{Effect, Event, EventEnd, EventOverride, Overpayment};
 use crate::model::household::{Household, Scenario};
+use crate::model::plan::Plan;
 use crate::model::policy::{AnnuityAmount, ConversionRule, Escalation};
 use crate::model::stream::{GrowthRule, StreamBoundary, StreamDirection, Who};
+use crate::pack_data::PackData;
 use crate::returns::{StressReturns, StressSequence, StressStart};
 use crate::schema::{FieldSet, FieldSpec, FieldType};
 use crate::spending::{GuardrailMeasure, Restore, SpendingRule};
@@ -510,6 +514,89 @@ pub fn validate_pack_schemas(pack: &dyn Jurisdiction) -> Vec<Issue> {
         field_set(&mut out, &format!("entitlement_kinds.{}.policy_fields", kind.id), &kind.policy_fields.fields);
     }
     out.0
+}
+
+/// Checks that each [`FieldType::Person`] value in `data`, the pack data of one place a schema
+/// applies, found at `path`, is the id of one of `people`: one that isn't, or isn't text, is
+/// refused at that field (code `unknown_person`, path `<path>.<field>`), and so is one inside a
+/// group of fields. A field left out is not checked here: whether it may be is the pack's to say.
+#[must_use]
+pub fn validate_person_fields(path: &str, set: &FieldSet, data: &PackData, people: &BTreeSet<String>) -> Vec<Issue> {
+    let mut out = Out(Vec::new());
+    person_values(&mut out, path, &set.fields, &data.0, people);
+    out.0
+}
+
+fn person_values(out: &mut Out, path: &str, fields: &[FieldSpec], data: &serde_json::Value, people: &BTreeSet<String>) {
+    for field in fields {
+        let Some(value) = data.get(field.name).filter(|v| !v.is_null()) else { continue };
+        let here = format!("{path}.{}", field.name);
+        match &field.ty {
+            FieldType::Person => match value.as_str() {
+                Some(id) if people.contains(id) => {}
+                Some(id) => out.add("unknown_person", &here, format!("There is no person \"{id}\" in the household.")),
+                None => {
+                    out.add("unknown_person", &here, "This field takes the id of a person in the household.".into())
+                }
+            },
+            FieldType::Group { fields: inner, .. } => person_values(out, &here, &inner.fields, value, people),
+            _ => {}
+        }
+    }
+}
+
+/// Every [`FieldType::Person`] problem in a plan's pack data ([`validate_person_fields`]), each
+/// place checked against the pack's schema for it: the scenario's decisions (`pack`), each
+/// person's, dependant's and property's facts, a property an event buys, and each account's and
+/// entitlement's facts and policy decisions under their kind's schemas.
+#[must_use]
+pub fn validate_plan_people(pack: &dyn Jurisdiction, plan: &Plan) -> Vec<Issue> {
+    let people: BTreeSet<String> = plan.people.iter().map(|p| p.person.id.clone()).collect();
+    let mut found = Vec::new();
+    let mut check = |path: &str, set: &FieldSet, data: &PackData| {
+        found.extend(validate_person_fields(path, set, data, &people));
+    };
+    check("pack", pack.scenario_fields(), &plan.pack);
+    for (i, p) in plan.people.iter().enumerate() {
+        check(&format!("people[{i}].person.pack"), pack.person_fields(), &p.person.pack);
+    }
+    for (i, d) in plan.dependants.iter().enumerate() {
+        check(&format!("dependants[{i}].pack"), pack.dependant_fields(), &d.pack);
+    }
+    let property = FieldSet { fields: pack.property_schema() };
+    for (i, p) in plan.properties.iter().enumerate() {
+        check(&format!("properties[{i}].pack"), &property, &p.pack);
+    }
+    for (at, data) in crate::model::plan::bought_property_facts(plan) {
+        check(&at, &property, data);
+    }
+    let kinds = pack.kinds();
+    for (i, a) in plan.accounts.iter().enumerate() {
+        if let Some(kind) = kinds.iter().find(|k| k.id == a.account.kind) {
+            check(&format!("accounts[{i}].account.pack"), &kind.fields, &a.account.pack);
+            check(&format!("accounts[{i}].policy.pack"), &kind.policy_fields, &a.policy.pack);
+        }
+    }
+    let entitlement_kinds = pack.entitlement_kinds();
+    for (i, e) in plan.entitlements.iter().enumerate() {
+        if let Some(kind) = entitlement_kinds.iter().find(|k| k.id == e.entitlement.kind) {
+            check(&format!("entitlements[{i}].entitlement.pack"), &kind.fields, &e.entitlement.pack);
+            check(&format!("entitlements[{i}].policy.pack"), &kind.policy_fields, &e.policy.pack);
+        }
+    }
+    found
+}
+
+/// Checks a plan as a whole: the pack's own checks (`Jurisdiction::validate`), then the core's on
+/// the pack data's people ([`validate_plan_people`]), leaving out a core problem at a path the
+/// pack has already refused, so one fault is said once.
+#[must_use]
+pub fn validate_plan(pack: &dyn Jurisdiction, plan: &Plan, figs: &FiguresTimeline) -> Vec<Issue> {
+    let mut issues = pack.validate(plan, figs);
+    let core: Vec<Issue> =
+        validate_plan_people(pack, plan).into_iter().filter(|c| !issues.iter().any(|i| i.path == c.path)).collect();
+    issues.extend(core);
+    issues
 }
 
 /// Checks a household's facts, then each of its scenarios (paths start `scenarios[i]`). A scenario

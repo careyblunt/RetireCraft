@@ -20,7 +20,8 @@ pub const HEALTH: &str = "flat.health";
 pub const OTHER: &str = "flat.other";
 /// A pre-tax pension whose scenario policy must say how it pays out: a required account policy field, so the seam's
 /// path for one (#421: an add without it refused, naming it) has a pack to run on once no country pack has one (#430).
-/// The pack reads the answer and checks it, but it changes nothing in a run, so the kind is built only with the
+/// Its optional `paid_to` names a person (#434), which only the core checks. The pack reads the answers and checks
+/// them, but they change nothing in a run, so the kind is built only with the
 /// `test-kinds` feature, which only the workspace's tests turn on: no app's pack offers it (rule 15).
 pub const DECIDED_PENSION: &str = "flat.decided_pension";
 
@@ -43,19 +44,31 @@ pub fn kind_specs() -> Vec<KindSpec> {
         #[cfg(feature = "test-kinds")]
         KindSpec {
             policy_fields: FieldSet {
-                fields: vec![FieldSpec {
-                    name: crate::data::PAYOUT,
-                    label_key: "How it pays out",
-                    ty: FieldType::Choice(vec![
-                        retirecraft_core::ChoiceSpec { code: "lump_sums", label_key: "Lump sums" },
-                        retirecraft_core::ChoiceSpec { code: "income", label_key: "An income" },
-                    ]),
-                    required: true,
-                    shown_when: None,
-                    help_key: None,
-                    unit_key: None,
-                    advanced: false,
-                }],
+                fields: vec![
+                    FieldSpec {
+                        name: crate::data::PAYOUT,
+                        label_key: "How it pays out",
+                        ty: FieldType::Choice(vec![
+                            retirecraft_core::ChoiceSpec { code: "lump_sums", label_key: "Lump sums" },
+                            retirecraft_core::ChoiceSpec { code: "income", label_key: "An income" },
+                        ]),
+                        required: true,
+                        shown_when: None,
+                        help_key: None,
+                        unit_key: None,
+                        advanced: false,
+                    },
+                    FieldSpec {
+                        name: crate::data::PAID_TO,
+                        label_key: "Who it is paid to",
+                        ty: FieldType::Person,
+                        required: false,
+                        shown_when: None,
+                        help_key: None,
+                        unit_key: None,
+                        advanced: false,
+                    },
+                ],
             },
             ..kind(DECIDED_PENSION, Role::PreTaxPension, "Pension with a decision")
         },

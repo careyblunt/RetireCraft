@@ -18,7 +18,6 @@ use crate::pass;
 use crate::screens::assumptions::source_line;
 use crate::screens::assumptions_view::{Fold, assumptions};
 use crate::screens::data::Birth;
-use crate::screens::data::FieldType;
 use crate::screens::fields::{
     Buffers, Number, NumberInput, Questions, choice_alerted, create_fields, day_field, month_field, number_field,
     pack_form_labelled, questions_fold, text_field_at,
@@ -421,6 +420,8 @@ fn people(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Dra
     // The pack's required facts about them: Create asks no advanced field (§11.3, #428), and leaves an optional one to
     // later (#432).
     let fields = form.described().map(|x| create_fields(&x.person_fields)).unwrap_or_default();
+    let (ids, _) = form.ids();
+    buffers.offer_people(ids.into_iter().zip(d.people.iter().map(|p| p.name.clone())));
     Text::new(tr("A household has one or two people, whose plan it is.")).shade(Shade::Muted).show(ui);
     for (i, person) in d.people.iter().enumerate() {
         let n = (i + 1).to_string();
@@ -557,23 +558,11 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         outline::subheading_at(ui, tr("The country's rules for this plan"), INNER_LEVEL);
         let values = Value::Object(d.scenario_pack.clone());
         let prefix = key("scenario.pack");
+        // A field that names a person offers the people by the names typed, each standing for the id it will be given.
+        let (ids, _) = form.ids();
+        buffers.offer_people(ids.into_iter().zip(d.people.iter().map(|p| p.name.clone())));
         for (name, value) in pack_form_labelled(ui, &prefix, &fields, &values, buffers, &d.currency, &|l| l) {
             drawn.intents.push(CreateIntent::SetScenarioPack(name, value));
-        }
-        // A text field of the plan's rules names a person by their id; the ids are made from the names typed.
-        if fields.fields.iter().any(|f| f.ty == FieldType::Text) {
-            let (ids, _) = form.ids();
-            let listed: Vec<String> = ids
-                .iter()
-                .enumerate()
-                .map(|(i, id)| trf("{id} ({name})", &[("id", id), ("name", &who(form, i))]))
-                .collect();
-            Text::new(trf(
-                "A field that names a person takes their id. The people's ids: {ids}.",
-                &[("ids", &listed.join(", "))],
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
         }
     }
     outline::subheading_at(ui, tr("Assumptions"), INNER_LEVEL);
