@@ -5,8 +5,9 @@
 use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, RateStep, Repayment};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, month_field,
-    number_field, pack_form, reading_notices, removal_question, required_text_field, series_chart, text_field_at,
+    Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form,
+    month_field, number_field, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
+    series_chart, text_field_at,
 };
 use super::home_debts::{
     AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RateDraft, RepaymentKind,
@@ -201,9 +202,9 @@ impl Rise {
     }
 }
 
-/// How a property's value grows, labelled "Value grows": with inflation, between an optional floor and cap; by a
-/// fixed yearly rate; or not at all. A switch to a fixed rate is held in `held` until the rate is typed. The new growth
-/// when one is complete.
+/// How a property's value grows, labelled "Value grows": with inflation; by a fixed yearly rate; or not at all. A
+/// switch to a fixed rate is held in `held` until the rate is typed. The new growth when one is complete. The floor and
+/// cap of growth with inflation are advanced, asked by [`bounds_fields`].
 fn growth_field(
     ui: &mut Ui,
     buffers: &mut Buffers,
@@ -252,24 +253,83 @@ fn growth_field(
                 out = Some(Growth::Fixed(rate));
             }
         }
-        Growth::Inflation { floor, cap } if out.is_none() => {
-            let (floor_key, cap_key) = (field_key(key, 2), field_key(key, 3));
-            let input = NumberInput::new(tr("Lowest yearly growth"), &floor_key, *floor, Number::Percent)
-                .range(Some(-1.0), Some(1.0))
-                .help(tr("Optional: the value grows by at least this, whatever inflation is."));
-            if let Some(floor) = number_field(ui, buffers, input) {
-                out = Some(Growth::Inflation { floor, cap: *cap });
-            }
-            let input = NumberInput::new(tr("Highest yearly growth"), &cap_key, *cap, Number::Percent)
-                .range(Some(-1.0), Some(1.0))
-                .help(tr("Optional: the value grows by at most this, whatever inflation is."));
-            if let Some(cap) = number_field(ui, buffers, input) {
-                out = Some(Growth::Inflation { floor: *floor, cap });
-            }
-        }
         _ => {}
     }
     out
+}
+
+/// The floor and cap of a property's growth with inflation (#429 row 58, #432), keyed under the growth's `key`, when
+/// `current` grows with inflation and no switch is held: the new growth when one commits.
+fn bounds_fields(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    held: &BTreeSet<String>,
+    key: &str,
+    current: &Growth,
+) -> Option<Growth> {
+    let Growth::Inflation { floor, cap } = current else { return None };
+    if held.contains(key) {
+        return None;
+    }
+    let (floor_key, cap_key) = (field_key(key, 2), field_key(key, 3));
+    let mut out = None;
+    let input = NumberInput::new(tr("Lowest yearly growth"), &floor_key, *floor, Number::Percent)
+        .range(Some(-1.0), Some(1.0))
+        .help(tr("Optional: the value grows by at least this, whatever inflation is."));
+    if let Some(floor) = number_field(ui, buffers, input) {
+        out = Some(Growth::Inflation { floor, cap: *cap });
+    }
+    let input = NumberInput::new(tr("Highest yearly growth"), &cap_key, *cap, Number::Percent)
+        .range(Some(-1.0), Some(1.0))
+        .help(tr("Optional: the value grows by at most this, whatever inflation is."));
+    if let Some(cap) = number_field(ui, buffers, input) {
+        out = Some(Growth::Inflation { floor: *floor, cap });
+    }
+    out
+}
+
+/// Whether a property's advanced answers hold a value: a floor or a cap on its growth, or a cost basis.
+fn property_valued(growth: &Growth, cost_basis: Option<f64>) -> bool {
+    matches!(growth, Growth::Inflation { floor, cap } if floor.is_some() || cap.is_some()) || cost_basis.is_some()
+}
+
+/// The property's advanced questions (#429 rows 58 and 59, #432), folded with the pack's advanced property facts: the
+/// floor and cap of its growth, under `growth_key`, and its cost basis, under `basis_key`. Each committed edit is made
+/// to `next`.
+struct PropertyQuestions<'a> {
+    growth_key: &'a str,
+    basis_key: &'a str,
+    held: &'a BTreeSet<String>,
+    currency: &'a str,
+}
+
+impl PropertyQuestions<'_> {
+    /// Draws them over `growth` and `basis`, the values in force; gives back what [`Questions::body`] does.
+    fn draw(
+        &self,
+        ui: &mut Ui,
+        buffers: &mut Buffers,
+        growth: &Growth,
+        basis: Option<f64>,
+        next: (&mut Growth, &mut Option<f64>),
+    ) -> Option<bool> {
+        let (next_growth, next_basis) = next;
+        let mut edited = false;
+        if let Some(bounded) = bounds_fields(ui, buffers, self.held, self.growth_key, growth) {
+            *next_growth = bounded;
+            edited = true;
+        }
+        if let Some(b) = cost_basis_field(ui, buffers, self.basis_key, basis, self.currency) {
+            *next_basis = b;
+            edited = true;
+        }
+        edited.then(|| property_valued(next_growth, *next_basis))
+    }
+
+    /// The keys of their fields.
+    fn alerts(&self) -> Vec<String> {
+        vec![field_key(self.growth_key, 2), field_key(self.growth_key, 3), self.basis_key.to_owned()]
+    }
 }
 
 /// What a property cost, labelled "Cost basis", which may be left empty: the new cost basis when an edit commits.
@@ -627,19 +687,29 @@ impl HomeDebtsScreen {
             {
                 next.as_of = month;
             }
+            if let Some(growth) = growth_field(ui, buffers, held, &field_key(NEW, 5), &draft.growth) {
+                next.growth = growth;
+            }
+            let (growth_key, basis_key) = (field_key(NEW, 5), field_key(NEW, 6));
+            let asked = PropertyQuestions { growth_key: &growth_key, basis_key: &basis_key, held, currency: &currency };
+            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                asked.draw(ui, buffers, &draft.growth, draft.cost_basis, (&mut next.growth, &mut next.cost_basis))
+            };
+            let questions = Questions {
+                valued: property_valued(&draft.growth, draft.cost_basis),
+                alerts: asked.alerts(),
+                body: &mut body,
+            };
             let pack = Value::Object(draft.pack.clone());
-            for (name, value) in pack_form(ui, &field_key(NEW, 4), model.property_fields(), &pack, buffers, &currency) {
+            let fields = model.property_fields();
+            let folded = Folded { title: tr("Advanced: new property"), questions: Some(questions), scope: "" };
+            let edits = pack_form_with(ui, &field_key(NEW, 4), fields, &pack, buffers, &currency, folded);
+            for (name, value) in edits {
                 if value.is_null() {
                     next.pack.remove(&name);
                 } else {
                     next.pack.insert(name, value);
                 }
-            }
-            if let Some(growth) = growth_field(ui, buffers, held, &field_key(NEW, 5), &draft.growth) {
-                next.growth = growth;
-            }
-            if let Some(basis) = cost_basis_field(ui, buffers, &field_key(NEW, 6), draft.cost_basis, &currency) {
-                next.cost_basis = basis;
             }
             if next != *draft {
                 intents.push(HomeDebtsIntent::EditNewProperty(next));
@@ -785,11 +855,17 @@ impl HomeDebtsScreen {
             if let Some(growth) = growth_field(ui, buffers, held, &field_key(&prefix, 6), &property.growth) {
                 next.growth = growth;
             }
-            if let Some(basis) = cost_basis_field(ui, buffers, &field_key(&prefix, 7), property.cost_basis, &currency) {
-                next.cost_basis = basis;
-            }
-            let edits =
-                pack_form(ui, &field_key(&prefix, 2), model.property_fields(), &property.pack, buffers, &currency);
+            let (growth_key, basis_key) = (field_key(&prefix, 6), field_key(&prefix, 7));
+            let asked = PropertyQuestions { growth_key: &growth_key, basis_key: &basis_key, held, currency: &currency };
+            let (growth, basis) = (&property.growth, property.cost_basis);
+            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                asked.draw(ui, buffers, growth, basis, (&mut next.growth, &mut next.cost_basis))
+            };
+            let questions =
+                Questions { valued: property_valued(growth, basis), alerts: asked.alerts(), body: &mut body };
+            let fields = model.property_fields();
+            let folded = Folded { title: tr("Advanced: about this property"), questions: Some(questions), scope: "" };
+            let edits = pack_form_with(ui, &field_key(&prefix, 2), fields, &property.pack, buffers, &currency, folded);
             if !edits.is_empty() {
                 let mut pack = next.pack.as_object().cloned().unwrap_or_default();
                 for (name, value) in edits {
@@ -968,78 +1044,35 @@ impl HomeDebtsScreen {
                     .shade(Shade::Muted)
                     .show(ui);
             }
-            for (n, step) in steps.iter().enumerate() {
-                // Each step's fields are kept under its place in the order the steps apply.
-                let key = field_key(&field_key(prefix, 40), u8::try_from(n).unwrap_or(u8::MAX));
-                let when = if n == 0 {
-                    tr("from the start").to_owned()
-                } else {
-                    trf("from {month}", &[("month", &month_text(step.from))])
-                };
-                let label = if n == 0 {
-                    tr("Yearly interest rate").to_owned()
-                } else {
-                    trf("Yearly interest rate {when}", &[("when", &when)])
-                };
-                let rate_key = field_key(&key, 1);
-                let input = NumberInput::new(&label, &rate_key, Some(step.annual_rate), Number::Percent)
-                    .range(Some(0.0), Some(1.0))
-                    .required();
-                if let Some(Some(rate)) = number_field(ui, buffers, input) {
-                    intents.push(HomeDebtsIntent::ChangeRateStep(
-                        step.clone(),
-                        RateStep { annual_rate: rate, ..step.clone() },
-                    ));
-                }
-                if n > 0 {
-                    let month_label =
-                        trf("Month the rate of {rate} starts", &[("rate", &rate_trimmed(step.annual_rate, 2))]);
-                    if let Some(month) = month_field(ui, &month_label, buffers, &field_key(&key, 2), Some(step.from)) {
-                        intents.push(HomeDebtsIntent::ChangeRateStep(
-                            step.clone(),
-                            RateStep { from: month, ..step.clone() },
-                        ));
+            // The first rate is basic; the later steps and the form adding one are advanced (#429 row 62, #432):
+            // folded away, open when the debt has a later step.
+            if let Some(first) = steps.first() {
+                rate_step(ui, buffers, prefix, 0, first, &mut intents, &mut removes);
+            }
+            let mut add = None;
+            if none {
+                add = add_rate(ui, buffers, prefix, &draft, none, &mut intents);
+            } else {
+                let later: Vec<String> = (1..steps.len())
+                    .flat_map(|n| {
+                        let key = field_key(&field_key(prefix, 40), u8::try_from(n).unwrap_or(u8::MAX));
+                        [field_key(&key, 1), field_key(&key, 2)]
+                    })
+                    .chain([field_key(prefix, 41), field_key(prefix, 42)])
+                    .collect();
+                let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                    for (n, step) in steps.iter().enumerate().skip(1) {
+                        rate_step(ui, buffers, prefix, n, step, &mut intents, &mut removes);
                     }
-                }
-                let remove = flat::icon_button(
-                    trf(
-                        "Remove the rate of {rate} {when}…",
-                        &[("rate", &rate_trimmed(step.annual_rate, 2)), ("when", &when)],
-                    ),
-                    flat::REMOVE,
-                )
-                .description(tr("Says which rate applies in its place, and asks before anything is removed."))
-                .show(ui);
-                removes.push((step.clone(), remove.response.id));
-                if remove.clicks > 0 {
-                    intents.push(HomeDebtsIntent::AskRemoveRateStep(step.clone()));
-                }
+                    outline::subheading_at(ui, tr("Add a rate step"), RATES_LEVEL + 2);
+                    add = add_rate(ui, buffers, prefix, &draft, none, &mut intents);
+                    // An edit changes a step, never whether there is a later one.
+                    None
+                };
+                let questions = Questions { valued: steps.len() > 1, alerts: later, body: &mut body };
+                questions_fold(ui, &field_key(prefix, 43), tr("Advanced: later rates"), questions, buffers);
             }
-            if !none {
-                outline::subheading_at(ui, tr("Add a rate step"), RATES_LEVEL + 1);
-            }
-            let mut next: RateDraft = draft.clone();
-            if !none
-                && let Some(month) =
-                    month_field(ui, tr("Month the new rate starts"), buffers, &field_key(prefix, 41), Some(draft.from))
-            {
-                next.from = month;
-            }
-            let rate_key = field_key(prefix, 42);
-            let label = if none { tr("Yearly interest rate") } else { tr("New yearly interest rate") };
-            let input = NumberInput::new(label, &rate_key, draft.rate, Number::Percent).range(Some(0.0), Some(1.0));
-            if let Some(rate) = number_field(ui, buffers, input) {
-                next.rate = rate;
-            }
-            if next != draft {
-                intents.push(HomeDebtsIntent::EditRateDraft(next));
-            }
-            let button = if none { tr("Set the rate") } else { tr("Add the rate step") };
-            let add = flat::icon_button(button, flat::CONFIRM).show(ui);
-            if add.clicks > 0 {
-                intents.push(HomeDebtsIntent::AddRateStep);
-            }
-            (intents, removes, Some(add.response.id))
+            (intents, removes, add)
         });
         out.intents.extend(intents);
         out.step_removes = removes;
@@ -1115,4 +1148,86 @@ impl HomeDebtsScreen {
         // The schedule's own heading is above the lines that sum it up, so the table's panel has no title of its own.
         Panel::untitled().show(ui, |ui| table(ui, &data, &TableOptions::amounts()));
     }
+}
+
+/// The fields of the rate step at `n` in the order the steps apply: its rate, the month it applies from for each after
+/// the first, and a button to remove it.
+fn rate_step(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    prefix: &str,
+    n: usize,
+    step: &RateStep,
+    intents: &mut Vec<HomeDebtsIntent>,
+    removes: &mut Vec<(RateStep, Id)>,
+) {
+    // Each step's fields are kept under its place in the order the steps apply.
+    let key = field_key(&field_key(prefix, 40), u8::try_from(n).unwrap_or(u8::MAX));
+    let when = if n == 0 {
+        tr("from the start").to_owned()
+    } else {
+        trf("from {month}", &[("month", &month_text(step.from))])
+    };
+    let label = if n == 0 {
+        tr("Yearly interest rate").to_owned()
+    } else {
+        trf("Yearly interest rate {when}", &[("when", &when)])
+    };
+    let rate_key = field_key(&key, 1);
+    let input = NumberInput::new(&label, &rate_key, Some(step.annual_rate), Number::Percent)
+        .range(Some(0.0), Some(1.0))
+        .required();
+    if let Some(Some(rate)) = number_field(ui, buffers, input) {
+        intents.push(HomeDebtsIntent::ChangeRateStep(step.clone(), RateStep { annual_rate: rate, ..step.clone() }));
+    }
+    if n > 0 {
+        let month_label = trf("Month the rate of {rate} starts", &[("rate", &rate_trimmed(step.annual_rate, 2))]);
+        if let Some(month) = month_field(ui, &month_label, buffers, &field_key(&key, 2), Some(step.from)) {
+            intents.push(HomeDebtsIntent::ChangeRateStep(step.clone(), RateStep { from: month, ..step.clone() }));
+        }
+    }
+    let remove = flat::icon_button(
+        trf("Remove the rate of {rate} {when}…", &[("rate", &rate_trimmed(step.annual_rate, 2)), ("when", &when)]),
+        flat::REMOVE,
+    )
+    .description(tr("Says which rate applies in its place, and asks before anything is removed."))
+    .show(ui);
+    removes.push((step.clone(), remove.response.id));
+    if remove.clicks > 0 {
+        intents.push(HomeDebtsIntent::AskRemoveRateStep(step.clone()));
+    }
+}
+
+/// The form that adds a rate step to a debt, or sets the rate of one with `none`: its fields and its button, whose id it
+/// gives back.
+fn add_rate(
+    ui: &mut Ui,
+    buffers: &mut Buffers,
+    prefix: &str,
+    draft: &RateDraft,
+    none: bool,
+    intents: &mut Vec<HomeDebtsIntent>,
+) -> Option<Id> {
+    let mut next: RateDraft = draft.clone();
+    if !none
+        && let Some(month) =
+            month_field(ui, tr("Month the new rate starts"), buffers, &field_key(prefix, 41), Some(draft.from))
+    {
+        next.from = month;
+    }
+    let rate_key = field_key(prefix, 42);
+    let label = if none { tr("Yearly interest rate") } else { tr("New yearly interest rate") };
+    let input = NumberInput::new(label, &rate_key, draft.rate, Number::Percent).range(Some(0.0), Some(1.0));
+    if let Some(rate) = number_field(ui, buffers, input) {
+        next.rate = rate;
+    }
+    if next != *draft {
+        intents.push(HomeDebtsIntent::EditRateDraft(next));
+    }
+    let button = if none { tr("Set the rate") } else { tr("Add the rate step") };
+    let add = flat::icon_button(button, flat::CONFIRM).show(ui);
+    if add.clicks > 0 {
+        intents.push(HomeDebtsIntent::AddRateStep);
+    }
+    Some(add.response.id)
 }

@@ -18,8 +18,9 @@ use super::events::{
     EffectDraft, EventDraft, EventKey, EventsIntent, EventsModel, LoanDraft, NewEffect, category_name, new_effect_name,
 };
 use super::fields::{
-    Buffers, Number, NumberInput, choice, choice_at, field_key, form, month_field, number_field, pack_defaults,
-    pack_form_labelled, reading_notices, removal_question, required_text_field, text_field, text_field_at,
+    Buffers, Number, NumberInput, Questions, choice, choice_at, field_key, form, month_field, number_field,
+    pack_defaults, pack_form_labelled, questions_fold, reading_notices, removal_question, required_text_field,
+    text_field, text_field_at,
 };
 use super::home_debts::{HomeDebtsModel, RepaymentKind};
 use super::income::{IncomeModel, character_words};
@@ -857,22 +858,33 @@ fn rise_field(
             }
         }
         Growth::Inflation { floor, cap } => {
-            let floor_key = field_key(key, 2);
-            let label = effect_label(effect, tr("Rises at least"));
-            let input = NumberInput::new(&label, &floor_key, *floor, Number::Percent)
-                .range(Some(-1.0), Some(1.0))
-                .help(tr("A yearly rate it never rises less than, whatever prices do. Empty: no lowest rate."));
-            if let Some(floor) = number_field(ui, &mut state.buffers, input) {
-                out = Some(Growth::Inflation { floor, cap: *cap });
-            }
-            let cap_key = field_key(key, 3);
-            let label = effect_label(effect, tr("Rises at most"));
-            let input = NumberInput::new(&label, &cap_key, *cap, Number::Percent)
-                .range(Some(-1.0), Some(1.0))
-                .help(tr("A yearly rate it never rises more than, whatever prices do. Empty: no highest rate."));
-            if let Some(cap) = number_field(ui, &mut state.buffers, input) {
-                out = Some(Growth::Inflation { floor: *floor, cap });
-            }
+            // The lowest and highest rates are advanced (#429 row 67, #432): folded away, open when one is typed. The
+            // fold is named apart from a purchase's "Advanced" pack facts, so no two share a name (rule 21).
+            let (floor_key, cap_key) = (field_key(key, 2), field_key(key, 3));
+            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+                let label = effect_label(effect, tr("Rises at least"));
+                let input = NumberInput::new(&label, &floor_key, *floor, Number::Percent)
+                    .range(Some(-1.0), Some(1.0))
+                    .help(tr("A yearly rate it never rises less than, whatever prices do. Empty: no lowest rate."));
+                if let Some(floor) = number_field(ui, buffers, input) {
+                    out = Some(Growth::Inflation { floor, cap: *cap });
+                }
+                let label = effect_label(effect, tr("Rises at most"));
+                let input = NumberInput::new(&label, &cap_key, *cap, Number::Percent)
+                    .range(Some(-1.0), Some(1.0))
+                    .help(tr("A yearly rate it never rises more than, whatever prices do. Empty: no highest rate."));
+                if let Some(cap) = number_field(ui, buffers, input) {
+                    out = Some(Growth::Inflation { floor: *floor, cap });
+                }
+                out.as_ref().map(|g| matches!(g, Growth::Inflation { floor, cap } if floor.is_some() || cap.is_some()))
+            };
+            let questions = Questions {
+                valued: floor.is_some() || cap.is_some(),
+                alerts: vec![floor_key.clone(), cap_key.clone()],
+                body: &mut body,
+            };
+            let title = effect_label(effect, tr("Advanced: how it rises"));
+            questions_fold(ui, &field_key(key, 4), &title, questions, &mut state.buffers);
         }
         Growth::Fixed(_) | Growth::None => {}
     }
@@ -1231,14 +1243,23 @@ fn pack_fields(
     Some(pack)
 }
 
-/// Whether a one-off amount is in today's money: the new setting when it changes.
-fn real_field(ui: &mut Ui, effect: Option<&str>, current: bool) -> Option<bool> {
-    let mut real = current;
-    let out = Checkbox::new(Bind::bound(&mut real))
-        .label(effect_label(effect, tr("In today's money")))
-        .description(tr("Raised with prices to its date. Cleared: the amount is in the money of its date."))
-        .show(ui);
-    out.events.committed().copied().filter(|on| *on != current)
+/// Whether a one-off amount is in today's money, which is advanced (#429 row 68, #432): in a fold keyed under `key`,
+/// open when it is not the "yes" an amount starts with. The new setting when it changes.
+fn real_field(ui: &mut Ui, effect: Option<&str>, key: &str, current: bool, buffers: &mut Buffers) -> Option<bool> {
+    let mut changed = None;
+    let mut body = |ui: &mut Ui, _: &mut Buffers| {
+        let mut real = current;
+        let out = Checkbox::new(Bind::bound(&mut real))
+            .label(effect_label(effect, tr("In today's money")))
+            .description(tr("Raised with prices to its date. Cleared: the amount is in the money of its date."))
+            .show(ui);
+        changed = out.events.committed().copied().filter(|on| *on != current);
+        changed.map(|on| !on)
+    };
+    let questions = Questions { valued: !current, alerts: Vec::new(), body: &mut body };
+    let title = effect_label(effect, tr("Advanced"));
+    questions_fold(ui, &field_key(key, 12), &title, questions, buffers);
+    changed
 }
 
 /// Whether `account` is one money in can go to: a cash or taxable account of the household.
@@ -1344,7 +1365,7 @@ fn effect_fields(
             if let Some(Some(value)) = number_field(ui, &mut state.buffers, input) {
                 *amount = value;
             }
-            if let Some(on) = real_field(ui, named, *real) {
+            if let Some(on) = real_field(ui, named, key, *real, &mut state.buffers) {
                 *real = on;
             }
             if held {
@@ -1535,7 +1556,7 @@ fn effect_draft_fields(
         next.class = class;
     }
     if matches!(next.kind, NewEffect::PaymentOut | NewEffect::MoneyIn)
-        && let Some(on) = real_field(ui, named, next.real)
+        && let Some(on) = real_field(ui, named, key, next.real, &mut state.buffers)
     {
         next.real = on;
     }

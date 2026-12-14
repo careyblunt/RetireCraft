@@ -995,6 +995,30 @@ fn shown_value(window: &Fixture, label: &str) -> Option<String> {
     window.by_label(label).and_then(|f| window.tree().value_of(f.node).map(str::to_owned))
 }
 
+/// How many controls are named `name`.
+fn named_count(window: &Fixture, name: &str) -> usize {
+    let tree = window.tree();
+    tree.keys().into_iter().filter(|k| tree.name_of(*k) == Some(name)).count()
+}
+
+/// Opens the fold titled `fold` by keyboard, leaving the focus on it: a fold of advanced fields starts closed (#432).
+/// The account shown may have a field labelled `field` too, so the fold is open once Enter adds one, not takes it away.
+fn reveal(window: &mut Fixture, fold: &str, field: &str) {
+    let reached = tab_to(window, fold);
+    assert!(focused_name(window).starts_with(fold), "Tab reaches {fold}: {reached:?}");
+    let before = named_count(window, field);
+    window.key(Key::Enter, Modifiers::NONE).idle(30);
+    if named_count(window, field) < before {
+        window.key(Key::Enter, Modifiers::NONE).idle(30);
+    }
+    assert!(named_count(window, field) > 0, "{fold} shows {field}");
+}
+
+/// The fold of a new account's settings and its kind's advanced facts.
+const SETTINGS_FOLD: &str = "Advanced: new account";
+/// The fold of a new account's advanced decisions in every scenario.
+const DECISIONS_FOLD: &str = "Advanced: decisions in every scenario";
+
 /// What is typed into a policy field belongs to the kind it was typed for: after the kind changes and comes back, or
 /// the form is closed and opened again, the field shows only what the draft holds, which is what an add sends.
 #[test]
@@ -1019,6 +1043,7 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     apply(AccountsIntent::OpenAdd);
     to_kind("uk.gia")?;
     window.idle(4);
+    reveal(&mut window, DECISIONS_FOLD, dividends);
     let reached = tab_to(&mut window, dividends);
     assert!(focused_name(&window).starts_with(dividends), "Tab reaches the field: {reached:?}");
     window.key(Key::A, Modifiers::COMMAND).type_text("3").key(Key::Enter, Modifiers::NONE).idle(4);
@@ -1029,6 +1054,7 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     to_kind("uk.gia")?;
     window.idle(4);
     assert_eq!(held(&screen), None, "the draft starts afresh with the kind");
+    reveal(&mut window, DECISIONS_FOLD, dividends);
     let shown = shown_value(&window, dividends).unwrap_or_default();
     assert!(!shown.contains('3'), "so the field shows nothing typed for the old draft: {shown:?}");
 
@@ -1038,6 +1064,7 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     apply(AccountsIntent::OpenAdd);
     window.idle(4);
     let drawdown = "Amount already in drawdown";
+    reveal(&mut window, SETTINGS_FOLD, drawdown);
     let reached = tab_to(&mut window, drawdown);
     assert!(focused_name(&window).starts_with(drawdown), "Tab reaches the field: {reached:?}");
     window.key(Key::A, Modifiers::COMMAND).type_text("500").key(Key::Enter, Modifiers::NONE).idle(4);
@@ -1050,6 +1077,7 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     apply(AccountsIntent::OpenAdd);
     window.idle(4);
     assert_eq!(typed(&screen), None, "a reopened form starts afresh");
+    reveal(&mut window, SETTINGS_FOLD, drawdown);
     let shown = shown_value(&window, drawdown).unwrap_or_default();
     assert!(!shown.contains("500"), "and shows nothing typed before it closed: {shown:?}");
 
@@ -1060,6 +1088,7 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     assert!(typed(&screen).is_some(), "the typed amount is in the draft");
     to_kind("uk.sipp")?;
     window.idle(4);
+    reveal(&mut window, SETTINGS_FOLD, drawdown);
     assert!(window.by_label(drawdown).is_some(), "a SIPP asks it too");
     assert_eq!(typed(&screen), None, "the SIPP's draft starts afresh");
     let shown = shown_value(&window, drawdown).unwrap_or_default();

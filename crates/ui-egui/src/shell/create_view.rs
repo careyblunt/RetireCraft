@@ -10,7 +10,7 @@ use super::model::ShellModel;
 use super::model::create::{CreateForm, CreateIntent, Figure, Relationship, Step, asked};
 use super::screens::HOUSEHOLDS_ICON;
 use crate::flat;
-use crate::format::{decimal, rate};
+use crate::format::{decimal, month_text, rate};
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
 use crate::panel::Panel;
@@ -18,8 +18,8 @@ use crate::pass;
 use crate::screens::data::Birth;
 use crate::screens::data::FieldType;
 use crate::screens::fields::{
-    Buffers, Number, NumberInput, basic_fields, choice_alerted, day_field, month_field, number_field,
-    pack_form_labelled, text_field_at,
+    Buffers, Number, NumberInput, Questions, choice_alerted, create_fields, day_field, month_field, number_field,
+    pack_form_labelled, questions_fold, text_field_at,
 };
 use craft::behavior::IconId;
 use craft::egui::accesskit::Role as AccessRole;
@@ -369,23 +369,41 @@ fn household(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut 
             .shade(Shade::Muted)
             .show(ui);
     }
-    if let Some(code) = text_field_at(ui, tr("Currency"), buffers, &key("currency"), &d.currency).0 {
-        drawn.intents.push(CreateIntent::SetCurrency(code));
-    }
+    // The currency and the start are filled in, and rarely changed: they fold away (#429 rows 2 and 3, #432).
     Text::new(trf(
-        "Its three-letter code. Amounts are entered and shown in it. The country's own is {code}.",
-        &[("code", &described.currency)],
+        "Amounts are in {code}, and the plan starts in {month}. Either can be changed below.",
+        &[("code", &d.currency), ("month", &month_text(d.as_of))],
     ))
     .shade(Shade::Muted)
     .show(ui);
-    if let Some(month) = month_field(ui, tr("Plan starts"), buffers, &key("as_of"), Some(d.as_of)) {
-        drawn.intents.push(CreateIntent::SetAsOf(month));
-    }
-    Text::new(tr(
-        "The month the plan starts from, this month unless changed. Balances entered later are dated against it.",
-    ))
-    .shade(Shade::Muted)
-    .show(ui);
+    let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+        let mut edited = false;
+        if let Some(code) = text_field_at(ui, tr("Currency"), buffers, &key("currency"), &d.currency).0 {
+            drawn.intents.push(CreateIntent::SetCurrency(code));
+            edited = true;
+        }
+        Text::new(trf(
+            "Its three-letter code. Amounts are entered and shown in it. The country's own is {code}.",
+            &[("code", &described.currency)],
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        if let Some(month) = month_field(ui, tr("Plan starts"), buffers, &key("as_of"), Some(d.as_of)) {
+            drawn.intents.push(CreateIntent::SetAsOf(month));
+            edited = true;
+        }
+        Text::new(tr(
+            "The month the plan starts from, this month unless changed. Balances entered later are dated against it.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        // Whether they hold a value of the user's own is read from the form once the edits reach it: an edit that
+        // puts back the starting value leaves the fold as it is.
+        edited.then_some(true)
+    };
+    let questions =
+        Questions { valued: form.household_changed(), alerts: vec![key("currency"), key("as_of")], body: &mut body };
+    questions_fold(ui, &format!("{}/#", key("as_of")), tr("Advanced: currency and start"), questions, buffers);
 }
 
 /// A person's name for a label: the name typed, else their number.
@@ -398,8 +416,9 @@ fn who(form: &CreateForm, i: usize) -> String {
 fn people(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn) {
     let d = form.draft();
     let currency = d.currency.clone();
-    // The pack's basic facts about them: Create asks no advanced field (§11.3, #428).
-    let fields = form.described().map(|x| basic_fields(&x.person_fields)).unwrap_or_default();
+    // The pack's required facts about them: Create asks no advanced field (§11.3, #428), and leaves an optional one to
+    // later (#432).
+    let fields = form.described().map(|x| create_fields(&x.person_fields)).unwrap_or_default();
     Text::new(tr("A household has one or two people, whose plan it is.")).shade(Shade::Muted).show(ui);
     for (i, person) in d.people.iter().enumerate() {
         let n = (i + 1).to_string();
@@ -535,8 +554,8 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         Text::new(text).shade(Shade::Muted).show(ui);
     }
     let Ok(described) = form.described() else { return };
-    // Create asks no advanced field (§11.3, #428).
-    let fields = basic_fields(&described.scenario_fields);
+    // Create asks no advanced field (§11.3, #428), and leaves an optional one to later (#432).
+    let fields = create_fields(&described.scenario_fields);
     if !fields.fields.is_empty() {
         outline::subheading_at(ui, tr("The country's rules for this plan"), INNER_LEVEL);
         let values = Value::Object(d.scenario_pack.clone());
@@ -561,21 +580,111 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         }
     }
     outline::subheading_at(ui, tr("Assumptions"), INNER_LEVEL);
-    Text::new(tr(
-        "A figure filled in here is a published figure, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
-    ))
-    .shade(Shade::Muted)
-    .show(ui);
-    if described.defaults.deterministic_rate.as_deref() == Some("Arithmetic") {
+    // One line says what the plan assumes; the twelve figures fold away (#429 rows 21 to 25, #432).
+    Text::new(assumptions_summary(form)).shade(Shade::Muted).show(ui);
+    let arithmetic = described.defaults.deterministic_rate.as_deref() == Some("Arithmetic");
+    let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
         Text::new(tr(
-            "With a published return, the plan's single path grows at that return as it is entered (the simple average), the rate its source describes.",
+            "A figure filled in here is a published figure, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
         ))
         .shade(Shade::Muted)
         .show(ui);
+        if arithmetic {
+            Text::new(tr(
+                "With a published return, the plan's single path grows at that return as it is entered (the simple average), the rate its source describes.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        }
+        let before = drawn.intents.len();
+        for assumption in asked() {
+            figure_field(ui, form, assumption, buffers, drawn);
+        }
+        // A figure typed is the user's own until the form reads it.
+        (drawn.intents.len() > before).then_some(true)
+    };
+    let questions = Questions {
+        valued: form.assumptions_changed(),
+        alerts: asked().map(|a| key(&format!("scenario.assumptions.{}", a.path()))).collect(),
+        body: &mut body,
+    };
+    questions_fold(ui, &format!("{}/#", key("assumptions")), tr("Advanced: assumptions"), questions, buffers);
+}
+
+/// An assumption's short name, inside a sentence.
+fn figure_name(assumption: Assumption) -> String {
+    match assumption {
+        Assumption::Inflation => tr("inflation").to_owned(),
+        Assumption::Return(t) => trf("the {allocation} return", &[("allocation", allocation(t))]),
+        Assumption::Volatility(t) => trf("the {allocation} spread", &[("allocation", allocation(t))]),
+        Assumption::Correlation => tr("the correlation").to_owned(),
+        Assumption::SurvivorExpenseFactor => tr("the survivor share").to_owned(),
     }
-    for assumption in asked() {
-        figure_field(ui, form, assumption, buffers, drawn);
+}
+
+/// `items` as a list in a sentence: "a", "a and b", "a, b and c", each joint a translated pattern.
+fn listed(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => {
+            let mut rest = rest.iter();
+            let first = rest.next().cloned().unwrap_or_default();
+            let joined = rest.fold(first, |list, item| trf("{list}, {item}", &[("list", &list), ("item", item)]));
+            trf("{rest} and {last}", &[("rest", &joined), ("last", last)])
+        }
     }
+}
+
+/// The one line above the folded assumptions (#432): the published figures in use, with their sources, the user's
+/// own, and what is not entered, with what that keeps from running.
+fn assumptions_summary(form: &CreateForm) -> String {
+    let shown = |a: Assumption, v: f64| if a == Assumption::Correlation { decimal(v, 2) } else { rate(v) };
+    let mut cited = Vec::new();
+    let mut own = Vec::new();
+    let mut missing = Vec::new();
+    for a in asked() {
+        match (form.figure(a), form.default_of(a)) {
+            (Figure::Cited, Some(c)) => cited.push(trf(
+                "{figure} at {value} [{id}]",
+                &[("figure", &figure_name(a)), ("value", &shown(a, c.value)), ("id", &c.source.id)],
+            )),
+            (Figure::Entered(v), _) => {
+                own.push(trf("{figure} at {value}", &[("figure", &figure_name(a)), ("value", &shown(a, v))]))
+            }
+            _ => missing.push(a),
+        }
+    }
+    let mut said = Vec::new();
+    if !cited.is_empty() {
+        said.push(trf("The plan assumes the published {figures}.", &[("figures", &listed(&cited))]));
+    }
+    if !own.is_empty() {
+        said.push(trf("Your own figures: {figures}.", &[("figures", &listed(&own))]));
+    }
+    if missing.is_empty() {
+        said.push(tr("Every figure is entered.").to_owned());
+    } else {
+        let names: Vec<String> = missing.iter().map(|a| figure_name(*a)).collect();
+        said.push(trf(
+            "Figures not entered ({count} of {total}): {figures}.",
+            &[
+                ("count", &missing.len().to_string()),
+                ("total", &asked().count().to_string()),
+                ("figures", &listed(&names)),
+            ],
+        ));
+        // What they keep from running, most first (§11.8).
+        let keeps = if missing.contains(&Assumption::Inflation) {
+            tr("Until inflation is entered, no projection can run.")
+        } else if missing.iter().any(|a| matches!(a, Assumption::Return(_))) {
+            tr("Until an allocation's return is entered, the accounts invested in it can't be projected.")
+        } else {
+            tr("Until those figures are entered, the simulated paths can't run; the single projection runs.")
+        };
+        said.push(keeps.to_owned());
+    }
+    said.join(" ")
 }
 
 /// What the life expectancy field of the person at `i` says under it: where its default comes from, or why there is

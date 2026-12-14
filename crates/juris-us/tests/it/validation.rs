@@ -121,3 +121,30 @@ fn property_proceeds_into_an_ira_or_401k_are_refused_by_the_core() {
         validate_household(&h).into_iter().filter(|i| i.code == "income_account_role").map(|i| i.path).collect();
     assert_eq!(refused, ["events[1].effects[0].proceeds_to", "events[2].effects[0].proceeds_to"]);
 }
+
+#[test]
+fn the_accounts_entitlements_and_property_mark_the_technical_facts_advanced() {
+    // docs/07 §11.3, #429's table as the lead accepted it (#432): rows 37 (the cost-of-living rise), 52 (the dividend
+    // yield), 53 (the accounts' year-end balance, 403(b), higher limit and Roth basis) and 60 (the property facts).
+    // Every other kind and entitlement field stays basic. The person and scenario fields are `describe_pack`'s test.
+    let pack = UsPack::new();
+    let sets = pack
+        .kinds()
+        .iter()
+        .flat_map(|k| [&k.fields, &k.policy_fields])
+        .chain(pack.entitlement_kinds().iter().flat_map(|e| [&e.fields, &e.policy_fields]));
+    let property = pack.property_schema();
+    let advanced: std::collections::BTreeSet<&str> =
+        sets.flat_map(|set| set.fields.iter()).chain(property.iter()).filter(|f| f.advanced).map(|f| f.name).collect();
+    let expected = [
+        "cola_rate",
+        "contribution_basis",
+        "dividend_yield",
+        "higher_limit",
+        "investment_or_rental",
+        "is_403b",
+        "main_home_tests_met",
+        "prior_year_end_balance",
+    ];
+    assert_eq!(advanced.into_iter().collect::<Vec<_>>(), expected);
+}

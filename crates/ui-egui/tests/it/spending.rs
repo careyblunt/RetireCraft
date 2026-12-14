@@ -604,10 +604,19 @@ fn the_spending_screen_names_its_controls_once_each_and_the_keyboard_reaches_the
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    for label in ["Add an expense", "Living costs", "Spending rule", "Share of simulated paths"] {
+    let search = "Advanced: settings of the search";
+    for label in ["Add an expense", "Living costs", "Spending rule", search] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
+    // The search's settings are advanced (#432): Tab reaches their fold, and Enter opens it on its named fields.
+    let reached = tab_to(&mut window, search);
+    assert!(focused_name(&window).starts_with(search), "Tab reaches {search}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(30);
+    let names = control_names(&window);
+    let share = "Share of simulated paths";
+    assert!(names.iter().any(|n| n.starts_with(share)), "{share} is named by its label: {names:?}");
+    assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name with the fold open");
 
     let reached = tab_to(&mut window, "Add an expense");
     assert!(focused_name(&window).starts_with("Add an expense"), "Tab reaches Add an expense: {reached:?}");

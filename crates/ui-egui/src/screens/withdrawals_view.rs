@@ -13,8 +13,8 @@ use super::data::{
 };
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, SeriesChart, choice, choice_at, field_key, form, number_field,
-    reading_notices, required_text_field, series_chart_with, text_field_at,
+    Buffers, ChartKind, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form, number_field,
+    questions_fold, reading_notices, required_text_field, series_chart_with, text_field_at,
 };
 use super::needs::{self, AddForm, Need};
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
@@ -200,11 +200,11 @@ impl WithdrawalsScreen {
             return;
         };
         let drawn = run.and_then(|run| run.landed().map(|landed| DrawnModel::of(landed, run)));
-        self.policy(ui, &scenario.name, &scenario.drawdown, out);
+        self.policy(ui, (&scenario.id, &scenario.name), &scenario.drawdown, out);
         // The run names a conversion it sets aside by its place in the list it read, so that is matched against the
         // list shown only when the run is of the household as it is now (R15).
         let numbered = drawn.as_ref().filter(|_| current);
-        self.conversions(ui, &scenario.name, &scenario.conversions, numbered, out);
+        self.conversions(ui, (&scenario.id, &scenario.name), &scenario.conversions, numbered, out);
         if needs::blocks(needs) {
             outline::heading(ui, tr("What the plan draws"));
             out.go = needs::show(ui, needs, View::Withdrawals);
@@ -230,7 +230,7 @@ impl WithdrawalsScreen {
     }
 
     /// The drawdown policy: proportional, or phased with each phase's start, rule and order of accounts.
-    fn policy(&mut self, ui: &mut Ui, scenario: &str, policy: &DrawdownData, out: &mut Drawn) {
+    fn policy(&mut self, ui: &mut Ui, (scenario_id, scenario): (&str, &str), policy: &DrawdownData, out: &mut Drawn) {
         outline::heading(ui, trf("How accounts are drawn in {scenario}", &[("scenario", scenario)]));
         let phased = matches!(policy, DrawdownData::Phased(_));
         let entries = vec![
@@ -270,11 +270,33 @@ impl WithdrawalsScreen {
         ))
         .shade(Shade::Muted)
         .show(ui);
-        let names = self.model.names();
-        for (i, phase) in phases.iter().enumerate() {
-            ui.push_id((1u8, &phase.id), |ui| self.phase(ui, phases, i, &names, out));
-        }
-        self.phase_form(ui, phases.is_empty(), out);
+        // The phases are advanced (#429 row 73, #432): folded away under the policy's choice. A phased policy needs its
+        // phases, so the fold starts open.
+        self.folded(ui, (&format!("1/#{scenario_id}"), tr("Advanced: phases")), true, |screen, ui| {
+            let names = screen.model.names();
+            for (i, phase) in phases.iter().enumerate() {
+                ui.push_id((1u8, &phase.id), |ui| screen.phase(ui, phases, i, &names, out));
+            }
+            screen.phase_form(ui, phases.is_empty(), out);
+        });
+    }
+
+    /// A fold titled `title` and keyed under `key` around what `draw` draws (#432), open to begin with when it holds
+    /// `valued`. The screen's fields keep what is typed in the fold's buffers while it draws.
+    fn folded(&mut self, ui: &mut Ui, (key, title): (&str, &str), valued: bool, draw: impl FnOnce(&mut Self, &mut Ui)) {
+        let mut buffers = std::mem::take(&mut self.state.buffers);
+        let mut draw = Some(draw);
+        let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+            std::mem::swap(buffers, &mut self.state.buffers);
+            if let Some(draw) = draw.take() {
+                draw(self, ui);
+            }
+            std::mem::swap(buffers, &mut self.state.buffers);
+            None
+        };
+        let questions = Questions { valued, alerts: Vec::new(), body: &mut body };
+        questions_fold(ui, key, title, questions, &mut buffers);
+        self.state.buffers = buffers;
     }
 
     /// One phase: its name, its start, its rule and its order of accounts, with the controls that change them.
@@ -559,7 +581,7 @@ impl WithdrawalsScreen {
     fn conversions(
         &mut self,
         ui: &mut Ui,
-        scenario: &str,
+        (scenario_id, scenario): (&str, &str),
         list: &[ConversionData],
         drawn: Option<&DrawnModel>,
         out: &mut Drawn,
@@ -597,69 +619,72 @@ impl WithdrawalsScreen {
         if list.is_empty() {
             Text::new(tr("No conversions: no money is moved between accounts.")).show(ui);
         }
-        let names = self.model.names();
-        let currency = self.model.currency().to_owned();
-        for (i, conversion) in list.iter().enumerate() {
-            let n = (i + 1).to_string();
-            let (from, to) = (self.model.account_name(&conversion.from), self.model.account_name(&conversion.to));
-            ui.push_id((2u8, i), |ui| {
-                let rule = self.conversion_rule(&conversion.rule, &currency);
-                Text::new(trf(
-                    "{n}. From {from} to {to}: {rule}, from {start} to {end}.",
-                    &[
-                        ("n", &n),
-                        ("from", &from),
-                        ("to", &to),
-                        ("rule", &rule),
-                        ("start", &boundary_words(&conversion.start, &names)),
-                        ("end", &boundary_words(&conversion.end, &names)),
-                    ],
-                ))
-                .show(ui);
-                if let Some(codes) = drawn.and_then(|d| d.set_aside.get(&(i + 1))) {
-                    let sentence = trf(
-                        "The projection set conversion {n} aside in some or all years: what it would have moved is not in the amounts below.",
-                        &[("n", &n)],
-                    );
-                    crate::sentences::notice(&set_aside_said(sentence, codes)).show(ui);
-                }
-                if let ConversionRuleData::Fixed { amount, growth } = &conversion.rule {
-                    let label = trf("Conversion {n}: amount each year", &[("n", &n)]);
-                    let key = field_key(&format!("2/{i}"), 1);
-                    let input = NumberInput::new(&label, &key, Some(*amount), Number::Money(&currency))
-                        .range(Some(0.0), None)
-                        .required();
-                    if let Some(Some(amount)) = number_field(ui, &mut self.state.buffers, input) {
-                        let mut next = list.to_vec();
-                        if let Some(c) = next.get_mut(i) {
-                            c.rule = ConversionRuleData::Fixed { amount, growth: growth.clone() };
-                        }
-                        out.intents.push(WithdrawalsIntent::SetConversions(next));
+        // The conversions are advanced (#429 row 74, #432): folded away, open when there is one.
+        self.folded(ui, (&format!("2/#{scenario_id}"), tr("Advanced: conversions")), !list.is_empty(), |screen, ui| {
+            let names = screen.model.names();
+            let currency = screen.model.currency().to_owned();
+            for (i, conversion) in list.iter().enumerate() {
+                let n = (i + 1).to_string();
+                let (from, to) = (screen.model.account_name(&conversion.from), screen.model.account_name(&conversion.to));
+                ui.push_id((2u8, i), |ui| {
+                    let rule = screen.conversion_rule(&conversion.rule, &currency);
+                    Text::new(trf(
+                        "{n}. From {from} to {to}: {rule}, from {start} to {end}.",
+                        &[
+                            ("n", &n),
+                            ("from", &from),
+                            ("to", &to),
+                            ("rule", &rule),
+                            ("start", &boundary_words(&conversion.start, &names)),
+                            ("end", &boundary_words(&conversion.end, &names)),
+                        ],
+                    ))
+                    .show(ui);
+                    if let Some(codes) = drawn.and_then(|d| d.set_aside.get(&(i + 1))) {
+                        let sentence = trf(
+                            "The projection set conversion {n} aside in some or all years: what it would have moved is not in the amounts below.",
+                            &[("n", &n)],
+                        );
+                        crate::sentences::notice(&set_aside_said(sentence, codes)).show(ui);
                     }
-                }
-                let remove = flat::icon_button(trf(
-                    "Remove conversion {n} ({from} to {to})",
-                    &[("n", &n), ("from", &from), ("to", &to)],
-                ), flat::REMOVE)
-                .description(tr("Removes the conversion from this scenario. Undo puts it back."))
-                .show(ui);
-                out.conversion_removes.push(remove.response.id);
-                if remove.clicks > 0 {
-                    let mut next = list.to_vec();
-                    next.remove(i);
-                    out.intents.push(WithdrawalsIntent::SetConversions(next));
-                    out.removed = Some(Back::Conversions);
-                }
-            });
-        }
-        if let Some(codes) = drawn.and_then(|d| d.set_aside.get(&0)) {
-            let sentence =
-                tr("The projection set a conversion aside: what it would have moved is not in the amounts below.");
-            crate::sentences::notice(&set_aside_said(sentence.to_owned(), codes)).show(ui);
-        }
-        if !self.model.pairs().is_empty() {
-            self.conversion_form(ui, out);
-        }
+                    if let ConversionRuleData::Fixed { amount, growth } = &conversion.rule {
+                        let label = trf("Conversion {n}: amount each year", &[("n", &n)]);
+                        let key = field_key(&format!("2/{i}"), 1);
+                        let input = NumberInput::new(&label, &key, Some(*amount), Number::Money(&currency))
+                            .range(Some(0.0), None)
+                            .required();
+                        if let Some(Some(amount)) = number_field(ui, &mut screen.state.buffers, input) {
+                            let mut next = list.to_vec();
+                            if let Some(c) = next.get_mut(i) {
+                                c.rule = ConversionRuleData::Fixed { amount, growth: growth.clone() };
+                            }
+                            out.intents.push(WithdrawalsIntent::SetConversions(next));
+                        }
+                    }
+                    let remove = flat::icon_button(trf(
+                        "Remove conversion {n} ({from} to {to})",
+                        &[("n", &n), ("from", &from), ("to", &to)],
+                    ), flat::REMOVE)
+                    .description(tr("Removes the conversion from this scenario. Undo puts it back."))
+                    .show(ui);
+                    out.conversion_removes.push(remove.response.id);
+                    if remove.clicks > 0 {
+                        let mut next = list.to_vec();
+                        next.remove(i);
+                        out.intents.push(WithdrawalsIntent::SetConversions(next));
+                        out.removed = Some(Back::Conversions);
+                    }
+                });
+            }
+            if let Some(codes) = drawn.and_then(|d| d.set_aside.get(&0)) {
+                let sentence =
+                    tr("The projection set a conversion aside: what it would have moved is not in the amounts below.");
+                crate::sentences::notice(&set_aside_said(sentence.to_owned(), codes)).show(ui);
+            }
+            if !screen.model.pairs().is_empty() {
+                screen.conversion_form(ui, out);
+            }
+        });
     }
 
     /// A conversion's rule in words.

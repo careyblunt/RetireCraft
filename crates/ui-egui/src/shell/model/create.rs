@@ -15,7 +15,7 @@
 use crate::i18n::{region, tr, tr_text, trf};
 use crate::screens::common::new_id;
 use crate::screens::data::{Birth, FieldSet};
-use crate::screens::fields::missing_required;
+use crate::screens::fields::{create_fields, missing_required};
 use crate::shell::errors::error_text;
 use crate::shell::model::ShellModel;
 use crate::shell::results::{Month, read};
@@ -384,6 +384,8 @@ pub struct CreateForm {
     revision: u64,
     /// What is to be announced.
     said: Vec<String>,
+    /// The month the form opened in: where the plan's start begins.
+    this_month: Month,
 }
 
 impl CreateForm {
@@ -404,12 +406,13 @@ impl CreateForm {
             .unwrap_or_default();
         // This month on the system's clock, as craft-i18n reads it (its calendar is chrono's).
         let today = DateTime::from_system(SystemTime::now(), TimeZone::Local).date;
+        let this_month = Month { year: i32::try_from(today.year).unwrap_or(i32::MAX), month: u32::from(today.month) };
         let draft = Draft {
             name: String::new(),
             pack: String::new(),
             region: None,
             currency: String::new(),
-            as_of: Month { year: i32::try_from(today.year).unwrap_or(i32::MAX), month: u32::from(today.month) },
+            as_of: this_month,
             people: vec![PersonDraft::default()],
             dependants: Vec::new(),
             plan_name: tr("My plan").to_owned(),
@@ -426,6 +429,7 @@ impl CreateForm {
             other: Vec::new(),
             revision: 0,
             said: Vec::new(),
+            this_month,
         };
         if !pack.is_empty() {
             form.choose_pack(session, pack);
@@ -501,6 +505,22 @@ impl CreateForm {
             Figure::Entered(v) => Some(v),
             Figure::NotEntered => None,
         }
+    }
+
+    /// Whether the household's advanced questions hold a value of the user's own (#432): a currency other than the
+    /// pack's, or a start other than the month the form opened in.
+    pub fn household_changed(&self) -> bool {
+        let currency = self.described.as_ref().map(|d| d.currency.as_str()).unwrap_or_default();
+        self.draft.currency != currency || self.draft.as_of != self.this_month
+    }
+
+    /// Whether an assumption stands other than where it started (#432): a figure of the user's own, or a cited one
+    /// emptied.
+    pub fn assumptions_changed(&self) -> bool {
+        asked().any(|a| {
+            let start = if self.default_of(a).is_some() { Figure::Cited } else { Figure::NotEntered };
+            self.figure(a) != start
+        })
     }
 
     /// The life expectancy age of the person at `index` that will be sent: typed, else the default.
@@ -937,13 +957,12 @@ impl CreateForm {
         }
     }
 
-    /// The paths of the form's inputs. An advanced pack field is not one (§11.3, #428), so a problem with it is said with
-    /// the form's other problems rather than beside a field the form does not show.
+    /// The paths of the form's inputs. A pack field the form does not ask is not one (§11.3, #428, #432), so a problem
+    /// with it is said with the form's other problems rather than beside a field the form does not show.
     pub fn paths(&self) -> Vec<String> {
         let mut paths: Vec<String> =
             ["name", "pack", "region", "currency", "as_of", "scenario.name"].iter().map(|p| (*p).to_owned()).collect();
-        let fields =
-            |set: &FieldSet| set.fields.iter().filter(|f| !f.advanced).map(|f| f.name.clone()).collect::<Vec<_>>();
+        let fields = |set: &FieldSet| create_fields(set).fields.into_iter().map(|f| f.name).collect::<Vec<_>>();
         let (person_fields, plan_fields) = match &self.described {
             Ok(d) => (fields(&d.person_fields), fields(&d.scenario_fields)),
             Err(_) => (Vec::new(), Vec::new()),
