@@ -867,7 +867,8 @@ pub enum ScenarioCommand {
         /// The scenario's id.
         #[arg(long, value_name = "ID")]
         scenario: String,
-        /// The pack's fields for the scenario: JSON, or `@file`.
+        /// The pack's fields for the scenario: JSON, or `@file`. A field that names a person (type `Person`) takes the id
+        /// of one of the household's people.
         #[arg(value_name = "PACK", value_parser = json_parser())]
         pack: JsonArg,
     },

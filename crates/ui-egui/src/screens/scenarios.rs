@@ -12,8 +12,8 @@
 //! **The comparison (R17).** The scenarios keep the household's own order, the current one first, and every difference
 //! is said as more, less or the same as the first, never as better or worse. Rows whose values differ say so in words.
 //!
-//! **Moves.** No operation lists a pack's regions (gap `160-pack-regions`), so a move's region is typed as the pack's
-//! code, and the list shows codes.
+//! **Moves.** A move's region is chosen from the regions `describe_pack` gives, by their translated names, and stored as
+//! the pack's code (#434); the list names them too.
 //!
 //! **The plan's assumptions (#431).** The current scenario's assumptions this screen changes, each with its value, where
 //! the value came from and the pack's cited default beside it ([`ScenariosModel::plan_assumptions`]). Today that is a
@@ -33,7 +33,7 @@ use super::data::{
 use crate::format::{decimal, money, month_text, percent, rate, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::{Context, Raised, Said, said};
-use crate::shell::model::create::{Cited, Defaults, describe};
+use crate::shell::model::create::{Cited, Defaults, RegionItem, describe};
 use crate::shell::results::{Month, read};
 use crate::shell::{Intent, ShellModel};
 use retirecraft_money::Style;
@@ -147,7 +147,7 @@ pub struct MoveRow {
     pub month: Option<Month>,
     /// The point it follows, in words.
     pub point: String,
-    /// The region's code.
+    /// The region's name, translated; its code where the pack has no such region.
     pub region: String,
 }
 
@@ -235,6 +235,8 @@ pub struct ScenariosModel {
     what_if_base: Option<String>,
     /// The household's pack's cited defaults, or why they could not be read.
     defaults: Option<Result<Defaults, String>>,
+    /// The household's pack's regions, which a move goes to; empty when it has none or they could not be read.
+    regions: Vec<RegionItem>,
 }
 
 impl ScenariosModel {
@@ -261,10 +263,11 @@ impl ScenariosModel {
         };
         self.error = None;
         let household = reading.household.id.clone();
-        self.defaults =
-            Some(describe(&reading.session, &reading.household.jurisdiction.pack, &[]).map(|d| d.defaults).map_err(
-                |error| trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())]),
-            ));
+        let described = describe(&reading.session, &reading.household.jurisdiction.pack, &[]);
+        self.regions = described.as_ref().map(|d| d.regions.clone()).unwrap_or_default();
+        self.defaults = Some(described.map(|d| d.defaults).map_err(|error| {
+            trf("{message} ({code})", &[("message", &tr_text(&error.to_string())), ("code", error.code())])
+        }));
         self.saved = if reading.what_if.is_some() {
             retirecraft_ops::call(shell.session(), GET_HOUSEHOLD, args(&OfHousehold { household: &household }))
                 .and_then(read::<HouseholdResult>)
@@ -404,6 +407,17 @@ impl ScenariosModel {
         self.reading.as_ref().and_then(|r| r.household.jurisdiction.region.as_deref())
     }
 
+    /// The regions a move can go to: each of the pack's, as its code and its translated name, in the pack's order.
+    /// Empty when the pack has none or they could not be read.
+    pub fn regions(&self) -> Vec<(String, String)> {
+        self.regions.iter().map(|r| (r.id.clone(), tr_text(&r.label_key))).collect()
+    }
+
+    /// A region's translated name, from its code; the code itself where the pack has no such region.
+    pub fn region_name(&self, code: &str) -> String {
+        self.regions.iter().find(|r| r.id == code).map_or_else(|| code.to_owned(), |r| tr_text(&r.label_key))
+    }
+
     /// Whether scenario `id` can be renamed or copied now: in the what-if mode only the scenario the mode works on can,
     /// since the mode holds edits of that scenario and the household alone.
     pub fn can_rename_or_copy(&self, id: &str) -> bool {
@@ -479,7 +493,7 @@ impl ScenariosModel {
                 index,
                 month: self.moves_placed.get(&index).copied(),
                 point: super::common::boundary_words(&m.from, &super::common::Names::with_people(people.clone())),
-                region: m.region.clone(),
+                region: self.region_name(&m.region),
             })
             .collect()
     }
@@ -907,14 +921,15 @@ impl ScenariosModel {
         };
         let region = draft.region.trim().to_owned();
         if region.is_empty() {
-            self.refuse(tr("Type the code of the region moved to.").to_owned());
+            self.refuse(tr("Choose the region moved to.").to_owned());
             return;
         }
         let mut moves = scenario.moves.clone();
         moves.push(RegionMoveData { from, region: region.clone() });
         let household = self.household();
         let request = SetMoves { household: &household, scenario: &scenario.id, moves: &moves };
-        let done = trf("Added a move to {region} in {scenario}.", &[("region", &region), ("scenario", &scenario.name)]);
+        let name = self.region_name(&region);
+        let done = trf("Added a move to {region} in {scenario}.", &[("region", &name), ("scenario", &scenario.name)]);
         let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
         if self.took(outcome) {
             self.new_move = None;
@@ -932,7 +947,7 @@ impl ScenariosModel {
         let request = SetMoves { household: &household, scenario: &scenario.id, moves: &moves };
         let done = trf(
             "Removed the move to {region} from {scenario}. Undo puts it back.",
-            &[("region", &gone.region), ("scenario", &scenario.name)],
+            &[("region", &self.region_name(&gone.region)), ("scenario", &scenario.name)],
         );
         let outcome = commit(shell, self.reading.as_ref(), SET_MOVES, args(&request), &done);
         self.took(outcome);

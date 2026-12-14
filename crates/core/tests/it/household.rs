@@ -24,7 +24,9 @@ use retirecraft_core::model::stream::{
 use retirecraft_core::returns::{ReturnBasis, StressReturns, StressSequence, StressStart};
 use retirecraft_core::schema::{FieldSet, FieldSpec, FieldType};
 use retirecraft_core::spending::SpendingRule;
-use retirecraft_core::validation::{validate_field_set, validate_fiscal_year, validate_household, validate_scenario};
+use retirecraft_core::validation::{
+    validate_field_set, validate_fiscal_year, validate_household, validate_person_fields, validate_scenario,
+};
 use retirecraft_core::{Character, Date, FiscalYear, Issue, PackData, Property, PropertyUse, YearMonth};
 
 fn ym(year: i32, month: u8) -> YearMonth {
@@ -546,6 +548,43 @@ fn a_pack_field_both_required_and_advanced_is_refused_also_inside_a_group() {
         ..spec("facts", false, false)
     };
     assert_eq!(refused(&set(vec![group])), ["person_fields.facts.inner"]);
+}
+
+#[test]
+fn a_pack_field_that_names_a_person_refuses_an_id_of_no_one_in_the_household_also_inside_a_group() {
+    // #434: the value is a person's id; one naming no one is refused at the field.
+    let spec = |name, ty| FieldSpec {
+        name,
+        label_key: name,
+        ty,
+        required: false,
+        shown_when: None,
+        help_key: None,
+        unit_key: None,
+        advanced: false,
+    };
+    let set = FieldSet {
+        fields: vec![
+            spec("from", FieldType::Person),
+            spec(
+                "facts",
+                FieldType::Group { fields: FieldSet { fields: vec![spec("to", FieldType::Person)] }, optional: true },
+            ),
+        ],
+    };
+    let people: std::collections::BTreeSet<String> = ["a".to_owned(), "b".to_owned()].into();
+    let refused = |data: serde_json::Value| -> Vec<String> {
+        validate_person_fields("pack", &set, &PackData(data), &people)
+            .into_iter()
+            .filter(|i| i.code == "unknown_person")
+            .map(|i| i.path)
+            .collect()
+    };
+    assert!(refused(serde_json::json!({ "from": "b", "facts": { "to": "a" } })).is_empty(), "both are people");
+    assert!(refused(serde_json::json!({})).is_empty(), "a field left out is the pack's to require");
+    assert_eq!(refused(serde_json::json!({ "from": "c" })), ["pack.from"]);
+    assert_eq!(refused(serde_json::json!({ "from": 1 })), ["pack.from"], "an id is text");
+    assert_eq!(refused(serde_json::json!({ "facts": { "to": "c" } })), ["pack.facts.to"]);
 }
 
 // ---- Review of #39: decompose keeps the scenario, overrides survive edits, validation is total.

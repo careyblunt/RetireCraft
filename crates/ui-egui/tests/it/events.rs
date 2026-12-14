@@ -490,7 +490,7 @@ fn stored(shell: &Rc<RefCell<Shell>>, id: &str) -> Option<EventData> {
 }
 
 /// Opens the choice named `name` and picks its entry `entry`, with the pointer.
-fn pick(window: &mut Fixture, name: &str, entry: &str) -> Got<()> {
+pub fn pick(window: &mut Fixture, name: &str, entry: &str) -> Got<()> {
     let choice = window.by_label(name).ok_or(format!("{name} is drawn"))?;
     window.click(&choice).idle(2);
     let item = window.by_label(entry).ok_or(format!("{name} offers {entry}"))?;
@@ -829,7 +829,7 @@ fn a_shared_event_follows_only_shared_events_and_each_is_taken() -> Got<()> {
 
 /// The names of the entries the choice named `name` offers, as a keyboard reaches them: Tab to it, Enter opens it, its
 /// keys step through every row, since the open list draws only those in view, and Escape closes it unchanged.
-fn offered_by(window: &mut Fixture, name: &str) -> Got<Vec<String>> {
+pub fn offered_by(window: &mut Fixture, name: &str) -> Got<Vec<String>> {
     let reached = tab_to(window, name);
     if focused_name(window) != name {
         return Err(format!("Tab reaches {name}: {reached:?}").into());
@@ -859,7 +859,7 @@ fn offered_by(window: &mut Fixture, name: &str) -> Got<Vec<String>> {
 }
 
 /// The value the choice named `name` shows.
-fn value_shown(window: &Fixture, name: &str) -> Got<String> {
+pub fn value_shown(window: &Fixture, name: &str) -> Got<String> {
     let choice = window.by_label(name).ok_or(format!("{name} is drawn"))?;
     Ok(window.tree().value_of(choice.node).unwrap_or_default().to_owned())
 }

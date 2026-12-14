@@ -140,6 +140,12 @@ fn check_type(value: &Value, ty: &FieldType, name: &str, at: &str, issues: &mut 
                 issues.push(issue("wrong_type", at, format!("`{name}` must be text")));
             }
         }
+        // Whether the id names one of the household's people is the core's check (#434).
+        FieldType::Person => {
+            if !value.is_string() {
+                issues.push(issue("wrong_type", at, format!("`{name}` must be a person's id")));
+            }
+        }
     }
 }
 

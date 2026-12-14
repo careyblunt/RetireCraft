@@ -100,7 +100,7 @@ pub(crate) fn prepare_in(h: &Household, scenario: &str, figs: &Figs, need: Need)
         h.scenarios.iter().find(|s| s.id == scenario).ok_or_else(|| crate::scenarios::no_scenario(h, scenario))?;
     let currency = Currency::from_code(&h.currency).map_err(|_| OpError::UnknownCurrency(h.currency.clone()))?;
     let plan = compose(h, chosen).map_err(OpError::Invalid)?;
-    let issues = figs.jurisdiction.validate(&plan, &figs.figures);
+    let issues = retirecraft_core::validation::validate_plan(figs.jurisdiction, &plan, &figs.figures);
     if !issues.is_empty() {
         return Err(OpError::Invalid(issues));
     }

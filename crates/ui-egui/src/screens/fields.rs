@@ -68,6 +68,9 @@ pub struct Buffers {
     /// Each "Advanced" fold of a pack form, by its key: whether it is open, and whether one of its fields held a value
     /// or an alert when it was last drawn.
     folds: BTreeMap<String, Fold>,
+    /// The household's people, each as their id and name in household order, that a pack field naming a person offers
+    /// (#434); `None` until the screen offers them.
+    people: Option<Vec<(String, String)>>,
 }
 
 /// What a pack form's "Advanced" fold was when it was last drawn.
@@ -82,6 +85,13 @@ struct Fold {
 }
 
 impl Buffers {
+    /// Gives the household's people, each as their id and name in household order, to the pack fields that name a
+    /// person (`FieldType::Person`, #434): such a field offers them by name and stores the id chosen. A screen that
+    /// draws a form with one calls this first; until it does, the field says it can't be changed there (rule 15).
+    pub fn offer_people(&mut self, people: impl IntoIterator<Item = (String, String)>) {
+        self.people = Some(people.into_iter().collect());
+    }
+
     /// Clears what is typed when the view model's revision moved on: it read the household again, or refused an edit.
     pub fn sync(&mut self, revision: u64) {
         if revision != self.seen {
@@ -963,6 +973,15 @@ fn pack_field(ui: &mut Ui, cx: FormCx<'_>, field: &FieldSpec, buffers: &mut Buff
                 edits.push((field.name.clone(), json!(text)));
             }
         }
+        FieldType::Person => {
+            let now = current.and_then(Value::as_str);
+            if let Some(v) = person_field(ui, &label, &key, now, field.required, buffers) {
+                edits.push((field.name.clone(), v));
+            }
+            if let Some(help) = &help {
+                Text::new(help.clone()).shade(Shade::Muted).show(ui);
+            }
+        }
         FieldType::Group { .. } => {
             // A nested group has no control here yet: say so rather than hide it (rule 15).
             Text::new(trf("{field} can't be changed on this screen yet.", &[("field", &label)]))
@@ -970,6 +989,47 @@ fn pack_field(ui: &mut Ui, cx: FormCx<'_>, field: &FieldSpec, buffers: &mut Buff
                 .show(ui);
         }
     }
+}
+
+/// What a choice of a person holds where it names no one: the field left empty.
+const NO_ONE: &str = "";
+
+/// A choice labelled `label`, keyed `key`, of the people [`Buffers::offer_people`] gave, by name, each standing for their
+/// id (`FieldType::Person`, #434). A person with no name is offered as "Person 1", "Person 2" by their place in the
+/// household, never as their id. An optional field also offers "No one", which empties it. A value naming no one in
+/// the household shows as such, so it can be seen and changed. The id chosen comes back, or `null` for "No one". With no
+/// people offered it says it can't be changed on this screen (rule 15).
+pub fn person_field(
+    ui: &mut Ui,
+    label: &str,
+    key: &str,
+    current: Option<&str>,
+    required: bool,
+    buffers: &mut Buffers,
+) -> Option<Value> {
+    let Some(people) = buffers.people.clone() else {
+        Text::new(trf("{field} can't be changed on this screen yet.", &[("field", label)]))
+            .shade(Shade::Muted)
+            .show(ui);
+        return None;
+    };
+    let mut entries: Vec<Entry<String>> = Vec::new();
+    if !required {
+        entries.push(Entry::new(NO_ONE.to_owned(), tr("No one").to_owned()));
+    }
+    for (i, (id, name)) in people.iter().enumerate() {
+        let name = name.trim();
+        let shown = if name.is_empty() { trf("Person {n}", &[("n", &(i + 1).to_string())]) } else { name.to_owned() };
+        entries.push(Entry::new(id.clone(), shown));
+    }
+    let now = current.unwrap_or(NO_ONE).to_owned();
+    if !entries.iter().any(|e| e.value() == Some(&now)) {
+        entries.push(Entry::new(now.clone(), tr("Someone not in the household").to_owned()));
+    }
+    let alert = buffers.alerts.get(key).cloned();
+    let picked = choice_alerted(ui, label, now, &entries, alert.as_ref()).0?;
+    buffers.alerts.remove(key);
+    Some(if picked == NO_ONE { Value::Null } else { json!(picked) })
 }
 
 /// A calendar date in a pack's data, as the core writes one.

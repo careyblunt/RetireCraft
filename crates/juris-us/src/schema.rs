@@ -190,5 +190,10 @@ fn read_value(ty: &FieldType, name: &str, value: &Value, at: &str, issues: &mut 
             Some(s) => Some(Read::Text(s.to_owned())),
             None => wrong(issues, "text"),
         },
+        // Whether the id names one of the household's people is the core's check (#434).
+        FieldType::Person => match value.as_str() {
+            Some(s) => Some(Read::Text(s.to_owned())),
+            None => wrong(issues, "a person's id"),
+        },
     }
 }
