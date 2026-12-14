@@ -910,7 +910,12 @@ impl ScenariosModel {
         let cite = default
             .filter(|d| value.is_some_and(|v| (v - d.value).abs() <= 1e-12))
             .filter(|_| !matches!(a.source(assumption), super::data::Source::Cited { .. }));
-        if a.value(assumption) == value && !(assumption == Assumption::Correlation && a.pairs()) && cite.is_none() {
+        let pairs = assumption == Assumption::Correlation && a.pairs();
+        // An empty field over a correlation for each pair, which the field can't show, leaves the pairs as they are.
+        if pairs && value.is_none() {
+            return;
+        }
+        if a.value(assumption) == value && !pairs && cite.is_none() {
             return;
         }
         let source =
@@ -1028,10 +1033,15 @@ impl Figures for PlanFigures<'_> {
 }
 
 impl PlanFigures<'_> {
-    /// Whether a figure holds a value the fold must not hide: one of the user's own (§11.3). A published figure and one
-    /// not entered are named in the line above the fold.
+    /// Whether a figure stands other than where a new plan starts, by Create's rule (§11.3, #432): one of the user's
+    /// own, or one the pack publishes left not entered. The fold then opens on its own, so the change is not hidden.
     pub fn valued(&self) -> bool {
-        self.assumptions.pairs() || asked().any(|a| matches!(self.figure(a), Figure::Entered(_)))
+        self.assumptions.pairs()
+            || asked().any(|a| match self.figure(a) {
+                Figure::Entered(_) => true,
+                Figure::NotEntered => self.default_of(a).is_some(),
+                Figure::Cited => false,
+            })
     }
 
     /// Whether the plan's single path grows at the rate as entered (`Arithmetic`, docs/07 §7.5).

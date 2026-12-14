@@ -738,13 +738,13 @@ fn an_assumption_changed_on_plans_reaches_the_plan_and_the_published_figure_type
     Ok(())
 }
 
-/// The shell over the England sample with the current plan's moderate spread and correlation not entered, showing the
-/// Scenarios screen in a window tall enough to show its assumptions.
-fn window_missing_figures() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+/// The shell over the England sample with each of `figures` (a path in the assumptions and its value) set in the
+/// current plan through `set_assumptions`, showing the Scenarios screen in a window tall enough to show its assumptions.
+fn window_with(figures: &[(&str, Value)]) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = uk_shell()?;
     let mut assumptions = current_scenario(&model)?.get("assumptions").cloned().ok_or("the plan's assumptions")?;
-    for path in ["/volatility/moderate", "/correlation"] {
-        *assumptions.pointer_mut(path).ok_or("the figure is in the assumptions")? = Value::Null;
+    for (path, value) in figures {
+        *assumptions.pointer_mut(path).ok_or("the figure is in the assumptions")? = value.clone();
     }
     let scenario = model.scenario().ok_or("a scenario")?.to_owned();
     let args = json!({ "household": UK, "scenario": scenario, "assumptions": assumptions });
@@ -755,6 +755,11 @@ fn window_missing_figures() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell
     let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
     window.overrides(key_overrides()).window(vec2(1280.0, 2400.0)).idle(4);
     Ok((dir, window, shell))
+}
+
+/// [`window_with`] the current plan's moderate spread and correlation not entered.
+fn window_missing_figures() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
+    window_with(&[("/volatility/moderate", Value::Null), ("/correlation", Value::Null)])
 }
 
 #[test]
@@ -815,5 +820,49 @@ fn the_plans_advanced_decision_folds_away_and_the_keyboard_opens_it() -> Got<()>
     let names = control_names(&window);
     assert!(names.iter().any(|n| n.starts_with(freeze)), "opened, it shows the freeze's end: {names:?}");
     assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name");
+    Ok(())
+}
+
+#[test]
+fn a_correlation_for_each_pair_is_kept_when_its_empty_field_is_typed_in_and_cleared() -> Got<()> {
+    // Five allocations, each pair at 0.5: a correlation only a household's file can give.
+    let pairs: Vec<Vec<f64>> = (0..5).map(|i| (0..5).map(|j| if i == j { 1.0 } else { 0.5 }).collect()).collect();
+    let (_dir, mut window, shell) = window_with(&[("/correlation", json!({ "Matrix": pairs }))])?;
+    let label = "Correlation between allocations";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches the correlation: {reached:?}");
+    window.type_text("5").key(Key::Backspace, Modifiers::NONE).key(Key::Enter, Modifiers::NONE).idle(4);
+    let (value, _) = saved_figure(&shell.borrow().model, "correlation")?;
+    assert_eq!(value, json!({ "Matrix": pairs }), "the pairs are kept");
+    Ok(())
+}
+
+/// Whether the window shows the fold's inflation field: the fold is open.
+fn inflation_shown(window: &Fixture) -> bool {
+    let tree = window.tree();
+    let fields = tree.with_role(Role::Node(AccessRole::SpinButton));
+    fields.into_iter().any(|k| tree.name_of(k).is_some_and(|n| n.starts_with("Inflation")))
+}
+
+#[test]
+fn the_plans_assumptions_fold_opens_on_a_published_figure_left_not_entered_as_creates_does() -> Got<()> {
+    // Every figure the UK pack publishes (inflation and the moderate return) at it, and every other not entered.
+    let mut figures = vec![("/returns/moderate".to_owned(), json!(0.05)), ("/correlation".to_owned(), Value::Null)];
+    for tier in ["very_aggressive", "aggressive", "conservative", "very_conservative"] {
+        figures.push((format!("/returns/{tier}"), Value::Null));
+    }
+    for tier in ["very_aggressive", "aggressive", "moderate", "conservative", "very_conservative"] {
+        figures.push((format!("/volatility/{tier}"), Value::Null));
+    }
+    let with = |inflation: Value| {
+        let mut all: Vec<(&str, Value)> = figures.iter().map(|(p, v)| (p.as_str(), v.clone())).collect();
+        all.push(("/inflation", inflation));
+        window_with(&all)
+    };
+    let (_dir, window, _shell) = with(json!(0.02))?;
+    assert!(!inflation_shown(&window), "nothing of the user's own or emptied: the fold stays closed");
+    // The published inflation emptied is held as Create holds it: the fold opens, so the change is not hidden.
+    let (_dir, window, _shell) = with(Value::Null)?;
+    assert!(inflation_shown(&window), "a published figure left not entered opens the fold");
     Ok(())
 }
