@@ -7,7 +7,7 @@
 use super::common::Recorded;
 use super::fields::{
     Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, ask_remove_button, field_key, form,
-    month_field, number_field, pack_form_with, reading_notices, series_chart, text_field_at,
+    month_field, number_field, pack_form_with, reading_notices, series_chart_at, text_field_at,
 };
 use super::home_debts::{HomeDebtsIntent, HomeDebtsModel};
 use super::home_debts_tasks::{PropertyField, PropertyTask, PropertyTaskDraft};
@@ -129,6 +129,11 @@ impl HomeDebtsScreen {
             if let Some(next) = next {
                 intents.push(HomeDebtsIntent::EditPropertyTask(next));
             }
+            // A switch to a fixed rate, held until its rate is typed, is part of what was typed (#489 review).
+            let held = to_fixed.contains(&growth_key(&task_prefix(task)));
+            if held != task.fixed_rate_held() {
+                intents.push(HomeDebtsIntent::HoldPropertyRate(held));
+            }
             owning = Some(owners);
             values_chart(ui, model, buffers, task);
         });
@@ -152,7 +157,11 @@ impl HomeDebtsScreen {
             HomeDebtsIntent::EditPropertyTask(draft) => Some(task.differs(draft)),
             _ => None,
         });
-        let typed = edited.unwrap_or_else(|| task.changed());
+        let held = drawn.intents.iter().rev().find_map(|intent| match intent {
+            HomeDebtsIntent::HoldPropertyRate(held) => Some(*held),
+            _ => None,
+        });
+        let typed = edited.unwrap_or_else(|| task.changed()) || held == Some(true);
         // Another property chosen while something is typed for this one asks first.
         let chosen = drawn.intents.iter().position(|i| matches!(i, HomeDebtsIntent::ChooseProperty(_)));
         if typed && let Some(at) = chosen {
@@ -213,6 +222,7 @@ impl HomeDebtsScreen {
         let key = match &task.problem {
             Some((PropertyField::Name, _)) => field_key(&prefix, 1),
             Some((PropertyField::Growth, _)) => growth_alert_key(&prefix, &task.draft.growth),
+            Some((PropertyField::Rate, _)) => field_key(&growth_key(&prefix), 1),
             _ => return,
         };
         if let Some((_, why)) = &task.problem {
@@ -310,12 +320,12 @@ fn task_fields(
 /// seen with what it holds. Recording another value is its own task (#479).
 fn values_chart(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task: &PropertyTask) {
     let Some(property) = model.task_property() else { return };
-    let values = Recorded::of(vec![(
-        property.name.clone(),
-        vec![property.observations.iter().map(|o| (o.as_of, o.value)).collect()],
-    )]);
+    // Named as the first question names it, "(2)" and so on telling two of one name apart.
+    let name = model.property_item_name(&property.id);
+    let values =
+        Recorded::of(vec![(name.clone(), vec![property.observations.iter().map(|o| (o.as_of, o.value)).collect()])]);
     let labels = values.labels();
-    let heading = trf("Recorded values of {property}, in the money of each month", &[("property", &property.name)]);
+    let heading = trf("Recorded values of {property}, in the money of each month", &[("property", &name)]);
     let chart = SeriesChart {
         heading: &heading,
         labels: &labels,
@@ -325,5 +335,6 @@ fn values_chart(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task
         shares: false,
         point: tr("Month shown"),
     };
-    series_chart(ui, &field_key(&task_prefix(task), 30), &chart, buffers);
+    // Under the task's heading, at the level of its fields' group (#489 review).
+    series_chart_at(ui, &field_key(&task_prefix(task), 30), &chart, buffers, outline::SUBSECTION_LEVEL);
 }

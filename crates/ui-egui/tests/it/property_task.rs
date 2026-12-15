@@ -3,11 +3,12 @@
 
 use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_shell, window};
 use crate::income::{control_names, shared_names};
+use crate::outline::{headings_in_order, skipped_levels};
 use crate::uk::measured_window;
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::facts::{ADD_LIABILITY, ADD_PROPERTY, UPDATE_PROPERTY};
+use retirecraft_ops::facts::{ADD_LIABILITY, ADD_PROPERTY, RECORD_PROPERTY_VALUE, UPDATE_PROPERTY};
 use retirecraft_ui::screens::data::Growth;
 use retirecraft_ui::screens::home_debts::{HomeDebtsIntent, HomeDebtsModel};
 use retirecraft_ui::screens::home_debts_tasks::PropertyField;
@@ -499,5 +500,105 @@ fn a_property_sharing_its_name_is_named_with_its_place_in_the_removal_question_a
         window.key(Key::Enter, Modifiers::NONE).idle(4);
     });
     assert!(said.iter().any(|s| s.contains(&format!("Added the property {HOME} (3)."))), "{said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_value_recorded_elsewhere_leaves_the_task_open_with_what_was_typed() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    open_task(&mut window);
+    press(&mut window, HOME)?;
+    type_into(&mut window, "Name", "Renamed home");
+    let record = json!({
+        "household": UK, "property": HOME_ID, "as_of": { "year": 2027, "month": 4 }, "value": 430000.0,
+    });
+    shell.borrow_mut().model.command(RECORD_PROPERTY_VALUE, record)?;
+    window.idle(4);
+    assert!(task_open(&window), "a value recorded elsewhere changes nothing the task holds");
+    assert_eq!(field_value(&window, "Name"), "Renamed home", "and what was typed is kept");
+    let reached = tab_to(&mut window, "Save the changes");
+    assert!(focused_name(&window).starts_with("Save the changes"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window), "the change is saved");
+    let saved = model_of(&mut shell.borrow_mut().model).properties().iter().find(|p| p.id == HOME_ID).cloned();
+    let saved = saved.ok_or("the home")?;
+    assert_eq!(saved.name, "Renamed home");
+    assert!(saved.observations.len() > 1, "with the value recorded elsewhere kept: {:?}", saved.observations);
+    Ok(())
+}
+
+#[test]
+fn the_chosen_property_s_chart_sits_under_the_task_s_heading() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::HomeAndDebts)?;
+    open_task(&mut window);
+    press(&mut window, HOME)?;
+    let headings = headings_in_order(&window);
+    let level = |name: &str| headings.iter().find(|(n, _)| n.starts_with(name)).and_then(|(_, level)| *level);
+    let task = level(HEADING).ok_or("the task's heading")?;
+    let chart = level("Recorded values of").ok_or("the chart's heading")?;
+    assert!(chart > task, "the chart is deeper than the task's heading: {headings:?}");
+    assert_eq!(skipped_levels(&headings), Vec::<String>::new(), "and no level is skipped");
+    Ok(())
+}
+
+#[test]
+fn a_switch_to_a_fixed_rate_held_without_its_rate_counts_as_typed_and_is_refused_beside_the_rate() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    open_task(&mut window);
+    press(&mut window, HOME)?;
+    let reached = tab_to(&mut window, "Value grows");
+    assert!(focused_name(&window).starts_with("Value grows"), "{reached:?}");
+    // Open the list, move to the next way (a fixed yearly rate) and pick it: the switch is held until it is typed.
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Yearly growth").is_some(), "the switch is held, waiting for the rate");
+    let reached = tab_to(&mut window, "Save the changes");
+    assert!(focused_name(&window).starts_with("Save the changes"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let why = "Type the yearly rate, or choose another way for the value to grow.";
+    assert!(task_open(&window), "the confirm is refused");
+    assert!(shown(&window).iter().any(|t| t == why), "beside the rate: {:?}", shown(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was saved");
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "the held switch counts as typed, so Cancel asks first");
+    Ok(())
+}
+
+#[test]
+fn a_new_property_s_opening_value_is_recorded_for_the_month_typed() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    open_task(&mut window);
+    type_into(&mut window, "Name", "Cottage");
+    type_into(&mut window, "Opening value", "250000");
+    type_into(&mut window, "Month of the opening value", "2024-09");
+    let reached = tab_to(&mut window, "Add the property");
+    assert!(focused_name(&window).starts_with("Add the property"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window), "the property is added");
+    let added = model_of(&mut shell.borrow_mut().model).properties().iter().find(|p| p.name == "Cottage").cloned();
+    let month = added.and_then(|p| p.latest().map(|o| o.as_of)).ok_or("its opening value")?;
+    assert_eq!((month.year, month.month), (2024, 9), "recorded for the month typed");
+    Ok(())
+}
+
+#[test]
+fn a_lowest_growth_above_the_highest_is_refused_beside_the_lowest() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    open_task(&mut window);
+    press(&mut window, HOME)?;
+    press(&mut window, "Advanced: about this property")?;
+    type_into(&mut window, "Lowest yearly growth", "5");
+    type_into(&mut window, "Highest yearly growth", "2");
+    let reached = tab_to(&mut window, "Save the changes");
+    assert!(focused_name(&window).starts_with("Save the changes"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(task_open(&window), "the confirm is refused");
+    let tree = window.tree();
+    let lowest = window.by_label("Lowest yearly growth").ok_or("the lowest growth")?;
+    let said = tree.description_of(lowest.node).unwrap_or_default().to_owned();
+    assert!(said.starts_with("Lowest yearly growth is above highest yearly growth"), "said beside it: {said:?}");
+    assert!(!shell.borrow().model.unsaved(), "nothing was saved");
     Ok(())
 }

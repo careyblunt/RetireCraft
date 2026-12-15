@@ -186,6 +186,8 @@ pub enum HomeDebtsIntent {
     ConfirmPropertyTask,
     /// Close the task, dropping its draft.
     ClosePropertyTask,
+    /// Whether the task's growth is switched to a fixed yearly rate whose rate is not yet typed.
+    HoldPropertyRate(bool),
 }
 
 /// One calendar year of a debt's schedule.
@@ -641,6 +643,7 @@ impl HomeDebtsModel {
             HomeDebtsIntent::ChooseProperty(which) => self.choose_property(which),
             HomeDebtsIntent::EditPropertyTask(draft) => self.edit_property_task(draft),
             HomeDebtsIntent::ConfirmPropertyTask => self.confirm_property_task(shell),
+            HomeDebtsIntent::HoldPropertyRate(held) => self.hold_rate(held),
             HomeDebtsIntent::ClosePropertyTask => {
                 self.property_task = None;
                 self.problem = None;

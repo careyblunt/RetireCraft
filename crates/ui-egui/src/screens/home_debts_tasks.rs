@@ -49,6 +49,8 @@ pub enum PropertyField {
     Owners,
     /// How its value grows.
     Growth,
+    /// The yearly rate of a switch to a fixed rate, held until it is typed.
+    Rate,
     /// The task as a whole: the property chosen, or the plan, household or what-if mode it was opened in.
     Whole,
 }
@@ -69,6 +71,9 @@ pub struct PropertyTask {
     /// The property chosen as it was stored when it was chosen: once the household holds another, it was changed or
     /// removed elsewhere, as by Undo, and the task closes rather than undo that change on confirm.
     stored: Option<PropertyItem>,
+    /// The growth was switched to a fixed yearly rate whose rate is not yet typed: the draft keeps the growth before,
+    /// so this counts as typed, and the confirm refuses until the rate is typed.
+    rate_held: bool,
     /// The household, the plan and the what-if mode it was opened in, which it belongs to.
     place: TaskPlace,
     /// Moves on each time the draft starts afresh, when a property is chosen: what was typed into the fields belongs to
@@ -79,13 +84,13 @@ pub struct PropertyTask {
 impl PropertyTask {
     /// Whether the draft differs from the property chosen, or from where a new one starts.
     pub fn changed(&self) -> bool {
-        self.draft != self.start
+        self.draft != self.start || self.rate_held
     }
 
     /// Whether `draft` differs from the property chosen, or from where a new one starts: for a draft edited in the pass
     /// that is not yet the task's.
     pub fn differs(&self, draft: &PropertyTaskDraft) -> bool {
-        *draft != self.start
+        *draft != self.start || self.rate_held
     }
 
     /// Moves on each time the draft starts afresh.
@@ -101,7 +106,7 @@ impl PropertyTask {
     /// Why the task must close now that the household holds `now` as the property chosen, `None` for none: the line to
     /// say once it was changed or removed elsewhere, or `None` while it is as it was chosen, or for a new property.
     pub(super) fn changed_elsewhere(&self, now: Option<&PropertyItem>) -> Option<&'static str> {
-        if self.which.is_none() || self.stored.as_ref() == now {
+        if self.which.is_none() || self.holds_as_chosen(now) {
             return None;
         }
         Some(if self.changed() {
@@ -110,6 +115,31 @@ impl PropertyTask {
             tr("This property was changed elsewhere, so its task was closed.")
         })
     }
+}
+
+impl PropertyTask {
+    /// Whether `now`, the property chosen as the household holds it, still holds what the task was started from in all
+    /// the task changes ([`same_settings`]).
+    fn holds_as_chosen(&self, now: Option<&PropertyItem>) -> bool {
+        matches!((self.stored.as_ref(), now), (Some(was), Some(now)) if same_settings(was, now))
+    }
+
+    /// Whether a switch of the growth to a fixed yearly rate is held, waiting for the rate: the view says so.
+    pub fn fixed_rate_held(&self) -> bool {
+        self.rate_held
+    }
+}
+
+/// Whether `a` and `b` hold the same of what the property task changes: name, use, owners, growth, cost basis and the
+/// pack's facts. A value recorded elsewhere changes none of these, so it leaves the task open (#489 review), and a
+/// change saved from the task keeps the values as the household holds them then.
+fn same_settings(a: &PropertyItem, b: &PropertyItem) -> bool {
+    a.name == b.name
+        && a.usage == b.usage
+        && a.owners == b.owners
+        && a.growth == b.growth
+        && a.cost_basis == b.cost_basis
+        && a.pack == b.pack
 }
 
 /// The name of item `id` among `named`, each an id and a name, as the task's first question gives it: with "(2)" and
@@ -244,6 +274,7 @@ impl HomeDebtsModel {
             start: draft,
             problem: None,
             stored: None,
+            rate_held: false,
             place: self.shell_at.clone(),
             serial: self.task_serial,
         });
@@ -266,6 +297,7 @@ impl HomeDebtsModel {
             start: draft,
             problem: None,
             stored,
+            rate_held: false,
             place: task.place.clone(),
             serial: self.task_serial,
         };
@@ -279,6 +311,18 @@ impl HomeDebtsModel {
             task.problem = None;
         }
         task.draft = draft;
+    }
+
+    /// Whether a switch of the growth to a fixed rate is held in the task, waiting for its rate.
+    pub(super) fn hold_rate(&mut self, held: bool) {
+        if let Some(task) = self.property_task.as_mut()
+            && task.rate_held != held
+        {
+            task.rate_held = held;
+            if !held && matches!(task.problem, Some((PropertyField::Rate, _))) {
+                task.problem = None;
+            }
+        }
     }
 
     /// Refuses the task's confirm: says why beside `field`, and announces it, since nothing else does (rule 21).
@@ -306,7 +350,12 @@ impl HomeDebtsModel {
         else {
             return;
         };
-        let draft = task.draft;
+        if task.rate_held {
+            let why = tr("Type the yearly rate, or choose another way for the value to grow.");
+            self.refuse_property_task(PropertyField::Rate, why.to_owned());
+            return;
+        }
+        let draft = task.draft.clone();
         let name = draft.name.trim().to_owned();
         if name.is_empty() {
             self.refuse_property_task(PropertyField::Name, tr("Give the property a name.").to_owned());
@@ -321,7 +370,7 @@ impl HomeDebtsModel {
             self.refuse_property_task(PropertyField::Growth, why);
             return;
         }
-        let Some(id) = task.which else {
+        let Some(id) = task.which.clone() else {
             let Some(reading) = self.reading.as_ref() else { return };
             let (planned, _) = reading.household.planned_ids();
             let mut taken: Vec<&str> = reading.household.properties.iter().map(|p| p.id.as_str()).collect();
@@ -354,7 +403,7 @@ impl HomeDebtsModel {
         };
         // A second guard: a property changed or removed elsewhere since it was chosen is not overwritten.
         let stored = self.properties().iter().find(|p| p.id == id).cloned();
-        let Some(stored) = stored.filter(|now| task.stored.as_ref() == Some(now)) else {
+        let Some(stored) = stored.filter(|now| task.holds_as_chosen(Some(now))) else {
             self.refuse_property_task(
                 PropertyField::Whole,
                 tr("This property was changed elsewhere since it was chosen, so nothing was saved. Close the task and open it again.")
