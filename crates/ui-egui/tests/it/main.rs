@@ -9,6 +9,7 @@ mod entitlements;
 mod events;
 mod figures;
 mod home_debts;
+mod household;
 mod income;
 mod manage;
 mod outline;

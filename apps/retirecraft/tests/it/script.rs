@@ -163,8 +163,8 @@ fn a_section_or_a_form_that_is_not_there_ends_the_run_with_its_name() {
         Launch { scroll_to: Some("No such section".to_owned()), view: View::Overview, ..sample("uk-england-couple") };
     let (outcome, _) = scripted(launch);
     assert!(matches!(&outcome, Some(Err(message)) if message.contains("No such section")), "{outcome:?}");
-    // A couple fills the household, so the Income screen has no "Add a person" to press.
-    let launch = Launch { form: Some(Form::Person), view: View::Income, ..sample("uk-england-couple") };
+    // A couple fills the household, so the "Change the household" task offers no new person to choose.
+    let launch = Launch { form: Some(Form::Person), view: View::Start, ..sample("uk-england-couple") };
     let (outcome, _) = scripted(launch);
     assert!(matches!(&outcome, Some(Err(message)) if message.contains("new-person")), "{outcome:?}");
 }

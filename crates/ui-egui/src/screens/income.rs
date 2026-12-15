@@ -1,27 +1,23 @@
-//! The Income screen's view model (docs/07 §11.2 "Income", §11.7 C1): the household's people with their retirement and
-//! life expectancy in the current scenario, the scenario's income streams and annuity purchases, and a timeline of when
-//! each starts and stops, the household's entitlements' income among them. The entitlements themselves are entered at
-//! the foot of Assets and debts (#458, [`super::entitlements`]). Plain Rust: no egui. The view turns what the user does
+//! The Income screen's view model (docs/07 §11.2 "Income", §11.7 C1): the current scenario's income streams and annuity
+//! purchases, and a timeline of when each starts and stops, the household's people's retirements and deaths and its
+//! entitlements' income among them. The entitlements themselves are entered at the foot of Assets and debts (#458,
+//! [`super::entitlements`]); a person's own details are changed on Households ([`super::household`]), and their
+//! retirement and life expectancy in a plan on Plans ([`super::scenarios`], #457). Plain Rust: no egui. The view turns what the user does
 //! into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through the shell's one command path (C4, C5).
 //!
 //! The screen is a hub (docs/ui-style-guide.md, #455): an income is added or changed in its task, which holds an
 //! [`IncomeTask`] draft and changes nothing until it is confirmed, through the same commands the CLI and MCP use.
-//!
-//! Every pack fact of a person comes from the pack's person `FieldSet`, through `list_kinds`; the screen names no
-//! country's benefit or allowance.
 
 use super::common::{
     Dated, DatedRow, Names, Outcome, PendingRemoval, Reading, Stamp, boundary_words, commit, new_id, people_names,
     read_household, scenario_names, stamp, warning_text,
 };
 use super::data::{
-    AccountItem, AnnuityAmount, AnnuityItem, Birth, Boundary, EntitlementItem, Escalation, EventEdge, EventEndData,
-    EventsResult, FieldSet, Growth, IncomeCharacter, Kinds, ListEvents, MilestoneData, MilestonesResult, OfHousehold,
-    OfScenario, PersonPolicyItem, PersonRow, PolicyKind, PutPerson, PutStream, RemovalPreview, Remove, RemoveStream,
-    Role, ScenarioItem, SetAnnuities, SetPolicy, SpendingClass, StreamDirection, StreamItem, StreamKind, TimelineItem,
-    TimelineResult, Who, args,
+    AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, EventEdge, EventEndData,
+    EventsResult, Growth, IncomeCharacter, ListEvents, MilestoneData, MilestonesResult, OfScenario, PersonPolicyItem,
+    PersonRow, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities, SpendingClass,
+    StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
 };
-use super::fields::{missing_required, pack_defaults};
 use super::income_run::{PurchaseRow, PurchasesRun};
 use crate::format::{label_text, money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -30,37 +26,19 @@ use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
 use retirecraft_money::Style;
-use retirecraft_ops::edit::{ADD_PERSON, LIST_KINDS, REMOVE_PERSON, UPDATE_PERSON};
 use retirecraft_ops::events::LIST_EVENTS;
 use retirecraft_ops::queries::{LIST_MILESTONES, LIST_TIMELINE};
-use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_ANNUITY_PURCHASES, SET_POLICY, UPDATE_STREAM};
-use serde_json::{Map, Value, json};
+use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_ANNUITY_PURCHASES, UPDATE_STREAM};
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// What the screen shows in detail.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
-    /// A person, by id.
-    Person(String),
     /// An income stream of the current scenario, by id.
     Stream(String),
     /// An annuity purchase of the current scenario, by its place in the scenario's list.
     Annuity(usize),
-}
-
-/// A new person, as its form holds it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PersonDraft {
-    /// Their name.
-    pub name: String,
-    /// Their date of birth, once typed.
-    pub birth: Option<Birth>,
-    /// The month they retire, given to every scenario.
-    pub retirement: Option<Month>,
-    /// The age the plan assumes they live to, given to every scenario.
-    pub life_expectancy: Option<u8>,
-    /// The pack's facts about them.
-    pub pack: Map<String, Value>,
 }
 
 /// An income stream, as its form or its task holds it.
@@ -138,8 +116,6 @@ pub struct AnnuityDraft {
 /// The form open for a new item.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NewItem {
-    /// A person.
-    Person(PersonDraft),
     /// An annuity purchase.
     Annuity(AnnuityDraft),
 }
@@ -198,8 +174,6 @@ impl IncomeTask {
 pub enum IncomeIntent {
     /// Show an item.
     Select(Item),
-    /// Open the form for a new person.
-    OpenAddPerson,
     /// Open the "Add or change an income" task, on a new one.
     OpenIncomeTask,
     /// Choose in the task the income to change, by id, or `None` for a new one: its fields show its values.
@@ -218,10 +192,6 @@ pub enum IncomeIntent {
     EditNew(NewItem),
     /// Add the item the open form describes.
     Add,
-    /// A fact of the person shown was committed: the whole person as they are to be.
-    UpdatePerson(PersonRow),
-    /// The person's retirement or life expectancy in the current scenario was committed.
-    SetPersonPolicy(String, PersonPolicyItem),
     /// A setting of the stream shown was committed: the whole stream as it is to be.
     UpdateStream(StreamItem),
     /// A setting of the annuity purchase shown was committed: the whole purchase as it is to be.
@@ -275,7 +245,6 @@ pub enum SurvivorShare {
 pub struct IncomeModel {
     stamp: Option<Stamp>,
     reading: Option<Reading>,
-    person_fields: FieldSet,
     milestones: Vec<MilestoneData>,
     /// The events on in the current scenario, by id and name: those a date can follow.
     events: Vec<(String, String)>,
@@ -332,8 +301,8 @@ impl Anchor {
 }
 
 impl IncomeModel {
-    /// Reads the household, the pack's person fields, and the current scenario's timeline again
-    /// when the shell has changed since they were last read.
+    /// Reads the household and the current scenario's timeline again when the shell has changed since they were last
+    /// read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {
         let now = stamp(shell);
         if now.is_none() || now == self.stamp {
@@ -364,22 +333,6 @@ impl IncomeModel {
         match read_household(shell) {
             Ok(reading) => {
                 let id = reading.household.id.clone();
-                let kinds = retirecraft_ops::call(&reading.session, LIST_KINDS, args(&OfHousehold { household: &id }))
-                    .and_then(read::<Kinds>);
-                // Without the pack's kinds no person's pack facts can be shown: said, not hidden.
-                let kinds_error = match kinds {
-                    Ok(kinds) => {
-                        self.person_fields = kinds.person_fields;
-                        None
-                    }
-                    Err(error) => {
-                        self.person_fields = FieldSet::default();
-                        Some(trf(
-                            "The pack's entitlement kinds could not be read: {message} ({code})",
-                            &[("message", &tr_text(&error.to_string())), ("code", error.code())],
-                        ))
-                    }
-                };
                 self.timeline = shell.scenario().map(str::to_owned).map(|scenario| {
                     let request = OfScenario { household: &id, scenario: &scenario };
                     let got = retirecraft_ops::call(&reading.session, LIST_TIMELINE, args(&request))
@@ -438,9 +391,9 @@ impl IncomeModel {
                     .collect();
                 self.reading = Some(reading);
                 if !self.selected.as_ref().is_some_and(|item| self.exists(item)) {
-                    self.selected = self.people().first().map(|p| Item::Person(p.id.clone()));
+                    self.selected = None;
                 }
-                self.error = kinds_error;
+                self.error = None;
             }
             Err(error) => {
                 self.reading = None;
@@ -455,7 +408,6 @@ impl IncomeModel {
     /// Whether `item` is in what was read.
     fn exists(&self, item: &Item) -> bool {
         match item {
-            Item::Person(id) => self.people().iter().any(|p| &p.id == id),
             Item::Stream(id) => self.streams().iter().any(|s| &s.id == id),
             Item::Annuity(index) => *index < self.annuities().len(),
         }
@@ -466,7 +418,7 @@ impl IncomeModel {
         self.reading.as_ref()
     }
 
-    /// Why the household or the pack's kinds could not be read.
+    /// Why the household could not be read.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -554,20 +506,10 @@ impl IncomeModel {
         self.reading.as_ref().map_or(&[], |r| r.household.entitlements.as_slice())
     }
 
-    /// The pack's facts about a person, as fields in form order (§11.3); none when the pack keeps none.
-    pub fn person_fields(&self) -> &FieldSet {
-        &self.person_fields
-    }
-
     /// The current scenario, as read.
     pub fn scenario(&self) -> Option<&ScenarioItem> {
         let id = self.stamp.as_ref().and_then(|(_, _, scenario)| scenario.as_deref())?;
         self.reading.as_ref()?.household.scenarios.iter().find(|s| s.id == id)
-    }
-
-    /// Whether the household has a scenario: a new person's retirement and life expectancy are given to each.
-    pub fn has_scenarios(&self) -> bool {
-        self.reading.as_ref().is_some_and(|r| !r.household.scenarios.is_empty())
     }
 
     /// The current scenario's name.
@@ -621,12 +563,6 @@ impl IncomeModel {
     /// The item shown.
     pub fn selected(&self) -> Option<&Item> {
         self.selected.as_ref()
-    }
-
-    /// The person shown.
-    pub fn selected_person(&self) -> Option<&PersonRow> {
-        let Some(Item::Person(id)) = &self.selected else { return None };
-        self.people().iter().find(|p| &p.id == id)
     }
 
     /// The annuity purchase shown, with its place in the scenario's list.
@@ -926,16 +862,6 @@ impl IncomeModel {
                     self.revision += 1;
                 }
             }
-            IncomeIntent::OpenAddPerson => {
-                self.new = Some(NewItem::Person(PersonDraft {
-                    name: String::new(),
-                    birth: None,
-                    retirement: None,
-                    life_expectancy: None,
-                    pack: pack_defaults(&self.person_fields),
-                }));
-                self.problem = None;
-            }
             // A task with something typed is kept when it is asked for again, as another screen's link does: what was
             // typed is not dropped (#465 review).
             IncomeIntent::OpenIncomeTask if self.task.as_ref().is_some_and(IncomeTask::changed) => {}
@@ -984,24 +910,6 @@ impl IncomeModel {
             }
             IncomeIntent::EditNew(draft) => self.new = Some(draft),
             IncomeIntent::Add => self.add(shell),
-            IncomeIntent::UpdatePerson(person) => {
-                if !self.people().contains(&person) {
-                    let done = trf("Changed {name}.", &[("name", &person.name)]);
-                    let household = self.household();
-                    let request = args(&PutPerson { household: &household, person: &person, policy: None });
-                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_PERSON, request, &done);
-                    self.took(outcome);
-                }
-            }
-            IncomeIntent::SetPersonPolicy(id, policy) => {
-                if self.person_policy(&id) != Some(policy) {
-                    let done = trf(
-                        "Changed {name}'s retirement and life expectancy in {scenario}.",
-                        &[("name", &self.person_name(&id)), ("scenario", &self.scenario_name())],
-                    );
-                    self.set_policy(shell, PolicyKind::Person, &id, json!(policy), &done);
-                }
-            }
             IncomeIntent::UpdateStream(stream) => {
                 if !self.streams().contains(&&stream) {
                     let done = trf("Changed the income {name}.", &[("name", &stream.name)]);
@@ -1195,14 +1103,6 @@ impl IncomeModel {
         }
     }
 
-    /// Replaces the current scenario's policy for one person.
-    fn set_policy(&mut self, shell: &mut ShellModel, kind: PolicyKind, id: &str, policy: Value, done: &str) {
-        let (household, scenario) = (self.household(), self.scenario_id());
-        let request = SetPolicy { household: &household, scenario: &scenario, kind, id, policy };
-        let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), done);
-        self.took(outcome);
-    }
-
     /// Replaces the current scenario's annuity purchases.
     fn set_annuities(&mut self, shell: &mut ShellModel, annuities: &[AnnuityItem], done: &str) -> bool {
         let (household, scenario) = (self.household(), self.scenario_id());
@@ -1212,10 +1112,8 @@ impl IncomeModel {
     }
 
     fn add(&mut self, shell: &mut ShellModel) {
-        match self.new.clone() {
-            Some(NewItem::Person(draft)) => self.add_person(shell, draft),
-            Some(NewItem::Annuity(draft)) => self.add_annuity(shell, &draft),
-            None => {}
+        if let Some(NewItem::Annuity(draft)) = self.new.clone() {
+            self.add_annuity(shell, &draft);
         }
     }
 
@@ -1224,67 +1122,6 @@ impl IncomeModel {
     fn refuse(&mut self, why: String) {
         self.said.push(why.clone());
         self.problem = Some(why);
-    }
-
-    /// Whether another person can be added: a household has one or two people.
-    pub fn can_add_person(&self) -> bool {
-        self.people().len() < 2
-    }
-
-    /// Whether the person shown can be removed: a household keeps at least one person.
-    pub fn can_remove_person(&self) -> bool {
-        self.people().len() > 1
-    }
-
-    fn add_person(&mut self, shell: &mut ShellModel, draft: PersonDraft) {
-        if self.reading.is_none() {
-            return;
-        }
-        if !self.can_add_person() {
-            self.refuse(tr("A household has one or two people, so no one else can be added.").to_owned());
-            return;
-        }
-        if draft.name.trim().is_empty() {
-            self.refuse(tr("Give the person a name.").to_owned());
-            return;
-        }
-        let Some(birth) = draft.birth else {
-            self.refuse(tr("Type the date of birth.").to_owned());
-            return;
-        };
-        // Each scenario is given their retirement and life expectancy, and none is made up (rule 15).
-        let policy = match (self.has_scenarios(), draft.retirement, draft.life_expectancy) {
-            (false, _, _) => None,
-            (true, Some(retirement), Some(life_expectancy_age)) => {
-                Some(PersonPolicyItem { retirement, life_expectancy_age })
-            }
-            (true, _, _) => {
-                self.refuse(
-                    tr("Type the retirement month and the life expectancy: each scenario is given them.").to_owned(),
-                );
-                return;
-            }
-        };
-        let pack = Value::Object(draft.pack);
-        let missing = missing_required(&self.person_fields, &pack);
-        if !missing.is_empty() {
-            self.refuse(trf("Answer {fields} before adding the person.", &[("fields", &missing.join(", "))]));
-            return;
-        }
-        let Some(reading) = self.reading.as_ref() else { return };
-        let h = &reading.household;
-        let taken: Vec<&str> =
-            h.people.iter().map(|p| p.id.as_str()).chain(h.dependants.iter().map(|d| d.id.as_str())).collect();
-        let id = new_id(&draft.name, &taken);
-        let person = PersonRow { id: id.clone(), name: draft.name.trim().to_owned(), birth, pack };
-        let household = h.id.clone();
-        let done = trf("Added {name}.", &[("name", &person.name)]);
-        let request = args(&PutPerson { household: &household, person: &person, policy: policy.as_ref() });
-        let outcome = commit(shell, Some(reading), ADD_PERSON, request, &done);
-        if self.took(outcome) {
-            self.new = None;
-            self.selected = Some(Item::Person(id));
-        }
     }
 
     /// Adds a new income to the current scenario, from the task's draft, whose name and amount are checked: whether it
@@ -1462,15 +1299,6 @@ impl IncomeModel {
     /// changes until it is confirmed (C5). An annuity purchase is referred to by nothing else, so its question says
     /// that nothing else changes.
     fn ask_remove(&mut self, item: &Item) {
-        if let Item::Person(id) = item
-            && !self.can_remove_person()
-        {
-            self.refuse(trf(
-                "{name} is the household's only person, and a household has one or two people, so they can't be removed.",
-                &[("name", &self.person_name(id))],
-            ));
-            return;
-        }
         let Some(reading) = &self.reading else { return };
         let household = reading.household.id.clone();
         let scenario = self.scenario_id();
@@ -1480,11 +1308,6 @@ impl IncomeModel {
                 .map(|p| (p.changes, p.warnings))
         };
         let (op, id, name, preview) = match item {
-            Item::Person(id) => {
-                let name = self.person_name(id);
-                let request = Remove { household: &household, id, confirm: false };
-                (REMOVE_PERSON, id.clone(), name, previewed(REMOVE_PERSON, args(&request)))
-            }
             Item::Stream(id) => {
                 let name =
                     self.streams().into_iter().find(|s| &s.id == id).map_or_else(|| id.clone(), |s| s.name.clone());

@@ -2,28 +2,28 @@
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
 //! The screen is a hub (docs/ui-style-guide.md §2, #455): the timeline, then the task tiles. "Add or change an income"
-//! opens its task screen in the hub's place ([`TaskFrame`]); the people, the entitlements and the annuity purchases keep
-//! their sections under the tiles until their own issues move them (#456–#458).
+//! opens its task screen in the hub's place ([`TaskFrame`]); the annuity purchases keep their section under the tiles
+//! until their own issue moves them (#456). A person's own details are changed on Households, and their retirement and
+//! life expectancy in a plan on Plans (#457).
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
-    AnnuityAmount, AnnuityItem, Birth, Boundary, Escalation, EventEdge, Growth, IncomeCharacter, PersonRow, StreamKind,
+    AnnuityAmount, AnnuityItem, Boundary, Escalation, EventEdge, Growth, IncomeCharacter, PersonRow, StreamKind,
     TimelineItem, Who,
 };
 use super::events_view::Anchors;
 use super::fields::{
-    Buffers, ChartNotes, Folded, Number, NumberInput, Questions, choice, choice_at, day_field, field_key, form,
-    month_field, number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question,
-    required_text_field, text_field, text_field_at, timeline_chart,
+    Buffers, ChartNotes, Number, NumberInput, Questions, choice, choice_at, field_key, form, month_field, number_field,
+    questions_fold, reading_notices, removal_question, text_field, timeline_chart,
 };
 use super::income::{
-    AnnuityDraft, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item, NewItem, PersonDraft, PurchaseOutcome,
-    StreamDraft, TaskField, character_words,
+    AnnuityDraft, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item, NewItem, PurchaseOutcome, StreamDraft,
+    TaskField, character_words,
 };
 use super::needs::AddForm;
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, tile_grid};
 use crate::flat::{self, flat};
-use crate::format::{date_text, money, month_text, rate};
+use crate::format::{money, rate};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::pass;
@@ -41,7 +41,7 @@ use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
-use retirecraft_ops::scenarios::{REMOVE_STREAM, SET_ANNUITY_PURCHASES};
+use retirecraft_ops::scenarios::REMOVE_STREAM;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -94,7 +94,6 @@ fn task_prefix(task: &IncomeTask) -> String {
 /// Which add form is open, or which collection a removal is from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding {
-    Person,
     Stream,
     Annuity,
 }
@@ -104,15 +103,13 @@ impl Adding {
     fn of_removal(op: &str) -> Adding {
         match op {
             REMOVE_STREAM => Adding::Stream,
-            SET_ANNUITY_PURCHASES => Adding::Annuity,
-            _ => Adding::Person,
+            _ => Adding::Annuity,
         }
     }
 
     /// The title of the question that asks before removing from this collection.
     fn removal_title(self) -> &'static str {
         match self {
-            Adding::Person => tr("Remove the person"),
             Adding::Stream => tr("Remove the income"),
             Adding::Annuity => tr("Remove the annuity purchase"),
         }
@@ -226,11 +223,8 @@ impl Rise {
 #[derive(Default)]
 struct Drawn {
     intents: Vec<IncomeIntent>,
-    add_person: Option<Id>,
     add_annuity: Option<Id>,
     remove_button: Option<Id>,
-    /// The list button of the person shown.
-    person_shown: Option<Id>,
     /// The first field of the add form drawn.
     first_field: Option<Id>,
     /// The screen's first control.
@@ -245,7 +239,6 @@ impl Drawn {
     /// The add button of `collection`, as this pass drew it.
     fn add_button(&self, collection: Adding) -> Option<Id> {
         match collection {
-            Adding::Person => self.add_person,
             // An income is added in its task, which its tile opens.
             Adding::Stream => self.tile,
             Adding::Annuity => self.add_annuity,
@@ -789,11 +782,7 @@ impl IncomeScreen {
         // for the real run, which makes the request (#212).
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
             Back::Remove(collection) => drawn.remove_button.or(drawn.add_button(collection)),
-            // The second person fills the household, so "Add a person" is gone: the focus goes to the person added.
-            Back::Add(collection) => drawn.add_button(collection).or(match collection {
-                Adding::Person => drawn.person_shown,
-                _ => None,
-            }),
+            Back::Add(collection) => drawn.add_button(collection),
             Back::Form => drawn.first_field,
             Back::Tile => drawn.tile,
         });
@@ -803,12 +792,11 @@ impl IncomeScreen {
         let mut opens_form = false;
         for intent in &drawn.intents {
             match intent {
-                IncomeIntent::OpenAddPerson => self.adding = Some(Adding::Person),
                 IncomeIntent::OpenAddAnnuity => self.adding = Some(Adding::Annuity),
                 IncomeIntent::Select(_) => self.held.clear(),
                 _ => {}
             }
-            opens_form |= matches!(intent, IncomeIntent::OpenAddPerson | IncomeIntent::OpenAddAnnuity);
+            opens_form |= matches!(intent, IncomeIntent::OpenAddAnnuity);
         }
         let task_before = self.model.income_task().map(task_prefix);
         let opens_task = drawn.intents.iter().any(|i| matches!(i, IncomeIntent::OpenIncomeTask));
@@ -824,7 +812,7 @@ impl IncomeScreen {
         // A removal answered from the task goes back to its remove button, or, once the income is gone and its task
         // with it, to the tile.
         if closes_dialog {
-            self.focus_back = Some(Back::Remove(removed_from.unwrap_or(Adding::Person)));
+            self.focus_back = Some(Back::Remove(removed_from.unwrap_or(Adding::Annuity)));
         }
         if opens_form && self.model.new_item().is_some() {
             self.focus_back = Some(Back::Form);
@@ -867,19 +855,16 @@ impl IncomeScreen {
         for warning in self.model.warnings() {
             crate::sentences::notice(warning).show(ui);
         }
-        // The hub: the timeline, then the tiles (docs/ui-style-guide.md §2). The sections under the tiles stay until
-        // their own issues move them (#456–#458).
+        // The hub: the timeline, then the tiles (docs/ui-style-guide.md §2). The section under the tiles stays until its
+        // own issue moves it (#456).
         out.first = self.timeline(ui);
         self.tiles(ui, out);
-        self.people_list(ui, out);
         self.annuity_list(ui, out);
         // An add form takes the place of the chosen item's details while it is open, so that no two fields on the
         // screen share a name (a new income's "Name" beside the shown one's).
         let adding = self.model.new_item().cloned();
-        match adding {
-            Some(NewItem::Person(draft)) => self.add_person(ui, &draft, out),
-            Some(NewItem::Annuity(draft)) => self.add_annuity(ui, &draft, out),
-            None => {}
+        if let Some(NewItem::Annuity(draft)) = adding {
+            self.add_annuity(ui, &draft, out);
         }
         if self.model.new_item().is_some() {
             if self.model.selected().is_some() {
@@ -887,8 +872,6 @@ impl IncomeScreen {
                     .shade(Shade::Muted)
                     .show(ui);
             }
-        } else if let Some(person) = self.model.selected_person().cloned() {
-            self.person_detail(ui, &person, out);
         } else if let Some((index, annuity)) = self.model.selected_annuity().map(|(i, a)| (i, a.clone())) {
             self.annuity_detail(ui, index, &annuity, out);
         }
@@ -1131,55 +1114,6 @@ impl IncomeScreen {
         }
     }
 
-    fn people_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        let model = &self.model;
-        outline::heading(ui, tr("People"));
-        for person in model.people() {
-            let born = birth_text(person);
-            let retires = match model.person_policy(&person.id) {
-                Some(policy) => trf(
-                    "retires {month}, life expectancy {age}",
-                    &[("month", &month_text(policy.retirement)), ("age", &policy.life_expectancy_age.to_string())],
-                ),
-                None => tr("no retirement set in this scenario").to_owned(),
-            };
-            let label = trf(
-                "{name}: born {born}, {retires}",
-                &[("name", &person.name), ("born", &born), ("retires", &retires)],
-            );
-            let item = Item::Person(person.id.clone());
-            let on = model.selected() == Some(&item);
-            let toggle = flat(ui, |ui| {
-                ToggleButton::new(label, Bind::given(on))
-                    .icon(flat::ROW_CLOSED)
-                    .on_icon(flat::ROW_OPEN)
-                    .description(tr("Shows this person's dates and their retirement in the scenario."))
-                    .show(ui)
-            });
-            out.first = out.first.or(Some(toggle.edit.response.id));
-            if on {
-                out.person_shown = Some(toggle.edit.response.id);
-            }
-            if toggle.clicks > 0 {
-                out.intents.push(IncomeIntent::Select(item));
-            }
-        }
-        if model.new_item().is_some() {
-            return;
-        }
-        if model.can_add_person() {
-            let add = flat::icon_button(tr("Add a person"), flat::ADD).show(ui);
-            out.add_person = Some(add.response.id);
-            if add.clicks > 0 {
-                out.intents.push(IncomeIntent::OpenAddPerson);
-            }
-        } else {
-            Text::new(tr("A household has one or two people, so no one else can be added."))
-                .shade(Shade::Muted)
-                .show(ui);
-        }
-    }
-
     fn annuity_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
         if model.scenario().is_none() {
@@ -1221,60 +1155,6 @@ impl IncomeScreen {
                 out.intents.push(IncomeIntent::OpenAddAnnuity);
             }
         }
-    }
-
-    fn add_person(&mut self, ui: &mut Ui, draft: &PersonDraft, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let fields = self.model.person_fields().clone();
-        let scenarios = self.model.has_scenarios();
-        let buffers = &mut self.buffers;
-        let prefix = field_key(NEW, 4);
-        let (intents, first) = form(ui, 3, tr("New person"), |ui| {
-            let mut intents = Vec::new();
-            let mut next = draft.clone();
-            let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name);
-            if let Some(name) = name {
-                next.name = name;
-            }
-            let born = draft.birth.map(|b| (b.year, b.month, b.day));
-            if let Some((year, month, day)) = day_field(ui, tr("Date of birth"), buffers, &field_key(&prefix, 2), born)
-            {
-                next.birth = Some(Birth { year, month, day });
-            }
-            if scenarios {
-                Text::new(tr("Each scenario is given this retirement and life expectancy; change them for one scenario once the person is added."))
-                    .shade(Shade::Muted)
-                    .show(ui);
-                if let Some(month) =
-                    month_field(ui, tr("Retirement month"), buffers, &field_key(&prefix, 3), draft.retirement)
-                {
-                    next.retirement = Some(month);
-                }
-                let key = field_key(&prefix, 4);
-                let age = draft.life_expectancy.map(f64::from);
-                let input = NumberInput::new(tr("Life expectancy"), &key, age, Number::Whole(Some(tr("years"))))
-                    .range(Some(1.0), Some(120.0))
-                    .help(tr("The age the plan assumes they live to."));
-                if let Some(age) = number_field(ui, buffers, input) {
-                    next.life_expectancy = age.map(|a| a.round().clamp(1.0, 120.0) as u8);
-                }
-            }
-            // The pack's facts about them, from its person fields (§11.3).
-            let pack = Value::Object(draft.pack.clone());
-            if let Value::Object(pack) = merged(&pack, {
-                let folded = Folded::plain(tr("Advanced: new person"));
-                pack_form_with(ui, &field_key(&prefix, 5), &fields, &pack, buffers, &currency, folded)
-            }) {
-                next.pack = pack;
-            }
-            if next != *draft {
-                intents.push(IncomeIntent::EditNew(NewItem::Person(next)));
-            }
-            form_buttons(ui, tr("Add the person"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
-            (intents, first)
-        });
-        out.intents.extend(intents);
-        out.first_field = first;
     }
 
     fn add_annuity(&mut self, ui: &mut Ui, draft: &AnnuityDraft, out: &mut Drawn) {
@@ -1376,79 +1256,6 @@ impl IncomeScreen {
         out.remove_button = Some(id);
         if clicked {
             out.intents.push(IncomeIntent::AskRemove(item));
-        }
-    }
-
-    fn person_detail(&mut self, ui: &mut Ui, person: &PersonRow, out: &mut Drawn) {
-        // Keyed apart from the other items' fields, so a person and a stream of the same id never share
-        // what is typed.
-        let prefix = format!("@{}", person.id);
-        let currency = self.model.currency().to_owned();
-        let fields = self.model.person_fields().clone();
-        let buffers = &mut self.buffers;
-        let changed = form(ui, 2, &person.name, |ui| {
-            let mut next = person.clone();
-            if let Some(name) = required_text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &person.name) {
-                next.name = name;
-            }
-            let born = Some((person.birth.year, person.birth.month, person.birth.day));
-            if let Some((year, month, day)) = day_field(ui, tr("Date of birth"), buffers, &field_key(&prefix, 2), born)
-            {
-                next.birth.year = year;
-                next.birth.month = month;
-                next.birth.day = day;
-            }
-            // The pack's facts about them, from its person fields (§11.3).
-            let edits = pack_form(ui, &field_key(&prefix, 5), &fields, &person.pack, buffers, &currency);
-            if !edits.is_empty() {
-                next.pack = merged(&next.pack, edits);
-            }
-            (next != *person).then_some(next)
-        });
-        if let Some(next) = changed {
-            out.intents.push(IncomeIntent::UpdatePerson(next));
-        }
-        let scenario = self.model.scenario_name();
-        let heading = trf("{name} in {scenario}", &[("name", &person.name), ("scenario", &scenario)]);
-        let Some(policy) = self.model.person_policy(&person.id) else {
-            Text::new(trf("No retirement month or life expectancy is set in {scenario}.", &[("scenario", &scenario)]))
-                .show(ui);
-            self.person_remove(ui, person, out);
-            return;
-        };
-        let buffers = &mut self.buffers;
-        let changed = form(ui, 3, &heading, |ui| {
-            let mut next = policy;
-            if let Some(month) =
-                month_field(ui, tr("Retirement month"), buffers, &field_key(&prefix, 3), Some(policy.retirement))
-            {
-                next.retirement = month;
-            }
-            let key = field_key(&prefix, 4);
-            let age = Some(f64::from(policy.life_expectancy_age));
-            let input = NumberInput::new(tr("Life expectancy"), &key, age, Number::Whole(Some(tr("years"))))
-                .range(Some(1.0), Some(120.0))
-                .help(tr("The age the plan assumes they live to."))
-                .required();
-            if let Some(Some(age)) = number_field(ui, buffers, input) {
-                next.life_expectancy_age = age.round().clamp(1.0, 120.0) as u8;
-            }
-            (next != policy).then_some(next)
-        });
-        if let Some(next) = changed {
-            out.intents.push(IncomeIntent::SetPersonPolicy(person.id.clone(), next));
-        }
-        self.person_remove(ui, person, out);
-    }
-
-    /// The remove button of the person shown, or why they can't be removed.
-    fn person_remove(&self, ui: &mut Ui, person: &PersonRow, out: &mut Drawn) {
-        if self.model.can_remove_person() {
-            Self::remove_button(ui, tr("Remove the person…"), Item::Person(person.id.clone()), out);
-        } else {
-            Text::new(tr("The household's only person can't be removed: a household has one or two people."))
-                .shade(Shade::Muted)
-                .show(ui);
         }
     }
 
@@ -1723,9 +1530,4 @@ fn amount_help(kind: StreamKind) -> &'static str {
         StreamKind::General => tr("In the money of the plan's start."),
         StreamKind::DefinedBenefit => tr("The first payment, in the money of the month it is paid."),
     }
-}
-
-/// A date of birth in the region's short form: day first in en-GB, month first in en-US.
-fn birth_text(person: &PersonRow) -> String {
-    date_text(person.birth.year, person.birth.month, person.birth.day)
 }

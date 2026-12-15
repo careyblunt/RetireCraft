@@ -21,6 +21,7 @@ use crate::screens::accounts_view::AccountsScreen;
 use crate::screens::cash_flow_view::CashFlowScreen;
 use crate::screens::figures_view::FiguresScreen;
 use crate::screens::home_debts_view::HomeDebtsScreen;
+use crate::screens::household_view::HouseholdScreen;
 use crate::screens::income_view::IncomeScreen;
 use crate::screens::needs;
 use crate::screens::scenarios_view::ScenariosScreen;
@@ -61,7 +62,7 @@ use craft::ui::primitives::{DocRun, IconSpec, paint_icon};
 use craft::ui::runtime::access::{Politeness, announce};
 use craft::ui::runtime::commands::{self, CommandSet as _, FireSource, Fired, NavCommand};
 use craft::ui::runtime::env::{Env, EnvValue, Label, WindowKey};
-use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
 use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
 use craft::ui::runtime::toast::{self, Toast, ToastAction, ToastEnd, ToastId};
 use craft::ui::shell::slots::STATUS;
@@ -87,6 +88,16 @@ const MANAGE: [(Manage, TrailingPart, IconId); 3] = [
     (Manage::Duplicate, TrailingPart::new(2), flat::COPY),
     (Manage::Delete, TrailingPart::new(3), flat::REMOVE),
 ];
+
+/// The open household's row action that opens the "Change the household" task (#457): first in the keyboard's walk,
+/// so drawn last from the end edge (CL-26), with its icon.
+const CHANGE: (TrailingPart, IconId) = (TrailingPart::new(4), IconId::new("adjustments"));
+
+/// The name of the open household's "Change the household" row action, with the household: "Change Smith household"
+/// (rule 21).
+pub fn change_label(household: &str) -> String {
+    trf("Change {household}", &[("household", household)])
+}
 
 /// The name of an action on a household's row, with the household it acts on: "Delete Smith household" (rule 21).
 pub fn manage_label(what: Manage, household: &str) -> String {
@@ -148,6 +159,8 @@ struct Drawn {
     warnings: Option<Id>,
     /// The What-if switch, which the focus goes back to when the banner's action ends the mode.
     what_if: Option<Id>,
+    /// The open household's "Change the household" action was pressed on Start (#457).
+    change: bool,
 }
 
 /// What the view keeps between passes: where each region is, and the controls the keyboard moves to.
@@ -213,6 +226,8 @@ pub struct Shell {
     settings: SettingsScreen,
     /// Start's Create form (§11.8).
     pub create: CreateScreen,
+    /// Start's "Change the household" task (#457).
+    household: HouseholdScreen,
     /// The samples Start's sample choice offers, each with where it opens from and its name, read once: the built-in
     /// sample first, then each sample of the registry of a pack the window offers (#164).
     samples: Vec<(Source, String)>,
@@ -243,6 +258,7 @@ impl Shell {
             figures: FiguresScreen::default(),
             settings: SettingsScreen::default(),
             create: CreateScreen::default(),
+            household: HouseholdScreen::default(),
             samples,
         }
     }
@@ -697,6 +713,12 @@ impl Shell {
                 let start = self.start(ui);
                 drawn.first = drawn.first.or(start.first);
                 drawn.intents.extend(start.intents);
+                // The task opens in Start's place, in the next pass (docs/ui-style-guide.md §4).
+                if start.change {
+                    let Shell { model, household, .. } = self;
+                    household.open(model);
+                    ui.ctx().request_repaint();
+                }
             }
             View::Overview => {
                 // "Show all warnings (n)" says the panel's count, which takes in the Uncertainty run too.
@@ -831,6 +853,13 @@ impl Shell {
             }
             return Drawn { first, ..Drawn::default() };
         }
+        // The "Change the household" task, while it is open, takes Start's place too; once it closes, the list takes the
+        // focus back, on the open household's row (docs/ui-style-guide.md §4).
+        if self.household.is_open() {
+            let Shell { model, household, .. } = self;
+            let first = household.show(ui, model);
+            return Drawn { first, ..Drawn::default() };
+        }
         let focus_create = self.create.take_focus_opener(ui);
         let what_if = self.model.what_if();
         let mut open_create = false;
@@ -838,6 +867,14 @@ impl Shell {
         let samples = self.samples.clone();
         let listed = self.model.start_rows();
         let open = self.model.household().map(str::to_owned);
+        // The open household with no row of its own, such as a sample, which is held in memory and never saved: its
+        // task's button sits under the list instead (#457).
+        let listed_open = listed.as_ref().is_ok_and(|rows| rows.iter().any(|r| r.open));
+        let unlisted = self.model.household_name().filter(|_| !listed_open).map(str::to_owned);
+        // The task closed: the focus goes back to what opened it, the open household's row or the button.
+        let closed = self.household.take_closed();
+        let focus_change = closed && unlisted.is_some();
+        self.keep.focus_list |= closed && unlisted.is_none();
         // In the what-if mode Start offers no Rename, Duplicate or Delete, and says why (§11.8, C4).
         let refusal = self.model.manage_refusal();
         let focus_list = std::mem::take(&mut self.keep.focus_list);
@@ -851,7 +888,10 @@ impl Shell {
             let (mut drawn, listed_rows) = Panel::new(tr("Open a household"))
                 .icon(HOUSEHOLDS_ICON)
                 .description(tr("Opens a household saved in the data folder."))
-                .show(ui, |ui| households(ui, &listed, open.as_deref(), refusal, focus_list))
+                .show(ui, |ui| {
+                    let unlisted = unlisted.as_deref().map(|name| (name, focus_change));
+                    households(ui, &listed, Open { id: open.as_deref(), unlisted }, refusal, focus_list)
+                })
                 .unwrap_or_default();
             // The two short panels, each at least `least` high where they sit side by side: the height of the taller
             // the last pass found, so their edges line up whatever the width and the size of the text (#424).
@@ -1041,6 +1081,13 @@ const SHORT_PANELS: &[ColumnWidth] = &[ColumnWidth::fill(1.0), ColumnWidth::fill
 /// The icon of Start's sample panel: a household to try, as a play mark.
 const SAMPLE_ICON: IconId = IconId::new("play");
 
+/// The household open now, as Start's Open panel shows it: its id, and, when it has no row in the list, its name and
+/// whether the button that opens its task takes the focus.
+struct Open<'a> {
+    id: Option<&'a str>,
+    unlisted: Option<(&'a str, bool)>,
+}
+
 /// The body of Start's Open panel: the households of the data folder as a list, one Tab stop whose arrows move along
 /// the rows, with the row actions while `refusal` is `None` and the reason they are not offered when it is not; then
 /// the line about what comes later. A click or Enter opens a row, through the same path as any open, so unsaved changes
@@ -1049,10 +1096,11 @@ const SAMPLE_ICON: IconId = IconId::new("play");
 fn households(
     ui: &mut Ui,
     listed: &Result<Vec<start::StartRow>, NotListed>,
-    open: Option<&str>,
+    open: Open<'_>,
     refusal: Option<&'static str>,
     focus_list: bool,
 ) -> (Drawn, bool) {
+    let Open { id: open, unlisted } = open;
     let mut drawn = Drawn::default();
     let mut listed_rows = false;
     match listed {
@@ -1090,6 +1138,13 @@ fn households(
                     }
                     // Each action is a stop of its own, reached from the row by the arrow that goes forward, and named
                     // with the household it acts on (rule 21).
+                    // The open household's people are changed in its task, also in what-if mode, where the edit is
+                    // held on the copy as any other is (#457).
+                    if row.open && row.opens() {
+                        let (part, face) = CHANGE;
+                        line =
+                            line.trailing_part(part, TrailingFace::Icon(IconSpec::svg(face)), change_label(&row.name));
+                    }
                     if refusal.is_none() {
                         for (what, part, face) in MANAGE {
                             let offered = if what == Manage::Delete { row.deletes() } else { row.renames() };
@@ -1117,6 +1172,9 @@ fn households(
                         };
                         drawn.intents.push(intent);
                     }
+                    CollectionEvent::Item(id, RowEvent::Trailing { part, .. }) if part == CHANGE.0 => {
+                        drawn.change |= rows.iter().any(|row| row.id == id && row.open);
+                    }
                     CollectionEvent::Item(id, RowEvent::Trailing { part, .. }) => {
                         if let Some((what, _, _)) = MANAGE.into_iter().find(|(_, p, _)| *p == part) {
                             drawn.intents.push(Intent::Manage(what, id));
@@ -1126,6 +1184,23 @@ fn households(
                 }
             }
         }
+    }
+    // The open household with no row here: its "Change the household" task opens from a button of its own (#457).
+    if let Some((name, focus)) = unlisted {
+        Text::new(trf(
+            "{household} is open. It is not saved in the data folder, so it has no row in the list.",
+            &[("household", name)],
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        let mut button = flat::icon_button(change_label(name), CHANGE.1)
+            .description(tr("Changes the people of the household: their names, dates of birth and facts."));
+        if focus {
+            button = button.request_focus(FocusRequest::Take);
+        }
+        let out = button.show(ui);
+        drawn.first = drawn.first.or(Some(out.response.id));
+        drawn.change |= out.clicks > 0;
     }
     // In the what-if mode Start offers no Rename, Duplicate or Delete, and says why (§11.8, C4).
     if let Some(refusal) = refusal {

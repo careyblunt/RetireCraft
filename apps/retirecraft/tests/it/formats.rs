@@ -15,14 +15,15 @@ use retirecraft_ui::i18n::set_region;
 use retirecraft_ui::shell::key_overrides;
 use retirecraft_ui::shell::results::Month;
 
-/// The names of everything the Income screen of the UK sample shows, written for the region `region`, once its
-/// people are listed, and the incomes its task offers with their descriptions.
+/// The names of everything the UK sample's "Change the household" task shows, with their descriptions, written for the
+/// region `region`: the people, each with their date of birth (#457); then the incomes the Income screen's task offers
+/// with their descriptions.
 fn income_names(region: &str) -> Vec<String> {
     let (store, report) = open(false);
     let launch = Launch {
         language: Some("en-GB".to_owned()),
         region: Some(region.to_owned()),
-        view: View::Income,
+        view: View::Start,
         sample: Some(UK_ENGLAND_COUPLE.to_owned()),
         ..Launch::default()
     };
@@ -30,26 +31,55 @@ fn income_names(region: &str) -> Vec<String> {
     let (root, host) = (app.root(), app.host());
     let mut fixture = Fixture::new(move |ui| app.ui(ui));
     fixture.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    // Each name written as "name: description", as a screen reader says a choice with its detail.
+    let described = |fixture: &Fixture| -> Vec<String> {
+        let tree = fixture.tree();
+        tree.update()
+            .nodes
+            .iter()
+            .filter_map(|(_, node)| {
+                let (label, description) = (node.label()?, node.description()?);
+                Some(format!("{label}: {description}"))
+            })
+            .collect()
+    };
+    // The open household's task, pressed through its AccessKit node, as a screen reader presses it.
     let mut shown = Vec::new();
     let listed = wait_until(RUN_TIMEOUT, || {
         fixture.idle(1);
         let tree = fixture.tree();
-        shown = tree.update().nodes.iter().filter_map(|(_, node)| node.label().map(str::to_owned)).collect();
+        let change = tree
+            .update()
+            .nodes
+            .iter()
+            .find_map(|(_, node)| node.label().filter(|label| label.starts_with("Change ")).map(str::to_owned));
+        if let Some(change) = change
+            && let Some(button) = fixture.by_label(&change)
+        {
+            fixture.access(AccessActionKind::Click, &button).idle(4);
+        }
+        shown = described(&fixture);
         shown.iter().any(|name| name.contains(": born "))
     });
-    assert!(listed, "the Income screen lists the people: {shown:?}");
+    assert!(listed, "the household's task lists the people: {shown:?}");
     // The incomes and their amounts are in the "Add or change an income" task, each choice named by its income with its
-    // yearly amount after it (#455): written here as "name: description".
-    // Pressed through its AccessKit node, as a screen reader presses it: the tile may be below the window's fold.
+    // yearly amount after it (#455). Income is reached from the rail, and the tile pressed, as a screen reader does.
+    if let Some(cancel) = fixture.by_label("Cancel") {
+        fixture.access(AccessActionKind::Click, &cancel).idle(4);
+    }
+    if let Some(income) = fixture.by_label("Income") {
+        fixture.access(AccessActionKind::Click, &income).idle(4);
+    }
+    let tiled = wait_until(RUN_TIMEOUT, || {
+        fixture.idle(1);
+        fixture.by_label("Add or change an income").is_some()
+    });
+    assert!(tiled, "the Income screen shows its tile");
     if let Some(tile) = fixture.by_label("Add or change an income") {
         fixture.access(AccessActionKind::Click, &tile).idle(4);
     }
     assert!(fixture.by_label("Add the income").is_some(), "the tile opens the income task");
-    let tree = fixture.tree();
-    shown.extend(tree.update().nodes.iter().filter_map(|(_, node)| {
-        let (label, description) = (node.label()?, node.description()?);
-        Some(format!("{label}: {description}"))
-    }));
+    shown.extend(described(&fixture));
     shown
 }
 
