@@ -18,7 +18,7 @@ use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
 use craft::behavior::{ColumnWidth, IconId};
-use craft::egui::{Context, Id, Key, Ui};
+use craft::egui::{Context, Event, Id, Key, Rect, Ui};
 use craft::ui::contract::{Gap, Lazy, LeastWidth, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::display::{Shade, Text};
@@ -26,7 +26,8 @@ use craft::ui::layout::CellAlign;
 use craft::ui::layout_components::{Grid, Row};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
-use craft::ui::runtime::keys::{Intent as KeyIntent, with_window_intents};
+use craft::ui::runtime::keys::{Intent as KeyIntent, escape_mods, with_window_intents};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 
 /// What a tile's status line says (§3). The planning journey reads a stage's state from these same states (#460).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,7 +139,8 @@ pub fn tile_grid(ui: &mut Ui, key: &str, tiles: &[TaskTile], focus: Option<usize
     let moved = kept.len() != heights.len() || kept.iter().zip(&heights).any(|(was, now)| (was - now).abs() > 0.5);
     if pass::real(ui.ctx()) && moved {
         ui.ctx().data_mut(|d| d.insert_temp(id, heights));
-        ui.ctx().request_repaint();
+        // The frame at the heights before is never shown (#465 review).
+        ui.ctx().request_discard("the task tiles' row heights changed");
     }
     drawn
 }
@@ -160,6 +162,8 @@ enum Leaving {
     Back,
     Cancel,
     Escape,
+    /// Another item was chosen in the task's first question.
+    Switch,
 }
 
 /// What a run of a task screen's frame was asked.
@@ -175,6 +179,8 @@ enum Asked {
 #[derive(Clone, Debug, Default)]
 pub struct FrameDrawn {
     asked: Option<Asked>,
+    /// Where the task screen fell in this run: what the focus is in when it is on one of the task's controls.
+    area: Option<Rect>,
     /// "Back to <hub>": the task screen's first control, where F6 puts the focus.
     pub first: Option<Id>,
 }
@@ -187,6 +193,22 @@ pub enum TaskEnd {
     Confirm,
     /// Cancel, Back or Escape, with nothing typed or the discard confirmed.
     Leave,
+    /// The discard was confirmed for another item asked for with [`TaskFrame::ask_switch`]: the screen chooses it.
+    Switch,
+    /// The draft was kept when another item was asked for: the screen keeps its choice and puts the focus back on it.
+    Stay,
+}
+
+/// Where the focus was as a task screen's last real pass ended, which Escape in this pass is read by: egui has cleared
+/// the focus by the time the app's code sees the key.
+#[derive(Clone, Copy, Debug, Default)]
+struct Held {
+    /// On the heading, the app's own widget, which takes no window intent.
+    heading: bool,
+    /// On another of the task's controls, such as a text field, which gives the focus up on Escape.
+    control: bool,
+    /// A list or menu was open: Escape is its own, to close it.
+    popup: bool,
 }
 
 /// The frame of a task screen and what it keeps between passes: whether its heading is to take the focus, the
@@ -201,8 +223,11 @@ pub struct TaskFrame {
     asked: u64,
     /// The control that takes the focus once the draft was kept.
     refocus: Option<Leaving>,
-    /// The heading held the focus as the last pass ended.
-    heading_held: bool,
+    /// Where the focus was as the last real pass ended.
+    held: Held,
+    /// Escape was pressed in this frame, as a run before the real one saw it: only a frame's first pass carries its
+    /// events, and a field that ends its typing on the key asks for another.
+    escape_seen: bool,
 }
 
 /// The id of a task screen's heading: one task screen shows at a time.
@@ -219,6 +244,15 @@ impl TaskFrame {
         self.refocus = None;
     }
 
+    /// Another item was chosen in the task's first question while something is typed for this one: the discard question
+    /// asks first, in a real run. [`TaskFrame::settle`] then says [`TaskEnd::Switch`] or [`TaskEnd::Stay`].
+    pub fn ask_switch(&mut self, ctx: &Context) {
+        if pass::real(ctx) && self.asking.is_none() {
+            self.asked += 1;
+            self.asking = Some((self.asked, Leaving::Switch));
+        }
+    }
+
     /// Whether the discard question is open: it takes Escape and Enter while it is.
     pub fn asking(&self) -> bool {
         self.asking.is_some()
@@ -229,6 +263,7 @@ impl TaskFrame {
     /// pressed goes to [`TaskFrame::settle`].
     pub fn show(&mut self, ui: &mut Ui, words: &TaskWords, body: impl FnOnce(&mut Ui)) -> FrameDrawn {
         let mut drawn = FrameDrawn::default();
+        let top = ui.cursor().top();
         // The top comes into view when the heading takes the focus: a task opened from a tile low on a scrolled hub is
         // read from its top. The heading's widget is the app's own, so craft-ui's scroll owner does not bring it into view
         // as it does a focused component (CL-27).
@@ -262,6 +297,8 @@ impl TaskFrame {
                 drawn.asked = Some(Asked::Leave(Leaving::Cancel));
             }
         });
+        let bottom = ui.min_rect().bottom().max(top);
+        drawn.area = Some(Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=bottom));
         if let Some((serial, _)) = self.asking {
             // The prompt keeps whether it is open under its place in the page: each question gets a place of its own,
             // so it opens afresh whatever became of the one before.
@@ -285,22 +322,29 @@ impl TaskFrame {
         drawn
     }
 
-    /// Takes Escape that no control took, in a real run, as a request to leave the task (§4): call it once a pass,
-    /// after the task screen is drawn, while no other question is open on it. egui clears the focus on Escape before the
-    /// app's code runs, so the frame does not ask where the focus was: the window's unused Cancel is the signal.
-    ///
-    /// The heading is the app's own widget, not a framework stop, so an Escape pressed while it held the focus is no
-    /// window intent: it is read from the keys of the pass, by where the focus was as the last pass ended.
+    /// Takes Escape, in a real run, as a request to leave the task (§4): call it once a pass, after the task screen is
+    /// drawn, while no other question is open on it. egui clears the focus on Escape before the app's code runs, so the
+    /// frame reads where the focus was as the last pass ended, as [`TaskFrame::settle`] kept it: on the heading, the
+    /// app's own widget, which takes no window intent, or on another of the task's controls, such as a text field that
+    /// gave the focus up on the key. An Escape that closed an open list or menu is the list's (#465 review). Otherwise
+    /// the window's unused Cancel is the signal.
     pub fn escape(&mut self, ctx: &Context, rtl: bool) -> bool {
+        // Escape pressed in the pass, whichever control took it: a field that had the focus may have taken its Cancel.
+        // The heading, the app's own widget, gets the key as an event.
+        let event = |e: &Event| matches!(e, Event::Key { key: Key::Escape, pressed: true, .. });
+        self.escape_seen |= escape_mods(ctx).is_some() || ctx.input(|i| i.raw.events.iter().any(event));
         if !pass::real(ctx) {
             return false;
         }
-        let held = std::mem::replace(&mut self.heading_held, ctx.memory(|m| m.has_focus(Id::unique(HEADING))));
+        let seen = std::mem::take(&mut self.escape_seen);
         if self.asking.is_some() {
             return false;
         }
         let window = with_window_intents(ctx, rtl, |intents| intents.take(KeyIntent::Cancel));
-        window || (held && ctx.input(|i| i.key_pressed(Key::Escape)))
+        let held = self.held;
+        // A list or menu open as the last pass ended takes its Escape to close.
+        let popup = held.popup || overlay::any_open(ctx, OpenFilter::Keys);
+        window || ((held.heading || held.control) && !popup && seen)
     }
 
     /// Acts on what the pass's last run of [`TaskFrame::show`] reported, and on Escape taken by [`TaskFrame::escape`]:
@@ -313,6 +357,16 @@ impl TaskFrame {
         }
         // The control asked for in this pass has been drawn with its request.
         self.refocus = None;
+        let focused = ctx.memory(|m| m.focused());
+        let heading = focused == Some(Id::unique(HEADING));
+        let inside = focused
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|r| drawn.area.is_some_and(|area| area.contains_rect(r.rect)));
+        self.held = Held {
+            heading,
+            control: inside && !heading,
+            popup: ctx.any_popup_open() || overlay::any_open(ctx, OpenFilter::Keys),
+        };
         let asked = drawn.asked.or(escaped.then_some(Asked::Leave(Leaving::Escape)));
         match asked? {
             Asked::Confirm => Some(TaskEnd::Confirm),
@@ -322,6 +376,10 @@ impl TaskFrame {
                 self.asking = Some((self.asked, how));
                 None
             }
+            Asked::Discard if matches!(self.asking, Some((_, Leaving::Switch))) => {
+                self.asking = None;
+                Some(TaskEnd::Switch)
+            }
             Asked::Leave(_) | Asked::Discard => {
                 self.asking = None;
                 pass::announce(ctx, || [tr("Nothing was changed.")]);
@@ -329,6 +387,8 @@ impl TaskFrame {
             }
             Asked::KeepEditing => {
                 match self.asking.take().map(|(_, how)| how) {
+                    // The screen's own choice takes the focus back.
+                    Some(Leaving::Switch) => return Some(TaskEnd::Stay),
                     // Escape came from no control: the heading takes the focus back, and is said.
                     Some(Leaving::Escape) | None => self.focus_heading = true,
                     Some(how) => self.refocus = Some(how),

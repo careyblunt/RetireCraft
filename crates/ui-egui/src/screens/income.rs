@@ -189,6 +189,16 @@ pub struct IncomeTask {
     start: StreamDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(TaskField, String)>,
+    /// The household and the plan it was opened in, which it belongs to (docs/ui-style-guide.md §4).
+    place: Place,
+}
+
+/// A household's id and the id of its plan shown, or of none.
+type Place = (String, Option<String>);
+
+/// The household and the plan `stamp` is of.
+fn place_of(stamp: Option<&Stamp>) -> Place {
+    stamp.map(|(household, _, scenario)| (household.clone(), scenario.clone())).unwrap_or_default()
 }
 
 impl IncomeTask {
@@ -361,6 +371,19 @@ impl IncomeModel {
         let scenario_of = |stamp: &Option<Stamp>| stamp.as_ref().and_then(|(_, _, s)| s.clone());
         if scenario_of(&now) != scenario_of(&self.stamp) {
             self.removal = None;
+        }
+        // A task belongs to the household and the plan it was opened in: once either is another, it closes, and what
+        // was typed for it is not saved into the other (#465 review).
+        if let Some(task) = &self.task
+            && task.place != place_of(now.as_ref())
+        {
+            let said = if task.changed() {
+                tr("The plan changed, so the task was closed, and what was typed was not saved.")
+            } else {
+                tr("The plan changed, so the task was closed.")
+            };
+            self.said.push(said.to_owned());
+            self.task = None;
         }
         self.stamp = now;
         self.revision += 1;
@@ -979,9 +1002,13 @@ impl IncomeModel {
                     Some(NewItem::Entitlement(EntitlementDraft { name: String::new(), owner, kind, pack, policy }));
                 self.problem = None;
             }
+            // A task with something typed is kept when it is asked for again, as another screen's link does: what was
+            // typed is not dropped (#465 review).
+            IncomeIntent::OpenIncomeTask if self.task.as_ref().is_some_and(IncomeTask::changed) => {}
             IncomeIntent::OpenIncomeTask => {
                 let draft = self.new_stream();
-                self.task = Some(IncomeTask { which: None, draft: draft.clone(), start: draft, problem: None });
+                let place = place_of(self.stamp.as_ref());
+                self.task = Some(IncomeTask { which: None, draft: draft.clone(), start: draft, problem: None, place });
                 self.problem = None;
             }
             IncomeIntent::ChooseIncome(which) => self.choose_income(which),
@@ -1147,7 +1174,8 @@ impl IncomeModel {
             None => Some(self.new_stream()),
         };
         let (Some(task), Some(draft)) = (self.task.as_mut(), draft) else { return };
-        *task = IncomeTask { which, draft: draft.clone(), start: draft, problem: None };
+        let place = task.place.clone();
+        *task = IncomeTask { which, draft: draft.clone(), start: draft, problem: None, place };
         self.problem = None;
     }
 
@@ -1164,6 +1192,15 @@ impl IncomeModel {
     /// it stays open with its draft, and says why.
     fn confirm_income(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.task.clone() else { return };
+        // A second guard: nothing typed in one plan is saved into another.
+        if task.place != place_of(stamp(shell).as_ref()) {
+            self.refuse_task(
+                TaskField::Whole,
+                tr("The plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
+                    .to_owned(),
+            );
+            return;
+        }
         if task.draft.name.trim().is_empty() {
             self.refuse_task(TaskField::Name, tr("Give the income a name.").to_owned());
             return;

@@ -4,7 +4,7 @@
 use crate::accounts::{
     Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell, window,
 };
-use crate::overview::{disclosure, expanded};
+use crate::overview::{disclosure, expanded, open_fold};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
@@ -26,6 +26,7 @@ use retirecraft_ui::screens::income::{
     SurvivorShare, TaskField,
 };
 use retirecraft_ui::screens::income_view::IncomeScreen;
+use retirecraft_ui::screens::needs::AddForm;
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
@@ -620,8 +621,114 @@ fn choosing_an_income_in_the_task_offers_its_changes_and_its_removal() {
         window.click(&radio).idle(4);
     }
     assert!(window.by_label("Save the changes").is_some(), "the confirm says what it does");
+    assert_eq!(field_value(&window, "Name"), first, "the fields show the income chosen");
     assert!(window.by_label("Remove the income…").is_some(), "and an income chosen can be removed");
     assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
+}
+
+/// The value of the field named `label`, as a screen reader hears it.
+fn field_value(window: &Fixture, label: &str) -> String {
+    let tree = window.tree();
+    window.by_label(label).and_then(|f| tree.value_of(f.node).map(str::to_owned)).unwrap_or_default()
+}
+
+/// Types `text` into the task's Name field, by keyboard, and commits it.
+fn type_name(window: &mut Fixture, text: &str) {
+    let reached = tab_to(window, "Name");
+    assert!(focused_name(window).starts_with("Name"), "Tab reaches Name: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).idle(2);
+}
+
+/// The id of a scenario of the open household other than the one shown.
+fn other_scenario(shell: &ShellModel) -> Option<String> {
+    let first = shell.scenario()?.to_owned();
+    let reading = retirecraft_ui::screens::common::read_household(shell).ok()?;
+    reading.household.scenarios.iter().map(|s| s.id.clone()).find(|s| *s != first)
+}
+
+#[test]
+fn a_task_closes_when_its_plan_changes_and_what_was_typed_is_saved_into_neither() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let stream = screen(&mut shell.borrow_mut().model).streams().first().map(|s| (*s).clone()).ok_or("an income")?;
+    choose_income(&mut window, &stream.name);
+    type_name(&mut window, "Renamed pay");
+    let other = other_scenario(&shell.borrow().model).ok_or("another scenario")?;
+    let said = said_after(&mut window, 4, |window| {
+        shell.borrow_mut().model.apply(Intent::SelectScenario(other.clone()));
+        window.idle(2);
+    });
+    assert!(window.by_label("Save the changes").is_none() && !task_open(&window), "the task closed");
+    let closed = said.iter().any(|s| s.contains("The plan changed, so the task was closed") && s.contains("not saved"));
+    assert!(closed, "and says so, and that what was typed was not saved: {said:?}");
+    assert!(focused_name(&window).starts_with(TILE), "the tile takes the focus: {}", focused_name(&window));
+    // Plans copied from one another keep their incomes' ids: the name typed is in neither.
+    let names: Vec<String> = screen(&mut shell.borrow_mut().model).streams().iter().map(|s| s.name.clone()).collect();
+    assert!(!names.iter().any(|n| n == "Renamed pay"), "nothing was saved into {other}: {names:?}");
+    assert!(!shell.borrow().model.unsaved(), "nothing was changed at all");
+    Ok(())
+}
+
+#[test]
+fn choosing_another_income_after_typing_asks_first_and_keep_editing_puts_the_choice_back() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let names: Vec<String> = screen(&mut shell.borrow_mut().model).streams().iter().map(|s| s.name.clone()).collect();
+    let (first, second) = (names.first().ok_or("an income")?.clone(), names.get(1).ok_or("a second")?.clone());
+    choose_income(&mut window, &first);
+    type_name(&mut window, "Renamed pay");
+    let radio = window.by_label(&second).ok_or("the second income's choice")?;
+    window.click(&radio).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "choosing another asks before what was typed is dropped");
+    if let Some(keep) = window.by_label("Keep editing") {
+        window.click(&keep).idle(4);
+    }
+    assert_eq!(field_value(&window, "Name"), "Renamed pay", "Keep editing keeps what was typed");
+    assert!(focused_name(&window).starts_with(&first), "and the choice made: {}", focused_name(&window));
+    let radio = window.by_label(&second).ok_or("the second income's choice")?;
+    window.click(&radio).idle(4);
+    if let Some(discard) = window.by_label("Discard") {
+        window.click(&discard).idle(4);
+    }
+    assert_eq!(field_value(&window, "Name"), second, "Discard moves to the income chosen");
+    assert!(!shell.borrow().model.unsaved(), "nothing was changed");
+    Ok(())
+}
+
+#[test]
+fn a_link_to_the_task_from_another_screen_keeps_one_with_something_typed() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    open_task(&mut window);
+    type_name(&mut window, "Rent");
+    shell.borrow_mut().model.ask_form(AddForm::Income);
+    window.idle(4);
+    assert_eq!(field_value(&window, "Name"), "Rent", "what was typed is kept");
+    assert_eq!(focused_name(&window), HEADING, "and the task's heading takes the focus");
+    // With nothing typed, the link opens it afresh.
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    if let Some(discard) = window.by_label("Discard") {
+        window.click(&discard).idle(4);
+    }
+    shell.borrow_mut().model.ask_form(AddForm::Income);
+    window.idle(4);
+    assert!(task_open(&window) && field_value(&window, "Name").is_empty(), "a new task opens empty");
+    Ok(())
+}
+
+#[test]
+fn escape_in_a_field_of_the_task_is_cancel_and_on_an_open_list_only_closes_the_list() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Income)?;
+    open_task(&mut window);
+    let reached = tab_to(&mut window, "Taxed as");
+    assert!(focused_name(&window).starts_with("Taxed as"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(3);
+    let listed = window.tree().with_role(Role::Node(AccessRole::ListBoxOption)).len();
+    assert!(listed > 0, "the list is open");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(task_open(&window) && window.by_label("Keep editing").is_none(), "Escape closed only the list");
+    type_name(&mut window, "Rent");
+    assert!(focused_name(&window).starts_with("Name"), "the focus is in the field: {}", focused_name(&window));
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "Escape in the field asks, as Cancel does");
+    Ok(())
 }
 
 #[test]
@@ -643,6 +750,40 @@ fn a_warning_about_the_timeline_is_shown_on_the_income_screen() {
     let texts = shown_text(&window);
     assert!(texts.iter().any(|t| t.contains("event_before_plan_start")), "the warning is shown: {texts:?}");
     assert!(texts.iter().any(|t| t.contains("about these dates")), "under a count: {texts:?}");
+}
+
+/// The fold under the timeline that holds its notes and warnings.
+const ABOUT: &str = "About this chart";
+
+#[test]
+fn the_timeline_s_warnings_are_counted_outside_its_fold_and_said_only_once_it_is_open() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Income)?;
+    // The England sample's investment account has no yields entered, which working out the dates warns of.
+    let code = "uk.gia_yield_not_entered";
+    let texts = shown_text(&window);
+    let count = texts.iter().find(|t| t.contains("warning about these dates")).cloned().unwrap_or_default();
+    assert!(count.starts_with('1') && count.contains(ABOUT), "a line outside the fold counts it: {texts:?}");
+    assert!(!texts.iter().any(|t| t.contains(code)), "the warning itself is folded away: {texts:?}");
+    assert_eq!(expanded(&window, ABOUT), Some(false), "the fold starts closed");
+    open_fold(&mut window, ABOUT);
+    let texts = shown_text(&window);
+    assert!(texts.iter().any(|t| t.contains(code)), "the open fold says the warning: {texts:?}");
+    Ok(())
+}
+
+#[test]
+fn the_hub_s_tile_is_in_view_without_scrolling_at_the_reference_window_size() -> Got<()> {
+    let (_dir, mut model) = uk_shell()?;
+    model.apply(Intent::Show(View::Income));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1920.0, 1080.0)).idle(4);
+    let tile = window.by_label(TILE).ok_or("the tile's button")?;
+    let bar = window.by_label("Status bar").ok_or("the status bar")?;
+    // Inside the window and above the status bar under the screen's scroll area: seen without scrolling.
+    assert!(tile.rect.top() >= 0.0 && tile.rect.bottom() <= bar.rect.top(), "tile {:?}, bar {:?}", tile.rect, bar.rect);
+    Ok(())
 }
 
 /// What the window shows in words: the text it paints and the names in its accessibility tree.
@@ -1450,7 +1591,8 @@ fn a_date_set_to_an_event_the_scenario_switches_off_is_named_and_said_but_not_of
     let name = name.ok_or("the income")?;
     let mut screen = IncomeScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    // What the projection says of it is shown with the timeline, on the hub.
+    // What the projection says of it is shown with the timeline, on the hub, in the chart's notes (the lead, 2026-12-15).
+    open_fold(&mut window, ABOUT);
     let texts = shown_text(&window);
     let said = |part: &str| texts.iter().any(|t| t.contains(part));
     assert!(said(&format!("{name}: no date within the plan")), "the income is said to have no date: {texts:?}");

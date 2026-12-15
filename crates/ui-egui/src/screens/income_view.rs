@@ -12,9 +12,9 @@ use super::data::{
 };
 use super::events_view::Anchors;
 use super::fields::{
-    Buffers, Folded, Number, NumberInput, Questions, choice, choice_at, day_field, field_key, form, month_field,
-    number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
-    text_field, text_field_at, timeline_chart,
+    Buffers, ChartNotes, Folded, Number, NumberInput, Questions, choice, choice_at, day_field, field_key, form,
+    month_field, number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question,
+    required_text_field, text_field, text_field_at, timeline_chart,
 };
 use super::income::{
     AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item, NewItem, PersonDraft,
@@ -38,7 +38,8 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::env::Env;
-use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
 use retirecraft_ops::edit::REMOVE_PERSON;
 use retirecraft_ops::scenarios::{REMOVE_STREAM, SET_ANNUITY_PURCHASES};
@@ -68,6 +69,12 @@ pub struct IncomeScreen {
     warning_context: crate::sentences::Context,
     /// The frame of the task screen open, if one is: its heading's focus and its question before a discard.
     frame: TaskFrame,
+    /// The item chosen in the task's first question while something was typed for the one before: it waits for the
+    /// discard question's answer.
+    switching: Option<Option<String>>,
+    /// The choice made in the task's first question takes the focus back: the discard was refused when another was
+    /// chosen.
+    focus_choice: bool,
 }
 
 /// The icon of the "Add or change an income" tile: the rail's Income icon.
@@ -714,7 +721,17 @@ fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
 impl IncomeScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        let task_was = self.model.income_task().map(task_prefix);
         self.model.refresh(shell);
+        // The plan or the household changed under an open task, which closed it: its tile takes the focus.
+        if let Some(was) = task_was
+            && self.model.income_task().is_none()
+        {
+            self.buffers.forget(&was);
+            self.held.retain(|key, _| !key.starts_with(&was));
+            self.switching = None;
+            self.focus_back = Some(Back::Tile);
+        }
         self.buffers.sync(self.model.revision());
         if self.seen != self.model.revision() {
             // The fields show the values in force again: nothing waits for a value.
@@ -744,6 +761,10 @@ impl IncomeScreen {
             drawn.intents.push(IncomeIntent::OpenIncomeTask);
         }
         self.first = drawn.first;
+        // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
+        if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
+            self.focus_choice = false;
+        }
         let rtl = Env::of(ui).view().direction().is_rtl();
         self.settle_task(&ctx, rtl, shell, &mut drawn);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
@@ -916,7 +937,7 @@ impl IncomeScreen {
         let names = self.model.names();
         let people = self.model.people().to_vec();
         let anchors = anchors_of(&self.model);
-        let IncomeScreen { model, buffers, held, frame, .. } = self;
+        let IncomeScreen { model, buffers, held, frame, focus_choice, .. } = self;
         let model: &IncomeModel = model;
         let mut intents = Vec::new();
         let mut remove = None;
@@ -931,7 +952,7 @@ impl IncomeScreen {
             if let Some((TaskField::Whole, why)) = &task.problem {
                 Notice::new(Tone::Warn, why.clone()).show(ui);
             }
-            if let Some(which) = which_income(ui, model, task) {
+            if let Some(which) = which_income(ui, model, task, *focus_choice) {
                 intents.push(IncomeIntent::ChooseIncome(which));
             }
             if let Some(id) = &task.which {
@@ -984,12 +1005,31 @@ impl IncomeScreen {
             _ => None,
         });
         let typed = edited.unwrap_or_else(|| task.changed());
+        // Another item chosen while something is typed for this one asks first (docs/ui-style-guide.md §4).
+        let chosen = drawn.intents.iter().position(|i| matches!(i, IncomeIntent::ChooseIncome(_)));
+        if typed
+            && let Some(at) = chosen
+            && let IncomeIntent::ChooseIncome(which) = drawn.intents.remove(at)
+        {
+            self.switching = Some(which);
+            self.frame.ask_switch(ctx);
+        }
         // Escape belongs to a question open over the task, or to the warnings panel while it is open.
         let others = self.model.removal().is_some() || shell.panel();
         let escaped = !others && self.frame.escape(ctx, rtl);
         match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
             Some(TaskEnd::Confirm) => drawn.intents.push(IncomeIntent::ConfirmIncome),
             Some(TaskEnd::Leave) => drawn.intents.push(IncomeIntent::CloseIncomeTask),
+            Some(TaskEnd::Switch) => {
+                if let Some(which) = self.switching.take() {
+                    drawn.intents.push(IncomeIntent::ChooseIncome(which));
+                }
+            }
+            // The choice is put back: it was never changed, and it takes the focus again.
+            Some(TaskEnd::Stay) => {
+                self.switching = None;
+                self.focus_choice = true;
+            }
             None => {}
         }
     }
@@ -1012,6 +1052,8 @@ impl IncomeScreen {
                 forget(self, was);
                 self.focus_back = Some(Back::Tile);
             }
+            // Asked for again with something typed: the task is kept as it was, what was typed with it.
+            (Some(was), Some(task)) if opened && *was == task_prefix(task) && task.changed() => {}
             // Opened, or another income chosen: the fields show the draft, not what was typed for the one before.
             (was, Some(task)) if was.as_deref() != Some(task_prefix(task).as_str()) || opened => {
                 if let Some(was) = was {
@@ -1053,8 +1095,11 @@ impl IncomeScreen {
                     timeline.warnings.iter().map(|w| warning_text(w, &self.warning_context)).collect();
                 let rows = self.model.timeline_rows();
                 let model = &self.model;
-                // The warnings, the undated items and what the chart leaves out are the chart's own: in its panel.
-                timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers, |ui| {
+                let said: Vec<String> = warnings.iter().map(|w| w.line()).collect();
+                // The warnings, the undated items and what the chart leaves out are the chart's own: in its panel, in
+                // the fold under it, so the tiles are seen without scrolling (ui-style-guide §2).
+                let notes = ChartNotes::Folded { warnings: &said };
+                timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers, notes, |ui| {
                     if !warnings.is_empty() {
                         let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
                         outline::inner_heading(
@@ -1759,19 +1804,24 @@ fn annuity_amount(
 /// The task's first question (docs/ui-style-guide.md §4): which of the current plan's incomes it changes, each by its
 /// name with its yearly amount, or a new one. One Tab stop, whose arrows move between the choices. The income chosen,
 /// when the choice changed.
-fn which_income(ui: &mut Ui, model: &IncomeModel, task: &IncomeTask) -> Option<Option<String>> {
+fn which_income(ui: &mut Ui, model: &IncomeModel, task: &IncomeTask, focus: bool) -> Option<Option<String>> {
     let label = trf("Which income in {scenario}", &[("scenario", &model.scenario_name())]);
     let currency = model.currency().to_owned();
     let mut which = task.which.clone();
+    // The choice made takes the focus when asked to.
+    let take = |radio: Radio<Option<String>>, chosen: bool| {
+        if focus && chosen { radio.request_focus(FocusRequest::Take) } else { radio }
+    };
     let shown = super::fields::labelled(&label, None, None).show(ui, |ui, _| {
         RadioGroup::new(label.clone(), Bind::bound(&mut which)).show(ui, |ui, _| {
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                 for stream in model.streams() {
                     let amount =
                         trf("{amount} a year", &[("amount", &money(&currency, stream.annual_amount, Style::NoMinor))]);
-                    Radio::new(Some(stream.id.clone())).label(stream.name.clone()).detail(amount).show(ui);
+                    let radio = Radio::new(Some(stream.id.clone())).label(stream.name.clone()).detail(amount);
+                    take(radio, task.which.as_ref() == Some(&stream.id)).show(ui);
                 }
-                Radio::new(None::<String>).label(tr("A new one")).show(ui);
+                take(Radio::new(None::<String>).label(tr("A new one")), task.which.is_none()).show(ui);
             });
         })
     });

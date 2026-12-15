@@ -128,6 +128,8 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.task.heading",
     "retirecraft.task.top",
     "retirecraft.task.discard",
+    // Why the tile grid discards a frame: for egui's debugging, never shown (#465 review).
+    "the task tiles' row heights changed",
     // The Create form (#391): the paths of its inputs, as `create_household`'s issues name them, the names in its
     // arguments, and the codes of the issues it says in a sentence.
     ".pack.",
