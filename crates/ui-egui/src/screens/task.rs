@@ -463,6 +463,31 @@ impl TaskPlace {
         };
         Some(said)
     }
+
+    /// Why confirming a task opened here is refused, now that the shell is at `now`, naming what changed as
+    /// [`TaskPlace::closes`] does: a second guard, should the task still be open. `None` while it still belongs here.
+    pub fn refuses(&self, now: &TaskPlace) -> Option<&'static str> {
+        let why = if self.household != now.household {
+            tr(
+                "The household changed since this task was opened, so nothing was saved. Close the task and open it again.",
+            )
+        } else if self.plan != now.plan {
+            tr("The plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
+        } else if self.what_if != now.what_if {
+            if now.what_if {
+                tr(
+                    "What-if was switched on since this task was opened, so nothing was saved. Close the task and open it again.",
+                )
+            } else {
+                tr(
+                    "What-if was switched off since this task was opened, so nothing was saved. Close the task and open it again.",
+                )
+            }
+        } else {
+            return None;
+        };
+        Some(why)
+    }
 }
 
 /// One choice of a task's first question ([`which_item`]): an existing item, by its key, its name and a short detail,

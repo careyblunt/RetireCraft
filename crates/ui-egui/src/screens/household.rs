@@ -360,13 +360,9 @@ impl HouseholdModel {
     /// refusal it stays open with its draft, and says why.
     fn confirm(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.task.clone() else { return };
-        // A second guard: nothing typed in one household or plan is saved into another.
-        if task.place != TaskPlace::of(shell) {
-            self.refuse_task(
-                PersonField::Whole,
-                tr("The household or the plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
-                    .to_owned(),
-            );
+        // A second guard: nothing typed in one household, plan or mode is saved into another.
+        if let Some(why) = task.place.refuses(&TaskPlace::of(shell)) {
+            self.refuse_task(PersonField::Whole, why.to_owned());
             return;
         }
         if task.draft.name.trim().is_empty() {

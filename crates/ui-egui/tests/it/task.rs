@@ -10,7 +10,8 @@ use craft::ui::contract::{Role, Show as _};
 use craft::ui::display::Text;
 use craft::ui::testing::Fixture;
 use retirecraft_ui::screens::fields::{Buffers, ChartKind, ChartNotes, SeriesChart, series_chart_with};
-use retirecraft_ui::screens::task::{TaskTile, TileStatus, WhichItem, tile_grid, which_item};
+use retirecraft_ui::screens::task::{TaskPlace, TaskTile, TileStatus, WhichItem, tile_grid, which_item};
+use retirecraft_ui::shell::Intent;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -116,6 +117,17 @@ fn the_first_question_offers_each_item_then_a_new_one_and_says_the_choice_made()
     for name in ["Salary", "Pension", "A new one"] {
         assert!(window.by_label(name).is_some(), "{name} is a choice");
     }
+    let tree = window.tree();
+    let words: Vec<String> = tree
+        .keys()
+        .into_iter()
+        .flat_map(|k| [tree.name_of(k), tree.description_of(k)])
+        .flatten()
+        .map(str::to_owned)
+        .collect();
+    for detail in ["Thirty a year", "Ten a year"] {
+        assert!(words.iter().any(|w| w.contains(detail)), "each item's detail is said: {detail} in {words:?}");
+    }
     assert!(asked.borrow().picked.is_empty(), "nothing is chosen by drawing it");
     let pension = window.by_label("Pension");
     assert!(pension.is_some());
@@ -137,6 +149,19 @@ fn the_first_question_offers_each_item_then_a_new_one_and_says_the_choice_made()
     window.idle(4);
     assert!(window.by_label("A new one").is_none(), "a new one is offered only when asked");
     assert!(window.by_label("Salary").is_some() && window.by_label("Pension").is_some());
+}
+
+#[test]
+fn the_first_question_says_nothing_when_the_choice_made_is_chosen_again() {
+    let asked = Rc::new(RefCell::new(Asked { chosen: Some(2), new_one: true, ..Asked::default() }));
+    let mut window = question(&asked);
+    let pension = window.by_label("Pension");
+    assert!(pension.is_some(), "the choice made is offered");
+    if let Some(pension) = pension {
+        window.click(&pension).idle(4);
+    }
+    assert!(asked.borrow().picked.is_empty(), "choosing it again is no change: {:?}", asked.borrow().picked);
+    assert_eq!(asked.borrow().chosen, Some(2));
 }
 
 #[test]
@@ -206,4 +231,19 @@ fn a_series_chart_s_notes_fold_into_about_this_chart_with_their_count_outside() 
     assert!(!paints(&window, NOTE) && !paints(&window, KEY_LINE), "the notes and the key line are folded away");
     open_fold(&mut window, about);
     assert!(paints(&window, NOTE) && paints(&window, KEY_LINE), "the open fold holds them");
+}
+
+#[test]
+fn a_task_s_binding_names_what_changed_when_closing_and_when_refusing() -> crate::accounts::Got<()> {
+    let (_dir, mut shell) = crate::accounts::uk_shell()?;
+    let opened = TaskPlace::of(&shell);
+    assert_eq!(opened.closes(&TaskPlace::of(&shell), true), None, "nothing changed: the task stays");
+    assert_eq!(opened.refuses(&TaskPlace::of(&shell)), None);
+    shell.apply(Intent::SetWhatIf(true));
+    let now = TaskPlace::of(&shell);
+    let closes = opened.closes(&now, false).unwrap_or_default();
+    assert!(closes.starts_with("What-if was switched on"), "{closes}");
+    let refuses = opened.refuses(&now).unwrap_or_default();
+    assert!(refuses.starts_with("What-if was switched on") && refuses.contains("nothing was saved"), "{refuses}");
+    Ok(())
 }
