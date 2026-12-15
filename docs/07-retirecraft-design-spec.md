@@ -1270,7 +1270,7 @@ The rail (§11.1) holds them in its groups: Your details (Income; Accounts and H
 | **Events** | The event editor: the household's shared events and the scenario's own, each with its dates, anchors and effects, and forms to add an event or an effect. The Timeline opens an event here. |
 | **Home and debts** | Each property's value over time and each debt's schedule, with its payments, interest and cleared date. Forms to record a value or a balance. Net worth as accounts plus property minus debts. |
 | **Accounts** | Balances by role and owner over time. Each account's observations, with a form to record a new balance and its date. Contributions per scenario. |
-| **Income** | People, entitlements (state pensions, DB), streams, with a timeline of when each starts and stops. Annuity purchases: the event editor, with the pot before and after and the income bought, on the same timeline. |
+| **Income** | A hub (§11.9): the timeline of when each income starts and stops, then two task tiles, "Add or change an income" and "Add or change an annuity purchase" (the pot before and after and the income bought), each opening its task screen, where the owner is chosen (#453). A person's own details are changed on Households, and their retirement and life expectancy per plan on Plans (#457); entitlements (state pensions, DB) are entered on Assets and debts (#458, #461). Until #455–#459 land, the present sections stay. |
 | **Withdrawals** | Drawdown policy editor (phases and targets) and a chart of which accounts are drawn each year. Conversions: the policy editor, the yearly amount converted and the extra tax, and lifetime totals. Shown only when the pack has conversion pairs. |
 | **Spending** | Expenses grouped as essential or discretionary. The guardrail editor, with a chart of the spending cuts applied over the years (deterministic, and how often across Monte Carlo paths). The sustainable spending figure with its band, beside the plan's current spending. |
 | **Tax year inspector** | For one year: income by character and person, each tax line, bands used and remaining, marginal rate, the next threshold. |
@@ -1404,6 +1404,7 @@ Every M3 screen follows these conventions, and a screen brief cites them by numb
 #### C12. What a screen brief cites
 Each M3 screen issue cites:
 - C1–C11;
+- the UI style guide, `docs/ui-style-guide.md` (§11.9), and for a redesigned screen its §7 done-means;
 - the §11.2 row(s);
 - the ops it uses and the issues it waits on;
 - the done-means:
@@ -1495,6 +1496,13 @@ Testers and users need to make their own household, keep it, and come back to it
 - add its accounts, income and spending;
 - see a projection;
 - save, close, reopen, rename, duplicate and delete it.
+
+
+### 11.9 Screen pattern: hubs and tasks (#453, #454)
+
+A screen is redesigned as a **hub**: its output first (Income's timeline), then a grid of **task tiles**, one for each operation, each with an icon, a title, one sentence, a status line ("Nothing yet", "N items" or "Needs attention: …") and one button. The button opens the **task screen**, which takes the hub's place in the same menu entry: its heading, "Back to <hub>", for an add-or-change task first the choice of an existing item or a new one, then every field the task needs (the owner included), and a confirm button named for the action. Confirming runs the registered command (AGENTS rule 14), returns to the hub, says what changed and gives the focus back to the tile's button; a refusal keeps the task open with each problem beside its field; Cancel, Back and Escape discard, asking first only if something was typed. A hub holds no inline forms and no lists to pick from first. The rules, the words a screen uses and the done-means of a redesign are in the **UI style guide, `docs/ui-style-guide.md`**, which every screen brief cites (C12). The pattern is UI only: the CLI and MCP keep their commands.
+
+Each hub reserves a slot at its top for the planning journey's stage strip and may end with a Next pointer; both stay empty until the journey is built (#460, M5).
 
 ---
 

@@ -1,0 +1,126 @@
+# RetireCraft UI style guide
+
+How RetireCraft screens are laid out, so each screen follows the same pattern. [docs/07](07-retirecraft-design-spec.md) §11 is the source of truth for what each screen holds; this guide says how a screen holds it. §11.9 of docs/07 cites it, and a screen brief cites it (docs/07 §11.7 C12).
+
+The rules apply to every screen as it is redesigned. Income is the first (#453). A screen not yet redesigned keeps its present layout until its own issue.
+
+A change to a rule here is made in a pull request that says why, and that updates every screen already following the rule, or opens an issue for each.
+
+Sizes, gaps and padding come from craft-theme tokens and the app's shared helpers (docs/07 §11.7 C7). This guide never gives a number. For the scale itself, read storytold/craft-anything `docs/design-system.md` as guidance; RetireCraft doesn't use its crates.
+
+## 1. Words
+
+Every screen, heading, tile and task uses the same names for the same things.
+
+| Word | Means | Not |
+|---|---|---|
+| **household** | The people, their accounts, income, spending and events, saved as one file. | "file", "case" |
+| **person** | One of the household's one or two adults. | "member", "client" |
+| **plan** | One set of choices about the household's future: retirement dates, assumptions, income and spending decisions. The code and ops call it a scenario. A household has one or more. | "scenario" (in the window), "projection" |
+| **first plan** | The plan Create makes with the household (§11.8). | |
+| **what-if** | A change tried on a plan without saving it (the What-if switch), or a further plan made to compare. | "sandbox", "simulation" |
+| **stage** | One step of the planning cycle: set up, your details, check, your plan, try what-ifs, review each year (#460). | "phase", "level" |
+| **hub** | A screen made of its output and the task tiles under it (§2). | "dashboard" |
+| **task** | One operation the user does, such as adding or changing an income, on its own task screen (§4). | "wizard", "dialog" |
+
+The menu's group names ("Your details", "Check", "Your plan") are the names of stages 2, 3 and 4.
+
+## 2. The hub
+
+A hub screen is, from top to bottom:
+
+1. **The stage strip slot.** One line saying which stage the user is at and what's next (#460, M5). Until #460 fills it, the slot draws nothing and takes no space.
+2. **Notices.** The screen's reading notices and warnings, as today.
+3. **The output.** What the screen exists to show, such as Income's timeline. It comes first, so the result of a task is seen as soon as the task closes.
+4. **The tile grid.** One tile per task the screen offers (§3).
+5. **The Next pointer,** optional. One line at the foot naming the next stage's screen, as a link (#460 fills it). It's drawn the same on every hub.
+
+Nothing else goes on a hub:
+- no inline add forms;
+- no lists of items to pick before acting. The output shows the items, and each tile's status counts them;
+- no explanations longer than a line. Those go in field help, or in a fold (§5).
+
+## 3. Task tiles
+
+A tile is a small panel for one task. It holds:
+
+- **An icon** on the accent tile: `Panel::icon`, from the project's icon set.
+- **A title** that says the task, verb first: "Add or change an income", "Add or change an annuity purchase".
+- **One sentence** saying what the task does, through `Panel::description`.
+- **A status line** in one of three states:
+  - "Nothing yet": the collection is empty;
+  - "N items", in the collection's own word: "3 incomes", "1 annuity purchase";
+  - "Needs attention: …" with the reason in a few words, when something the task covers stops a run or raises a warning. It never relies on colour alone: the words say it.
+- **One button** that opens the task, named as the title is. It's the tile's only control.
+
+The planning journey (#460) reads its stage status from these same states, so "done" has one definition.
+
+**The grid:**
+- Tiles sit in a row, wrapping to the window's width. Every tile in a row is as high as the tallest: measure with `Panel::show_measured`, then set `Panel::least_height`, as Start does (#424). That stays until craft-libs gives a grid with equal heights (CL-29).
+- Tiles in the grid are in reading order, and Tab follows it.
+- A screen offers a tile only when its task can be done. When a task can't be done at all, such as a pack with no kinds of a thing, the tile is left out, and the screen says why only if the user would otherwise look for it.
+
+## 4. Task screens
+
+A tile's button opens its task screen, which takes the place of the hub inside the same menu entry. The menu keeps the hub's entry selected; a task screen is never a menu entry of its own.
+
+A task screen is, from top to bottom:
+
+1. **The heading,** naming the hub and the task: "Income: add or change an income".
+2. **"Back to <hub>".** It does what Cancel does.
+3. **For an "add or change" task, the first question is which item.** Each existing item by its name, then "A new one". Choosing an existing item fills the fields with its values. Remove, for an existing item, is here too, with the shared removal question.
+4. **The fields.** Every choice the task needs is a field here, including whose it is (the owner) and which plan it's in. The hub never asks for a choice up front.
+5. **The confirm button,** named for what it does: "Add the income", "Save the changes". Then **Cancel**.
+
+**Confirming:**
+- Confirming runs the same registered command the CLI and MCP use (AGENTS.md rule 14). The task screen changes nothing before that.
+- On success the task closes, the hub shows the result in its output, and the live region says what changed: "Added the income Salary." The focus goes back to the button that opened the task.
+- On a refusal the task stays open, with each problem beside its field, in words, and nothing typed is lost (docs/07 §11.7 C5).
+
+**Leaving without confirming:**
+- Cancel, Back and Escape discard the draft.
+- They ask first only if something was typed, using the shared question. With nothing typed, they close at once.
+- The focus goes back to the tile's button.
+
+**Focus:**
+- Opening a task puts the focus on its heading and says it, as Create's steps do (CL-27). Tab then goes to the first question.
+- There is no keyboard trap. Tab order follows the page.
+
+## 5. How much text
+
+The lead's rule (#428, #451): a screen says only what the user needs to answer it.
+
+- **Field help** is one short line under its field.
+- **Explanations** go in a fold: where a default comes from, how a figure was worked out, what a technical choice means.
+- **Advanced questions** go in an "Advanced: …" fold. It's closed by default, and opens itself when it holds a value other than where a new item starts, or a problem (docs/07 §11.3).
+- **A fold that holds explanations** as well as questions takes a plain title, such as Create's "Assumptions" (§11.8).
+- **Never hide a blocker** (AGENTS.md rule 15). When something in a closed fold stops a run, one short line outside the fold says so and points into it.
+
+## 6. Every screen
+
+- **Keyboard and screen reader** (AGENTS.md rule 21, docs/07 §11.5):
+  - every control is reached by Tab;
+  - each control and drawn surface has a role and a translated name that starts with its visible label;
+  - a change away from the focus is said in the live region.
+- **Colour** is never the only signal.
+- **The CLI and MCP don't change** when a screen is redesigned. A layout is UI only; every task runs a command that already exists. A task that needs a new command is a contract change (R22) and gets its own issue.
+- **Screenshot mode** (docs/07 §11.6) can open each task screen, as `RETIRECRAFT_FORM` opens a form, so each task has a picture.
+
+## 7. Redesigning a screen
+
+A brief for a screen's redesign cites this guide, and its done-means include:
+
+- the hub layout (§2): the output, then the tiles, and nothing else;
+- one tile per task (§3), each with its three-state status line;
+- each task on its own task screen (§4), with confirm, refusal, Cancel, Back, Escape and focus covered by tests that each fail under a mutation;
+- no test weakened (AGENTS.md rule 31): a test of an inline form moves to its task screen, and isn't deleted;
+- light and dark screenshots of the hub and of each task, read with the accessibility tree.
+
+## 8. Decisions
+
+| Date | Decision | By |
+|---|---|---|
+| 2026-12-15 | Screens become a hub of task tiles, each opening a task screen; choices made up front move into the task (#453). | Lead |
+| 2026-12-15 | Income has two tiles, incomes and annuity purchases. A person's own details move to Households, and their plan dates to Plans (#457). Entitlements move to Assets and debts (#458, then #461). | Lead |
+| 2026-12-15 | The words of §1, the stage strip slot, the three tile states and the Next pointer, for the planning journey (#460). | Lead |
+| 2026-12-15 | The hub lists no items; a task screen is not a menu entry. | Orchestrator, accepted by the lead |
