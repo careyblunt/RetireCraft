@@ -258,6 +258,16 @@ pub enum Figure {
     NotEntered,
 }
 
+/// What the plan's assumptions not entered keep from running, as the Create form's last step says outside its fold
+/// (#451, AGENTS rule 15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unentered {
+    /// No projection can run: inflation is not entered, or a couple's survivor share has no published figure (#431).
+    Plan,
+    /// Some of it can't run: a return, a spread or the correlation is not entered.
+    Parts,
+}
+
 /// Where a plan's assumptions stand, as a form shows them beside their fields: the Create form's draft, or a plan's
 /// saved assumptions on Plans (#433). The shared assumption fields and their summary line read them through this, so
 /// the two say the same things in the same words.
@@ -555,6 +565,19 @@ impl CreateForm {
             let start = if self.default_of(a).is_some() { Figure::Cited } else { Figure::NotEntered };
             self.figure(a) != start
         })
+    }
+
+    /// What the assumptions not entered keep from running, if anything (§11.8): the plan as a whole, or parts of it.
+    pub fn unentered(&self) -> Option<Unentered> {
+        let couple = self.draft.people.len() == 2;
+        let survivor = couple && self.default_of(Assumption::SurvivorExpenseFactor).is_none();
+        if survivor || self.figure(Assumption::Inflation) == Figure::NotEntered {
+            Some(Unentered::Plan)
+        } else if asked().any(|a| self.figure(a) == Figure::NotEntered) {
+            Some(Unentered::Parts)
+        } else {
+            None
+        }
     }
 
     /// The life expectancy age of the person at `index` that will be sent: typed, else the default.

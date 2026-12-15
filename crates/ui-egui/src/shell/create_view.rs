@@ -7,7 +7,7 @@
 //! beside its input, and nothing typed is lost.
 
 use super::model::ShellModel;
-use super::model::create::{CreateForm, CreateIntent, Relationship, Step};
+use super::model::create::{CreateForm, CreateIntent, Relationship, Step, Unentered};
 use super::screens::HOUSEHOLDS_ICON;
 use crate::flat;
 use crate::format::month_text;
@@ -304,7 +304,7 @@ fn panel_of(step: Step) -> (IconId, &'static str, &'static str) {
         Step::Plan => (
             PLAN_ICON,
             tr("Plan details"),
-            tr("The plan's name, when each person retires, and the figures it assumes."),
+            tr("The plan's name, and each person's retirement month and life expectancy."),
         ),
     }
 }
@@ -504,8 +504,9 @@ fn dependants(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut
     }
 }
 
-/// The first plan: its name, each person's retirement and life expectancy, what a couple's survivor share starts at,
-/// the pack's decisions, and the assumptions.
+/// The first plan: its name, each person's retirement and life expectancy, the pack's required decisions, a line when
+/// an assumption not entered keeps the plan from running, and the assumptions' fold (#451). What explains an
+/// assumption, a person's default life expectancy and a couple's survivor share among them, is in the fold.
 fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn) {
     let d = form.draft();
     let (name, id) = text_field_at(ui, tr("Plan name"), buffers, &key("scenario.name"), &d.plan_name);
@@ -521,7 +522,6 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
         if let Some(month) = month_field(ui, &label, buffers, &key(&path), person.retirement) {
             drawn.intents.push(CreateIntent::SetRetirement(i, month));
         }
-        Text::new(tr("No month is suggested: the plan uses the month typed here.")).shade(Shade::Muted).show(ui);
         let help = life_help(form, i);
         let label = trf("Life expectancy, {person}", &[("person", &name)]);
         let path = key(&format!("scenario.people[{i}].life_expectancy_age"));
@@ -533,6 +533,91 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
             let age = age.map(|a| a.round().clamp(1.0, 120.0) as u8);
             drawn.intents.push(CreateIntent::SetLifeExpectancy(i, age));
         }
+    }
+    let Ok(described) = form.described() else { return };
+    // Create asks no advanced field (§11.3, #428), and leaves an optional one to later (#432).
+    let fields = create_fields(&described.scenario_fields);
+    if !fields.fields.is_empty() {
+        outline::subheading_at(ui, tr("The country's rules for this plan"), INNER_LEVEL);
+        let values = Value::Object(d.scenario_pack.clone());
+        let prefix = key("scenario.pack");
+        // A field that names a person offers the people by the names typed, each standing for the id it will be given.
+        let (ids, _) = form.ids();
+        buffers.offer_people(ids.into_iter().zip(d.people.iter().map(|p| p.name.clone())));
+        for (name, value) in pack_form_labelled(ui, &prefix, &fields, &values, buffers, &d.currency, &|l| l) {
+            drawn.intents.push(CreateIntent::SetScenarioPack(name, value));
+        }
+    }
+    // A blocker is never hidden in the fold (rule 15): one line says so, outside it.
+    let blocker = match form.unentered() {
+        Some(Unentered::Plan) => Some(tr(
+            "Some assumptions aren't entered yet, so the plan can't be projected until they are: see Assumptions.",
+        )),
+        Some(Unentered::Parts) => Some(tr(
+            "Some assumptions aren't entered yet, so parts of the plan can't be projected until they are: see Assumptions.",
+        )),
+        None => None,
+    };
+    if let Some(blocker) = blocker {
+        Text::new(blocker).show(ui);
+    }
+    // The fold holds what explains the plan's assumptions, then the line that names the figures and the twelve figures
+    // themselves (#429 rows 21 to 25, #432, #451).
+    let field = |a: Assumption| key(&format!("scenario.assumptions.{}", a.path()));
+    let lead = |ui: &mut Ui| explained(ui, form);
+    let fold = Fold {
+        key: &format!("{}/#", key("assumptions")),
+        field: &field,
+        arithmetic: described.defaults.deterministic_rate.as_deref() == Some("Arithmetic"),
+        valued: form.assumptions_changed(),
+        title: tr("Assumptions"),
+        lead: Some(&lead),
+    };
+    for (assumption, value) in assumptions(ui, form, &fold, buffers) {
+        drawn.intents.push(CreateIntent::SetFigure(assumption, value));
+    }
+}
+
+/// What the life expectancy field of the person at `i` says under it: where its default comes from, in short, or why
+/// there is none. The working is said in the assumptions' fold ([`explained`]).
+fn life_help(form: &CreateForm, i: usize) -> String {
+    let typed = form.draft().people.get(i).and_then(|p| p.life_expectancy);
+    match (form.life_default(i), typed) {
+        (None, None) => tr("Type the date of birth on the People step to see the default, or type an age.").to_owned(),
+        (Some(None), _) => tr("There is no default for this age: type the age the plan assumes.").to_owned(),
+        (Some(Some(_)), None) => tr("Worked out from published figures; see Assumptions for how.").to_owned(),
+        (Some(Some(d)), Some(_)) => {
+            trf("Your own figure. The default is {age}; empty the field to use it.", &[("age", &d.age.to_string())])
+        }
+        (None, Some(_)) => tr("Your own figure.").to_owned(),
+    }
+}
+
+/// What Create's assumptions' fold says before the figures (#451): how each person's default life expectancy is worked
+/// out, with its source, and what a couple's spending after the first death starts at (#431).
+fn explained(ui: &mut Ui, form: &CreateForm) {
+    let d = form.draft();
+    for i in 0..d.people.len() {
+        let person = who(form, i);
+        let text = match form.life_default(i) {
+            Some(Some(life)) => trf(
+                "Life expectancy for {person}: the default, {age}, is worked out by the app from {source} for this year of birth. The source gives no single figure for everyone, so the working is the app's own. Type another age to use your own.",
+                &[
+                    ("person", &person),
+                    ("age", &life.age.to_string()),
+                    ("source", &source_line(&life.source.title, &life.source.id, life.source.figures_year)),
+                ],
+            ),
+            Some(None) => trf(
+                "Life expectancy for {person}: the published figures give no default for this age.",
+                &[("person", &person)],
+            ),
+            None => trf(
+                "Life expectancy for {person}: a default is worked out once the date of birth is typed.",
+                &[("person", &person)],
+            ),
+        };
+        Text::new(text).shade(Shade::Muted).show(ui);
     }
     // The form asks no survivor share (#431): it says what a couple's plan starts at, and where it is changed.
     if d.people.len() == 2 {
@@ -550,54 +635,6 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
             .to_owned(),
         };
         Text::new(text).shade(Shade::Muted).show(ui);
-    }
-    let Ok(described) = form.described() else { return };
-    // Create asks no advanced field (§11.3, #428), and leaves an optional one to later (#432).
-    let fields = create_fields(&described.scenario_fields);
-    if !fields.fields.is_empty() {
-        outline::subheading_at(ui, tr("The country's rules for this plan"), INNER_LEVEL);
-        let values = Value::Object(d.scenario_pack.clone());
-        let prefix = key("scenario.pack");
-        // A field that names a person offers the people by the names typed, each standing for the id it will be given.
-        let (ids, _) = form.ids();
-        buffers.offer_people(ids.into_iter().zip(d.people.iter().map(|p| p.name.clone())));
-        for (name, value) in pack_form_labelled(ui, &prefix, &fields, &values, buffers, &d.currency, &|l| l) {
-            drawn.intents.push(CreateIntent::SetScenarioPack(name, value));
-        }
-    }
-    outline::subheading_at(ui, tr("Assumptions"), INNER_LEVEL);
-    // One line says what the plan assumes; the twelve figures fold away (#429 rows 21 to 25, #432).
-    let field = |a: Assumption| key(&format!("scenario.assumptions.{}", a.path()));
-    let fold = Fold {
-        key: &format!("{}/#", key("assumptions")),
-        field: &field,
-        arithmetic: described.defaults.deterministic_rate.as_deref() == Some("Arithmetic"),
-        valued: form.assumptions_changed(),
-    };
-    for (assumption, value) in assumptions(ui, form, &fold, buffers) {
-        drawn.intents.push(CreateIntent::SetFigure(assumption, value));
-    }
-}
-
-/// What the life expectancy field of the person at `i` says under it: where its default comes from, or why there is
-/// none.
-fn life_help(form: &CreateForm, i: usize) -> String {
-    let typed = form.draft().people.get(i).and_then(|p| p.life_expectancy);
-    match (form.life_default(i), typed) {
-        (None, None) => {
-            tr("Type the date of birth on the People step to see the default, or type the age the plan assumes.")
-                .to_owned()
-        }
-        (Some(None), _) => tr("There is no default for this age: type the age the plan assumes.").to_owned(),
-        (Some(Some(d)), None) => trf(
-            "The default for this year of birth, worked out by the app from {source}. The source gives no single figure for everyone, so the working is the app's own. Type another age to use your own.",
-            &[("source", &source_line(&d.source.title, &d.source.id, d.source.figures_year))],
-        ),
-        (Some(Some(d)), Some(_)) => trf(
-            "Your own figure. The default for this year of birth is {age}; empty the field to use it.",
-            &[("age", &d.age.to_string())],
-        ),
-        (None, Some(_)) => tr("Your own figure.").to_owned(),
     }
 }
 

@@ -1,8 +1,8 @@
 //! A plan's twelve assumptions as a form shows them (docs/07 §11.8, #432, #433): the one line that names the published
 //! figures in use with their sources, the user's own figures and those not entered with what that keeps from running
-//! ([`super::assumptions::summary`]), then each figure's field, with where its value came from, in a fold headed
-//! "Advanced: assumptions". The Create form's last step and the Plans screen draw them from here, each over its own
-//! [`Figures`]. It draws and returns what was committed; it changes nothing itself.
+//! ([`super::assumptions::summary`]), then each figure's field, with where its value came from, in a fold the screen
+//! titles. The Create form's last step and the Plans screen draw them from here, each over its own [`Figures`]. It
+//! draws and returns what was committed; it changes nothing itself.
 
 use super::assumptions::{blocks, figure_label, shown, source_line, summary};
 use super::fields::{Buffers, Number, NumberInput, Questions, number_field, questions_fold};
@@ -24,20 +24,31 @@ pub(crate) struct Fold<'a> {
     /// The figures hold a value the fold must not hide, before anything is typed: on Create, one other than where it
     /// started; on Plans, one of the user's own.
     pub(crate) valued: bool,
+    /// The fold's title: "Assumptions" on Create, "Advanced: assumptions" on Plans.
+    pub(crate) title: &'a str,
+    /// What the screen says first inside the fold, before the summary line, which then goes into the fold with it
+    /// (Create, #451). `None` keeps the summary line above the fold (Plans).
+    pub(crate) lead: Option<&'a dyn Fn(&mut Ui)>,
 }
 
-/// The summary line, then the twelve figures in the fold "Advanced: assumptions", closed by default and opening on its
-/// own when a figure holds a value of the user's own or a problem (§11.3). Each figure committed, with its new value
-/// (`None` to leave it not entered).
+/// The summary line, then the twelve figures in the fold `fold` titles, closed by default and opening on its own when a
+/// figure holds a value of the user's own or a problem (§11.3). With a lead, the fold holds the lead and the summary
+/// line too. Each figure committed, with its new value (`None` to leave it not entered).
 pub(crate) fn assumptions(
     ui: &mut Ui,
     figures: &dyn Figures,
     fold: &Fold<'_>,
     buffers: &mut Buffers,
 ) -> Vec<(Assumption, Option<f64>)> {
-    Text::new(summary(figures)).shade(Shade::Muted).show(ui);
+    if fold.lead.is_none() {
+        Text::new(summary(figures)).shade(Shade::Muted).show(ui);
+    }
     let mut edits = Vec::new();
     let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+        if let Some(lead) = fold.lead {
+            lead(ui);
+            Text::new(summary(figures)).shade(Shade::Muted).show(ui);
+        }
         Text::new(tr(
             "A figure filled in here is a published figure, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
         ))
@@ -61,7 +72,7 @@ pub(crate) fn assumptions(
     };
     let questions =
         Questions { valued: fold.valued, alerts: asked().map(|a| (fold.field)(a)).collect(), body: &mut body };
-    questions_fold(ui, fold.key, tr("Advanced: assumptions"), questions, buffers);
+    questions_fold(ui, fold.key, fold.title, questions, buffers);
     edits
 }
 
