@@ -3,8 +3,8 @@
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
-    AnnuityAmount, AnnuityItem, Birth, Boundary, EntitlementItem, Escalation, EventEdge, Growth, IncomeCharacter,
-    PersonRow, StreamItem, StreamKind, TimelineItem, Who,
+    AnnuityAmount, AnnuityItem, Birth, Boundary, Escalation, EventEdge, Growth, IncomeCharacter, PersonRow, StreamItem,
+    StreamKind, TimelineItem, Who,
 };
 use super::events_view::Anchors;
 use super::fields::{
@@ -13,8 +13,8 @@ use super::fields::{
     text_field_at, timeline_chart,
 };
 use super::income::{
-    AnnuityDraft, EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PersonDraft,
-    PurchaseOutcome, StreamDraft, character_words,
+    AnnuityDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PersonDraft, PurchaseOutcome, StreamDraft,
+    character_words,
 };
 use super::needs::AddForm;
 use crate::flat::{self, flat};
@@ -33,7 +33,6 @@ use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use retirecraft_money::Style;
-use retirecraft_ops::edit::REMOVE_PERSON;
 use retirecraft_ops::scenarios::{REMOVE_STREAM, SET_ANNUITY_PURCHASES};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -65,7 +64,6 @@ pub struct IncomeScreen {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding {
     Person,
-    Entitlement,
     Stream,
     Annuity,
 }
@@ -74,10 +72,9 @@ impl Adding {
     /// The collection the removal `op` removes from.
     fn of_removal(op: &str) -> Adding {
         match op {
-            REMOVE_PERSON => Adding::Person,
             REMOVE_STREAM => Adding::Stream,
             SET_ANNUITY_PURCHASES => Adding::Annuity,
-            _ => Adding::Entitlement,
+            _ => Adding::Person,
         }
     }
 
@@ -85,7 +82,6 @@ impl Adding {
     fn removal_title(self) -> &'static str {
         match self {
             Adding::Person => tr("Remove the person"),
-            Adding::Entitlement => tr("Remove the entitlement"),
             Adding::Stream => tr("Remove the income"),
             Adding::Annuity => tr("Remove the annuity purchase"),
         }
@@ -198,7 +194,6 @@ impl Rise {
 struct Drawn {
     intents: Vec<IncomeIntent>,
     add_person: Option<Id>,
-    add_entitlement: Option<Id>,
     add_stream: Option<Id>,
     add_annuity: Option<Id>,
     remove_button: Option<Id>,
@@ -215,7 +210,6 @@ impl Drawn {
     fn add_button(&self, collection: Adding) -> Option<Id> {
         match collection {
             Adding::Person => self.add_person,
-            Adding::Entitlement => self.add_entitlement,
             Adding::Stream => self.add_stream,
             Adding::Annuity => self.add_annuity,
         }
@@ -668,8 +662,8 @@ fn pension_entries(model: &IncomeModel, current: Option<&str>) -> Vec<Entry<Opti
     entries
 }
 
-/// `pack` with a pack form's `edits` made: an emptied field taken out.
-fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
+/// `pack` with a pack form's `edits` made: an emptied field taken out. The Entitlements section shares it.
+pub(super) fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
     let mut map = pack.as_object().cloned().unwrap_or_default();
     for (name, value) in edits {
         if value.is_null() {
@@ -679,6 +673,28 @@ fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
         }
     }
     Value::Object(map)
+}
+
+/// The buttons that close an add form: add it, which pushes `on_add`, or cancel, which pushes `on_cancel`. The
+/// Entitlements section shares them.
+pub(super) fn form_buttons<I: Clone>(ui: &mut Ui, add: &str, intents: &mut Vec<I>, (on_add, on_cancel): (I, I)) {
+    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+        if flat::icon_button(add.to_owned(), flat::CONFIRM).show(ui).clicks > 0 {
+            intents.push(on_add.clone());
+        }
+        if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
+            intents.push(on_cancel.clone());
+        }
+    });
+}
+
+/// The remove button of an item shown, labelled `label`, which asks first: its id, and whether it was pressed. The
+/// Entitlements section shares it.
+pub(super) fn ask_remove_button(ui: &mut Ui, label: &str) -> (Id, bool) {
+    let remove = flat::icon_button(label.to_owned(), flat::REMOVE)
+        .description(tr("Shows what removing it would change, and asks before anything is removed."))
+        .show(ui);
+    (remove.response.id, remove.clicks > 0)
 }
 
 impl IncomeScreen {
@@ -734,7 +750,6 @@ impl IncomeScreen {
         for intent in &drawn.intents {
             match intent {
                 IncomeIntent::OpenAddPerson => self.adding = Some(Adding::Person),
-                IncomeIntent::OpenAddEntitlement => self.adding = Some(Adding::Entitlement),
                 IncomeIntent::OpenAddStream => self.adding = Some(Adding::Stream),
                 IncomeIntent::OpenAddAnnuity => self.adding = Some(Adding::Annuity),
                 IncomeIntent::Select(_) => self.held.clear(),
@@ -742,10 +757,7 @@ impl IncomeScreen {
             }
             opens_form |= matches!(
                 intent,
-                IncomeIntent::OpenAddPerson
-                    | IncomeIntent::OpenAddEntitlement
-                    | IncomeIntent::OpenAddStream
-                    | IncomeIntent::OpenAddAnnuity
+                IncomeIntent::OpenAddPerson | IncomeIntent::OpenAddStream | IncomeIntent::OpenAddAnnuity
             );
         }
         let closes_dialog =
@@ -756,7 +768,7 @@ impl IncomeScreen {
             self.model.apply(shell, intent);
         }
         if closes_dialog {
-            self.focus_back = Some(Back::Remove(removed_from.unwrap_or(Adding::Entitlement)));
+            self.focus_back = Some(Back::Remove(removed_from.unwrap_or(Adding::Person)));
         }
         if opens_form && self.model.new_item().is_some() {
             self.focus_back = Some(Back::Form);
@@ -795,7 +807,6 @@ impl IncomeScreen {
         }
         out.first = self.timeline(ui);
         self.people_list(ui, out);
-        self.entitlement_list(ui, out);
         self.stream_list(ui, out);
         self.annuity_list(ui, out);
         // An add form takes the place of the chosen item's details while it is open, so that no two fields on the
@@ -803,7 +814,6 @@ impl IncomeScreen {
         let adding = self.model.new_item().cloned();
         match adding {
             Some(NewItem::Person(draft)) => self.add_person(ui, &draft, out),
-            Some(NewItem::Entitlement(draft)) => self.add_entitlement(ui, &draft, out),
             Some(NewItem::Stream(draft)) => self.add_stream(ui, &draft, out),
             Some(NewItem::Annuity(draft)) => self.add_annuity(ui, &draft, out),
             None => {}
@@ -816,8 +826,6 @@ impl IncomeScreen {
             }
         } else if let Some(person) = self.model.selected_person().cloned() {
             self.person_detail(ui, &person, out);
-        } else if let Some(entitlement) = self.model.selected_entitlement().cloned() {
-            self.entitlement_detail(ui, &entitlement, out);
         } else if let Some(stream) = self.model.selected_stream().cloned() {
             self.stream_detail(ui, &stream, out);
         } else if let Some((index, annuity)) = self.model.selected_annuity().map(|(i, a)| (i, a.clone())) {
@@ -926,45 +934,6 @@ impl IncomeScreen {
         }
     }
 
-    fn entitlement_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        let model = &self.model;
-        outline::heading(ui, tr("Entitlements"));
-        if model.entitlements().is_empty() {
-            Text::new(tr("No entitlements yet.")).shade(Shade::Muted).show(ui);
-        }
-        for entitlement in model.entitlements() {
-            let label = trf(
-                "{name}: {kind}, paid to {owner}",
-                &[
-                    ("name", &entitlement.name),
-                    ("kind", &model.kind_name(&entitlement.kind)),
-                    ("owner", &model.person_name(&entitlement.owner)),
-                ],
-            );
-            let item = Item::Entitlement(entitlement.id.clone());
-            let on = model.selected() == Some(&item);
-            if flat(ui, |ui| {
-                ToggleButton::new(label, Bind::given(on))
-                    .icon(flat::ROW_CLOSED)
-                    .on_icon(flat::ROW_OPEN)
-                    .description(tr("Shows this entitlement's facts and the scenario's decisions about it."))
-                    .show(ui)
-            })
-            .clicks
-                > 0
-            {
-                out.intents.push(IncomeIntent::Select(item));
-            }
-        }
-        if model.new_item().is_none() && !model.kinds().is_empty() {
-            let add = flat::icon_button(tr("Add an entitlement"), flat::ADD).show(ui);
-            out.add_entitlement = Some(add.response.id);
-            if add.clicks > 0 {
-                out.intents.push(IncomeIntent::OpenAddEntitlement);
-            }
-        }
-    }
-
     fn stream_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
         let model = &self.model;
         let currency = model.currency().to_owned();
@@ -1057,18 +1026,6 @@ impl IncomeScreen {
         }
     }
 
-    /// The buttons that close an add form: add it, or cancel.
-    fn form_buttons(ui: &mut Ui, add: &str, intents: &mut Vec<IncomeIntent>) {
-        Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-            if flat::icon_button(add.to_owned(), flat::CONFIRM).show(ui).clicks > 0 {
-                intents.push(IncomeIntent::Add);
-            }
-            if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
-                intents.push(IncomeIntent::CloseAdd);
-            }
-        });
-    }
-
     fn add_person(&mut self, ui: &mut Ui, draft: &PersonDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let fields = self.model.person_fields().clone();
@@ -1116,65 +1073,7 @@ impl IncomeScreen {
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Person(next)));
             }
-            Self::form_buttons(ui, tr("Add the person"), &mut intents);
-            (intents, first)
-        });
-        out.intents.extend(intents);
-        out.first_field = first;
-    }
-
-    fn add_entitlement(&mut self, ui: &mut Ui, draft: &EntitlementDraft, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let (model, buffers) = (&self.model, &mut self.buffers);
-        let prefix = field_key(NEW, 1);
-        let (intents, first) = form(ui, 3, tr("New entitlement"), |ui| {
-            let mut intents = Vec::new();
-            let mut next = draft.clone();
-            let (name, first) = text_field_at(ui, tr("Name"), buffers, &field_key(&prefix, 1), &draft.name);
-            if let Some(name) = name {
-                next.name = name;
-            }
-            let people: Vec<Entry<String>> =
-                model.people().iter().map(|p| Entry::new(p.id.clone(), p.name.clone())).collect();
-            if let Some(owner) = choice(ui, tr("Paid to"), draft.owner.clone(), &people) {
-                next.owner = owner;
-            }
-            let kinds: Vec<Entry<String>> =
-                model.kinds().iter().map(|k| Entry::new(k.id.clone(), model.kind_name(&k.id))).collect();
-            if let Some(kind) = choice(ui, tr("Kind"), draft.kind.clone(), &kinds) {
-                next.kind = kind;
-            }
-            let fields = model.kind(&draft.kind).map(|k| k.fields.clone()).unwrap_or_default();
-            let pack = Value::Object(draft.pack.clone());
-            let key = field_key(&format!("{prefix}/{}", draft.kind), 2);
-            let folded = Folded::plain(tr("Advanced: new entitlement"));
-            for (name, value) in pack_form_with(ui, &key, &fields, &pack, buffers, &currency, folded) {
-                if value.is_null() {
-                    next.pack.remove(&name);
-                } else {
-                    next.pack.insert(name, value);
-                }
-            }
-            // The kind's decisions, given to every scenario. A required choice starts unmade: the add waits for it.
-            let decisions = model.kind(&draft.kind).map(|k| k.policy_fields.clone()).unwrap_or_default();
-            if model.has_scenarios() && !decisions.fields.is_empty() {
-                let policy = Value::Object(draft.policy.clone());
-                let key = field_key(&format!("{prefix}/{}", draft.kind), 3);
-                let edits = form(ui, 4, tr("Decisions in every scenario"), |ui| {
-                    Text::new(tr("Each scenario is given these; change them for one scenario once it is added."))
-                        .shade(Shade::Muted)
-                        .show(ui);
-                    let folded = Folded::plain(tr("Advanced: decisions in every scenario"));
-                    pack_form_with(ui, &key, &decisions, &policy, buffers, &currency, folded)
-                });
-                if let Value::Object(policy) = merged(&policy, edits) {
-                    next.policy = policy;
-                }
-            }
-            if next != *draft {
-                intents.push(IncomeIntent::EditNew(NewItem::Entitlement(next)));
-            }
-            Self::form_buttons(ui, tr("Add the entitlement"), &mut intents);
+            form_buttons(ui, tr("Add the person"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
             (intents, first)
         });
         out.intents.extend(intents);
@@ -1249,7 +1148,7 @@ impl IncomeScreen {
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Stream(next)));
             }
-            Self::form_buttons(ui, tr("Add the income"), &mut intents);
+            form_buttons(ui, tr("Add the income"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
             (intents, first)
         });
         out.intents.extend(intents);
@@ -1342,7 +1241,7 @@ impl IncomeScreen {
             if next != *draft {
                 intents.push(IncomeIntent::EditNew(NewItem::Annuity(next)));
             }
-            Self::form_buttons(ui, tr("Add the annuity purchase"), &mut intents);
+            form_buttons(ui, tr("Add the annuity purchase"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
             (intents, first)
         });
         out.intents.extend(intents);
@@ -1351,17 +1250,15 @@ impl IncomeScreen {
 
     /// The remove button of the item shown, which asks first.
     fn remove_button(ui: &mut Ui, label: &str, item: Item, out: &mut Drawn) {
-        let remove = flat::icon_button(label.to_owned(), flat::REMOVE)
-            .description(tr("Shows what removing it would change, and asks before anything is removed."))
-            .show(ui);
-        out.remove_button = Some(remove.response.id);
-        if remove.clicks > 0 {
+        let (id, clicked) = ask_remove_button(ui, label);
+        out.remove_button = Some(id);
+        if clicked {
             out.intents.push(IncomeIntent::AskRemove(item));
         }
     }
 
     fn person_detail(&mut self, ui: &mut Ui, person: &PersonRow, out: &mut Drawn) {
-        // Keyed apart from the other items' fields, so a person, an entitlement and a stream of the same id never share
+        // Keyed apart from the other items' fields, so a person and a stream of the same id never share
         // what is typed.
         let prefix = format!("@{}", person.id);
         let currency = self.model.currency().to_owned();
@@ -1431,85 +1328,6 @@ impl IncomeScreen {
                 .shade(Shade::Muted)
                 .show(ui);
         }
-    }
-
-    fn entitlement_detail(&mut self, ui: &mut Ui, entitlement: &EntitlementItem, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let prefix = format!("%{}", entitlement.id);
-        let spec = self.model.kind(&entitlement.kind).cloned();
-        let buffers = &mut self.buffers;
-        let changed = form(ui, 2, &entitlement.name, |ui| {
-            let mut next = entitlement.clone();
-            if let Some(name) = required_text_field(ui, tr("Name"), buffers, &field_key(&prefix, 1), &entitlement.name)
-            {
-                next.name = name;
-            }
-            if let Some(spec) = &spec {
-                let folded = Folded::plain(tr("Advanced: about this entitlement"));
-                let edits = pack_form_with(
-                    ui,
-                    &field_key(&prefix, 2),
-                    &spec.fields,
-                    &entitlement.pack,
-                    buffers,
-                    &currency,
-                    folded,
-                );
-                if !edits.is_empty() {
-                    next.pack = merged(&next.pack, edits);
-                }
-            }
-            (next != *entitlement).then_some(next)
-        });
-        if let Some(next) = changed {
-            out.intents.push(IncomeIntent::UpdateEntitlement(next));
-        }
-        Text::new(trf(
-            "Paid to {owner}. Kind: {kind}.",
-            &[
-                ("owner", &self.model.person_name(&entitlement.owner)),
-                ("kind", &self.model.kind_name(&entitlement.kind)),
-            ],
-        ))
-        .show(ui);
-        Text::new(tr("To change who is paid or the kind, remove the entitlement and add it again."))
-            .shade(Shade::Muted)
-            .show(ui);
-        if spec.is_none() {
-            Notice::new(
-                Tone::Warn,
-                tr("The pack has no such entitlement kind, so its facts can't be shown.").to_owned(),
-            )
-            .show(ui);
-        }
-        if let Some(spec) = spec.filter(|s| !s.policy_fields.fields.is_empty())
-            && self.model.scenario().is_some()
-        {
-            let heading =
-                trf("{name} in {scenario}", &[("name", &entitlement.name), ("scenario", &self.model.scenario_name())]);
-            let policy = self.model.entitlement_policy(&entitlement.id);
-            // The decisions are the scenario's, so their fold is kept by it: one closed in a scenario is not carried
-            // to another.
-            let scenario = self.model.scenario().map(|s| s.id.clone()).unwrap_or_default();
-            let buffers = &mut self.buffers;
-            let changed = form(ui, 3, &heading, |ui| {
-                let folded = Folded::plain(tr("Advanced: decisions in this scenario")).in_scope(&scenario);
-                let edits = pack_form_with(
-                    ui,
-                    &field_key(&prefix, 3),
-                    &spec.policy_fields,
-                    &policy,
-                    buffers,
-                    &currency,
-                    folded,
-                );
-                (!edits.is_empty()).then(|| merged(&policy, edits))
-            });
-            if let Some(pack) = changed {
-                out.intents.push(IncomeIntent::SetEntitlementPolicy(entitlement.id.clone(), pack));
-            }
-        }
-        Self::remove_button(ui, tr("Remove the entitlement…"), Item::Entitlement(entitlement.id.clone()), out);
     }
 
     fn stream_detail(&mut self, ui: &mut Ui, stream: &StreamItem, out: &mut Drawn) {

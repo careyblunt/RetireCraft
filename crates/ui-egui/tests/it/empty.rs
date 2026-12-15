@@ -205,9 +205,9 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
             &[NEEDS, "No essential expenses.", "No discretionary expenses."],
             &["Add an expense", "Add an account", "Add income"],
         ),
-        View::Accounts => (&["No accounts yet."], &["Add an account"]),
+        View::Accounts => (&["No accounts yet.", "No entitlements yet."], &["Add an account", "Add an entitlement"]),
         View::HomeAndDebts => (&["No property yet.", "No debts yet."], &["Add a property", "Add a debt"]),
-        View::Income => (&["No income streams yet.", "No entitlements yet."], &["Add an income", "Add an entitlement"]),
+        View::Income => (&["No income streams yet."], &["Add an income"]),
         View::Events => (&["No events yet."], &["Add a shared event"]),
         View::Timeline => (&["No events yet."], &["Add an event"]),
         // Two scenarios, so they are compared: the comparison says what they still need in place of its key results.

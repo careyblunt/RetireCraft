@@ -1,5 +1,6 @@
 //! The Accounts screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`AccountsModel`] and turns what the
 //! user does into [`AccountsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
+//! The Entitlements section sits at its foot ([`EntitlementsSection`], #458), with one form open at a time between them.
 
 use super::accounts::{
     AccountDraft, AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft, Grouping, Place, PolicyPart,
@@ -10,6 +11,8 @@ use super::data::{
     AccountItem, AccountPolicyItem, Allocation, ContributionItem, ContributionRule, EmployerItem, OneTimeItem,
     PersonRow, Role,
 };
+use super::entitlements::EntitlementsIntent;
+use super::entitlements_view::{self, Beside, EntitlementsSection};
 use super::fields::{
     Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, choice, field_key, form, month_field,
     number_field, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
@@ -56,6 +59,8 @@ pub struct AccountsScreen {
     held_in: Option<String>,
     /// The new account form's serial the typed fields belong to ([`AccountsModel::new_serial`]).
     new_serial: u64,
+    /// The Entitlements section at the screen's foot.
+    pub entitlements: EntitlementsSection,
 }
 
 /// The control the focus goes back to when a question or a form closes, or goes to when the form opens (C9).
@@ -257,6 +262,7 @@ impl AccountsScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         self.model.refresh(shell);
+        self.entitlements.begin(shell);
         self.buffers.sync(self.model.revision());
         // The form started afresh: what was typed into it belonged to the draft it replaced, and would be shown but
         // never sent.
@@ -289,6 +295,15 @@ impl AccountsScreen {
             focus::request(&ctx, FocusTarget::Id(id));
         }
         let opens_form = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::OpenAdd));
+        // One form is open at a time, and one item's details are shown: an account chosen shows its details in place
+        // of an entitlement's, and the account form, opened from elsewhere, closes the entitlement form.
+        let mut beside = std::mem::take(&mut drawn.entitlements);
+        if drawn.intents.iter().any(|i| matches!(i, AccountsIntent::Select(_))) {
+            beside.intents.push(EntitlementsIntent::Deselect);
+        }
+        if opens_form && self.entitlements.form_open() {
+            beside.intents.push(EntitlementsIntent::CloseAdd);
+        }
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CancelRemove | AccountsIntent::ConfirmRemove));
         let closes_form = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::CloseAdd | AccountsIntent::Add));
@@ -330,6 +345,7 @@ impl AccountsScreen {
         if self.focus_back.is_some() {
             ctx.request_repaint();
         }
+        self.entitlements.settle(&ctx, shell, beside);
     }
 
     fn page(&mut self, ui: &mut Ui, shell: &ShellModel, out: &mut Drawn) {
@@ -345,9 +361,16 @@ impl AccountsScreen {
         if self.model.new_account().is_some() {
             self.add_form(ui, out);
         }
-        if let Some(account) = self.model.selected().cloned() {
+        // An entitlement shown, or its form open, takes the place of the account's details, so that no two fields on
+        // the screen share a name (the entitlement's "Name" beside the account's).
+        let entitlement = self.entitlements.form_open() || self.entitlements.chosen();
+        if let Some(account) = self.model.selected().cloned()
+            && !entitlement
+        {
             self.detail(ui, shell, &account, out);
         }
+        let beside = Beside { form_open: self.model.new_account().is_some(), chosen: self.model.selected().is_some() };
+        self.entitlements.draw(ui, beside, &mut out.entitlements);
         if let Some(removal) = self.model.removal().cloned() {
             let title = if self.model.removing().is_some() {
                 tr("Remove from the contributions")
@@ -423,7 +446,8 @@ impl AccountsScreen {
                     ("balance", &balance),
                 ],
             );
-            let on = selected.as_deref() == Some(account.id.as_str());
+            // An account's row is open only while its details are shown: not while an entitlement's are.
+            let on = selected.as_deref() == Some(account.id.as_str()) && !self.entitlements.chosen();
             if flat(ui, |ui| {
                 ToggleButton::new(label, Bind::given(on))
                     .icon(flat::ROW_CLOSED)
@@ -437,7 +461,8 @@ impl AccountsScreen {
                 out.intents.push(AccountsIntent::Select(account.id.clone()));
             }
         }
-        if model.new_account().is_none() {
+        // One add form is open at a time: not while the entitlement form is.
+        if model.new_account().is_none() && !self.entitlements.form_open() {
             let add = flat::icon_button(tr("Add an account"), flat::ADD).show(ui);
             out.add_button = Some(add.response.id);
             if add.clicks > 0 {
@@ -1060,6 +1085,8 @@ struct Drawn {
     part_removes: Vec<(PolicyPart, Id)>,
     /// The first field of the contribution form drawn.
     part_field: Option<Id>,
+    /// What the Entitlements section drew.
+    entitlements: entitlements_view::Drawn,
 }
 
 impl Drawn {
