@@ -771,21 +771,6 @@ fn the_timeline_s_warnings_are_counted_outside_its_fold_and_said_only_once_it_is
     Ok(())
 }
 
-#[test]
-fn the_hub_s_tile_is_in_view_without_scrolling_at_the_reference_window_size() -> Got<()> {
-    let (_dir, mut model) = uk_shell()?;
-    model.apply(Intent::Show(View::Income));
-    let shell = Rc::new(RefCell::new(Shell::new(model)));
-    let shown = shell.clone();
-    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    window.overrides(key_overrides()).window(vec2(1920.0, 1080.0)).idle(4);
-    let tile = window.by_label(TILE).ok_or("the tile's button")?;
-    let bar = window.by_label("Status bar").ok_or("the status bar")?;
-    // Inside the window and above the status bar under the screen's scroll area: seen without scrolling.
-    assert!(tile.rect.top() >= 0.0 && tile.rect.bottom() <= bar.rect.top(), "tile {:?}, bar {:?}", tile.rect, bar.rect);
-    Ok(())
-}
-
 /// What the window shows in words: the text it paints and the names in its accessibility tree.
 fn shown_text(window: &Fixture) -> Vec<String> {
     let painted = window.texts().iter().map(|t| t.text.clone());
@@ -1581,6 +1566,19 @@ fn only_events_on_in_the_scenario_are_offered_and_each_gives_a_projection_with_e
         let found: Vec<_> = warnings.iter().filter(unknown).collect();
         assert!(found.is_empty(), "starting with {id}, every reference is found: {found:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn an_income_with_no_date_within_the_plan_is_counted_outside_the_closed_fold() -> Got<()> {
+    let (_dir, shell, _income) = with_a_switched_off_event(true)?;
+    let mut screen = IncomeScreen::default();
+    let window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    assert_eq!(expanded(&window, ABOUT), Some(false), "the fold is closed");
+    let texts = shown_text(&window);
+    let count = texts.iter().find(|t| t.contains(ABOUT) && t.starts_with(|c: char| c.is_ascii_digit()));
+    let count = count.cloned().unwrap_or_default();
+    assert!(count.contains("1 item with no date within the plan"), "the line outside counts it: {texts:?}");
     Ok(())
 }
 

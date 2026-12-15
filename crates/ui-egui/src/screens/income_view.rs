@@ -1098,20 +1098,20 @@ impl IncomeScreen {
                 let said: Vec<String> = warnings.iter().map(|w| w.line()).collect();
                 // The warnings, the undated items and what the chart leaves out are the chart's own: in its panel, in
                 // the fold under it, so the tiles are seen without scrolling (ui-style-guide §2).
-                let notes = ChartNotes::Folded { warnings: &said };
+                let undated = model.undated();
+                let notes = ChartNotes::Folded { warnings: &said, undated: &undated };
                 timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers, notes, |ui| {
                     if !warnings.is_empty() {
                         let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
-                        outline::inner_heading(
-                            ui,
-                            trn(count, "{n} warning about these dates", "{n} warnings about these dates"),
-                        );
+                        // A plain line: the fold's own heading is the outline's level here.
+                        Text::new(trn(count, "{n} warning about these dates", "{n} warnings about these dates"))
+                            .show(ui);
                         for warning in &warnings {
                             crate::sentences::notice(warning).show(ui);
                         }
                     }
-                    for line in model.undated() {
-                        Text::new(line).shade(Shade::Muted).show(ui);
+                    for line in &undated {
+                        Text::new(line.clone()).shade(Shade::Muted).show(ui);
                     }
                     Text::new(tr(
                         "What is paid to a person stops at their death on this chart; a survivor's share, where one is paid, is not shown.",

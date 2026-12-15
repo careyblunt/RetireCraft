@@ -377,10 +377,12 @@ impl IncomeModel {
         if let Some(task) = &self.task
             && task.place != place_of(now.as_ref())
         {
-            let said = if task.changed() {
-                tr("The plan changed, so the task was closed, and what was typed was not saved.")
-            } else {
-                tr("The plan changed, so the task was closed.")
+            let household = task.place.0 != place_of(now.as_ref()).0;
+            let said = match (household, task.changed()) {
+                (true, true) => tr("The household changed, so the task was closed, and what was typed was not saved."),
+                (true, false) => tr("The household changed, so the task was closed."),
+                (false, true) => tr("The plan changed, so the task was closed, and what was typed was not saved."),
+                (false, false) => tr("The plan changed, so the task was closed."),
             };
             self.said.push(said.to_owned());
             self.task = None;

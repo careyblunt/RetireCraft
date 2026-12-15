@@ -1282,7 +1282,7 @@ pub fn timeline_chart(
             let first = timeline_body(ui, key, heading, rows, buffers, !folded);
             match notes {
                 ChartNotes::Shown => after(ui),
-                ChartNotes::Folded { warnings } => about_fold(ui, key, warnings, buffers, |ui| {
+                ChartNotes::Folded { warnings, undated } => about_fold(ui, key, (warnings, undated), buffers, |ui| {
                     reading_line(ui);
                     after(ui);
                 }),
@@ -1298,12 +1298,14 @@ pub enum ChartNotes<'a> {
     /// Each where it falls: the line on reading the chart under the picture, and the screen's lines at the panel's foot.
     Shown,
     /// In a fold, "About this chart", closed at first, under the chart's slider and table (ui-style-guide §2, the lead,
-    /// 2026-12-15), so a hub's tiles are seen without scrolling. `warnings` names each warning the screen's lines say,
-    /// once: their count is said in a line outside the fold (rule 15), and the fold opens on its own, and says so, when
-    /// they change while it is closed.
+    /// 2026-12-15), so a hub's tiles are seen without scrolling. `warnings` and `undated` name each warning and each
+    /// item not on the chart that the screen's lines say, once: their counts are said in a line outside the fold (rule
+    /// 15), and the fold opens on its own, and says so, when they change while it is closed.
     Folded {
         /// Each warning the fold says, as its text.
         warnings: &'a [String],
+        /// Each item with no date within the plan that the fold says, as its line.
+        undated: &'a [String],
     },
 }
 
@@ -1316,16 +1318,47 @@ fn reading_line(ui: &mut Ui) {
 
 /// The fold "About this chart" under the timeline kept under `key` ([`ChartNotes::Folded`]): a line outside it counts
 /// `warnings`, and `body` draws what it holds.
-fn about_fold(ui: &mut Ui, key: &str, warnings: &[String], buffers: &mut Buffers, mut body: impl FnMut(&mut Ui)) {
-    if !warnings.is_empty() {
-        let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
-        let line = trn(
-            count,
+fn about_fold(
+    ui: &mut Ui,
+    key: &str,
+    (warnings, undated): (&[String], &[String]),
+    buffers: &mut Buffers,
+    mut body: impl FnMut(&mut Ui),
+) {
+    let count = |items: &[String]| u64::try_from(items.len()).unwrap_or(u64::MAX);
+    let line = match (warnings.is_empty(), undated.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(trn(
+            count(warnings),
             "{n} warning about these dates: see About this chart.",
             "{n} warnings about these dates: see About this chart.",
-        );
+        )),
+        (true, false) => Some(trn(
+            count(undated),
+            "{n} item with no date within the plan: see About this chart.",
+            "{n} items with no date within the plan: see About this chart.",
+        )),
+        (false, false) => Some(trf(
+            "{warnings} and {undated}: see About this chart.",
+            &[
+                ("warnings", &trn(count(warnings), "{n} warning", "{n} warnings")),
+                (
+                    "undated",
+                    &trn(
+                        count(undated),
+                        "{n} item with no date within the plan",
+                        "{n} items with no date within the plan",
+                    ),
+                ),
+            ],
+        )),
+    };
+    if let Some(line) = line {
         Notice::new(Tone::Warn, line).show(ui);
     }
+    // What the line outside counts: the fold opens on its own when it changes.
+    let said: Vec<String> = warnings.iter().chain(undated).cloned().collect();
+    let warnings = said.as_slice();
     // Under the chart's key, where no field is.
     let fold = fold_key(key, "");
     let before = buffers.notes.get(&fold).cloned();
@@ -1337,7 +1370,7 @@ fn about_fold(ui: &mut Ui, key: &str, warnings: &[String], buffers: &mut Buffers
     if pass::real(ui.ctx()) {
         buffers.notes.insert(fold, (open, warnings.to_vec()));
         if opens_itself {
-            let said = trf("{fold} is open: its warnings changed.", &[("fold", title)]);
+            let said = trf("{fold} is open: what it warns of changed.", &[("fold", title)]);
             pass::announce(ui.ctx(), || [said]);
         }
     }
