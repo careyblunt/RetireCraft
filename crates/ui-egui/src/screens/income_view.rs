@@ -1,9 +1,10 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! The screen is a hub (docs/ui-style-guide.md §2, #455): the timeline, then the task tiles. "Add or change an income"
-//! and "Add or change an annuity purchase" (#456) each open their task screen in the hub's place ([`TaskFrame`]); the
-//! people and the entitlements keep their sections under the tiles until their own issues move them (#457, #458).
+//! The screen is a hub (docs/ui-style-guide.md §2, #455, #459): the timeline, then the grid of its two task tiles, and
+//! nothing else. "Add or change an income" and "Add or change an annuity purchase" (#456) each open their task screen
+//! in the hub's place ([`TaskFrame`]). People are changed on Households and Plans (#457), entitlements on Assets and
+//! debts (#458).
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
@@ -788,8 +789,8 @@ impl IncomeScreen {
 
     /// The hub's task tiles (docs/ui-style-guide.md §3), offered while the household has a scenario to hold what they
     /// add; without one the timeline says why. "Add or change an income", then "Add or change an annuity purchase",
-    /// offered while there is a pension to buy one from or a purchase to change. `annuity_attention` is what needs
-    /// attention among the purchases, from the projection.
+    /// which says what it needs first while there is no pension to buy from and no purchase. `annuity_attention` is
+    /// what needs attention among the purchases, from the projection.
     fn tiles(&self, ui: &mut Ui, out: &mut Drawn, annuity_attention: Option<&str>) {
         if self.model.scenario().is_none() {
             return;
