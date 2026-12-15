@@ -50,6 +50,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-29 | craft-ui `ui-widgets`: `Grid` | Fill columns that stack below a least width the app gives, and cells as high as their row | Start lays its two short panels in a grid only while each can be `size.dialog.least` wide, and gives both the taller's height from the last pass (`start`, `Panel::least_height`, #424) | Medium |
 | CL-30 | craft-ui `ui-widgets`: display | An icon on an accent tile, as a card's or a home screen's mark | The app's panel paints the tile and its icon from tokens (`panel::tile`, #424) | Low |
 | CL-31 | craft-ui `ui-contract`: icons | Icons that show a person: `person`, `people` and `child` | Create steps 2 and 3 use `star` and `sun` (#427) | Low |
+| CL-32 | craft-ui `ui-widgets`: list row trailing parts | A trailing part the app can give the focus to, by an id the row reports for it | When a task opened from a row's trailing part closes, the focus goes back to the row, not to the part (Households' "Change", #457) | Low |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -385,6 +386,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** `person`, `people` and `child` icons.
 - **Workaround (#427):** the People step's panel uses `star` and the Dependants step's uses `sun` (`PEOPLE_ICON` and `DEPENDANTS_ICON` in `crates/ui-egui/src/shell/create_view.rs`), as stand-ins the lead accepted for now.
 - **Undo:** switch `PEOPLE_ICON` to `person` or `people` and `DEPENDANTS_ICON` to `child`, and drop `star` and `sun` from the icon names in `apps/retirecraft/tests/it/i18n_scan.rs` if nothing else uses them.
+
+### CL-32: a trailing part can't take the focus
+
+- **Part:** craft-ui `ListRow::trailing_part` (`ui-widgets`, `list/row`), with the roving focus of `behavior`, at rev 58cc5b81.
+- **Problem:** a row's trailing parts report a press as `RowEvent::Trailing { part }`, but give the app no `egui::Id` for the part and no way to ask for the focus on it. A task opened from a trailing part (Households' "Change <household>", #457) closes back to the list, and the style guide asks for the focus to go back to the control that opened it (docs/ui-style-guide.md §4; WCAG 2.4.3, focus order). The app can only put it on the row.
+- **We ask for:** the `Id` of each trailing part drawn, in the row's output, or a `FocusRequest` that names a row and one of its parts.
+- **Workaround (#457):** when the task closes, the focus goes back to the open household's row on Start (`keep.focus_list` in `crates/ui-egui/src/shell/view.rs`). The Change part is one arrow key away from it. A sample with no row gives the focus back to its own "Change <household>" button.
+- **Undo:** give the focus to the Change part's id when the task closes, in place of the row.
 
 ## Smaller notes
 

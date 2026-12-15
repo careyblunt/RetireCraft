@@ -871,7 +871,8 @@ impl Shell {
         // task's button sits under the list instead (#457).
         let listed_open = listed.as_ref().is_ok_and(|rows| rows.iter().any(|r| r.open));
         let unlisted = self.model.household_name().filter(|_| !listed_open).map(str::to_owned);
-        // The task closed: the focus goes back to what opened it, the open household's row or the button.
+        // The task closed: the focus goes back to what opened it, the open household's row or the button. A row's
+        // trailing part can't be given the focus (CL-32), so it goes to the row the Change part is on.
         let closed = self.household.take_closed();
         let focus_change = closed && unlisted.is_some();
         self.keep.focus_list |= closed && unlisted.is_none();

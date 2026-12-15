@@ -3,6 +3,7 @@
 //! sample, by its view model and by keyboard. The People section of the Income screen moved here; its tests with it.
 
 use crate::accounts::{Got, UK, focused_name, said_after, tab_to, uk_shell, window};
+use crate::events::value_shown;
 use crate::income::{control_names, shared_names};
 use crate::overview::{disclosure, expanded};
 use crate::uk::measured_window;
@@ -194,6 +195,85 @@ fn a_task_closes_when_its_plan_changes_and_what_was_typed_is_not_saved() -> Got<
     Ok(())
 }
 
+#[test]
+fn another_person_chosen_after_typing_asks_first_and_keep_editing_puts_the_choice_back() -> Got<()> {
+    let (_dir, mut window, shell) = start()?;
+    let people = model(&shell.borrow().model).people().to_vec();
+    let (first, second) = match people.as_slice() {
+        [first, second, ..] => (first.clone(), second.clone()),
+        _ => return Err("the couple has two people".into()),
+    };
+    open_task(&mut window, &shell);
+    type_into(&mut window, "Name", "Renamed");
+    // Tab arrives at the choice made; the arrows move to the other person, and Space chooses them.
+    let to_other = |window: &mut Fixture| {
+        let reached = tab_to(window, &first.name);
+        assert!(focused_name(window).starts_with(&first.name), "Tab reaches the choice: {reached:?}");
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(1);
+        assert!(
+            focused_name(window).starts_with(&second.name),
+            "the arrow reaches {}: {}",
+            second.name,
+            focused_name(window)
+        );
+        window.key(Key::Space, Modifiers::NONE).idle(4);
+    };
+    to_other(&mut window);
+    assert!(window.by_label("Keep editing").is_some(), "choosing another person after typing asks first");
+    if let Some(keep) = window.by_label("Keep editing") {
+        window.click(&keep).idle(4);
+    }
+    assert!(window.by_label("Keep editing").is_none() && task_open(&window), "Keep editing keeps the task");
+    assert_eq!(value_shown(&window, "Name")?, "Renamed", "what was typed is kept");
+    assert!(
+        focused_name(&window).starts_with(&first.name),
+        "the choice is put back, focused: {}",
+        focused_name(&window)
+    );
+    to_other(&mut window);
+    if let Some(discard) = window.by_label("Discard") {
+        window.click(&discard).idle(4);
+    }
+    assert!(task_open(&window), "Discard stays in the task");
+    assert_eq!(value_shown(&window, "Name")?, second.name, "and shows the other person's values");
+    assert!(!shell.borrow().model.unsaved(), "nothing was changed");
+    Ok(())
+}
+
+#[test]
+fn a_household_of_one_offers_no_removal_and_says_why() -> Got<()> {
+    let (dir, mut model) = uk_shell()?;
+    let gone = self::model(&model).people().last().cloned().ok_or("a second person")?;
+    remove_what_they_own(&mut model, &gone.id)?;
+    model.command(edit::REMOVE_PERSON, json!({ "household": UK, "id": gone.id, "confirm": true }))?;
+    model.apply(Intent::Show(View::Start));
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    open_task(&mut window, &shell);
+    assert!(task_open(&window), "the task opens");
+    assert!(window.by_label("Remove the person…").is_none(), "no removal is offered");
+    let line = "The household's only person can't be removed: a household has one or two people.";
+    assert!(window.by_label(line).is_some(), "a line says why");
+    drop(dir);
+    Ok(())
+}
+
+#[test]
+fn a_task_closes_when_another_household_opens_and_says_the_household_changed() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model(&shell);
+    model.apply(&mut shell, HouseholdIntent::Open);
+    assert!(model.task().is_some(), "the task opens");
+    shell.apply(Intent::Open(Source::Sample));
+    model.refresh(&shell);
+    assert!(model.task().is_none(), "the task closed");
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("household changed")), "it says the household changed: {said:?}");
+    Ok(())
+}
+
 /// Removes the accounts and entitlements person `who` owns, which keep a person from being removed.
 fn remove_what_they_own(shell: &mut ShellModel, who: &str) -> Got<()> {
     let mut model = IncomeModel::default();
@@ -234,7 +314,9 @@ fn a_person_is_removed_after_a_preview_of_what_goes_with_them_and_one_can_then_b
     // The household's only person stays: asking says why and previews nothing.
     let only = model.people().first().cloned().expect("one person left");
     model.apply(&mut shell, HouseholdIntent::AskRemove(only.id.clone()));
-    assert!(model.removal().is_none() && model.problem().is_some(), "{:?}", model.problem());
+    assert!(model.removal().is_none(), "nothing is previewed: {:?}", model.removal());
+    let why = model.problem().unwrap_or_default();
+    assert!(why.contains(&only.name) && why.contains("only person"), "it says they are the only person: {why}");
 
     // A new person needs a date of birth, a retirement month and a life expectancy: none is made up.
     assert!(model.can_add_person(), "there is room for one more");
