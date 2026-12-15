@@ -7,8 +7,8 @@
 use super::common::{Names, boundary_words};
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
 use super::fields::{
-    Buffers, ChartKind, Ctx, Held, Number, NumberInput, Questions, SeriesChart, boundary_field, choice, choice_at,
-    field_key, form, number_field, questions_fold, reading_notices, removal_question, required_text_field,
+    Buffers, ChartKind, ChartNotes, Ctx, Held, Number, NumberInput, Questions, SeriesChart, boundary_field, choice,
+    choice_at, field_key, form, number_field, questions_fold, reading_notices, removal_question, required_text_field,
     series_chart_with, text_field_at, what_if_notice,
 };
 use super::income::IncomeModel;
@@ -575,7 +575,7 @@ impl SpendingScreen {
         let planned_path =
             matches!(self.model.rule(), SpendingRuleItem::Guardrail { measure: GuardrailMeasureItem::PlannedPath, .. });
         // How to read the chart and what it adds up to are the chart's own: in its panel.
-        series_chart_with(ui, CUTS, &chart, &mut self.buffers, |ui, _| {
+        series_chart_with(ui, CUTS, &chart, &mut self.buffers, ChartNotes::Shown, |ui, _| {
             Text::new(tr("Each tax year's cut is a share of that year's own discretionary spending, so it is the same in today's money and in the money of each year."))
                 .shade(Shade::Muted)
                 .show(ui);
@@ -627,7 +627,7 @@ impl SpendingScreen {
             shares: true,
             point: tr("Tax year on the paths cut chart"),
         };
-        series_chart_with(ui, PATHS_CUT, &chart, &mut self.buffers, |ui, _| {
+        series_chart_with(ui, PATHS_CUT, &chart, &mut self.buffers, ChartNotes::Shown, |ui, _| {
             Text::new(tr(
                 "Each tax year's share is of all the simulated paths, those that run short included, so it does not change with the share that last.",
             ))

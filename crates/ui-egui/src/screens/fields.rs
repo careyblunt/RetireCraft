@@ -1107,29 +1107,51 @@ pub struct ChartPick {
 /// reads out one period, and a toggle that shows the same data as a table (docs/07 §11.4, §11.5). A click on the picture
 /// puts the readout on the period under the pointer, and says which it was.
 pub fn series_chart(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) -> ChartPick {
-    series_chart_with(ui, key, chart, buffers, |_, _| {})
+    series_chart_with(ui, key, chart, buffers, ChartNotes::Shown, |_, _| {})
 }
 
 /// [`series_chart`], with what `after` draws under the chart in the same panel, given the chart's pick: the screen's own
 /// lines and controls about the chart, such as how to read it, the total it adds up to, or a way into the period shown.
+/// With [`ChartNotes::Folded`], the line on reading the chart and what `after` draws go in the fold "About this chart"
+/// under the chart's slider and table, as a hub's output keeps them (ui-style-guide §2), with its count line outside.
 pub fn series_chart_with(
     ui: &mut Ui,
     key: &str,
     chart: &SeriesChart<'_>,
     buffers: &mut Buffers,
+    notes: ChartNotes<'_>,
     mut after: impl FnMut(&mut Ui, ChartPick),
 ) -> ChartPick {
     Panel::new(chart.heading.to_owned())
         .show(ui, |ui| {
-            let pick = series_body(ui, key, chart, buffers);
-            after(ui, pick);
+            let folded = matches!(notes, ChartNotes::Folded { .. });
+            let pick = series_body(ui, key, chart, buffers, !folded);
+            match notes {
+                ChartNotes::Shown => after(ui, pick),
+                ChartNotes::Folded { warnings, undated } => about_fold(ui, key, (warnings, undated), buffers, |ui| {
+                    key_line(ui, chart.kind);
+                    after(ui, pick);
+                }),
+            }
             pick
         })
         .unwrap_or_default()
 }
 
-/// What a series chart's panel holds under its title.
-fn series_body(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers) -> ChartPick {
+/// Draws the line on how to read a series chart of `kind`: what its key names, and how its series are told apart.
+fn key_line(ui: &mut Ui, kind: ChartKind) {
+    let text = match kind {
+        ChartKind::Stacked => {
+            tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
+        }
+        ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
+    };
+    Text::new(text).shade(Shade::Muted).show(ui);
+}
+
+/// What a series chart's panel holds under its title; the line on reading it under the picture when `reading` is set,
+/// and otherwise none, for the fold to hold.
+fn series_body(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers, reading: bool) -> ChartPick {
     let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
     if chart.labels.is_empty() || series.is_empty() {
         Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
@@ -1203,13 +1225,9 @@ fn series_body(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Bu
         }
         None => index,
     };
-    let key_text = match chart.kind {
-        ChartKind::Stacked => {
-            tr("Each bar piles the series named in the legend; each series has its own fill pattern.")
-        }
-        ChartKind::Lines => tr("Each line is a series named in the legend; each has its own dash and marker."),
-    };
-    Text::new(key_text).shade(Shade::Muted).show(ui);
+    if reading {
+        key_line(ui, chart.kind);
+    }
     let readout = match chart.kind {
         ChartKind::Stacked => StackedBar::new(chart.labels, &series).readout(index),
         ChartKind::Lines => Line::new(chart.labels, &series).readout(index),
@@ -1307,7 +1325,8 @@ pub fn timeline_chart(
         .flatten()
 }
 
-/// How a timeline's panel holds its notes: how to read the chart, and what the screen's `after` draws under it.
+/// How a chart's panel holds its notes, a timeline's ([`timeline_chart`]) or a series chart's ([`series_chart_with`]):
+/// how to read the chart, and what the screen's `after` draws under it.
 #[derive(Clone, Copy, Debug)]
 pub enum ChartNotes<'a> {
     /// Each where it falls: the line on reading the chart under the picture, and the screen's lines at the panel's foot.
@@ -1319,7 +1338,8 @@ pub enum ChartNotes<'a> {
     Folded {
         /// Each warning the fold says, as its text.
         warnings: &'a [String],
-        /// Each item with no date within the plan that the fold says, as its line.
+        /// Each item with no date within the plan that the fold says, as its line: a timeline's items left off it. A
+        /// chart that dates nothing gives none.
         undated: &'a [String],
     },
 }
@@ -1331,8 +1351,9 @@ fn reading_line(ui: &mut Ui) {
         .show(ui);
 }
 
-/// The fold "About this chart" under the timeline kept under `key` ([`ChartNotes::Folded`]): a line outside it counts
-/// `warnings`, and `body` draws what it holds.
+/// The fold "About this chart" under the chart kept under `key` ([`ChartNotes::Folded`]), a timeline or a series
+/// chart: a line outside it counts `warnings` and `undated`, and `body` draws what it holds. The count of warnings is
+/// worded for any chart; the screen's own lines in the fold say what they are about.
 fn about_fold(
     ui: &mut Ui,
     key: &str,
@@ -1343,11 +1364,9 @@ fn about_fold(
     let count = |items: &[String]| u64::try_from(items.len()).unwrap_or(u64::MAX);
     let line = match (warnings.is_empty(), undated.is_empty()) {
         (true, true) => None,
-        (false, true) => Some(trn(
-            count(warnings),
-            "{n} warning about these dates: see About this chart.",
-            "{n} warnings about these dates: see About this chart.",
-        )),
+        (false, true) => {
+            Some(trn(count(warnings), "{n} warning: see About this chart.", "{n} warnings: see About this chart."))
+        }
         (true, false) => Some(trn(
             count(undated),
             "{n} item with no date within the plan: see About this chart.",

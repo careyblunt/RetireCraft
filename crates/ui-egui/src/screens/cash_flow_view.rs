@@ -7,7 +7,7 @@
 //! change is announced. The picker changes the year there.
 
 use super::cash_flow::{CashFlowModel, CashFlowRun, InspectorModel};
-use super::fields::{Buffers, ChartKind, SeriesChart, series_chart_with, what_if_notice};
+use super::fields::{Buffers, ChartKind, ChartNotes, SeriesChart, series_chart_with, what_if_notice};
 use super::needs::{self, AddForm};
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -211,7 +211,7 @@ fn cash_flow(ui: &mut Ui, run: &CashFlowRun, buffers: &mut Buffers, spending: bo
     };
     // The key, the way into the inspector and the shortfalls are the chart's own: in its panel.
     let mut inspect = false;
-    let pick = series_chart_with(ui, CHART, &chart, buffers, |ui, pick| {
+    let pick = series_chart_with(ui, CHART, &chart, buffers, ChartNotes::Shown, |ui, pick| {
         Text::new(tr(
             "Above zero: income, stream by stream, and withdrawals from accounts. Below zero: spending and tax.",
         ))

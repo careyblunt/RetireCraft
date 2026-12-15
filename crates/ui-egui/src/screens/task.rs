@@ -7,6 +7,9 @@
 //! - [`TaskFrame`]: a task screen's heading, "Back to <hub>", the body the screen draws, the confirm button and Cancel
 //!   (§4). It puts the focus on the heading when the task opens and says it, asks before a draft with something typed
 //!   is discarded, takes Escape that no control took, and says when the task is left with nothing changed.
+//! - [`TaskPlace`]: the household, the plan and the what-if mode a task was opened in, which it belongs to, and why it
+//!   must close once one of them is another (§4, #468).
+//! - [`which_item`]: an "add or change" task's first question, which item, as one radio group (§4).
 //!
 //! The screen holds the task's draft and runs its command when the frame says it was confirmed (AGENTS.md rule 14): the
 //! frame changes no household data. Its body may run twice in a pass, as any craft-ui body does, so [`TaskFrame::show`]
@@ -17,13 +20,15 @@ use crate::i18n::tr;
 use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
-use craft::behavior::{ColumnWidth, IconId};
+use crate::shell::ShellModel;
+use craft::behavior::{ColumnWidth, IconId, Value};
 use craft::egui::{Context, Event, Id, Key, Rect, Ui};
-use craft::ui::contract::{Gap, Lazy, LeastWidth, Props as _, Show as _, ShowContainer as _};
+use craft::ui::choice::{Radio, RadioGroup};
+use craft::ui::contract::{Bind, Gap, Lazy, LeastWidth, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout::CellAlign;
-use craft::ui::layout_components::{Grid, Row};
+use craft::ui::layout_components::{Grid, Row, Stack};
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::FocusRequest;
 use craft::ui::runtime::keys::{Intent as KeyIntent, escape_mods, with_window_intents};
@@ -401,4 +406,107 @@ impl TaskFrame {
             }
         }
     }
+}
+
+/// What a task belongs to (§4): the household and the plan it was opened in, and whether the what-if mode was on. A
+/// screen records it as the task opens, and checks it whenever the shell changes: once any of them is another, the task
+/// closes, and what was typed for it is saved into neither (#465 review, #468).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskPlace {
+    /// The open household's id; empty with none open.
+    household: String,
+    /// The plan shown, by its scenario id, or none.
+    plan: Option<String>,
+    /// Whether the what-if mode is on: an edit then lands on the what-if copy, not the plan.
+    what_if: bool,
+}
+
+impl TaskPlace {
+    /// Where the shell is now.
+    pub fn of(shell: &ShellModel) -> Self {
+        Self {
+            household: shell.household().unwrap_or_default().to_owned(),
+            plan: shell.scenario().map(str::to_owned),
+            what_if: shell.what_if(),
+        }
+    }
+
+    /// Why a task opened here must close, now that the shell is at `now`: the line the live region says, which adds
+    /// that what was `typed` was not saved. `None` while the task still belongs where it is. A household changed is
+    /// said before a plan, and a plan before the what-if mode, since each of the first takes the later with it.
+    pub fn closes(&self, now: &TaskPlace, typed: bool) -> Option<&'static str> {
+        let said = if self.household != now.household {
+            if typed {
+                tr("The household changed, so the task was closed, and what was typed was not saved.")
+            } else {
+                tr("The household changed, so the task was closed.")
+            }
+        } else if self.plan != now.plan {
+            if typed {
+                tr("The plan changed, so the task was closed, and what was typed was not saved.")
+            } else {
+                tr("The plan changed, so the task was closed.")
+            }
+        } else if self.what_if != now.what_if {
+            match (now.what_if, typed) {
+                (true, true) => {
+                    tr("What-if was switched on, so the task was closed, and what was typed was not saved.")
+                }
+                (true, false) => tr("What-if was switched on, so the task was closed."),
+                (false, true) => {
+                    tr("What-if was switched off, so the task was closed, and what was typed was not saved.")
+                }
+                (false, false) => tr("What-if was switched off, so the task was closed."),
+            }
+        } else {
+            return None;
+        };
+        Some(said)
+    }
+}
+
+/// One choice of a task's first question ([`which_item`]): an existing item, by its key, its name and a short detail,
+/// such as an income's yearly amount.
+#[derive(Clone, Debug)]
+pub struct WhichItem<K> {
+    /// What the screen knows the item by: an id, or a place in a list.
+    pub key: K,
+    /// Its name: the radio's label. No two items share one.
+    pub name: String,
+    /// A short line about it.
+    pub detail: String,
+}
+
+/// An "add or change" task's first question (§4, §8): which item it changes, as one radio group labelled `label`, one
+/// Tab stop whose arrows move between the choices. Each of `items` by its name with its detail, then "A new one" when
+/// `new_one` is set. `chosen` is the task's choice, `None` for a new one; with `focus` set, its radio takes the focus,
+/// as after the discard question was answered Keep editing. The choice made, when it changed.
+pub fn which_item<K: Value>(
+    ui: &mut Ui,
+    label: &str,
+    items: &[WhichItem<K>],
+    new_one: bool,
+    chosen: &Option<K>,
+    focus: bool,
+) -> Option<Option<K>> {
+    let mut which = chosen.clone();
+    // The choice made takes the focus when asked to.
+    let take = |radio: Radio<Option<K>>, is_chosen: bool| {
+        if focus && is_chosen { radio.request_focus(FocusRequest::Take) } else { radio }
+    };
+    let shown = super::fields::labelled(label, None, None).show(ui, |ui, _| {
+        RadioGroup::new(label.to_owned(), Bind::bound(&mut which)).show(ui, |ui, _| {
+            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                for item in items {
+                    let radio = Radio::new(Some(item.key.clone())).label(item.name.clone()).detail(item.detail.clone());
+                    take(radio, chosen.as_ref() == Some(&item.key)).show(ui);
+                }
+                if new_one {
+                    take(Radio::new(None::<K>).label(tr("A new one")), chosen.is_none()).show(ui);
+                }
+            });
+        })
+    });
+    let picked = shown.inner.and_then(|group| group.output.events.committed().cloned())?;
+    (picked != *chosen).then_some(picked)
 }

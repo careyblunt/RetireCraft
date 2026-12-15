@@ -9,7 +9,7 @@ use super::fields::{
     pack_form_with, reading_notices, removal_question, text_field,
 };
 use super::household::{HouseholdIntent, HouseholdModel, HouseholdTask, PersonDraft, PersonField};
-use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskWords};
+use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskWords, WhichItem, which_item};
 use crate::flat;
 use crate::format::date_text;
 use crate::i18n::{tr, trf};
@@ -18,13 +18,12 @@ use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::choice::{Radio, RadioGroup};
-use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::runtime::env::Env;
-use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use serde_json::Value;
 
@@ -307,27 +306,17 @@ impl HouseholdScreen {
 /// between the choices. The person chosen, when the choice changed.
 fn which_person(ui: &mut Ui, model: &HouseholdModel, task: &HouseholdTask, focus: bool) -> Option<Option<String>> {
     let label = trf("Which person in {household}", &[("household", model.name())]);
-    let mut which = task.which.clone();
-    // The choice made takes the focus when asked to.
-    let take = |radio: Radio<Option<String>>, chosen: bool| {
-        if focus && chosen { radio.request_focus(FocusRequest::Take) } else { radio }
-    };
-    let shown = super::fields::labelled(&label, None, None).show(ui, |ui, _| {
-        RadioGroup::new(label.clone(), Bind::bound(&mut which)).show(ui, |ui, _| {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                for person in model.people() {
-                    let born = trf("born {born}", &[("born", &birth_text(person))]);
-                    let radio = Radio::new(Some(person.id.clone())).label(person.name.clone()).detail(born);
-                    take(radio, task.which.as_ref() == Some(&person.id)).show(ui);
-                }
-                if model.can_add_person() || task.which.is_none() {
-                    take(Radio::new(None::<String>).label(tr("A new one")), task.which.is_none()).show(ui);
-                }
-            });
+    let items: Vec<WhichItem<String>> = model
+        .people()
+        .iter()
+        .map(|person| WhichItem {
+            key: person.id.clone(),
+            name: person.name.clone(),
+            detail: trf("born {born}", &[("born", &birth_text(person))]),
         })
-    });
-    let picked = shown.inner.and_then(|group| group.output.events.committed().cloned())?;
-    (picked != task.which).then_some(picked)
+        .collect();
+    let new_one = model.can_add_person() || task.which.is_none();
+    which_item(ui, &label, &items, new_one, &task.which, focus)
 }
 
 /// A person's fields, as the task holds them, under a group named for them: their name and date of birth; for a new

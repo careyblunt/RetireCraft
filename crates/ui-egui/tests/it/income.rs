@@ -1043,6 +1043,55 @@ fn the_annuity_task_closes_when_its_plan_changes_and_what_was_typed_is_not_saved
     Ok(())
 }
 
+/// Switches the what-if mode to `on` under the window, and what the live region said over the next frames.
+fn switch_what_if(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, on: bool) -> Vec<String> {
+    said_after(window, 4, |window| {
+        shell.borrow_mut().model.apply(Intent::SetWhatIf(on));
+        window.idle(2);
+    })
+}
+
+#[test]
+fn the_income_task_closes_when_what_if_is_switched_on_or_off_and_what_was_typed_is_not_saved() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    for on in [true, false] {
+        let stream =
+            screen(&mut shell.borrow_mut().model).streams().first().map(|s| (*s).clone()).ok_or("an income")?;
+        choose_income(&mut window, &stream.name);
+        type_name(&mut window, "Renamed pay");
+        let said = switch_what_if(&mut window, &shell, on);
+        assert_eq!(shell.borrow().model.what_if(), on, "what-if is switched");
+        let closed = window.by_label("Save the changes").is_none() && !task_open(&window);
+        assert!(closed, "the task closed when what-if was switched to {on}");
+        let words = if on { "What-if was switched on" } else { "What-if was switched off" };
+        let closed = said.iter().any(|s| s.contains(words) && s.contains("not saved"));
+        assert!(closed, "and says so, and that what was typed was not saved: {said:?}");
+        assert!(focused_name(&window).starts_with(TILE), "the tile takes the focus: {}", focused_name(&window));
+        let names: Vec<String> =
+            screen(&mut shell.borrow_mut().model).streams().iter().map(|s| s.name.clone()).collect();
+        assert!(!names.iter().any(|n| n == "Renamed pay"), "the name typed is in neither: {names:?}");
+        assert!(shell.borrow().model.what_if_edits().is_empty() && !shell.borrow().model.unsaved(), "nothing is held");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_annuity_task_closes_when_what_if_is_switched_on_or_off_and_what_was_typed_is_not_saved() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    for on in [true, false] {
+        open_annuity_task(&mut window);
+        type_into_field(&mut window, "Annuity rate", "6");
+        let said = switch_what_if(&mut window, &shell, on);
+        assert!(!annuity_task_open(&window), "the task closed when what-if was switched to {on}");
+        let words = if on { "What-if was switched on" } else { "What-if was switched off" };
+        let closed = said.iter().any(|s| s.contains(words) && s.contains("not saved"));
+        assert!(closed, "and says so, and that what was typed was not saved: {said:?}");
+        assert!(focused_name(&window).starts_with(ANNUITY_TILE), "its tile takes the focus: {}", focused_name(&window));
+        assert!(shell.borrow().model.what_if_edits().is_empty() && !shell.borrow().model.unsaved(), "nothing is held");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_link_to_the_income_task_keeps_an_annuity_task_with_something_typed() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Income)?;
@@ -1120,7 +1169,7 @@ fn the_timeline_s_warnings_are_counted_outside_its_fold_and_said_only_once_it_is
     // The England sample's investment account has no yields entered, which working out the dates warns of.
     let code = "uk.gia_yield_not_entered";
     let texts = shown_text(&window);
-    let count = texts.iter().find(|t| t.contains("warning about these dates")).cloned().unwrap_or_default();
+    let count = texts.iter().find(|t| t.contains("warning: see About this chart")).cloned().unwrap_or_default();
     assert!(count.starts_with('1') && count.contains(ABOUT), "a line outside the fold counts it: {texts:?}");
     assert!(!texts.iter().any(|t| t.contains(code)), "the warning itself is folded away: {texts:?}");
     assert_eq!(expanded(&window, ABOUT), Some(false), "the fold starts closed");
