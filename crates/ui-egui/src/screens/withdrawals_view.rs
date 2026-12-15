@@ -13,8 +13,8 @@ use super::data::{
 };
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form, number_field,
-    questions_fold, reading_notices, required_text_field, series_chart_with, text_field_at,
+    Buffers, ChartKind, ChartNotes, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form,
+    number_field, questions_fold, reading_notices, required_text_field, series_chart_with, text_field_at,
 };
 use super::needs::{self, AddForm, Need};
 use super::withdrawals::{ConversionDraft, DrawnModel, PhaseDraft, WithdrawalsIntent, WithdrawalsModel};
@@ -804,7 +804,7 @@ impl WithdrawalsScreen {
             trf("Taken out over the plan: {totals}.", &[("totals", &totals.join("; "))])
         };
         // What the chart adds up to over the plan is the chart's own: in its panel.
-        series_chart_with(ui, CHART, &chart, &mut self.chart, |ui, _| {
+        series_chart_with(ui, CHART, &chart, &mut self.chart, ChartNotes::Shown, |ui, _| {
             Text::new(taken.clone()).show(ui);
         });
         let converted = drawn.converted_total();

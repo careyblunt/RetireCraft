@@ -22,6 +22,7 @@ use super::data::{
     StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
 };
 use super::income_run::{PurchaseRow, PurchasesRun};
+use super::task::TaskPlace;
 use crate::format::{label_text, money, month_text, rate as rate_text};
 use crate::i18n::{tr, tr_text, trf, trn};
 use crate::overview::month_of;
@@ -142,8 +143,8 @@ pub struct IncomeTask {
     start: StreamDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(TaskField, String)>,
-    /// The household and the plan it was opened in, which it belongs to (docs/ui-style-guide.md §4).
-    place: Place,
+    /// The household, the plan and the what-if mode it was opened in, which it belongs to (docs/ui-style-guide.md §4).
+    place: TaskPlace,
 }
 
 /// Which field of the annuity purchase task a problem is about, so it is said beside that field.
@@ -176,8 +177,8 @@ pub struct AnnuityTask {
     stored: Option<AnnuityItem>,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(AnnuityField, String)>,
-    /// The household and the plan it was opened in, which it belongs to.
-    place: Place,
+    /// The household, the plan and the what-if mode it was opened in, which it belongs to.
+    place: TaskPlace,
 }
 
 impl AnnuityTask {
@@ -250,14 +251,6 @@ fn saved_part(draft: &AnnuityDraft) -> AnnuityDraft {
         kept.escalation_rate = None;
     }
     kept
-}
-
-/// A household's id and the id of its plan shown, or of none.
-type Place = (String, Option<String>);
-
-/// The household and the plan `stamp` is of.
-fn place_of(stamp: Option<&Stamp>) -> Place {
-    stamp.map(|(household, _, scenario)| (household.clone(), scenario.clone())).unwrap_or_default()
 }
 
 impl IncomeTask {
@@ -344,6 +337,8 @@ pub enum SurvivorShare {
 #[derive(Default)]
 pub struct IncomeModel {
     stamp: Option<Stamp>,
+    /// Where the shell was when it was last read: what a task opened now belongs to.
+    place: TaskPlace,
     reading: Option<Reading>,
     milestones: Vec<MilestoneData>,
     /// The events on in the current scenario, by id and name: those a date can follow.
@@ -405,7 +400,8 @@ impl IncomeModel {
     /// when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {
         let now = stamp(shell);
-        if now.is_none() || now == self.stamp {
+        let here = TaskPlace::of(shell);
+        if now.is_none() || (now == self.stamp && here == self.place) {
             return;
         }
         // A question asked about another scenario's income or purchase is not this one's to answer.
@@ -413,29 +409,20 @@ impl IncomeModel {
         if scenario_of(&now) != scenario_of(&self.stamp) {
             self.removal = None;
         }
-        // A task belongs to the household and the plan it was opened in: once either is another, it closes, and what
-        // was typed for it is not saved into the other (#465 review).
-        let here = place_of(now.as_ref());
+        // A task belongs to the household, the plan and the what-if mode it was opened in: once any is another, it
+        // closes, and what was typed for it is not saved into the other (#465 review, #468).
         let open = match (&self.task, &self.annuity) {
             (Some(task), _) => Some((&task.place, task.changed())),
             (None, Some(task)) => Some((&task.place, task.changed())),
             (None, None) => None,
         };
-        if let Some((place, typed)) = open
-            && *place != here
-        {
-            let household = place.0 != here.0;
-            let said = match (household, typed) {
-                (true, true) => tr("The household changed, so the task was closed, and what was typed was not saved."),
-                (true, false) => tr("The household changed, so the task was closed."),
-                (false, true) => tr("The plan changed, so the task was closed, and what was typed was not saved."),
-                (false, false) => tr("The plan changed, so the task was closed."),
-            };
+        if let Some(said) = open.and_then(|(place, typed)| place.closes(&here, typed)) {
             self.said.push(said.to_owned());
             self.task = None;
             self.annuity = None;
         }
         self.stamp = now;
+        self.place = here;
         self.revision += 1;
         match read_household(shell) {
             Ok(reading) => {
@@ -1020,7 +1007,7 @@ impl IncomeModel {
                     || self.annuity.as_ref().is_some_and(AnnuityTask::changed) => {}
             IncomeIntent::OpenIncomeTask => {
                 let draft = self.new_stream();
-                let place = place_of(self.stamp.as_ref());
+                let place = self.place.clone();
                 self.task = Some(IncomeTask { which: None, draft: draft.clone(), start: draft, problem: None, place });
                 self.annuity = None;
                 self.problem = None;
@@ -1042,7 +1029,7 @@ impl IncomeModel {
                     || self.annuity.as_ref().is_some_and(AnnuityTask::changed) => {}
             IncomeIntent::OpenAnnuityTask => {
                 let draft = self.new_annuity();
-                let place = place_of(self.stamp.as_ref());
+                let place = self.place.clone();
                 self.annuity = Some(AnnuityTask {
                     which: None,
                     draft: draft.clone(),
@@ -1133,13 +1120,9 @@ impl IncomeModel {
     /// it stays open with its draft, and says why.
     fn confirm_income(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.task.clone() else { return };
-        // A second guard: nothing typed in one plan is saved into another.
-        if task.place != place_of(stamp(shell).as_ref()) {
-            self.refuse_task(
-                TaskField::Whole,
-                tr("The plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
-                    .to_owned(),
-            );
+        // A second guard: nothing typed in one plan, or mode, is saved into another.
+        if let Some(why) = task.place.refuses(&TaskPlace::of(shell)) {
+            self.refuse_task(TaskField::Whole, why.to_owned());
             return;
         }
         if task.draft.name.trim().is_empty() {
@@ -1461,13 +1444,9 @@ impl IncomeModel {
     /// on a refusal it stays open with its draft, and says why.
     fn confirm_annuity(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.annuity.clone() else { return };
-        // A second guard: nothing typed in one plan is saved into another.
-        if task.place != place_of(stamp(shell).as_ref()) {
-            self.refuse_annuity(
-                AnnuityField::Whole,
-                tr("The plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
-                    .to_owned(),
-            );
+        // A second guard: nothing typed in one plan, or mode, is saved into another.
+        if let Some(why) = task.place.refuses(&TaskPlace::of(shell)) {
+            self.refuse_annuity(AnnuityField::Whole, why.to_owned());
             return;
         }
         let annuity = match annuity_of(&task.draft) {

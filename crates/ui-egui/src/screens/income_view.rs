@@ -18,7 +18,7 @@ use super::income::{
     PurchaseOutcome, StreamDraft, TaskField, character_words,
 };
 use super::needs::AddForm;
-use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, tile_grid};
+use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, WhichItem, tile_grid, which_item};
 use crate::flat;
 use crate::format::{money, rate};
 use crate::i18n::{tr, trf, trn};
@@ -28,13 +28,13 @@ use crate::shell::ShellModel;
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::choice::{Checkbox, Radio, RadioGroup};
+use craft::ui::choice::Checkbox;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
 use craft::ui::runtime::env::Env;
-use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
+use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
 use retirecraft_ops::scenarios::REMOVE_STREAM;
@@ -949,26 +949,19 @@ fn task_notices(ui: &mut Ui, model: &IncomeModel, whole: Option<&str>) {
 /// from, with how much it uses and when, or a new one. One Tab stop. The purchase chosen, when the choice changed.
 fn which_annuity(ui: &mut Ui, model: &IncomeModel, task: &AnnuityTask, focus: bool) -> Option<Option<usize>> {
     let label = trf("Which annuity purchase in {scenario}", &[("scenario", &model.scenario_name())]);
-    let mut which = task.which;
-    let take = |radio: Radio<Option<usize>>, chosen: bool| {
-        if focus && chosen { radio.request_focus(FocusRequest::Take) } else { radio }
-    };
-    let shown = super::fields::labelled(&label, None, None).show(ui, |ui, _| {
-        RadioGroup::new(label.clone(), Bind::bound(&mut which)).show(ui, |ui, _| {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                for (index, annuity) in model.annuities().iter().enumerate() {
-                    // The name says the pot and when, with its place among any of the same name, so no two radios
-                    // share a name (#466 review); the detail says what it uses.
-                    let detail = model.annuity_amount_text(annuity.amount);
-                    let radio = Radio::new(Some(index)).label(model.purchase_name(index)).detail(detail);
-                    take(radio, task.which == Some(index)).show(ui);
-                }
-                take(Radio::new(None::<usize>).label(tr("A new one")), task.which.is_none()).show(ui);
-            });
+    // The name says the pot and when, with its place among any of the same name, so no two radios share a name (#466
+    // review); the detail says what it uses.
+    let items: Vec<WhichItem<usize>> = model
+        .annuities()
+        .iter()
+        .enumerate()
+        .map(|(index, annuity)| WhichItem {
+            key: index,
+            name: model.purchase_name(index),
+            detail: model.annuity_amount_text(annuity.amount),
         })
-    });
-    let picked = shown.inner.and_then(|group| group.output.events.committed().copied())?;
-    (picked != task.which).then_some(picked)
+        .collect();
+    which_item(ui, &label, &items, true, &task.which, focus)
 }
 
 /// What the annuity task's fields are drawn with besides the draft: the key prefix, the group's title, the purchase as
@@ -1098,27 +1091,17 @@ fn annuity_fields(
 /// when the choice changed.
 fn which_income(ui: &mut Ui, model: &IncomeModel, task: &IncomeTask, focus: bool) -> Option<Option<String>> {
     let label = trf("Which income in {scenario}", &[("scenario", &model.scenario_name())]);
-    let currency = model.currency().to_owned();
-    let mut which = task.which.clone();
-    // The choice made takes the focus when asked to.
-    let take = |radio: Radio<Option<String>>, chosen: bool| {
-        if focus && chosen { radio.request_focus(FocusRequest::Take) } else { radio }
-    };
-    let shown = super::fields::labelled(&label, None, None).show(ui, |ui, _| {
-        RadioGroup::new(label.clone(), Bind::bound(&mut which)).show(ui, |ui, _| {
-            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
-                for stream in model.streams() {
-                    let amount =
-                        trf("{amount} a year", &[("amount", &money(&currency, stream.annual_amount, Style::NoMinor))]);
-                    let radio = Radio::new(Some(stream.id.clone())).label(stream.name.clone()).detail(amount);
-                    take(radio, task.which.as_ref() == Some(&stream.id)).show(ui);
-                }
-                take(Radio::new(None::<String>).label(tr("A new one")), task.which.is_none()).show(ui);
-            });
+    let currency = model.currency();
+    let items: Vec<WhichItem<String>> = model
+        .streams()
+        .iter()
+        .map(|stream| WhichItem {
+            key: stream.id.clone(),
+            name: stream.name.clone(),
+            detail: trf("{amount} a year", &[("amount", &money(currency, stream.annual_amount, Style::NoMinor))]),
         })
-    });
-    let picked = shown.inner.and_then(|group| group.output.events.committed().cloned())?;
-    (picked != task.which).then_some(picked)
+        .collect();
+    which_item(ui, &label, &items, true, &task.which, focus)
 }
 
 /// An income's fields, as its task holds them (docs/ui-style-guide.md §4), under a group named `title`: its name, whose

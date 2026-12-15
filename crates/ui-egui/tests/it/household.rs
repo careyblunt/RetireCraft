@@ -196,6 +196,30 @@ fn a_task_closes_when_its_plan_changes_and_what_was_typed_is_not_saved() -> Got<
 }
 
 #[test]
+fn a_task_closes_when_what_if_is_switched_on_or_off_and_what_was_typed_is_not_saved() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model(&shell);
+    for on in [true, false] {
+        model.apply(&mut shell, HouseholdIntent::Open);
+        let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task opens")?;
+        draft.name = "Renamed".to_owned();
+        model.apply(&mut shell, HouseholdIntent::Edit(draft));
+        model.take_said();
+        shell.apply(Intent::SetWhatIf(on));
+        assert_eq!(shell.what_if(), on, "what-if is switched");
+        model.refresh(&shell);
+        assert!(model.task().is_none(), "the task closed when what-if was switched to {on}");
+        let said = model.take_said();
+        let words = if on { "What-if was switched on" } else { "What-if was switched off" };
+        assert!(said.iter().any(|s| s.contains(words) && s.contains("not saved")), "{said:?}");
+        let names: Vec<String> = model.people().iter().map(|p| p.name.clone()).collect();
+        assert!(!names.iter().any(|n| n == "Renamed"), "the name typed is in neither: {names:?}");
+        assert!(shell.what_if_edits().is_empty() && !shell.unsaved(), "nothing is held or changed");
+    }
+    Ok(())
+}
+
+#[test]
 fn another_person_chosen_after_typing_asks_first_and_keep_editing_puts_the_choice_back() -> Got<()> {
     let (_dir, mut window, shell) = start()?;
     let people = model(&shell.borrow().model).people().to_vec();

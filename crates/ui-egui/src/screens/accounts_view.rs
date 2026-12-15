@@ -14,9 +14,9 @@ use super::data::{
 use super::entitlements::EntitlementsIntent;
 use super::entitlements_view::{self, Beside, EntitlementsSection};
 use super::fields::{
-    Buffers, ChartKind, Ctx, Folded, Held, Number, NumberInput, Questions, SeriesChart, boundary_field, choice,
-    field_key, form, month_field, number_field, pack_form_with, questions_fold, reading_notices, removal_question,
-    required_text_field, series_chart_with, text_field_at,
+    Buffers, ChartKind, ChartNotes, Ctx, Folded, Held, Number, NumberInput, Questions, SeriesChart, boundary_field,
+    choice, field_key, form, month_field, number_field, pack_form_with, questions_fold, reading_notices,
+    removal_question, required_text_field, series_chart_with, text_field_at,
 };
 use super::needs::AddForm;
 use crate::chart::{TableData, TableOptions, table};
@@ -409,7 +409,7 @@ impl AccountsScreen {
         let total = money(&currency, self.model.total(), Style::NoMinor);
         // The total is what the chart adds up to: in its panel, once there is something to add up (#392, rule 15).
         let charted = !labels.is_empty() && !recorded.series.is_empty();
-        series_chart_with(ui, "accounts", &chart, &mut self.buffers, |ui, _| {
+        series_chart_with(ui, "accounts", &chart, &mut self.buffers, ChartNotes::Shown, |ui, _| {
             if charted {
                 Text::new(trf("All accounts: {amount}, each at its latest recorded balance.", &[("amount", &total)]))
                     .show(ui);

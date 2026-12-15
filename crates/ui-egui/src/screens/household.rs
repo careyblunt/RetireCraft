@@ -19,6 +19,7 @@ use super::data::{
     Birth, FieldSet, Kinds, OfHousehold, PersonPolicyItem, PersonRow, PutPerson, RemovalPreview, Remove, args,
 };
 use super::fields::{missing_required, pack_defaults};
+use super::task::TaskPlace;
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
 use crate::shell::ShellModel;
@@ -78,16 +79,8 @@ pub struct HouseholdTask {
     start: PersonDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(PersonField, String)>,
-    /// The household and the plan it was opened in, which it belongs to (docs/ui-style-guide.md §4).
-    place: Place,
-}
-
-/// A household's id and the id of its plan shown, or of none.
-type Place = (String, Option<String>);
-
-/// The household and the plan `stamp` is of.
-fn place_of(stamp: Option<&Stamp>) -> Place {
-    stamp.map(|(household, _, scenario)| (household.clone(), scenario.clone())).unwrap_or_default()
+    /// The household, the plan and the what-if mode it was opened in, which it belongs to (docs/ui-style-guide.md §4).
+    place: TaskPlace,
 }
 
 impl HouseholdTask {
@@ -128,6 +121,8 @@ pub enum HouseholdIntent {
 #[derive(Default)]
 pub struct HouseholdModel {
     stamp: Option<Stamp>,
+    /// Where the shell was when it was last read: what a task opened now belongs to.
+    place: TaskPlace,
     reading: Option<Reading>,
     person_fields: FieldSet,
     error: Option<String>,
@@ -145,26 +140,19 @@ impl HouseholdModel {
     /// Reads the household and the pack's person fields again when the shell has changed since they were last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         let now = stamp(shell);
-        if now == self.stamp {
+        let here = TaskPlace::of(shell);
+        if now == self.stamp && here == self.place {
             return;
         }
-        // A task belongs to the household and the plan it was opened in: once either is another, it closes, and what
-        // was typed for it is not saved into the other (docs/ui-style-guide.md §4).
-        if let Some(task) = &self.task
-            && task.place != place_of(now.as_ref())
-        {
-            let household = task.place.0 != place_of(now.as_ref()).0;
-            let said = match (household, task.changed()) {
-                (true, true) => tr("The household changed, so the task was closed, and what was typed was not saved."),
-                (true, false) => tr("The household changed, so the task was closed."),
-                (false, true) => tr("The plan changed, so the task was closed, and what was typed was not saved."),
-                (false, false) => tr("The plan changed, so the task was closed."),
-            };
+        // A task belongs to the household, the plan and the what-if mode it was opened in: once any is another, it
+        // closes, and what was typed for it is not saved into the other (docs/ui-style-guide.md §4, #468).
+        if let Some(said) = self.task.as_ref().and_then(|task| task.place.closes(&here, task.changed())) {
             self.said.push(said.to_owned());
             self.task = None;
             self.removal = None;
         }
         self.stamp = now;
+        self.place = here;
         self.revision += 1;
         if self.stamp.is_none() {
             self.reading = None;
@@ -308,7 +296,7 @@ impl HouseholdModel {
                 if self.reading.is_none() {
                     return;
                 }
-                let place = place_of(self.stamp.as_ref());
+                let place = self.place.clone();
                 let which = self.people().first().map(|p| p.id.clone());
                 let draft = self.draft_of(which.as_deref());
                 self.task = Some(HouseholdTask { which, draft: draft.clone(), start: draft, problem: None, place });
@@ -372,13 +360,9 @@ impl HouseholdModel {
     /// refusal it stays open with its draft, and says why.
     fn confirm(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.task.clone() else { return };
-        // A second guard: nothing typed in one household or plan is saved into another.
-        if task.place != place_of(stamp(shell).as_ref()) {
-            self.refuse_task(
-                PersonField::Whole,
-                tr("The household or the plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
-                    .to_owned(),
-            );
+        // A second guard: nothing typed in one household, plan or mode is saved into another.
+        if let Some(why) = task.place.refuses(&TaskPlace::of(shell)) {
+            self.refuse_task(PersonField::Whole, why.to_owned());
             return;
         }
         if task.draft.name.trim().is_empty() {
