@@ -4,9 +4,9 @@
 //! egui. The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through
 //! the shell's one command path (C4, C5).
 //!
-//! The screen is a hub (docs/ui-style-guide.md, #455, #459), with nothing chosen on it: an income is added or changed in its task, which holds an
-//! [`IncomeTask`] draft, and an annuity purchase in its own, which holds an [`AnnuityTask`] draft (#456). Neither
-//! changes anything until it is confirmed, through the same commands the CLI and MCP use.
+//! The screen is a hub (docs/ui-style-guide.md, #455, #459), with nothing chosen on it: an income is added or changed
+//! in its task, which holds an [`IncomeTask`] draft, and an annuity purchase in its own, which holds an [`AnnuityTask`]
+//! draft (#456). Neither changes anything until it is confirmed, through the same commands the CLI and MCP use.
 //!
 //! People are changed on Households and their dates in a plan on Plans (#457); the screen names no country's benefit
 //! or allowance.

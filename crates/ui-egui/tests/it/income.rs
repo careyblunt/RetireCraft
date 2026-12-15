@@ -161,6 +161,31 @@ fn save_in_task(model: &mut IncomeModel, shell: &mut ShellModel, stream: &Stream
     model.apply(shell, IncomeIntent::ConfirmIncome);
     let refused = model.income_task().and_then(|task| task.problem.clone());
     assert!(refused.is_none(), "the task saves {}: {refused:?}", stream.name);
+    assert!(model.income_task().is_none(), "and closes once it has saved {}", stream.name);
+    model.refresh(shell);
+    let saved = model.streams().into_iter().find(|s| s.id == stream.id).cloned();
+    assert!(saved.is_some(), "{} is still in the plan", stream.name);
+    let Some(saved) = saved else { return };
+    // A stream that ends before it starts is saved, and the screen says so: that is the only problem allowed.
+    if !model.ends_before_start(&saved) {
+        assert!(model.problem().is_none(), "nothing is said against {}: {:?}", stream.name, model.problem());
+    }
+    // What was saved is what was asked for, in every field the task carries. A share continues only after the death
+    // of the one person an income belongs to, so a household's income is saved without one.
+    let carried = |s: &StreamItem| {
+        (
+            s.name.trim().to_owned(),
+            s.owner.clone(),
+            s.annual_amount,
+            s.start.clone(),
+            s.end.clone(),
+            s.growth.clone(),
+            s.character.clone(),
+            s.kind,
+            s.survivor_percentage.filter(|_| s.owner.is_some()),
+        )
+    };
+    assert_eq!(carried(&saved), carried(stream), "{} is saved as asked", stream.name);
 }
 
 #[test]
@@ -1848,31 +1873,41 @@ fn the_hub_holds_the_timeline_then_its_two_tiles_and_nothing_else() -> Got<()> {
     assert_eq!(titles.len(), 2, "two tiles: {titles:?}");
     assert!(titles.contains(&TILE) && titles.contains(&ANNUITY_TILE), "the income and annuity tiles: {titles:?}");
     assert!(tiles.iter().all(|(_, tile)| tile.top() >= timeline.bottom()), "the tiles are under the timeline");
+    // What the screen holds, read from the tree's parentage, not from what is in view: a part scrolled out of sight,
+    // or with no name, is still the hub's. Groups with no name of their own (the scroll area, the tile grid) are
+    // looked into; the timeline's panel and each tile are the parts it may hold.
     let tree = window.tree();
     let screen = tree
         .with_role(Role::Node(AccessRole::Group))
         .into_iter()
         .find(|k| tree.name_of(*k) == Some("Income"))
-        .and_then(|k| tree.bounds_of(k))
         .ok_or("the screen's region")?;
-    // Everything named on the screen under the timeline's top is in the timeline's panel or in a tile. Above it are
-    // only the notices: text, never a control or a heading.
-    let mut astray = Vec::new();
-    for key in tree.keys() {
-        let (Some(name), Some(rect), Some(role)) = (tree.name_of(key), tree.bounds_of(key), tree.role_of(key)) else {
-            continue;
-        };
-        if !screen.contains_rect(rect) || rect == screen || name == "Income" {
-            continue;
-        }
-        let placed = timeline.contains_rect(rect)
-            || tiles.iter().any(|(_, tile)| tile.contains_rect(rect))
-            || (rect.bottom() <= timeline.top() && role == Role::Node(AccessRole::Label));
-        if !placed {
-            astray.push(format!("{role:?} {name}"));
+    let mut parts = Vec::new();
+    let mut pending: Vec<_> = tree.seen_children_of(screen).into_iter().rev().collect();
+    while let Some(key) = pending.pop() {
+        let role = tree.role_of(key);
+        let name = tree.name_of(key).unwrap_or_default().to_owned();
+        if role == Some(Role::Node(AccessRole::Group)) && name.is_empty() {
+            pending.extend(tree.seen_children_of(key).into_iter().rev());
+        } else {
+            parts.push((role, name));
         }
     }
-    assert_eq!(astray, Vec::<String>::new(), "nothing on the hub but the timeline and the tiles");
+    let label = Some(Role::Node(AccessRole::Label));
+    let group = Some(Role::Node(AccessRole::Group));
+    // The screen's own heading, then its notices, which are text alone, then the timeline and the two tiles.
+    let mut rest =
+        parts.iter().skip_while(|(role, name)| *role == Some(Role::Node(AccessRole::Heading)) && name == "Income");
+    let after_notices: Vec<&(Option<Role>, String)> = rest.by_ref().skip_while(|(role, _)| *role == label).collect();
+    let shown: Vec<String> = after_notices.iter().map(|(role, name)| format!("{role:?} {name}")).collect();
+    assert_eq!(after_notices.len(), 3, "the timeline and two tiles, and nothing else: {shown:?}");
+    let timeline_first = after_notices
+        .first()
+        .is_some_and(|(role, name)| *role == group && name.starts_with("When each starts and stops"));
+    assert!(timeline_first, "the timeline comes first: {shown:?}");
+    let tiles_then: Vec<&str> = after_notices.iter().skip(1).map(|(_, name)| name.as_str()).collect();
+    assert!(after_notices.iter().skip(1).all(|(role, _)| *role == group), "then groups: {shown:?}");
+    assert_eq!(tiles_then, [TILE, ANNUITY_TILE], "the two tiles in reading order: {shown:?}");
     Ok(())
 }
 

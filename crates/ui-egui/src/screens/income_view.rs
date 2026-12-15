@@ -124,7 +124,7 @@ fn removal_title(task: Task) -> &'static str {
 /// The control the focus goes back to when a question or a task closes (C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Back {
-    /// The remove button of the item shown, or, when that item is gone, the tile of its task.
+    /// The remove button of the item chosen, or, when that item is gone, the tile of its task.
     Remove(Task),
     /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
     Tile(Task),
@@ -626,7 +626,7 @@ pub(super) fn form_buttons<I: Clone>(ui: &mut Ui, add: &str, intents: &mut Vec<I
     });
 }
 
-/// The remove button of an item shown, labelled `label`, which asks first: its id, and whether it was pressed. The
+/// The remove button of an item chosen, labelled `label`, which asks first: its id, and whether it was pressed. The
 /// Entitlements section shares it.
 pub(super) fn ask_remove_button(ui: &mut Ui, label: &str) -> (Id, bool) {
     let remove = flat::icon_button(label.to_owned(), flat::REMOVE)
@@ -694,6 +694,7 @@ impl IncomeScreen {
         // it, or to its task's tile when the item it was on is gone (C9). A measuring run leaves it for the real run,
         // which makes the request (#212).
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
+            // craft-ui's prompt already gives the focus back to Remove; this request makes the C9 contract explicit.
             Back::Remove(task) => drawn.remove_button.or(drawn.tile_of(task)),
             Back::Tile(task) => drawn.tile_of(task),
         });
