@@ -4,6 +4,7 @@
 use crate::accounts::{
     Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell, window,
 };
+use crate::hub::hub_parts;
 use crate::overview::{expanded, open_fold};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
@@ -386,7 +387,7 @@ fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn()
 }
 
 /// The "Add or change an income" tile's title, which its button is named by.
-const TILE: &str = "Add or change an income";
+pub const TILE: &str = "Add or change an income";
 /// The heading of the task the tile opens.
 const HEADING: &str = "Income: add or change an income";
 
@@ -620,7 +621,7 @@ fn escape_in_a_field_of_the_task_is_cancel_and_on_an_open_list_only_closes_the_l
 }
 
 /// The "Add or change an annuity purchase" tile's title, which its button is named by (#456).
-const ANNUITY_TILE: &str = "Add or change an annuity purchase";
+pub const ANNUITY_TILE: &str = "Add or change an annuity purchase";
 /// The heading of the task that tile opens.
 const ANNUITY_HEADING: &str = "Income: add or change an annuity purchase";
 
@@ -1846,23 +1847,6 @@ fn a_closed_fold_opens_when_a_field_in_it_newly_has_a_problem() {
     }
     assert_eq!(expanded(&window, "Advanced"), Some(true), "the fold opens");
     assert!(said.iter().any(|s| s.starts_with("Advanced")), "and says so: {said:?}");
-}
-
-/// The hub's parts as the tree has them: the timeline's panel, then each tile's panel by its title.
-fn hub_parts(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
-    let tree = window.tree();
-    let groups: Vec<(String, Rect)> = tree
-        .with_role(Role::Node(AccessRole::Group))
-        .into_iter()
-        .filter_map(|k| Some((tree.name_of(k)?.to_owned(), tree.bounds_of(k)?)))
-        .collect();
-    let timeline = groups
-        .iter()
-        .find(|(name, _)| name.starts_with("When each starts and stops"))
-        .map(|(_, rect)| *rect)
-        .ok_or("the timeline's panel is drawn")?;
-    let tiles = groups.into_iter().filter(|(name, _)| [TILE, ANNUITY_TILE].contains(&name.as_str())).collect();
-    Ok((timeline, tiles))
 }
 
 #[test]

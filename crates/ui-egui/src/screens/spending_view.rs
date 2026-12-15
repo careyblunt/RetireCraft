@@ -7,12 +7,12 @@
 use super::common::{Names, boundary_words};
 use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem, StreamItem};
 use super::fields::{
-    Buffers, ChartKind, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form, number_field,
-    questions_fold, reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
-    what_if_notice,
+    Buffers, ChartKind, Ctx, Held, Number, NumberInput, Questions, SeriesChart, boundary_field, choice, choice_at,
+    field_key, form, number_field, questions_fold, reading_notices, removal_question, required_text_field,
+    series_chart_with, text_field_at, what_if_notice,
 };
 use super::income::IncomeModel;
-use super::income_view::{Ctx, Held, boundary_field, growth_field, owner_entries};
+use super::income_view::{growth_field, owner_entries};
 use super::needs::{self, AddForm, Need};
 use super::spending::{
     ExpenseDraft, MeasureKind, RestoreKind, RuleKind, SpendingIntent, SpendingModel, release_label, trigger_label,

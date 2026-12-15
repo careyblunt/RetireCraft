@@ -10,6 +10,7 @@ mod events;
 mod figures;
 mod home_debts;
 mod household;
+mod hub;
 mod income;
 mod manage;
 mod outline;
