@@ -19,7 +19,7 @@ use crate::screens::fields::{create_fields, missing_required};
 use crate::shell::errors::error_text;
 use crate::shell::model::ShellModel;
 use crate::shell::results::{Month, read};
-use craft::i18n::{DateTime, TimeZone};
+use craft::i18n::{CalendarDate, DateTime, TimeZone};
 use retirecraft_ops::{Assumption, OpError, Session, Tier, app, describe};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -426,6 +426,13 @@ impl CreateForm {
     /// A new form over the packs this build offers for creation (#164), the country of the Settings region chosen when
     /// the build offers it, everything else empty or at the pack's cited defaults.
     pub fn open(session: &Session) -> CreateForm {
+        CreateForm::open_on(session, None)
+    }
+
+    /// [`CreateForm::open`], the plan starting in the month of `today`: the window's today (`RootEnv::today`), which
+    /// its calendars open on, so a picture and a test don't depend on when they run (#470). Without it, this month on
+    /// the system's clock.
+    pub fn open_on(session: &Session, today: Option<CalendarDate>) -> CreateForm {
         let packs: Vec<String> = retirecraft_ops::call(session, app::ABOUT, Value::Null)
             .and_then(read::<About>)
             .map(|about| about.packs.into_iter().map(|p| p.id).collect())
@@ -438,8 +445,8 @@ impl CreateForm {
             .map(str::to_owned)
             .or_else(|| packs.first().cloned())
             .unwrap_or_default();
-        // This month on the system's clock, as craft-i18n reads it (its calendar is chrono's).
-        let today = DateTime::from_system(SystemTime::now(), TimeZone::Local).date;
+        // Else this month on the system's clock, as craft-i18n reads it (its calendar is chrono's).
+        let today = today.unwrap_or_else(|| DateTime::from_system(SystemTime::now(), TimeZone::Local).date);
         let this_month = Month { year: i32::try_from(today.year).unwrap_or(i32::MAX), month: u32::from(today.month) };
         let draft = Draft {
             name: String::new(),

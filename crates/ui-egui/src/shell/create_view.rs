@@ -24,6 +24,7 @@ use crate::screens::fields::{
 };
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
+use craft::i18n::CalendarDate;
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Entry, Gap, Lazy, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
@@ -114,9 +115,10 @@ impl CreateScreen {
         self.form.as_mut()
     }
 
-    /// Opens a new form, its first step's heading taking the focus.
-    pub fn open(&mut self, session: &Session) {
-        self.form = Some(CreateForm::open(session));
+    /// Opens a new form, its first step's heading taking the focus; its plan starts in the month of `today`, else in
+    /// this month on the system's clock.
+    pub fn open(&mut self, session: &Session, today: Option<CalendarDate>) {
+        self.form = Some(CreateForm::open_on(session, today));
         self.buffers.forget(PREFIX);
         self.seen = 0;
         self.focus_heading = true;

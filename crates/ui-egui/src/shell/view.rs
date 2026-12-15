@@ -966,7 +966,8 @@ impl Shell {
         let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         self.keep.sample_choice = chosen;
         if open_create {
-            self.create.open(self.model.session());
+            // The plan starts by default in the month of the window's today, the day its calendars open on (#470).
+            self.create.open(self.model.session(), Env::of(ui).today());
         }
         drawn
     }

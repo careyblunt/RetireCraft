@@ -2,10 +2,12 @@
 //! `create_household` call, landing on Income; the same file as the operation makes; a refusal that keeps what was
 //! typed; and the cited defaults sent as `Cited` until they are changed.
 
+use crate::RegionGuard;
 use crate::accounts::{focused_name, tab_to};
 use craft::egui::accesskit::Role as AccessRole;
 use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
+use craft::ui::runtime::env::RootEnv;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{Assumption, Session, call, describe, households, project};
@@ -811,7 +813,7 @@ fn without_an_accessibility_client_the_form_brings_its_top_into_view_once() -> G
     {
         let mut shell = shell.borrow_mut();
         let Shell { model, create, .. } = &mut *shell;
-        create.open(model.session());
+        create.open(model.session(), None);
         assert!(create.reveals_top(), "a form that opens shows its top");
     }
     window.idle(4);
@@ -912,8 +914,28 @@ fn a_month_field_and_a_date_field_each_say_how_to_type_them_in_their_description
     let (_dir, window, _shell) = filled_on(Step::Plan)?;
     let month = descriptions_starting(&window, "Retirement month, Alex");
     assert!(month.iter().any(|d| d.contains("YYYY-MM") && !d.contains("YYYY-MM-DD")), "a month, not a day: {month:?}");
+    // A day field shows the region's short date and reads it too, so its tip names that form as well as ISO.
+    let _region = RegionGuard::set("en-GB");
+    let example = retirecraft_ui::format::date_text(1960, 9, 21);
+    assert!(!example.contains("1960-09"), "en-GB writes a day in its own form: {example}");
     let (_dir, window, _shell) = filled_on(Step::People)?;
     let day = descriptions_starting(&window, "Date of birth, person 1");
-    assert!(day.iter().any(|d| d.contains("YYYY-MM-DD")), "a day: {day:?}");
+    assert!(day.iter().any(|d| d.contains("YYYY-MM-DD") && d.contains(&example)), "a day, both ways: {day:?}");
+    Ok(())
+}
+
+#[test]
+fn the_plan_starts_by_default_in_the_month_of_the_window_s_today() -> Got<()> {
+    // The window's today, which its calendars open on, also gives the plan's start (#470): one clock, so a picture's
+    // start and its calendars agree. A year no clock reads today, so only the window's today can give it.
+    let today = craft::i18n::CalendarDate { year: 2041, month: 7, day: 15 };
+    let (_dir, model) = empty_folder()?;
+    let shell = Rc::new(RefCell::new(Shell::new(model)));
+    let shown = shell.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().show(ui));
+    window.root(RootEnv::new().today(today)).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    press(&mut window, "Create a household");
+    let starts = shell.borrow().create.form().map(|form| form.draft().as_of).ok_or("the form is open")?;
+    assert_eq!((i64::from(starts.year), starts.month), (today.year, u32::from(today.month)), "the plan starts then");
     Ok(())
 }
