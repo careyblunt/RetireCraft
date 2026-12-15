@@ -14,11 +14,10 @@ use super::data::{
 use super::entitlements::EntitlementsIntent;
 use super::entitlements_view::{self, Beside, EntitlementsSection};
 use super::fields::{
-    Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, choice, field_key, form, month_field,
-    number_field, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
-    series_chart_with, text_field_at,
+    Buffers, ChartKind, Ctx, Folded, Held, Number, NumberInput, Questions, SeriesChart, boundary_field, choice,
+    field_key, form, month_field, number_field, pack_form_with, questions_fold, reading_notices, removal_question,
+    required_text_field, series_chart_with, text_field_at,
 };
-use super::income_view::{Ctx, Held, boundary_field};
 use super::needs::AddForm;
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};

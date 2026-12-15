@@ -5,9 +5,9 @@
 use super::data::EntitlementItem;
 use super::entitlements::{EntitlementDraft, EntitlementsIntent, EntitlementsModel};
 use super::fields::{
-    Buffers, Folded, choice, field_key, form, pack_form_with, removal_question, required_text_field, text_field_at,
+    Buffers, Folded, ask_remove_button, choice, field_key, form, form_buttons, merged, pack_form_with,
+    removal_question, required_text_field, text_field_at,
 };
-use super::income_view::{ask_remove_button, form_buttons, merged};
 use crate::flat::{self, flat};
 use crate::i18n::{tr, trf};
 use crate::outline;

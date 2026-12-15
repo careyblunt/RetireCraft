@@ -5,11 +5,10 @@
 
 use super::data::{Birth, PersonRow};
 use super::fields::{
-    Buffers, Folded, Number, NumberInput, day_field, field_key, form, month_field, number_field, pack_form,
+    Buffers, Folded, Number, NumberInput, day_field, field_key, form, merged, month_field, number_field, pack_form,
     pack_form_with, reading_notices, removal_question, text_field,
 };
 use super::household::{HouseholdIntent, HouseholdModel, HouseholdTask, PersonDraft, PersonField};
-use super::income_view::merged;
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskWords};
 use crate::flat;
 use crate::format::date_text;

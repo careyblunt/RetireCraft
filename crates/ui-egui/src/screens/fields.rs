@@ -5,8 +5,9 @@
 //! Every control here takes its visible label as its accessible name, so a screen reader hears what is shown. Later
 //! screens are meant to reuse these rather than write their own.
 
-use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
-use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
+use super::common::{DatedRow, Names, PendingRemoval, Reading, Replayed, boundary_words};
+use super::data::{Boundary, CmpOp, Condition, EventEdge, FieldSet, FieldSpec, FieldType, FieldValue, PersonRow, Who};
+use super::events_view::Anchors;
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{date_text, money, money_typed, rate};
@@ -20,10 +21,11 @@ use craft::i18n::Region;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::{Field, FieldGroup, Help};
+use craft::ui::layout_components::Row;
 use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
 use craft::ui::pickers::{DatePrecision, PickedDate, Select};
@@ -856,7 +858,7 @@ pub(crate) struct Holds {
 }
 
 /// What a fold's fields hold ([`Holds`]), given the edits made to them.
-pub(crate) type Held<'a, E = (String, Value)> = dyn Fn(&[E], &Buffers) -> Holds + 'a;
+pub(crate) type FoldHeld<'a, E = (String, Value)> = dyn Fn(&[E], &Buffers) -> Holds + 'a;
 
 /// A fold headed `title` around a form's advanced fields (docs/07 §11.3, #428), drawn with craft-ui's `Section`, so it is
 /// reached and opened by keyboard and a screen reader hears its name and whether it is open. It starts closed unless
@@ -870,7 +872,7 @@ pub(crate) fn advanced_fold<E>(
     ui: &mut Ui,
     key: &str,
     title: &str,
-    held: &Held<'_, E>,
+    held: &FoldHeld<'_, E>,
     buffers: &mut Buffers,
     mut body: impl FnMut(&mut Ui, &mut Buffers) -> Vec<E>,
 ) -> Vec<E> {
@@ -1582,4 +1584,276 @@ pub fn form<R: Default>(ui: &mut Ui, level: usize, name: &str, mut body: impl Fn
 /// the item's id, or a mark of its own for a new item, so two forms never share a field.
 pub fn field_key(prefix: &str, n: u8) -> String {
     format!("{prefix}/{n}")
+}
+
+/// A choice made that waits for its value. The Spending screen's expense fields share it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Held {
+    /// A date switched to a month or to an age, waiting for it.
+    Boundary(Pick),
+    /// A rise switched to a fixed yearly rate, waiting for the rate.
+    FixedRate,
+}
+
+/// What a date in a plan is, as its field offers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Pick {
+    PlanStart,
+    PlanEnd,
+    Date,
+    Retirement(String),
+    Death(String),
+    Age(String),
+    /// Months before a person's death.
+    BeforeDeath(String),
+    /// A milestone the pack sets for a person: the person and the code.
+    Milestone(String, String),
+    /// When a debt is cleared.
+    DebtCleared(String),
+    /// Months from an event's start or end.
+    Event(String, EventEdge),
+    /// A kind of date this screen shows but can't set.
+    Other,
+}
+
+impl Pick {
+    /// What `boundary` is.
+    fn of(boundary: &Boundary) -> Pick {
+        match boundary {
+            Boundary::PlanStart => Pick::PlanStart,
+            Boundary::PlanEnd => Pick::PlanEnd,
+            Boundary::Date(_) => Pick::Date,
+            Boundary::AtRetirement(who) => Pick::Retirement(who.clone()),
+            Boundary::AtDeath(who) => Pick::Death(who.clone()),
+            Boundary::AtAge(Who::Person(who), _) => Pick::Age(who.clone()),
+            Boundary::BeforeDeath { who, .. } => Pick::BeforeDeath(who.clone()),
+            Boundary::Milestone { who, code } => Pick::Milestone(who.clone(), code.clone()),
+            Boundary::DebtCleared(debt) => Pick::DebtCleared(debt.clone()),
+            Boundary::Event { id, edge, .. } => Pick::Event(id.clone(), *edge),
+            Boundary::AtAge(Who::Dependant(_), _) => Pick::Other,
+        }
+    }
+
+    /// Whether this is a date anchored to a death before it, a milestone, a debt or an event: one a field offers only
+    /// with the names of what it can be anchored to.
+    fn anchored(&self) -> bool {
+        matches!(self, Pick::BeforeDeath(_) | Pick::Milestone(..) | Pick::DebtCleared(_) | Pick::Event(..))
+    }
+
+    /// The boundary a pick that needs no value is.
+    fn whole(&self) -> Option<Boundary> {
+        match self {
+            Pick::PlanStart => Some(Boundary::PlanStart),
+            Pick::PlanEnd => Some(Boundary::PlanEnd),
+            Pick::Retirement(who) => Some(Boundary::AtRetirement(who.clone())),
+            Pick::Death(who) => Some(Boundary::AtDeath(who.clone())),
+            Pick::Milestone(who, code) => Some(Boundary::Milestone { who: who.clone(), code: code.clone() }),
+            Pick::DebtCleared(debt) => Some(Boundary::DebtCleared(debt.clone())),
+            Pick::Date | Pick::Age(_) | Pick::BeforeDeath(_) | Pick::Event(..) | Pick::Other => None,
+        }
+    }
+}
+
+/// What the fields of a form need besides the item: the household's people and their names, the buffers and the
+/// choices held.
+pub(super) struct Ctx<'a> {
+    pub(super) people: &'a [PersonRow],
+    pub(super) names: &'a BTreeMap<String, String>,
+    pub(super) buffers: &'a mut Buffers,
+    pub(super) held: &'a mut BTreeMap<String, Held>,
+    /// What a date can be anchored to besides the plan and the people: months before a death, the pack's milestones,
+    /// debts cleared and events. `None` where the screen doesn't offer them: such a date is then shown in words.
+    pub(super) anchors: Option<&'a Anchors>,
+}
+
+/// A date in a plan, labelled `label`: the start or the end of the plan, a month, or a person's retirement, age or
+/// death. Where the screen gives `cx.anchors`, also months before a person's death, a milestone the pack sets, a debt
+/// cleared, or months from an event's start or end. A switch to a date that needs a value is held until it is typed. A
+/// kind of date the field can't set is shown in words. The new date when one is complete.
+pub(super) fn boundary_field(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    label: &str,
+    key: &str,
+    current: &Boundary,
+) -> Option<Boundary> {
+    let set = Pick::of(current);
+    let held = |held: &BTreeMap<String, Held>| match held.get(key) {
+        Some(Held::Boundary(pick)) => pick.clone(),
+        _ => set.clone(),
+    };
+    let shown = held(cx.held);
+    let mut entries =
+        vec![Entry::new(Pick::PlanStart, tr("The start of the plan")), Entry::new(Pick::Date, tr("A month"))];
+    for person in cx.people {
+        let name = person.name.as_str();
+        let retires = trf("{person}'s retirement", &[("person", name)]);
+        entries.push(Entry::new(Pick::Retirement(person.id.clone()), retires));
+        entries.push(Entry::new(Pick::Age(person.id.clone()), trf("{person} at an age", &[("person", name)])));
+        entries.push(Entry::new(Pick::Death(person.id.clone()), trf("{person}'s death", &[("person", name)])));
+        if cx.anchors.is_some() {
+            let before = trf("Months before {person}'s death", &[("person", name)]);
+            entries.push(Entry::new(Pick::BeforeDeath(person.id.clone()), before));
+        }
+    }
+    if let Some(anchors) = cx.anchors {
+        for ((who, code), words) in &anchors.milestones {
+            entries.push(Entry::new(Pick::Milestone(who.clone(), code.clone()), words.clone()));
+        }
+        for (id, name) in &anchors.debts {
+            entries.push(Entry::new(Pick::DebtCleared(id.clone()), trf("When {debt} is cleared", &[("debt", name)])));
+        }
+        for (id, name) in &anchors.events {
+            let from_start = trf("Months from the start of {event}", &[("event", name)]);
+            entries.push(Entry::new(Pick::Event(id.clone(), EventEdge::Start), from_start));
+            if anchors.open_events.contains(id) {
+                continue;
+            }
+            let from_end = trf("Months from the end of {event}", &[("event", name)]);
+            entries.push(Entry::new(Pick::Event(id.clone(), EventEdge::End), from_end));
+        }
+    }
+    entries.push(Entry::new(Pick::PlanEnd, tr("The end of the plan")));
+    // A date set to what the household no longer offers, or that this field can't set, is still shown, in words.
+    if !entries.iter().any(|e| e.value() == Some(&set)) {
+        let names = match cx.anchors {
+            Some(anchors) => anchors.names.clone(),
+            None => Names::with_people(cx.names.clone()),
+        };
+        entries.push(Entry::new(set.clone(), boundary_words(current, &names)));
+    }
+    // Without the anchors the field can show such a date but not set one.
+    let settable = |pick: &Pick| *pick != Pick::Other && (cx.anchors.is_some() || !pick.anchored());
+    let mut out = None;
+    if let Some(picked) = choice(ui, label, shown.clone(), &entries)
+        && picked != shown
+    {
+        cx.held.remove(key);
+        match picked.whole() {
+            Some(boundary) => out = Some(boundary),
+            None if picked != set && settable(&picked) => {
+                cx.held.insert(key.to_owned(), Held::Boundary(picked));
+            }
+            None => {}
+        }
+    }
+    let now = held(cx.held);
+    match now {
+        Pick::Date => {
+            let now = match current {
+                Boundary::Date(month) => Some(*month),
+                _ => None,
+            };
+            // The month field says how to type it under itself (#470), so no second hint stands above it.
+            let field = trf("{field}: month", &[("field", label)]);
+            if let Some(month) = month_field(ui, &field, cx.buffers, &field_key(key, 1), now) {
+                cx.held.remove(key);
+                out = Some(Boundary::Date(month));
+            }
+        }
+        Pick::Age(who) => {
+            let now = match current {
+                Boundary::AtAge(Who::Person(was), age) if *was == who => Some(f64::from(*age)),
+                _ => None,
+            };
+            if now.is_none() {
+                Text::new(trf("Type the age: {field} changes once it is typed.", &[("field", label)]))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            let field = trf("{field}: age", &[("field", label)]);
+            let age_key = field_key(key, 2);
+            let input = NumberInput::new(&field, &age_key, now, Number::Whole(Some(tr("years"))))
+                .range(Some(0.0), Some(120.0))
+                .required();
+            if let Some(Some(age)) = number_field(ui, cx.buffers, input) {
+                cx.held.remove(key);
+                out = Some(Boundary::AtAge(Who::Person(who), age.round().clamp(0.0, 120.0) as u8));
+            }
+        }
+        Pick::BeforeDeath(who) if settable(&Pick::BeforeDeath(who.clone())) => {
+            let now = match current {
+                Boundary::BeforeDeath { who: was, months } if *was == who => Some(f64::from(*months)),
+                _ => None,
+            };
+            if now.is_none() {
+                Text::new(trf("Type the months: {field} changes once they are typed.", &[("field", label)]))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            let field = trf("{field}: months before the death", &[("field", label)]);
+            let months_key = field_key(key, 6);
+            let input = NumberInput::new(&field, &months_key, now, Number::Whole(Some(tr("months"))))
+                .range(Some(1.0), Some(1200.0))
+                .required();
+            if let Some(Some(months)) = number_field(ui, cx.buffers, input) {
+                cx.held.remove(key);
+                out = Some(Boundary::BeforeDeath { who, months: months.round().clamp(1.0, 1200.0) as u32 });
+            }
+        }
+        Pick::Event(id, edge) if settable(&Pick::Event(id.clone(), edge)) => {
+            let now = match current {
+                Boundary::Event { id: was, edge: was_edge, offset_months } if *was == id && *was_edge == edge => {
+                    Some(f64::from(*offset_months))
+                }
+                _ => None,
+            };
+            if now.is_none() {
+                Text::new(trf("Type the months: {field} changes once they are typed.", &[("field", label)]))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+            let field = trf("{field}: months from the event", &[("field", label)]);
+            let offset_key = field_key(key, 7);
+            let input = NumberInput::new(&field, &offset_key, now, Number::Whole(Some(tr("months"))))
+                .range(Some(-1200.0), Some(1200.0))
+                .help(tr("A negative number is months before."))
+                .required();
+            if let Some(Some(offset)) = number_field(ui, cx.buffers, input) {
+                cx.held.remove(key);
+                let offset_months = offset.round().clamp(-1200.0, 1200.0) as i32;
+                out = Some(Boundary::Event { id, edge, offset_months });
+            }
+        }
+        pick if !settable(&pick) => {
+            Text::new(tr("This kind of date can't be changed on this screen yet.")).shade(Shade::Muted).show(ui);
+        }
+        _ => {}
+    }
+    out
+}
+
+/// `pack` with a pack form's `edits` made: an emptied field taken out. The Entitlements section shares it.
+pub(super) fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
+    let mut map = pack.as_object().cloned().unwrap_or_default();
+    for (name, value) in edits {
+        if value.is_null() {
+            map.remove(&name);
+        } else {
+            map.insert(name, value);
+        }
+    }
+    Value::Object(map)
+}
+
+/// The buttons that close an add form: add it, which pushes `on_add`, or cancel, which pushes `on_cancel`. The
+/// Entitlements section shares them.
+pub(super) fn form_buttons<I: Clone>(ui: &mut Ui, add: &str, intents: &mut Vec<I>, (on_add, on_cancel): (I, I)) {
+    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
+        if flat::icon_button(add.to_owned(), flat::CONFIRM).show(ui).clicks > 0 {
+            intents.push(on_add.clone());
+        }
+        if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
+            intents.push(on_cancel.clone());
+        }
+    });
+}
+
+/// The remove button of an item chosen, labelled `label`, which asks first: its id, and whether it was pressed. The
+/// Entitlements section shares it.
+pub(super) fn ask_remove_button(ui: &mut Ui, label: &str) -> (Id, bool) {
+    let remove = flat::icon_button(label.to_owned(), flat::REMOVE)
+        .description(tr("Shows what removing it would change, and asks before anything is removed."))
+        .show(ui);
+    (remove.response.id, remove.clicks > 0)
 }
