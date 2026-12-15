@@ -63,6 +63,9 @@ pub struct AccountDraft {
     pub pack: Map<String, Value>,
     /// The kind's policy fields, which every scenario is given for the account: its policy's `pack`.
     pub policy: Map<String, Value>,
+    /// In the account task: switched to a fixed yearly rate whose rate is not yet typed. No rate is made up, so the
+    /// confirm waits for it (#487 review).
+    pub fixed_pending: bool,
 }
 
 /// A balance to record, as its form holds it.
@@ -236,6 +239,8 @@ pub enum AccountField {
     Name,
     /// Whose account it is.
     Owner,
+    /// The fixed yearly rate, chosen and not yet typed.
+    Rate,
     /// The decisions every plan is given for a new account: each unanswered one says so beside it.
     Decisions,
     /// The task as a whole: the account chosen, or the household.
@@ -256,6 +261,9 @@ pub struct AccountTask {
     start: AccountDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(AccountField, String)>,
+    /// The account as it was when it was chosen: once the household holds it otherwise, changed or removed elsewhere,
+    /// the task closes, so a confirm never puts back what was changed there (#487 review).
+    stored: Option<AccountItem>,
     /// The household, the plan and the what-if mode it was opened in, which it belongs to.
     place: TaskPlace,
     /// Whether the confirm was refused for a decision left unanswered: each one still unanswered says so beside it.
@@ -428,6 +436,7 @@ impl AccountsModel {
                     self.balance = None;
                 }
                 self.reading = Some(reading);
+                self.close_if_changed_elsewhere();
                 // Without the pack's kinds no account can be added or shown with its facts: said, not hidden.
                 match kinds {
                     Ok(kinds) => {
@@ -600,17 +609,9 @@ impl AccountsModel {
     /// their place among them, so no two choices share a name.
     pub fn task_items(&self) -> Vec<WhichItem<Holding>> {
         let currency = self.currency();
-        let mut seen: BTreeMap<&str, u64> = BTreeMap::new();
         let mut items = Vec::new();
         for account in self.accounts() {
-            let twice = self.accounts().iter().filter(|a| a.name == account.name).count() > 1;
-            let n = seen.entry(account.name.as_str()).or_default();
-            *n += 1;
-            let name = if twice {
-                trf("{name} ({n})", &[("name", &account.name), ("n", &n.to_string())])
-            } else {
-                account.name.clone()
-            };
+            let name = named_apart(self.accounts(), &account.id);
             let balance = match account.latest() {
                 Some(o) => trf(
                     "{amount} at {month}",
@@ -631,14 +632,13 @@ impl AccountsModel {
         items
     }
 
-    /// The name the task's first question gives the item `which`, as [`Self::task_items`] does.
+    /// The name the task's first question gives the item `which`, as [`Self::task_items`] does: the removal question,
+    /// what is announced and the tile use it too. An item no longer held is named by a word, never its id.
     pub fn holding_name(&self, which: &Holding) -> String {
-        self.task_items().into_iter().find(|item| &item.key == which).map_or_else(
-            || match which {
-                Holding::Account(id) => id.clone(),
-            },
-            |item| item.name,
-        )
+        match which {
+            Holding::Account(id) if self.accounts().iter().any(|a| &a.id == id) => named_apart(self.accounts(), id),
+            Holding::Account(_) => tr("this account").to_owned(),
+        }
     }
 
     /// The status of the "Add or change an account" tile (docs/ui-style-guide.md §3): it needs attention while an account
@@ -646,7 +646,10 @@ impl AccountsModel {
     pub fn tile_status(&self) -> TileStatus {
         let unrecorded: Vec<&AccountItem> = self.accounts().iter().filter(|a| a.latest().is_none()).collect();
         match (unrecorded.as_slice(), self.accounts().len()) {
-            ([one], _) => TileStatus::Attention(trf("{name} has no balance recorded", &[("name", &one.name)])),
+            ([one], _) => TileStatus::Attention(trf(
+                "{name} has no balance recorded",
+                &[("name", &self.holding_name(&Holding::Account(one.id.clone())))],
+            )),
             ([], 0) => TileStatus::Nothing,
             ([], n) => TileStatus::Count(trn(u64::try_from(n).unwrap_or(u64::MAX), "{n} account", "{n} accounts")),
             (many, _) => TileStatus::Attention(trn(
@@ -848,6 +851,7 @@ impl AccountsModel {
             cost_basis: None,
             pack: kind.map(|k| pack_defaults(&k.fields)).unwrap_or_default(),
             policy: kind.map(|k| policy_defaults(&k.policy_fields)).unwrap_or_default(),
+            fixed_pending: false,
         })
     }
 
@@ -940,6 +944,7 @@ impl AccountsModel {
                     draft: draft.clone(),
                     start: draft,
                     problem: None,
+                    stored: None,
                     place: self.shell_at.clone(),
                     decisions_asked: false,
                     serial: self.task_serial,
@@ -981,6 +986,7 @@ impl AccountsModel {
             cost_basis: None,
             pack: account.pack.as_object().cloned().unwrap_or_default(),
             policy: Map::new(),
+            fixed_pending: false,
         })
     }
 
@@ -991,6 +997,10 @@ impl AccountsModel {
             Some(Holding::Account(id)) => self.account_draft(id),
             None => self.new_task_draft(),
         };
+        let stored = match &which {
+            Some(Holding::Account(id)) => self.accounts().iter().find(|a| &a.id == id).cloned(),
+            None => None,
+        };
         let (Some(task), Some(draft)) = (self.task.as_mut(), draft) else { return };
         self.task_serial += 1;
         *task = AccountTask {
@@ -998,6 +1008,7 @@ impl AccountsModel {
             draft: draft.clone(),
             start: draft,
             problem: None,
+            stored,
             place: task.place.clone(),
             decisions_asked: false,
             serial: self.task_serial,
@@ -1044,15 +1055,11 @@ impl AccountsModel {
     fn confirm_task(&mut self, shell: &mut ShellModel) {
         let Some(task) = self.task.clone() else { return };
         // A second guard: nothing typed in one plan or household is saved into another.
-        if task.place != TaskPlace::of(shell) {
-            self.refuse_task(
-                AccountField::Whole,
-                tr("The plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
-                    .to_owned(),
-            );
+        if let Some(why) = task.place.refuses(&TaskPlace::of(shell)) {
+            self.refuse_task(AccountField::Whole, why.to_owned());
             return;
         }
-        let draft = task.draft;
+        let draft = &task.draft;
         if draft.name.trim().is_empty() {
             self.refuse_task(AccountField::Name, tr("Give the account a name.").to_owned());
             return;
@@ -1061,31 +1068,46 @@ impl AccountsModel {
             self.refuse_task(AccountField::Owner, tr("Choose whose account it is.").to_owned());
             return;
         }
-        let Some(Holding::Account(id)) = task.which else {
-            // Each plan is given the kind's decisions, and none is made up: the add waits for every required one.
-            let missing: Vec<String> = self
-                .policy_fields_of(&draft.kind)
-                .map(|fields| missing_fields(fields, &Value::Object(draft.policy.clone())))
-                .unwrap_or_default()
-                .iter()
-                .map(|f| tr_text(&f.label_key))
-                .collect();
-            if !missing.is_empty() {
-                if let Some(task) = self.task.as_mut() {
-                    task.decisions_asked = true;
-                }
-                let why = trf(
-                    "Answer {fields} before adding the account: each plan is given these.",
-                    &[("fields", &missing.join(", "))],
-                );
-                self.refuse_task(AccountField::Decisions, why);
-                return;
-            }
-            if self.put_new(shell, &draft).is_some() {
-                self.task = None;
-            }
+        // No rate is made up: a fixed rate chosen waits for its rate.
+        if draft.fixed_pending {
+            self.refuse_task(AccountField::Rate, tr("Type the fixed yearly rate.").to_owned());
             return;
-        };
+        }
+        match &task.which {
+            None => self.confirm_new(shell, &task.draft),
+            Some(Holding::Account(id)) => self.confirm_change(shell, &task, id),
+        }
+    }
+
+    /// Adds the task's new account, once every decision its kind gives each plan is answered.
+    fn confirm_new(&mut self, shell: &mut ShellModel, draft: &AccountDraft) {
+        // Each plan is given the kind's decisions, and none is made up: the add waits for every required one.
+        let missing: Vec<String> = self
+            .policy_fields_of(&draft.kind)
+            .map(|fields| missing_fields(fields, &Value::Object(draft.policy.clone())))
+            .unwrap_or_default()
+            .iter()
+            .map(|f| tr_text(&f.label_key))
+            .collect();
+        if !missing.is_empty() {
+            if let Some(task) = self.task.as_mut() {
+                task.decisions_asked = true;
+            }
+            let why = trf(
+                "Answer {fields} before adding the account: each plan is given these.",
+                &[("fields", &missing.join(", "))],
+            );
+            self.refuse_task(AccountField::Decisions, why);
+            return;
+        }
+        if self.put_new(shell, draft).is_some() {
+            self.task = None;
+        }
+    }
+
+    /// Saves the changes to account `id`, chosen in `task`, unless it was changed elsewhere since: then nothing is saved,
+    /// as a backstop to the task closing when it is read so.
+    fn confirm_change(&mut self, shell: &mut ShellModel, task: &AccountTask, id: &str) {
         let Some(stored) = self.accounts().iter().find(|a| a.id == id).cloned() else {
             self.refuse_task(
                 AccountField::Whole,
@@ -1093,14 +1115,22 @@ impl AccountsModel {
             );
             return;
         };
-        let start = task.start;
+        if task.stored.as_ref() != Some(&stored) {
+            self.refuse_task(
+                AccountField::Whole,
+                tr("This account was changed elsewhere, so nothing was saved. Close the task and open it again.")
+                    .to_owned(),
+            );
+            return;
+        }
+        let draft = &task.draft;
         let next = AccountItem {
             name: draft.name.trim().to_owned(),
             owner: draft.owner.clone(),
             allocation: draft.allocation,
             fee: draft.fee,
             // The facts as stored when none was changed, so an account read with none is saved as it was.
-            pack: if draft.pack == start.pack { stored.pack.clone() } else { Value::Object(draft.pack.clone()) },
+            pack: if draft.pack == task.start.pack { stored.pack.clone() } else { Value::Object(draft.pack.clone()) },
             ..stored.clone()
         };
         if next == stored {
@@ -1109,12 +1139,36 @@ impl AccountsModel {
             return;
         }
         let Some(household) = self.reading.as_ref().map(|r| r.household.id.clone()) else { return };
-        let done = trf("Changed the account {name}.", &[("name", &next.name)]);
+        // Named as the task's first question will name it once it is saved.
+        let after: Vec<AccountItem> =
+            self.accounts().iter().map(|a| if a.id == id { next.clone() } else { a.clone() }).collect();
+        let done = trf("Changed the account {name}.", &[("name", &named_apart(&after, id))]);
         let request = args(&PutAccount { household: &household, account: &next, policy: None });
         let outcome = commit(shell, self.reading.as_ref(), UPDATE_ACCOUNT, request, &done);
         if self.took(outcome) {
             self.task = None;
         }
+    }
+
+    /// Closes the task once the account it changes is held otherwise than when it was chosen: changed or removed
+    /// elsewhere, by an undo, another screen or the automation interface. Saving it would put back what was changed
+    /// there (#487 review).
+    fn close_if_changed_elsewhere(&mut self) {
+        let Some(task) = &self.task else { return };
+        let Some(id) = task.account() else { return };
+        let now = self.accounts().iter().find(|a| a.id == id);
+        if now == task.stored.as_ref() {
+            return;
+        }
+        let said = if task.changed() {
+            tr("This account was changed elsewhere, so its task was closed, and what was typed was not saved.")
+        } else {
+            tr("This account was changed elsewhere, so its task was closed.")
+        };
+        self.said.push(said.to_owned());
+        self.task = None;
+        self.removal = None;
+        self.removing = None;
     }
 
     /// A draft for a new contribution to the account shown: a recurring one runs from the start of the plan to its
@@ -1384,7 +1438,7 @@ impl AccountsModel {
     /// nothing changes until it is confirmed (C5).
     fn ask_remove(&mut self, id: &str) {
         let Some(reading) = &self.reading else { return };
-        let name = reading.household.accounts.iter().find(|a| a.id == id).map_or(id, |a| a.name.as_str()).to_owned();
+        let name = self.holding_name(&Holding::Account(id.to_owned()));
         let request = Remove { household: &reading.household.id, id, confirm: false };
         let preview =
             retirecraft_ops::call(&reading.session, REMOVE_ACCOUNT, args(&request)).and_then(read::<RemovalPreview>);
@@ -1474,4 +1528,16 @@ fn without(policy: &AccountPolicyItem, part: &PolicyPart) -> Option<AccountPolic
         }
     }
     Some(next)
+}
+
+/// The name of account `id` among `accounts`: its own, or, when another has the same name, that name with its place
+/// among them, "Pot (2)", so no two items are named alike (#474).
+fn named_apart(accounts: &[AccountItem], id: &str) -> String {
+    let Some(account) = accounts.iter().find(|a| a.id == id) else { return String::new() };
+    let alike: Vec<&AccountItem> = accounts.iter().filter(|a| a.name == account.name).collect();
+    if alike.len() < 2 {
+        return account.name.clone();
+    }
+    let n = alike.iter().position(|a| a.id == id).map_or(1, |at| at + 1);
+    trf("{name} ({n})", &[("name", &account.name), ("n", &n.to_string())])
 }

@@ -12,6 +12,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{call, households, sample};
 use retirecraft_ui::screens::accounts::{AccountField, AccountsIntent, AccountsModel, Holding};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
+use retirecraft_ui::screens::data::Allocation;
 use retirecraft_ui::screens::task::TileStatus;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View};
 use serde_json::{Value, json};
@@ -375,7 +376,9 @@ fn the_task_closes_when_its_plan_or_the_what_if_mode_changes_and_what_was_typed_
 }
 
 /// The check of #464: no two controls on the screen share a name. On the hub at rest it finds the inline details'
-/// two "Name" fields, the account's and a contribution's, which stay until #480 removes them; the task has one.
+/// two "Name" fields, the account's and a contribution's; the task has one. The first assertion is expected to flip
+/// once the inline duplicate goes: "Record a balance" (#475) and "Add or change contributions" (#476) may move its
+/// parts away, and the final hub (#480) removes the inline details.
 #[test]
 fn the_task_names_each_control_once_where_the_inline_details_name_two_name() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Accounts)?;
@@ -411,5 +414,160 @@ fn the_tile_counts_the_accounts_and_needs_attention_while_one_has_no_balance_rec
     let status = model_of(&shell).tile_status();
     let TileStatus::Attention(why) = &status else { return Err(format!("{status:?} needs attention").into()) };
     assert!(why.contains("Unrecorded"), "and names the account: {why}");
+    Ok(())
+}
+
+/// Adds an account named `name` through the task's model, the household's first person's, with `balance` recorded.
+fn add_through_task(shell: &mut ShellModel, name: &str, balance: Option<f64>) -> Got<()> {
+    let mut model = model_of(shell);
+    model.apply(shell, AccountsIntent::OpenAccountTask);
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.name = name.to_owned();
+    draft.owner = model.people().first().map(|p| p.id.clone()).ok_or("a person")?;
+    draft.kind = "uk.cash".to_owned();
+    model.apply(shell, AccountsIntent::EditTask(draft));
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.balance = balance;
+    model.apply(shell, AccountsIntent::EditTask(draft));
+    model.apply(shell, AccountsIntent::ConfirmTask);
+    match model.task() {
+        None => Ok(()),
+        Some(task) => Err(format!("{name} was not added: {:?}", task.problem).into()),
+    }
+}
+
+/// The ids of the accounts named `name`, in the household's order.
+fn ids_named(shell: &ShellModel, name: &str) -> Vec<String> {
+    model_of(shell).accounts().iter().filter(|a| a.name == name).map(|a| a.id.clone()).collect()
+}
+
+#[test]
+fn two_accounts_of_one_name_are_told_apart_in_the_question_the_removal_the_announcement_and_the_tile() -> Got<()> {
+    let (_dir, mut shell) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
+    add_through_task(&mut shell, "Pot", Some(500.0))?;
+    add_through_task(&mut shell, "Pot", None)?;
+    let second = ids_named(&shell, "Pot").get(1).cloned().ok_or("two pots")?;
+    let status = model_of(&shell).tile_status();
+    assert_eq!(status, TileStatus::Attention("Pot (2) has no balance recorded".to_owned()), "the tile names it apart");
+
+    let mut model = model_of(&shell);
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    model.apply(&mut shell, AccountsIntent::ChooseHolding(Some(Holding::Account(second.clone()))));
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.fee += 0.001;
+    model.apply(&mut shell, AccountsIntent::EditTask(draft));
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s == "Changed the account Pot (2)."), "the announcement names it apart: {said:?}");
+    model.apply(&mut shell, AccountsIntent::AskRemove(second));
+    assert_eq!(model.removal().map(|r| r.name.clone()).as_deref(), Some("Pot (2)"), "and so does the removal");
+
+    let (mut window, _shell) = window_over(shell, View::Accounts);
+    open_task(&mut window);
+    assert!(window.by_label("Pot (1)").is_some() && window.by_label("Pot (2)").is_some(), "the radios are apart");
+    press(&mut window, "Pot (2)")?;
+    press(&mut window, "Remove the account…")?;
+    let lines = shown(&window);
+    assert!(lines.iter().any(|t| t.starts_with("Remove Pot (2)?")), "the question names it apart: {lines:?}");
+    Ok(())
+}
+
+#[test]
+fn a_new_account_given_another_kind_starts_its_facts_and_decisions_afresh() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model_of(&shell);
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.kind = "uk.dc_workplace".to_owned();
+    model.apply(&mut shell, AccountsIntent::EditTask(draft));
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.name = "Kept".to_owned();
+    draft.pack.insert("crystallised".to_owned(), json!(500.0));
+    draft.policy.insert("access_method".to_owned(), json!("ufpls"));
+    model.apply(&mut shell, AccountsIntent::EditTask(draft));
+    let serial = model.task().map(|t| t.serial()).ok_or("the task is open")?;
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.kind = "uk.sipp".to_owned();
+    model.apply(&mut shell, AccountsIntent::EditTask(draft));
+    let task = model.task().ok_or("the task stays open")?;
+    assert!(!task.draft.pack.contains_key("crystallised"), "the old kind's facts go: {:?}", task.draft.pack);
+    assert!(!task.draft.policy.contains_key("access_method"), "and its decisions: {:?}", task.draft.policy);
+    assert_eq!(task.draft.name, "Kept", "what every kind has is kept");
+    assert!(task.serial() > serial, "and the fields start afresh");
+    Ok(())
+}
+
+#[test]
+fn an_account_changed_or_removed_elsewhere_closes_its_task_and_what_was_typed_does_not_undo_it() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (id, _) = pension(&shell)?;
+    let mut task = model_of(&shell);
+    task.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    task.apply(&mut shell, AccountsIntent::ChooseHolding(Some(Holding::Account(id.clone()))));
+    let mut draft = task.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.fee += 0.001;
+    task.apply(&mut shell, AccountsIntent::EditTask(draft));
+    // Another view renames the account, as an undo or the automation interface might.
+    let mut other = model_of(&shell);
+    other.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    other.apply(&mut shell, AccountsIntent::ChooseHolding(Some(Holding::Account(id.clone()))));
+    let mut renamed = other.task().map(|t| t.draft.clone()).ok_or("the other task is open")?;
+    renamed.name = "Renamed elsewhere".to_owned();
+    other.apply(&mut shell, AccountsIntent::EditTask(renamed));
+    other.apply(&mut shell, AccountsIntent::ConfirmTask);
+    task.take_said();
+    task.refresh(&shell);
+    assert!(task.task().is_none(), "the task closes");
+    let said = task.take_said();
+    let closed = "This account was changed elsewhere, so its task was closed, and what was typed was not saved.";
+    assert!(said.iter().any(|s| s == closed), "and says so: {said:?}");
+    task.apply(&mut shell, AccountsIntent::ConfirmTask);
+    let now = model_of(&shell).accounts().iter().find(|a| a.id == id).map(|a| a.name.clone());
+    assert_eq!(now.as_deref(), Some("Renamed elsewhere"), "the change made elsewhere stands");
+
+    // Removed elsewhere: closed too, and never named by its id.
+    task.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    task.apply(&mut shell, AccountsIntent::ChooseHolding(Some(Holding::Account(id.clone()))));
+    other.apply(&mut shell, AccountsIntent::AskRemove(id.clone()));
+    other.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    task.take_said();
+    task.refresh(&shell);
+    assert!(task.task().is_none(), "a removal elsewhere closes it");
+    let said = task.take_said();
+    assert!(said.iter().any(|s| s == "This account was changed elsewhere, so its task was closed."), "{said:?}");
+    assert!(said.iter().all(|s| !s.contains(&id)), "and no id is said: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_fixed_rate_chosen_for_an_account_waits_for_its_rate_and_none_is_made_up() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    let (id, name) = pension(&shell.borrow().model)?;
+    let generation = shell.borrow().model.generation();
+    open_task(&mut window);
+    press(&mut window, &name)?;
+    let reached = tab_to(&mut window, "Invested as");
+    assert!(focused_name(&window).starts_with("Invested as"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2);
+    for _ in 0..6 {
+        window.key(Key::ArrowDown, Modifiers::NONE).idle(1);
+    }
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let rate = "Fixed yearly rate";
+    assert!(window.by_label(rate).is_some(), "the rate is asked");
+    assert!(!field_value(&window, rate).chars().any(|c| c.is_ascii_digit()), "and starts empty");
+    let reached = tab_to(&mut window, "Save the changes");
+    assert!(focused_name(&window).starts_with("Save the changes"), "{reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let why = "Type the fixed yearly rate.";
+    assert!(task_open(&window) && shown(&window).iter().any(|t| t == why), "said beside it: {:?}", shown(&window));
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was saved");
+    type_into(&mut window, rate, "3");
+    tab_to(&mut window, "Save the changes");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window), "with the rate typed it saves");
+    let saved = model_of(&shell.borrow().model).accounts().iter().find(|a| a.id == id).map(|a| a.allocation);
+    assert!(matches!(saved, Some(Allocation::FixedRate(r)) if r > 0.0), "the rate typed: {saved:?}");
     Ok(())
 }

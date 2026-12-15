@@ -210,6 +210,26 @@ struct Shape<'a> {
     commits: bool,
     /// A problem with whose account it is, said beside the owner.
     owner_alert: Option<&'a String>,
+    /// The kind is asked, or shown, by the caller ahead of these fields, as the account task does so that a kind can
+    /// bring fields of its own (#461).
+    kind_drawn: bool,
+    /// A switch to a fixed rate is held until its rate is typed: no rate is made up. The inline details hold it since
+    /// each edit is committed; the task holds it in its draft, and its confirm waits for the rate.
+    holds_fixed: bool,
+}
+
+/// The kind of the account `shape` describes: shown as text once the account exists, since its facts and every
+/// scenario's policy for it belong to its kind (rule 15: said, not offered and then refused); otherwise chosen among
+/// [`kind_entries`]. The kind picked, as the pack's id.
+fn kind_field(ui: &mut Ui, model: &AccountsModel, shape: &Shape<'_>) -> Option<String> {
+    if shape.existing {
+        Text::new(trf("Kind: {kind}", &[("kind", &model.kind_name(shape.kind))])).show(ui);
+        Text::new(tr("To change the kind, remove the account and add it again.")).shade(Shade::Muted).show(ui);
+        return None;
+    }
+    choice(ui, tr("Kind"), HoldingKind::Account(shape.kind.to_owned()), &kind_entries(model)).map(|kind| match kind {
+        HoldingKind::Account(id) => id,
+    })
 }
 
 /// The settings every account has, and its kind's own facts: the same form for a new account and for one shown. Each
@@ -223,7 +243,6 @@ fn settings_form(
     to_fixed: &mut bool,
 ) -> Settings {
     let people = owner_entries(model, shape.owner);
-    let kinds = kind_entries(model);
     let currency = model.currency().to_owned();
     let (name, name_field) = if shape.commits {
         (required_text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name), None)
@@ -231,33 +250,23 @@ fn settings_form(
         text_field_at(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name)
     };
     let owner = choice_alerted(ui, tr("Owner"), shape.owner.to_owned(), &people, shape.owner_alert).0;
-    let kind = if shape.existing {
-        // The kind's facts and every scenario's policy for the account belong to its kind, so a new kind is a new
-        // account (rule 15: said, not offered and then refused).
-        Text::new(trf("Kind: {kind}", &[("kind", &model.kind_name(shape.kind))])).show(ui);
-        Text::new(tr("To change the kind, remove the account and add it again.")).shade(Shade::Muted).show(ui);
-        None
-    } else {
-        choice(ui, tr("Kind"), HoldingKind::Account(shape.kind.to_owned()), &kinds).map(|kind| match kind {
-            HoldingKind::Account(id) => id,
-        })
-    };
-    // An account that exists is switched to a fixed rate only once its rate is typed: no rate is made up. A new
-    // account's draft takes the switch at once, since nothing is committed until it is added.
-    let held = shape.commits && *to_fixed;
+    let kind = if shape.kind_drawn { None } else { kind_field(ui, model, shape) };
+    // A switch to a fixed rate is held until its rate is typed: no rate is made up. The inline new account's draft
+    // takes the switch at once.
+    let held = shape.holds_fixed && *to_fixed;
     let shown = if held { Tier::Fixed } else { Tier::of(shape.allocation) };
     let mut allocation = None;
     if let Some(tier) = choice(ui, tr("Invested as"), shown, &Tier::entries())
         && tier != shown
     {
-        *to_fixed = shape.commits && tier == Tier::Fixed && !matches!(shape.allocation, Allocation::FixedRate(_));
+        *to_fixed = shape.holds_fixed && tier == Tier::Fixed && !matches!(shape.allocation, Allocation::FixedRate(_));
         if !*to_fixed {
             allocation = Some(tier.allocation(0.0));
         }
     }
     let rate = match shape.allocation {
         Allocation::FixedRate(rate) if !(*to_fixed) => Some(Some(rate)),
-        _ if shape.commits && *to_fixed => Some(None),
+        _ if shape.holds_fixed && *to_fixed => Some(None),
         _ => None,
     };
     if let Some(rate) = rate {
@@ -265,7 +274,7 @@ fn settings_form(
         let input = NumberInput::new(tr("Fixed yearly rate"), &key, rate, Number::Percent)
             .range(Some(-1.0), Some(1.0))
             .required();
-        if rate.is_none() {
+        if rate.is_none() && shape.commits {
             Text::new(tr("Type the yearly rate: the account changes once it is typed.")).shade(Shade::Muted).show(ui);
         }
         if let Some(Some(rate)) = number_field(ui, buffers, input) {
@@ -610,11 +619,15 @@ impl AccountsScreen {
         if !confirmed {
             return;
         }
-        if let Some(task) = self.model.task()
-            && let Some((AccountField::Name, why)) = &task.problem
-        {
-            let key = field_key(&task_prefix(task), 1);
-            self.buffers.alert(&key, why.clone());
+        if let Some(task) = self.model.task() {
+            let key = match &task.problem {
+                Some((AccountField::Name, why)) => Some((field_key(&task_prefix(task), 1), why.clone())),
+                Some((AccountField::Rate, why)) => Some((field_key(&task_prefix(task), 2), why.clone())),
+                _ => None,
+            };
+            if let Some((key, why)) = key {
+                self.buffers.alert(&key, why);
+            }
         }
     }
 
@@ -722,6 +735,8 @@ impl AccountsScreen {
                 existing: false,
                 commits: false,
                 owner_alert: None,
+                kind_drawn: false,
+                holds_fixed: false,
             };
             let settings = settings_form(ui, model, buffers, NEW, &shape, &mut false);
             let first = settings.name_field;
@@ -795,6 +810,8 @@ impl AccountsScreen {
                 existing: true,
                 commits: true,
                 owner_alert: None,
+                kind_drawn: false,
+                holds_fixed: true,
             };
             changed_account(account, settings_form(ui, model, buffers, &prefix, &shape, &mut to_fixed))
         });
@@ -1389,8 +1406,16 @@ fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: 
             existing,
             commits: false,
             owner_alert,
+            kind_drawn: true,
+            holds_fixed: true,
         };
-        apply_to_draft(&mut next, settings_form(ui, model, buffers, &prefix, &shape, &mut false));
+        // The kind comes first: what else is asked depends on it.
+        if let Some(kind) = kind_field(ui, model, &shape) {
+            next.kind = kind;
+        }
+        let mut to_fixed = draft.fixed_pending;
+        apply_to_draft(&mut next, settings_form(ui, model, buffers, &prefix, &shape, &mut to_fixed));
+        next.fixed_pending = to_fixed;
         if existing {
             return Some(next);
         }
