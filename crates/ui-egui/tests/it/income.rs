@@ -776,8 +776,12 @@ fn two_purchases_from_one_pot_at_the_same_time_are_named_apart_and_the_removal_q
     let (_dir, mut window, shell) = window(View::Income)?;
     let mut model = screen(&mut shell.borrow_mut().model);
     add_purchase(&mut shell.borrow_mut().model, &mut model, |_, _| {})?;
+    model.take_said();
     add_purchase(&mut shell.borrow_mut().model, &mut model, |_, draft| draft.amount = Some(0.25))?;
+    let said = model.take_said();
     window.idle(4);
+    let second = model.purchase_name(1);
+    assert!(said.iter().any(|s| s.contains(&second)), "the add names it as the plan does, {second:?}: {said:?}");
     let first = model.annuities().first().cloned().ok_or("a purchase")?;
     assert_eq!(
         model.annuities().get(1).map(|a| (&a.from, &a.when)),
@@ -793,6 +797,16 @@ fn two_purchases_from_one_pot_at_the_same_time_are_named_apart_and_the_removal_q
         .collect();
     assert!(radios.len() > model.annuities().len(), "each purchase and a new one: {radios:?}");
     assert_eq!(shared_names(radios.clone()), Vec::<String>::new(), "no two radios share a name: {radios:?}");
+    // Chosen, its fields' group is titled with that name.
+    let radio = window.by_label(&second).ok_or("the second purchase's choice")?;
+    window.click(&radio).idle(4);
+    let tree = window.tree();
+    let headings: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::Heading))
+        .into_iter()
+        .map(|k| tree.name_of(k).unwrap_or_default().to_owned())
+        .collect();
+    assert!(headings.contains(&second), "its group is titled {second:?}: {headings:?}");
     // The removal question names the purchase as its choice does.
     model.apply(&mut shell.borrow_mut().model, IncomeIntent::OpenAnnuityTask);
     model.apply(&mut shell.borrow_mut().model, IncomeIntent::ChooseAnnuity(Some(1)));
@@ -800,6 +814,15 @@ fn two_purchases_from_one_pot_at_the_same_time_are_named_apart_and_the_removal_q
     let asked = model.removal().map(|r| r.name.clone()).ok_or("the removal question")?;
     assert!(radios.contains(&asked) && asked == model.purchase_name(1), "{asked:?} among {radios:?}");
     assert_ne!(asked, model.purchase_name(0), "and is not the other's name");
+    // Changed, it is said by that name too.
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::CancelRemove);
+    let mut draft = annuity_draft(&model).ok_or("the purchase chosen")?;
+    draft.rate = draft.rate.map(|rate| rate * 1.5);
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::EditAnnuity(draft));
+    model.take_said();
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::ConfirmAnnuity);
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.starts_with("Changed") && s.contains(&second)), "{second:?}: {said:?}");
     Ok(())
 }
 

@@ -435,3 +435,28 @@ fn with_no_pension_the_annuity_task_says_so_saves_nothing_and_links_to_assets_an
     assert_eq!(shell.borrow().model.view(), View::Accounts, "the link opens Assets and debts");
     assert!(window.by_label(tr("Add the account")).is_some(), "with a new account's form: {:?}", names(&window));
 }
+
+#[test]
+fn a_pension_added_through_the_link_is_chosen_in_the_untouched_annuity_task_on_coming_back() {
+    let (_dir, mut window, shell) = shown(View::Income).expect("the empty household in a data folder");
+    if let Some(tile) = window.by_label(tr("Add or change an annuity purchase")) {
+        window.click(&tile).idle(6);
+    }
+    if let Some(link) = window.by_label(tr("Add a pension on Assets and debts")) {
+        window.click(&link).idle(6);
+    }
+    assert_eq!(shell.borrow().model.view(), View::Accounts, "the link opens Assets and debts");
+    let pension = json!({
+        "id": "sipp", "owner": "alex", "name": "Alex SIPP", "kind": "uk.sipp", "role": "PreTaxPension", "fee": 0.004,
+        "allocation": "Moderate",
+        "observations": [{"as_of": {"year": 2026, "month": 4}, "balance": 200000.0, "cost_basis": null, "source": "Manual"}],
+        "pack": {},
+    });
+    command(&mut shell.borrow_mut().model, edit::ADD_ACCOUNT, json!({ "household": ID, "account": pension }));
+    shell.borrow_mut().model.apply(Intent::Show(View::Income));
+    window.idle(6);
+    let tree = window.tree();
+    let from = window.by_label(tr("Bought from")).and_then(|f| tree.value_of(f.node).map(str::to_owned));
+    assert_eq!(from.as_deref(), Some("Alex SIPP"), "the task, still open, buys from the pension added");
+    assert!(window.by_label(tr("Add a pension on Assets and debts")).is_none(), "and no longer asks for one");
+}

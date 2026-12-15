@@ -1054,7 +1054,7 @@ impl IncomeScreen {
             }
             let mut cx = Ctx { people: &people, names: &names, buffers, held, anchors: Some(&anchors) };
             let title =
-                stored.as_ref().map_or_else(|| tr("New annuity purchase").to_owned(), |a| model.annuity_name(a));
+                task.which.map_or_else(|| tr("New annuity purchase").to_owned(), |index| model.purchase_name(index));
             let prefix = annuity_prefix(task);
             let fields = AnnuityFields { prefix: &prefix, title: &title, stored: stored.as_ref(), currency: &currency };
             if let Some(next) = annuity_fields(ui, &mut cx, model, &fields, &task.draft) {

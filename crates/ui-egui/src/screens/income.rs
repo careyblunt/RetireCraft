@@ -580,6 +580,17 @@ impl IncomeModel {
                     self.annuity = None;
                     self.removal = None;
                 }
+                // A new purchase opened with no pension to buy from, untouched since: once a pension is added, as its
+                // link offers, the task starts afresh from it (#466 re-review).
+                if self.annuity.as_ref().is_some_and(|t| t.which.is_none() && t.draft.from.is_none() && !t.changed())
+                    && !self.pension_accounts().is_empty()
+                {
+                    let draft = self.new_annuity();
+                    if let Some(task) = self.annuity.as_mut() {
+                        task.draft = draft.clone();
+                        task.start = draft;
+                    }
+                }
             }
             Err(error) => {
                 self.reading = None;
@@ -896,11 +907,16 @@ impl IncomeModel {
     /// The name of the current plan's purchase at `index`, unique in the plan: its [`IncomeModel::annuity_name`], with
     /// its place among those of the same name when another has it too, so no two are named alike (#466 review).
     pub fn purchase_name(&self, index: usize) -> String {
-        let Some(annuity) = self.annuities().get(index) else { return String::new() };
+        self.purchase_name_in(self.annuities(), index)
+    }
+
+    /// [`IncomeModel::purchase_name`] of the purchase at `index` of `list`: a list about to be saved, so what is said
+    /// of a change names the purchase as the plan will.
+    fn purchase_name_in(&self, list: &[AnnuityItem], index: usize) -> String {
+        let Some(annuity) = list.get(index) else { return String::new() };
         let name = self.annuity_name(annuity);
-        let same: Vec<usize> = (0..self.annuities().len())
-            .filter(|i| self.annuities().get(*i).is_some_and(|a| self.annuity_name(a) == name))
-            .collect();
+        let same: Vec<usize> =
+            (0..list.len()).filter(|i| list.get(*i).is_some_and(|a| self.annuity_name(a) == name)).collect();
         match same.iter().position(|i| *i == index) {
             Some(at) if same.len() > 1 => trf("{name} ({n})", &[("name", &name), ("n", &(at + 1).to_string())]),
             _ => name,
@@ -1698,12 +1714,9 @@ impl IncomeModel {
         let mut all = self.annuities().to_vec();
         let done = match task.which {
             None => {
-                let done = trf(
-                    "Added the {name} to {scenario}.",
-                    &[("name", &self.annuity_name(&annuity)), ("scenario", &self.scenario_name())],
-                );
                 all.push(annuity);
-                done
+                let name = self.purchase_name_in(&all, all.len().saturating_sub(1));
+                trf("Added the {name} to {scenario}.", &[("name", &name), ("scenario", &self.scenario_name())])
             }
             Some(index) => {
                 // A purchase is known by its place in the list: one that is no longer there as it was chosen is not
@@ -1723,11 +1736,10 @@ impl IncomeModel {
                     self.said.push(tr("Nothing was changed.").to_owned());
                     return;
                 }
-                let done = trf("Changed the {name}.", &[("name", &self.annuity_name(&annuity))]);
                 if let Some(slot) = all.get_mut(index) {
                     *slot = annuity;
                 }
-                done
+                trf("Changed the {name}.", &[("name", &self.purchase_name_in(&all, index))])
             }
         };
         if self.set_annuities(shell, &all, &done) {
