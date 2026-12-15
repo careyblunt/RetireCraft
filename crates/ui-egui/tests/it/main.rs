@@ -5,6 +5,7 @@ mod cash_flow;
 mod choices;
 mod create;
 mod empty;
+mod entitlements;
 mod events;
 mod figures;
 mod home_debts;
