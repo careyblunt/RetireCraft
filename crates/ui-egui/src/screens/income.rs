@@ -5,7 +5,8 @@
 //! shell's one command path (C4, C5).
 //!
 //! The screen is a hub (docs/ui-style-guide.md, #455): an income is added or changed in its task, which holds an
-//! [`IncomeTask`] draft and changes nothing until it is confirmed, through the same commands the CLI and MCP use.
+//! [`IncomeTask`] draft, and an annuity purchase in its own, which holds an [`AnnuityTask`] draft (#456). Neither
+//! changes anything until it is confirmed, through the same commands the CLI and MCP use.
 //!
 //! Every label and field of an entitlement comes from the pack's `EntitlementSpec`, and every pack fact of a person
 //! from the pack's person `FieldSet`, through `list_kinds`; the screen names no country's benefit or allowance.
@@ -127,9 +128,11 @@ impl EscalationKind {
     }
 }
 
-/// A new annuity purchase, as its form holds it.
+/// An annuity purchase, as its task holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnnuityDraft {
+    /// The person whose pot it is bought from: the pots offered are theirs.
+    pub owner: Option<String>,
     /// The account the money comes from.
     pub from: Option<String>,
     /// When it is bought.
@@ -161,8 +164,6 @@ pub enum NewItem {
     Person(PersonDraft),
     /// An entitlement.
     Entitlement(EntitlementDraft),
-    /// An annuity purchase.
-    Annuity(AnnuityDraft),
 }
 
 /// Which field of the income task a problem is about, so it is said beside that field (docs/ui-style-guide.md §4).
@@ -191,6 +192,52 @@ pub struct IncomeTask {
     pub problem: Option<(TaskField, String)>,
     /// The household and the plan it was opened in, which it belongs to (docs/ui-style-guide.md §4).
     place: Place,
+}
+
+/// Which field of the annuity purchase task a problem is about, so it is said beside that field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnuityField {
+    /// How much of the pot is used.
+    Amount,
+    /// The annuity rate.
+    Rate,
+    /// The yearly rate the income rises by.
+    Rise,
+    /// The share that continues after the owner's death.
+    Share,
+    /// The task as a whole: the pot, the purchase chosen, or the scenario.
+    Whole,
+}
+
+/// The "Add or change an annuity purchase" task (docs/ui-style-guide.md §4, #456): which of the current plan's
+/// purchases it changes, by its place in the plan's list, or a new one, and the draft of its fields. Nothing reaches
+/// the household until it is confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AnnuityTask {
+    /// The purchase of the current scenario it changes, by its place in the list; `None` for a new one.
+    pub which: Option<usize>,
+    /// The fields as the task holds them.
+    pub draft: AnnuityDraft,
+    /// The fields as they were when the purchase was chosen.
+    start: AnnuityDraft,
+    /// The purchase as it was when it was chosen: a purchase has no id, so confirm checks that its place still holds it.
+    stored: Option<AnnuityItem>,
+    /// Why the last confirm was refused, and the field it is about.
+    pub problem: Option<(AnnuityField, String)>,
+    /// The household and the plan it was opened in, which it belongs to.
+    place: Place,
+}
+
+impl AnnuityTask {
+    /// Whether the draft differs from the purchase chosen, or from where a new one starts.
+    pub fn changed(&self) -> bool {
+        self.draft != self.start
+    }
+
+    /// Whether `draft` differs from the purchase chosen, or from where a new one starts.
+    pub fn differs(&self, draft: &AnnuityDraft) -> bool {
+        *draft != self.start
+    }
 }
 
 /// A household's id and the id of its plan shown, or of none.
@@ -233,8 +280,16 @@ pub enum IncomeIntent {
     ConfirmIncome,
     /// Close the task, dropping its draft.
     CloseIncomeTask,
-    /// Open the form for a new annuity purchase.
-    OpenAddAnnuity,
+    /// Open the "Add or change an annuity purchase" task, on a new one.
+    OpenAnnuityTask,
+    /// Choose in the task the purchase to change, by its place in the plan's list, or `None` for a new one.
+    ChooseAnnuity(Option<usize>),
+    /// The annuity task's draft changed.
+    EditAnnuity(AnnuityDraft),
+    /// Confirm the annuity task: add the new purchase, or save the changes to the one chosen.
+    ConfirmAnnuity,
+    /// Close the annuity task, dropping its draft.
+    CloseAnnuityTask,
     /// Close the open form, dropping its draft.
     CloseAdd,
     /// The open form's draft changed.
@@ -251,8 +306,6 @@ pub enum IncomeIntent {
     SetEntitlementPolicy(String, Value),
     /// A setting of the stream shown was committed: the whole stream as it is to be.
     UpdateStream(StreamItem),
-    /// A setting of the annuity purchase shown was committed: the whole purchase as it is to be.
-    UpdateAnnuity(usize, AnnuityItem),
     /// Ask to remove an item: its preview first.
     AskRemove(Item),
     /// Remove it, as the preview said.
@@ -317,6 +370,8 @@ pub struct IncomeModel {
     new: Option<NewItem>,
     /// The "Add or change an income" task, while it is open.
     task: Option<IncomeTask>,
+    /// The "Add or change an annuity purchase" task, while it is open. At most one task is open.
+    annuity: Option<AnnuityTask>,
     removal: Option<PendingRemoval>,
     problem: Option<String>,
     warnings: Vec<Said>,
@@ -374,11 +429,17 @@ impl IncomeModel {
         }
         // A task belongs to the household and the plan it was opened in: once either is another, it closes, and what
         // was typed for it is not saved into the other (#465 review).
-        if let Some(task) = &self.task
-            && task.place != place_of(now.as_ref())
+        let here = place_of(now.as_ref());
+        let open = match (&self.task, &self.annuity) {
+            (Some(task), _) => Some((&task.place, task.changed())),
+            (None, Some(task)) => Some((&task.place, task.changed())),
+            (None, None) => None,
+        };
+        if let Some((place, typed)) = open
+            && *place != here
         {
-            let household = task.place.0 != place_of(now.as_ref()).0;
-            let said = match (household, task.changed()) {
+            let household = place.0 != here.0;
+            let said = match (household, typed) {
                 (true, true) => tr("The household changed, so the task was closed, and what was typed was not saved."),
                 (true, false) => tr("The household changed, so the task was closed."),
                 (false, true) => tr("The plan changed, so the task was closed, and what was typed was not saved."),
@@ -386,6 +447,7 @@ impl IncomeModel {
             };
             self.said.push(said.to_owned());
             self.task = None;
+            self.annuity = None;
         }
         self.stamp = now;
         self.revision += 1;
@@ -687,12 +749,6 @@ impl IncomeModel {
         self.entitlements().iter().find(|e| &e.id == id)
     }
 
-    /// The annuity purchase shown, with its place in the scenario's list.
-    pub fn selected_annuity(&self) -> Option<(usize, &AnnuityItem)> {
-        let Some(Item::Annuity(index)) = &self.selected else { return None };
-        self.annuities().get(*index).map(|a| (*index, a))
-    }
-
     /// The form open for a new item.
     pub fn new_item(&self) -> Option<&NewItem> {
         self.new.as_ref()
@@ -701,6 +757,26 @@ impl IncomeModel {
     /// The "Add or change an income" task, while it is open.
     pub fn income_task(&self) -> Option<&IncomeTask> {
         self.task.as_ref()
+    }
+
+    /// The "Add or change an annuity purchase" task, while it is open.
+    pub fn annuity_task(&self) -> Option<&AnnuityTask> {
+        self.annuity.as_ref()
+    }
+
+    /// What needs attention among the current scenario's annuity purchases, in a few words, from the last result of
+    /// `run`: a purchase the projection doesn't make, which the pack refused or whose amount came to nothing (rule 15).
+    /// `None` when nothing does, or while no run has landed.
+    pub fn annuity_attention(&self, run: Option<&PurchasesRun>) -> Option<String> {
+        let outcomes: Vec<PurchaseOutcome> =
+            (0..self.annuities().len()).map(|i| self.purchase_outcome(i, run)).collect();
+        if outcomes.iter().any(|o| matches!(o, PurchaseOutcome::Failed(_))) {
+            return Some(tr("what the purchases do could not be worked out").to_owned());
+        }
+        let not_made = outcomes.iter().filter(|o| **o == PurchaseOutcome::NotMade).count();
+        (not_made > 0).then(|| {
+            trn(u64::try_from(not_made).unwrap_or(u64::MAX), "{n} purchase is not made", "{n} purchases are not made")
+        })
     }
 
     /// What needs attention among the current scenario's incomes, in a few words: an income that ends before it starts
@@ -1006,11 +1082,14 @@ impl IncomeModel {
             }
             // A task with something typed is kept when it is asked for again, as another screen's link does: what was
             // typed is not dropped (#465 review).
-            IncomeIntent::OpenIncomeTask if self.task.as_ref().is_some_and(IncomeTask::changed) => {}
+            IncomeIntent::OpenIncomeTask
+                if self.task.as_ref().is_some_and(IncomeTask::changed)
+                    || self.annuity.as_ref().is_some_and(AnnuityTask::changed) => {}
             IncomeIntent::OpenIncomeTask => {
                 let draft = self.new_stream();
                 let place = place_of(self.stamp.as_ref());
                 self.task = Some(IncomeTask { which: None, draft: draft.clone(), start: draft, problem: None, place });
+                self.annuity = None;
                 self.problem = None;
             }
             IncomeIntent::ChooseIncome(which) => self.choose_income(which),
@@ -1024,26 +1103,33 @@ impl IncomeModel {
                 self.task = None;
                 self.problem = None;
             }
-            IncomeIntent::OpenAddAnnuity => {
-                let from = self.pension_accounts().first().map(|a| a.id.clone());
-                let when = self
-                    .accounts()
-                    .iter()
-                    .find(|a| Some(&a.id) == from.as_ref())
-                    .map_or(Boundary::PlanStart, |a| Boundary::AtRetirement(a.owner.clone()));
-                self.new = Some(NewItem::Annuity(AnnuityDraft {
-                    from,
-                    when,
-                    share: true,
-                    amount: None,
-                    tax_free_first: true,
-                    rate: None,
-                    escalation: EscalationKind::Level,
-                    escalation_rate: None,
-                    survivor: None,
-                    survivor_share: None,
-                    guarantee_years: None,
-                }));
+            // As with the income task, one with something typed is kept, and so is an income task.
+            IncomeIntent::OpenAnnuityTask
+                if self.task.as_ref().is_some_and(IncomeTask::changed)
+                    || self.annuity.as_ref().is_some_and(AnnuityTask::changed) => {}
+            IncomeIntent::OpenAnnuityTask => {
+                let draft = self.new_annuity();
+                let place = place_of(self.stamp.as_ref());
+                self.annuity = Some(AnnuityTask {
+                    which: None,
+                    draft: draft.clone(),
+                    start: draft,
+                    stored: None,
+                    problem: None,
+                    place,
+                });
+                self.task = None;
+                self.problem = None;
+            }
+            IncomeIntent::ChooseAnnuity(which) => self.choose_annuity(which),
+            IncomeIntent::EditAnnuity(draft) => {
+                if let Some(task) = self.annuity.as_mut() {
+                    task.draft = draft;
+                }
+            }
+            IncomeIntent::ConfirmAnnuity => self.confirm_annuity(shell),
+            IncomeIntent::CloseAnnuityTask => {
+                self.annuity = None;
                 self.problem = None;
             }
             IncomeIntent::CloseAdd => {
@@ -1100,16 +1186,6 @@ impl IncomeModel {
                     if self.took(outcome) {
                         self.say_if_backwards(shell, &stream.id);
                     }
-                }
-            }
-            IncomeIntent::UpdateAnnuity(index, annuity) => {
-                let mut all = self.annuities().to_vec();
-                let done = trf("Changed the {name}.", &[("name", &self.annuity_name(&annuity))]);
-                if let Some(slot) = all.get_mut(index)
-                    && *slot != annuity
-                {
-                    *slot = annuity;
-                    self.set_annuities(shell, &all, &done);
                 }
             }
             IncomeIntent::AskRemove(item) => self.ask_remove(&item),
@@ -1318,7 +1394,6 @@ impl IncomeModel {
         match self.new.clone() {
             Some(NewItem::Person(draft)) => self.add_person(shell, draft),
             Some(NewItem::Entitlement(draft)) => self.add_entitlement(shell, draft),
-            Some(NewItem::Annuity(draft)) => self.add_annuity(shell, &draft),
             None => {}
         }
     }
@@ -1555,33 +1630,117 @@ impl IncomeModel {
         }
     }
 
-    fn add_annuity(&mut self, shell: &mut ShellModel, draft: &AnnuityDraft) {
+    /// The owner of account `id`, when the household has it.
+    fn account_owner(&self, id: &str) -> Option<String> {
+        self.accounts().iter().find(|a| a.id == id).map(|a| a.owner.clone())
+    }
+
+    /// Where a new annuity purchase starts: from the household's first pension, owned by its owner, bought at their
+    /// retirement, with a share of the pot whose value and rate are still to be typed, its income level, and any
+    /// tax-free share taken first.
+    fn new_annuity(&self) -> AnnuityDraft {
+        let from = self.pension_accounts().first().map(|a| a.id.clone());
+        let owner = from
+            .as_deref()
+            .and_then(|id| self.account_owner(id))
+            .or_else(|| self.people().first().map(|p| p.id.clone()));
+        let when =
+            from.as_deref().and_then(|id| self.account_owner(id)).map_or(Boundary::PlanStart, Boundary::AtRetirement);
+        AnnuityDraft {
+            owner,
+            from,
+            when,
+            share: true,
+            amount: None,
+            tax_free_first: true,
+            rate: None,
+            escalation: EscalationKind::Level,
+            escalation_rate: None,
+            survivor: None,
+            survivor_share: None,
+            guarantee_years: None,
+        }
+    }
+
+    /// The draft of `annuity`: its values as they are, owned by its pot's owner.
+    fn annuity_draft(&self, annuity: &AnnuityItem) -> AnnuityDraft {
+        let (share, amount) = match annuity.amount {
+            AnnuityAmount::Share(v) => (true, v),
+            AnnuityAmount::Fixed(v) => (false, v),
+        };
+        let escalation_rate = match annuity.escalation {
+            Escalation::Fixed(rate) => Some(rate),
+            Escalation::Level | Escalation::Inflation => None,
+        };
+        AnnuityDraft {
+            owner: self.account_owner(&annuity.from),
+            from: Some(annuity.from.clone()),
+            when: annuity.when.clone(),
+            share,
+            amount: Some(amount),
+            tax_free_first: annuity.tax_free_first,
+            rate: Some(annuity.rate),
+            escalation: EscalationKind::of(annuity.escalation),
+            escalation_rate,
+            survivor: annuity.survivor.as_ref().map(|(who, _)| who.clone()),
+            survivor_share: annuity.survivor.as_ref().map(|(_, share)| *share),
+            guarantee_years: annuity.guarantee_years,
+        }
+    }
+
+    /// Chooses in the annuity task the purchase to change, or a new one: the fields show its values, and what was
+    /// typed for the one before is dropped.
+    fn choose_annuity(&mut self, which: Option<usize>) {
+        let stored = which.and_then(|index| self.annuities().get(index).cloned());
+        let draft = match (&which, &stored) {
+            (Some(_), Some(annuity)) => self.annuity_draft(annuity),
+            (Some(_), None) => return,
+            (None, _) => self.new_annuity(),
+        };
+        let Some(task) = self.annuity.as_mut() else { return };
+        let place = task.place.clone();
+        *task = AnnuityTask { which, draft: draft.clone(), start: draft, stored, problem: None, place };
+        self.problem = None;
+    }
+
+    /// Refuses the annuity task's confirm: says why beside `field`, and announces it (rule 21).
+    fn refuse_annuity(&mut self, field: AnnuityField, why: String) {
+        self.said.push(why.clone());
+        if let Some(task) = self.annuity.as_mut() {
+            task.problem = Some((field, why));
+        }
+    }
+
+    /// The purchase `draft` describes, or the field that still needs a value and why: no value is made up (rule 15).
+    fn annuity_of(draft: &AnnuityDraft) -> Result<AnnuityItem, (AnnuityField, String)> {
         let Some(from) = draft.from.clone() else {
-            self.refuse(tr("Choose the pension the annuity is bought from.").to_owned());
-            return;
+            return Err((AnnuityField::Whole, tr("Choose the pension the annuity is bought from.").to_owned()));
         };
-        let (Some(amount), Some(rate)) = (draft.amount, draft.rate) else {
-            self.refuse(tr("Type how much is used and the annuity rate.").to_owned());
-            return;
+        let Some(amount) = draft.amount else {
+            return Err((AnnuityField::Amount, tr("Type how much of the pot is used.").to_owned()));
         };
-        let survivor = match (&draft.survivor, draft.survivor_share) {
-            (None, _) => None,
-            (Some(who), Some(share)) => Some((who.clone(), share)),
-            (Some(_), None) => {
-                self.refuse(tr("Type the share that continues after the owner's death.").to_owned());
-                return;
-            }
+        let Some(rate) = draft.rate else {
+            return Err((AnnuityField::Rate, tr("Type the annuity rate.").to_owned()));
         };
         let escalation = match (draft.escalation, draft.escalation_rate) {
             (EscalationKind::Level, _) => Escalation::Level,
             (EscalationKind::Inflation, _) => Escalation::Inflation,
             (EscalationKind::Fixed, Some(rate)) => Escalation::Fixed(rate),
             (EscalationKind::Fixed, None) => {
-                self.refuse(tr("Type the yearly rate the income rises by.").to_owned());
-                return;
+                return Err((AnnuityField::Rise, tr("Type the yearly rate the income rises by.").to_owned()));
             }
         };
-        let annuity = AnnuityItem {
+        let survivor = match (&draft.survivor, draft.survivor_share) {
+            (None, _) => None,
+            (Some(who), Some(share)) => Some((who.clone(), share)),
+            (Some(_), None) => {
+                return Err((
+                    AnnuityField::Share,
+                    tr("Type the share that continues after the owner's death.").to_owned(),
+                ));
+            }
+        };
+        Ok(AnnuityItem {
             from,
             when: draft.when.clone(),
             amount: if draft.share { AnnuityAmount::Share(amount) } else { AnnuityAmount::Fixed(amount) },
@@ -1590,16 +1749,67 @@ impl IncomeModel {
             escalation,
             survivor,
             guarantee_years: draft.guarantee_years,
+        })
+    }
+
+    /// Confirms the annuity task: adds the new purchase to the current scenario, or puts the changed one in its place,
+    /// through `set_annuity_purchases`, the command the CLI and MCP use (AGENTS.md rule 14). On success the task closes;
+    /// on a refusal it stays open with its draft, and says why.
+    fn confirm_annuity(&mut self, shell: &mut ShellModel) {
+        let Some(task) = self.annuity.clone() else { return };
+        // A second guard: nothing typed in one plan is saved into another.
+        if task.place != place_of(stamp(shell).as_ref()) {
+            self.refuse_annuity(
+                AnnuityField::Whole,
+                tr("The plan changed since this task was opened, so nothing was saved. Close the task and open it again.")
+                    .to_owned(),
+            );
+            return;
+        }
+        let annuity = match Self::annuity_of(&task.draft) {
+            Ok(annuity) => annuity,
+            Err((field, why)) => {
+                self.refuse_annuity(field, why);
+                return;
+            }
         };
         let mut all = self.annuities().to_vec();
-        let done = trf(
-            "Added the {name} to {scenario}.",
-            &[("name", &self.annuity_name(&annuity)), ("scenario", &self.scenario_name())],
-        );
-        all.push(annuity);
+        let done = match task.which {
+            None => {
+                let done = trf(
+                    "Added the {name} to {scenario}.",
+                    &[("name", &self.annuity_name(&annuity)), ("scenario", &self.scenario_name())],
+                );
+                all.push(annuity);
+                done
+            }
+            Some(index) => {
+                // A purchase is known by its place in the list: one that is no longer there as it was chosen is not
+                // overwritten.
+                if all.get(index) != task.stored.as_ref() {
+                    self.refuse_annuity(
+                        AnnuityField::Whole,
+                        trf(
+                            "This annuity purchase has changed or is no longer in {scenario}. Choose it again, or a new one.",
+                            &[("scenario", &self.scenario_name())],
+                        ),
+                    );
+                    return;
+                }
+                if all.get(index) == Some(&annuity) {
+                    self.annuity = None;
+                    self.said.push(tr("Nothing was changed.").to_owned());
+                    return;
+                }
+                let done = trf("Changed the {name}.", &[("name", &self.annuity_name(&annuity))]);
+                if let Some(slot) = all.get_mut(index) {
+                    *slot = annuity;
+                }
+                done
+            }
+        };
         if self.set_annuities(shell, &all, &done) {
-            self.new = None;
-            self.selected = Some(Item::Annuity(all.len() - 1));
+            self.annuity = None;
         }
     }
 
@@ -1693,9 +1903,13 @@ impl IncomeModel {
             }
         };
         if removed {
-            // An income removed from its task closes the task: there is nothing left to change.
+            // An income or a purchase removed from its task closes the task: there is nothing left to change.
             if removal.op == REMOVE_STREAM && self.task.as_ref().and_then(|t| t.which.as_deref()) == Some(&removal.id) {
                 self.task = None;
+            }
+            let chosen = self.annuity.as_ref().and_then(|t| t.which).map(|index| index.to_string());
+            if removal.op == SET_ANNUITY_PURCHASES && chosen.as_deref() == Some(removal.id.as_str()) {
+                self.annuity = None;
             }
             self.selected = None;
         }

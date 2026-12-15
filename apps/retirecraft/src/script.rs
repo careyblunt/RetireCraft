@@ -50,7 +50,7 @@ pub enum Form {
     Income,
     /// Income: the "Add or change an income" task, with the first of the plan's incomes chosen (#455).
     IncomeChange,
-    /// Income: a new annuity purchase.
+    /// Income: the "Add or change an annuity purchase" task, on a new purchase (#456).
     Annuity,
     /// Spending: a new expense.
     Expense,
@@ -136,7 +136,7 @@ impl Form {
             Form::Person => tr("Add a person"),
             Form::Entitlement => tr("Add an entitlement"),
             Form::Income | Form::IncomeChange => tr("Add or change an income"),
-            Form::Annuity => tr("Add an annuity purchase"),
+            Form::Annuity => tr("Add or change an annuity purchase"),
             Form::Expense => tr("Add an expense"),
             Form::Move => tr("Add a move"),
             Form::Phase => tr("Add a phase"),
