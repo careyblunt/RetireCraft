@@ -1,37 +1,45 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
+//!
+//! The screen is a hub (docs/ui-style-guide.md §2, #455): the timeline, then the task tiles. "Add or change an income"
+//! opens its task screen in the hub's place ([`TaskFrame`]); the people, the entitlements and the annuity purchases keep
+//! their sections under the tiles until their own issues move them (#456–#458).
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
-    AnnuityAmount, AnnuityItem, Birth, Boundary, Escalation, EventEdge, Growth, IncomeCharacter, PersonRow, StreamItem,
-    StreamKind, TimelineItem, Who,
+    AnnuityAmount, AnnuityItem, Birth, Boundary, Escalation, EventEdge, Growth, IncomeCharacter, PersonRow, StreamKind,
+    TimelineItem, Who,
 };
 use super::events_view::Anchors;
 use super::fields::{
-    Buffers, Folded, Number, NumberInput, Questions, choice, choice_at, day_field, field_key, form, month_field,
-    number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
-    text_field_at, timeline_chart,
+    Buffers, ChartNotes, Folded, Number, NumberInput, Questions, choice, choice_at, day_field, field_key, form,
+    month_field, number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question,
+    required_text_field, text_field, text_field_at, timeline_chart,
 };
 use super::income::{
-    AnnuityDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PersonDraft, PurchaseOutcome, StreamDraft,
-    character_words,
+    AnnuityDraft, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item, NewItem, PersonDraft, PurchaseOutcome,
+    StreamDraft, TaskField, character_words,
 };
 use super::needs::AddForm;
+use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, tile_grid};
 use crate::flat::{self, flat};
 use crate::format::{date_text, money, month_text, rate};
 use crate::i18n::{tr, trf, trn};
 use crate::outline;
 use crate::pass;
 use crate::shell::ShellModel;
+use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
-use craft::ui::choice::Checkbox;
+use craft::ui::choice::{Checkbox, Radio, RadioGroup};
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
-use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::env::Env;
+use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
 use retirecraft_ops::scenarios::{REMOVE_STREAM, SET_ANNUITY_PURCHASES};
 use serde_json::Value;
@@ -58,6 +66,29 @@ pub struct IncomeScreen {
     purchase: Option<(PurchaseOutcome, bool)>,
     /// What the warnings' sentences name, read at the start of each pass.
     warning_context: crate::sentences::Context,
+    /// The frame of the task screen open, if one is: its heading's focus and its question before a discard.
+    frame: TaskFrame,
+    /// The item chosen in the task's first question while something was typed for the one before: it waits for the
+    /// discard question's answer.
+    switching: Option<Option<String>>,
+    /// The choice made in the task's first question takes the focus back: the discard was refused when another was
+    /// chosen.
+    focus_choice: bool,
+}
+
+/// The icon of the "Add or change an income" tile: the rail's Income icon.
+const INCOME_ICON: IconId = IconId::new("layers");
+
+/// The key of the Income hub's tile grid.
+const TILES: &str = "retirecraft.income.tiles";
+
+/// The key prefix the task's fields keep what is typed under: the income's id, or the new item mark for a new one, so
+/// the fields of two incomes never share what is typed.
+fn task_prefix(task: &IncomeTask) -> String {
+    match &task.which {
+        Some(id) => format!("~{id}"),
+        None => field_key(NEW, 2),
+    }
 }
 
 /// Which add form is open, or which collection a removal is from.
@@ -97,6 +128,8 @@ enum Back {
     Add(Adding),
     /// The first field of the add form that has just opened.
     Form,
+    /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
+    Tile,
 }
 
 /// A choice made that waits for its value. The Spending screen's expense fields share it.
@@ -194,7 +227,6 @@ impl Rise {
 struct Drawn {
     intents: Vec<IncomeIntent>,
     add_person: Option<Id>,
-    add_stream: Option<Id>,
     add_annuity: Option<Id>,
     remove_button: Option<Id>,
     /// The list button of the person shown.
@@ -203,6 +235,10 @@ struct Drawn {
     first_field: Option<Id>,
     /// The screen's first control.
     first: Option<Id>,
+    /// The button of the "Add or change an income" tile.
+    tile: Option<Id>,
+    /// What the task screen's frame drew and was asked, while the task is open.
+    frame: Option<FrameDrawn>,
 }
 
 impl Drawn {
@@ -210,7 +246,8 @@ impl Drawn {
     fn add_button(&self, collection: Adding) -> Option<Id> {
         match collection {
             Adding::Person => self.add_person,
-            Adding::Stream => self.add_stream,
+            // An income is added in its task, which its tile opens.
+            Adding::Stream => self.tile,
             Adding::Annuity => self.add_annuity,
         }
     }
@@ -700,7 +737,17 @@ pub(super) fn ask_remove_button(ui: &mut Ui, label: &str) -> (Id, bool) {
 impl IncomeScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        let task_was = self.model.income_task().map(task_prefix);
         self.model.refresh(shell);
+        // The plan or the household changed under an open task, which closed it: its tile takes the focus.
+        if let Some(was) = task_was
+            && self.model.income_task().is_none()
+        {
+            self.buffers.forget(&was);
+            self.held.retain(|key, _| !key.starts_with(&was));
+            self.switching = None;
+            self.focus_back = Some(Back::Tile);
+        }
         self.buffers.sync(self.model.revision());
         if self.seen != self.model.revision() {
             // The fields show the values in force again: nothing waits for a value.
@@ -725,11 +772,17 @@ impl IncomeScreen {
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        // A button elsewhere asked for the form: the task opens on a new income, as its tile opens it (#392).
         if pass::real(&ctx) && shell.take_form(AddForm::Income) {
-            drawn.intents.push(IncomeIntent::OpenAddStream);
+            drawn.intents.push(IncomeIntent::OpenIncomeTask);
         }
         self.first = drawn.first;
+        // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
+        if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
+            self.focus_choice = false;
+        }
+        let rtl = Env::of(ui).view().direction().is_rtl();
+        self.settle_task(&ctx, rtl, shell, &mut drawn);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to its collection's add button when the item it was on is gone. A form opened last pass: the focus
         // goes to its first field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it
@@ -742,6 +795,7 @@ impl IncomeScreen {
                 _ => None,
             }),
             Back::Form => drawn.first_field,
+            Back::Tile => drawn.tile,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -750,16 +804,15 @@ impl IncomeScreen {
         for intent in &drawn.intents {
             match intent {
                 IncomeIntent::OpenAddPerson => self.adding = Some(Adding::Person),
-                IncomeIntent::OpenAddStream => self.adding = Some(Adding::Stream),
                 IncomeIntent::OpenAddAnnuity => self.adding = Some(Adding::Annuity),
                 IncomeIntent::Select(_) => self.held.clear(),
                 _ => {}
             }
-            opens_form |= matches!(
-                intent,
-                IncomeIntent::OpenAddPerson | IncomeIntent::OpenAddStream | IncomeIntent::OpenAddAnnuity
-            );
+            opens_form |= matches!(intent, IncomeIntent::OpenAddPerson | IncomeIntent::OpenAddAnnuity);
         }
+        let task_before = self.model.income_task().map(task_prefix);
+        let opens_task = drawn.intents.iter().any(|i| matches!(i, IncomeIntent::OpenIncomeTask));
+        let confirms_task = drawn.intents.iter().any(|i| matches!(i, IncomeIntent::ConfirmIncome));
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, IncomeIntent::CancelRemove | IncomeIntent::ConfirmRemove));
         let removed_from = self.model.removal().map(|r| Adding::of_removal(r.op));
@@ -767,6 +820,9 @@ impl IncomeScreen {
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
+        self.after_task(task_before, opens_task, confirms_task);
+        // A removal answered from the task goes back to its remove button, or, once the income is gone and its task
+        // with it, to the tile.
         if closes_dialog {
             self.focus_back = Some(Back::Remove(removed_from.unwrap_or(Adding::Person)));
         }
@@ -798,6 +854,12 @@ impl IncomeScreen {
             return;
         }
         let Some(reading) = self.model.reading() else { return };
+        // The task screen, while it is open, takes the hub's place (docs/ui-style-guide.md §4).
+        if let Some(task) = self.model.income_task().cloned() {
+            self.task_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         reading_notices(ui, reading);
         if let Some(problem) = self.model.problem() {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
@@ -805,16 +867,17 @@ impl IncomeScreen {
         for warning in self.model.warnings() {
             crate::sentences::notice(warning).show(ui);
         }
+        // The hub: the timeline, then the tiles (docs/ui-style-guide.md §2). The sections under the tiles stay until
+        // their own issues move them (#456–#458).
         out.first = self.timeline(ui);
+        self.tiles(ui, out);
         self.people_list(ui, out);
-        self.stream_list(ui, out);
         self.annuity_list(ui, out);
         // An add form takes the place of the chosen item's details while it is open, so that no two fields on the
         // screen share a name (a new income's "Name" beside the shown one's).
         let adding = self.model.new_item().cloned();
         match adding {
             Some(NewItem::Person(draft)) => self.add_person(ui, &draft, out),
-            Some(NewItem::Stream(draft)) => self.add_stream(ui, &draft, out),
             Some(NewItem::Annuity(draft)) => self.add_annuity(ui, &draft, out),
             None => {}
         }
@@ -826,17 +889,197 @@ impl IncomeScreen {
             }
         } else if let Some(person) = self.model.selected_person().cloned() {
             self.person_detail(ui, &person, out);
-        } else if let Some(stream) = self.model.selected_stream().cloned() {
-            self.stream_detail(ui, &stream, out);
         } else if let Some((index, annuity)) = self.model.selected_annuity().map(|(i, a)| (i, a.clone())) {
             self.annuity_detail(ui, index, &annuity, out);
         }
+        self.removal_question(ui, out);
+    }
+
+    /// The question before a removal, while one is asked (C5).
+    fn removal_question(&self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(removal) = self.model.removal().cloned() {
             let title = Adding::of_removal(removal.op).removal_title();
             match removal_question(ui, &removal, title) {
                 Some(true) => out.intents.push(IncomeIntent::ConfirmRemove),
                 Some(false) => out.intents.push(IncomeIntent::CancelRemove),
                 None => {}
+            }
+        }
+    }
+
+    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change an income", offered while the household has a
+    /// scenario to hold an income; without one the timeline says why.
+    fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
+        if self.model.scenario().is_none() {
+            return;
+        }
+        let count = self.model.streams().len();
+        let status = match (self.model.income_attention(), count) {
+            (Some(why), _) => TileStatus::Attention(why),
+            (None, 0) => TileStatus::Nothing,
+            (None, n) => TileStatus::Count(trn(u64::try_from(n).unwrap_or(u64::MAX), "{n} income", "{n} incomes")),
+        };
+        let tiles = [TaskTile {
+            icon: INCOME_ICON,
+            title: tr("Add or change an income").to_owned(),
+            description: tr("Adds an income to the plan, or changes or removes one.").to_owned(),
+            status,
+        }];
+        let shown = tile_grid(ui, TILES, &tiles, None);
+        out.tile = shown.buttons.first().copied().flatten();
+        if shown.pressed == Some(0) {
+            out.intents.push(IncomeIntent::OpenIncomeTask);
+        }
+    }
+
+    /// The "Add or change an income" task screen (docs/ui-style-guide.md §4): first which income, each of the current
+    /// plan's by its name and then a new one, with Remove for one chosen; then its fields, the owner among them; then
+    /// the confirm button, named for what it does, and Cancel.
+    fn task_page(&mut self, ui: &mut Ui, task: &IncomeTask, out: &mut Drawn) {
+        let words = TaskWords {
+            heading: tr("Income: add or change an income").to_owned(),
+            back: trf("Back to {hub}", &[("hub", tr("Income"))]),
+            confirm: if task.which.is_some() { tr("Save the changes") } else { tr("Add the income") }.to_owned(),
+        };
+        let currency = self.model.currency().to_owned();
+        let names = self.model.names();
+        let people = self.model.people().to_vec();
+        let anchors = anchors_of(&self.model);
+        let IncomeScreen { model, buffers, held, frame, focus_choice, .. } = self;
+        let model: &IncomeModel = model;
+        let mut intents = Vec::new();
+        let mut remove = None;
+        let drawn = frame.show(ui, &words, |ui| {
+            if let Some(reading) = model.reading() {
+                reading_notices(ui, reading);
+            }
+            // A refusal of the command, and a problem with the task as a whole; a problem with a field is said beside it.
+            if let Some(problem) = model.problem() {
+                Notice::new(Tone::Warn, problem.to_owned()).show(ui);
+            }
+            if let Some((TaskField::Whole, why)) = &task.problem {
+                Notice::new(Tone::Warn, why.clone()).show(ui);
+            }
+            if let Some(which) = which_income(ui, model, task, *focus_choice) {
+                intents.push(IncomeIntent::ChooseIncome(which));
+            }
+            if let Some(id) = &task.which {
+                let button = flat::icon_button(tr("Remove the income…"), flat::REMOVE)
+                    .description(tr("Shows what removing it would change, and asks before anything is removed."))
+                    .show(ui);
+                remove = Some(button.response.id);
+                if button.clicks > 0 {
+                    intents.push(IncomeIntent::AskRemove(Item::Stream(id.clone())));
+                }
+            }
+            let mut cx = Ctx { people: &people, names: &names, buffers, held, anchors: Some(&anchors) };
+            let title = match &task.which {
+                Some(_) => {
+                    model.streams().into_iter().find(|s| Some(&s.id) == task.which.as_ref()).map(|s| s.name.clone())
+                }
+                None => None,
+            };
+            let title = title.unwrap_or_else(|| tr("New income").to_owned());
+            if let Some(next) = stream_fields(ui, &mut cx, &task_prefix(task), &title, &task.draft, &currency) {
+                intents.push(IncomeIntent::EditIncome(next));
+            }
+            // What becomes of an income chosen at its owner's death, as the timeline places the dates.
+            if let Some(stream) = model.streams().into_iter().find(|s| Some(&s.id) == task.which.as_ref()) {
+                let kind = match stream.kind {
+                    StreamKind::General => tr("an amount in the money of the plan's start"),
+                    StreamKind::DefinedBenefit => tr("a pension whose amount is its first payment"),
+                };
+                let survivor = model.survivor_words(stream);
+                Text::new(trf("It is {kind}; {survivor}.", &[("kind", kind), ("survivor", &survivor)]))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
+        });
+        out.intents.extend(intents);
+        out.remove_button = remove;
+        out.first = drawn.first;
+        out.frame = Some(drawn);
+    }
+
+    /// Acts on what the task screen's frame was asked in the pass, and on Escape that no control took: a confirm runs
+    /// the task's command, a leave closes it, asking first when something was typed (docs/ui-style-guide.md §4).
+    fn settle_task(&mut self, ctx: &craft::egui::Context, rtl: bool, shell: &ShellModel, drawn: &mut Drawn) {
+        let Some(frame_drawn) = drawn.frame.take() else { return };
+        let Some(task) = self.model.income_task() else { return };
+        // A draft edited in this pass counts, as well as the task's: Cancel pressed straight after typing commits the
+        // field in the same pass.
+        let edited = drawn.intents.iter().rev().find_map(|intent| match intent {
+            IncomeIntent::EditIncome(draft) => Some(task.differs(draft)),
+            _ => None,
+        });
+        let typed = edited.unwrap_or_else(|| task.changed());
+        // Another item chosen while something is typed for this one asks first (docs/ui-style-guide.md §4).
+        let chosen = drawn.intents.iter().position(|i| matches!(i, IncomeIntent::ChooseIncome(_)));
+        if typed
+            && let Some(at) = chosen
+            && let IncomeIntent::ChooseIncome(which) = drawn.intents.remove(at)
+        {
+            self.switching = Some(which);
+            self.frame.ask_switch(ctx);
+        }
+        // Escape belongs to a question open over the task, or to the warnings panel while it is open.
+        let others = self.model.removal().is_some() || shell.panel();
+        let escaped = !others && self.frame.escape(ctx, rtl);
+        match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
+            Some(TaskEnd::Confirm) => drawn.intents.push(IncomeIntent::ConfirmIncome),
+            Some(TaskEnd::Leave) => drawn.intents.push(IncomeIntent::CloseIncomeTask),
+            Some(TaskEnd::Switch) => {
+                if let Some(which) = self.switching.take() {
+                    drawn.intents.push(IncomeIntent::ChooseIncome(which));
+                }
+            }
+            // The choice is put back: it was never changed, and it takes the focus again.
+            Some(TaskEnd::Stay) => {
+                self.switching = None;
+                self.focus_choice = true;
+            }
+            None => {}
+        }
+    }
+
+    /// What opening, confirming or closing the task leaves for the view: an opened task's heading takes the focus and
+    /// its fields show its draft; a closed one gives the focus back to its tile; a refused confirm says each problem
+    /// beside its field.
+    fn after_task(&mut self, before: Option<String>, opened: bool, confirmed: bool) {
+        let now = self.model.income_task().cloned();
+        let forget = |screen: &mut IncomeScreen, prefix: &str| {
+            screen.buffers.forget(prefix);
+            screen.held.retain(|key, _| !key.starts_with(prefix));
+        };
+        if opened && now.is_some() {
+            self.frame.open();
+        }
+        match (&before, &now) {
+            // Closed: confirmed, removed or left. Its tile takes the focus back.
+            (Some(was), None) => {
+                forget(self, was);
+                self.focus_back = Some(Back::Tile);
+            }
+            // Asked for again with something typed: the task is kept as it was, what was typed with it.
+            (Some(was), Some(task)) if opened && *was == task_prefix(task) && task.changed() => {}
+            // Opened, or another income chosen: the fields show the draft, not what was typed for the one before.
+            (was, Some(task)) if was.as_deref() != Some(task_prefix(task).as_str()) || opened => {
+                if let Some(was) = was {
+                    forget(self, was);
+                }
+                forget(self, &task_prefix(task));
+            }
+            _ => {}
+        }
+        if confirmed
+            && let Some(task) = &now
+            && let Some((field, why)) = &task.problem
+        {
+            let prefix = task_prefix(task);
+            match field {
+                TaskField::Name => self.buffers.alert(&field_key(&prefix, 1), why.clone()),
+                TaskField::Amount => self.buffers.alert(&field_key(&prefix, 2), why.clone()),
+                TaskField::Whole => {}
             }
         }
     }
@@ -860,20 +1103,23 @@ impl IncomeScreen {
                     timeline.warnings.iter().map(|w| warning_text(w, &self.warning_context)).collect();
                 let rows = self.model.timeline_rows();
                 let model = &self.model;
-                // The warnings, the undated items and what the chart leaves out are the chart's own: in its panel.
-                timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers, |ui| {
+                let said: Vec<String> = warnings.iter().map(|w| w.line()).collect();
+                // The warnings, the undated items and what the chart leaves out are the chart's own: in its panel, in
+                // the fold under it, so the tiles are seen without scrolling (ui-style-guide §2).
+                let undated = model.undated();
+                let notes = ChartNotes::Folded { warnings: &said, undated: &undated };
+                timeline_chart(ui, &field_key(NEW, 0), &heading, &rows, &mut self.buffers, notes, |ui| {
                     if !warnings.is_empty() {
                         let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
-                        outline::inner_heading(
-                            ui,
-                            trn(count, "{n} warning about these dates", "{n} warnings about these dates"),
-                        );
+                        // A plain line: the fold's own heading is the outline's level here.
+                        Text::new(trn(count, "{n} warning about these dates", "{n} warnings about these dates"))
+                            .show(ui);
                         for warning in &warnings {
                             crate::sentences::notice(warning).show(ui);
                         }
                     }
-                    for line in model.undated() {
-                        Text::new(line).shade(Shade::Muted).show(ui);
+                    for line in &undated {
+                        Text::new(line.clone()).shade(Shade::Muted).show(ui);
                     }
                     Text::new(tr(
                         "What is paid to a person stops at their death on this chart; a survivor's share, where one is paid, is not shown.",
@@ -931,55 +1177,6 @@ impl IncomeScreen {
             Text::new(tr("A household has one or two people, so no one else can be added."))
                 .shade(Shade::Muted)
                 .show(ui);
-        }
-    }
-
-    fn stream_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        let model = &self.model;
-        let currency = model.currency().to_owned();
-        if model.scenario().is_none() {
-            return;
-        }
-        outline::heading(ui, trf("Income in {scenario}", &[("scenario", &model.scenario_name())]));
-        let streams = model.streams();
-        if streams.is_empty() {
-            Text::new(tr("No income streams yet.")).shade(Shade::Muted).show(ui);
-        }
-        for stream in streams {
-            let label = trf(
-                "{name}: {amount} a year, {growth}",
-                &[
-                    ("name", &stream.name),
-                    ("amount", &money(&currency, stream.annual_amount, Style::NoMinor)),
-                    ("growth", &IncomeModel::growth_text(&stream.growth)),
-                ],
-            );
-            let item = Item::Stream(stream.id.clone());
-            let on = model.selected() == Some(&item);
-            if flat(ui, |ui| {
-                ToggleButton::new(label, Bind::given(on))
-                    .icon(flat::ROW_CLOSED)
-                    .on_icon(flat::ROW_OPEN)
-                    .description(tr("Shows this income's amount, dates and how it rises."))
-                    .show(ui)
-            })
-            .clicks
-                > 0
-            {
-                out.intents.push(IncomeIntent::Select(item));
-            }
-        }
-        Text::new(tr(
-            "Amounts are yearly, in the money of the plan's start; a defined-benefit pension's is its first payment.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
-        if model.new_item().is_none() {
-            let add = flat::icon_button(tr("Add an income"), flat::ADD).show(ui);
-            out.add_stream = Some(add.response.id);
-            if add.clicks > 0 {
-                out.intents.push(IncomeIntent::OpenAddStream);
-            }
         }
     }
 
@@ -1074,81 +1271,6 @@ impl IncomeScreen {
                 intents.push(IncomeIntent::EditNew(NewItem::Person(next)));
             }
             form_buttons(ui, tr("Add the person"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
-            (intents, first)
-        });
-        out.intents.extend(intents);
-        out.first_field = first;
-    }
-
-    fn add_stream(&mut self, ui: &mut Ui, draft: &StreamDraft, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let names = self.model.names();
-        let people = self.model.people().to_vec();
-        let anchors = anchors_of(&self.model);
-        let mut cx = Ctx {
-            people: &people,
-            names: &names,
-            buffers: &mut self.buffers,
-            held: &mut self.held,
-            anchors: Some(&anchors),
-        };
-        let prefix = field_key(NEW, 2);
-        let (intents, first) = form(ui, 3, tr("New income"), |ui| {
-            let mut intents = Vec::new();
-            let mut next = draft.clone();
-            let (name, first) = text_field_at(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &draft.name);
-            if let Some(name) = name {
-                next.name = name;
-            }
-            if let Some(owner) = choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)) {
-                next.owner = owner;
-            }
-            let amount_key = field_key(&prefix, 2);
-            let input = NumberInput::new(tr("Yearly amount"), &amount_key, draft.amount, Number::Money(&currency))
-                .range(Some(0.0), None)
-                .help(amount_help(draft.kind));
-            if let Some(amount) = number_field(ui, cx.buffers, input) {
-                next.amount = amount;
-            }
-            if let Some(start) = boundary_field(ui, &mut cx, tr("Starts"), &field_key(&prefix, 3), &draft.start) {
-                next.start = start;
-            }
-            if let Some(end) = boundary_field(ui, &mut cx, tr("Ends"), &field_key(&prefix, 4), &draft.end) {
-                next.end = end;
-            }
-            if let Some(growth) = growth_field(ui, &mut cx, &field_key(&prefix, 5), &draft.growth) {
-                next.growth = growth;
-            }
-            if let Some(character) =
-                choice(ui, tr("Taxed as"), draft.character.clone(), &character_entries(&draft.character))
-            {
-                next.character = character;
-            }
-            // What the amount stands for and the share that continues are advanced (#429 rows 39 and 40, #432).
-            let share_key = field_key(&prefix, 6);
-            let owner = next.owner.clone();
-            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
-                let mut edited = false;
-                if let Some(kind) = choice(ui, tr("Amount is"), draft.kind, &kind_entries()) {
-                    next.kind = kind;
-                    edited = true;
-                }
-                if let Some(share) = stream_survivor_field(ui, buffers, &share_key, owner.as_deref(), draft.survivor) {
-                    next.survivor = share;
-                    edited = true;
-                }
-                edited.then(|| next.kind != StreamKind::General || next.survivor.is_some())
-            };
-            let questions = Questions {
-                valued: draft.kind != StreamKind::General || draft.survivor.is_some(),
-                alerts: vec![share_key.clone()],
-                body: &mut body,
-            };
-            questions_fold(ui, &field_key(&prefix, 7), tr("Advanced: new income"), questions, cx.buffers);
-            if next != *draft {
-                intents.push(IncomeIntent::EditNew(NewItem::Stream(next)));
-            }
-            form_buttons(ui, tr("Add the income"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
             (intents, first)
         });
         out.intents.extend(intents);
@@ -1330,95 +1452,6 @@ impl IncomeScreen {
         }
     }
 
-    fn stream_detail(&mut self, ui: &mut Ui, stream: &StreamItem, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let names = self.model.names();
-        let people = self.model.people().to_vec();
-        let prefix = format!("~{}", stream.id);
-        let anchors = anchors_of(&self.model);
-        let mut cx = Ctx {
-            people: &people,
-            names: &names,
-            buffers: &mut self.buffers,
-            held: &mut self.held,
-            anchors: Some(&anchors),
-        };
-        let changed = form(ui, 2, &stream.name, |ui| {
-            let mut next = stream.clone();
-            if let Some(name) = required_text_field(ui, tr("Name"), cx.buffers, &field_key(&prefix, 1), &stream.name) {
-                next.name = name;
-            }
-            if let Some(owner) = choice(ui, tr("Belongs to"), stream.owner.clone(), &owner_entries(cx.people)) {
-                // A share continues only after the death of the one person the income belongs to.
-                if owner.is_none() {
-                    next.survivor_percentage = None;
-                }
-                next.owner = owner;
-            }
-            let help = amount_help(stream.kind);
-            let amount_key = field_key(&prefix, 2);
-            let input = NumberInput::new(
-                tr("Yearly amount"),
-                &amount_key,
-                Some(stream.annual_amount),
-                Number::Money(&currency),
-            )
-            .range(Some(0.0), None)
-            .help(help)
-            .required();
-            if let Some(Some(amount)) = number_field(ui, cx.buffers, input) {
-                next.annual_amount = amount;
-            }
-            if let Some(start) = boundary_field(ui, &mut cx, tr("Starts"), &field_key(&prefix, 3), &stream.start) {
-                next.start = start;
-            }
-            if let Some(end) = boundary_field(ui, &mut cx, tr("Ends"), &field_key(&prefix, 4), &stream.end) {
-                next.end = end;
-            }
-            if let Some(growth) = growth_field(ui, &mut cx, &field_key(&prefix, 5), &stream.growth) {
-                next.growth = growth;
-            }
-            if let Some(character) =
-                choice(ui, tr("Taxed as"), stream.character.clone(), &character_entries(&stream.character))
-            {
-                next.character = character;
-            }
-            // What the amount stands for and the share that continues are advanced (#429 rows 39 and 40, #432).
-            let share_key = field_key(&prefix, 6);
-            let owner = next.owner.clone();
-            let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
-                let mut edited = false;
-                if let Some(kind) = choice(ui, tr("Amount is"), stream.kind, &kind_entries()) {
-                    next.kind = kind;
-                    edited = true;
-                }
-                let current = next.survivor_percentage;
-                if let Some(share) = stream_survivor_field(ui, buffers, &share_key, owner.as_deref(), current) {
-                    next.survivor_percentage = share;
-                    edited = true;
-                }
-                edited.then(|| next.kind != StreamKind::General || next.survivor_percentage.is_some())
-            };
-            let questions = Questions {
-                valued: stream.kind != StreamKind::General || stream.survivor_percentage.is_some(),
-                alerts: vec![share_key.clone()],
-                body: &mut body,
-            };
-            questions_fold(ui, &field_key(&prefix, 7), tr("Advanced: about this income"), questions, cx.buffers);
-            (next != *stream).then_some(next)
-        });
-        if let Some(next) = changed {
-            out.intents.push(IncomeIntent::UpdateStream(next));
-        }
-        let kind = match stream.kind {
-            StreamKind::General => tr("an amount in the money of the plan's start"),
-            StreamKind::DefinedBenefit => tr("a pension whose amount is its first payment"),
-        };
-        let survivor = self.model.survivor_words(stream);
-        Text::new(trf("It is {kind}; {survivor}.", &[("kind", kind), ("survivor", &survivor)])).show(ui);
-        Self::remove_button(ui, tr("Remove the income…"), Item::Stream(stream.id.clone()), out);
-    }
-
     fn annuity_detail(&mut self, ui: &mut Ui, index: usize, annuity: &AnnuityItem, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let names = self.model.names();
@@ -1584,6 +1617,104 @@ fn annuity_amount(
     let Some(Some(value)) = number_field(ui, cx.buffers, input.required()) else { return None };
     cx.held.remove(&key);
     Some(if share { AnnuityAmount::Share(value) } else { AnnuityAmount::Fixed(value) })
+}
+
+/// The task's first question (docs/ui-style-guide.md §4): which of the current plan's incomes it changes, each by its
+/// name with its yearly amount, or a new one. One Tab stop, whose arrows move between the choices. The income chosen,
+/// when the choice changed.
+fn which_income(ui: &mut Ui, model: &IncomeModel, task: &IncomeTask, focus: bool) -> Option<Option<String>> {
+    let label = trf("Which income in {scenario}", &[("scenario", &model.scenario_name())]);
+    let currency = model.currency().to_owned();
+    let mut which = task.which.clone();
+    // The choice made takes the focus when asked to.
+    let take = |radio: Radio<Option<String>>, chosen: bool| {
+        if focus && chosen { radio.request_focus(FocusRequest::Take) } else { radio }
+    };
+    let shown = super::fields::labelled(&label, None, None).show(ui, |ui, _| {
+        RadioGroup::new(label.clone(), Bind::bound(&mut which)).show(ui, |ui, _| {
+            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                for stream in model.streams() {
+                    let amount =
+                        trf("{amount} a year", &[("amount", &money(&currency, stream.annual_amount, Style::NoMinor))]);
+                    let radio = Radio::new(Some(stream.id.clone())).label(stream.name.clone()).detail(amount);
+                    take(radio, task.which.as_ref() == Some(&stream.id)).show(ui);
+                }
+                take(Radio::new(None::<String>).label(tr("A new one")), task.which.is_none()).show(ui);
+            });
+        })
+    });
+    let picked = shown.inner.and_then(|group| group.output.events.committed().cloned())?;
+    (picked != task.which).then_some(picked)
+}
+
+/// An income's fields, as its task holds them (docs/ui-style-guide.md §4), under a group named `title`: its name, whose
+/// it is, its yearly amount, when it starts and ends, how it rises and how it is taxed; then, folded, what the amount
+/// stands for and the share that continues after the owner's death (#429 rows 39 and 40, #432). Each is keyed under
+/// `prefix`. The new draft when a field committed.
+fn stream_fields(
+    ui: &mut Ui,
+    cx: &mut Ctx<'_>,
+    prefix: &str,
+    title: &str,
+    draft: &StreamDraft,
+    currency: &str,
+) -> Option<StreamDraft> {
+    let next = form(ui, outline::SUBSECTION_LEVEL, title, |ui| {
+        let mut next = draft.clone();
+        if let Some(name) = text_field(ui, tr("Name"), cx.buffers, &field_key(prefix, 1), &draft.name) {
+            next.name = name;
+        }
+        if let Some(owner) = choice(ui, tr("Belongs to"), draft.owner.clone(), &owner_entries(cx.people)) {
+            // A share continues only after the death of the one person the income belongs to.
+            if owner.is_none() {
+                next.survivor = None;
+            }
+            next.owner = owner;
+        }
+        let amount_key = field_key(prefix, 2);
+        let input = NumberInput::new(tr("Yearly amount"), &amount_key, draft.amount, Number::Money(currency))
+            .range(Some(0.0), None)
+            .help(amount_help(draft.kind));
+        if let Some(amount) = number_field(ui, cx.buffers, input) {
+            next.amount = amount;
+        }
+        if let Some(start) = boundary_field(ui, cx, tr("Starts"), &field_key(prefix, 3), &draft.start) {
+            next.start = start;
+        }
+        if let Some(end) = boundary_field(ui, cx, tr("Ends"), &field_key(prefix, 4), &draft.end) {
+            next.end = end;
+        }
+        if let Some(growth) = growth_field(ui, cx, &field_key(prefix, 5), &draft.growth) {
+            next.growth = growth;
+        }
+        if let Some(character) =
+            choice(ui, tr("Taxed as"), draft.character.clone(), &character_entries(&draft.character))
+        {
+            next.character = character;
+        }
+        let share_key = field_key(prefix, 6);
+        let owner = next.owner.clone();
+        let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+            let mut edited = false;
+            if let Some(kind) = choice(ui, tr("Amount is"), draft.kind, &kind_entries()) {
+                next.kind = kind;
+                edited = true;
+            }
+            if let Some(share) = stream_survivor_field(ui, buffers, &share_key, owner.as_deref(), draft.survivor) {
+                next.survivor = share;
+                edited = true;
+            }
+            edited.then(|| next.kind != StreamKind::General || next.survivor.is_some())
+        };
+        let questions = Questions {
+            valued: draft.kind != StreamKind::General || draft.survivor.is_some(),
+            alerts: vec![share_key.clone()],
+            body: &mut body,
+        };
+        questions_fold(ui, &field_key(prefix, 7), tr("Advanced: about this income"), questions, cx.buffers);
+        Some(next)
+    });
+    next.filter(|next| next != draft)
 }
 
 /// What a stream's yearly amount is in, as its field's help says, by what the amount stands for.

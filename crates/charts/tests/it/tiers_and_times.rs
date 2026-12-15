@@ -121,3 +121,21 @@ fn a_very_long_row_name_does_not_squeeze_the_plot_away() {
     });
     assert_eq!(timeline.readout(0).unwrap().label, "i");
 }
+
+#[test]
+fn a_timeline_as_high_as_its_height_gives_every_row_its_full_height_and_no_less_would() {
+    let style = ChartStyle::from_tokens(&tokens(Mode::Light));
+    let a = [Item { label: "start", start: 2030.0, end: None }];
+    let b = [Item { label: "span", start: 2040.0, end: Some(2050.0) }];
+    let rows = [Row { label: "one", items: &a }, Row { label: "two", items: &b }, Row { label: "three", items: &a }];
+    let timeline = Timeline::new(&rows);
+    with_painter(|p| {
+        let at = |high: f32| Rect::from_min_size(pos2(10.0, 20.0), egui::vec2(600.0, high));
+        let full = timeline.layout(p, at(10_000.0), &style).row_height;
+        let high = timeline.height(p, &style);
+        let fitted = timeline.layout(p, at(high), &style).row_height;
+        assert!((fitted - full).abs() < 1e-3, "rows {fitted} high in {high}, {full} when there is room");
+        let short = timeline.layout(p, at(high - 1.0), &style).row_height;
+        assert!(short < full, "a picture any lower squeezes the rows: {short} against {full}");
+    });
+}

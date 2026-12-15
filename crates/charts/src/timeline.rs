@@ -198,6 +198,14 @@ impl<'a> Timeline<'a> {
         TimelineSummary { rows, earliest, latest }
     }
 
+    /// The least height [`Timeline::layout`] gives every row its full height in, measured by `painter`: a picture this
+    /// high leaves no room unused under the axis.
+    pub fn height(&self, painter: &Painter, style: &ChartStyle) -> f32 {
+        let line = painter.layout_no_wrap("0".to_owned(), style.font.clone(), style.text).size().y;
+        let row_height = style.bar_height.max(line * 2.0);
+        style.marker_radius() + row_height * self.rows.len().max(1) as f32 + line + style.clearance()
+    }
+
     /// Where the parts fall in `rect`, measured by `painter`.
     pub fn layout(&self, painter: &Painter, rect: Rect, style: &ChartStyle) -> TimelineLayout {
         let entries = self.entries();

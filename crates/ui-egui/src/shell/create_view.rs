@@ -23,9 +23,7 @@ use crate::screens::fields::{
     pack_form_labelled, questions_fold, text_field_at,
 };
 use craft::behavior::IconId;
-use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Id, Sense, Ui, WidgetInfo};
-use craft::theme::TypeRole;
+use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{Entry, Gap, Lazy, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
@@ -233,42 +231,10 @@ impl CreateScreen {
 /// The id of the step's heading: one form, one heading at a time.
 const HEADING: &str = "retirecraft.create.step-heading";
 
-/// The step's heading, which takes the focus and is said when the step is moved to, and holds the focus while it has it.
-///
-/// craft-ui's `Text` takes no focus, and the framework drops a focus put on a component that has no stop (CL-27). So the
-/// heading is drawn as text whose own node is hidden, under a widget of the app's own over the same place that is the
-/// heading for a screen reader (its role, its name and its outline level), as [`outline::screen_heading`] makes the
-/// screen's. The keyboard's focus can rest on that widget; it senses the focus only while it has it, so Tab goes on to
-/// the step's first field and Shift+Tab back, and it is never a Tab stop of its own.
+/// The step's heading, which takes the focus and is said when the step is moved to, and holds the focus while it has it
+/// ([`outline::focus_heading`], CL-27).
 fn step_heading(ui: &mut Ui, step: Step, focus: &mut bool) {
-    let text = step.heading();
-    let shown = Text::new(text.clone()).role(TypeRole::Heading).show(ui);
-    let ctx = ui.ctx().clone();
-    // Only in the real run: the widget would be made twice in one pass.
-    if !pass::real(&ctx) {
-        return;
-    }
-    let id = Id::unique(HEADING);
-    // It senses the focus only while it has it or is to take it, so it is never a Tab stop of its own: the framework
-    // keeps the focus only on a widget that senses it.
-    let holds = *focus || ctx.memory(|m| m.has_focus(id));
-    let sense = if holds { Sense::focusable_noninteractive() } else { Sense::hover() };
-    let heading = ui.interact(shown.rect, id, sense);
-    // The nodes only where the text wrote one: with no accessibility client there are none, and the focus still moves.
-    if ctx.has_accesskit_node(shown.id) {
-        heading.widget_info(|| WidgetInfo::labeled(AccessRole::Heading, true, &text));
-        ctx.accesskit_node_builder(shown.id, |node| node.set_hidden());
-        ctx.accesskit_node_builder(id, |node| {
-            node.set_role(AccessRole::Heading);
-            // AccessKit's level is zero-based (CL-1).
-            node.set_level(outline::SUBSECTION_LEVEL.saturating_sub(1));
-        });
-    }
-    // Taken in the first real pass, so the top is brought into view once and then left where the user scrolls.
-    if std::mem::take(focus) {
-        focus::request(&ctx, FocusTarget::Id(id));
-        pass::announce(&ctx, || [text.clone()]);
-    }
+    outline::focus_heading(ui, Id::unique(HEADING), &step.heading(), outline::SUBSECTION_LEVEL, focus);
 }
 
 /// The outline level of a step panel's title: under the step's heading.

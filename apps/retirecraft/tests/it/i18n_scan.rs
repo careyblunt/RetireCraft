@@ -107,6 +107,7 @@ const NOT_TEXT: &[&str] = &[
     "new-person",
     "new-entitlement",
     "new-income",
+    "change-income",
     "new-annuity",
     "new-expense",
     "new-move",
@@ -121,6 +122,14 @@ const NOT_TEXT: &[&str] = &[
     "figures_used",
     // The id of the rail rows' custom button variant (#386).
     "retirecraft.rail-row",
+    // The ids of the hub's tile grid and of a task screen's parts (#455).
+    "retirecraft.income.tiles",
+    "tile-heights",
+    "retirecraft.task.heading",
+    "retirecraft.task.top",
+    "retirecraft.task.discard",
+    // Why the tile grid discards a frame: for egui's debugging, never shown (#465 review).
+    "the task tiles' row heights changed",
     // The Create form (#391): the paths of its inputs, as `create_household`'s issues name them, the names in its
     // arguments, and the codes of the issues it says in a sentence.
     ".pack.",

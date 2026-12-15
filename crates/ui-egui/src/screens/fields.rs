@@ -28,7 +28,7 @@ use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
 use craft::ui::pickers::{DatePrecision, PickedDate, Select};
 use craft::ui::primitives::ContentPainterCx;
-use craft::ui::runtime::env::Label;
+use craft::ui::runtime::env::{Env, Label};
 use craft::ui::sections::Section;
 use craft::ui::text::{NumberField, TextField};
 use craft::ui::value_drag::Slider;
@@ -68,6 +68,8 @@ pub struct Buffers {
     /// Each "Advanced" fold of a pack form, by its key: whether it is open, and whether one of its fields held a value
     /// or an alert when it was last drawn.
     folds: BTreeMap<String, Fold>,
+    /// Each chart's "About this chart" fold, by its key: whether it is open, and the warnings it said when last drawn.
+    notes: BTreeMap<String, (bool, Vec<String>)>,
     /// The household's people, each as their id and name in household order, that a pack field naming a person offers
     /// (#434); `None` until the screen offers them.
     people: Option<Vec<(String, String)>>,
@@ -1271,19 +1273,118 @@ pub fn timeline_chart(
     heading: &str,
     rows: &[DatedRow],
     buffers: &mut Buffers,
+    notes: ChartNotes<'_>,
     mut after: impl FnMut(&mut Ui),
 ) -> Option<Id> {
     Panel::new(heading.to_owned())
         .show(ui, |ui| {
-            let first = timeline_body(ui, key, heading, rows, buffers);
-            after(ui);
+            let folded = matches!(notes, ChartNotes::Folded { .. });
+            let first = timeline_body(ui, key, heading, rows, buffers, !folded);
+            match notes {
+                ChartNotes::Shown => after(ui),
+                ChartNotes::Folded { warnings, undated } => about_fold(ui, key, (warnings, undated), buffers, |ui| {
+                    reading_line(ui);
+                    after(ui);
+                }),
+            }
             first
         })
         .flatten()
 }
 
+/// How a timeline's panel holds its notes: how to read the chart, and what the screen's `after` draws under it.
+#[derive(Clone, Copy, Debug)]
+pub enum ChartNotes<'a> {
+    /// Each where it falls: the line on reading the chart under the picture, and the screen's lines at the panel's foot.
+    Shown,
+    /// In a fold, "About this chart", closed at first, under the chart's slider and table (ui-style-guide §2, the lead,
+    /// 2026-12-15), so a hub's tiles are seen without scrolling. `warnings` and `undated` name each warning and each
+    /// item not on the chart that the screen's lines say, once: their counts are said in a line outside the fold (rule
+    /// 15), and the fold opens on its own, and says so, when they change while it is closed.
+    Folded {
+        /// Each warning the fold says, as its text.
+        warnings: &'a [String],
+        /// Each item with no date within the plan that the fold says, as its line.
+        undated: &'a [String],
+    },
+}
+
+/// Draws the line on how to read a timeline.
+fn reading_line(ui: &mut Ui) {
+    Text::new(tr("Each row is named at its left. A bar runs from when something starts to when it stops; a marker is a single month."))
+        .shade(Shade::Muted)
+        .show(ui);
+}
+
+/// The fold "About this chart" under the timeline kept under `key` ([`ChartNotes::Folded`]): a line outside it counts
+/// `warnings`, and `body` draws what it holds.
+fn about_fold(
+    ui: &mut Ui,
+    key: &str,
+    (warnings, undated): (&[String], &[String]),
+    buffers: &mut Buffers,
+    mut body: impl FnMut(&mut Ui),
+) {
+    let count = |items: &[String]| u64::try_from(items.len()).unwrap_or(u64::MAX);
+    let line = match (warnings.is_empty(), undated.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(trn(
+            count(warnings),
+            "{n} warning about these dates: see About this chart.",
+            "{n} warnings about these dates: see About this chart.",
+        )),
+        (true, false) => Some(trn(
+            count(undated),
+            "{n} item with no date within the plan: see About this chart.",
+            "{n} items with no date within the plan: see About this chart.",
+        )),
+        (false, false) => Some(trf(
+            "{warnings} and {undated}: see About this chart.",
+            &[
+                ("warnings", &trn(count(warnings), "{n} warning", "{n} warnings")),
+                (
+                    "undated",
+                    &trn(
+                        count(undated),
+                        "{n} item with no date within the plan",
+                        "{n} items with no date within the plan",
+                    ),
+                ),
+            ],
+        )),
+    };
+    if let Some(line) = line {
+        Notice::new(Tone::Warn, line).show(ui);
+    }
+    // What the line outside counts: the fold opens on its own when it changes.
+    let said: Vec<String> = warnings.iter().chain(undated).cloned().collect();
+    let warnings = said.as_slice();
+    // Under the chart's key, where no field is.
+    let fold = fold_key(key, "");
+    let before = buffers.notes.get(&fold).cloned();
+    let changed = before.as_ref().is_some_and(|(open, seen)| !open && seen.as_slice() != warnings);
+    let opens_itself = changed && !warnings.is_empty();
+    let mut open = before.as_ref().is_some_and(|(open, _)| *open) || opens_itself;
+    let title = tr("About this chart");
+    Section::new(title.to_owned()).id_salt(&fold).open(Bind::bound(&mut open)).show(ui, |ui, _| body(ui));
+    if pass::real(ui.ctx()) {
+        buffers.notes.insert(fold, (open, warnings.to_vec()));
+        if opens_itself {
+            let said = trf("{fold} is open: what it warns of changed.", &[("fold", title)]);
+            pass::announce(ui.ctx(), || [said]);
+        }
+    }
+}
+
 /// What a timeline's panel holds under its title.
-fn timeline_body(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffers: &mut Buffers) -> Option<Id> {
+fn timeline_body(
+    ui: &mut Ui,
+    key: &str,
+    heading: &str,
+    rows: &[DatedRow],
+    buffers: &mut Buffers,
+    reading: bool,
+) -> Option<Id> {
     let items: Vec<Vec<TimelineItem<'_>>> = rows
         .iter()
         .map(|r| r.items.iter().map(|i| TimelineItem { label: &i.label, start: i.start, end: i.end }).collect())
@@ -1322,15 +1423,19 @@ fn timeline_body(ui: &mut Ui, key: &str, heading: &str, rows: &[DatedRow], buffe
     let selected = buffers.points.entry(key.to_owned()).or_insert(0.0);
     *selected = selected.clamp(0.0, top);
     let index = (selected.round().max(0.0) as usize).min(entries.len().saturating_sub(1));
-    Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+    // As high as its rows need and no higher (the lead, 2026-12-15), up to the 4:1 it had: a crowded chart squeezes.
+    let style = ChartStyle::from_tokens(&Env::of(ui).tokens);
+    let high = timeline.height(ui.painter(), &style);
+    let aspect = if high > 0.0 { (ui.available_width() / high).max(4.0) } else { 4.0 };
+    Picture::painter(name, ThumbAspect::from_ratio(aspect), |cx: &ContentPainterCx<'_>, rect| {
         let style = ChartStyle::from_tokens(cx.style_cx().tokens);
         Timeline::new(&chart).paint(&cx.painter, rect, &style, &year_text, Some(index));
     })
     .extent(PictureSize::Fill)
     .show(ui);
-    Text::new(tr("Each row is named at its left. A bar runs from when something starts to when it stops; a marker is a single month."))
-        .shade(Shade::Muted)
-        .show(ui);
+    if reading {
+        reading_line(ui);
+    }
     let current = entries.get(index).map(&said).unwrap_or_default();
     let mut slider = None;
     Field::new(tr("Item shown").to_owned()).show(ui, |ui, _| {

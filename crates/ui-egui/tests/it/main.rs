@@ -23,6 +23,7 @@ mod settings;
 mod shell;
 mod spending;
 mod start;
+mod task;
 mod timeline;
 mod uk;
 mod uncertainty;
