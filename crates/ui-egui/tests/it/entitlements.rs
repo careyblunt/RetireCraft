@@ -294,3 +294,29 @@ fn the_entitlements_section_names_its_controls_and_its_form_opens_by_keyboard_wi
     window.key(Key::Enter, Modifiers::NONE).idle(4);
     assert!(focused_name(&window).starts_with(add), "the focus goes back to {add}: {}", focused_name(&window));
 }
+
+#[test]
+fn choosing_an_account_while_an_entitlement_is_shown_shows_the_account_in_its_place() {
+    let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
+    let reached = tab_to(&mut window, "Ellis State Pension");
+    assert!(focused_name(&window).starts_with("Ellis State Pension"), "Tab reaches the entitlement: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Remove the entitlement…").is_some(), "the entitlement is shown");
+    assert!(window.by_label("Remove the account…").is_none(), "in place of the account's details");
+    let reached = tab_to(&mut window, "Morgan SIPP");
+    assert!(focused_name(&window).starts_with("Morgan SIPP"), "Tab reaches the account: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Remove the account…").is_some(), "the account's details are back");
+    assert!(window.by_label("Remove the entitlement…").is_none(), "and the entitlement's are gone");
+}
+
+#[test]
+fn no_account_can_be_added_while_the_entitlement_form_is_open() {
+    let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
+    assert!(window.by_label("Add an account").is_some(), "an account can be added to begin with");
+    let reached = tab_to(&mut window, "Add an entitlement");
+    assert!(focused_name(&window).starts_with("Add an entitlement"), "Tab reaches it: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Add the entitlement").is_some(), "the entitlement form is open");
+    assert!(window.by_label("Add an account").is_none(), "and no account form is offered beside it");
+}
