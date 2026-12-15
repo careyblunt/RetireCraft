@@ -20,7 +20,8 @@ use retirecraft_ui::screens::data::{
     TimelineItem, TimelineResult,
 };
 use retirecraft_ui::screens::income::{
-    EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome, StreamDraft, SurvivorShare, TaskField,
+    AnnuityDraft, AnnuityField, EscalationKind, IncomeIntent, IncomeModel, Item, PurchaseOutcome, StreamDraft,
+    SurvivorShare, TaskField,
 };
 use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::screens::needs::AddForm;
@@ -28,7 +29,7 @@ use retirecraft_ui::screens::scenarios::{ScenariosIntent, ScenariosModel};
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
-use retirecraft_ui::shell::{Intent, ShellModel, View, key_overrides};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -219,38 +220,65 @@ fn changing_an_income_in_its_task_keeps_its_id_and_changes_nothing_until_confirm
     assert_eq!(model.streams().len(), count, "and none is added");
 }
 
+/// The "Add or change an annuity purchase" task's draft, while it is open.
+fn annuity_draft(model: &IncomeModel) -> Option<AnnuityDraft> {
+    model.annuity_task().map(|task| task.draft.clone())
+}
+
+/// The problem the annuity task's last confirm was refused for, while it is open.
+fn annuity_problem(model: &IncomeModel) -> Option<(AnnuityField, String)> {
+    model.annuity_task().and_then(|task| task.problem.clone())
+}
+
+/// The place of the current plan's last annuity purchase: the one added last.
+fn last_purchase(model: &IncomeModel) -> Option<usize> {
+    model.annuities().len().checked_sub(1)
+}
+
 #[test]
 fn an_annuity_purchase_is_on_the_timeline_and_a_fixed_rise_needs_its_rate() {
+    // Moved from the hub's inline "Add an annuity purchase" form to the annuity task (#456).
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
-    model.apply(&mut shell, IncomeIntent::OpenAddAnnuity);
-    let Some(NewItem::Annuity(mut draft)) = model.new_item().cloned() else { panic!("the annuity form opens") };
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    let Some(mut draft) = annuity_draft(&model) else { panic!("the annuity task opens") };
     assert!(draft.from.is_some(), "a pension is offered");
     draft.amount = Some(0.5);
     draft.rate = Some(0.06);
     draft.escalation = EscalationKind::Fixed;
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft.clone())));
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft.clone()));
     let generation = shell.generation();
-    model.apply(&mut shell, IncomeIntent::Add);
-    assert!(model.problem().is_some() && shell.generation() == generation, "no rise is made up");
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    let problem = annuity_problem(&model);
+    assert!(
+        problem.is_some_and(|(f, _)| f == AnnuityField::Rise),
+        "said beside the rise: {:?}",
+        annuity_problem(&model)
+    );
+    assert_eq!(shell.generation(), generation, "no rise is made up");
 
     draft.escalation_rate = Some(0.03);
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft)));
-    model.apply(&mut shell, IncomeIntent::Add);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    assert!(model.annuity_task().is_none(), "the task closes: {:?} {:?}", model.problem(), annuity_problem(&model));
     model.refresh(&mut shell);
-    let (index, annuity) = model.selected_annuity().map(|(i, a)| (i, a.clone())).expect("the purchase is shown");
+    let index = last_purchase(&model).expect("the purchase is added");
+    let annuity = model.annuities()[index].clone();
     let rows = model.timeline_rows();
     let name = model.annuity_name(&annuity);
     let (bought, _) = span(&rows, &name, "Bought");
     let (paid, stops) = span(&rows, &name, "Income");
     assert!(bought < paid && stops.is_some_and(|s| s > paid), "income follows the purchase: {bought} {paid} {stops:?}");
 
+    // Removed from its task, which closes, as there is nothing left in it to change.
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(index)));
     model.apply(&mut shell, IncomeIntent::AskRemove(Item::Annuity(index)));
     assert!(model.removal().is_some());
     model.apply(&mut shell, IncomeIntent::ConfirmRemove);
     model.refresh(&mut shell);
     assert!(model.annuities().is_empty(), "the confirm removes it");
+    assert!(model.annuity_task().is_none(), "and closes its task");
 }
 
 /// Every control the window shows that a keyboard or a screen reader reaches by name: buttons, selects, number and
@@ -279,32 +307,18 @@ pub fn shared_names(mut names: Vec<String>) -> Vec<String> {
 
 #[test]
 fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let (_dir, window, shell) = window(View::Income).expect("the window opens");
     assert_eq!(shell.borrow().model.household(), Some(UK));
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    for label in ["Add or change an income", "Add an annuity purchase", "Item shown"] {
+    for label in ["Add or change an income", "Add or change an annuity purchase", "Item shown"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
 
-    // The add form left, opened by keyboard while an item is shown: the focus goes to its first field, the names stay
-    // unique, and Cancel gives the focus back to the button that opened it. An income is added in its task, which the
-    // tests of the task screen below cover (#455); an entitlement on Accounts (#458).
-    {
-        let (add, first) = ("Add an annuity purchase", "Bought from");
-        let reached = tab_to(&mut window, add);
-        assert!(focused_name(&window).starts_with(add), "Tab reaches {add}: {reached:?}");
-        window.key(Key::Enter, Modifiers::NONE).idle(4);
-        assert!(focused_name(&window).starts_with(first), "{add} puts the focus on {first}: {}", focused_name(&window));
-        assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the open form too");
-        assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two share a name with {add} open");
-        let reached = tab_to(&mut window, "Cancel");
-        assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
-        window.key(Key::Enter, Modifiers::NONE).idle(4);
-        assert!(focused_name(&window).starts_with(add), "the focus goes back to {add}: {}", focused_name(&window));
-    }
+    // No add form is left on the hub: an income and an annuity purchase are added in their tasks, which the tests of
+    // the task screens below cover (#455, #456), and an entitlement on Accounts (#458).
 }
 
 #[test]
@@ -551,6 +565,476 @@ fn escape_in_a_field_of_the_task_is_cancel_and_on_an_open_list_only_closes_the_l
     Ok(())
 }
 
+/// The "Add or change an annuity purchase" tile's title, which its button is named by (#456).
+const ANNUITY_TILE: &str = "Add or change an annuity purchase";
+/// The heading of the task that tile opens.
+const ANNUITY_HEADING: &str = "Income: add or change an annuity purchase";
+
+/// Tabs to the annuity tile's button and presses Enter, opening its task.
+fn open_annuity_task(window: &mut Fixture) {
+    let reached = tab_to(window, ANNUITY_TILE);
+    assert!(focused_name(window).starts_with(ANNUITY_TILE), "Tab reaches the tile's button: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
+/// Whether the annuity task is open: its confirm button, for a new purchase or a chosen one, is on the screen.
+fn annuity_task_open(window: &Fixture) -> bool {
+    window.by_label("Add the annuity purchase").is_some() || window.by_label("Remove the annuity purchase…").is_some()
+}
+
+/// Types `text` into the field named `label`, by keyboard, and commits it.
+fn type_into_field(window: &mut Fixture, label: &str, text: &str) {
+    let reached = tab_to(window, label);
+    assert!(focused_name(window).starts_with(label), "Tab reaches {label}: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).idle(2);
+}
+
+/// Adds `count` purchases to the window's plan through the annuity task's model, each from another pension, so each
+/// is offered by a name of its own.
+fn window_purchases(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, count: usize) -> Got<IncomeModel> {
+    let mut model = screen(&mut shell.borrow_mut().model);
+    let pensions: Vec<_> = model.pension_accounts().into_iter().cloned().collect();
+    for n in 0..count {
+        let pension = pensions.get(n).cloned().ok_or("a pension for each purchase")?;
+        add_purchase(&mut shell.borrow_mut().model, &mut model, |_, draft| {
+            draft.owner = Some(pension.owner.clone());
+            draft.from = Some(pension.id.clone());
+        })?;
+    }
+    window.idle(4);
+    Ok(model)
+}
+
+#[test]
+fn the_annuity_tile_opens_its_task_with_the_owner_and_the_pot_asked_and_cancel_gives_its_focus_back() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    assert!(window.by_label("Annuity rate").is_none(), "the hub has no inline annuity form");
+    open_annuity_task(&mut window);
+    assert!(annuity_task_open(&window), "the tile opens the task");
+    assert_eq!(focused_name(&window), ANNUITY_HEADING, "the focus is on the task's heading");
+    assert!(window.by_label("Add an entitlement").is_none(), "the task takes the hub's place");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the task screen too");
+    let names = control_names(&window);
+    assert_eq!(shared_names(names.clone()), Vec::<String>::new(), "no two controls share a name");
+    // Every field of the old form and details is in the task, whose pot it is and the pot among them.
+    for label in [
+        "Belongs to",
+        "Bought from",
+        "Bought",
+        "Uses",
+        "Share of the pot",
+        "Annuity rate",
+        "Income rises",
+        "Continues after the owner's death to",
+        "Guaranteed period",
+        "Advanced: tax-free share",
+    ] {
+        assert!(names.iter().any(|n| n.starts_with(label)), "{label} is asked in the task: {names:?}");
+    }
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!annuity_task_open(&window) && window.by_label("Keep editing").is_none(), "nothing typed: it closes");
+    assert!(
+        focused_name(&window).starts_with(ANNUITY_TILE),
+        "the focus goes back to its tile: {}",
+        focused_name(&window)
+    );
+    assert!(!shell.borrow().model.unsaved(), "nothing was changed");
+}
+
+#[test]
+fn an_annuity_purchase_added_by_keyboard_in_its_task_returns_to_the_hub_with_the_focus_on_its_tile() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let before = screen(&mut shell.borrow_mut().model).annuities().len();
+    open_annuity_task(&mut window);
+    type_into_field(&mut window, "Share of the pot", "50");
+    type_into_field(&mut window, "Annuity rate", "6");
+    let reached = tab_to(&mut window, "Add the annuity purchase");
+    assert!(focused_name(&window).starts_with("Add the annuity purchase"), "Tab reaches the confirm: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!annuity_task_open(&window), "the task closes");
+    assert!(
+        focused_name(&window).starts_with(ANNUITY_TILE),
+        "the focus goes back to its tile: {}",
+        focused_name(&window)
+    );
+    let model = screen(&mut shell.borrow_mut().model);
+    let after = model.annuities().len();
+    assert!(after > before, "it is added: {before} then {after}");
+    // The hub shows the result: the tile counts it.
+    let count = format!("{after} annuity purchase");
+    assert!(shown_text(&window).iter().any(|t| t.starts_with(&count)), "the tile counts it: {:?}", shown_text(&window));
+    Ok(())
+}
+
+#[test]
+fn a_purchase_without_its_amount_or_rate_is_not_added_and_the_task_says_why_beside_each() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    let generation = shell.generation();
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.take_said();
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    let problem = annuity_problem(&model);
+    assert!(problem.as_ref().is_some_and(|(f, _)| *f == AnnuityField::Amount), "beside the amount: {problem:?}");
+    let said = model.take_said();
+    assert!(problem.is_some_and(|(_, why)| said.contains(&why)), "and announced: {said:?}");
+    let mut draft = annuity_draft(&model).ok_or("the task stays open")?;
+    draft.amount = Some(0.5);
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    let problem = annuity_problem(&model);
+    assert!(
+        problem.is_some_and(|(f, _)| f == AnnuityField::Rate),
+        "then beside the rate: {:?}",
+        annuity_problem(&model)
+    );
+    assert_eq!(shell.generation(), generation, "nothing is made up or added");
+    assert!(model.annuities().is_empty());
+    Ok(())
+}
+
+#[test]
+fn changing_an_annuity_purchase_in_its_task_keeps_its_place_and_leaves_the_others_as_they_were() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    add_purchase(&mut shell, &mut model, |_, _| {})?;
+    add_purchase(&mut shell, &mut model, |_, draft| draft.amount = Some(0.25))?;
+    let before = model.annuities().to_vec();
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(0)));
+    let mut draft = annuity_draft(&model).ok_or("the purchase chosen")?;
+    assert_eq!(draft.rate, before.first().map(|a| a.rate), "its fields hold its values");
+    draft.rate = draft.rate.map(|rate| rate * 1.5);
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    assert!(model.annuity_task().is_none(), "the task closes: {:?} {:?}", model.problem(), annuity_problem(&model));
+    model.refresh(&mut shell);
+    let after = model.annuities().to_vec();
+    assert_eq!(after.len(), before.len(), "no purchase is added or lost: {after:?}");
+    let rate = |list: &[retirecraft_ui::screens::data::AnnuityItem]| list.first().map(|a| a.rate).unwrap_or_default();
+    assert!(rate(&after) > rate(&before), "the one chosen changed in its place: {after:?}");
+    assert_eq!(after.get(1), before.get(1), "the other is as it was");
+    Ok(())
+}
+
+/// Removes the purchase at `index` as another screen's model would, through its own annuity task.
+fn remove_elsewhere(shell: &mut ShellModel, index: usize) -> Vec<retirecraft_ui::screens::data::AnnuityItem> {
+    let mut other = screen(shell);
+    other.apply(shell, IncomeIntent::OpenAnnuityTask);
+    other.apply(shell, IncomeIntent::ChooseAnnuity(Some(index)));
+    other.apply(shell, IncomeIntent::AskRemove(Item::Annuity(index)));
+    other.apply(shell, IncomeIntent::ConfirmRemove);
+    other.refresh(shell);
+    other.annuities().to_vec()
+}
+
+#[test]
+fn a_purchase_changed_elsewhere_closes_its_task_and_neither_confirm_nor_remove_acts_in_its_place() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    add_purchase(&mut shell, &mut model, |_, _| {})?;
+    add_purchase(&mut shell, &mut model, |_, draft| draft.amount = Some(0.25))?;
+    // Confirm: the purchase chosen is removed elsewhere, so the second takes its place.
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(0)));
+    let mut draft = annuity_draft(&model).ok_or("the purchase chosen")?;
+    draft.rate = draft.rate.map(|rate| rate * 1.5);
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    let left = remove_elsewhere(&mut shell, 0);
+    let generation = shell.generation();
+    model.take_said();
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    assert!(model.annuity_task().is_none(), "the task closed: {:?}", annuity_problem(&model));
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("changed elsewhere") && s.contains("not saved")), "and says so: {said:?}");
+    assert_eq!(shell.generation(), generation, "nothing was saved");
+    model.refresh(&mut shell);
+    assert_eq!(model.annuities(), left.as_slice(), "the purchase now in that place is not overwritten");
+
+    // Remove: the purchase chosen is changed elsewhere, and Remove asked for it afterwards removes nothing.
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(0)));
+    let mut changed = screen(&mut shell);
+    changed.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    changed.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(0)));
+    let mut draft = annuity_draft(&changed).ok_or("the purchase chosen elsewhere")?;
+    draft.rate = draft.rate.map(|rate| rate * 2.0);
+    changed.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    changed.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    changed.refresh(&mut shell);
+    let before = changed.annuities().to_vec();
+    assert_ne!(before.first(), left.first(), "the purchase in that place was changed elsewhere");
+    let generation = shell.generation();
+    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Annuity(0)));
+    model.apply(&mut shell, IncomeIntent::ConfirmRemove);
+    assert!(model.annuity_task().is_none(), "the task closed");
+    assert_eq!(shell.generation(), generation, "nothing was removed");
+    model.refresh(&mut shell);
+    assert_eq!(model.annuities(), before.as_slice(), "every purchase is still there");
+    Ok(())
+}
+
+#[test]
+fn two_purchases_from_one_pot_at_the_same_time_are_named_apart_and_the_removal_question_names_the_one_chosen() -> Got<()>
+{
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let mut model = screen(&mut shell.borrow_mut().model);
+    add_purchase(&mut shell.borrow_mut().model, &mut model, |_, _| {})?;
+    model.take_said();
+    add_purchase(&mut shell.borrow_mut().model, &mut model, |_, draft| draft.amount = Some(0.25))?;
+    let said = model.take_said();
+    window.idle(4);
+    let second = model.purchase_name(1);
+    assert!(said.iter().any(|s| s.contains(&second)), "the add names it as the plan does, {second:?}: {said:?}");
+    let first = model.annuities().first().cloned().ok_or("a purchase")?;
+    assert_eq!(
+        model.annuities().get(1).map(|a| (&a.from, &a.when)),
+        Some((&first.from, &first.when)),
+        "one pot, one time"
+    );
+    open_annuity_task(&mut window);
+    let tree = window.tree();
+    let radios: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::RadioButton))
+        .into_iter()
+        .map(|k| tree.name_of(k).unwrap_or_default().to_owned())
+        .collect();
+    assert!(radios.len() > model.annuities().len(), "each purchase and a new one: {radios:?}");
+    assert_eq!(shared_names(radios.clone()), Vec::<String>::new(), "no two radios share a name: {radios:?}");
+    // Chosen, its fields' group is titled with that name.
+    let radio = window.by_label(&second).ok_or("the second purchase's choice")?;
+    window.click(&radio).idle(4);
+    let tree = window.tree();
+    let headings: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::Heading))
+        .into_iter()
+        .map(|k| tree.name_of(k).unwrap_or_default().to_owned())
+        .collect();
+    assert!(headings.contains(&second), "its group is titled {second:?}: {headings:?}");
+    // The removal question names the purchase as its choice does.
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::ChooseAnnuity(Some(1)));
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::AskRemove(Item::Annuity(1)));
+    let asked = model.removal().map(|r| r.name.clone()).ok_or("the removal question")?;
+    assert!(radios.contains(&asked) && asked == model.purchase_name(1), "{asked:?} among {radios:?}");
+    assert_ne!(asked, model.purchase_name(0), "and is not the other's name");
+    // Changed, it is said by that name too.
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::CancelRemove);
+    let mut draft = annuity_draft(&model).ok_or("the purchase chosen")?;
+    draft.rate = draft.rate.map(|rate| rate * 1.5);
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::EditAnnuity(draft));
+    model.take_said();
+    model.apply(&mut shell.borrow_mut().model, IncomeIntent::ConfirmAnnuity);
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.starts_with("Changed") && s.contains(&second)), "{second:?}: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_survivor_dropped_again_is_not_a_change_so_leaving_asks_nothing() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&mut shell);
+    add_purchase(&mut shell, &mut model, |_, _| {})?;
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(0)));
+    let mut draft = annuity_draft(&model).ok_or("the purchase chosen")?;
+    let heir =
+        model.people().iter().map(|p| p.id.clone()).find(|p| Some(p) != draft.owner.as_ref()).ok_or("a partner")?;
+    draft.survivor = Some(heir);
+    draft.survivor_share = Some(0.5);
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft.clone()));
+    assert!(model.annuity_task().is_some_and(|t| t.changed()), "a survivor with a share is a change");
+    draft.survivor = None;
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    assert!(!model.annuity_task().is_some_and(|t| t.changed()), "dropped again, nothing would be saved differently");
+    Ok(())
+}
+
+#[test]
+fn uses_switched_away_and_back_on_a_purchase_keeps_its_value_so_cancel_asks_nothing() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let model = window_purchases(&mut window, &shell, 1)?;
+    let name = model.purchase_name(0);
+    open_annuity_task(&mut window);
+    let radio = window.by_label(&name).ok_or("the purchase's choice")?;
+    window.click(&radio).idle(4);
+    let share = field_value(&window, "Share of the pot");
+    let reached = tab_to(&mut window, "Uses");
+    assert!(focused_name(&window).starts_with("Uses"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Amount used").is_some(), "switched to a fixed amount");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowUp, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(field_value(&window, "Share of the pot"), share, "switched back, its share comes back");
+    tab_to(&mut window, "Cancel");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep editing").is_none() && !annuity_task_open(&window), "nothing changed: it closes");
+    Ok(())
+}
+
+#[test]
+fn a_new_owner_moves_a_purchase_bought_at_the_old_owner_s_retirement_and_drops_them_as_its_survivor() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let model = screen(&mut shell.borrow_mut().model);
+    open_annuity_task(&mut window);
+    let owner = field_value(&window, "Belongs to");
+    let other = model.people().iter().map(|p| p.name.clone()).find(|n| *n != owner).ok_or("a partner")?;
+    assert!(field_value(&window, "Bought").starts_with(&owner), "bought at {owner}'s retirement to begin with");
+    // The partner is the survivor, with a share.
+    let reached = tab_to(&mut window, "Continues after the owner's death to");
+    assert!(focused_name(&window).starts_with("Continues after"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(field_value(&window, "Continues after the owner's death to"), other, "the partner is the survivor");
+    type_into_field(&mut window, "Share that continues", "50");
+    // The partner becomes the owner.
+    let reached = tab_to(&mut window, "Belongs to");
+    assert!(focused_name(&window).starts_with("Belongs to"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert_eq!(field_value(&window, "Belongs to"), other, "the owner changed");
+    assert!(field_value(&window, "Bought").starts_with(&other), "bought at the new owner's retirement");
+    assert_ne!(field_value(&window, "Continues after the owner's death to"), other, "no longer their own survivor");
+    assert!(window.by_label("Share that continues").is_none(), "and its share goes with it");
+    Ok(())
+}
+
+#[test]
+fn leaving_the_annuity_task_after_typing_asks_first_and_discard_changes_nothing() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    open_annuity_task(&mut window);
+    type_into_field(&mut window, "Annuity rate", "6");
+    tab_to(&mut window, "Cancel");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "Cancel after typing asks first");
+    if let Some(discard) = window.by_label("Discard") {
+        window.click(&discard).idle(4);
+    }
+    assert!(!annuity_task_open(&window), "Discard closes the task");
+    assert!(
+        focused_name(&window).starts_with(ANNUITY_TILE),
+        "the focus goes back to its tile: {}",
+        focused_name(&window)
+    );
+    assert!(!shell.borrow().model.unsaved(), "nothing was added");
+    // Opened again, nothing is typed: Escape closes it at once.
+    open_annuity_task(&mut window);
+    assert_eq!(field_value(&window, "Annuity rate"), "", "nothing of the last draft");
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!annuity_task_open(&window) && window.by_label("Keep editing").is_none(), "Escape closes it at once");
+}
+
+#[test]
+fn a_purchase_removed_from_its_task_closes_it_and_gives_the_focus_to_its_tile() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let model = window_purchases(&mut window, &shell, 1)?;
+    let name = model.annuities().first().map(|a| model.annuity_name(a)).ok_or("the purchase")?;
+    open_annuity_task(&mut window);
+    let radio = window.by_label(&name).ok_or("each purchase is offered by its pot")?;
+    window.click(&radio).idle(4);
+    assert!(window.by_label("Save the changes").is_some(), "the confirm says what it does");
+    assert!(shown_text(&window).iter().any(|t| t == "In the projection"), "what it did is shown in its task");
+    let remove = window.by_label("Remove the annuity purchase…").ok_or("Remove is offered for a purchase chosen")?;
+    window.click(&remove).idle(4);
+    let confirm = window.by_label("Remove").ok_or("the removal question asks first")?;
+    window.click(&confirm).idle(6);
+    assert!(screen(&mut shell.borrow_mut().model).annuities().is_empty(), "the confirm removes it");
+    assert!(!annuity_task_open(&window), "and closes its task");
+    assert!(focused_name(&window).starts_with(ANNUITY_TILE), "the focus goes to its tile: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn choosing_another_purchase_after_typing_asks_first_and_keep_editing_puts_the_choice_back() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let model = window_purchases(&mut window, &shell, 2)?;
+    let names: Vec<String> = model.annuities().iter().map(|a| model.annuity_name(a)).collect();
+    let (first, second) = (names.first().ok_or("a purchase")?, names.get(1).ok_or("a second")?);
+    open_annuity_task(&mut window);
+    let radio = window.by_label(first).ok_or("the first purchase's choice")?;
+    window.click(&radio).idle(4);
+    type_into_field(&mut window, "Annuity rate", "9");
+    let typed = field_value(&window, "Annuity rate");
+    let radio = window.by_label(second).ok_or("the second purchase's choice")?;
+    window.click(&radio).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "choosing another asks before what was typed is dropped");
+    if let Some(keep) = window.by_label("Keep editing") {
+        window.click(&keep).idle(4);
+    }
+    assert_eq!(field_value(&window, "Annuity rate"), typed, "Keep editing keeps what was typed");
+    assert!(focused_name(&window).starts_with(first.as_str()), "and the choice made: {}", focused_name(&window));
+    Ok(())
+}
+
+#[test]
+fn the_annuity_task_closes_when_its_plan_changes_and_what_was_typed_is_not_saved() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    open_annuity_task(&mut window);
+    type_into_field(&mut window, "Share of the pot", "50");
+    type_into_field(&mut window, "Annuity rate", "6");
+    let other = other_scenario(&shell.borrow().model).ok_or("another scenario")?;
+    let said = said_after(&mut window, 4, |window| {
+        shell.borrow_mut().model.apply(Intent::SelectScenario(other.clone()));
+        window.idle(2);
+    });
+    assert!(!annuity_task_open(&window), "the task closed");
+    let closed = said.iter().any(|s| s.contains("The plan changed, so the task was closed") && s.contains("not saved"));
+    assert!(closed, "and says so, and that what was typed was not saved: {said:?}");
+    assert!(focused_name(&window).starts_with(ANNUITY_TILE), "its tile takes the focus: {}", focused_name(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was saved into either plan");
+    Ok(())
+}
+
+#[test]
+fn a_link_to_the_income_task_keeps_an_annuity_task_with_something_typed() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    open_annuity_task(&mut window);
+    type_into_field(&mut window, "Annuity rate", "6");
+    let typed = field_value(&window, "Annuity rate");
+    shell.borrow_mut().model.ask_form(AddForm::Income);
+    window.idle(4);
+    assert!(annuity_task_open(&window) && !task_open(&window), "the annuity task is kept");
+    assert_eq!(field_value(&window, "Annuity rate"), typed, "with what was typed");
+    assert_eq!(focused_name(&window), ANNUITY_HEADING, "and its heading takes the focus");
+    Ok(())
+}
+
+#[test]
+fn choosing_whose_pot_it_is_offers_their_pensions() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let model = screen(&mut shell.borrow_mut().model);
+    open_annuity_task(&mut window);
+    let was = field_value(&window, "Bought from");
+    let reached = tab_to(&mut window, "Belongs to");
+    assert!(focused_name(&window).starts_with("Belongs to"), "{reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let now = field_value(&window, "Bought from");
+    assert_ne!(now, was, "another owner's pot is chosen");
+    let owner = model.pension_accounts().into_iter().find(|a| a.name == now).map(|a| a.owner.clone());
+    let first_owner = model.pension_accounts().into_iter().find(|a| a.name == was).map(|a| a.owner.clone());
+    assert!(owner.is_some() && owner != first_owner, "a pension of the owner chosen: {was} then {now}");
+    Ok(())
+}
+
+#[test]
+fn the_annuity_tile_needs_attention_once_the_projection_makes_no_purchase() -> Got<()> {
+    let (_dir, mut shell, model) = with_a_purchase()?;
+    shell.purchases().ok_or("a run for the scenario")?.wait();
+    shell.poll();
+    assert_eq!(model.annuity_attention(shell.purchases_run()), None, "a purchase made needs nothing");
+    let (_dir, mut shell, model) = with_a_purchase_from(not_a_pension)?;
+    assert_eq!(model.annuity_attention(shell.purchases_run()), None, "nothing is said before the run lands");
+    shell.purchases().ok_or("a run for the scenario")?.wait();
+    shell.poll();
+    let attention = model.annuity_attention(shell.purchases_run());
+    assert!(attention.is_some_and(|a| a.contains("not made")), "{:?}", model.annuity_attention(shell.purchases_run()));
+    Ok(())
+}
+
 #[test]
 fn a_warning_about_the_timeline_is_shown_on_the_income_screen() {
     let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
@@ -632,29 +1116,43 @@ fn with_a_purchase_from(
 ) -> Got<(tempfile::TempDir, ShellModel, IncomeModel)> {
     let (dir, mut shell) = uk_shell()?;
     let mut model = screen(&mut shell);
-    model.apply(&mut shell, IncomeIntent::OpenAddAnnuity);
-    let Some(NewItem::Annuity(mut draft)) = model.new_item().cloned() else {
-        return Err("the annuity form opens".into());
-    };
-    if let Some(account) = from(&model) {
-        draft.from = Some(account);
-    }
+    add_purchase(&mut shell, &mut model, |model, draft| {
+        if let Some(account) = from(model) {
+            draft.from = Some(account);
+        }
+    })?;
+    Ok((dir, shell, model))
+}
+
+/// Adds a purchase to the current plan through the annuity task, as a user confirms it: half of the first pension's pot
+/// at 6%, level, once `edit` has changed the draft.
+fn add_purchase(
+    shell: &mut ShellModel,
+    model: &mut IncomeModel,
+    edit: impl FnOnce(&IncomeModel, &mut AnnuityDraft),
+) -> Got<()> {
+    model.apply(shell, IncomeIntent::OpenAnnuityTask);
+    let mut draft = annuity_draft(model).ok_or("the annuity task opens")?;
     draft.amount = Some(0.5);
     draft.rate = Some(0.06);
     draft.escalation = EscalationKind::Level;
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft)));
-    model.apply(&mut shell, IncomeIntent::Add);
+    edit(model, &mut draft);
+    model.apply(shell, IncomeIntent::EditAnnuity(draft));
+    model.apply(shell, IncomeIntent::ConfirmAnnuity);
+    if let Some((_, why)) = annuity_problem(model) {
+        return Err(why.into());
+    }
     if let Some(problem) = model.problem() {
         return Err(problem.to_owned().into());
     }
-    model.refresh(&mut shell);
-    Ok((dir, shell, model))
+    model.refresh(shell);
+    Ok(())
 }
 
 #[test]
 fn a_purchase_s_pot_before_and_after_and_the_income_it_buys_come_from_the_projection() -> Got<()> {
     let (_dir, mut shell, model) = with_a_purchase()?;
-    let (index, _) = model.selected_annuity().ok_or("the purchase is shown")?;
+    let index = last_purchase(&model).ok_or("the purchase is added")?;
     assert_eq!(model.purchase_outcome(index, shell.purchases_run()), PurchaseOutcome::Waiting, "nothing ran yet");
     let run = shell.purchases().ok_or("a run for the scenario")?;
     run.wait();
@@ -674,7 +1172,11 @@ fn a_purchase_s_pot_before_and_after_and_the_income_it_buys_come_from_the_projec
 
 #[test]
 fn the_income_screen_shows_what_the_purchase_did_once_the_run_lands() -> Got<()> {
-    let (_dir, shell, model) = with_a_purchase()?;
+    let (_dir, mut shell, mut model) = with_a_purchase()?;
+    // What a purchase did is shown in its task, with the purchase chosen (#456).
+    let index = last_purchase(&model).ok_or("the purchase is added")?;
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(index)));
     let mut screen = IncomeScreen::default();
     screen.model = model;
     let mut window = measured_window(shell, move |ui, shell| {
@@ -714,7 +1216,7 @@ fn a_refused_purchase_s_warning_is_stored_by_the_purchases_run_with_no_overview_
     assert!(!codes(&shell).iter().any(|c| c == refused), "not before the run: {:?}", codes(&shell));
     shell.purchases().ok_or("a run for the scenario")?.wait();
     shell.poll();
-    let (index, _) = model.selected_annuity().ok_or("the purchase is shown")?;
+    let index = last_purchase(&model).ok_or("the purchase is added")?;
     assert_eq!(model.purchase_outcome(index, shell.purchases_run()), PurchaseOutcome::NotMade);
     assert!(codes(&shell).iter().any(|c| c == refused), "{:?}", codes(&shell));
     assert!(shell.warning_count().unwrap_or_default() > 0, "and the count has it");
@@ -956,35 +1458,50 @@ fn a_share_is_not_said_to_continue_from_an_event_month_the_timeline_cuts_to_the_
 
 #[test]
 fn an_annuity_s_survivor_waits_for_its_share_and_its_survivor_and_guarantee_are_kept() {
+    // Moved from the hub's inline form and the purchase's details to the annuity task (#456).
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
-    model.apply(&mut shell, IncomeIntent::OpenAddAnnuity);
-    let Some(NewItem::Annuity(mut draft)) = model.new_item().cloned() else { panic!("the annuity form opens") };
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    let Some(mut draft) = annuity_draft(&model) else { panic!("the annuity task opens") };
     let from = draft.from.clone().expect("a pension is offered");
     let owner = model.accounts().iter().find(|a| a.id == from).map(|a| a.owner.clone()).expect("its owner");
+    assert_eq!(draft.owner.as_ref(), Some(&owner), "the task asks whose pot it is, and starts at the pot's owner");
     let heir = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
     draft.amount = Some(0.5);
     draft.rate = Some(0.06);
     draft.survivor = Some(heir.clone());
     draft.guarantee_years = Some(5);
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft.clone())));
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft.clone()));
     let generation = shell.generation();
-    model.apply(&mut shell, IncomeIntent::Add);
-    assert!(model.problem().is_some() && shell.generation() == generation, "no share is made up");
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    let problem = annuity_problem(&model);
+    assert!(
+        problem.is_some_and(|(f, _)| f == AnnuityField::Share),
+        "said beside the share: {:?}",
+        annuity_problem(&model)
+    );
+    assert_eq!(shell.generation(), generation, "no share is made up");
 
     draft.survivor_share = Some(0.5);
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Annuity(draft)));
-    model.apply(&mut shell, IncomeIntent::Add);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(draft));
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
+    assert!(model.annuity_task().is_none(), "the task closes: {:?} {:?}", model.problem(), annuity_problem(&model));
     model.refresh(&mut shell);
-    let (index, annuity) = model.selected_annuity().map(|(i, a)| (i, a.clone())).expect("the purchase is shown");
+    let index = last_purchase(&model).expect("the purchase is added");
+    let annuity = model.annuities()[index].clone();
     assert_eq!(annuity.survivor, Some((heir, 0.5)));
     assert_eq!(annuity.guarantee_years, Some(5));
 
-    let mut changed = annuity.clone();
+    // Chosen in the task again, its fields hold its values; emptied there, they are saved as none.
+    model.apply(&mut shell, IncomeIntent::OpenAnnuityTask);
+    model.apply(&mut shell, IncomeIntent::ChooseAnnuity(Some(index)));
+    let mut changed = annuity_draft(&model).expect("the purchase chosen");
+    assert_eq!((changed.survivor_share, changed.guarantee_years), (Some(0.5), Some(5)), "{changed:?}");
     changed.survivor = None;
+    changed.survivor_share = None;
     changed.guarantee_years = None;
-    model.apply(&mut shell, IncomeIntent::UpdateAnnuity(index, changed));
+    model.apply(&mut shell, IncomeIntent::EditAnnuity(changed));
+    model.apply(&mut shell, IncomeIntent::ConfirmAnnuity);
     model.refresh(&mut shell);
     let kept = model.annuities().get(index).cloned().expect("the purchase");
     assert!(kept.survivor.is_none() && kept.guarantee_years.is_none(), "{kept:?}");

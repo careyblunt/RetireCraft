@@ -38,6 +38,9 @@ pub enum TileStatus {
     Count(String),
     /// Something the task covers stops a run or raises a warning: the reason, in a few words.
     Attention(String),
+    /// The task can't be done yet: what it needs first, as the whole line, such as "Needs a pension pot first". The
+    /// tile is still offered, and its task says how to get it (#466 review).
+    Needs(String),
 }
 
 impl TileStatus {
@@ -47,6 +50,7 @@ impl TileStatus {
             TileStatus::Nothing => tr("Nothing yet").to_owned(),
             TileStatus::Count(count) => count.clone(),
             TileStatus::Attention(why) => crate::i18n::trf("Needs attention: {reason}", &[("reason", why)]),
+            TileStatus::Needs(line) => line.clone(),
         }
     }
 }
@@ -112,7 +116,7 @@ pub fn tile_grid(ui: &mut Ui, key: &str, tiles: &[TaskTile], focus: Option<usize
             let (shown, natural) = panel.show_measured(ui, |ui| {
                 let status = Text::new(tile.status.text());
                 match tile.status {
-                    TileStatus::Attention(_) => status.show(ui),
+                    TileStatus::Attention(_) | TileStatus::Needs(_) => status.show(ui),
                     _ => status.shade(Shade::Muted).show(ui),
                 };
                 let mut button = flat::icon_button(tile.title.clone(), flat::ROW_CLOSED);
