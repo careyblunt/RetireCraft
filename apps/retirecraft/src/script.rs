@@ -116,9 +116,9 @@ impl Form {
     pub fn view(self) -> View {
         match self {
             Form::Household => View::Start,
-            Form::Account => View::Accounts,
+            Form::Account | Form::Entitlement => View::Accounts,
             Form::Property | Form::Debt => View::HomeAndDebts,
-            Form::Person | Form::Entitlement | Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
+            Form::Person | Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
             Form::Expense => View::Spending,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,

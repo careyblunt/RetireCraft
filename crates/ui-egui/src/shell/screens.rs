@@ -26,7 +26,7 @@ pub enum View {
     Accounts,
     /// Home and debts.
     HomeAndDebts,
-    /// People, entitlements and income streams.
+    /// People and income streams, with a timeline that shows entitlement income too.
     Income,
     /// Scenarios and their comparison.
     Scenarios,
