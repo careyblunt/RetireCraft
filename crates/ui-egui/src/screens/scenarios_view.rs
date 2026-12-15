@@ -311,7 +311,14 @@ impl ScenariosScreen {
             let field = |a: Assumption| format!("{FIGURES}/{}", a.path());
             // Kept by the plan, so a fold opened in one plan is not carried to another (#443).
             let key = format!("{FIGURES}/#{id}");
-            let fold = Fold { key: &key, field: &field, arithmetic: figures.arithmetic(), valued: figures.valued() };
+            let fold = Fold {
+                key: &key,
+                field: &field,
+                arithmetic: figures.arithmetic(),
+                valued: figures.valued(),
+                title: tr("Advanced: assumptions"),
+                lead: None,
+            };
             for (assumption, value) in assumptions(ui, &figures, &fold, &mut self.buffers) {
                 out.intents.push(ScenariosIntent::Figure(assumption, value));
             }

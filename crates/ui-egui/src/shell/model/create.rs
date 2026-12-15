@@ -557,6 +557,14 @@ impl CreateForm {
         })
     }
 
+    /// Whether an assumption not entered keeps the plan from being projected at all, as the Create form's last step
+    /// says outside its fold (§11.8, #451, AGENTS rule 15): inflation, or a couple's survivor share where the pack
+    /// publishes none (#431).
+    pub fn unprojectable(&self) -> bool {
+        let survivor = self.draft.people.len() == 2 && self.default_of(Assumption::SurvivorExpenseFactor).is_none();
+        survivor || self.figure(Assumption::Inflation) == Figure::NotEntered
+    }
+
     /// The life expectancy age of the person at `index` that will be sent: typed, else the default.
     pub fn life_expectancy(&self, index: usize) -> Option<u8> {
         let person = self.draft.people.get(index)?;

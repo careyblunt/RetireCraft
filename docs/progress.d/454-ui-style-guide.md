@@ -1,0 +1,1 @@
+- docs/ui-style-guide.md records the hub-and-task screen pattern, and docs/07 §11.9 names it (#454).
