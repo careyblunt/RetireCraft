@@ -326,6 +326,15 @@ impl HomeDebtsModel {
                 }
                 self.reading = Some(reading);
                 self.error = kinds_error;
+                // The property chosen in the task changed or went elsewhere, as by Undo: the task closes, so its confirm
+                // does not undo that change.
+                let chosen = self.property_task.as_ref().and_then(|t| t.which.clone());
+                let now = chosen.and_then(|id| self.properties().iter().find(|p| p.id == id).cloned());
+                if let Some(said) = self.property_task.as_ref().and_then(|t| t.changed_elsewhere(now.as_ref())) {
+                    self.said.push(said.to_owned());
+                    self.property_task = None;
+                    self.removal = None;
+                }
             }
             Err(error) => {
                 self.reading = None;
@@ -803,9 +812,10 @@ impl HomeDebtsModel {
     fn ask_remove(&mut self, item: &Item) {
         let Some(reading) = &self.reading else { return };
         let (op, id, name) = match item {
+            // Named as the task's first question names it, "(2)" and so on telling two of one name apart.
             Item::Property(id) => {
-                let name = reading.household.properties.iter().find(|p| &p.id == id).map(|p| p.name.clone());
-                (REMOVE_PROPERTY, id, name)
+                let found = reading.household.properties.iter().any(|p| &p.id == id);
+                (REMOVE_PROPERTY, id, found.then(|| self.property_item_name(id)))
             }
             Item::Debt(id) => {
                 let name = reading.household.liabilities.iter().find(|d| &d.id == id).map(|d| d.name.clone());

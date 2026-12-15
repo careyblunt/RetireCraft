@@ -7,7 +7,7 @@ use crate::uk::measured_window;
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::facts::{ADD_LIABILITY, ADD_PROPERTY};
+use retirecraft_ops::facts::{ADD_LIABILITY, ADD_PROPERTY, UPDATE_PROPERTY};
 use retirecraft_ui::screens::data::Growth;
 use retirecraft_ui::screens::home_debts::{HomeDebtsIntent, HomeDebtsModel};
 use retirecraft_ui::screens::home_debts_tasks::PropertyField;
@@ -211,6 +211,12 @@ fn owner_shares_that_do_not_add_up_are_refused_beside_the_owners_and_nothing_is_
     let refused = model.property_task().and_then(|t| t.problem.clone());
     assert!(matches!(refused, Some((PropertyField::Owners, _))), "said beside the owners: {refused:?}");
     assert_eq!(shell.generation(), generation, "nothing was saved");
+    // The screen says it beside the owners.
+    let why = refused.map(|(_, why)| why).ok_or("a refusal")?;
+    let mut screen = HomeDebtsScreen::default();
+    screen.model = model;
+    let drawn = measured_window(shell, move |ui, shell| screen.show(ui, shell));
+    assert!(shown(&drawn).iter().any(|t| *t == why), "beside the owners: {:?}", shown(&drawn));
 
     // In the window, a share above all of it is refused beside the share field, and the owners stay as they were.
     let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
@@ -427,5 +433,71 @@ fn two_properties_of_one_name_are_told_apart_and_the_task_names_each_control_onc
     assert_eq!(names.iter().filter(|n| *n == "Name").count(), 1, "the task has one Name: {names:?}");
     assert_eq!(shared_names(names), Vec::<String>::new(), "and no other name twice");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn the_task_closes_when_its_property_is_changed_elsewhere_and_what_was_typed_is_not_saved() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    open_task(&mut window);
+    press(&mut window, HOME)?;
+    type_into(&mut window, "Name", "Renamed home");
+    // The CLI, or Undo, changes the home while its task is open.
+    let mut home = serde_json::to_value(
+        model_of(&mut shell.borrow_mut().model).properties().iter().find(|p| p.id == HOME_ID).ok_or("the home")?,
+    )?;
+    home["cost_basis"] = json!(123000.0);
+    let said = said_after(&mut window, 4, |window| {
+        let changed = shell.borrow_mut().model.command(UPDATE_PROPERTY, json!({ "household": UK, "property": home }));
+        assert!(changed.is_ok(), "{changed:?}");
+        window.idle(2);
+    });
+    assert!(!task_open(&window), "the task closed rather than undo that change on confirm");
+    let closed = said.iter().find(|s| s.contains("This property was changed elsewhere, so its task was closed"));
+    assert!(closed.is_some_and(|s| s.contains("not saved")), "and says so: {said:?}");
+    assert!(said.iter().all(|s| !s.contains(HOME_ID)), "naming no id: {said:?}");
+    assert!(focused_name(&window).starts_with(TILE), "the tile takes the focus: {}", focused_name(&window));
+    let kept = model_of(&mut shell.borrow_mut().model).properties().iter().find(|p| p.id == HOME_ID).cloned();
+    assert!(kept.is_some_and(|p| p.name == HOME && p.cost_basis.is_some()), "the change made elsewhere stands");
+    Ok(())
+}
+
+#[test]
+fn a_property_sharing_its_name_is_named_with_its_place_in_the_removal_question_and_what_is_said() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    add_property(&mut shell.borrow_mut().model, "home-2", HOME)?;
+    window.idle(3);
+    let second = format!("{HOME} (2)");
+    open_task(&mut window);
+    press(&mut window, &second)?;
+    press(&mut window, "Remove the property…")?;
+    let asked = shown(&window).iter().any(|t| t.starts_with(&format!("Remove {second}?")));
+    assert!(asked, "the removal question names it so: {:?}", shown(&window));
+    press(&mut window, "Keep it")?;
+    press(&mut window, "Cancel")?;
+    // A change to it is said with the same name.
+    {
+        let mut shell = shell.borrow_mut();
+        let mut model = model_of(&mut shell.model);
+        model.apply(&mut shell.model, HomeDebtsIntent::OpenPropertyTask);
+        model.apply(&mut shell.model, HomeDebtsIntent::ChooseProperty(Some("home-2".to_owned())));
+        let mut draft = model.property_task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+        draft.cost_basis = Some(99_000.0);
+        model.apply(&mut shell.model, HomeDebtsIntent::EditPropertyTask(draft));
+        model.take_said();
+        model.apply(&mut shell.model, HomeDebtsIntent::ConfirmPropertyTask);
+        let said = model.take_said();
+        assert!(said.iter().any(|s| *s == format!("Changed the property {second}.")), "{said:?}");
+    }
+    window.idle(3);
+
+    open_task(&mut window);
+    type_into(&mut window, "Name", HOME);
+    let reached = tab_to(&mut window, "Add the property");
+    assert!(focused_name(&window).starts_with("Add the property"), "Tab reaches the confirm: {reached:?}");
+    let said = said_after(&mut window, 4, |window| {
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+    });
+    assert!(said.iter().any(|s| s.contains(&format!("Added the property {HOME} (3)."))), "{said:?}");
     Ok(())
 }

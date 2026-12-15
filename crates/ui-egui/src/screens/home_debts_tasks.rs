@@ -17,7 +17,6 @@ use crate::shell::results::Month;
 use retirecraft_money::Style;
 use retirecraft_ops::facts::{ADD_PROPERTY, UPDATE_PROPERTY};
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
 
 /// A property as the task holds it: every field the task asks, for a new property or one chosen.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +66,9 @@ pub struct PropertyTask {
     start: PropertyTaskDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(PropertyField, String)>,
+    /// The property chosen as it was stored when it was chosen: once the household holds another, it was changed or
+    /// removed elsewhere, as by Undo, and the task closes rather than undo that change on confirm.
+    stored: Option<PropertyItem>,
     /// The household, the plan and the what-if mode it was opened in, which it belongs to.
     place: TaskPlace,
     /// Moves on each time the draft starts afresh, when a property is chosen: what was typed into the fields belongs to
@@ -94,6 +96,30 @@ impl PropertyTask {
     /// Why the task must close, now that the shell is at `now`: the line to say, or `None` while it still belongs here.
     pub(super) fn closes(&self, now: &TaskPlace) -> Option<&'static str> {
         self.place.closes(now, self.changed())
+    }
+
+    /// Why the task must close now that the household holds `now` as the property chosen, `None` for none: the line to
+    /// say once it was changed or removed elsewhere, or `None` while it is as it was chosen, or for a new property.
+    pub(super) fn changed_elsewhere(&self, now: Option<&PropertyItem>) -> Option<&'static str> {
+        if self.which.is_none() || self.stored.as_ref() == now {
+            return None;
+        }
+        Some(if self.changed() {
+            tr("This property was changed elsewhere, so its task was closed, and what was typed was not saved.")
+        } else {
+            tr("This property was changed elsewhere, so its task was closed.")
+        })
+    }
+}
+
+/// The name of item `id` among `named`, each an id and a name, as the task's first question gives it: with "(2)" and
+/// so on, by its place among those of the same name, when it shares its name. Its own name when `id` is not among them.
+pub(super) fn told_apart(named: &[(&str, &str)], id: &str) -> String {
+    let Some(name) = named.iter().find(|(at, _)| *at == id).map(|(_, name)| *name) else { return id.to_owned() };
+    let same: Vec<&str> = named.iter().filter(|(_, n)| *n == name).map(|(at, _)| *at).collect();
+    match same.iter().position(|at| *at == id) {
+        Some(place) if same.len() > 1 => trf("{name} ({n})", &[("name", name), ("n", &(place + 1).to_string())]),
+        _ => name.to_owned(),
     }
 }
 
@@ -130,17 +156,10 @@ impl HomeDebtsModel {
     pub fn property_items(&self) -> Vec<WhichItem<String>> {
         let currency = self.currency();
         let properties = self.properties();
-        let mut seen: BTreeMap<&str, u64> = BTreeMap::new();
+        let named: Vec<(&str, &str)> = properties.iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
         let mut items = Vec::new();
         for property in properties {
-            let twice = properties.iter().filter(|p| p.name == property.name).count() > 1;
-            let n = seen.entry(property.name.as_str()).or_default();
-            *n += 1;
-            let name = if twice {
-                trf("{name} ({n})", &[("name", &property.name), ("n", &n.to_string())])
-            } else {
-                property.name.clone()
-            };
+            let name = told_apart(&named, &property.id);
             let value = match property.latest() {
                 Some(o) => trf(
                     "{amount} at {month}",
@@ -157,7 +176,22 @@ impl HomeDebtsModel {
 
     /// The name the task's first question gives property `id`, as [`Self::property_items`] does.
     pub fn property_item_name(&self, id: &str) -> String {
-        self.property_items().into_iter().find(|item| item.key == id).map_or_else(|| id.to_owned(), |item| item.name)
+        let named: Vec<(&str, &str)> = self.properties().iter().map(|p| (p.id.as_str(), p.name.as_str())).collect();
+        told_apart(&named, id)
+    }
+
+    /// The name property `id` is to have once it is named `name`, told apart from the others as the first question
+    /// tells them: for a property added or renamed, said in the live region as it will be listed.
+    fn name_once(&self, id: &str, name: &str) -> String {
+        let mut named: Vec<(&str, &str)> = self
+            .properties()
+            .iter()
+            .map(|p| (p.id.as_str(), if p.id == id { name } else { p.name.as_str() }))
+            .collect();
+        if !named.iter().any(|(at, _)| *at == id) {
+            named.push((id, name));
+        }
+        told_apart(&named, id)
     }
 
     /// The property chosen in the task, as it is stored.
@@ -209,6 +243,7 @@ impl HomeDebtsModel {
             draft: draft.clone(),
             start: draft,
             problem: None,
+            stored: None,
             place: self.shell_at.clone(),
             serial: self.task_serial,
         });
@@ -222,6 +257,7 @@ impl HomeDebtsModel {
             Some(id) => self.property_draft(id),
             None => self.new_property_draft(),
         };
+        let stored = which.as_ref().and_then(|id| self.properties().iter().find(|p| &p.id == id).cloned());
         let (Some(task), Some(draft)) = (self.property_task.as_mut(), draft) else { return };
         self.task_serial += 1;
         *task = PropertyTask {
@@ -229,6 +265,7 @@ impl HomeDebtsModel {
             draft: draft.clone(),
             start: draft,
             problem: None,
+            stored,
             place: task.place.clone(),
             serial: self.task_serial,
         };
@@ -303,7 +340,7 @@ impl HomeDebtsModel {
                 pack: if draft.pack.is_empty() { empty_object() } else { Value::Object(draft.pack.clone()) },
                 rest: Map::new(),
             };
-            let done = trf("Added the property {name}.", &[("name", &property.name)]);
+            let done = trf("Added the property {name}.", &[("name", &self.name_once(&id, &property.name))]);
             let request = args(&PutProperty { household: &household, property: &property });
             let outcome = commit(shell, Some(reading), ADD_PROPERTY, request, &done);
             if self.took(outcome) {
@@ -313,10 +350,13 @@ impl HomeDebtsModel {
             }
             return;
         };
-        let Some(stored) = self.properties().iter().find(|p| p.id == id).cloned() else {
+        // A second guard: a property changed or removed elsewhere since it was chosen is not overwritten.
+        let stored = self.properties().iter().find(|p| p.id == id).cloned();
+        let Some(stored) = stored.filter(|now| task.stored.as_ref() == Some(now)) else {
             self.refuse_property_task(
                 PropertyField::Whole,
-                tr("This property is no longer in the household. Choose another, or a new one.").to_owned(),
+                tr("This property was changed elsewhere since it was chosen, so nothing was saved. Close the task and open it again.")
+                    .to_owned(),
             );
             return;
         };
@@ -335,7 +375,7 @@ impl HomeDebtsModel {
             self.said.push(tr("Nothing was changed.").to_owned());
             return;
         }
-        let done = trf("Changed the property {name}.", &[("name", &next.name)]);
+        let done = trf("Changed the property {name}.", &[("name", &self.name_once(&id, &next.name))]);
         let request = args(&PutProperty { household: &household, property: &next });
         let outcome = commit(shell, self.reading.as_ref(), UPDATE_PROPERTY, request, &done);
         if self.took(outcome) {
