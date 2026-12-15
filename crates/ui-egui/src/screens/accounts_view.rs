@@ -1,10 +1,14 @@
 //! The Accounts screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`AccountsModel`] and turns what the
 //! user does into [`AccountsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //! The Entitlements section sits at its foot ([`EntitlementsSection`], #458), with one form open at a time between them.
+//!
+//! The screen is becoming a hub (docs/ui-style-guide.md §2, #471): the chart, then its task tiles, then, until #480
+//! removes them, the inline list, form and details. "Add or change an account" opens its task screen in the hub's place
+//! ([`TaskFrame`], #474).
 
 use super::accounts::{
-    AccountDraft, AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft, Grouping, Place, PolicyPart,
-    RuleKind,
+    AccountDraft, AccountField, AccountTask, AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft,
+    Grouping, Holding, HoldingKind, Place, PolicyPart, RuleKind,
 };
 use super::common::people_names;
 use super::data::{
@@ -14,11 +18,12 @@ use super::data::{
 use super::entitlements::EntitlementsIntent;
 use super::entitlements_view::{self, Beside, EntitlementsSection};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Ctx, Folded, Held, Number, NumberInput, Questions, SeriesChart, boundary_field,
-    choice, field_key, form, month_field, number_field, pack_form_with, questions_fold, reading_notices,
-    removal_question, required_text_field, series_chart_with, text_field_at,
+    Buffers, ChartKind, ChartNotes, Ctx, Folded, Held, Number, NumberInput, Questions, SeriesChart, ask_remove_button,
+    boundary_field, choice, choice_alerted, field_key, form, month_field, number_field, pack_form_with, questions_fold,
+    reading_notices, removal_question, required_text_field, series_chart_with, text_field_at,
 };
 use super::needs::AddForm;
+use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, tile_grid, which_item};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{money, month_text};
@@ -27,14 +32,17 @@ use crate::outline::{self, SUBSECTION_LEVEL};
 use crate::panel::Panel;
 use crate::pass;
 use crate::shell::ShellModel;
-use craft::egui::{Id, Ui};
+use craft::behavior::IconId;
+use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -60,6 +68,46 @@ pub struct AccountsScreen {
     new_serial: u64,
     /// The Entitlements section at the screen's foot.
     pub entitlements: EntitlementsSection,
+    /// The frame of the task screen, while the task is open: its heading's focus and its question before a discard.
+    frame: TaskFrame,
+    /// The item chosen in the task's first question while something was typed for the one before, as the intent that
+    /// chooses it: it waits for the discard question's answer.
+    switching: Option<AccountsIntent>,
+    /// The choice made in the task's first question takes the focus back: the discard was refused when another was
+    /// chosen.
+    focus_choice: bool,
+}
+
+/// The icon of the "Add or change an account" tile: the rail's Assets and debts icon.
+const ACCOUNT_ICON: IconId = IconId::new("folder");
+
+/// The key of the Accounts hub's tile grid.
+const TILES: &str = "retirecraft.accounts.tiles";
+
+/// The key prefix the task's fields keep what is typed under: the account's id, or the new item mark with the draft's
+/// serial for a new one, so the fields of two drafts never share what is typed.
+fn task_prefix(task: &AccountTask) -> String {
+    match &task.which {
+        Some(Holding::Account(id)) => format!("~{id}"),
+        None => format!("{NEW}{}", task.serial()),
+    }
+}
+
+/// The kinds the task's kind choice offers, each named by the pack (P2): [`AccountsModel::task_kinds`], which #461
+/// extends with the pack's pension-income kinds.
+fn kind_entries(model: &AccountsModel) -> Vec<Entry<HoldingKind>> {
+    model.task_kinds().into_iter().map(|k| Entry::new(k.key, k.name)).collect()
+}
+
+/// The owner choices of an account: each person, and `current` when it is not among them, such as none yet chosen.
+fn owner_entries(model: &AccountsModel, current: &str) -> Vec<Entry<String>> {
+    let mut entries: Vec<Entry<String>> =
+        model.people().iter().map(|p| Entry::new(p.id.clone(), p.name.clone())).collect();
+    if !model.people().iter().any(|p| p.id == current) {
+        let name = if current.is_empty() { tr("No one chosen").to_owned() } else { model.person_name(current) };
+        entries.push(Entry::new(current.to_owned(), name));
+    }
+    entries
 }
 
 /// The control the focus goes back to when a question or a form closes, or goes to when the form opens (C9).
@@ -77,6 +125,10 @@ enum Back {
     AddPart(Adding),
     /// The first field of the contribution form that has just opened.
     PartForm,
+    /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
+    Tile,
+    /// The task's Remove, or, when its item is gone, the tile.
+    TaskRemove,
 }
 
 /// The tiers an account's money can be invested at, as the form offers them.
@@ -151,9 +203,13 @@ struct Shape<'a> {
     /// is recorded with each balance.
     cost_basis: Option<Option<f64>>,
     pack: &'a Value,
-    /// An account that exists, rather than a new account's draft: its name may not be emptied, and its kind is
-    /// shown, not changed.
+    /// An account that exists, rather than a new account's draft: its kind is shown, not changed.
     existing: bool,
+    /// Each committed edit changes the account at once, as the inline details do: its name may not be emptied, and a
+    /// switch to a fixed rate is held until its rate is typed. A task's draft changes nothing until it is confirmed.
+    commits: bool,
+    /// A problem with whose account it is, said beside the owner.
+    owner_alert: Option<&'a String>,
 }
 
 /// The settings every account has, and its kind's own facts: the same form for a new account and for one shown. Each
@@ -166,19 +222,15 @@ fn settings_form(
     shape: &Shape<'_>,
     to_fixed: &mut bool,
 ) -> Settings {
-    let people: Vec<Entry<String>> = model
-        .reading()
-        .map(|r| r.household.people.iter().map(|p| Entry::new(p.id.clone(), p.name.clone())).collect())
-        .unwrap_or_default();
-    let kinds: Vec<Entry<String>> =
-        model.kinds().iter().map(|k| Entry::new(k.id.clone(), model.kind_name(&k.id))).collect();
+    let people = owner_entries(model, shape.owner);
+    let kinds = kind_entries(model);
     let currency = model.currency().to_owned();
-    let (name, name_field) = if shape.existing {
+    let (name, name_field) = if shape.commits {
         (required_text_field(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name), None)
     } else {
         text_field_at(ui, tr("Name"), buffers, &field_key(prefix, 1), shape.name)
     };
-    let owner = choice(ui, tr("Owner"), shape.owner.to_owned(), &people);
+    let owner = choice_alerted(ui, tr("Owner"), shape.owner.to_owned(), &people, shape.owner_alert).0;
     let kind = if shape.existing {
         // The kind's facts and every scenario's policy for the account belong to its kind, so a new kind is a new
         // account (rule 15: said, not offered and then refused).
@@ -186,24 +238,26 @@ fn settings_form(
         Text::new(tr("To change the kind, remove the account and add it again.")).shade(Shade::Muted).show(ui);
         None
     } else {
-        choice(ui, tr("Kind"), shape.kind.to_owned(), &kinds)
+        choice(ui, tr("Kind"), HoldingKind::Account(shape.kind.to_owned()), &kinds).map(|kind| match kind {
+            HoldingKind::Account(id) => id,
+        })
     };
     // An account that exists is switched to a fixed rate only once its rate is typed: no rate is made up. A new
     // account's draft takes the switch at once, since nothing is committed until it is added.
-    let held = shape.existing && *to_fixed;
+    let held = shape.commits && *to_fixed;
     let shown = if held { Tier::Fixed } else { Tier::of(shape.allocation) };
     let mut allocation = None;
     if let Some(tier) = choice(ui, tr("Invested as"), shown, &Tier::entries())
         && tier != shown
     {
-        *to_fixed = shape.existing && tier == Tier::Fixed && !matches!(shape.allocation, Allocation::FixedRate(_));
+        *to_fixed = shape.commits && tier == Tier::Fixed && !matches!(shape.allocation, Allocation::FixedRate(_));
         if !*to_fixed {
             allocation = Some(tier.allocation(0.0));
         }
     }
     let rate = match shape.allocation {
         Allocation::FixedRate(rate) if !(*to_fixed) => Some(Some(rate)),
-        _ if shape.existing && *to_fixed => Some(None),
+        _ if shape.commits && *to_fixed => Some(None),
         _ => None,
     };
     if let Some(rate) = rate {
@@ -248,7 +302,7 @@ fn settings_form(
     let fields = model.kind(shape.kind).map(|k| k.fields.clone()).unwrap_or_default();
     // A shown account's form is at outline level 2, and an "Advanced" fold's title has a fixed level of 4 (#356), so
     // the fold sits under a sub-heading at level 3, and no level is skipped.
-    if shape.existing {
+    if shape.commits {
         outline::subheading(ui, tr("About this account"));
     }
     let title = if shape.existing { tr("Advanced: account settings") } else { tr("Advanced: new account") };
@@ -260,7 +314,16 @@ fn settings_form(
 impl AccountsScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        let task_was = self.open_task();
         self.model.refresh(shell);
+        // The plan or the household changed under an open task, which closed it: its tile takes the focus.
+        if let Some(was) = task_was
+            && self.open_task().is_none()
+        {
+            self.buffers.forget(&was);
+            self.switching = None;
+            self.focus_back = Some(Back::Tile);
+        }
         self.entitlements.begin(shell);
         self.buffers.sync(self.model.revision());
         // The form started afresh: what was typed into it belonged to the draft it replaced, and would be shown but
@@ -281,10 +344,16 @@ impl AccountsScreen {
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
-        // A button elsewhere asked for the form: it opens as this screen's own button opens it (#392).
+        // A button elsewhere asked for the form: the task opens on a new account, as its tile opens it (#392, #474).
         if pass::real(&ctx) && shell.take_form(AddForm::Account) {
-            drawn.intents.push(AccountsIntent::OpenAdd);
+            drawn.intents.push(AccountsIntent::OpenAccountTask);
         }
+        // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
+        if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
+            self.focus_choice = false;
+        }
+        let rtl = Env::of(ui).view().direction().is_rtl();
+        self.settle_task(&ctx, rtl, shell, &mut drawn);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to the add button when the item it was on is gone. The form opened last pass: the focus goes to its
         // first field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it for the
@@ -315,6 +384,9 @@ impl AccountsScreen {
         });
         // The part of the contributions the question asked about: the focus goes back to its remove button.
         let part = self.model.removing().cloned();
+        let task_before = self.open_task();
+        let opens_task = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::OpenAccountTask));
+        let confirms_task = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::ConfirmTask));
         if drawn.intents.iter().any(|i| matches!(i, AccountsIntent::Select(_))) {
             self.to_fixed = None;
             self.held.clear();
@@ -323,7 +395,14 @@ impl AccountsScreen {
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
-        if closes_dialog {
+        self.after_task(task_before.clone(), opens_task, confirms_task);
+        // A removal answered in the task goes back to its Remove. One that closed the task, the account gone, leaves
+        // the focus to the tile, as `after_task` set it.
+        if closes_dialog && task_before.is_some() {
+            if self.open_task().is_some() {
+                self.focus_back = Some(Back::TaskRemove);
+            }
+        } else if closes_dialog {
             self.focus_back = Some(part.map_or(Back::Remove, Back::Part));
         }
         if opens_part && self.model.new_contribution().is_some() {
@@ -354,8 +433,16 @@ impl AccountsScreen {
             return;
         }
         let Some(reading) = model.reading() else { return };
+        // The task screen, while it is open, takes the hub's place (docs/ui-style-guide.md §4).
+        if let Some(task) = self.model.task().cloned() {
+            self.task_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         reading_notices(ui, reading);
         self.chart(ui, out);
+        // The hub's tiles, then, until #480 removes them, the inline list, form and details (#474).
+        self.tiles(ui, out);
         self.list(ui, out);
         if self.model.new_account().is_some() {
             self.add_form(ui, out);
@@ -370,6 +457,11 @@ impl AccountsScreen {
         }
         let beside = Beside { form_open: self.model.new_account().is_some(), chosen: self.model.selected().is_some() };
         self.entitlements.draw(ui, beside, &mut out.entitlements);
+        self.removal_question(ui, out);
+    }
+
+    /// The question before a removal, while one is asked (C5).
+    fn removal_question(&self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(removal) = self.model.removal().cloned() {
             let title = if self.model.removing().is_some() {
                 tr("Remove from the contributions")
@@ -381,6 +473,148 @@ impl AccountsScreen {
                 Some(false) => out.intents.push(AccountsIntent::CancelRemove),
                 None => {}
             }
+        }
+    }
+
+    /// The task open, by the key prefix its fields keep what is typed under.
+    fn open_task(&self) -> Option<String> {
+        self.model.task().map(task_prefix)
+    }
+
+    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change an account", offered while it can be done.
+    fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
+        if !self.model.offers_task() {
+            return;
+        }
+        let tiles = [TaskTile {
+            icon: ACCOUNT_ICON,
+            title: tr("Add or change an account").to_owned(),
+            description: tr("Adds an account, or changes or removes one.").to_owned(),
+            status: self.model.tile_status(),
+        }];
+        let shown = tile_grid(ui, TILES, &tiles, None);
+        out.tile = shown.buttons.first().copied().flatten();
+        if shown.pressed == Some(0) {
+            out.intents.push(AccountsIntent::OpenAccountTask);
+        }
+    }
+
+    /// The "Add or change an account" task screen (docs/ui-style-guide.md §4, #474): first which account, each by its
+    /// name and then a new one, with Remove for one chosen; then its fields, whose it is among them; then the confirm
+    /// button, named for what it does, and Cancel.
+    fn task_page(&mut self, ui: &mut Ui, task: &AccountTask, out: &mut Drawn) {
+        let words = TaskWords {
+            heading: tr("Accounts: add or change an account").to_owned(),
+            back: trf("Back to {hub}", &[("hub", tr("Accounts"))]),
+            confirm: if task.which.is_some() { tr("Save the changes") } else { tr("Add the account") }.to_owned(),
+        };
+        let AccountsScreen { model, buffers, frame, focus_choice, .. } = self;
+        let model: &AccountsModel = model;
+        let mut intents = Vec::new();
+        let mut remove = None;
+        let drawn = frame.show(ui, &words, |ui| {
+            reading_notices_of(ui, model);
+            if let Some(problem) = model.problem() {
+                Notice::new(Tone::Warn, problem.to_owned()).show(ui);
+            }
+            for warning in model.warnings() {
+                crate::sentences::notice(warning).show(ui);
+            }
+            if let Some((AccountField::Whole | AccountField::Decisions, why)) = &task.problem {
+                Notice::new(Tone::Warn, why.clone()).show(ui);
+            }
+            let label = tr("Which account");
+            if let Some(which) = which_item(ui, label, &model.task_items(), true, &task.which, *focus_choice) {
+                intents.push(AccountsIntent::ChooseHolding(which));
+            }
+            if let Some(id) = task.account() {
+                let (button, pressed) = ask_remove_button(ui, tr("Remove the account…"));
+                remove = Some(button);
+                if pressed {
+                    intents.push(AccountsIntent::AskRemove(id.to_owned()));
+                }
+            }
+            if let Some(next) = task_fields(ui, model, buffers, task) {
+                intents.push(AccountsIntent::EditTask(next));
+            }
+        });
+        out.intents.extend(intents);
+        out.task_remove = remove;
+        out.frame = Some(drawn);
+    }
+
+    /// Acts on what the task screen's frame was asked in the pass, and on Escape that no control took: a confirm runs
+    /// the task's command, a leave closes it, asking first when something was typed (docs/ui-style-guide.md §4).
+    fn settle_task(&mut self, ctx: &Context, rtl: bool, shell: &ShellModel, drawn: &mut Drawn) {
+        let Some(frame_drawn) = drawn.frame.take() else { return };
+        let Some(task) = self.model.task() else { return };
+        // A draft edited in this pass counts, as well as the task's: Cancel pressed straight after typing commits the
+        // field in the same pass.
+        let edited = drawn.intents.iter().rev().find_map(|intent| match intent {
+            AccountsIntent::EditTask(draft) => Some(task.differs(draft)),
+            _ => None,
+        });
+        let typed = edited.unwrap_or_else(|| task.changed());
+        // Another item chosen while something is typed for this one asks first.
+        let chosen = drawn.intents.iter().position(|i| matches!(i, AccountsIntent::ChooseHolding(_)));
+        if typed && let Some(at) = chosen {
+            self.switching = Some(drawn.intents.remove(at));
+            self.frame.ask_switch(ctx);
+        }
+        // Escape belongs to a question open over the task, or to the warnings panel while it is open.
+        let others = self.model.removal().is_some() || shell.panel();
+        let escaped = !others && self.frame.escape(ctx, rtl);
+        match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
+            Some(TaskEnd::Confirm) => drawn.intents.push(AccountsIntent::ConfirmTask),
+            Some(TaskEnd::Leave) => drawn.intents.push(AccountsIntent::CloseTask),
+            Some(TaskEnd::Switch) => {
+                if let Some(choose) = self.switching.take() {
+                    drawn.intents.push(choose);
+                }
+            }
+            // The choice is put back: it was never changed, and it takes the focus again.
+            Some(TaskEnd::Stay) => {
+                self.switching = None;
+                self.focus_choice = true;
+            }
+            None => {}
+        }
+    }
+
+    /// What opening, confirming or closing the task leaves for the view: an opened task's heading takes the focus and
+    /// its fields show its draft; a closed one gives the focus back to its tile; a refused confirm says each problem
+    /// beside its field.
+    fn after_task(&mut self, before: Option<String>, opened: bool, confirmed: bool) {
+        let now = self.open_task();
+        if opened && now.is_some() {
+            self.frame.open();
+        }
+        match (&before, &now) {
+            // Closed: confirmed, removed or left. Its tile takes the focus back.
+            (Some(was), None) => {
+                self.buffers.forget(was);
+                self.focus_back = Some(Back::Tile);
+            }
+            // Asked for again with something typed: the task is kept as it was, what was typed with it.
+            (Some(was), Some(prefix))
+                if opened && was == prefix && self.model.task().is_some_and(AccountTask::changed) => {}
+            // Opened, another item chosen, or a new kind: the fields show the draft, not what was typed before.
+            (was, Some(prefix)) if was.as_ref() != Some(prefix) || opened => {
+                if let Some(was) = was {
+                    self.buffers.forget(was);
+                }
+                self.buffers.forget(prefix);
+            }
+            _ => {}
+        }
+        if !confirmed {
+            return;
+        }
+        if let Some(task) = self.model.task()
+            && let Some((AccountField::Name, why)) = &task.problem
+        {
+            let key = field_key(&task_prefix(task), 1);
+            self.buffers.alert(&key, why.clone());
         }
     }
 
@@ -486,6 +720,8 @@ impl AccountsScreen {
                 cost_basis: Some(draft.cost_basis),
                 pack: &pack,
                 existing: false,
+                commits: false,
+                owner_alert: None,
             };
             let settings = settings_form(ui, model, buffers, NEW, &shape, &mut false);
             let first = settings.name_field;
@@ -557,6 +793,8 @@ impl AccountsScreen {
                 cost_basis: None,
                 pack: &account.pack,
                 existing: true,
+                commits: true,
+                owner_alert: None,
             };
             changed_account(account, settings_form(ui, model, buffers, &prefix, &shape, &mut to_fixed))
         });
@@ -1086,6 +1324,12 @@ struct Drawn {
     part_field: Option<Id>,
     /// What the Entitlements section drew.
     entitlements: entitlements_view::Drawn,
+    /// The button of the "Add or change an account" tile.
+    tile: Option<Id>,
+    /// The task's Remove, for an account chosen.
+    task_remove: Option<Id>,
+    /// What the task screen's frame drew and was asked, while the task is open.
+    frame: Option<FrameDrawn>,
 }
 
 impl Drawn {
@@ -1101,8 +1345,89 @@ impl Drawn {
             }
             Back::AddPart(kind) => add(*kind),
             Back::PartForm => self.part_field,
+            Back::Tile => self.tile,
+            Back::TaskRemove => self.task_remove.or(self.tile),
         }
     }
+}
+
+/// What was read of the household: its notices, at the top of the task.
+fn reading_notices_of(ui: &mut Ui, model: &AccountsModel) {
+    if let Some(reading) = model.reading() {
+        reading_notices(ui, reading);
+    }
+}
+
+/// The task's fields (docs/ui-style-guide.md §4), under a group named for the account, or "New account": its name,
+/// whose it is, its kind (shown as text once it exists), how it is invested, and the fold of its fee, cost basis and
+/// kind's facts; for a new account, its kind's decisions in every plan and the balance to record with it. Each is keyed
+/// under the task's prefix. The new draft when a field committed.
+fn task_fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: &AccountTask) -> Option<AccountDraft> {
+    let draft = &task.draft;
+    let prefix = task_prefix(task);
+    let currency = model.currency().to_owned();
+    let title = match &task.which {
+        Some(which) => model.holding_name(which),
+        None => tr("New account").to_owned(),
+    };
+    let owner_alert = match &task.problem {
+        Some((AccountField::Owner, why)) => Some(why),
+        _ => None,
+    };
+    let existing = task.which.is_some();
+    let next = form(ui, outline::SUBSECTION_LEVEL, &title, |ui| {
+        let mut next = draft.clone();
+        let pack = Value::Object(draft.pack.clone());
+        let shape = Shape {
+            name: &draft.name,
+            owner: &draft.owner,
+            kind: &draft.kind,
+            allocation: draft.allocation,
+            fee: draft.fee,
+            cost_basis: (!existing).then_some(draft.cost_basis),
+            pack: &pack,
+            existing,
+            commits: false,
+            owner_alert,
+        };
+        apply_to_draft(&mut next, settings_form(ui, model, buffers, &prefix, &shape, &mut false));
+        if existing {
+            return Some(next);
+        }
+        // The kind's decisions, given to every plan. A required choice starts unanswered: the confirm waits for it,
+        // and says so beside it. A new kind starts the draft afresh, under a prefix of its own.
+        if let Some(fields) = model.policy_fields_of(&draft.kind) {
+            let policy = Value::Object(draft.policy.clone());
+            let key = field_key(&format!("{prefix}/{}", draft.kind), 8);
+            for (name, why) in model.task_alerts() {
+                buffers.alert(&format!("{key}/{name}"), why);
+            }
+            let edits = form(ui, outline::SUBSECTION_LEVEL + 1, tr("Decisions in every plan"), |ui| {
+                Text::new(tr("Each plan is given these for the account.")).shade(Shade::Muted).show(ui);
+                let folded = Folded::plain(tr("Advanced: decisions in every plan"));
+                pack_form_with(ui, &key, fields, &policy, buffers, &currency, folded)
+            });
+            for (name, value) in edits {
+                if value.is_null() {
+                    next.policy.remove(&name);
+                } else {
+                    next.policy.insert(name, value);
+                }
+            }
+        }
+        let key = field_key(&prefix, 5);
+        let input = NumberInput::new(tr("Opening balance"), &key, draft.balance, Number::Money(&currency))
+            .help(tr("Optional: the balance to record with the account."));
+        if let Some(balance) = number_field(ui, buffers, input) {
+            next.balance = balance;
+        }
+        let key = field_key(&prefix, 6);
+        if let Some(month) = month_field(ui, tr("Month of the opening balance"), buffers, &key, Some(draft.as_of)) {
+            next.as_of = month;
+        }
+        Some(next)
+    });
+    next.filter(|next| next != draft)
 }
 
 /// Puts what the settings form committed into a new account's draft.

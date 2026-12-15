@@ -326,7 +326,8 @@ fn a_plan_missing_one_thing_shows_its_results_under_what_it_still_needs() {
 fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
     for (from, button, to, form, first) in [
         (View::Overview, "Add spending", View::Spending, "Add the expense", "Name"),
-        (View::CashFlow, "Add an account", View::Accounts, "Add the account", "Name"),
+        // The account task opens on a new account, its heading taking the focus (#474).
+        (View::CashFlow, "Add an account", View::Accounts, "Add the account", "Accounts: add or change an account"),
         // The income task opens on a new income, its heading taking the focus (#455).
         (View::Uncertainty, "Add income", View::Income, "Add the income", "Income: add or change an income"),
         (View::Timeline, "Add an event", View::Events, "Add the event", "New event: Name"),
