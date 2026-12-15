@@ -10,7 +10,7 @@ use craft::egui::{Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{call, households, sample};
-use retirecraft_ui::screens::accounts::{AccountField, AccountsIntent, AccountsModel, Holding};
+use retirecraft_ui::screens::accounts::{AccountField, AccountsIntent, AccountsModel, BalanceDraft, Holding};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
 use retirecraft_ui::screens::data::Allocation;
 use retirecraft_ui::screens::task::TileStatus;
@@ -417,8 +417,9 @@ fn the_tile_counts_the_accounts_and_needs_attention_while_one_has_no_balance_rec
     Ok(())
 }
 
-/// Adds an account named `name` through the task's model, the household's first person's, with `balance` recorded.
-fn add_through_task(shell: &mut ShellModel, name: &str, balance: Option<f64>) -> Got<()> {
+/// Adds an account named `name` through the task's model, the household's first person's, with `balance` recorded:
+/// what the live region says.
+fn add_through_task(shell: &mut ShellModel, name: &str, balance: Option<f64>) -> Got<Vec<String>> {
     let mut model = model_of(shell);
     model.apply(shell, AccountsIntent::OpenAccountTask);
     let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
@@ -429,9 +430,10 @@ fn add_through_task(shell: &mut ShellModel, name: &str, balance: Option<f64>) ->
     let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
     draft.balance = balance;
     model.apply(shell, AccountsIntent::EditTask(draft));
+    model.take_said();
     model.apply(shell, AccountsIntent::ConfirmTask);
     match model.task() {
-        None => Ok(()),
+        None => Ok(model.take_said()),
         Some(task) => Err(format!("{name} was not added: {:?}", task.problem).into()),
     }
 }
@@ -445,7 +447,8 @@ fn ids_named(shell: &ShellModel, name: &str) -> Vec<String> {
 fn two_accounts_of_one_name_are_told_apart_in_the_question_the_removal_the_announcement_and_the_tile() -> Got<()> {
     let (_dir, mut shell) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
     add_through_task(&mut shell, "Pot", Some(500.0))?;
-    add_through_task(&mut shell, "Pot", None)?;
+    let said = add_through_task(&mut shell, "Pot", None)?;
+    assert!(said.iter().any(|s| s == "Added the account Pot (2)."), "the addition names it apart: {said:?}");
     let second = ids_named(&shell, "Pot").get(1).cloned().ok_or("two pots")?;
     let status = model_of(&shell).tile_status();
     assert_eq!(status, TileStatus::Attention("Pot (2) has no balance recorded".to_owned()), "the tile names it apart");
@@ -569,5 +572,36 @@ fn a_fixed_rate_chosen_for_an_account_waits_for_its_rate_and_none_is_made_up() -
     assert!(!task_open(&window), "with the rate typed it saves");
     let saved = model_of(&shell.borrow().model).accounts().iter().find(|a| a.id == id).map(|a| a.allocation);
     assert!(matches!(saved, Some(Allocation::FixedRate(r)) if r > 0.0), "the rate typed: {saved:?}");
+    Ok(())
+}
+
+#[test]
+fn a_balance_recorded_elsewhere_leaves_the_task_open_and_its_question_shows_the_new_balance() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let (id, _) = pension(&shell)?;
+    let mut task = model_of(&shell);
+    task.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    task.apply(&mut shell, AccountsIntent::ChooseHolding(Some(Holding::Account(id.clone()))));
+    let mut draft = task.task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    draft.fee += 0.001;
+    task.apply(&mut shell, AccountsIntent::EditTask(draft));
+    // Another view records a balance on the account, as Undo and Redo or the automation interface might.
+    let mut other = model_of(&shell);
+    other.apply(&mut shell, AccountsIntent::Select(id.clone()));
+    let latest = other.selected().and_then(|a| a.latest()).map(|o| o.as_of).ok_or("a recorded balance")?;
+    let later = retirecraft_ui::shell::results::Month { year: latest.year + 1, month: latest.month };
+    let draft = BalanceDraft { as_of: later, balance: Some(123_456.0), cost_basis: None };
+    other.apply(&mut shell, AccountsIntent::EditBalance(draft));
+    other.apply(&mut shell, AccountsIntent::Record);
+    assert!(other.problem().is_none(), "{:?}", other.problem());
+    task.take_said();
+    task.refresh(&shell);
+    assert!(task.task().is_some(), "the task stays open: {:?}", task.take_said());
+    let detail = task.task_items().into_iter().find(|i| i.key == Holding::Account(id.clone())).map(|i| i.detail);
+    assert!(detail.as_deref().is_some_and(|d| d.contains("123,456")), "its question shows the new balance: {detail:?}");
+    task.apply(&mut shell, AccountsIntent::ConfirmTask);
+    assert!(task.task().is_none(), "the change saves: {:?}", task.task().map(|t| &t.problem));
+    let saved = model_of(&shell).accounts().iter().find(|a| a.id == id).cloned().ok_or("the account")?;
+    assert!(saved.observations.iter().any(|o| o.as_of == later), "and the balance recorded elsewhere stands");
     Ok(())
 }

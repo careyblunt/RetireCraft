@@ -1115,7 +1115,7 @@ impl AccountsModel {
             );
             return;
         };
-        if task.stored.as_ref() != Some(&stored) {
+        if !task.stored.as_ref().is_some_and(|was| same_settings(was, &stored)) {
             self.refuse_task(
                 AccountField::Whole,
                 tr("This account was changed elsewhere, so nothing was saved. Close the task and open it again.")
@@ -1157,7 +1157,9 @@ impl AccountsModel {
         let Some(task) = &self.task else { return };
         let Some(id) = task.account() else { return };
         let now = self.accounts().iter().find(|a| a.id == id);
-        if now == task.stored.as_ref() {
+        if let (Some(now), Some(was)) = (now, task.stored.as_ref())
+            && same_settings(now, was)
+        {
             return;
         }
         let said = if task.changed() {
@@ -1389,7 +1391,9 @@ impl AccountsModel {
             rest: Map::new(),
         };
         let household = reading.household.id.clone();
-        let done = trf("Added the account {name}.", &[("name", &account.name)]);
+        // Named as the task's first question will name it once it is added.
+        let after: Vec<AccountItem> = reading.household.accounts.iter().chain([&account]).cloned().collect();
+        let done = trf("Added the account {name}.", &[("name", &named_apart(&after, &id))]);
         let request = args(&PutAccount { household: &household, account: &account, policy: policy.as_ref() });
         let outcome = commit(shell, Some(reading), ADD_ACCOUNT, request, &done);
         self.took(outcome).then_some(id)
@@ -1540,4 +1544,16 @@ fn named_apart(accounts: &[AccountItem], id: &str) -> String {
     }
     let n = alike.iter().position(|a| a.id == id).map_or(1, |at| at + 1);
     trf("{name} ({n})", &[("name", &account.name), ("n", &n.to_string())])
+}
+
+/// Whether `a` and `b` hold the same of what the account task changes: name, owner, kind, how it is invested, fee and
+/// the kind's facts. A balance recorded elsewhere changes none of these, so it leaves the task open (#487 re-review);
+/// a change saved from the task keeps the balances as the household holds them then.
+fn same_settings(a: &AccountItem, b: &AccountItem) -> bool {
+    a.name == b.name
+        && a.owner == b.owner
+        && a.kind == b.kind
+        && a.allocation == b.allocation
+        && a.fee == b.fee
+        && a.pack == b.pack
 }
