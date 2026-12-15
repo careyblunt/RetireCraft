@@ -9,7 +9,7 @@ use super::common::{DatedRow, PendingRemoval, Reading, Replayed};
 use super::data::{CmpOp, Condition, FieldSet, FieldSpec, FieldType, FieldValue};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
-use crate::format::{money, money_typed, rate};
+use crate::format::{date_text, money, money_typed, rate};
 use crate::i18n::{region, tr, tr_text, trf, trn};
 use crate::outline;
 use crate::panel::Panel;
@@ -503,7 +503,20 @@ fn date_field(
     };
     let value = buffers.dates.entry(key.to_owned()).or_insert_with(|| current.and_then(picked));
     let alert = buffers.alerts.get(key).cloned();
-    let out = labelled(label, alert.as_ref(), None).show(ui, |ui, _| {
+    // How to type it, under the field and in its accessible description (#470). A day is shown in the region's short
+    // form and read in it or in ISO, so its tip gives both; a month only in ISO, until #425 (craft-libs CL-28).
+    let tip = if precisions.contains(&DatePrecision::Day) {
+        // A fixed day, written as the picker writes a day back: the region's short date.
+        let example = date_text(1960, 9, 21);
+        if example == "1960-09-21" {
+            tr("Type it as YYYY-MM-DD, for example 1960-09-21").to_owned()
+        } else {
+            trf("Type it as {example} or as YYYY-MM-DD", &[("example", &example)])
+        }
+    } else {
+        tr("Type it as YYYY-MM, for example 2035-09").to_owned()
+    };
+    let out = labelled(label, alert.as_ref(), Some(&tip)).show(ui, |ui, _| {
         craft::ui::pickers::DatePicker::new(label.to_owned(), Bind::bound(value)).precisions(precisions).show(ui)
     });
     let date = out.inner.and_then(|o| o.events.committed().copied()).flatten()?;

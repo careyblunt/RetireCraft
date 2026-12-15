@@ -1368,6 +1368,7 @@ Every M3 screen follows these conventions, and a screen brief cites them by numb
 #### C6. Formatting (P8, §12)
 - **Money** stays `f64` in view models. It is rounded only when drawn, by `retirecraft-money` in the user's currency display setting.
 - **Dates** come from ops as ISO strings. They are parsed to core-shaped `{year, month, day}` and formatted for the locale, with an ISO fallback (#102 ruling). There is no chrono.
+- **Date fields** (#470). The window gives craft-ui today, read once at start through craft-i18n, so an empty month or date field's calendar opens on today's page, rings today and offers Today. Screenshot mode takes a fixed day, so a picture doesn't depend on when it is taken. Each month field's help line, which is also its accessible description, says "Type it as YYYY-MM, for example 2035-09", and each date field's names both forms it reads, a fixed day in the region's short form and `YYYY-MM-DD` ("Type it as 21/09/1960 or as YYYY-MM-DD" in en-GB). Month fields take ISO only until #425 accepts the region's form. A boundary set to "A month" has no second hint above its month field. Create's plan start defaults to the month of the same today. A refusal takes the help line's place. An empty retirement month's calendar doesn't open near retirement yet (`docs/gaps.d/470-retirement-calendar-page.md`).
 - **Labels** are ops `{key, args, text}`. The view formats `args` itself (Date, Money, Number, Text) and uses `text` only as the English fallback.
 - **Real or nominal:** every amount on screen carries which it is, in the chart axis or the column header. The status bar shows the run's mode (§11.1).
 
@@ -1436,7 +1437,7 @@ Testers and users need to make their own household, keep it, and come back to it
       - its country, from the packs the build offers for creation (#164). **Decided by the Orchestrator (#393):** the flat test pack is not offered here; it stays for the samples and tests. The country matching the Settings region is preselected when the build has it (§12.1);
       - its region, where the pack has regions;
       - its currency, preselected as the pack's own and editable;
-      - the plan's start month (`as_of`), defaulting to the current month (`chrono`). Balances entered later are dated against it.
+      - the plan's start month (`as_of`), defaulting to the month of the window's today, which its calendars open on (#470), read through craft-i18n, whose calendar is chrono's. Balances entered later are dated against it.
       - Both are prefilled and rarely changed, so they sit in a fold, "Advanced: currency and start", closed by default, under a line that names them (#429 rows 2 and 3, #432).
    2. **People:** one or two, each with a name, a date of birth, and the pack's required basic per-person fields (`person_fields`, §11.3). No advanced field is asked (#428), and no optional one either, since those are Later (#432): with the UK and US packs, this step asks only each person's name and date of birth. An advanced field is left unset, with no default sent, and a problem the operation finds with one is said with the form's other problems.
    3. **Dependants**, if any: each with a name and a date of birth. This step can be skipped.

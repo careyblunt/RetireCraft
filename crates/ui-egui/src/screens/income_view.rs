@@ -336,11 +336,7 @@ pub(super) fn boundary_field(
                 Boundary::Date(month) => Some(*month),
                 _ => None,
             };
-            if now.is_none() {
-                Text::new(trf("Type the month: {field} changes once it is typed.", &[("field", label)]))
-                    .shade(Shade::Muted)
-                    .show(ui);
-            }
+            // The month field says how to type it under itself (#470), so no second hint stands above it.
             let field = trf("{field}: month", &[("field", label)]);
             if let Some(month) = month_field(ui, &field, cx.buffers, &field_key(key, 1), now) {
                 cx.held.remove(key);

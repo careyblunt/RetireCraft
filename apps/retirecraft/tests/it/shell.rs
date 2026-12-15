@@ -368,3 +368,56 @@ fn a_folded_section_opened_in_one_run_is_open_in_the_next() {
     assert_eq!(state, Some(true), "the next run shows it open");
     assert_eq!(figures, Some(false), "and the section left closed, closed");
 }
+
+/// Tabs on until the focus is on a control whose name starts with `start`, checking it was reached.
+fn tab_to(window: &mut Fixture, start: &str) {
+    for _ in 0..200 {
+        if focused_name(window).starts_with(start) {
+            break;
+        }
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(window).starts_with(start), "Tab reaches {start}");
+}
+
+#[test]
+fn an_empty_month_field_s_calendar_opens_on_the_app_s_today_not_on_1970() {
+    use retirecraft_ui::shell::Shell;
+    use retirecraft_ui::shell::model::create::{CreateIntent, Step};
+    let _region = region_guard();
+    let (store, report) = open(false);
+    let launch = Launch { language: Some("en-US".to_owned()), region: Some("en-US".to_owned()), ..Launch::default() };
+    // A day of a year no other default lands on, so the page it opens on can only be today's.
+    let today = craft::i18n::CalendarDate { year: 2041, month: 7, day: 15 };
+    let app = std::rc::Rc::new(std::cell::RefCell::new(App::new(store, &report, &launch).today(today)));
+    let (root, host) = (app.borrow().root(), app.borrow().host());
+    let shown = app.clone();
+    let mut window = Fixture::new(move |ui| shown.borrow_mut().ui(ui));
+    window.root(root).host(host).overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    tab_to(&mut window, "Create a household");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    {
+        let mut app = app.borrow_mut();
+        let Shell { model, create, .. } = app.shell();
+        let form = create.form_mut();
+        assert!(form.is_some(), "the Create form is open");
+        if let Some(form) = form {
+            for intent in [CreateIntent::SetPersonName(0, "Alex".to_owned()), CreateIntent::Show(Step::Plan)] {
+                form.apply(model.session(), intent);
+            }
+        }
+    }
+    window.idle(4);
+    // The retirement month is empty: its calendar opens on today's page.
+    tab_to(&mut window, "Retirement month, Alex");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(4);
+    let tree = window.tree();
+    let cells: Vec<String> = tree
+        .with_role(Role::Node(AccessRole::GridCell))
+        .into_iter()
+        .filter_map(|key| tree.name_of(key).map(str::to_owned))
+        .collect();
+    assert!(!cells.is_empty(), "the calendar is open");
+    let year = today.year.to_string();
+    assert!(cells.iter().all(|cell| cell.contains(&year) && !cell.contains("1970")), "on today's year: {cells:?}");
+}
