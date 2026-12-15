@@ -9,7 +9,7 @@ use crate::settings::Prefs;
 use craft::behavior::placement::Defaults;
 use craft::egui::{Context, Ui};
 use craft::host::{AppInfo, Host};
-use craft::i18n::{Direction, Lang, Region};
+use craft::i18n::{CalendarDate, DateTime, Direction, Lang, Region, TimeZone};
 use craft::settings::{LoadReport, SaveStatus, SettingsError, SettingsStore, SharedSettings};
 use craft::theme::{ModeChoice, Rgba};
 use craft::ui::runtime::commands::CommandInput;
@@ -22,7 +22,7 @@ use retirecraft_ops::Session;
 use retirecraft_ui::screens::settings::{Preferences, RunChoices, Theme};
 use retirecraft_ui::shell::{AccentSeed, Intent, Shell, ShellModel, Source, key_overrides};
 use std::sync::{Arc, PoisonError};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 /// The window's first size and its smallest, in points: the screens fit 1280×720 (docs/07 §11.7 C7).
 const WINDOW: [f32; 2] = [1280.0, 720.0];
@@ -35,6 +35,10 @@ pub const ACCENT: Rgba = Rgba::rgb(0x74, 0x09, 0xB1);
 /// The look of the views' text tabs (#359): the selected tab's label semibold over an underline in the accent, a small
 /// mark of the strong accent; weight, brightness and the underline each show the selection.
 const TEXT_TABS: TextTabLook = TextTabLook::Accent;
+
+/// The day screenshot mode takes as today, so that a picture is the same whenever it is taken (#470): a day of the
+/// month the UK samples' plans start in.
+pub const SCREENSHOT_TODAY: CalendarDate = CalendarDate { year: 2026, month: 4, day: 15 };
 
 /// The app's name, which is a name and not a translation.
 const NAME: &str = "RetireCraft";
@@ -59,6 +63,9 @@ pub struct App {
     /// What the run asks the window to do first: open a form, open the folded sections, scroll to a section, and check
     /// what-if and the panel.
     script: Option<Script>,
+    /// Today, read once when the app starts, which every date field's calendar opens on, rings and picks with its
+    /// Today link (#470); [`SCREENSHOT_TODAY`] in screenshot mode.
+    today: CalendarDate,
 }
 
 impl App {
@@ -118,14 +125,21 @@ impl App {
             shell,
             capture: None,
             script,
+            // Read once, through craft-i18n, whose calendar is chrono's (AGENTS.md rule 12).
+            today: if launch.screenshot.is_some() {
+                SCREENSHOT_TODAY
+            } else {
+                DateTime::from_system(SystemTime::now(), TimeZone::Local).date
+            },
         }
     }
 
     /// The root values of every frame: the theme's mode, the app's accent (for the theme and for the rail's selected row)
-    /// and look of text tabs, and the text direction of the language.
+    /// and look of text tabs, the text direction of the language, and today, which an empty date field's calendar
+    /// opens on (#470).
     pub fn root(&self) -> RootEnv {
         let direction = if catalogues().rtl(self.lang) { Direction::Rtl } else { Direction::Ltr };
-        let mut root = RootEnv::new().mode(self.mode).accent(Some(ACCENT)).direction(direction);
+        let mut root = RootEnv::new().mode(self.mode).accent(Some(ACCENT)).direction(direction).today(self.today);
         root.values.set(TEXT_TABS);
         // The same seed again for the rail, whose selected row takes a light tone of it from the theme's ramp (#375).
         // craft-libs CL-19: craft-ui keeps the seed `accent` sets private, so it is given a second time.
@@ -144,6 +158,13 @@ impl App {
     /// The commands' input of every frame: the shell's key overrides, which leave F6 to it.
     pub fn commands() -> CommandInput {
         CommandInput::new().overrides(key_overrides())
+    }
+
+    /// The same app with another day as today: for a test, whose calendars then open on the same page whenever it runs.
+    #[must_use]
+    pub fn today(mut self, today: CalendarDate) -> Self {
+        self.today = today;
+        self
     }
 
     /// The view shown.

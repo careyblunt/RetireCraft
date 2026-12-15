@@ -894,3 +894,26 @@ fn each_step_s_fields_sit_in_its_panel_which_tab_enters_from_the_heading_and_the
     }
     Ok(())
 }
+
+/// The accessible descriptions of the nodes whose names start with `start`: the field's, and its label's, which has none.
+fn descriptions_starting(window: &Fixture, start: &str) -> Vec<String> {
+    let tree = window.tree();
+    tree.keys()
+        .into_iter()
+        .filter(|k| tree.name_of(*k).is_some_and(|n| n.starts_with(start)))
+        .filter_map(|k| tree.description_of(k).map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_month_field_and_a_date_field_each_say_how_to_type_them_in_their_description() -> Got<()> {
+    // Until the fields take the region's month form (#425), each says the form it takes (#470), and a screen reader
+    // hears it with the field.
+    let (_dir, window, _shell) = filled_on(Step::Plan)?;
+    let month = descriptions_starting(&window, "Retirement month, Alex");
+    assert!(month.iter().any(|d| d.contains("YYYY-MM") && !d.contains("YYYY-MM-DD")), "a month, not a day: {month:?}");
+    let (_dir, window, _shell) = filled_on(Step::People)?;
+    let day = descriptions_starting(&window, "Date of birth, person 1");
+    assert!(day.iter().any(|d| d.contains("YYYY-MM-DD")), "a day: {day:?}");
+    Ok(())
+}

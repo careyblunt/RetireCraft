@@ -1368,6 +1368,7 @@ Every M3 screen follows these conventions, and a screen brief cites them by numb
 #### C6. Formatting (P8, §12)
 - **Money** stays `f64` in view models. It is rounded only when drawn, by `retirecraft-money` in the user's currency display setting.
 - **Dates** come from ops as ISO strings. They are parsed to core-shaped `{year, month, day}` and formatted for the locale, with an ISO fallback (#102 ruling). There is no chrono.
+- **Date fields** (#470). The window gives craft-ui today, read once at start through craft-i18n, so an empty month or date field's calendar opens on today's page, rings today and offers Today. Screenshot mode takes a fixed day, so a picture doesn't depend on when it is taken. Each month field's help line, which is also its accessible description, says "Type it as YYYY-MM, for example 2035-09", and each date field's "YYYY-MM-DD", until #425 accepts the region's form. A refusal takes the help line's place. An empty retirement month's calendar doesn't open near retirement yet (`docs/gaps.d/470-retirement-calendar-page.md`).
 - **Labels** are ops `{key, args, text}`. The view formats `args` itself (Date, Money, Number, Text) and uses `text` only as the English fallback.
 - **Real or nominal:** every amount on screen carries which it is, in the chart axis or the column header. The status bar shows the run's mode (§11.1).
 

@@ -51,6 +51,7 @@ The pinned craft-libs rev is the one in `Cargo.lock`, 58cc5b81 when this documen
 | CL-30 | craft-ui `ui-widgets`: display | An icon on an accent tile, as a card's or a home screen's mark | The app's panel paints the tile and its icon from tokens (`panel::tile`, #424) | Low |
 | CL-31 | craft-ui `ui-contract`: icons | Icons that show a person: `person`, `people` and `child` | Create steps 2 and 3 use `star` and `sun` (#427) | Low |
 | CL-32 | craft-ui `ui-widgets`: list row trailing parts | A trailing part the app can give the focus to, by an id the row reports for it | When a task opened from a row's trailing part closes, the focus goes back to the row, not to the part (Households' "Change", #457) | Low |
+| CL-33 | craft-ui `ui-widgets`: `DatePicker` | Open an empty field's calendar on a month the app gives, other than today | None; an empty retirement month's calendar opens on today (#470) | Visible gap |
 
 Debt: **Low** means the workaround is small and undoing it is mechanical. **Medium** means it adds app code, or relies on craft-ui behaviour that could change under us. A **gap** has no workaround, so users see the shortfall.
 
@@ -394,6 +395,14 @@ Debt: **Low** means the workaround is small and undoing it is mechanical. **Medi
 - **We ask for:** the `Id` of each trailing part drawn, in the row's output, or a `FocusRequest` that names a row and one of its parts.
 - **Workaround (#457):** when the task closes, the focus goes back to the open household's row on Start (`keep.focus_list` in `crates/ui-egui/src/shell/view.rs`). The Change part is one arrow key away from it. A sample with no row gives the focus back to its own "Change <household>" button.
 - **Undo:** give the focus to the Change part's id when the task closes, in place of the row.
+
+### CL-33: an empty date field's calendar opens only on today
+
+- **Part:** craft-ui `DatePicker` and its popover (`ui-widgets`, `pickers/date.rs`, `pickers/date/popover.rs`, `pickers/date/calendar.rs`), at rev 58cc5b81.
+- **Problem:** the calendar opens on the value's page, else today's (`DatePicker::today`, else `RootEnv::today`), else January 1970 (`CalendarView::open`). The page it then shows is kept in the popover's private memory (`Followed`). So an app can't open an empty field's calendar anywhere else. A retirement month is usually decades away, and the lead asked for its calendar to open near the person's retirement (#470). Setting `today` to that month would ring the wrong day and make the Today link pick it.
+- **We ask for:** a prop on `DatePicker`, such as `opens_at(PickedDate)`, for the page an empty field's calendar opens on. It would neither set the value nor change today: the field stays empty until a month is picked, and today keeps its ring and its link.
+- **Workaround:** none. An empty retirement month's calendar opens on today, which the window now sets (#470). `docs/gaps.d/470-retirement-calendar-page.md` tracks it.
+- **Undo:** give the retirement month fields (Create step 4, and Plans' retirement dates) the month to open on, and remove the gap entry. Which month that is also needs a pack to name its retirement-like milestone, a contract change that entry describes.
 
 ## Smaller notes
 
