@@ -18,6 +18,8 @@ pub mod fields;
 pub mod figures;
 pub mod figures_view;
 pub mod home_debts;
+pub mod home_debts_tasks;
+pub mod home_debts_tasks_view;
 pub mod home_debts_view;
 pub mod household;
 pub mod household_view;

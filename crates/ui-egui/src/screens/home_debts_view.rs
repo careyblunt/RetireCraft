@@ -1,11 +1,15 @@
 //! The Home and debts screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`HomeDebtsModel`] and turns what
 //! the user does into [`HomeDebtsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing
 //! itself.
+//!
+//! The screen is becoming a hub (docs/ui-style-guide.md §2, #471): net worth, then its task tiles, then, until #481
+//! removes them, the inline lists, forms and details. "Add or change a property" opens its task screen in the hub's
+//! place ([`super::home_debts_tasks_view`], #477).
 
 use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, RateStep, Repayment};
 use super::fields::{
-    Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form,
+    Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, choice, choice_alerted, field_key, form,
     month_field, number_field, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
     series_chart, text_field_at,
 };
@@ -13,6 +17,7 @@ use super::home_debts::{
     AmountDraft, DebtDraft, HomeDebtsIntent, HomeDebtsModel, Item, NewItem, PropertyDraft, RateDraft, RepaymentKind,
     Schedule,
 };
+use super::task::{FrameDrawn, TaskFrame};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{money, month_text, rate_trimmed};
@@ -29,7 +34,9 @@ use craft::ui::contract::{Bind, Entry, Gap, Pad, Props as _, Scroll, Show as _, 
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
+use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
+use craft::ui::runtime::overlay::{self, OpenFilter};
 use retirecraft_money::Style;
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -39,29 +46,37 @@ use std::collections::BTreeSet;
 pub struct HomeDebtsScreen {
     /// The view model.
     pub model: HomeDebtsModel,
-    buffers: Buffers,
+    pub(super) buffers: Buffers,
     /// The add form open now, whose add button the focus goes back to when it closes.
     adding: Option<Adding>,
     /// Where the focus goes back to once the next pass has drawn: a question or a form closed.
-    focus_back: Option<Back>,
+    pub(super) focus_back: Option<Back>,
     /// A debt switched to a fixed monthly payment, held until its amount is typed: the debt's id.
     to_payment: Option<String>,
     /// The growth fields switched to a fixed yearly rate, held until the rate is typed: their keys.
-    to_fixed: BTreeSet<String>,
+    pub(super) to_fixed: BTreeSet<String>,
     /// What the warnings' sentences name, read at the start of each pass.
     warning_context: crate::sentences::Context,
+    /// The frame of the task screen, while a task is open: its heading's focus and its question before a discard.
+    pub(super) frame: TaskFrame,
+    /// The item chosen in the task's first question while something was typed for the one before, as the intent that
+    /// chooses it: it waits for the discard question's answer.
+    pub(super) switching: Option<HomeDebtsIntent>,
+    /// The choice made in the task's first question takes the focus back: the discard was refused when another was
+    /// chosen.
+    pub(super) focus_choice: bool,
 }
 
 /// Which add form is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Adding {
+pub(super) enum Adding {
     Property,
     Debt,
 }
 
 /// The control the focus goes back to when a question or a form closes, or goes to when a form opens (C9).
 #[derive(Clone, Debug, PartialEq)]
-enum Back {
+pub(super) enum Back {
     /// The remove button of the item shown, or the first add button when no item is left to show.
     Remove,
     /// The remove button of a rate step of the debt shown, or the button that adds a rate step once it is gone.
@@ -72,12 +87,16 @@ enum Back {
     Add(Adding),
     /// The first field of the add form that has just opened.
     Form,
+    /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
+    Tile,
+    /// The task's Remove, or, when its item is gone, the tile.
+    TaskRemove,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes back to.
 #[derive(Default)]
-struct Drawn {
-    intents: Vec<HomeDebtsIntent>,
+pub(super) struct Drawn {
+    pub(super) intents: Vec<HomeDebtsIntent>,
     add_property: Option<Id>,
     add_debt: Option<Id>,
     remove_button: Option<Id>,
@@ -87,19 +106,25 @@ struct Drawn {
     step_removes: Vec<(RateStep, Id)>,
     /// The button that adds a rate step to the debt shown.
     add_step: Option<Id>,
-    /// The owners choice of the item shown.
-    owners: Option<Id>,
+    /// The owners choice of the item shown, or of the task's property.
+    pub(super) owners: Option<Id>,
     /// A share typed made one person the owner, so the share field goes: the focus goes to the owners choice.
-    owners_focus: bool,
+    pub(super) owners_focus: bool,
+    /// The button of the "Add or change a property" tile.
+    pub(super) tile: Option<Id>,
+    /// The task's Remove, for a property chosen.
+    pub(super) task_remove: Option<Id>,
+    /// What the task screen's frame drew and was asked, while a task is open.
+    pub(super) frame: Option<FrameDrawn>,
 }
 
 /// What the owners field drew and came to: the new owners when an edit commits, the id of its choice, and whether a
 /// share typed made one person the owner, which takes the share field away.
 #[derive(Default)]
-struct Owning {
-    owners: Option<Vec<(String, f64)>>,
-    choice: Option<Id>,
-    one_left: bool,
+pub(super) struct Owning {
+    pub(super) owners: Option<Vec<(String, f64)>>,
+    pub(super) choice: Option<Id>,
+    pub(super) one_left: bool,
 }
 
 /// The outline level of a debt's rates form, inside the debt's form; its sub-heading sits below it.
@@ -131,7 +156,7 @@ fn kind_entries() -> Vec<Entry<DebtKind>> {
         .collect()
 }
 
-fn usage_entries() -> Vec<Entry<PropertyUse>> {
+pub(super) fn usage_entries() -> Vec<Entry<PropertyUse>> {
     [PropertyUse::MainHome, PropertyUse::Other]
         .into_iter()
         .map(|u| Entry::new(u, HomeDebtsModel::usage_name(u)))
@@ -156,7 +181,7 @@ fn repayment_kind(repayment: &Repayment) -> RepaymentKind {
 }
 
 /// The key prefix of the new item forms' fields.
-const NEW: &str = "+";
+pub(super) const NEW: &str = "+";
 
 /// The form that records an amount on the item shown: its heading, which names it, the key prefix of its fields, the
 /// amount's label and the button's.
@@ -205,7 +230,7 @@ impl Rise {
 /// How a property's value grows, labelled "Value grows": with inflation; by a fixed yearly rate; or not at all. A
 /// switch to a fixed rate is held in `held` until the rate is typed. The new growth when one is complete. The floor and
 /// cap of growth with inflation are advanced, asked by [`bounds_fields`].
-fn growth_field(
+pub(super) fn growth_field(
     ui: &mut Ui,
     buffers: &mut Buffers,
     held: &mut BTreeSet<String>,
@@ -289,23 +314,23 @@ fn bounds_fields(
 }
 
 /// Whether a property's advanced answers hold a value: a floor or a cap on its growth, or a cost basis.
-fn property_valued(growth: &Growth, cost_basis: Option<f64>) -> bool {
+pub(super) fn property_valued(growth: &Growth, cost_basis: Option<f64>) -> bool {
     matches!(growth, Growth::Inflation { floor, cap } if floor.is_some() || cap.is_some()) || cost_basis.is_some()
 }
 
 /// The property's advanced questions (#429 rows 58 and 59, #432), folded with the pack's advanced property facts: the
 /// floor and cap of its growth, under `growth_key`, and its cost basis, under `basis_key`. Each committed edit is made
 /// to `next`.
-struct PropertyQuestions<'a> {
-    growth_key: &'a str,
-    basis_key: &'a str,
-    held: &'a BTreeSet<String>,
-    currency: &'a str,
+pub(super) struct PropertyQuestions<'a> {
+    pub(super) growth_key: &'a str,
+    pub(super) basis_key: &'a str,
+    pub(super) held: &'a BTreeSet<String>,
+    pub(super) currency: &'a str,
 }
 
 impl PropertyQuestions<'_> {
     /// Draws them over `growth` and `basis`, the values in force; gives back what [`Questions::body`] does.
-    fn draw(
+    pub(super) fn draw(
         &self,
         ui: &mut Ui,
         buffers: &mut Buffers,
@@ -327,7 +352,7 @@ impl PropertyQuestions<'_> {
     }
 
     /// The keys of their fields.
-    fn alerts(&self) -> Vec<String> {
+    pub(super) fn alerts(&self) -> Vec<String> {
         vec![field_key(self.growth_key, 2), field_key(self.growth_key, 3), self.basis_key.to_owned()]
     }
 }
@@ -347,13 +372,15 @@ fn cost_basis_field(
 }
 
 /// Who owns an item, labelled "Owners": one person in full, or with two people both, in shares, with the first
-/// person's share as a field and the rest the other's. With one person, nothing to choose.
-fn owners_field(
+/// person's share as a field and the rest the other's. With one person, nothing to choose. `alert`, when given, is said
+/// beside the choice: a problem a task's confirm found with the owners.
+pub(super) fn owners_field(
     ui: &mut Ui,
     model: &HomeDebtsModel,
     buffers: &mut Buffers,
     key: &str,
     owners: &[(String, f64)],
+    alert: Option<&String>,
 ) -> Owning {
     let people = model.reading().map(|r| r.household.people.clone()).unwrap_or_default();
     let [first, second, ..] = people.as_slice() else { return Owning::default() };
@@ -368,7 +395,7 @@ fn owners_field(
     };
     let mut out = None;
     let mut one_left = false;
-    let (picked, choice_id) = choice_at(ui, tr("Owners"), shown.clone(), &entries);
+    let (picked, choice_id) = choice_alerted(ui, tr("Owners"), shown.clone(), &entries, alert);
     if let Some(picked) = picked
         && picked != shown
     {
@@ -397,7 +424,15 @@ fn owners_field(
 impl HomeDebtsScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+        let task_was = self.open_task();
         self.model.refresh(shell);
+        // The plan or the household changed under an open task, which closed it: its tile takes the focus.
+        if let Some(was) = task_was
+            && self.open_task().is_none()
+        {
+            self.forget_task(&was);
+            self.focus_back = Some(Back::Tile);
+        }
         self.buffers.sync(self.model.revision());
         self.warning_context = super::common::warning_context(shell, self.model.reading());
         let ctx = ui.ctx().clone();
@@ -406,7 +441,13 @@ impl HomeDebtsScreen {
             self.page(ui, &mut out);
             out
         });
-        let drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
+        // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
+        if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
+            self.focus_choice = false;
+        }
+        let rtl = Env::of(ui).view().direction().is_rtl();
+        self.settle_task(&ctx, rtl, shell, &mut drawn);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to an add button when the item it was on is gone. A form opened last pass: the focus goes to its first
         // field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it for the real run,
@@ -420,6 +461,8 @@ impl HomeDebtsScreen {
             Back::Step(step) => {
                 drawn.step_removes.iter().find(|(s, _)| *s == step).map(|(_, id)| *id).or(drawn.add_step)
             }
+            Back::Tile => drawn.tile,
+            Back::TaskRemove => drawn.task_remove.or(drawn.tile),
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -450,10 +493,20 @@ impl HomeDebtsScreen {
         // button that adds one.
         let step = self.model.step_removal().cloned();
         let owners_focus = drawn.owners_focus;
+        let task_before = self.open_task();
+        let opens_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::OpenPropertyTask));
+        let confirms_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::ConfirmPropertyTask));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
-        if closes_dialog {
+        self.after_task(task_before.clone(), opens_task, confirms_task);
+        // A removal answered in the task goes back to its Remove. One that closed the task, the property gone, leaves
+        // the focus to the tile, as `after_task` set it.
+        if closes_dialog && task_before.is_some() {
+            if self.open_task().is_some() {
+                self.focus_back = Some(Back::TaskRemove);
+            }
+        } else if closes_dialog {
             self.focus_back = Some(step.map_or(Back::Remove, Back::Step));
         }
         if owners_focus {
@@ -480,8 +533,16 @@ impl HomeDebtsScreen {
             return;
         }
         let Some(reading) = self.model.reading() else { return };
+        // The task screen, while it is open, takes the hub's place (docs/ui-style-guide.md §4).
+        if let Some(task) = self.model.property_task().cloned() {
+            self.property_task_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         reading_notices(ui, reading);
         self.net_worth(ui);
+        // The hub's tiles, then, until #481 removes them, the inline lists, forms and details (#477).
+        self.tiles(ui, out);
         if let Some(problem) = self.model.problem() {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
         }
@@ -500,9 +561,15 @@ impl HomeDebtsScreen {
         } else if let Some(debt) = self.model.selected_debt().cloned() {
             self.debt_detail(ui, &debt, out);
         }
+        self.removal_question(ui, out);
+    }
+
+    /// The question before a removal, while one is asked (C5).
+    fn removal_question(&self, ui: &mut Ui, out: &mut Drawn) {
         if let Some(removal) = self.model.removal().cloned() {
             let title = match self.model.selected() {
                 _ if self.model.step_removal().is_some() => tr("Remove the rate step"),
+                _ if self.model.property_task().is_some() => tr("Remove the property"),
                 Some(Item::Debt(_)) => tr("Remove the debt"),
                 _ => tr("Remove the property"),
             };
@@ -848,7 +915,7 @@ impl HomeDebtsScreen {
             if let Some(usage) = choice(ui, tr("Used as"), property.usage, &usage_entries()) {
                 next.usage = usage;
             }
-            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &property.owners);
+            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &property.owners, None);
             if let Some(owners) = owning.owners {
                 next.owners = owners;
             }
@@ -935,7 +1002,7 @@ impl HomeDebtsScreen {
             if let Some(kind) = choice(ui, tr("Kind"), debt.kind, &kind_entries()) {
                 next.kind = kind;
             }
-            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &debt.owners);
+            let owning = owners_field(ui, model, buffers, &field_key(&prefix, 5), &debt.owners, None);
             if let Some(owners) = owning.owners {
                 next.owners = owners;
             }
