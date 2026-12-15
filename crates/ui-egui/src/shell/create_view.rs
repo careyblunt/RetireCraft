@@ -7,7 +7,7 @@
 //! beside its input, and nothing typed is lost.
 
 use super::model::ShellModel;
-use super::model::create::{CreateForm, CreateIntent, Relationship, Step, Unentered};
+use super::model::create::{CreateForm, CreateIntent, Relationship, Step};
 use super::screens::HOUSEHOLDS_ICON;
 use crate::flat;
 use crate::format::month_text;
@@ -505,7 +505,7 @@ fn dependants(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut
 }
 
 /// The first plan: its name, each person's retirement and life expectancy, the pack's required decisions, a line when
-/// an assumption not entered keeps the plan from running, and the assumptions' fold (#451). What explains an
+/// an assumption not entered keeps the plan from being projected, and the assumptions' fold (#451). What explains an
 /// assumption, a person's default life expectancy and a couple's survivor share among them, is in the fold.
 fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn) {
     let d = form.draft();
@@ -548,18 +548,12 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
             drawn.intents.push(CreateIntent::SetScenarioPack(name, value));
         }
     }
-    // A blocker is never hidden in the fold (rule 15): one line says so, outside it.
-    let blocker = match form.unentered() {
-        Some(Unentered::Plan) => Some(tr(
+    // A blocker is never hidden in the fold (rule 15): when no projection can run, one line says so, outside it.
+    if form.unprojectable() {
+        Text::new(tr(
             "Some assumptions aren't entered yet, so the plan can't be projected until they are: see Assumptions.",
-        )),
-        Some(Unentered::Parts) => Some(tr(
-            "Some assumptions aren't entered yet, so parts of the plan can't be projected until they are: see Assumptions.",
-        )),
-        None => None,
-    };
-    if let Some(blocker) = blocker {
-        Text::new(blocker).show(ui);
+        ))
+        .show(ui);
     }
     // The fold holds what explains the plan's assumptions, then the line that names the figures and the twelve figures
     // themselves (#429 rows 21 to 25, #432, #451).

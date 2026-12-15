@@ -553,16 +553,15 @@ fn every_figure() -> Vec<CreateIntent> {
 
 #[test]
 fn a_line_outside_the_fold_says_exactly_when_an_assumption_not_entered_keeps_the_plan_from_running() -> Got<()> {
-    // #451, rule 15: a blocker is never hidden in the fold.
+    // #451, rule 15: a blocker is never hidden in the fold. Only a plan that can't be projected at all says so outside
+    // it; what a figure not entered keeps from running otherwise is said in the fold.
     let blocker = "Some assumptions aren't entered yet";
     let whole = "so the plan can't be projected";
-    let parts = "so parts of the plan can't be projected";
-    // A UK couple as a new plan starts: published inflation and moderate return, no spreads, so parts can't run.
+    // A UK couple as a new plan starts: published inflation, moderate return and survivor share, so it projects.
     let (_dir, mut window, shell) = filled_on(Step::Plan)?;
     window.idle(30);
     assert!(!has_control(&window, "Inflation"), "the fold is closed");
-    let line = text_starting(&window, blocker).ok_or("the blocker line")?;
-    assert!(line.contains(parts) && line.contains("see Assumptions"), "{line}");
+    assert_eq!(text_starting(&window, blocker), None, "a new UK plan projects: no line");
     // Every figure entered: nothing blocks, so no line.
     apply_all(&shell, every_figure())?;
     window.idle(30);
@@ -593,7 +592,8 @@ fn a_line_outside_the_fold_says_exactly_when_an_assumption_not_entered_keeps_the
     )?;
     window.idle(30);
     assert!(!has_control(&window, "Inflation"), "the fold is closed");
-    assert!(text_starting(&window, blocker).is_some_and(|l| l.contains(whole)), "a US couple's plan can't run");
+    let line = text_starting(&window, blocker).ok_or("the blocker line outside the closed fold")?;
+    assert!(line.contains(whole) && line.contains("see Assumptions"), "a US couple's plan can't run: {line}");
     apply_all(&shell, every_figure())?;
     window.idle(30);
     let line = text_starting(&window, blocker).ok_or("the blocker line with every figure entered")?;
