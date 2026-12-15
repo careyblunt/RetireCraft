@@ -205,10 +205,10 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
             &[NEEDS, "No essential expenses.", "No discretionary expenses."],
             &["Add an expense", "Add an account", "Add income"],
         ),
-        View::Accounts => (&["No accounts yet."], &["Add an account"]),
+        View::Accounts => (&["No accounts yet.", "No entitlements yet."], &["Add an account", "Add an entitlement"]),
         View::HomeAndDebts => (&["No property yet.", "No debts yet."], &["Add a property", "Add a debt"]),
         // An income is added in its task: the tile's status says there is none (#455).
-        View::Income => (&["Nothing yet", "No entitlements yet."], &["Add or change an income", "Add an entitlement"]),
+        View::Income => (&["Nothing yet"], &["Add or change an income"]),
         View::Events => (&["No events yet."], &["Add a shared event"]),
         View::Timeline => (&["No events yet."], &["Add an event"]),
         // Two scenarios, so they are compared: the comparison says what they still need in place of its key results.

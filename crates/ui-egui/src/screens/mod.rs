@@ -10,6 +10,8 @@ pub mod cash_flow_view;
 pub mod common;
 pub mod compare;
 pub mod data;
+pub mod entitlements;
+pub mod entitlements_view;
 pub mod events;
 pub mod events_view;
 pub mod fields;
