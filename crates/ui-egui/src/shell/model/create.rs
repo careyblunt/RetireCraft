@@ -222,6 +222,20 @@ pub struct Described {
     life_expectancy: Vec<LifeRow>,
 }
 
+impl Figures for CreateForm {
+    fn figure(&self, assumption: Assumption) -> Figure {
+        CreateForm::figure(self, assumption)
+    }
+
+    fn default_of(&self, assumption: Assumption) -> Option<&Cited> {
+        CreateForm::default_of(self, assumption)
+    }
+
+    fn value(&self, assumption: Assumption) -> Option<f64> {
+        CreateForm::value(self, assumption)
+    }
+}
+
 /// The `about` operation, read for the packs this build has.
 #[derive(Deserialize)]
 struct About {
@@ -242,6 +256,26 @@ pub enum Figure {
     Entered(f64),
     /// Left empty: not entered.
     NotEntered,
+}
+
+/// Where a plan's assumptions stand, as a form shows them beside their fields: the Create form's draft, or a plan's
+/// saved assumptions on Plans (#433). The shared assumption fields and their summary line read them through this, so
+/// the two say the same things in the same words.
+pub trait Figures {
+    /// Where `assumption`'s figure stands.
+    fn figure(&self, assumption: Assumption) -> Figure;
+    /// The pack's cited default of `assumption`, if it has one.
+    fn default_of(&self, assumption: Assumption) -> Option<&Cited>;
+    /// The value `assumption` has: the cited figure's, the user's own, or none.
+    fn value(&self, assumption: Assumption) -> Option<f64>;
+    /// The id of the source a cited figure is cited from.
+    fn cited_id(&self, assumption: Assumption) -> Option<String> {
+        self.default_of(assumption).map(|c| c.source.id.clone())
+    }
+    /// Whether the correlation is a value for each pair, which no one field shows.
+    fn pairs(&self) -> bool {
+        false
+    }
 }
 
 /// How a dependant is related to the household: labels only (docs/07 §5.8). It is sent as the household stores it, by

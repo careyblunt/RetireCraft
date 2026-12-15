@@ -7,14 +7,16 @@
 //! beside its input, and nothing typed is lost.
 
 use super::model::ShellModel;
-use super::model::create::{CreateForm, CreateIntent, Figure, Relationship, Step, asked};
+use super::model::create::{CreateForm, CreateIntent, Relationship, Step};
 use super::screens::HOUSEHOLDS_ICON;
 use crate::flat;
-use crate::format::{decimal, month_text, rate};
+use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf};
 use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
+use crate::screens::assumptions::source_line;
+use crate::screens::assumptions_view::{Fold, assumptions};
 use crate::screens::data::Birth;
 use crate::screens::fields::{
     Buffers, Number, NumberInput, Questions, choice_alerted, create_fields, day_field, month_field, number_field,
@@ -30,7 +32,7 @@ use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusRequest, FocusTarget};
-use retirecraft_ops::{Assumption, Session, Tier};
+use retirecraft_ops::{Assumption, Session};
 use serde_json::Value;
 
 /// The mark every field of the form keeps what is typed under.
@@ -502,11 +504,6 @@ fn dependants(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut
     }
 }
 
-/// A source as the form names it beside a figure: its title, its id and its figures year.
-pub(crate) fn source_line(title: &str, id: &str, year: i32) -> String {
-    trf("{title} [{id}], figures for {year}", &[("title", &tr_text(title)), ("id", id), ("year", &year.to_string())])
-}
-
 /// The first plan: its name, each person's retirement and life expectancy, what a couple's survivor share starts at,
 /// the pack's decisions, and the assumptions.
 fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn) {
@@ -570,110 +567,16 @@ fn plan(ui: &mut Ui, form: &CreateForm, buffers: &mut Buffers, drawn: &mut Drawn
     }
     outline::subheading_at(ui, tr("Assumptions"), INNER_LEVEL);
     // One line says what the plan assumes; the twelve figures fold away (#429 rows 21 to 25, #432).
-    Text::new(assumptions_summary(form)).shade(Shade::Muted).show(ui);
-    let arithmetic = described.defaults.deterministic_rate.as_deref() == Some("Arithmetic");
-    let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
-        Text::new(tr(
-            "A figure filled in here is a published figure, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
-        if arithmetic {
-            Text::new(tr(
-                "With a published return, the plan's single path grows at that return as it is entered (the simple average), the rate its source describes.",
-            ))
-            .shade(Shade::Muted)
-            .show(ui);
-        }
-        let before = drawn.intents.len();
-        for assumption in asked() {
-            figure_field(ui, form, assumption, buffers, drawn);
-        }
-        // A figure typed is the user's own until the form reads it.
-        (drawn.intents.len() > before).then_some(true)
-    };
-    let questions = Questions {
+    let field = |a: Assumption| key(&format!("scenario.assumptions.{}", a.path()));
+    let fold = Fold {
+        key: &format!("{}/#", key("assumptions")),
+        field: &field,
+        arithmetic: described.defaults.deterministic_rate.as_deref() == Some("Arithmetic"),
         valued: form.assumptions_changed(),
-        alerts: asked().map(|a| key(&format!("scenario.assumptions.{}", a.path()))).collect(),
-        body: &mut body,
     };
-    questions_fold(ui, &format!("{}/#", key("assumptions")), tr("Advanced: assumptions"), questions, buffers);
-}
-
-/// An assumption's short name, inside a sentence.
-fn figure_name(assumption: Assumption) -> String {
-    match assumption {
-        Assumption::Inflation => tr("inflation").to_owned(),
-        Assumption::Return(t) => trf("the {allocation} return", &[("allocation", allocation(t))]),
-        Assumption::Volatility(t) => trf("the {allocation} spread", &[("allocation", allocation(t))]),
-        Assumption::Correlation => tr("the correlation").to_owned(),
-        Assumption::SurvivorExpenseFactor => tr("the survivor share").to_owned(),
+    for (assumption, value) in assumptions(ui, form, &fold, buffers) {
+        drawn.intents.push(CreateIntent::SetFigure(assumption, value));
     }
-}
-
-/// `items` as a list in a sentence: "a", "a and b", "a, b and c", each joint a translated pattern.
-fn listed(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [rest @ .., last] => {
-            let mut rest = rest.iter();
-            let first = rest.next().cloned().unwrap_or_default();
-            let joined = rest.fold(first, |list, item| trf("{list}, {item}", &[("list", &list), ("item", item)]));
-            trf("{rest} and {last}", &[("rest", &joined), ("last", last)])
-        }
-    }
-}
-
-/// The one line above the folded assumptions (#432): the published figures in use, with their sources, the user's
-/// own, and what is not entered, with what that keeps from running.
-fn assumptions_summary(form: &CreateForm) -> String {
-    let shown = |a: Assumption, v: f64| if a == Assumption::Correlation { decimal(v, 2) } else { rate(v) };
-    let mut cited = Vec::new();
-    let mut own = Vec::new();
-    let mut missing = Vec::new();
-    for a in asked() {
-        match (form.figure(a), form.default_of(a)) {
-            (Figure::Cited, Some(c)) => cited.push(trf(
-                "{figure} at {value} [{id}]",
-                &[("figure", &figure_name(a)), ("value", &shown(a, c.value)), ("id", &c.source.id)],
-            )),
-            (Figure::Entered(v), _) => {
-                own.push(trf("{figure} at {value}", &[("figure", &figure_name(a)), ("value", &shown(a, v))]))
-            }
-            _ => missing.push(a),
-        }
-    }
-    let mut said = Vec::new();
-    if !cited.is_empty() {
-        said.push(trf("The plan assumes the published {figures}.", &[("figures", &listed(&cited))]));
-    }
-    if !own.is_empty() {
-        said.push(trf("Your own figures: {figures}.", &[("figures", &listed(&own))]));
-    }
-    if missing.is_empty() {
-        said.push(tr("Every figure is entered.").to_owned());
-    } else {
-        let names: Vec<String> = missing.iter().map(|a| figure_name(*a)).collect();
-        said.push(trf(
-            "Figures not entered ({count} of {total}): {figures}.",
-            &[
-                ("count", &missing.len().to_string()),
-                ("total", &asked().count().to_string()),
-                ("figures", &listed(&names)),
-            ],
-        ));
-        // What they keep from running, most first (§11.8).
-        let keeps = if missing.contains(&Assumption::Inflation) {
-            tr("Until inflation is entered, no projection can run.")
-        } else if missing.iter().any(|a| matches!(a, Assumption::Return(_))) {
-            tr("Until an allocation's return is entered, the accounts invested in it can't be projected.")
-        } else {
-            tr("Until those figures are entered, the simulated paths can't run; the single projection runs.")
-        };
-        said.push(keeps.to_owned());
-    }
-    said.join(" ")
 }
 
 /// What the life expectancy field of the person at `i` says under it: where its default comes from, or why there is
@@ -695,81 +598,6 @@ fn life_help(form: &CreateForm, i: usize) -> String {
             &[("age", &d.age.to_string())],
         ),
         (None, Some(_)) => tr("Your own figure.").to_owned(),
-    }
-}
-
-/// An allocation's name.
-fn allocation(tier: Tier) -> &'static str {
-    match tier {
-        Tier::VeryAggressive => tr("very aggressive"),
-        Tier::Aggressive => tr("aggressive"),
-        Tier::Moderate => tr("moderate"),
-        Tier::Conservative => tr("conservative"),
-        Tier::VeryConservative => tr("very conservative"),
-    }
-}
-
-/// An assumption's label.
-fn figure_label(assumption: Assumption) -> String {
-    match assumption {
-        Assumption::Inflation => tr("Inflation").to_owned(),
-        Assumption::Return(t) => trf("Mean yearly return, {allocation} allocation", &[("allocation", allocation(t))]),
-        Assumption::Volatility(t) => trf("Yearly spread, {allocation} allocation", &[("allocation", allocation(t))]),
-        Assumption::Correlation => tr("Correlation between allocations").to_owned(),
-        Assumption::SurvivorExpenseFactor => tr("Spending that continues after the first death").to_owned(),
-    }
-}
-
-/// What an assumption left not entered keeps from running (§11.8).
-fn blocks(assumption: Assumption) -> &'static str {
-    match assumption {
-        Assumption::Inflation => tr("Not entered: no projection can run until it is."),
-        Assumption::Return(_) => tr("Not entered: accounts in this allocation can't be projected until it is."),
-        Assumption::Volatility(_) => {
-            tr("Not entered: the simulated paths can't run for accounts in this allocation until it is.")
-        }
-        Assumption::Correlation => tr("Not entered: the simulated paths can't run until it is."),
-        Assumption::SurvivorExpenseFactor => tr("Not entered: a couple's plan can't be projected until it is."),
-    }
-}
-
-/// One assumption's field, with its source, the user's own figure, or what it keeps from running, beside it.
-fn figure_field(ui: &mut Ui, form: &CreateForm, assumption: Assumption, buffers: &mut Buffers, drawn: &mut Drawn) {
-    let shown = |v: f64| if assumption == Assumption::Correlation { decimal(v, 2) } else { rate(v) };
-    let cited = form.default_of(assumption);
-    let published = cited.map(|c| {
-        trf(
-            "The published figure is {value}, from {source}: type it to use it.",
-            &[
-                ("value", &shown(c.value)),
-                ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
-            ],
-        )
-    });
-    let help = match (form.figure(assumption), cited) {
-        (Figure::Cited, Some(c)) => trf(
-            "Published figure, from {source}.",
-            &[("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year))],
-        ),
-        (Figure::Entered(_), _) => match &published {
-            Some(published) => trf("Your own figure. {published}", &[("published", published)]),
-            None => tr("Your own figure.").to_owned(),
-        },
-        _ => match &published {
-            Some(published) => trf("{blocks} {published}", &[("blocks", blocks(assumption)), ("published", published)]),
-            None => blocks(assumption).to_owned(),
-        },
-    };
-    let label = figure_label(assumption);
-    let path = key(&format!("scenario.assumptions.{}", assumption.path()));
-    let (kind, low, high) = match assumption {
-        Assumption::Correlation => (Number::Plain, Some(-1.0), Some(1.0)),
-        Assumption::Volatility(_) => (Number::Percent, Some(0.0), None),
-        _ => (Number::Percent, None, None),
-    };
-    let input = NumberInput::new(&label, &path, form.value(assumption), kind).range(low, high).help(&help);
-    if let Some(value) = number_field(ui, buffers, input) {
-        drawn.intents.push(CreateIntent::SetFigure(assumption, value));
     }
 }
 

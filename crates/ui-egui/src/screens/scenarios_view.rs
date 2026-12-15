@@ -4,12 +4,14 @@
 //! what the user does into [`ScenariosIntent`]s, which it hands to the model once the pass has drawn. It changes nothing
 //! itself.
 
+use super::assumptions::source_line;
+use super::assumptions_view::{Fold, assumptions};
 use super::compare::{CompareRun, Landed, RESULTS, result_name};
 use super::data::Source;
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, Number, NumberInput, choice_at, deletion_question, field_key, form, number_field, reading_notices,
-    required_text_field, text_field_at, what_if_notice,
+    Buffers, Folded, Number, NumberInput, choice_at, deletion_question, field_key, form, number_field, pack_form_with,
+    reading_notices, required_text_field, text_field_at, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
 use super::scenarios::{
@@ -24,7 +26,6 @@ use crate::outline::{self, SUBSECTION_LEVEL};
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::create_view::source_line;
 use crate::shell::{ShellModel, View};
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
@@ -37,6 +38,7 @@ use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::value_drag::Slider;
 use retirecraft_money::Style;
+use retirecraft_ops::Assumption;
 
 /// The Scenarios screen: its view model and what its view keeps between passes.
 #[derive(Default)]
@@ -93,6 +95,10 @@ const CLONE: &str = "+1";
 const MOVE: &str = "+2";
 /// The key prefix of the plan's assumptions' fields.
 const ASSUMPTIONS: &str = "+3";
+/// The key prefix of the plan's twelve figures' fields, and of their fold.
+const FIGURES: &str = "+4";
+/// The key prefix of the pack's decisions' fields, and of their fold.
+const DECISIONS: &str = "+5";
 
 impl ScenariosScreen {
     /// Shows the Scenarios screen over the shell's household and carries out what the user asked in it.
@@ -284,23 +290,42 @@ impl ScenariosScreen {
         }
     }
 
-    /// The current scenario's assumptions this screen changes, each with what it is, its value and where the value came
-    /// from (#431). Nothing is drawn when there are none, as for one person.
+    /// The current scenario's assumptions, each with what it is, its value and where the value came from (#431, #433):
+    /// a couple's survivor share, unfolded; the twelve figures Create asks, under the line that sums them up, in their
+    /// "Advanced" fold; and the pack's decisions for the plan, drawn by the shared pack form with its own fold.
     fn assumptions(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        let shown = self.model.plan_assumptions();
-        let Some(scenario) = self.model.current().map(|s| s.name.clone()) else { return };
-        if shown.is_empty() {
-            return;
-        }
+        let Some((id, scenario)) = self.model.current().map(|s| (s.id.clone(), s.name.clone())) else { return };
         outline::heading(ui, trf("Assumptions in {scenario}", &[("scenario", &scenario)]));
         if let Some(why) = self.model.defaults_error() {
             Notice::new(Tone::Warn, trf("The country's published figures could not be read: {why}", &[("why", why)]))
                 .show(ui);
         }
-        for (i, item) in shown.iter().enumerate() {
+        for (i, item) in self.model.plan_assumptions().iter().enumerate() {
             let key = field_key(ASSUMPTIONS, u8::try_from(i + 1).unwrap_or(u8::MAX));
             if let Some(share) = self.survivor_share(ui, &key, item) {
                 out.intents.push(ScenariosIntent::SurvivorShare(share));
+            }
+        }
+        if let Some(figures) = self.model.figures() {
+            outline::subheading(ui, tr("Inflation and returns"));
+            let field = |a: Assumption| format!("{FIGURES}/{}", a.path());
+            // Kept by the plan, so a fold opened in one plan is not carried to another (#443).
+            let key = format!("{FIGURES}/#{id}");
+            let fold = Fold { key: &key, field: &field, arithmetic: figures.arithmetic(), valued: figures.valued() };
+            for (assumption, value) in assumptions(ui, &figures, &fold, &mut self.buffers) {
+                out.intents.push(ScenariosIntent::Figure(assumption, value));
+            }
+        }
+        if let Some((fields, values)) = self.model.decisions() {
+            outline::subheading(ui, tr("The country's rules for this plan"));
+            let title = tr("Advanced: the country's rules for this plan");
+            let folded = Folded::plain(title).in_scope(&id);
+            let currency = self.model.currency();
+            // A decision that names a person, such as Marriage Allowance, offers the household's people (#434).
+            self.buffers.offer_people(self.model.people());
+            let edits = pack_form_with(ui, DECISIONS, fields, values, &mut self.buffers, currency, folded);
+            if !edits.is_empty() {
+                out.intents.push(ScenariosIntent::Decisions(edits));
             }
         }
     }

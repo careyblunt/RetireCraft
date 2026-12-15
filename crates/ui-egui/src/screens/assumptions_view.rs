@@ -1,0 +1,118 @@
+//! A plan's twelve assumptions as a form shows them (docs/07 §11.8, #432, #433): the one line that names the published
+//! figures in use with their sources, the user's own figures and those not entered with what that keeps from running
+//! ([`super::assumptions::summary`]), then each figure's field, with where its value came from, in a fold headed
+//! "Advanced: assumptions". The Create form's last step and the Plans screen draw them from here, each over its own
+//! [`Figures`]. It draws and returns what was committed; it changes nothing itself.
+
+use super::assumptions::{blocks, figure_label, shown, source_line, summary};
+use super::fields::{Buffers, Number, NumberInput, Questions, number_field, questions_fold};
+use crate::i18n::{tr, trf};
+use crate::shell::model::create::{Figure, Figures, asked};
+use craft::egui::Ui;
+use craft::ui::contract::Show as _;
+use craft::ui::display::{Shade, Text};
+use retirecraft_ops::Assumption;
+
+/// What one drawing of the assumptions needs besides the figures.
+pub(crate) struct Fold<'a> {
+    /// The key the fold keeps its state under: kept apart per plan where a screen shows more than one over time.
+    pub(crate) key: &'a str,
+    /// The key each figure's field keeps what is typed under, and its problems are said under.
+    pub(crate) field: &'a dyn Fn(Assumption) -> String,
+    /// The plan's single path grows at the rate as entered (`Arithmetic`), which the fold then says.
+    pub(crate) arithmetic: bool,
+    /// The figures hold a value the fold must not hide, before anything is typed: on Create, one other than where it
+    /// started; on Plans, one of the user's own.
+    pub(crate) valued: bool,
+}
+
+/// The summary line, then the twelve figures in the fold "Advanced: assumptions", closed by default and opening on its
+/// own when a figure holds a value of the user's own or a problem (§11.3). Each figure committed, with its new value
+/// (`None` to leave it not entered).
+pub(crate) fn assumptions(
+    ui: &mut Ui,
+    figures: &dyn Figures,
+    fold: &Fold<'_>,
+    buffers: &mut Buffers,
+) -> Vec<(Assumption, Option<f64>)> {
+    Text::new(summary(figures)).shade(Shade::Muted).show(ui);
+    let mut edits = Vec::new();
+    let mut body = |ui: &mut Ui, buffers: &mut Buffers| {
+        Text::new(tr(
+            "A figure filled in here is a published figure, with its source named beside it. It is not advice and not a forecast: change any of them, or empty one to leave it not entered.",
+        ))
+        .shade(Shade::Muted)
+        .show(ui);
+        if fold.arithmetic {
+            Text::new(tr(
+                "With a published return, the plan's single path grows at that return as it is entered (the simple average), the rate its source describes.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        }
+        let before = edits.len();
+        for assumption in asked() {
+            if let Some(value) = figure_field(ui, figures, assumption, &(fold.field)(assumption), buffers) {
+                edits.push((assumption, value));
+            }
+        }
+        // A figure typed is the user's own until the form reads it.
+        (edits.len() > before).then_some(true)
+    };
+    let questions =
+        Questions { valued: fold.valued, alerts: asked().map(|a| (fold.field)(a)).collect(), body: &mut body };
+    questions_fold(ui, fold.key, tr("Advanced: assumptions"), questions, buffers);
+    edits
+}
+
+/// One assumption's field under `key`, with its source, the user's own figure, or what it keeps from running, beside
+/// it. What was committed, if anything.
+fn figure_field(
+    ui: &mut Ui,
+    figures: &dyn Figures,
+    assumption: Assumption,
+    key: &str,
+    buffers: &mut Buffers,
+) -> Option<Option<f64>> {
+    let cited = figures.default_of(assumption);
+    let published = cited.map(|c| {
+        trf(
+            "The published figure is {value}, from {source}: type it to use it.",
+            &[
+                ("value", &shown(assumption, c.value)),
+                ("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year)),
+            ],
+        )
+    });
+    let help = match (figures.figure(assumption), cited) {
+        (Figure::Cited, Some(c)) => trf(
+            "Published figure, from {source}.",
+            &[("source", &source_line(&c.source.title, &c.source.id, c.source.figures_year))],
+        ),
+        // Cited from a source the pack no longer gives as its default.
+        (Figure::Cited, None) => trf(
+            "Published figure, from source {source}.",
+            &[("source", &figures.cited_id(assumption).unwrap_or_default())],
+        ),
+        (Figure::Entered(_), _) => match &published {
+            Some(published) => trf("Your own figure. {published}", &[("published", published)]),
+            None => tr("Your own figure.").to_owned(),
+        },
+        _ if assumption == Assumption::Correlation && figures.pairs() => tr(
+            "Your own figure: a value for each pair of allocations, from the household's file. Type one value to use it for every pair.",
+        )
+        .to_owned(),
+        _ => match &published {
+            Some(published) => trf("{blocks} {published}", &[("blocks", blocks(assumption)), ("published", published)]),
+            None => blocks(assumption).to_owned(),
+        },
+    };
+    let label = figure_label(assumption);
+    let (kind, low, high) = match assumption {
+        Assumption::Correlation => (Number::Plain, Some(-1.0), Some(1.0)),
+        Assumption::Volatility(_) => (Number::Percent, Some(0.0), None),
+        _ => (Number::Percent, None, None),
+    };
+    let input = NumberInput::new(&label, key, figures.value(assumption), kind).range(low, high).help(&help);
+    number_field(ui, buffers, input)
+}
