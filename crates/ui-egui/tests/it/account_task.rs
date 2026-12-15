@@ -9,7 +9,9 @@ use crate::uk::measured_window;
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
+use retirecraft_money::Style;
 use retirecraft_ops::{call, households, sample};
+use retirecraft_ui::format::money;
 use retirecraft_ui::screens::accounts::{AccountField, AccountsIntent, AccountsModel, BalanceDraft, Holding};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
 use retirecraft_ui::screens::data::Allocation;
@@ -598,7 +600,9 @@ fn a_balance_recorded_elsewhere_leaves_the_task_open_and_its_question_shows_the_
     task.refresh(&shell);
     assert!(task.task().is_some(), "the task stays open: {:?}", task.take_said());
     let detail = task.task_items().into_iter().find(|i| i.key == Holding::Account(id.clone())).map(|i| i.detail);
-    assert!(detail.as_deref().is_some_and(|d| d.contains("123,456")), "its question shows the new balance: {detail:?}");
+    // Written as the question writes money, so the check holds in any locale.
+    let written = money(task.currency(), 123_456.0, Style::NoMinor);
+    assert!(detail.as_deref().is_some_and(|d| d.contains(&written)), "its question shows {written}: {detail:?}");
     task.apply(&mut shell, AccountsIntent::ConfirmTask);
     assert!(task.task().is_none(), "the change saves: {:?}", task.task().map(|t| &t.problem));
     let saved = model_of(&shell).accounts().iter().find(|a| a.id == id).cloned().ok_or("the account")?;
