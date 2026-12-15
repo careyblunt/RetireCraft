@@ -20,7 +20,8 @@
 //! and the twelve figures Create asks ([`ScenariosModel::figures`]). A change goes through `set_assumptions`, which
 //! records it as the user's own figure, or as the pack's `Cited` default again when the default is typed back. The
 //! pack's decisions for the plan, such as UK Marriage Allowance ([`ScenariosModel::decisions`]), go through
-//! `set_scenario_pack`.
+//! `set_scenario_pack`. Each person's retirement month and life expectancy in the plan ([`ScenariosModel::dates`],
+//! #457) go through `set_policy`; a person's own details are changed on Households ([`super::household`]).
 
 use super::assumptions::{figure_name, shown};
 use super::common::{
@@ -122,6 +123,24 @@ pub enum ScenariosIntent {
     Figure(Assumption, Option<f64>),
     /// Change the current scenario's pack decisions: each field's name and new value, `null` to clear it (#433).
     Decisions(Vec<(String, serde_json::Value)>),
+    /// Set a person's retirement month and life expectancy in the current scenario (#457).
+    Dates {
+        /// The person's id.
+        person: String,
+        /// Their retirement month and life expectancy.
+        dates: PersonPolicyItem,
+    },
+}
+
+/// A person's retirement month and life expectancy in the current scenario, as its fields show them (#457).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PersonDates {
+    /// The person's id.
+    pub person: String,
+    /// Their name.
+    pub name: String,
+    /// Their retirement month and life expectancy in the scenario; `None` when it sets none.
+    pub dates: Option<PersonPolicyItem>,
 }
 
 /// One of the current scenario's assumptions, as the screen shows it beside its control (#431).
@@ -516,6 +535,22 @@ impl ScenariosModel {
             .map_or_else(Vec::new, |r| r.household.people.iter().map(|p| (p.id.clone(), p.name.clone())).collect())
     }
 
+    /// Each person's retirement month and life expectancy in the current scenario, in household order (#457); none
+    /// with no scenario.
+    pub fn dates(&self) -> Vec<PersonDates> {
+        let (Some(scenario), Some(reading)) = (self.current(), self.reading.as_ref()) else { return Vec::new() };
+        reading
+            .household
+            .people
+            .iter()
+            .map(|p| PersonDates {
+                person: p.id.clone(),
+                name: p.name.clone(),
+                dates: scenario.people.get(&p.id).copied(),
+            })
+            .collect()
+    }
+
     /// The current scenario's spending each year, in plan-start money: what the survivor share's example is worked on.
     pub fn spending(&self) -> f64 {
         self.current().map_or(0.0, spending_of)
@@ -701,6 +736,7 @@ impl ScenariosModel {
             ScenariosIntent::SurvivorShare(share) => self.set_figure(shell, Assumption::SurvivorExpenseFactor, share),
             ScenariosIntent::Figure(assumption, value) => self.set_figure(shell, assumption, value),
             ScenariosIntent::Decisions(edits) => self.set_decisions(shell, edits),
+            ScenariosIntent::Dates { person, dates } => self.set_dates(shell, &person, dates),
         }
     }
 
@@ -846,6 +882,31 @@ impl ScenariosModel {
             kind: PolicyKind::Person,
             id: person,
             policy: args(&policy),
+        };
+        let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), &done);
+        self.took(outcome);
+    }
+
+    /// Sets person `person`'s retirement month and life expectancy in the current scenario through `set_policy`, the
+    /// command the CLI and MCP use: in this plan only.
+    fn set_dates(&mut self, shell: &mut ShellModel, person: &str, dates: PersonPolicyItem) {
+        let Some(scenario) = self.current() else { return };
+        if scenario.people.get(person) == Some(&dates) {
+            return;
+        }
+        let household = self.household();
+        let name = self.people().into_iter().find(|(id, _)| id == person).map_or_else(|| person.to_owned(), |(_, n)| n);
+        let done = trf(
+            "Changed {name}'s retirement and life expectancy in {scenario}.",
+            &[("name", &name), ("scenario", &scenario.name)],
+        );
+        let scenario = scenario.id.clone();
+        let request = SetPolicy {
+            household: &household,
+            scenario: &scenario,
+            kind: PolicyKind::Person,
+            id: person,
+            policy: args(&dates),
         };
         let outcome = commit(shell, self.reading.as_ref(), SET_POLICY, args(&request), &done);
         self.took(outcome);

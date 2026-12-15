@@ -4,33 +4,32 @@
 use crate::accounts::{
     Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_household, uk_shell, window,
 };
-use crate::overview::{disclosure, expanded, open_fold};
+use crate::overview::{expanded, open_fold};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Event, Key, Modifiers, accesskit, vec2};
+use craft::egui::{Key, Modifiers, vec2};
 use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use craft::ui::testing::input::key_press;
 use retirecraft_ops::{Session, call, edit, events, households, queries};
-use retirecraft_store::Store;
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{
-    Birth, Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, StreamKind, TimelineItem,
-    TimelineResult,
+    Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, PersonPolicyItem, StreamKind,
+    TimelineItem, TimelineResult,
 };
 use retirecraft_ui::screens::income::{
-    AnnuityDraft, AnnuityField, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome, StreamDraft,
+    AnnuityDraft, AnnuityField, EscalationKind, IncomeIntent, IncomeModel, Item, PurchaseOutcome, StreamDraft,
     SurvivorShare, TaskField,
 };
 use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::screens::needs::AddForm;
+use retirecraft_ui::screens::scenarios::{ScenariosIntent, ScenariosModel};
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
-use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
+use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::json;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -115,12 +114,19 @@ fn a_later_retirement_moves_the_end_of_pay_later() {
     let (_, before) = span(&model.timeline_rows(), &pay, "Paid");
     let mut policy = model.person_policy(&owner).expect("a policy");
     policy.retirement = Month { year: policy.retirement.year + 3, month: policy.retirement.month };
-    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(owner.clone(), policy));
-    assert!(model.problem().is_none(), "{:?}", model.problem());
+    set_dates(&mut shell, &owner, policy);
     model.refresh(&mut shell);
     let (_, after) = span(&model.timeline_rows(), &pay, "Paid");
     assert!(after > before, "{before:?} then {after:?}");
     assert!(shell.unsaved());
+}
+
+/// Sets person `who`'s retirement month and life expectancy in the current plan, as the Plans editor sets them (#457).
+#[track_caller]
+pub fn set_dates(shell: &mut ShellModel, who: &str, dates: PersonPolicyItem) {
+    let mut plans = ScenariosModel::default();
+    plans.apply(shell, ScenariosIntent::Dates { person: who.to_owned(), dates });
+    assert!(plans.problem().is_none(), "{:?}", plans.problem());
 }
 
 /// The "Add or change an income" task's draft, while it is open.
@@ -306,7 +312,7 @@ fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them(
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    for label in ["Add or change an income", "Add or change an annuity purchase", "Item shown", "Life expectancy"] {
+    for label in ["Add or change an income", "Add or change an annuity purchase", "Item shown"] {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
@@ -1097,120 +1103,6 @@ fn an_income_that_ends_before_it_starts_draws_no_bar_and_the_screen_says_so() {
     assert!(words.iter().any(|w| w.contains(&stream.name) && w.contains("ends before it starts")), "{words:?}");
 }
 
-#[test]
-fn an_emptied_life_expectancy_commits_nothing_and_says_why() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
-    let generation = shell.borrow().model.generation();
-    let reached = tab_to(&mut window, "Life expectancy");
-    assert!(focused_name(&window).starts_with("Life expectancy"), "Tab reaches it: {reached:?}");
-    window
-        .key(Key::A, Modifiers::COMMAND)
-        .key(Key::Backspace, Modifiers::NONE)
-        .key(Key::Enter, Modifiers::NONE)
-        .idle(4);
-    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
-    assert!(!shell.borrow().model.unsaved());
-    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
-    assert!(texts.iter().any(|t| t.contains("Life expectancy needs a value")), "the field says why: {texts:?}");
-}
-
-#[test]
-fn a_person_s_pack_facts_are_a_form_built_from_the_pack_s_fields_and_a_typed_one_is_saved() {
-    let (dir, mut window, shell) = window(View::Income).expect("the window opens");
-    let kinds =
-        call(shell.borrow().model.session(), edit::LIST_KINDS, json!({ "household": UK })).and_then(read::<Kinds>);
-    let fields = kinds.expect("list_kinds reads as Kinds").person_fields.fields;
-    assert!(!fields.is_empty(), "the UK pack keeps facts about a person");
-    let (advanced, basic): (Vec<_>, Vec<_>) = fields.iter().partition(|f| f.advanced);
-    assert!(!advanced.is_empty(), "the UK pack's person facts are advanced (#428)");
-    let has_control = |window: &Fixture, label: &str| control_names(window).iter().any(|n| n.starts_with(label));
-    // The first person is shown: a control for each basic field, named by its label, and the advanced ones folded away
-    // under "Advanced", closed, for no person in the sample has a value for one.
-    for field in &basic {
-        assert!(has_control(&window, &field.label_key), "{} has a control", field.label_key);
-    }
-    assert_eq!(expanded(&window, "Advanced"), Some(false), "the fold starts closed");
-    for field in &advanced {
-        assert!(!has_control(&window, &field.label_key), "{} is folded away", field.label_key);
-    }
-
-    // The keyboard reaches the fold and opens it: each advanced field then has a control.
-    let reached = tab_to(&mut window, "Advanced");
-    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert_eq!(expanded(&window, "Advanced"), Some(true), "Enter opens it");
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "with the fold open");
-    for field in &advanced {
-        assert!(has_control(&window, &field.label_key), "{} has a control once open", field.label_key);
-    }
-    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
-
-    // An amount typed into a money field is written to the person's pack under the field's name.
-    let money = fields.iter().find(|f| matches!(f.ty, FieldType::Money { .. })).expect("a money field");
-    let reached = tab_to(&mut window, &money.label_key);
-    assert!(focused_name(&window).starts_with(&money.label_key), "Tab reaches it: {reached:?}");
-    window.key(Key::A, Modifiers::COMMAND).type_text("1500").key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(shell.borrow().model.unsaved(), "the change was made");
-    let mut model = IncomeModel::default();
-    model.refresh(&mut shell.borrow_mut().model);
-    let person = model.people().first().expect("a person");
-    let written = person.pack.get(money.name.as_str()).and_then(serde_json::Value::as_f64);
-    assert_eq!(written, Some(1500.0), "{}", person.pack);
-
-    // The user may close it again, value and all. When a value comes back to it, by Redo here, it opens on its own and
-    // says so, so nothing set is hidden.
-    let reached = tab_to(&mut window, "Advanced");
-    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert_eq!(expanded(&window, "Advanced"), Some(false), "the user closed it");
-    shell.borrow_mut().model.apply(Intent::Undo);
-    window.idle(4);
-    let said = said_after(&mut window, 4, |_| shell.borrow_mut().model.apply(Intent::Redo));
-    assert_eq!(expanded(&window, "Advanced"), Some(true), "a value back in it opens it");
-    assert!(said.iter().any(|s| s.starts_with("Advanced")), "and it is announced: {said:?}");
-
-    // Opened afresh over a person with a value in it, the fold starts open.
-    shell.borrow_mut().model.apply(Intent::Save);
-    assert!(!shell.borrow().model.unsaved(), "saved");
-    let root = dir.path().to_path_buf();
-    let mut reopened = ShellModel::new(move || Session::new(Store::new(root.clone())));
-    reopened.apply(Intent::Open(Source::Stored(UK.to_owned())));
-    reopened.apply(Intent::Show(View::Income));
-    let again = Rc::new(RefCell::new(Shell::new(reopened)));
-    let shown = again.clone();
-    let mut fresh = Fixture::new(move |ui| shown.borrow_mut().show(ui));
-    fresh.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
-    assert_eq!(expanded(&fresh, "Advanced"), Some(true), "a fold holding a value starts open");
-}
-
-/// A screen reader closes the fold in the same frame a value typed into it commits: the fold takes the value as its own
-/// edit, not as one that came from outside it, so it stays closed and says nothing (#436 review).
-#[test]
-fn the_fold_closed_by_a_screen_reader_as_a_value_commits_stays_closed() {
-    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
-    let reached = tab_to(&mut window, "Advanced");
-    assert!(focused_name(&window).starts_with("Advanced"), "Tab reaches the fold: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert_eq!(expanded(&window, "Advanced"), Some(true), "Enter opens it");
-    let label = "Lump sum allowance used";
-    let reached = tab_to(&mut window, label);
-    assert!(focused_name(&window).starts_with(label), "Tab reaches it: {reached:?}");
-    window.key(Key::A, Modifiers::COMMAND).type_text("1500").idle(1);
-    let header = disclosure(&window, "Advanced").expect("the fold's disclosure");
-    let close = Event::AccessKitActionRequest(accesskit::ActionRequest {
-        action: accesskit::Action::Click,
-        target_tree: accesskit::TreeId::ROOT,
-        target_node: accesskit::NodeId(header.node.raw()),
-        data: None,
-    });
-    let said = said_after(&mut window, 6, |w| {
-        w.frame(vec![key_press(Key::Enter, Modifiers::NONE), close]);
-    });
-    assert!(shell.borrow().model.unsaved(), "the value committed in that frame");
-    assert_eq!(expanded(&window, "Advanced"), Some(false), "the fold stays closed");
-    assert!(!said.iter().any(|s| s.starts_with("Advanced")), "and says nothing of opening: {said:?}");
-}
-
 /// The shell over the England sample with half of a pension's pot used to buy an annuity, added through the screen's
 /// model, which then shows it.
 fn with_a_purchase() -> Got<(tempfile::TempDir, ShellModel, IncomeModel)> {
@@ -1411,59 +1303,6 @@ fn a_warning_said_in_every_period_is_kept_once_under_the_purchases() -> Got<()> 
 }
 
 #[test]
-fn a_person_is_removed_after_a_preview_of_what_goes_with_them_and_one_can_then_be_added() {
-    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
-    let mut model = screen(&mut shell);
-    assert!(!model.can_add_person(), "the couple has room for no one else");
-    let gone = model.people().last().cloned().expect("a second person");
-    // While they own accounts the operation refuses, and the screen says so rather than asking.
-    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(gone.id.clone())));
-    assert!(model.removal().is_none() && model.problem().is_some(), "said why: {:?}", model.problem());
-    remove_what_they_own(&mut shell, &gone.id).expect("their accounts and entitlements are removed");
-    model.refresh(&mut shell);
-    let generation = shell.generation();
-    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(gone.id.clone())));
-    let problem = model.problem().map(str::to_owned);
-    let removal = model.removal().cloned().unwrap_or_else(|| panic!("the preview is shown: {problem:?}"));
-    assert!(removal.name == gone.name && !removal.changes.is_empty(), "it says what goes with them: {removal:?}");
-    assert_eq!(shell.generation(), generation, "the preview changed nothing");
-    model.apply(&mut shell, IncomeIntent::ConfirmRemove);
-    model.refresh(&mut shell);
-    assert!(model.people().iter().all(|p| p.id != gone.id), "the confirm removes them");
-    assert!(model.accounts().iter().all(|a| a.owner != gone.id), "and what was theirs");
-
-    // The household's only person stays: asking says why and previews nothing.
-    let only = model.people().first().cloned().expect("one person left");
-    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(only.id.clone())));
-    assert!(model.removal().is_none() && model.problem().is_some(), "{:?}", model.problem());
-
-    // A new person needs a date of birth, a retirement month and a life expectancy: none is made up.
-    assert!(model.can_add_person(), "there is room for one more");
-    model.apply(&mut shell, IncomeIntent::OpenAddPerson);
-    let Some(NewItem::Person(mut draft)) = model.new_item().cloned() else { panic!("the person form opens") };
-    draft.name = "Robin".to_owned();
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Person(draft.clone())));
-    let generation = shell.generation();
-    model.apply(&mut shell, IncomeIntent::Add);
-    assert!(model.problem().is_some() && shell.generation() == generation, "nothing is made up");
-    draft.birth = Some(Birth { year: 1970, month: 3, day: 14 });
-    draft.retirement = Some(Month { year: 2035, month: 3 });
-    draft.life_expectancy = Some(90);
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Person(draft)));
-    model.apply(&mut shell, IncomeIntent::Add);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
-    model.refresh(&mut shell);
-    let added = model.selected_person().cloned().expect("the new person is shown");
-    assert_eq!(added.name, "Robin");
-    let scenarios = &model.reading().expect("read").household.scenarios;
-    assert!(scenarios.iter().all(|s| s.people.contains_key(&added.id)), "every scenario gives them a retirement");
-    assert!(
-        model.timeline_rows().iter().any(|r| r.label == "Robin" && !r.items.is_empty()),
-        "and they are on the timeline"
-    );
-}
-
-#[test]
 fn a_survivor_share_is_said_to_continue_only_for_an_income_paid_at_the_owner_s_death() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
@@ -1472,7 +1311,7 @@ fn a_survivor_share_is_said_to_continue_only_for_an_income_paid_at_the_owner_s_d
     let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
     let mut policy = model.person_policy(&other).expect("the partner's policy");
     policy.life_expectancy_age = 110;
-    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    set_dates(&mut shell, &other, policy);
     let mut stream = model.streams().into_iter().find(|s| s.name == pay).cloned().expect("the pay");
     stream.survivor_percentage = Some(0.5);
     stream.kind = StreamKind::DefinedBenefit;
@@ -1506,7 +1345,7 @@ fn a_share_is_said_to_continue_only_when_an_income_ending_months_from_an_event_i
     let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
     let mut policy = model.person_policy(&other).expect("the partner's policy");
     policy.life_expectancy_age = 110;
-    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    set_dates(&mut shell, &other, policy);
     let death = match model.timeline() {
         Some(Ok(timeline)) => timeline.entries.iter().find_map(|e| match &e.item {
             TimelineItem::Death(who) if *who == owner => Some(e.when),
@@ -1558,7 +1397,7 @@ fn a_share_is_not_said_to_continue_from_an_event_month_the_timeline_cuts_to_the_
     let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
     let mut policy = model.person_policy(&other).expect("the partner's policy");
     policy.life_expectancy_age = 110;
-    model.apply(&mut shell, IncomeIntent::SetPersonPolicy(other.clone(), policy));
+    set_dates(&mut shell, &other, policy);
     let (plan, death) = match model.timeline() {
         Some(Ok(timeline)) => (
             timeline.start,
@@ -1728,59 +1567,6 @@ fn a_start_is_set_by_keyboard_to_months_before_a_death() {
     let model = screen(&mut shell.borrow_mut().model);
     let start = model.streams().into_iter().find(|s| s.id == stream.id).map(|s| s.start.clone());
     assert!(matches!(start, Some(Boundary::BeforeDeath { months: 24, .. })), "{start:?}");
-}
-
-#[test]
-fn a_person_is_added_by_keyboard_once_there_is_room() -> Got<()> {
-    let (_dir, mut shell) = uk_shell()?;
-    let mut model = screen(&mut shell);
-    let gone = model.people().last().map(|p| p.id.clone()).ok_or("a second person")?;
-    remove_what_they_own(&mut shell, &gone)?;
-    model.refresh(&mut shell);
-    model.apply(&mut shell, IncomeIntent::AskRemove(Item::Person(gone)));
-    model.apply(&mut shell, IncomeIntent::ConfirmRemove);
-    let mut screen = IncomeScreen::default();
-    let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    add_form_takes_the_focus(&mut window, "Add a person", "Name");
-    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
-    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
-    let reached = tab_to(&mut window, "Cancel");
-    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Add a person"), "the focus goes back: {}", focused_name(&window));
-
-    // Adding the second person fills the household: "Add a person" is gone, and the focus goes to the person added.
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(focused_name(&window).starts_with("Name"), "the form opens again: {}", focused_name(&window));
-    window.type_text("Robin").key(Key::Enter, Modifiers::NONE).idle(2);
-    let reached = tab_to(&mut window, "Date of birth");
-    assert!(focused_name(&window).starts_with("Date of birth"), "Tab reaches the birth date: {reached:?}");
-    window.type_text("1970-02-01").key(Key::Enter, Modifiers::NONE).idle(2);
-    let reached = tab_to(&mut window, "Retirement month");
-    assert!(focused_name(&window).starts_with("Retirement month"), "Tab reaches the retirement: {reached:?}");
-    window.type_text("2035-02").key(Key::Enter, Modifiers::NONE).idle(2);
-    let reached = tab_to(&mut window, "Life expectancy");
-    assert!(focused_name(&window).starts_with("Life expectancy"), "Tab reaches the age: {reached:?}");
-    window.type_text("90").key(Key::Enter, Modifiers::NONE).idle(2);
-    let reached = tab_to(&mut window, "Add the person");
-    assert!(focused_name(&window).starts_with("Add the person"), "Tab reaches the add button: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(6);
-    assert!(window.by_label("Add a person").is_none(), "the household is full");
-    let focused = focused_name(&window);
-    assert!(focused.starts_with("Robin"), "the focus is on the person added: {focused}");
-    Ok(())
-}
-
-/// Removes the accounts and entitlements person `who` owns, which keep a person from being removed.
-fn remove_what_they_own(shell: &mut ShellModel, who: &str) -> Got<()> {
-    let model = screen(shell);
-    let accounts = model.accounts().iter().filter(|a| a.owner == who).map(|a| (edit::REMOVE_ACCOUNT, a.id.clone()));
-    let entitlements =
-        model.entitlements().iter().filter(|e| e.owner == who).map(|e| (edit::REMOVE_ENTITLEMENT, e.id.clone()));
-    for (op, id) in accounts.chain(entitlements).collect::<Vec<_>>() {
-        shell.command(op, json!({ "household": UK, "id": id, "confirm": true }))?;
-    }
-    Ok(())
 }
 
 /// A shared event, as stored: a year from the start of 2030.

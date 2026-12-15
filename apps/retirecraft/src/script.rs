@@ -17,7 +17,7 @@ use craft::keymap::{Key, Mods};
 use craft::ui::contract::Role;
 use craft::ui::runtime::egui::access::{AccessTree, Declared, NodeKey, is_interactive, name};
 use craft::ui::runtime::windows::WindowHost;
-use retirecraft_ui::shell::ShellModel;
+use retirecraft_ui::shell::{ShellModel, change_label};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -42,8 +42,10 @@ pub enum Form {
     Property,
     /// Home and debts: a new debt.
     Debt,
-    /// Income: a new person.
+    /// Households: a new person, in the "Change the household" task (#457).
     Person,
+    /// Households: the "Change the household" task, on the household's first person (#457).
+    HouseholdChange,
     /// Income: a new entitlement.
     Entitlement,
     /// Income: the "Add or change an income" task, on a new income (#455).
@@ -67,13 +69,14 @@ pub enum Form {
 }
 
 impl Form {
-    /// Every form: Create on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 15] = [
+    /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
+    pub const ALL: [Form; 16] = [
         Form::Household,
+        Form::HouseholdChange,
+        Form::Person,
         Form::Account,
         Form::Property,
         Form::Debt,
-        Form::Person,
         Form::Entitlement,
         Form::Income,
         Form::IncomeChange,
@@ -94,6 +97,7 @@ impl Form {
             Form::Property => "new-property",
             Form::Debt => "new-debt",
             Form::Person => "new-person",
+            Form::HouseholdChange => "change-household",
             Form::Entitlement => "new-entitlement",
             Form::Income => "new-income",
             Form::IncomeChange => "change-income",
@@ -115,10 +119,10 @@ impl Form {
     /// The view the form is on.
     pub fn view(self) -> View {
         match self {
-            Form::Household => View::Start,
+            Form::Household | Form::Person | Form::HouseholdChange => View::Start,
             Form::Account | Form::Entitlement => View::Accounts,
             Form::Property | Form::Debt => View::HomeAndDebts,
-            Form::Person | Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
+            Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
             Form::Expense => View::Spending,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
@@ -133,7 +137,8 @@ impl Form {
             Form::Account => tr("Add an account"),
             Form::Property => tr("Add a property"),
             Form::Debt => tr("Add a debt"),
-            Form::Person => tr("Add a person"),
+            // The open household's own action, named with it: [`Form::label`] gives it.
+            Form::Person | Form::HouseholdChange => tr("Change the household"),
             Form::Entitlement => tr("Add an entitlement"),
             Form::Income | Form::IncomeChange => tr("Add or change an income"),
             Form::Annuity => tr("Add or change an annuity purchase"),
@@ -146,10 +151,23 @@ impl Form {
         }
     }
 
-    /// Whether the form is a task whose first question, which item, is answered with its first existing item, as a user
-    /// chooses one (docs/ui-style-guide.md §4), so the picture shows an item being changed.
-    fn picks(self) -> bool {
-        self == Form::IncomeChange
+    /// The name of the button that opens the form on the window of `shell`: [`Form::opener`], but for the open
+    /// household's "Change" action, which is named with the household (#457).
+    pub fn label(self, shell: &ShellModel) -> String {
+        match self {
+            Form::Person | Form::HouseholdChange => change_label(shell.household_name().unwrap_or_default()),
+            _ => self.opener().to_owned(),
+        }
+    }
+
+    /// What the form's task is to answer its first question, which item, with, as a user chooses one
+    /// (docs/ui-style-guide.md §4): its first existing item, so the picture shows an item being changed, or a new one.
+    fn picks(self) -> Option<Pick> {
+        match self {
+            Form::IncomeChange => Some(Pick::First),
+            Form::Person => Some(Pick::New),
+            _ => None,
+        }
     }
 
     /// The button that adds what the form holds, in the language in use: it is drawn only while the form is open.
@@ -160,6 +178,7 @@ impl Form {
             Form::Property => tr("Add the property"),
             Form::Debt => tr("Add the debt"),
             Form::Person => tr("Add the person"),
+            Form::HouseholdChange => tr("Save the changes"),
             Form::Entitlement => tr("Add the entitlement"),
             Form::Income => tr("Add the income"),
             Form::IncomeChange => tr("Save the changes"),
@@ -172,6 +191,15 @@ impl Form {
             Form::Effect => tr("Add the effect"),
         }
     }
+}
+
+/// The choice a task's first question is answered with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pick {
+    /// Its first existing item.
+    First,
+    /// A new one.
+    New,
 }
 
 /// One step of a script.
@@ -234,7 +262,7 @@ impl Script {
         }
         if let Some(form) = form {
             steps.push_back(Step::Open(form));
-            if form.picks() {
+            if form.picks().is_some() {
                 steps.push_back(Step::Pick(form));
             }
             steps.push_back(Step::Opened(form));
@@ -315,14 +343,14 @@ impl Script {
             // closed sections are opened, as a user opens them, and the button looked for again once they have.
             (Step::Open(form), Some(tree))
                 if !self.revealed
-                    && control(tree, form.opener()).is_none()
+                    && control(tree, &form.label(shell)).is_none()
                     && disclosures(tree).iter().any(|key| tree.expanded_of(*key) == Some(false)) =>
             {
                 self.revealed = true;
                 self.steps.push_front(Step::Open(*form));
                 unfold(&host, tree, 0).map(|_| ())
             }
-            (Step::Open(form), Some(tree)) => open(&host, tree, *form),
+            (Step::Open(form), Some(tree)) => open(&host, tree, *form, &form.label(shell)),
             (Step::Pick(form), Some(tree)) => pick(&host, tree, *form),
             (Step::Type { field, text }, Some(tree)) => type_into(&host, tree, field, text),
             (Step::Press(button), Some(tree)) => press(&host, tree, button),
@@ -333,7 +361,7 @@ impl Script {
                 }
             }),
             (Step::Unfolded, Some(tree)) => unfolded(tree),
-            (Step::Opened(form), Some(tree)) => opened(tree, *form),
+            (Step::Opened(form), Some(tree)) => opened(tree, *form, &form.label(shell)),
             (Step::Scroll(wanted, depth), Some(tree)) => scroll(&host, tree, wanted, *depth).map(|more| {
                 // The regions inside it move with it, so each is turned once the one around it has settled.
                 if more {
@@ -404,8 +432,7 @@ fn control(tree: &AccessTree, label: &str) -> Option<NodeKey> {
 
 /// Presses the button that opens `form`, through its AccessKit node, as an assistive technology or the automation
 /// interface presses it.
-fn open(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> {
-    let button = form.opener();
+fn open(host: &WindowHost, tree: &AccessTree, form: Form, button: &str) -> Result<(), String> {
     let key = control(tree, button).ok_or_else(|| {
         trf(
             "RETIRECRAFT_FORM is {form}, but the screen has no “{button}” button to open it. The household may not have what the form needs, such as an event for an effect.",
@@ -422,20 +449,29 @@ fn open(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> 
     Ok(())
 }
 
-/// Chooses the first existing item of the task `form` opened: the first radio button of its first question, which
-/// lists the items before "A new one", pressed through its AccessKit node.
+/// Answers the first question of the task `form` opened, pressed through its AccessKit node: with its first existing
+/// item, the first radio button, for the question lists the items before "A new one"; or with "A new one".
 fn pick(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> {
-    let first = in_order(tree).into_iter().find(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::RadioButton)));
-    match first {
-        Some(key) if name(tree, key) != Some(tr("A new one")) => {
-            host.inject_access(ViewportId::ROOT, key, Declared::Click);
-            Ok(())
-        }
-        _ => Err(trf(
-            "RETIRECRAFT_FORM is {form}, but the task has no item to choose: the plan may have none yet.",
-            &[("form", form.key())],
-        )),
-    }
+    let radios =
+        in_order(tree).into_iter().filter(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::RadioButton)));
+    let new = |key: &NodeKey| name(tree, *key) == Some(tr("A new one"));
+    let found = match form.picks() {
+        Some(Pick::New) => radios.into_iter().find(new).ok_or_else(|| {
+            trf(
+                "RETIRECRAFT_FORM is {form}, but the task offers no new one: the household may be full.",
+                &[("form", form.key())],
+            )
+        }),
+        _ => radios.into_iter().next().filter(|key| !new(key)).ok_or_else(|| {
+            trf(
+                "RETIRECRAFT_FORM is {form}, but the task has no item to choose: the plan may have none yet.",
+                &[("form", form.key())],
+            )
+        }),
+    };
+    let key = found?;
+    host.inject_access(ViewportId::ROOT, key, Declared::Click);
+    Ok(())
 }
 
 /// Clicks into the field named `field` and types `text` there, as a user types it.
@@ -529,12 +565,12 @@ fn unfolded(tree: &AccessTree) -> Result<(), String> {
 }
 
 /// The form is open: its add button is on the screen.
-fn opened(tree: &AccessTree, form: Form) -> Result<(), String> {
+fn opened(tree: &AccessTree, form: Form, button: &str) -> Result<(), String> {
     match control(tree, form.submit()) {
         Some(_) => Ok(()),
         None => Err(trf(
             "RETIRECRAFT_FORM is {form}: “{button}” was pressed, but the form did not open.",
-            &[("form", form.key()), ("button", form.opener())],
+            &[("form", form.key()), ("button", button)],
         )),
     }
 }

@@ -10,13 +10,13 @@ use super::compare::{CompareRun, Landed, RESULTS, result_name};
 use super::data::Source;
 use super::events_view::{Anchors, EditorState, point_field};
 use super::fields::{
-    Buffers, Folded, Number, NumberInput, choice_at, deletion_question, field_key, form, number_field, pack_form_with,
-    reading_notices, required_text_field, text_field_at, what_if_notice,
+    Buffers, Folded, Number, NumberInput, choice_at, deletion_question, field_key, form, month_field, number_field,
+    pack_form_with, reading_notices, required_text_field, text_field_at, what_if_notice,
 };
 use super::needs::{self, AddForm, Need};
 use super::scenarios::{
-    Comparison, PlanAssumption, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO, ScenariosIntent,
-    ScenariosModel, points_text, result_text, share_text,
+    Comparison, PersonDates, PlanAssumption, RETIRE_FROM, RETIRE_TO, RETURN_SHIFT, SPENDING_FROM, SPENDING_TO,
+    ScenariosIntent, ScenariosModel, points_text, result_text, share_text,
 };
 use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::flat;
@@ -99,6 +99,8 @@ const ASSUMPTIONS: &str = "+3";
 const FIGURES: &str = "+4";
 /// The key prefix of the pack's decisions' fields, and of their fold.
 const DECISIONS: &str = "+5";
+/// The key prefix of each person's retirement month and life expectancy fields (#457).
+const DATES: &str = "+6";
 
 impl ScenariosScreen {
     /// Shows the Scenarios screen over the shell's household and carries out what the user asked in it.
@@ -300,6 +302,16 @@ impl ScenariosScreen {
             Notice::new(Tone::Warn, trf("The country's published figures could not be read: {why}", &[("why", why)]))
                 .show(ui);
         }
+        let dates = self.model.dates();
+        if !dates.is_empty() {
+            outline::subheading(ui, tr("Retirement and life expectancy"));
+            Text::new(tr("Each person's dates in this plan. Another plan keeps its own.")).shade(Shade::Muted).show(ui);
+            for person in &dates {
+                if let Some(dates) = self.dates(ui, &scenario, person) {
+                    out.intents.push(ScenariosIntent::Dates { person: person.person.clone(), dates });
+                }
+            }
+        }
         for (i, item) in self.model.plan_assumptions().iter().enumerate() {
             let key = field_key(ASSUMPTIONS, u8::try_from(i + 1).unwrap_or(u8::MAX));
             if let Some(share) = self.survivor_share(ui, &key, item) {
@@ -335,6 +347,39 @@ impl ScenariosScreen {
                 out.intents.push(ScenariosIntent::Decisions(edits));
             }
         }
+    }
+
+    /// A person's retirement month and life expectancy in the plan `scenario` (#457), each field named with the person,
+    /// so a couple's four never share a name (rule 21); or the line that the plan sets none for them. What was
+    /// committed, if anything: an emptied life expectancy commits nothing and says why beside the field.
+    fn dates(&mut self, ui: &mut Ui, scenario: &str, person: &PersonDates) -> Option<super::data::PersonPolicyItem> {
+        let name = [("person", person.name.as_str())];
+        let Some(dates) = person.dates else {
+            Text::new(trf(
+                "No retirement month or life expectancy is set for {person} in {scenario}.",
+                &[("person", &person.name), ("scenario", scenario)],
+            ))
+            .show(ui);
+            return None;
+        };
+        let prefix = format!("{DATES}/{}", person.person);
+        let mut next = dates;
+        let label = trf("Retirement month: {person}", &name);
+        if let Some(month) = month_field(ui, &label, &mut self.buffers, &field_key(&prefix, 1), Some(dates.retirement))
+        {
+            next.retirement = month;
+        }
+        let key = field_key(&prefix, 2);
+        let label = trf("Life expectancy: {person}", &name);
+        let age = Some(f64::from(dates.life_expectancy_age));
+        let input = NumberInput::new(&label, &key, age, Number::Whole(Some(tr("years"))))
+            .range(Some(1.0), Some(120.0))
+            .help(tr("The age the plan assumes they live to."))
+            .required();
+        if let Some(Some(age)) = number_field(ui, &mut self.buffers, input) {
+            next.life_expectancy_age = age.round().clamp(1.0, 120.0) as u8;
+        }
+        (next != dates).then_some(next)
     }
 
     /// The survivor share's field, with a short line under it saying where its value came from (the full reference in

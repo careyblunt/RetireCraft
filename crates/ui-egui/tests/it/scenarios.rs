@@ -12,12 +12,14 @@ use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::{call, scenarios as ops_scenarios};
+use retirecraft_ui::screens::common::read_household;
 use retirecraft_ui::screens::compare::CompareAsk;
-use retirecraft_ui::screens::data::{Boundary, ConversionData, ConversionRuleData, Growth};
+use retirecraft_ui::screens::data::{Boundary, ConversionData, ConversionRuleData, Growth, PersonPolicyItem};
 use retirecraft_ui::screens::scenarios::{Comparison, MoveDraft, ScenariosIntent, ScenariosModel};
 use retirecraft_ui::screens::scenarios_view::ScenariosScreen;
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
 use retirecraft_ui::shell::model::ToastKind;
+use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
 use std::cell::RefCell;
@@ -333,11 +335,17 @@ fn window_after(setup: impl FnOnce(&mut ShellModel)) -> Got<(tempfile::TempDir, 
     Ok((dir, fixture, shell))
 }
 
-/// The names of the buttons, toggles, fields and sliders the window shows.
+/// The names of the buttons, toggles, fields (number fields among them) and sliders the window shows.
 fn control_names(window: &Fixture) -> Vec<String> {
     let tree = window.tree();
-    let roles =
-        [AccessRole::Button, AccessRole::TextInput, AccessRole::ComboBox, AccessRole::Slider, AccessRole::CheckBox];
+    let roles = [
+        AccessRole::Button,
+        AccessRole::TextInput,
+        AccessRole::SpinButton,
+        AccessRole::ComboBox,
+        AccessRole::Slider,
+        AccessRole::CheckBox,
+    ];
     roles
         .into_iter()
         .flat_map(|role| tree.with_role(Role::Node(role)))
@@ -345,9 +353,12 @@ fn control_names(window: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// The names more than one control in `names` has, but for "Pick a date": the name craft's date picker gives its
+/// calendar button whatever its field is, held for the project lead as a craft-libs finding, as the Income screen's
+/// test holds it ([`crate::income::shared_names`]). Each person's retirement month is a date field (#457).
 fn duplicates(names: &[String]) -> Vec<String> {
     let mut seen = std::collections::BTreeSet::new();
-    names.iter().filter(|n| !seen.insert(n.as_str())).cloned().collect()
+    names.iter().filter(|n| *n != "Pick a date" && !seen.insert(n.as_str())).cloned().collect()
 }
 
 #[test]
@@ -356,9 +367,16 @@ fn the_scenarios_screen_names_its_controls_once_each_and_the_runtime_finds_nothi
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert_eq!(duplicates(&names), Vec::<String>::new(), "no two controls share a name");
-    for wanted in
-        ["Copy Retire at 60", "Delete Retire at 67", "Retirement age: Ellis", "Spending level", "Return", "Add a move"]
-    {
+    for wanted in [
+        "Copy Retire at 60",
+        "Delete Retire at 67",
+        "Retirement age: Ellis",
+        "Retirement month: Ellis",
+        "Life expectancy: Ellis",
+        "Spending level",
+        "Return",
+        "Add a move",
+    ] {
         assert!(names.iter().any(|n| n.starts_with(wanted)), "{wanted} is reached by name: {names:?}");
     }
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
@@ -878,5 +896,78 @@ fn marriage_allowance_on_plans_offers_the_people_by_name_and_stores_the_chosen_i
     window.idle(4);
     let pack = current_scenario(&shell.borrow().model)?.get("pack").cloned().unwrap_or(Value::Null);
     assert_eq!(pack.get("marriage_allowance_from"), Some(&json!("morgan")), "the id is stored: {pack}");
+    Ok(())
+}
+
+/// Person `who`'s retirement month and life expectancy in each plan but the one shown, by the plan's id.
+fn other_plans_dates(shell: &ShellModel, who: &str) -> Got<Vec<(String, Option<PersonPolicyItem>)>> {
+    let shown = shell.scenario().map(str::to_owned);
+    let reading = read_household(shell)?;
+    Ok(reading
+        .household
+        .scenarios
+        .iter()
+        .filter(|s| Some(&s.id) != shown.as_ref())
+        .map(|s| (s.id.clone(), s.people.get(who).copied()))
+        .collect())
+}
+
+#[test]
+fn a_person_s_dates_changed_on_plans_change_that_plan_only() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    let person = model.dates().first().cloned().ok_or("a person")?;
+    let before = person.dates.ok_or("their dates in the plan")?;
+    let others = other_plans_dates(&shell, &person.person)?;
+    assert!(!others.is_empty(), "the household has another plan");
+    let later = PersonPolicyItem {
+        retirement: Month { year: before.retirement.year + 2, month: before.retirement.month },
+        life_expectancy_age: before.life_expectancy_age + 3,
+    };
+    model.apply(&mut shell, ScenariosIntent::Dates { person: person.person.clone(), dates: later });
+    assert!(model.problem().is_none(), "{:?}", model.problem());
+    let now = model.dates().into_iter().find(|p| p.person == person.person).and_then(|p| p.dates);
+    let now = now.ok_or("still set")?;
+    assert!(now.retirement > before.retirement, "the retirement moved later in this plan: {before:?} then {now:?}");
+    assert!(now.life_expectancy_age > before.life_expectancy_age, "and the life expectancy: {now:?}");
+    assert_eq!(other_plans_dates(&shell, &person.person)?, others, "every other plan keeps its own");
+    assert!(shell.unsaved(), "the change was made");
+    Ok(())
+}
+
+#[test]
+fn a_retirement_month_typed_on_plans_is_saved_in_that_plan() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    let model = screen(&shell.borrow().model);
+    let ellis = model.dates().into_iter().find(|p| p.name.starts_with("Ellis")).ok_or("Ellis")?;
+    let before = ellis.dates.ok_or("Ellis's dates")?;
+    let label = "Retirement month: Ellis";
+    let reached = tab_to(&mut window, label);
+    assert!(focused_name(&window).starts_with(label), "Tab reaches it: {reached:?}");
+    let typed = Month { year: before.retirement.year + 1, month: before.retirement.month };
+    window.key(Key::A, Modifiers::COMMAND).type_text(&typed.iso()).key(Key::Enter, Modifiers::NONE).idle(4);
+    let after = screen(&shell.borrow().model).dates().into_iter().find(|p| p.person == ellis.person);
+    let after = after.and_then(|p| p.dates).ok_or("still set")?;
+    assert!(after.retirement > before.retirement, "{before:?} then {after:?}");
+    assert_eq!(after.life_expectancy_age, before.life_expectancy_age, "the life expectancy is kept");
+    Ok(())
+}
+
+#[test]
+fn an_emptied_life_expectancy_commits_nothing_and_says_why() -> Got<()> {
+    let (_dir, mut window, shell) = window()?;
+    let generation = shell.borrow().model.generation();
+    let reached = tab_to(&mut window, "Life expectancy");
+    assert!(focused_name(&window).starts_with("Life expectancy"), "Tab reaches it: {reached:?}");
+    window
+        .key(Key::A, Modifiers::COMMAND)
+        .key(Key::Backspace, Modifiers::NONE)
+        .key(Key::Enter, Modifiers::NONE)
+        .idle(4);
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing was changed");
+    assert!(!shell.borrow().model.unsaved());
+    let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
+    let why = texts.iter().any(|t| t.starts_with("Life expectancy") && t.contains("needs a value"));
+    assert!(why, "the field says why: {texts:?}");
     Ok(())
 }
