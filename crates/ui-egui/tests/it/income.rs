@@ -8,7 +8,7 @@ use crate::overview::{expanded, open_fold};
 use crate::scenarios::rename;
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Key, Modifiers, Rect, vec2};
 use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
@@ -16,8 +16,8 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::{Session, call, edit, events, households, queries};
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{
-    Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, PersonPolicyItem, StreamKind,
-    TimelineItem, TimelineResult,
+    Boundary, ConversionData, ConversionRuleData, EventEdge, FieldType, Growth, Kinds, PersonPolicyItem, StreamItem,
+    StreamKind, TimelineItem, TimelineResult,
 };
 use retirecraft_ui::screens::income::{
     AnnuityDraft, AnnuityField, EscalationKind, IncomeIntent, IncomeModel, Item, PurchaseOutcome, StreamDraft,
@@ -112,7 +112,7 @@ fn a_later_retirement_moves_the_end_of_pay_later() {
     let mut model = screen(&mut shell);
     let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
     let (_, before) = span(&model.timeline_rows(), &pay, "Paid");
-    let mut policy = model.person_policy(&owner).expect("a policy");
+    let mut policy = policy_of(&model, &owner).expect("a policy");
     policy.retirement = Month { year: policy.retirement.year + 3, month: policy.retirement.month };
     set_dates(&mut shell, &owner, policy);
     model.refresh(&mut shell);
@@ -132,6 +132,60 @@ pub fn set_dates(shell: &mut ShellModel, who: &str, dates: PersonPolicyItem) {
 /// The "Add or change an income" task's draft, while it is open.
 fn task_draft(model: &IncomeModel) -> Option<StreamDraft> {
     model.income_task().map(|task| task.draft.clone())
+}
+
+/// Person `who`'s retirement and life expectancy in the current plan.
+fn policy_of(model: &IncomeModel, who: &str) -> Option<PersonPolicyItem> {
+    model.scenario()?.people.get(who).copied()
+}
+
+/// Saves `stream`, one of the plan's incomes, as a user does: in the "Add or change an income" task, with it chosen,
+/// its fields typed and the changes confirmed (#459: the hub's inline income details are gone). The test fails if the
+/// task refuses it.
+#[track_caller]
+fn save_in_task(model: &mut IncomeModel, shell: &mut ShellModel, stream: &StreamItem) {
+    model.apply(shell, IncomeIntent::OpenIncomeTask);
+    model.apply(shell, IncomeIntent::ChooseIncome(Some(stream.id.clone())));
+    let draft = StreamDraft {
+        name: stream.name.clone(),
+        owner: stream.owner.clone(),
+        amount: Some(stream.annual_amount),
+        start: stream.start.clone(),
+        end: stream.end.clone(),
+        growth: stream.growth.clone(),
+        character: stream.character.clone(),
+        kind: stream.kind,
+        survivor: stream.survivor_percentage,
+    };
+    model.apply(shell, IncomeIntent::EditIncome(draft));
+    model.apply(shell, IncomeIntent::ConfirmIncome);
+    let refused = model.income_task().and_then(|task| task.problem.clone());
+    assert!(refused.is_none(), "the task saves {}: {refused:?}", stream.name);
+    assert!(model.income_task().is_none(), "and closes once it has saved {}", stream.name);
+    model.refresh(shell);
+    let saved = model.streams().into_iter().find(|s| s.id == stream.id).cloned();
+    assert!(saved.is_some(), "{} is still in the plan", stream.name);
+    let Some(saved) = saved else { return };
+    // A stream that ends before it starts is saved, and the screen says so: that is the only problem allowed.
+    if !model.ends_before_start(&saved) {
+        assert!(model.problem().is_none(), "nothing is said against {}: {:?}", stream.name, model.problem());
+    }
+    // What was saved is what was asked for, in every field the task carries. A share continues only after the death
+    // of the one person an income belongs to, so a household's income is saved without one.
+    let carried = |s: &StreamItem| {
+        (
+            s.name.trim().to_owned(),
+            s.owner.clone(),
+            s.annual_amount,
+            s.start.clone(),
+            s.end.clone(),
+            s.growth.clone(),
+            s.character.clone(),
+            s.kind,
+            s.survivor_percentage.filter(|_| s.owner.is_some()),
+        )
+    };
+    assert_eq!(carried(&saved), carried(stream), "{} is saved as asked", stream.name);
 }
 
 #[test]
@@ -1092,7 +1146,7 @@ fn an_income_that_ends_before_it_starts_draws_no_bar_and_the_screen_says_so() {
     stream.start = Boundary::PlanStart;
     stream.end = Boundary::Date(Month { year: 2001, month: 1 });
     model.take_said();
-    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    save_in_task(&mut model, &mut shell, &stream);
     let problem = model.problem().map(str::to_owned);
     assert!(problem.as_ref().is_some_and(|p| p.contains(&stream.name)), "said after the change: {problem:?}");
     let said = model.take_said();
@@ -1309,13 +1363,13 @@ fn a_survivor_share_is_said_to_continue_only_for_an_income_paid_at_the_owner_s_d
     let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
     // The other person outlives the owner.
     let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
-    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    let mut policy = policy_of(&model, &other).expect("the partner's policy");
     policy.life_expectancy_age = 110;
     set_dates(&mut shell, &other, policy);
     let mut stream = model.streams().into_iter().find(|s| s.name == pay).cloned().expect("the pay");
     stream.survivor_percentage = Some(0.5);
     stream.kind = StreamKind::DefinedBenefit;
-    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    save_in_task(&mut model, &mut shell, &stream);
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&mut shell);
     let now = |model: &IncomeModel| model.streams().into_iter().find(|s| s.id == stream.id).cloned();
@@ -1329,7 +1383,7 @@ fn a_survivor_share_is_said_to_continue_only_for_an_income_paid_at_the_owner_s_d
 
     // Paid until the death, it continues to the partner who outlives the owner.
     stream.end = Boundary::AtDeath(owner.clone());
-    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    save_in_task(&mut model, &mut shell, &stream);
     model.refresh(&mut shell);
     let changed = now(&model).expect("the pay");
     assert_eq!(model.survivor_share(&changed), SurvivorShare::Continues { share: 0.5, to: other.clone() });
@@ -1343,7 +1397,7 @@ fn a_share_is_said_to_continue_only_when_an_income_ending_months_from_an_event_i
     let mut model = screen(&mut shell);
     let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
     let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
-    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    let mut policy = policy_of(&model, &other).expect("the partner's policy");
     policy.life_expectancy_age = 110;
     set_dates(&mut shell, &other, policy);
     let death = match model.timeline() {
@@ -1374,14 +1428,14 @@ fn a_share_is_said_to_continue_only_when_an_income_ending_months_from_an_event_i
         let id = format!("before-{count}");
         // It ends in the death month, so it is not paid in it: nothing continues.
         stream.end = Boundary::Event { id: id.clone(), edge: EventEdge::Start, offset_months: count };
-        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        save_in_task(&mut model, &mut shell, &stream);
         assert!(model.problem().is_none(), "{:?}", model.problem());
         model.refresh(&mut shell);
         let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
         assert_eq!(model.survivor_share(&changed), SurvivorShare::NotInPayment(0.5), "ending {count} months on");
         // A month later, it is paid in the death month and continues to the partner.
         stream.end = Boundary::Event { id, edge: EventEdge::Start, offset_months: count + 1 };
-        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        save_in_task(&mut model, &mut shell, &stream);
         model.refresh(&mut shell);
         let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
         let continues = SurvivorShare::Continues { share: 0.5, to: other.clone() };
@@ -1395,7 +1449,7 @@ fn a_share_is_not_said_to_continue_from_an_event_month_the_timeline_cuts_to_the_
     let mut model = screen(&mut shell);
     let (pay, owner) = pay_stream(&model).expect("pay that ends at retirement");
     let other = model.people().iter().find(|p| p.id != owner).map(|p| p.id.clone()).expect("a partner");
-    let mut policy = model.person_policy(&other).expect("the partner's policy");
+    let mut policy = policy_of(&model, &other).expect("the partner's policy");
     policy.life_expectancy_age = 110;
     set_dates(&mut shell, &other, policy);
     let (plan, death) = match model.timeline() {
@@ -1441,14 +1495,14 @@ fn a_share_is_not_said_to_continue_from_an_event_month_the_timeline_cuts_to_the_
     for (id, edge, offset) in [("before", EventEdge::Start, before), ("after", EventEdge::End, after)] {
         // It ends in the death month, so it is not paid in it: nothing continues.
         stream.end = Boundary::Event { id: id.to_owned(), edge, offset_months: offset };
-        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        save_in_task(&mut model, &mut shell, &stream);
         assert!(model.problem().is_none(), "{:?}", model.problem());
         model.refresh(&mut shell);
         let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
         assert_eq!(model.survivor_share(&changed), SurvivorShare::NotInPayment(0.5), "from the event {id}");
         // A month later, it is paid in the death month and continues to the partner.
         stream.end = Boundary::Event { id: id.to_owned(), edge, offset_months: offset + 1 };
-        model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+        save_in_task(&mut model, &mut shell, &stream);
         model.refresh(&mut shell);
         let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned().expect("the pay");
         let continues = SurvivorShare::Continues { share: 0.5, to: other.clone() };
@@ -1526,14 +1580,14 @@ fn a_start_anchored_to_a_milestone_or_an_event_is_placed_and_named() {
 
     stream.start = Boundary::Milestone { who: milestone.who.clone(), code: milestone.code.clone() };
     stream.end = Boundary::PlanEnd;
-    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    save_in_task(&mut model, &mut shell, &stream);
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&mut shell);
     let bar = paid(&model, &stream.name);
     assert!(!bar.when.contains(&milestone.code), "the milestone is named, not coded: {}", bar.when);
 
     stream.start = Boundary::Event { id: "move".to_owned(), edge: EventEdge::Start, offset_months: 12 };
-    model.apply(&mut shell, IncomeIntent::UpdateStream(stream.clone()));
+    save_in_task(&mut model, &mut shell, &stream);
     model.refresh(&mut shell);
     let bar = paid(&model, &stream.name);
     assert!(bar.when.contains("Move abroad"), "the event is named: {}", bar.when);
@@ -1616,7 +1670,7 @@ fn only_events_on_in_the_scenario_are_offered_and_each_gives_a_projection_with_e
         let mut stream = model.streams().into_iter().find(|s| s.id == income).cloned().ok_or("the income")?;
         stream.start = Boundary::Event { id: id.clone(), edge: EventEdge::Start, offset_months: 0 };
         stream.end = Boundary::PlanEnd;
-        model.apply(&mut shell, IncomeIntent::UpdateStream(stream));
+        save_in_task(&mut model, &mut shell, &stream);
         assert!(model.problem().is_none(), "starting with {id} is taken: {:?}", model.problem());
         let args = json!({ "household": UK, "scenario": scenario, "method": "deterministic" });
         let projected = call(shell.session(), retirecraft_ops::project::NAME, args)?;
@@ -1792,4 +1846,173 @@ fn a_closed_fold_opens_when_a_field_in_it_newly_has_a_problem() {
     }
     assert_eq!(expanded(&window, "Advanced"), Some(true), "the fold opens");
     assert!(said.iter().any(|s| s.starts_with("Advanced")), "and says so: {said:?}");
+}
+
+/// The hub's parts as the tree has them: the timeline's panel, then each tile's panel by its title.
+fn hub_parts(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
+    let tree = window.tree();
+    let groups: Vec<(String, Rect)> = tree
+        .with_role(Role::Node(AccessRole::Group))
+        .into_iter()
+        .filter_map(|k| Some((tree.name_of(k)?.to_owned(), tree.bounds_of(k)?)))
+        .collect();
+    let timeline = groups
+        .iter()
+        .find(|(name, _)| name.starts_with("When each starts and stops"))
+        .map(|(_, rect)| *rect)
+        .ok_or("the timeline's panel is drawn")?;
+    let tiles = groups.into_iter().filter(|(name, _)| [TILE, ANNUITY_TILE].contains(&name.as_str())).collect();
+    Ok((timeline, tiles))
+}
+
+#[test]
+fn the_hub_holds_the_timeline_then_its_two_tiles_and_nothing_else() -> Got<()> {
+    let (_dir, window, _shell) = window(View::Income)?;
+    let (timeline, tiles) = hub_parts(&window)?;
+    let titles: Vec<&str> = tiles.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(titles.len(), 2, "two tiles: {titles:?}");
+    assert!(titles.contains(&TILE) && titles.contains(&ANNUITY_TILE), "the income and annuity tiles: {titles:?}");
+    assert!(tiles.iter().all(|(_, tile)| tile.top() >= timeline.bottom()), "the tiles are under the timeline");
+    // What the screen holds, read from the tree's parentage, not from what is in view: a part scrolled out of sight,
+    // or with no name, is still the hub's. Groups with no name of their own (the scroll area, the tile grid) are
+    // looked into; the timeline's panel and each tile are the parts it may hold.
+    let tree = window.tree();
+    let screen = tree
+        .with_role(Role::Node(AccessRole::Group))
+        .into_iter()
+        .find(|k| tree.name_of(*k) == Some("Income"))
+        .ok_or("the screen's region")?;
+    let mut parts = Vec::new();
+    let mut pending: Vec<_> = tree.seen_children_of(screen).into_iter().rev().collect();
+    while let Some(key) = pending.pop() {
+        let role = tree.role_of(key);
+        let name = tree.name_of(key).unwrap_or_default().to_owned();
+        if role == Some(Role::Node(AccessRole::Group)) && name.is_empty() {
+            pending.extend(tree.seen_children_of(key).into_iter().rev());
+        } else {
+            parts.push((role, name));
+        }
+    }
+    let label = Some(Role::Node(AccessRole::Label));
+    let group = Some(Role::Node(AccessRole::Group));
+    // The screen's own heading, then its notices, which are text alone, then the timeline and the two tiles.
+    let mut rest =
+        parts.iter().skip_while(|(role, name)| *role == Some(Role::Node(AccessRole::Heading)) && name == "Income");
+    let after_notices: Vec<&(Option<Role>, String)> = rest.by_ref().skip_while(|(role, _)| *role == label).collect();
+    let shown: Vec<String> = after_notices.iter().map(|(role, name)| format!("{role:?} {name}")).collect();
+    assert_eq!(after_notices.len(), 3, "the timeline and two tiles, and nothing else: {shown:?}");
+    let timeline_first = after_notices
+        .first()
+        .is_some_and(|(role, name)| *role == group && name.starts_with("When each starts and stops"));
+    assert!(timeline_first, "the timeline comes first: {shown:?}");
+    let tiles_then: Vec<&str> = after_notices.iter().skip(1).map(|(_, name)| name.as_str()).collect();
+    assert!(after_notices.iter().skip(1).all(|(role, _)| *role == group), "then groups: {shown:?}");
+    assert_eq!(tiles_then, [TILE, ANNUITY_TILE], "the two tiles in reading order: {shown:?}");
+    Ok(())
+}
+
+#[test]
+fn each_tile_opens_its_own_task_in_the_hub_s_place() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Income)?;
+    for (tile, heading) in [(TILE, HEADING), (ANNUITY_TILE, ANNUITY_HEADING)] {
+        let reached = tab_to(&mut window, tile);
+        assert!(focused_name(&window).starts_with(tile), "Tab reaches {tile}: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(focused_name(&window), heading, "{tile} opens its own task");
+        assert!(hub_parts(&window).is_err(), "the task takes the hub's place");
+        let reached = tab_to(&mut window, "Back to Income");
+        assert!(focused_name(&window).starts_with("Back to Income"), "Tab reaches Back: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(focused_name(&window).starts_with(tile), "Back gives the focus to {tile}: {}", focused_name(&window));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_goes_from_the_timeline_to_each_tile_in_reading_order() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Income)?;
+    let (timeline, tiles) = hub_parts(&window)?;
+    // Where each Tab lands on the screen, from the top bar round to the first tile's second visit.
+    let mut landed: Vec<(String, Rect)> = Vec::new();
+    for _ in 0..80 {
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+        let tree = window.tree();
+        let key = tree.focused_key();
+        let (Some(name), Some(rect)) = (tree.name_of(key), tree.bounds_of(key)) else { continue };
+        if landed.iter().any(|(n, _)| n == name) {
+            break;
+        }
+        landed.push((name.to_owned(), rect));
+    }
+    let on_timeline: Vec<usize> =
+        landed.iter().enumerate().filter(|(_, (_, rect))| timeline.contains_rect(*rect)).map(|(at, _)| at).collect();
+    let tile_at = |title: &str| {
+        let tile = tiles.iter().find(|(name, _)| name == title).map(|(_, rect)| *rect);
+        landed.iter().position(|(_, rect)| tile.is_some_and(|tile| tile.contains_rect(*rect)))
+    };
+    let names: Vec<&str> = landed.iter().map(|(n, _)| n.as_str()).collect();
+    let (Some(first), Some(last)) = (on_timeline.first(), on_timeline.last()) else {
+        return Err(format!("Tab reaches the timeline: {names:?}").into());
+    };
+    let income = tile_at(TILE).ok_or_else(|| format!("Tab reaches the income tile: {names:?}"))?;
+    let annuity = tile_at(ANNUITY_TILE).ok_or_else(|| format!("Tab reaches the annuity tile: {names:?}"))?;
+    assert!(on_timeline.len() > 1, "the timeline's own controls are reached: {names:?}");
+    assert!(last < &income && income < annuity, "the timeline, then the tiles in reading order: {names:?}");
+    // Nothing else is reached between them.
+    let between: Vec<&str> = (*first..=annuity)
+        .filter(|at| !on_timeline.contains(at) && *at != income && *at != annuity)
+        .filter_map(|at| names.get(at).copied())
+        .collect();
+    assert_eq!(between, Vec::<&str>::new(), "{names:?}");
+    Ok(())
+}
+
+/// Opens the removal question from the task's Remove button, named `remove`, by keyboard, and keeps the item: the
+/// question closes, and the focus is back on Remove (C9).
+fn keep_from_the_question(window: &mut Fixture, remove: &str) {
+    let reached = tab_to(window, remove);
+    assert!(focused_name(window).starts_with(remove), "Tab reaches {remove}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_some(), "{remove} asks first");
+    if !focused_name(window).starts_with("Keep it") {
+        let reached = tab_to(window, "Keep it");
+        assert!(focused_name(window).starts_with("Keep it"), "Tab reaches Keep it: {reached:?}");
+    }
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "Keep it closes the question");
+    assert!(focused_name(window).starts_with(remove), "the focus is back on Remove: {}", focused_name(window));
+}
+
+#[test]
+fn keeping_an_income_from_its_task_s_removal_question_gives_the_focus_back_to_remove() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let first = screen(&mut shell.borrow_mut().model).streams().first().map(|s| s.name.clone()).expect("an income");
+    choose_income(&mut window, &first);
+    keep_from_the_question(&mut window, "Remove the income…");
+    assert!(window.by_label("Save the changes").is_some(), "the task stays open");
+    assert!(
+        focused_name(&window).starts_with("Remove the income…"),
+        "the focus is back on Remove: {}",
+        focused_name(&window)
+    );
+    assert!(!shell.borrow().model.unsaved(), "nothing was removed");
+}
+
+#[test]
+fn keeping_a_purchase_from_its_task_s_removal_question_gives_the_focus_back_to_remove() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Income)?;
+    let model = window_purchases(&mut window, &shell, 1)?;
+    let name = model.annuities().first().map(|a| model.annuity_name(a)).ok_or("the purchase")?;
+    open_annuity_task(&mut window);
+    let radio = window.by_label(&name).ok_or("each purchase is offered by its pot")?;
+    window.click(&radio).idle(4);
+    keep_from_the_question(&mut window, "Remove the annuity purchase…");
+    assert!(window.by_label("Save the changes").is_some(), "the task stays open");
+    assert!(
+        focused_name(&window).starts_with("Remove the annuity purchase…"),
+        "the focus is back on Remove: {}",
+        focused_name(&window)
+    );
+    assert_eq!(screen(&mut shell.borrow_mut().model).annuities().len(), 1, "nothing was removed");
+    Ok(())
 }

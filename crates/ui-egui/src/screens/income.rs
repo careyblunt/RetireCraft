@@ -1,11 +1,12 @@
 //! The Income screen's view model (docs/07 §11.2 "Income", §11.7 C1): the scenario's income streams and annuity
-//! purchases, and a timeline of when each starts and stops, the household's entitlements' income among them. The entitlements themselves are entered at
-//! the foot of Assets and debts (#458, [`super::entitlements`]). Plain Rust: no egui. The view turns what the user does
-//! into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through the shell's one command path (C4, C5).
+//! purchases, and a timeline of when each starts and stops, the household's entitlements' income among them. The
+//! entitlements themselves are entered at the foot of Assets and debts (#458, [`super::entitlements`]). Plain Rust: no
+//! egui. The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through
+//! the shell's one command path (C4, C5).
 //!
-//! The screen is a hub (docs/ui-style-guide.md, #455): an income is added or changed in its task, which holds an
-//! [`IncomeTask`] draft, and an annuity purchase in its own, which holds an [`AnnuityTask`] draft (#456). Neither
-//! changes anything until it is confirmed, through the same commands the CLI and MCP use.
+//! The screen is a hub (docs/ui-style-guide.md, #455, #459), with nothing chosen on it: an income is added or changed
+//! in its task, which holds an [`IncomeTask`] draft, and an annuity purchase in its own, which holds an [`AnnuityTask`]
+//! draft (#456). Neither changes anything until it is confirmed, through the same commands the CLI and MCP use.
 //!
 //! People are changed on Households and their dates in a plan on Plans (#457); the screen names no country's benefit
 //! or allowance.
@@ -16,9 +17,9 @@ use super::common::{
 };
 use super::data::{
     AccountItem, AnnuityAmount, AnnuityItem, Boundary, EntitlementItem, Escalation, EventEdge, EventEndData,
-    EventsResult, Growth, IncomeCharacter, ListEvents, MilestoneData, MilestonesResult, OfScenario, PersonPolicyItem,
-    PersonRow, PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities, SpendingClass,
-    StreamDirection, StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
+    EventsResult, Growth, IncomeCharacter, ListEvents, MilestoneData, MilestonesResult, OfScenario, PersonRow,
+    PutStream, RemovalPreview, Remove, RemoveStream, Role, ScenarioItem, SetAnnuities, SpendingClass, StreamDirection,
+    StreamItem, StreamKind, TimelineItem, TimelineResult, Who, args,
 };
 use super::income_run::{PurchaseRow, PurchasesRun};
 use crate::format::{label_text, money, month_text, rate as rate_text};
@@ -295,8 +296,6 @@ pub enum IncomeIntent {
     ConfirmAnnuity,
     /// Close the annuity task, dropping its draft.
     CloseAnnuityTask,
-    /// A setting of the stream shown was committed: the whole stream as it is to be.
-    UpdateStream(StreamItem),
     /// Ask to remove an item: its preview first.
     AskRemove(Item),
     /// Remove it, as the preview said.
@@ -652,11 +651,6 @@ impl IncomeModel {
     /// The current scenario's annuity purchases.
     pub fn annuities(&self) -> &[AnnuityItem] {
         self.scenario().map_or(&[], |s| s.annuities.as_slice())
-    }
-
-    /// Person `id`'s retirement and life expectancy in the current scenario.
-    pub fn person_policy(&self, id: &str) -> Option<PersonPolicyItem> {
-        self.scenario()?.people.get(id).copied()
     }
 
     /// The household's accounts.
@@ -1070,17 +1064,6 @@ impl IncomeModel {
             IncomeIntent::CloseAnnuityTask => {
                 self.annuity = None;
                 self.problem = None;
-            }
-            IncomeIntent::UpdateStream(stream) => {
-                if !self.streams().contains(&&stream) {
-                    let done = trf("Changed the income {name}.", &[("name", &stream.name)]);
-                    let (household, scenario) = (self.household(), self.scenario_id());
-                    let request = args(&PutStream { household: &household, scenario: &scenario, stream: &stream });
-                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_STREAM, request, &done);
-                    if self.took(outcome) {
-                        self.say_if_backwards(shell, &stream.id);
-                    }
-                }
             }
             IncomeIntent::AskRemove(item) => self.ask_remove(&item),
             IncomeIntent::ConfirmRemove => self.confirm_remove(shell),

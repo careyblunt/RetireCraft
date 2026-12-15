@@ -1,9 +1,10 @@
 //! The Income screen's view (docs/07 §11.2, §11.7 C1, C7, C9): it reads the [`IncomeModel`] and turns what the user
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! The screen is a hub (docs/ui-style-guide.md §2, #455): the timeline, then the task tiles. "Add or change an income"
-//! and "Add or change an annuity purchase" (#456) each open their task screen in the hub's place ([`TaskFrame`]); the
-//! people and the entitlements keep their sections under the tiles until their own issues move them (#457, #458).
+//! The screen is a hub (docs/ui-style-guide.md §2, #455, #459): the timeline, then the grid of its two task tiles, and
+//! nothing else. "Add or change an income" and "Add or change an annuity purchase" (#456) each open their task screen
+//! in the hub's place ([`TaskFrame`]). People are changed on Households and Plans (#457), entitlements on Assets and
+//! debts (#458).
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
@@ -123,7 +124,7 @@ fn removal_title(task: Task) -> &'static str {
 /// The control the focus goes back to when a question or a task closes (C9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Back {
-    /// The remove button of the item shown, or, when that item is gone, the tile of its task.
+    /// The remove button of the item chosen, or, when that item is gone, the tile of its task.
     Remove(Task),
     /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
     Tile(Task),
@@ -625,7 +626,7 @@ pub(super) fn form_buttons<I: Clone>(ui: &mut Ui, add: &str, intents: &mut Vec<I
     });
 }
 
-/// The remove button of an item shown, labelled `label`, which asks first: its id, and whether it was pressed. The
+/// The remove button of an item chosen, labelled `label`, which asks first: its id, and whether it was pressed. The
 /// Entitlements section shares it.
 pub(super) fn ask_remove_button(ui: &mut Ui, label: &str) -> (Id, bool) {
     let remove = flat::icon_button(label.to_owned(), flat::REMOVE)
@@ -693,6 +694,7 @@ impl IncomeScreen {
         // it, or to its task's tile when the item it was on is gone (C9). A measuring run leaves it for the real run,
         // which makes the request (#212).
         let back = pass::take(&ctx, &mut self.focus_back).and_then(|back| match back {
+            // craft-ui's prompt already gives the focus back to Remove; this request makes the C9 contract explicit.
             Back::Remove(task) => drawn.remove_button.or(drawn.tile_of(task)),
             Back::Tile(task) => drawn.tile_of(task),
         });
@@ -788,8 +790,8 @@ impl IncomeScreen {
 
     /// The hub's task tiles (docs/ui-style-guide.md §3), offered while the household has a scenario to hold what they
     /// add; without one the timeline says why. "Add or change an income", then "Add or change an annuity purchase",
-    /// offered while there is a pension to buy one from or a purchase to change. `annuity_attention` is what needs
-    /// attention among the purchases, from the projection.
+    /// which says what it needs first while there is no pension to buy from and no purchase. `annuity_attention` is
+    /// what needs attention among the purchases, from the projection.
     fn tiles(&self, ui: &mut Ui, out: &mut Drawn, annuity_attention: Option<&str>) {
         if self.model.scenario().is_none() {
             return;
