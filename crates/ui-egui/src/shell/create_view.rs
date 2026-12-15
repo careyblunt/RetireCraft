@@ -578,7 +578,7 @@ fn life_help(form: &CreateForm, i: usize) -> String {
     let typed = form.draft().people.get(i).and_then(|p| p.life_expectancy);
     match (form.life_default(i), typed) {
         (None, None) => tr("Type the date of birth on the People step to see the default, or type an age.").to_owned(),
-        (Some(None), _) => tr("There is no default for this age: type the age the plan assumes.").to_owned(),
+        (Some(None), _) => tr("No published figure gives a default here: type the age the plan assumes.").to_owned(),
         (Some(Some(_)), None) => tr("Worked out from published figures; see Assumptions for how.").to_owned(),
         (Some(Some(d)), Some(_)) => {
             trf("Your own figure. The default is {age}; empty the field to use it.", &[("age", &d.age.to_string())])
@@ -603,7 +603,7 @@ fn explained(ui: &mut Ui, form: &CreateForm) {
                 ],
             ),
             Some(None) => trf(
-                "Life expectancy for {person}: the published figures give no default for this age.",
+                "Life expectancy for {person}: no published figure gives a default, so type the age the plan assumes.",
                 &[("person", &person)],
             ),
             None => trf(

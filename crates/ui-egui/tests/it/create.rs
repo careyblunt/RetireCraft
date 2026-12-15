@@ -532,6 +532,37 @@ fn the_plan_step_shows_the_people_and_says_what_explains_an_assumption_only_in_i
     Ok(())
 }
 
+#[test]
+fn where_no_published_figure_gives_a_life_expectancy_the_step_does_not_blame_the_age() -> Got<()> {
+    // #452 review: the US pack publishes no life expectancy figures, so a person with a date of birth has no default
+    // for any age, and the note and the fold say the figure is missing, not that the age has none.
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    apply_all(
+        &shell,
+        vec![
+            CreateIntent::SetPack("us".to_owned()),
+            CreateIntent::SetRegion(Some("fl".to_owned())),
+            CreateIntent::SetPersonName(0, "Alex".to_owned()),
+            CreateIntent::SetBirth(0, Birth { year: 1970, month: 2, day: 1 }),
+            CreateIntent::Show(Step::Plan),
+        ],
+    )?;
+    window.idle(30);
+    assert_eq!(shell.borrow().create.form().and_then(|f| f.life_default(0)), Some(None), "a year, no default");
+    let field = window.by_label("Life expectancy, Alex").ok_or("the life expectancy field")?;
+    let note = window.tree().description_of(field.node).unwrap_or_default().to_owned();
+    press(&mut window, "Assumptions");
+    window.idle(30);
+    let fold = text_starting(&window, "Life expectancy for Alex:").ok_or("the fold's life expectancy text")?;
+    for said in [&note, &fold] {
+        assert!(said.contains("No published figure") || said.contains("no published figure"), "{said}");
+        assert!(!said.contains("age:") && !said.contains("this age"), "the age is not the reason: {said}");
+    }
+    Ok(())
+}
+
 /// Applies `intents` to the open form.
 fn apply_all(shell: &Rc<RefCell<Shell>>, intents: Vec<CreateIntent>) -> Got<()> {
     let mut shell = shell.borrow_mut();
