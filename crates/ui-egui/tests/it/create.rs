@@ -433,20 +433,25 @@ fn text_starting(window: &Fixture, start: &str) -> Option<String> {
 }
 
 #[test]
-fn the_plan_step_folds_its_assumptions_under_a_line_that_names_the_cited_figures_and_what_is_not_entered() -> Got<()> {
-    // #429 rows 21 to 25, #432: the twelve figures fold away under "Advanced: assumptions", closed to begin with.
+fn the_plan_step_folds_its_assumptions_with_a_line_that_names_the_cited_figures_and_what_is_not_entered() -> Got<()> {
+    // #429 rows 21 to 25, #432, #451: the twelve figures and the line that names them fold away under "Assumptions",
+    // closed to begin with.
     let (_dir, mut window, shell) = filled_on(Step::Plan)?;
     // Long enough for a fold that opens to show what it holds.
     window.idle(30);
-    let fold = "Advanced: assumptions";
+    let fold = "Assumptions";
     assert!(has_control(&window, fold), "the fold is a control");
     assert!(!has_control(&window, "Inflation"), "closed, it hides the figures");
+    assert_eq!(text_starting(&window, "The plan assumes"), None, "and the line that names them");
+    // The keyboard reaches the fold and opens it on the line.
+    press(&mut window, fold);
+    window.idle(30);
     let session = Session::without_store();
     let pack = call(&session, describe::DESCRIBE_PACK, json!({ "pack": "uk" }))?;
     let source = |at: &str| pack.pointer(at).and_then(Value::as_str).map(str::to_owned).ok_or("a cited source");
     let inflation = source("/defaults/inflation/source/id")?;
     let moderate = source("/defaults/returns/moderate/source/id")?;
-    let line = text_starting(&window, "The plan assumes").ok_or("the line above the fold")?;
+    let line = text_starting(&window, "The plan assumes").ok_or("the line in the fold")?;
     assert!(line.contains(&format!("[{inflation}]")) && line.contains(&format!("[{moderate}]")), "{line}");
     assert!(line.contains("inflation") && line.contains("the moderate return"), "it names the figures: {line}");
     assert!(
@@ -455,6 +460,9 @@ fn the_plan_step_folds_its_assumptions_under_a_line_that_names_the_cited_figures
     );
     assert_eq!(line.matches("not entered").count(), 1, "said once: {line}");
     assert!(!line.contains("Your own figures"), "none is the user's own yet: {line}");
+    press(&mut window, fold);
+    window.idle(30);
+    assert!(!has_control(&window, "Inflation"), "closed again by the keyboard");
 
     // A figure of the user's own: the line says so, and the fold opens on its own, so nothing set is hidden.
     {
@@ -464,11 +472,163 @@ fn the_plan_step_folds_its_assumptions_under_a_line_that_names_the_cited_figures
         form.apply(model.session(), CreateIntent::SetFigure(Assumption::Correlation, Some(0.5)));
     }
     window.idle(30);
-    let line = text_starting(&window, "The plan assumes").ok_or("the line above the fold")?;
+    assert!(has_control(&window, "Correlation between allocations"), "the fold opened itself");
+    let line = text_starting(&window, "The plan assumes").ok_or("the line in the fold")?;
     assert!(line.contains("Your own figures: the correlation"), "{line}");
     assert!(!line.contains("the correlation)"), "no longer among those not entered: {line}");
-    assert!(has_control(&window, "Correlation between allocations"), "the fold opened itself");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
+/// Whether any text the window shows contains `part`.
+fn shows_text(window: &Fixture, part: &str) -> bool {
+    window.texts().iter().any(|t| t.text.contains(part))
+}
+
+#[test]
+fn the_plan_step_shows_the_people_and_says_what_explains_an_assumption_only_in_its_fold() -> Got<()> {
+    // #451: outside the fold, the plan's name and each person's retirement and life expectancy; the life expectancy's
+    // working, with its source, and a couple's survivor share are in the fold, and the field's note points there.
+    let (_dir, mut window, shell) = filled_on(Step::Plan)?;
+    window.idle(30);
+    let session = Session::without_store();
+    let pack = call(&session, describe::DESCRIBE_PACK, json!({ "pack": "uk", "birth_years": [1970, 1972] }))?;
+    let life = pack.pointer("/life_expectancy/0/default/source/id").and_then(Value::as_str).ok_or("a life source")?;
+    let survivor = pack
+        .pointer("/defaults/survivor_expense_factor/source/id")
+        .and_then(Value::as_str)
+        .ok_or("a survivor source")?;
+    for person in ["Alex", "Sam"] {
+        assert!(has_control(&window, &format!("Retirement month, {person}")), "{person}'s retirement is on the step");
+        let label = format!("Life expectancy, {person}");
+        let field = window.by_label(&label).ok_or("the life expectancy field")?;
+        let note = window.tree().description_of(field.node).unwrap_or_default().to_owned();
+        assert!(note.contains("see Assumptions"), "{person}'s note points into the fold: {note}");
+        assert!(!note.contains(life), "and leaves the source to it: {note}");
+    }
+    let moved =
+        ["worked out by the app", "Spending after the first death", "The plan assumes", "No month is suggested"];
+    for text in moved {
+        assert!(!shows_text(&window, text), "closed, the fold hides {text}");
+    }
+    // The note names the fold; the fold, opened by the keyboard, says each person's working once, with its source, and
+    // the survivor share, each where a screen reader reads it.
+    press(&mut window, "Assumptions");
+    window.idle(30);
+    for (i, person) in ["Alex", "Sam"].into_iter().enumerate() {
+        let start = format!("Life expectancy for {person}:");
+        let said: Vec<String> =
+            window.texts().iter().map(|t| t.text.clone()).filter(|t| t.starts_with(&start)).collect();
+        assert_eq!(said.len(), 1, "{person}'s working is said once: {said:?}");
+        let age = shell.borrow().create.form().and_then(|f| f.life_expectancy(i)).ok_or("an age")?;
+        assert!(said[0].contains(&format!("[{life}]")) && said[0].contains(&age.to_string()), "{}", said[0]);
+        assert!(has_control(&window, &start), "{person}'s working is in the tree");
+    }
+    let share = text_starting(&window, "Spending after the first death").ok_or("the survivor share in the fold")?;
+    assert!(share.contains(&format!("[{survivor}]")), "{share}");
+    assert!(has_control(&window, "Spending after the first death"), "in the tree");
+    assert!(shows_text(&window, "The plan assumes"), "and the line that names the figures");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn where_no_published_figure_gives_a_life_expectancy_the_step_does_not_blame_the_age() -> Got<()> {
+    // #452 review: the US pack publishes no life expectancy figures, so a person with a date of birth has no default
+    // for any age, and the note and the fold say the figure is missing, not that the age has none.
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    apply_all(
+        &shell,
+        vec![
+            CreateIntent::SetPack("us".to_owned()),
+            CreateIntent::SetRegion(Some("fl".to_owned())),
+            CreateIntent::SetPersonName(0, "Alex".to_owned()),
+            CreateIntent::SetBirth(0, Birth { year: 1970, month: 2, day: 1 }),
+            CreateIntent::Show(Step::Plan),
+        ],
+    )?;
+    window.idle(30);
+    assert_eq!(shell.borrow().create.form().and_then(|f| f.life_default(0)), Some(None), "a year, no default");
+    let field = window.by_label("Life expectancy, Alex").ok_or("the life expectancy field")?;
+    let note = window.tree().description_of(field.node).unwrap_or_default().to_owned();
+    press(&mut window, "Assumptions");
+    window.idle(30);
+    let fold = text_starting(&window, "Life expectancy for Alex:").ok_or("the fold's life expectancy text")?;
+    for said in [&note, &fold] {
+        assert!(said.contains("No published figure") || said.contains("no published figure"), "{said}");
+        assert!(!said.contains("age:") && !said.contains("this age"), "the age is not the reason: {said}");
+    }
+    Ok(())
+}
+
+/// Applies `intents` to the open form.
+fn apply_all(shell: &Rc<RefCell<Shell>>, intents: Vec<CreateIntent>) -> Got<()> {
+    let mut shell = shell.borrow_mut();
+    let Shell { model, create, .. } = &mut *shell;
+    let form = create.form_mut().ok_or("the form is open")?;
+    for intent in intents {
+        form.apply(model.session(), intent);
+    }
+    Ok(())
+}
+
+/// Each of the twelve figures set to a value of the user's own.
+fn every_figure() -> Vec<CreateIntent> {
+    Assumption::all()
+        .filter(|a| *a != Assumption::SurvivorExpenseFactor)
+        .map(|a| CreateIntent::SetFigure(a, Some(if a == Assumption::Correlation { 0.5 } else { 0.03 })))
+        .collect()
+}
+
+#[test]
+fn a_line_outside_the_fold_says_exactly_when_an_assumption_not_entered_keeps_the_plan_from_running() -> Got<()> {
+    // #451, rule 15: a blocker is never hidden in the fold. Only a plan that can't be projected at all says so outside
+    // it; what a figure not entered keeps from running otherwise is said in the fold.
+    let blocker = "Some assumptions aren't entered yet";
+    let whole = "so the plan can't be projected";
+    // A UK couple as a new plan starts: published inflation, moderate return and survivor share, so it projects.
+    let (_dir, mut window, shell) = filled_on(Step::Plan)?;
+    window.idle(30);
+    assert!(!has_control(&window, "Inflation"), "the fold is closed");
+    assert_eq!(text_starting(&window, blocker), None, "a new UK plan projects: no line");
+    // Every figure entered: nothing blocks, so no line.
+    apply_all(&shell, every_figure())?;
+    window.idle(30);
+    assert_eq!(text_starting(&window, blocker), None, "nothing blocks");
+    // Inflation emptied: no projection can run.
+    apply_all(&shell, vec![CreateIntent::SetFigure(Assumption::Inflation, None)])?;
+    window.idle(30);
+    let line = text_starting(&window, blocker).ok_or("the blocker line")?;
+    assert!(line.contains(whole), "{line}");
+
+    // A US couple: the pack publishes no survivor share (#431), so even with every figure entered nothing runs.
+    let (_dir, model) = empty_folder()?;
+    let (mut window, shell) = window_of(model);
+    press(&mut window, "Create a household");
+    apply_all(
+        &shell,
+        vec![
+            CreateIntent::SetPack("us".to_owned()),
+            CreateIntent::SetName("Test household".to_owned()),
+            CreateIntent::SetRegion(Some("fl".to_owned())),
+            CreateIntent::SetPersonName(0, "Alex".to_owned()),
+            CreateIntent::SetBirth(0, Birth { year: 1970, month: 2, day: 1 }),
+            CreateIntent::AddPerson,
+            CreateIntent::SetPersonName(1, "Sam".to_owned()),
+            CreateIntent::SetBirth(1, Birth { year: 1972, month: 6, day: 15 }),
+            CreateIntent::Show(Step::Plan),
+        ],
+    )?;
+    window.idle(30);
+    assert!(!has_control(&window, "Inflation"), "the fold is closed");
+    let line = text_starting(&window, blocker).ok_or("the blocker line outside the closed fold")?;
+    assert!(line.contains(whole) && line.contains("see Assumptions"), "a US couple's plan can't run: {line}");
+    apply_all(&shell, every_figure())?;
+    window.idle(30);
+    let line = text_starting(&window, blocker).ok_or("the blocker line with every figure entered")?;
+    assert!(line.contains(whole), "the survivor share still keeps it from running: {line}");
     Ok(())
 }
 
