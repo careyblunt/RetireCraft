@@ -7,7 +7,8 @@
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
-    AnnuityItem, Birth, Boundary, EventEdge, Growth, IncomeCharacter, PersonRow, StreamKind, TimelineItem, Who,
+    AnnuityAmount, AnnuityItem, Birth, Boundary, EventEdge, Growth, IncomeCharacter, PersonRow, StreamKind,
+    TimelineItem, Who,
 };
 use super::events_view::Anchors;
 use super::fields::{
@@ -256,6 +257,8 @@ struct Drawn {
     annuity_tile: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     frame: Option<FrameDrawn>,
+    /// The annuity task's link to Assets and debts was pressed, to add a pension there.
+    to_pensions: bool,
 }
 
 impl Drawn {
@@ -711,6 +714,10 @@ impl IncomeScreen {
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A button elsewhere asked for the form: the task opens on a new income, as its tile opens it (#392).
+        // The link to add a pension: Assets and debts opens with a new account's form, as a user goes there to add one.
+        if pass::real(&ctx) && drawn.to_pensions {
+            shell.ask_form(AddForm::Account);
+        }
         if pass::real(&ctx) && shell.take_form(AddForm::Income) {
             drawn.intents.push(IncomeIntent::OpenIncomeTask);
         }
@@ -886,28 +893,30 @@ impl IncomeScreen {
                 status,
             },
         )];
+        // The annuity tile is always offered: with no pension and no purchase it says what it needs, and its task
+        // says where to add a pension (#466 review).
         let purchases = self.model.annuities().len();
-        if purchases > 0 || !self.model.pension_accounts().is_empty() {
-            let status = match (annuity_attention, purchases) {
-                (Some(why), _) => TileStatus::Attention(why.to_owned()),
-                (None, 0) => TileStatus::Nothing,
-                (None, n) => TileStatus::Count(trn(
-                    u64::try_from(n).unwrap_or(u64::MAX),
-                    "{n} annuity purchase",
-                    "{n} annuity purchases",
-                )),
-            };
-            tiles.push((
-                Task::Annuity,
-                TaskTile {
-                    icon: ANNUITY_ICON,
-                    title: tr("Add or change an annuity purchase").to_owned(),
-                    description: tr("Buys an income with part of a pension pot, or changes or removes a purchase.")
-                        .to_owned(),
-                    status,
-                },
-            ));
-        }
+        let no_pension = self.model.pension_accounts().is_empty();
+        let status = match (annuity_attention, purchases) {
+            (Some(why), _) => TileStatus::Attention(why.to_owned()),
+            (None, 0) if no_pension => TileStatus::Needs(tr("Needs a pension pot first").to_owned()),
+            (None, 0) => TileStatus::Nothing,
+            (None, n) => TileStatus::Count(trn(
+                u64::try_from(n).unwrap_or(u64::MAX),
+                "{n} annuity purchase",
+                "{n} annuity purchases",
+            )),
+        };
+        tiles.push((
+            Task::Annuity,
+            TaskTile {
+                icon: ANNUITY_ICON,
+                title: tr("Add or change an annuity purchase").to_owned(),
+                description: tr("Buys an income with part of a pension pot, or changes or removes a purchase.")
+                    .to_owned(),
+                status,
+            },
+        ));
         let shown_tiles: Vec<TaskTile> = tiles.iter().map(|(_, tile)| tile.clone()).collect();
         let shown = tile_grid(ui, TILES, &shown_tiles, None);
         for (at, (task, _)) in tiles.iter().enumerate() {
@@ -1007,15 +1016,30 @@ impl IncomeScreen {
         let IncomeScreen { model, buffers, held, frame, focus_choice, purchase, .. } = self;
         let model: &IncomeModel = model;
         let purchase = purchase.as_ref();
-        let stored = task.which.and_then(|index| model.annuities().get(index).cloned());
+        // The purchase as it was chosen: the task closes once its place holds another (#466 review).
+        let stored = task.stored().cloned();
         let mut intents = Vec::new();
         let mut remove = None;
+        let mut to_pensions = false;
         let drawn = frame.show(ui, &words, |ui| {
             let whole = match &task.problem {
                 Some((AnnuityField::Whole, why)) => Some(why.as_str()),
                 _ => None,
             };
             task_notices(ui, model, whole);
+            // With no pension, nothing can be bought yet: the task says so, and where to add one (rule 15).
+            if model.pension_accounts().is_empty() {
+                Notice::new(
+                    Tone::Warn,
+                    tr("The household has no pension pot to buy an annuity from. Add one on Assets and debts first.")
+                        .to_owned(),
+                )
+                .show(ui);
+                let link = flat::icon_button(tr("Add a pension on Assets and debts"), flat::ADD)
+                    .description(tr("Opens Assets and debts with a new account's form."))
+                    .show(ui);
+                to_pensions = link.clicks > 0;
+            }
             if let Some(which) = which_annuity(ui, model, task, *focus_choice) {
                 intents.push(IncomeIntent::ChooseAnnuity(which));
             }
@@ -1032,7 +1056,8 @@ impl IncomeScreen {
             let title =
                 stored.as_ref().map_or_else(|| tr("New annuity purchase").to_owned(), |a| model.annuity_name(a));
             let prefix = annuity_prefix(task);
-            if let Some(next) = annuity_fields(ui, &mut cx, model, (&prefix, &title), &task.draft, &currency) {
+            let fields = AnnuityFields { prefix: &prefix, title: &title, stored: stored.as_ref(), currency: &currency };
+            if let Some(next) = annuity_fields(ui, &mut cx, model, &fields, &task.draft) {
                 intents.push(IncomeIntent::EditAnnuity(next));
             }
             // What the purchase chosen is, and what the projection says it did.
@@ -1043,6 +1068,7 @@ impl IncomeScreen {
         });
         out.intents.extend(intents);
         out.remove_button = remove;
+        out.to_pensions = to_pensions;
         out.first = drawn.first;
         out.frame = Some(drawn);
     }
@@ -1469,7 +1495,6 @@ fn task_notices(ui: &mut Ui, model: &IncomeModel, whole: Option<&str>) {
 /// from, with how much it uses and when, or a new one. One Tab stop. The purchase chosen, when the choice changed.
 fn which_annuity(ui: &mut Ui, model: &IncomeModel, task: &AnnuityTask, focus: bool) -> Option<Option<usize>> {
     let label = trf("Which annuity purchase in {scenario}", &[("scenario", &model.scenario_name())]);
-    let names = Names::with_people(model.names());
     let mut which = task.which;
     let take = |radio: Radio<Option<usize>>, chosen: bool| {
         if focus && chosen { radio.request_focus(FocusRequest::Take) } else { radio }
@@ -1478,14 +1503,10 @@ fn which_annuity(ui: &mut Ui, model: &IncomeModel, task: &AnnuityTask, focus: bo
         RadioGroup::new(label.clone(), Bind::bound(&mut which)).show(ui, |ui, _| {
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                 for (index, annuity) in model.annuities().iter().enumerate() {
-                    let detail = trf(
-                        "{amount}, bought at {when}",
-                        &[
-                            ("amount", &model.annuity_amount_text(annuity.amount)),
-                            ("when", &boundary_words(&annuity.when, &names)),
-                        ],
-                    );
-                    let radio = Radio::new(Some(index)).label(model.annuity_name(annuity)).detail(detail);
+                    // The name says the pot and when, with its place among any of the same name, so no two radios
+                    // share a name (#466 review); the detail says what it uses.
+                    let detail = model.annuity_amount_text(annuity.amount);
+                    let radio = Radio::new(Some(index)).label(model.purchase_name(index)).detail(detail);
                     take(radio, task.which == Some(index)).show(ui);
                 }
                 take(Radio::new(None::<usize>).label(tr("A new one")), task.which.is_none()).show(ui);
@@ -1494,6 +1515,16 @@ fn which_annuity(ui: &mut Ui, model: &IncomeModel, task: &AnnuityTask, focus: bo
     });
     let picked = shown.inner.and_then(|group| group.output.events.committed().copied())?;
     (picked != task.which).then_some(picked)
+}
+
+/// What the annuity task's fields are drawn with besides the draft: the key prefix, the group's title, the purchase as
+/// it was chosen (`None` for a new one) and the household's currency.
+#[derive(Clone, Copy)]
+struct AnnuityFields<'a> {
+    prefix: &'a str,
+    title: &'a str,
+    stored: Option<&'a AnnuityItem>,
+    currency: &'a str,
 }
 
 /// The owner choices of an annuity purchase: each person, and `current` when it is not among them.
@@ -1510,15 +1541,15 @@ fn annuity_owner_entries(model: &IncomeModel, current: Option<&str>) -> Vec<Entr
 /// An annuity purchase's fields, as its task holds them, under a group named `title`: whose pot it is, the pot, when it
 /// is bought, how much of the pot it uses, its rate, how its income rises, who it continues to after the owner's death
 /// and the share, and its guaranteed period; then, folded, whether any tax-free share is taken first (#429 row 42).
-/// Each is keyed under `prefix`. The new draft when a field committed.
+/// Each is keyed under `fields.prefix`. The new draft when a field committed.
 fn annuity_fields(
     ui: &mut Ui,
     cx: &mut Ctx<'_>,
     model: &IncomeModel,
-    (prefix, title): (&str, &str),
+    fields: &AnnuityFields<'_>,
     draft: &AnnuityDraft,
-    currency: &str,
 ) -> Option<AnnuityDraft> {
+    let AnnuityFields { prefix, title, stored, currency } = *fields;
     let owners = annuity_owner_entries(model, draft.owner.as_deref());
     let pensions = pension_entries(model, draft.owner.as_deref(), draft.from.as_deref());
     let heirs = heir_entries(model, draft.owner.as_deref(), draft.survivor.as_deref());
@@ -1548,7 +1579,12 @@ fn annuity_fields(
         }
         if let Some(share) = choice(ui, tr("Uses"), draft.share, &share_entries()) {
             next.share = share;
-            next.amount = None;
+            // Switched back to what the purchase chosen uses, its value comes back; otherwise it is typed afresh.
+            next.amount = match stored.map(|a| a.amount) {
+                Some(AnnuityAmount::Share(v)) if share => Some(v),
+                Some(AnnuityAmount::Fixed(v)) if !share => Some(v),
+                _ => None,
+            };
         }
         let amount_key = field_key(prefix, if draft.share { 2 } else { 3 });
         let input = if draft.share {

@@ -207,8 +207,12 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
         ),
         View::Accounts => (&["No accounts yet.", "No entitlements yet."], &["Add an account", "Add an entitlement"]),
         View::HomeAndDebts => (&["No property yet.", "No debts yet."], &["Add a property", "Add a debt"]),
-        // An income is added in its task: the tile's status says there is none (#455).
-        View::Income => (&["Nothing yet"], &["Add or change an income"]),
+        // An income and an annuity purchase are added in their tasks: the income tile says there is none, and the
+        // annuity tile what it needs first (#455, #456).
+        View::Income => (
+            &["Nothing yet", "Needs a pension pot first"],
+            &["Add or change an income", "Add or change an annuity purchase"],
+        ),
         View::Events => (&["No events yet."], &["Add a shared event"]),
         View::Timeline => (&["No events yet."], &["Add an event"]),
         // Two scenarios, so they are compared: the comparison says what they still need in place of its key results.
@@ -406,4 +410,28 @@ fn a_new_household_with_inflation_not_entered_says_what_the_plan_needs_not_that_
             "{view:?} says no run was refused: {said:?}"
         );
     }
+}
+
+#[test]
+fn with_no_pension_the_annuity_task_says_so_saves_nothing_and_links_to_assets_and_debts() {
+    let (_dir, mut window, shell) = shown(View::Income).expect("the empty household in a data folder");
+    let tile = window.by_label(tr("Add or change an annuity purchase"));
+    assert!(tile.is_some(), "the annuity tile is offered: {:?}", names(&window));
+    if let Some(tile) = tile {
+        window.click(&tile).idle(6);
+    }
+    let generation = shell.borrow().model.generation();
+    let confirm = window.by_label(tr("Add the annuity purchase"));
+    assert!(confirm.is_some(), "the task opens: {:?}", names(&window));
+    if let Some(confirm) = confirm {
+        window.click(&confirm).idle(4);
+    }
+    assert_eq!(shell.borrow().model.generation(), generation, "confirm saves nothing");
+    let link = window.by_label(tr("Add a pension on Assets and debts"));
+    assert!(link.is_some(), "the task links to where a pension is added: {:?}", names(&window));
+    if let Some(link) = link {
+        window.click(&link).idle(6);
+    }
+    assert_eq!(shell.borrow().model.view(), View::Accounts, "the link opens Assets and debts");
+    assert!(window.by_label(tr("Add the account")).is_some(), "with a new account's form: {:?}", names(&window));
 }
