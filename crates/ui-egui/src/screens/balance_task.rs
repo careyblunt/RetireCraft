@@ -226,16 +226,18 @@ impl AccountsModel {
         };
         let Some(household) = self.reading().map(|r| r.household.id.clone()) else { return };
         let cost_basis = task.entry.cost_basis.filter(|_| account.role() == Role::Taxable);
-        let words = [
-            ("amount", money(self.currency(), balance, Style::Full)),
-            ("month", month_text(as_of)),
-            ("account", named_apart(self.accounts(), &account.id)),
-        ];
-        let words: Vec<(&str, &str)> = words.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let (amount, month) = (money(self.currency(), balance, Style::Full), month_text(as_of));
+        let name = named_apart(self.accounts(), &account.id);
         let done = if account.observations.iter().any(|o| o.as_of == as_of) {
-            trf("Replaced the balance for {month} on {account} with {amount}.", &words)
+            trf(
+                "Replaced the balance for {month} on {account} with {amount}.",
+                &[("month", &month), ("account", &name), ("amount", &amount)],
+            )
         } else {
-            trf("Recorded a balance of {amount} for {month} on {account}.", &words)
+            trf(
+                "Recorded a balance of {amount} for {month} on {account}.",
+                &[("amount", &amount), ("month", &month), ("account", &name)],
+            )
         };
         let request = RecordBalance { household: &household, account: &account.id, as_of, balance, cost_basis };
         let outcome = commit(shell, self.reading(), RECORD_BALANCE, args(&request), &done);

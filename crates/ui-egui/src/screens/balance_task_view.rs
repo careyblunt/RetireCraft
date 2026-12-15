@@ -58,7 +58,7 @@ pub(super) struct BalanceDrawn {
 /// The key prefix the task's fields keep what is typed under: one per start of its fields, so an account chosen anew
 /// never shows what was typed for the one before.
 fn prefix(task: &BalanceTask) -> String {
-    format!("$balance/{}", task.serial())
+    format!("${}", task.serial())
 }
 
 /// The task open, by the key prefix of its fields.

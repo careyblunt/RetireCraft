@@ -31,6 +31,8 @@ const NOT_TEXT: &[&str] = &[
     // The icons of the Create form's step panels (crates/ui-egui/src/shell/create_view.rs).
     "star",
     "sun",
+    // The icon of the Accounts hub's "Record a balance" tile (crates/ui-egui/src/screens/balance_task_view.rs).
+    "chart_line",
     // The names of craft-ui's icons that the flat buttons show (crates/ui-egui/src/flat.rs).
     "save",
     "undo",
