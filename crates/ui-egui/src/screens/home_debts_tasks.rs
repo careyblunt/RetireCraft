@@ -299,9 +299,11 @@ impl HomeDebtsModel {
             self.refuse_property_task(PropertyField::Whole, why.to_owned());
             return;
         }
-        let Some((household, people)) = self.reading.as_ref().map(|r| {
-            (r.household.id.clone(), r.household.people.iter().map(|p| p.id.clone()).collect::<Vec<_>>())
-        }) else {
+        let Some((household, people)) = self
+            .reading
+            .as_ref()
+            .map(|r| (r.household.id.clone(), r.household.people.iter().map(|p| p.id.clone()).collect::<Vec<_>>()))
+        else {
             return;
         };
         let draft = task.draft;

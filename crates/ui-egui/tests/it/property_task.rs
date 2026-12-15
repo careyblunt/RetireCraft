@@ -216,7 +216,7 @@ fn owner_shares_that_do_not_add_up_are_refused_beside_the_owners_and_nothing_is_
     let mut screen = HomeDebtsScreen::default();
     screen.model = model;
     let drawn = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    assert!(shown(&drawn).iter().any(|t| *t == why), "beside the owners: {:?}", shown(&drawn));
+    assert!(shown(&drawn).contains(&why), "beside the owners: {:?}", shown(&drawn));
 
     // In the window, a share above all of it is refused beside the share field, and the owners stay as they were.
     let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
