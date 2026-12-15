@@ -1,0 +1,1 @@
+- CI runs Windows only when started by hand while its runner fails before our code starts (#448).
