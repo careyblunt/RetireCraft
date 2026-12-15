@@ -2,23 +2,23 @@
 //! does into [`IncomeIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
 //!
 //! The screen is a hub (docs/ui-style-guide.md §2, #455): the timeline, then the task tiles. "Add or change an income"
-//! opens its task screen in the hub's place ([`TaskFrame`]); the people, the entitlements and the annuity purchases keep
-//! their sections under the tiles until their own issues move them (#456–#458).
+//! and "Add or change an annuity purchase" (#456) each open their task screen in the hub's place ([`TaskFrame`]); the
+//! people and the entitlements keep their sections under the tiles until their own issues move them (#457, #458).
 
 use super::common::{Names, boundary_words, warning_context, warning_text};
 use super::data::{
-    AnnuityAmount, AnnuityItem, Birth, Boundary, Escalation, EventEdge, Growth, IncomeCharacter, PersonRow, StreamKind,
+    AnnuityAmount, AnnuityItem, Birth, Boundary, EventEdge, Growth, IncomeCharacter, PersonRow, StreamKind,
     TimelineItem, Who,
 };
 use super::events_view::Anchors;
 use super::fields::{
-    Buffers, ChartNotes, Folded, Number, NumberInput, Questions, choice, choice_at, day_field, field_key, form,
-    month_field, number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question,
-    required_text_field, text_field, text_field_at, timeline_chart,
+    Buffers, ChartNotes, Folded, Number, NumberInput, Questions, choice, day_field, field_key, form, month_field,
+    number_field, pack_form, pack_form_with, questions_fold, reading_notices, removal_question, required_text_field,
+    text_field, text_field_at, timeline_chart,
 };
 use super::income::{
-    AnnuityDraft, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item, NewItem, PersonDraft, PurchaseOutcome,
-    StreamDraft, TaskField, character_words,
+    AnnuityDraft, AnnuityField, AnnuityTask, EscalationKind, IncomeIntent, IncomeModel, IncomeTask, Item, NewItem,
+    PersonDraft, PurchaseOutcome, StreamDraft, TaskField, character_words,
 };
 use super::needs::AddForm;
 use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, TaskWords, TileStatus, tile_grid};
@@ -68,9 +68,9 @@ pub struct IncomeScreen {
     warning_context: crate::sentences::Context,
     /// The frame of the task screen open, if one is: its heading's focus and its question before a discard.
     frame: TaskFrame,
-    /// The item chosen in the task's first question while something was typed for the one before: it waits for the
-    /// discard question's answer.
-    switching: Option<Option<String>>,
+    /// The item chosen in the task's first question while something was typed for the one before, as the intent that
+    /// chooses it: it waits for the discard question's answer.
+    switching: Option<IncomeIntent>,
     /// The choice made in the task's first question takes the focus back: the discard was refused when another was
     /// chosen.
     focus_choice: bool,
@@ -79,8 +79,20 @@ pub struct IncomeScreen {
 /// The icon of the "Add or change an income" tile: the rail's Income icon.
 const INCOME_ICON: IconId = IconId::new("layers");
 
+/// The icon of the "Add or change an annuity purchase" tile: income bought once, then paid again and again.
+const ANNUITY_ICON: IconId = IconId::new("refresh");
+
 /// The key of the Income hub's tile grid.
 const TILES: &str = "retirecraft.income.tiles";
+
+/// The hub's tasks, each with its tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Task {
+    /// "Add or change an income".
+    Income,
+    /// "Add or change an annuity purchase".
+    Annuity,
+}
 
 /// The key prefix the task's fields keep what is typed under: the income's id, or the new item mark for a new one, so
 /// the fields of two incomes never share what is typed.
@@ -88,6 +100,15 @@ fn task_prefix(task: &IncomeTask) -> String {
     match &task.which {
         Some(id) => format!("~{id}"),
         None => field_key(NEW, 2),
+    }
+}
+
+/// The key prefix the annuity task's fields keep what is typed under: the purchase's place in the list, or the new item
+/// mark for a new one.
+fn annuity_prefix(task: &AnnuityTask) -> String {
+    match task.which {
+        Some(index) => format!("^{index}"),
+        None => field_key(NEW, 3),
     }
 }
 
@@ -129,7 +150,7 @@ enum Back {
     /// The first field of the add form that has just opened.
     Form,
     /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
-    Tile,
+    Tile(Task),
 }
 
 /// A choice made that waits for its value. The Spending screen's expense fields share it.
@@ -139,10 +160,6 @@ pub(super) enum Held {
     Boundary(Pick),
     /// A rise switched to a fixed yearly rate, waiting for the rate.
     FixedRate,
-    /// An annuity's amount switched between a share and a fixed amount, waiting for it: `true` for a share.
-    Amount(bool),
-    /// An annuity's income set to continue to a person after the owner's death, waiting for the share.
-    Survivor(String),
 }
 
 /// What a date in a plan is, as its field offers it.
@@ -227,7 +244,6 @@ impl Rise {
 struct Drawn {
     intents: Vec<IncomeIntent>,
     add_person: Option<Id>,
-    add_annuity: Option<Id>,
     remove_button: Option<Id>,
     /// The list button of the person shown.
     person_shown: Option<Id>,
@@ -237,8 +253,12 @@ struct Drawn {
     first: Option<Id>,
     /// The button of the "Add or change an income" tile.
     tile: Option<Id>,
+    /// The button of the "Add or change an annuity purchase" tile.
+    annuity_tile: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     frame: Option<FrameDrawn>,
+    /// The annuity task's link to Assets and debts was pressed, to add a pension there.
+    to_pensions: bool,
 }
 
 impl Drawn {
@@ -246,9 +266,17 @@ impl Drawn {
     fn add_button(&self, collection: Adding) -> Option<Id> {
         match collection {
             Adding::Person => self.add_person,
-            // An income is added in its task, which its tile opens.
+            // An income and an annuity purchase are added in their tasks, which their tiles open.
             Adding::Stream => self.tile,
-            Adding::Annuity => self.add_annuity,
+            Adding::Annuity => self.annuity_tile,
+        }
+    }
+
+    /// The button of `task`'s tile, as this pass drew it.
+    fn tile_of(&self, task: Task) -> Option<Id> {
+        match task {
+            Task::Income => self.tile,
+            Task::Annuity => self.annuity_tile,
         }
     }
 }
@@ -474,48 +502,6 @@ pub(super) fn growth_field(ui: &mut Ui, cx: &mut Ctx<'_>, key: &str, current: &G
     out
 }
 
-/// How an annuity's income rises, labelled "Income rises": level, with prices or by a fixed yearly rate. A switch to a
-/// fixed rate is held until the rate is typed. The new escalation when one is complete.
-fn escalation_field(ui: &mut Ui, cx: &mut Ctx<'_>, key: &str, current: Escalation) -> Option<Escalation> {
-    let set = EscalationKind::of(current);
-    let shown = if cx.held.get(key) == Some(&Held::FixedRate) { EscalationKind::Fixed } else { set };
-    let mut out = None;
-    if let Some(picked) = choice(ui, tr("Income rises"), shown, &escalation_entries())
-        && picked != shown
-    {
-        cx.held.remove(key);
-        match picked {
-            EscalationKind::Level => out = Some(Escalation::Level),
-            EscalationKind::Inflation => out = Some(Escalation::Inflation),
-            EscalationKind::Fixed if set != EscalationKind::Fixed => {
-                cx.held.insert(key.to_owned(), Held::FixedRate);
-            }
-            EscalationKind::Fixed => {}
-        }
-    }
-    let rate_now = match current {
-        Escalation::Fixed(rate) if cx.held.get(key) != Some(&Held::FixedRate) => Some(Some(rate)),
-        _ if cx.held.get(key) == Some(&Held::FixedRate) => Some(None),
-        _ => None,
-    };
-    if let Some(now) = rate_now {
-        if now.is_none() {
-            Text::new(tr("Type the yearly rate: how the income rises changes once it is typed."))
-                .shade(Shade::Muted)
-                .show(ui);
-        }
-        let rate_key = field_key(key, 3);
-        let input = NumberInput::new(tr("Yearly rise of the income"), &rate_key, now, Number::Percent)
-            .range(Some(-1.0), Some(1.0))
-            .required();
-        if let Some(Some(rate)) = number_field(ui, cx.buffers, input) {
-            cx.held.remove(key);
-            out = Some(Escalation::Fixed(rate));
-        }
-    }
-    out
-}
-
 fn escalation_entries() -> Vec<Entry<EscalationKind>> {
     vec![
         Entry::new(EscalationKind::Level, tr("Level")),
@@ -562,8 +548,7 @@ fn stream_survivor_field(
 
 /// Who an annuity's income can continue to after its owner's death: no one, or another person of the household; and
 /// `current` when it is not among them.
-fn heir_entries(model: &IncomeModel, from: Option<&str>, current: Option<&str>) -> Vec<Entry<Option<String>>> {
-    let owner = from.and_then(|id| model.accounts().iter().find(|a| a.id == id)).map(|a| a.owner.as_str());
+fn heir_entries(model: &IncomeModel, owner: Option<&str>, current: Option<&str>) -> Vec<Entry<Option<String>>> {
     let mut entries = vec![Entry::new(None, tr("No one"))];
     for person in model.people().iter().filter(|p| Some(p.id.as_str()) != owner) {
         entries.push(Entry::new(Some(person.id.clone()), person.name.clone()));
@@ -574,53 +559,6 @@ fn heir_entries(model: &IncomeModel, from: Option<&str>, current: Option<&str>) 
         entries.push(Entry::new(Some(id.to_owned()), model.person_name(id)));
     }
     entries
-}
-
-/// Who an annuity's income continues to after the owner's death, and the share, labelled "Continues after the owner's
-/// death to" and "Share that continues". A switch from no one to a person is held until the share is typed. `Some`
-/// with the new survivor when one is complete.
-fn annuity_survivor_field(
-    ui: &mut Ui,
-    cx: &mut Ctx<'_>,
-    key: &str,
-    current: Option<&(String, f64)>,
-    heirs: &[Entry<Option<String>>],
-) -> Option<Option<(String, f64)>> {
-    let set = current.map(|(who, _)| who.clone());
-    let held_person = |held: &BTreeMap<String, Held>| match held.get(key) {
-        Some(Held::Survivor(who)) => Some(who.clone()),
-        _ => None,
-    };
-    let shown = held_person(cx.held).or_else(|| set.clone());
-    let mut out = None;
-    if let Some(picked) = choice(ui, tr("Continues after the owner's death to"), shown.clone(), heirs)
-        && picked != shown
-    {
-        cx.held.remove(key);
-        match (picked, current) {
-            (None, _) => out = Some(None),
-            (Some(who), Some((_, share))) => out = Some(Some((who, *share))),
-            (Some(who), None) => {
-                cx.held.insert(key.to_owned(), Held::Survivor(who));
-            }
-        }
-    }
-    let waiting = held_person(cx.held);
-    let Some(who) = waiting.clone().or(set) else { return out };
-    let now = if waiting.is_some() { None } else { current.map(|(_, share)| *share) };
-    if now.is_none() {
-        Text::new(tr("Type the share: who the income continues to changes once it is typed."))
-            .shade(Shade::Muted)
-            .show(ui);
-    }
-    let share_key = field_key(key, 1);
-    let input =
-        NumberInput::new(tr("Share that continues"), &share_key, now, Number::Percent).range(Some(0.0), Some(1.0));
-    if let Some(Some(share)) = number_field(ui, cx.buffers, input.required()) {
-        cx.held.remove(key);
-        out = Some(Some((who, share)));
-    }
-    out
 }
 
 /// Whether an annuity takes any tax-free share first, which is advanced (#429 row 42, #432): in a fold titled `title`
@@ -684,12 +622,13 @@ pub(super) fn owner_entries(people: &[PersonRow]) -> Vec<Entry<Option<String>>> 
     entries
 }
 
-/// The accounts an annuity can be bought from, and `current` when it is not among them.
-fn pension_entries(model: &IncomeModel, current: Option<&str>) -> Vec<Entry<Option<String>>> {
+/// The pensions of `owner` an annuity can be bought from, and `current` when it is not among them.
+fn pension_entries(model: &IncomeModel, owner: Option<&str>, current: Option<&str>) -> Vec<Entry<Option<String>>> {
+    let theirs: Vec<_> = model.pension_accounts().into_iter().filter(|a| Some(a.owner.as_str()) == owner).collect();
     let mut entries: Vec<Entry<Option<String>>> =
-        model.pension_accounts().iter().map(|a| Entry::new(Some(a.id.clone()), a.name.clone())).collect();
+        theirs.iter().map(|a| Entry::new(Some(a.id.clone()), a.name.clone())).collect();
     if let Some(id) = current
-        && !model.pension_accounts().iter().any(|a| a.id == id)
+        && !theirs.iter().any(|a| a.id == id)
     {
         entries.push(Entry::new(Some(id.to_owned()), model.account_name(id)));
     }
@@ -737,16 +676,16 @@ pub(super) fn ask_remove_button(ui: &mut Ui, label: &str) -> (Id, bool) {
 impl IncomeScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
-        let task_was = self.model.income_task().map(task_prefix);
+        let task_was = self.open_task();
         self.model.refresh(shell);
         // The plan or the household changed under an open task, which closed it: its tile takes the focus.
-        if let Some(was) = task_was
-            && self.model.income_task().is_none()
+        if let Some((task, was)) = task_was
+            && self.open_task().is_none()
         {
             self.buffers.forget(&was);
             self.held.retain(|key, _| !key.starts_with(&was));
             self.switching = None;
-            self.focus_back = Some(Back::Tile);
+            self.focus_back = Some(Back::Tile(task));
         }
         self.buffers.sync(self.model.revision());
         if self.seen != self.model.revision() {
@@ -764,15 +703,21 @@ impl IncomeScreen {
         let run = shell.purchases_run();
         self.purchase = self
             .model
-            .selected_annuity()
-            .map(|(index, _)| (self.model.purchase_outcome(index, run), run.is_some_and(|r| r.working())));
+            .annuity_task()
+            .and_then(|task| task.which)
+            .map(|index| (self.model.purchase_outcome(index, run), run.is_some_and(|r| r.working())));
+        let annuity_attention = self.model.annuity_attention(run);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
-            self.page(ui, &mut out);
+            self.page(ui, &mut out, annuity_attention.as_deref());
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A button elsewhere asked for the form: the task opens on a new income, as its tile opens it (#392).
+        // The link to add a pension: Assets and debts opens with a new account's form, as a user goes there to add one.
+        if pass::real(&ctx) && drawn.to_pensions {
+            shell.ask_form(AddForm::Account);
+        }
         if pass::real(&ctx) && shell.take_form(AddForm::Income) {
             drawn.intents.push(IncomeIntent::OpenIncomeTask);
         }
@@ -795,7 +740,7 @@ impl IncomeScreen {
                 _ => None,
             }),
             Back::Form => drawn.first_field,
-            Back::Tile => drawn.tile,
+            Back::Tile(task) => drawn.tile_of(task),
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -804,15 +749,16 @@ impl IncomeScreen {
         for intent in &drawn.intents {
             match intent {
                 IncomeIntent::OpenAddPerson => self.adding = Some(Adding::Person),
-                IncomeIntent::OpenAddAnnuity => self.adding = Some(Adding::Annuity),
                 IncomeIntent::Select(_) => self.held.clear(),
                 _ => {}
             }
-            opens_form |= matches!(intent, IncomeIntent::OpenAddPerson | IncomeIntent::OpenAddAnnuity);
+            opens_form |= matches!(intent, IncomeIntent::OpenAddPerson);
         }
-        let task_before = self.model.income_task().map(task_prefix);
-        let opens_task = drawn.intents.iter().any(|i| matches!(i, IncomeIntent::OpenIncomeTask));
-        let confirms_task = drawn.intents.iter().any(|i| matches!(i, IncomeIntent::ConfirmIncome));
+        let task_before = self.open_task();
+        let opens_task =
+            drawn.intents.iter().any(|i| matches!(i, IncomeIntent::OpenIncomeTask | IncomeIntent::OpenAnnuityTask));
+        let confirms_task =
+            drawn.intents.iter().any(|i| matches!(i, IncomeIntent::ConfirmIncome | IncomeIntent::ConfirmAnnuity));
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, IncomeIntent::CancelRemove | IncomeIntent::ConfirmRemove));
         let removed_from = self.model.removal().map(|r| Adding::of_removal(r.op));
@@ -820,10 +766,11 @@ impl IncomeScreen {
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
+        let task_closed = task_before.is_some() && self.open_task().is_none();
         self.after_task(task_before, opens_task, confirms_task);
-        // A removal answered from the task goes back to its remove button, or, once the income is gone and its task
-        // with it, to the tile.
-        if closes_dialog {
+        // A removal answered goes back to its remove button. One that closed its task, the item gone, leaves the focus
+        // to the task's tile, as `after_task` set it: the hub may show another item's remove button.
+        if closes_dialog && !task_closed {
             self.focus_back = Some(Back::Remove(removed_from.unwrap_or(Adding::Person)));
         }
         if opens_form && self.model.new_item().is_some() {
@@ -848,7 +795,22 @@ impl IncomeScreen {
         self.first
     }
 
-    fn page(&mut self, ui: &mut Ui, out: &mut Drawn) {
+    /// The task open, and the key prefix its fields keep what is typed under.
+    fn open_task(&self) -> Option<(Task, String)> {
+        match (self.model.income_task(), self.model.annuity_task()) {
+            (Some(task), _) => Some((Task::Income, task_prefix(task))),
+            (None, Some(task)) => Some((Task::Annuity, annuity_prefix(task))),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether the task open has something typed.
+    fn task_changed(&self) -> bool {
+        self.model.income_task().is_some_and(IncomeTask::changed)
+            || self.model.annuity_task().is_some_and(AnnuityTask::changed)
+    }
+
+    fn page(&mut self, ui: &mut Ui, out: &mut Drawn, annuity_attention: Option<&str>) {
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return;
@@ -860,6 +822,11 @@ impl IncomeScreen {
             self.removal_question(ui, out);
             return;
         }
+        if let Some(task) = self.model.annuity_task().cloned() {
+            self.annuity_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         reading_notices(ui, reading);
         if let Some(problem) = self.model.problem() {
             Notice::new(Tone::Warn, problem.to_owned()).show(ui);
@@ -868,17 +835,15 @@ impl IncomeScreen {
             crate::sentences::notice(warning).show(ui);
         }
         // The hub: the timeline, then the tiles (docs/ui-style-guide.md §2). The sections under the tiles stay until
-        // their own issues move them (#456–#458).
+        // their own issues move them (#457, #458).
         out.first = self.timeline(ui);
-        self.tiles(ui, out);
+        self.tiles(ui, out, annuity_attention);
         self.people_list(ui, out);
-        self.annuity_list(ui, out);
         // An add form takes the place of the chosen item's details while it is open, so that no two fields on the
         // screen share a name (a new income's "Name" beside the shown one's).
         let adding = self.model.new_item().cloned();
         match adding {
             Some(NewItem::Person(draft)) => self.add_person(ui, &draft, out),
-            Some(NewItem::Annuity(draft)) => self.add_annuity(ui, &draft, out),
             None => {}
         }
         if self.model.new_item().is_some() {
@@ -889,8 +854,6 @@ impl IncomeScreen {
             }
         } else if let Some(person) = self.model.selected_person().cloned() {
             self.person_detail(ui, &person, out);
-        } else if let Some((index, annuity)) = self.model.selected_annuity().map(|(i, a)| (i, a.clone())) {
-            self.annuity_detail(ui, index, &annuity, out);
         }
         self.removal_question(ui, out);
     }
@@ -907,9 +870,11 @@ impl IncomeScreen {
         }
     }
 
-    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change an income", offered while the household has a
-    /// scenario to hold an income; without one the timeline says why.
-    fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
+    /// The hub's task tiles (docs/ui-style-guide.md §3), offered while the household has a scenario to hold what they
+    /// add; without one the timeline says why. "Add or change an income", then "Add or change an annuity purchase",
+    /// offered while there is a pension to buy one from or a purchase to change. `annuity_attention` is what needs
+    /// attention among the purchases, from the projection.
+    fn tiles(&self, ui: &mut Ui, out: &mut Drawn, annuity_attention: Option<&str>) {
         if self.model.scenario().is_none() {
             return;
         }
@@ -919,16 +884,53 @@ impl IncomeScreen {
             (None, 0) => TileStatus::Nothing,
             (None, n) => TileStatus::Count(trn(u64::try_from(n).unwrap_or(u64::MAX), "{n} income", "{n} incomes")),
         };
-        let tiles = [TaskTile {
-            icon: INCOME_ICON,
-            title: tr("Add or change an income").to_owned(),
-            description: tr("Adds an income to the plan, or changes or removes one.").to_owned(),
-            status,
-        }];
-        let shown = tile_grid(ui, TILES, &tiles, None);
-        out.tile = shown.buttons.first().copied().flatten();
-        if shown.pressed == Some(0) {
-            out.intents.push(IncomeIntent::OpenIncomeTask);
+        let mut tiles = vec![(
+            Task::Income,
+            TaskTile {
+                icon: INCOME_ICON,
+                title: tr("Add or change an income").to_owned(),
+                description: tr("Adds an income to the plan, or changes or removes one.").to_owned(),
+                status,
+            },
+        )];
+        // The annuity tile is always offered: with no pension and no purchase it says what it needs, and its task
+        // says where to add a pension (#466 review).
+        let purchases = self.model.annuities().len();
+        let no_pension = self.model.pension_accounts().is_empty();
+        let status = match (annuity_attention, purchases) {
+            (Some(why), _) => TileStatus::Attention(why.to_owned()),
+            (None, 0) if no_pension => TileStatus::Needs(tr("Needs a pension pot first").to_owned()),
+            (None, 0) => TileStatus::Nothing,
+            (None, n) => TileStatus::Count(trn(
+                u64::try_from(n).unwrap_or(u64::MAX),
+                "{n} annuity purchase",
+                "{n} annuity purchases",
+            )),
+        };
+        tiles.push((
+            Task::Annuity,
+            TaskTile {
+                icon: ANNUITY_ICON,
+                title: tr("Add or change an annuity purchase").to_owned(),
+                description: tr("Buys an income with part of a pension pot, or changes or removes a purchase.")
+                    .to_owned(),
+                status,
+            },
+        ));
+        let shown_tiles: Vec<TaskTile> = tiles.iter().map(|(_, tile)| tile.clone()).collect();
+        let shown = tile_grid(ui, TILES, &shown_tiles, None);
+        for (at, (task, _)) in tiles.iter().enumerate() {
+            let button = shown.buttons.get(at).copied().flatten();
+            match task {
+                Task::Income => out.tile = button,
+                Task::Annuity => out.annuity_tile = button,
+            }
+            if shown.pressed == Some(at) {
+                out.intents.push(match task {
+                    Task::Income => IncomeIntent::OpenIncomeTask,
+                    Task::Annuity => IncomeIntent::OpenAnnuityTask,
+                });
+            }
         }
     }
 
@@ -950,16 +952,11 @@ impl IncomeScreen {
         let mut intents = Vec::new();
         let mut remove = None;
         let drawn = frame.show(ui, &words, |ui| {
-            if let Some(reading) = model.reading() {
-                reading_notices(ui, reading);
-            }
-            // A refusal of the command, and a problem with the task as a whole; a problem with a field is said beside it.
-            if let Some(problem) = model.problem() {
-                Notice::new(Tone::Warn, problem.to_owned()).show(ui);
-            }
-            if let Some((TaskField::Whole, why)) = &task.problem {
-                Notice::new(Tone::Warn, why.clone()).show(ui);
-            }
+            let whole = match &task.problem {
+                Some((TaskField::Whole, why)) => Some(why.as_str()),
+                _ => None,
+            };
+            task_notices(ui, model, whole);
             if let Some(which) = which_income(ui, model, task, *focus_choice) {
                 intents.push(IncomeIntent::ChooseIncome(which));
             }
@@ -1001,36 +998,120 @@ impl IncomeScreen {
         out.frame = Some(drawn);
     }
 
+    /// The "Add or change an annuity purchase" task screen (#456): first which purchase, each of the current plan's
+    /// by the pot it is bought from and then a new one, with Remove for one chosen; then its fields, whose pot it is and
+    /// the pot among them; for one chosen, what its income is and what the projection says it did; then the confirm
+    /// button, named for what it does, and Cancel.
+    fn annuity_page(&mut self, ui: &mut Ui, task: &AnnuityTask, out: &mut Drawn) {
+        let words = TaskWords {
+            heading: tr("Income: add or change an annuity purchase").to_owned(),
+            back: trf("Back to {hub}", &[("hub", tr("Income"))]),
+            confirm: if task.which.is_some() { tr("Save the changes") } else { tr("Add the annuity purchase") }
+                .to_owned(),
+        };
+        let currency = self.model.currency().to_owned();
+        let names = self.model.names();
+        let people = self.model.people().to_vec();
+        let anchors = anchors_of(&self.model);
+        let IncomeScreen { model, buffers, held, frame, focus_choice, purchase, .. } = self;
+        let model: &IncomeModel = model;
+        let purchase = purchase.as_ref();
+        // The purchase as it was chosen: the task closes once its place holds another (#466 review).
+        let stored = task.stored().cloned();
+        let mut intents = Vec::new();
+        let mut remove = None;
+        let mut to_pensions = false;
+        let drawn = frame.show(ui, &words, |ui| {
+            let whole = match &task.problem {
+                Some((AnnuityField::Whole, why)) => Some(why.as_str()),
+                _ => None,
+            };
+            task_notices(ui, model, whole);
+            // With no pension, nothing can be bought yet: the task says so, and where to add one (rule 15).
+            if model.pension_accounts().is_empty() {
+                Notice::new(
+                    Tone::Warn,
+                    tr("The household has no pension pot to buy an annuity from. Add one on Assets and debts first.")
+                        .to_owned(),
+                )
+                .show(ui);
+                let link = flat::icon_button(tr("Add a pension on Assets and debts"), flat::ADD)
+                    .description(tr("Opens Assets and debts with a new account's form."))
+                    .show(ui);
+                to_pensions = link.clicks > 0;
+            }
+            if let Some(which) = which_annuity(ui, model, task, *focus_choice) {
+                intents.push(IncomeIntent::ChooseAnnuity(which));
+            }
+            if let Some(index) = task.which {
+                let button = flat::icon_button(tr("Remove the annuity purchase…"), flat::REMOVE)
+                    .description(tr("Shows what removing it would change, and asks before anything is removed."))
+                    .show(ui);
+                remove = Some(button.response.id);
+                if button.clicks > 0 {
+                    intents.push(IncomeIntent::AskRemove(Item::Annuity(index)));
+                }
+            }
+            let mut cx = Ctx { people: &people, names: &names, buffers, held, anchors: Some(&anchors) };
+            let title =
+                task.which.map_or_else(|| tr("New annuity purchase").to_owned(), |index| model.purchase_name(index));
+            let prefix = annuity_prefix(task);
+            let fields = AnnuityFields { prefix: &prefix, title: &title, stored: stored.as_ref(), currency: &currency };
+            if let Some(next) = annuity_fields(ui, &mut cx, model, &fields, &task.draft) {
+                intents.push(IncomeIntent::EditAnnuity(next));
+            }
+            // What the purchase chosen is, and what the projection says it did.
+            if let Some(annuity) = &stored {
+                annuity_summary(ui, model, annuity);
+                purchase_outcome(ui, model, purchase);
+            }
+        });
+        out.intents.extend(intents);
+        out.remove_button = remove;
+        out.to_pensions = to_pensions;
+        out.first = drawn.first;
+        out.frame = Some(drawn);
+    }
+
     /// Acts on what the task screen's frame was asked in the pass, and on Escape that no control took: a confirm runs
     /// the task's command, a leave closes it, asking first when something was typed (docs/ui-style-guide.md §4).
     fn settle_task(&mut self, ctx: &craft::egui::Context, rtl: bool, shell: &ShellModel, drawn: &mut Drawn) {
         let Some(frame_drawn) = drawn.frame.take() else { return };
-        let Some(task) = self.model.income_task() else { return };
+        let Some((task, _)) = self.open_task() else { return };
         // A draft edited in this pass counts, as well as the task's: Cancel pressed straight after typing commits the
         // field in the same pass.
+        let income = self.model.income_task();
+        let annuity = self.model.annuity_task();
         let edited = drawn.intents.iter().rev().find_map(|intent| match intent {
-            IncomeIntent::EditIncome(draft) => Some(task.differs(draft)),
+            IncomeIntent::EditIncome(draft) => income.map(|t| t.differs(draft)),
+            IncomeIntent::EditAnnuity(draft) => annuity.map(|t| t.differs(draft)),
             _ => None,
         });
-        let typed = edited.unwrap_or_else(|| task.changed());
+        let typed = edited.unwrap_or_else(|| self.task_changed());
         // Another item chosen while something is typed for this one asks first (docs/ui-style-guide.md §4).
-        let chosen = drawn.intents.iter().position(|i| matches!(i, IncomeIntent::ChooseIncome(_)));
-        if typed
-            && let Some(at) = chosen
-            && let IncomeIntent::ChooseIncome(which) = drawn.intents.remove(at)
-        {
-            self.switching = Some(which);
+        let chosen = drawn
+            .intents
+            .iter()
+            .position(|i| matches!(i, IncomeIntent::ChooseIncome(_) | IncomeIntent::ChooseAnnuity(_)));
+        if typed && let Some(at) = chosen {
+            self.switching = Some(drawn.intents.remove(at));
             self.frame.ask_switch(ctx);
         }
         // Escape belongs to a question open over the task, or to the warnings panel while it is open.
         let others = self.model.removal().is_some() || shell.panel();
         let escaped = !others && self.frame.escape(ctx, rtl);
         match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
-            Some(TaskEnd::Confirm) => drawn.intents.push(IncomeIntent::ConfirmIncome),
-            Some(TaskEnd::Leave) => drawn.intents.push(IncomeIntent::CloseIncomeTask),
+            Some(TaskEnd::Confirm) => drawn.intents.push(match task {
+                Task::Income => IncomeIntent::ConfirmIncome,
+                Task::Annuity => IncomeIntent::ConfirmAnnuity,
+            }),
+            Some(TaskEnd::Leave) => drawn.intents.push(match task {
+                Task::Income => IncomeIntent::CloseIncomeTask,
+                Task::Annuity => IncomeIntent::CloseAnnuityTask,
+            }),
             Some(TaskEnd::Switch) => {
-                if let Some(which) = self.switching.take() {
-                    drawn.intents.push(IncomeIntent::ChooseIncome(which));
+                if let Some(choose) = self.switching.take() {
+                    drawn.intents.push(choose);
                 }
             }
             // The choice is put back: it was never changed, and it takes the focus again.
@@ -1042,11 +1123,11 @@ impl IncomeScreen {
         }
     }
 
-    /// What opening, confirming or closing the task leaves for the view: an opened task's heading takes the focus and
-    /// its fields show its draft; a closed one gives the focus back to its tile; a refused confirm says each problem
-    /// beside its field.
-    fn after_task(&mut self, before: Option<String>, opened: bool, confirmed: bool) {
-        let now = self.model.income_task().cloned();
+    /// What opening, confirming or closing a task leaves for the view: an opened task's heading takes the focus and its
+    /// fields show its draft; a closed one gives the focus back to its tile; a refused confirm says each problem beside
+    /// its field.
+    fn after_task(&mut self, before: Option<(Task, String)>, opened: bool, confirmed: bool) {
+        let now = self.open_task();
         let forget = |screen: &mut IncomeScreen, prefix: &str| {
             screen.buffers.forget(prefix);
             screen.held.retain(|key, _| !key.starts_with(prefix));
@@ -1056,30 +1137,47 @@ impl IncomeScreen {
         }
         match (&before, &now) {
             // Closed: confirmed, removed or left. Its tile takes the focus back.
-            (Some(was), None) => {
+            (Some((task, was)), None) => {
                 forget(self, was);
-                self.focus_back = Some(Back::Tile);
+                self.focus_back = Some(Back::Tile(*task));
             }
             // Asked for again with something typed: the task is kept as it was, what was typed with it.
-            (Some(was), Some(task)) if opened && *was == task_prefix(task) && task.changed() => {}
-            // Opened, or another income chosen: the fields show the draft, not what was typed for the one before.
-            (was, Some(task)) if was.as_deref() != Some(task_prefix(task).as_str()) || opened => {
-                if let Some(was) = was {
+            (Some((_, was)), Some((_, prefix))) if opened && was == prefix && self.task_changed() => {}
+            // Opened, or another item chosen: the fields show the draft, not what was typed for the one before.
+            (was, Some((_, prefix))) if was.as_ref().map(|(_, w)| w) != Some(prefix) || opened => {
+                if let Some((_, was)) = was {
                     forget(self, was);
                 }
-                forget(self, &task_prefix(task));
+                forget(self, prefix);
             }
             _ => {}
         }
-        if confirmed
-            && let Some(task) = &now
+        if !confirmed {
+            return;
+        }
+        if let Some(task) = self.model.income_task().cloned()
             && let Some((field, why)) = &task.problem
         {
-            let prefix = task_prefix(task);
+            let prefix = task_prefix(&task);
             match field {
                 TaskField::Name => self.buffers.alert(&field_key(&prefix, 1), why.clone()),
                 TaskField::Amount => self.buffers.alert(&field_key(&prefix, 2), why.clone()),
                 TaskField::Whole => {}
+            }
+        }
+        if let Some(task) = self.model.annuity_task().cloned()
+            && let Some((field, why)) = &task.problem
+        {
+            let prefix = annuity_prefix(&task);
+            let key = match field {
+                AnnuityField::Amount => Some(field_key(&prefix, if task.draft.share { 2 } else { 3 })),
+                AnnuityField::Rate => Some(field_key(&prefix, 4)),
+                AnnuityField::Rise => Some(field_key(&prefix, 5)),
+                AnnuityField::Share => Some(field_key(&prefix, 6)),
+                AnnuityField::Whole => None,
+            };
+            if let Some(key) = key {
+                self.buffers.alert(&key, why.clone());
             }
         }
     }
@@ -1180,49 +1278,6 @@ impl IncomeScreen {
         }
     }
 
-    fn annuity_list(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        let model = &self.model;
-        if model.scenario().is_none() {
-            return;
-        }
-        let names = Names::with_people(model.names());
-        outline::heading(ui, trf("Annuity purchases in {scenario}", &[("scenario", &model.scenario_name())]));
-        if model.annuities().is_empty() {
-            Text::new(tr("No annuity purchases yet.")).shade(Shade::Muted).show(ui);
-        }
-        for (index, annuity) in model.annuities().iter().enumerate() {
-            let label = trf(
-                "{name}: {amount}, bought at {when}",
-                &[
-                    ("name", &model.annuity_name(annuity)),
-                    ("amount", &model.annuity_amount_text(annuity.amount)),
-                    ("when", &boundary_words(&annuity.when, &names)),
-                ],
-            );
-            let item = Item::Annuity(index);
-            let on = model.selected() == Some(&item);
-            if flat(ui, |ui| {
-                ToggleButton::new(label, Bind::given(on))
-                    .icon(flat::ROW_CLOSED)
-                    .on_icon(flat::ROW_OPEN)
-                    .description(tr("Shows this purchase: the pot it uses, its rate and how its income rises."))
-                    .show(ui)
-            })
-            .clicks
-                > 0
-            {
-                out.intents.push(IncomeIntent::Select(item));
-            }
-        }
-        if model.new_item().is_none() {
-            let add = flat::icon_button(tr("Add an annuity purchase"), flat::ADD).show(ui);
-            out.add_annuity = Some(add.response.id);
-            if add.clicks > 0 {
-                out.intents.push(IncomeIntent::OpenAddAnnuity);
-            }
-        }
-    }
-
     fn add_person(&mut self, ui: &mut Ui, draft: &PersonDraft, out: &mut Drawn) {
         let currency = self.model.currency().to_owned();
         let fields = self.model.person_fields().clone();
@@ -1271,99 +1326,6 @@ impl IncomeScreen {
                 intents.push(IncomeIntent::EditNew(NewItem::Person(next)));
             }
             form_buttons(ui, tr("Add the person"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
-            (intents, first)
-        });
-        out.intents.extend(intents);
-        out.first_field = first;
-    }
-
-    fn add_annuity(&mut self, ui: &mut Ui, draft: &AnnuityDraft, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let names = self.model.names();
-        let people = self.model.people().to_vec();
-        let pensions = pension_entries(&self.model, draft.from.as_deref());
-        let heirs = heir_entries(&self.model, draft.from.as_deref(), draft.survivor.as_deref());
-        let anchors = anchors_of(&self.model);
-        let mut cx = Ctx {
-            people: &people,
-            names: &names,
-            buffers: &mut self.buffers,
-            held: &mut self.held,
-            anchors: Some(&anchors),
-        };
-        let prefix = field_key(NEW, 3);
-        let (intents, first) = form(ui, 3, tr("New annuity purchase"), |ui| {
-            let mut intents = Vec::new();
-            let mut next = draft.clone();
-            let (from, first) = choice_at(ui, tr("Bought from"), draft.from.clone(), &pensions);
-            if let Some(from) = from {
-                next.from = from;
-            }
-            if let Some(when) = boundary_field(ui, &mut cx, tr("Bought"), &field_key(&prefix, 1), &draft.when) {
-                next.when = when;
-            }
-            if let Some(share) = choice(ui, tr("Uses"), draft.share, &share_entries()) {
-                next.share = share;
-                next.amount = None;
-            }
-            let amount_key = field_key(&prefix, if draft.share { 2 } else { 3 });
-            let input = if draft.share {
-                NumberInput::new(tr("Share of the pot"), &amount_key, draft.amount, Number::Percent)
-                    .range(Some(0.0), Some(1.0))
-            } else {
-                NumberInput::new(tr("Amount used"), &amount_key, draft.amount, Number::Money(&currency))
-                    .range(Some(0.0), None)
-            };
-            if let Some(amount) = number_field(ui, cx.buffers, input) {
-                next.amount = amount;
-            }
-            let rate_key = field_key(&prefix, 4);
-            let input = NumberInput::new(tr("Annuity rate"), &rate_key, draft.rate, Number::Percent)
-                .range(Some(0.0), Some(1.0))
-                .help(tr("The yearly income each unit of money used buys, from a quote."));
-            if let Some(rate) = number_field(ui, cx.buffers, input) {
-                next.rate = rate;
-            }
-            if let Some(kind) = choice(ui, tr("Income rises"), draft.escalation, &escalation_entries()) {
-                next.escalation = kind;
-            }
-            if draft.escalation == EscalationKind::Fixed {
-                let key = field_key(&prefix, 5);
-                let input =
-                    NumberInput::new(tr("Yearly rise of the income"), &key, draft.escalation_rate, Number::Percent)
-                        .range(Some(-1.0), Some(1.0));
-                if let Some(rate) = number_field(ui, cx.buffers, input) {
-                    next.escalation_rate = rate;
-                }
-            }
-            if let Some(survivor) =
-                choice(ui, tr("Continues after the owner's death to"), draft.survivor.clone(), &heirs)
-            {
-                next.survivor = survivor;
-            }
-            if draft.survivor.is_some() {
-                let key = field_key(&prefix, 6);
-                let input = NumberInput::new(tr("Share that continues"), &key, draft.survivor_share, Number::Percent)
-                    .range(Some(0.0), Some(1.0));
-                if let Some(share) = number_field(ui, cx.buffers, input) {
-                    next.survivor_share = share;
-                }
-            }
-            if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(&prefix, 7), draft.guarantee_years) {
-                next.guarantee_years = years;
-            }
-            if let Some(first) = tax_free_fold(
-                ui,
-                cx.buffers,
-                (&field_key(&prefix, 8), tr("Advanced: new annuity purchase")),
-                draft.tax_free_first,
-            ) {
-                next.tax_free_first = first;
-            }
-            if next != *draft {
-                intents.push(IncomeIntent::EditNew(NewItem::Annuity(next)));
-            }
-            form_buttons(ui, tr("Add the annuity purchase"), &mut intents, (IncomeIntent::Add, IncomeIntent::CloseAdd));
             (intents, first)
         });
         out.intents.extend(intents);
@@ -1451,172 +1413,230 @@ impl IncomeScreen {
                 .show(ui);
         }
     }
+}
 
-    fn annuity_detail(&mut self, ui: &mut Ui, index: usize, annuity: &AnnuityItem, out: &mut Drawn) {
-        let currency = self.model.currency().to_owned();
-        let names = self.model.names();
-        let people = self.model.people().to_vec();
-        let name = self.model.annuity_name(annuity);
-        let pensions = pension_entries(&self.model, Some(&annuity.from));
-        let heirs = heir_entries(&self.model, Some(&annuity.from), annuity.survivor.as_ref().map(|(w, _)| w.as_str()));
-        let prefix = format!("#{index}");
-        let anchors = anchors_of(&self.model);
-        let mut cx = Ctx {
-            people: &people,
-            names: &names,
-            buffers: &mut self.buffers,
-            held: &mut self.held,
-            anchors: Some(&anchors),
-        };
-        let changed = form(ui, 2, &name, |ui| {
-            let mut next = annuity.clone();
-            if let Some(Some(from)) = choice(ui, tr("Bought from"), Some(annuity.from.clone()), &pensions) {
-                next.from = from;
-            }
-            if let Some(when) = boundary_field(ui, &mut cx, tr("Bought"), &field_key(&prefix, 1), &annuity.when) {
-                next.when = when;
-            }
-            next.amount = annuity_amount(ui, &mut cx, &prefix, annuity.amount, &currency).unwrap_or(annuity.amount);
-            let rate_key = field_key(&prefix, 4);
-            let input = NumberInput::new(tr("Annuity rate"), &rate_key, Some(annuity.rate), Number::Percent)
-                .range(Some(0.0), Some(1.0))
-                .help(tr("The yearly income each unit of money used buys, from a quote."))
-                .required();
-            if let Some(Some(rate)) = number_field(ui, cx.buffers, input) {
-                next.rate = rate;
-            }
-            if let Some(escalation) = escalation_field(ui, &mut cx, &field_key(&prefix, 5), annuity.escalation) {
-                next.escalation = escalation;
-            }
-            let survivor_key = field_key(&prefix, 6);
-            if let Some(survivor) =
-                annuity_survivor_field(ui, &mut cx, &survivor_key, annuity.survivor.as_ref(), &heirs)
-            {
-                next.survivor = survivor;
-            }
-            if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(&prefix, 7), annuity.guarantee_years) {
-                next.guarantee_years = years;
-            }
-            if let Some(first) = tax_free_fold(
-                ui,
-                cx.buffers,
-                (&field_key(&prefix, 8), tr("Advanced: tax-free share")),
-                annuity.tax_free_first,
-            ) {
-                next.tax_free_first = first;
-            }
-            (next != *annuity).then_some(next)
-        });
-        if let Some(next) = changed {
-            out.intents.push(IncomeIntent::UpdateAnnuity(index, next));
+/// What a purchase's income is, in a sentence: how it rises, what continues after the owner's death, and any
+/// guaranteed period.
+fn annuity_summary(ui: &mut Ui, model: &IncomeModel, annuity: &AnnuityItem) {
+    let survivor = match &annuity.survivor {
+        Some((who, share)) => trf(
+            "{share} continues to {person} after the owner's death",
+            &[("share", &rate(*share)), ("person", &model.person_name(who))],
+        ),
+        None => tr("nothing continues after the owner's death").to_owned(),
+    };
+    let guarantee = match annuity.guarantee_years {
+        Some(years) => trn(u64::from(years), "paid for at least {n} year", "paid for at least {n} years"),
+        None => tr("no guaranteed period").to_owned(),
+    };
+    Text::new(trf(
+        "Its income is {escalation}; {survivor}; {guarantee}.",
+        &[
+            ("escalation", &IncomeModel::escalation_text(annuity.escalation)),
+            ("survivor", &survivor),
+            ("guarantee", &guarantee),
+        ],
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+}
+
+/// What the projection says the purchase chosen did (#203): the pot before, what it used, the pot after and the income
+/// it buys, in nominal money. While a newer run goes, the last result stays, muted, under "Updating…" (C3).
+fn purchase_outcome(ui: &mut Ui, model: &IncomeModel, purchase: Option<&(PurchaseOutcome, bool)>) {
+    outline::inner_heading(ui, tr("In the projection"));
+    let Some((outcome, updating)) = purchase else { return };
+    if *updating {
+        Text::new(tr("Updating…")).shade(Shade::Muted).show(ui);
+    }
+    match outcome {
+        PurchaseOutcome::Waiting => {
+            Text::new(tr("Working out what the purchase does…")).shade(Shade::Muted).show(ui);
         }
-        let survivor = match &annuity.survivor {
-            Some((who, share)) => trf(
-                "{share} continues to {person} after the owner's death",
-                &[("share", &rate(*share)), ("person", &self.model.person_name(who))],
-            ),
-            None => tr("nothing continues after the owner's death").to_owned(),
-        };
-        let guarantee = match annuity.guarantee_years {
-            Some(years) => trn(u64::from(years), "paid for at least {n} year", "paid for at least {n} years"),
-            None => tr("no guaranteed period").to_owned(),
-        };
-        Text::new(trf(
-            "Its income is {escalation}; {survivor}; {guarantee}.",
-            &[
-                ("escalation", &IncomeModel::escalation_text(annuity.escalation)),
-                ("survivor", &survivor),
-                ("guarantee", &guarantee),
-            ],
-        ))
-        .show(ui);
-        self.purchase_outcome(ui);
-        Self::remove_button(ui, tr("Remove the annuity purchase…"), Item::Annuity(index), out);
+        PurchaseOutcome::Failed(why) => {
+            Notice::new(Tone::Warn, why.clone()).show(ui);
+        }
+        PurchaseOutcome::NotMade => {
+            Notice::new(
+                Tone::Warn,
+                tr("The projection makes no purchase here. A refused purchase is named in the warnings; one whose amount comes to nothing is not.")
+                    .to_owned(),
+            )
+            .show(ui);
+        }
+        PurchaseOutcome::Made(row) => {
+            for line in model.purchase_lines(row) {
+                let text = Text::new(line);
+                if *updating {
+                    text.shade(Shade::Muted).show(ui)
+                } else {
+                    text.show(ui)
+                };
+            }
+        }
     }
 }
 
-impl IncomeScreen {
-    /// What the projection says the purchase shown did (#203): the pot before, what it used, the pot after and the
-    /// income it buys, in nominal money. While a newer run goes, the last result stays, muted, under "Updating…" (C3).
-    fn purchase_outcome(&self, ui: &mut Ui) {
-        outline::inner_heading(ui, tr("In the projection"));
-        let Some((outcome, updating)) = &self.purchase else { return };
-        if *updating {
-            Text::new(tr("Updating…")).shade(Shade::Muted).show(ui);
-        }
-        match outcome {
-            PurchaseOutcome::Waiting => {
-                Text::new(tr("Working out what the purchase does…")).shade(Shade::Muted).show(ui);
-            }
-            PurchaseOutcome::Failed(why) => {
-                Notice::new(Tone::Warn, why.clone()).show(ui);
-            }
-            PurchaseOutcome::NotMade => {
-                Notice::new(
-                    Tone::Warn,
-                    tr("The projection makes no purchase here. A refused purchase is named in the warnings; one whose amount comes to nothing is not.")
-                        .to_owned(),
-                )
-                .show(ui);
-            }
-            PurchaseOutcome::Made(row) => {
-                for line in self.model.purchase_lines(row) {
-                    let text = Text::new(line);
-                    if *updating {
-                        text.shade(Shade::Muted).show(ui)
-                    } else {
-                        text.show(ui)
-                    };
+/// The notices at the top of a task: what was read of the household, a refusal of the command, and `whole`, a problem
+/// with the task as a whole. A problem with a field is said beside it.
+fn task_notices(ui: &mut Ui, model: &IncomeModel, whole: Option<&str>) {
+    if let Some(reading) = model.reading() {
+        reading_notices(ui, reading);
+    }
+    if let Some(problem) = model.problem() {
+        Notice::new(Tone::Warn, problem.to_owned()).show(ui);
+    }
+    if let Some(why) = whole {
+        Notice::new(Tone::Warn, why.to_owned()).show(ui);
+    }
+}
+
+/// The annuity task's first question: which of the current plan's purchases it changes, each by the pot it is bought
+/// from, with how much it uses and when, or a new one. One Tab stop. The purchase chosen, when the choice changed.
+fn which_annuity(ui: &mut Ui, model: &IncomeModel, task: &AnnuityTask, focus: bool) -> Option<Option<usize>> {
+    let label = trf("Which annuity purchase in {scenario}", &[("scenario", &model.scenario_name())]);
+    let mut which = task.which;
+    let take = |radio: Radio<Option<usize>>, chosen: bool| {
+        if focus && chosen { radio.request_focus(FocusRequest::Take) } else { radio }
+    };
+    let shown = super::fields::labelled(&label, None, None).show(ui, |ui, _| {
+        RadioGroup::new(label.clone(), Bind::bound(&mut which)).show(ui, |ui, _| {
+            Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
+                for (index, annuity) in model.annuities().iter().enumerate() {
+                    // The name says the pot and when, with its place among any of the same name, so no two radios
+                    // share a name (#466 review); the detail says what it uses.
+                    let detail = model.annuity_amount_text(annuity.amount);
+                    let radio = Radio::new(Some(index)).label(model.purchase_name(index)).detail(detail);
+                    take(radio, task.which == Some(index)).show(ui);
                 }
-            }
-        }
-    }
+                take(Radio::new(None::<usize>).label(tr("A new one")), task.which.is_none()).show(ui);
+            });
+        })
+    });
+    let picked = shown.inner.and_then(|group| group.output.events.committed().copied())?;
+    (picked != task.which).then_some(picked)
 }
 
-/// How much of the pot an annuity uses, labelled "Uses": a share of it or a fixed amount, with its value. A switch
-/// between the two is held until the value is typed. The new amount when one is complete.
-fn annuity_amount(
+/// What the annuity task's fields are drawn with besides the draft: the key prefix, the group's title, the purchase as
+/// it was chosen (`None` for a new one) and the household's currency.
+#[derive(Clone, Copy)]
+struct AnnuityFields<'a> {
+    prefix: &'a str,
+    title: &'a str,
+    stored: Option<&'a AnnuityItem>,
+    currency: &'a str,
+}
+
+/// The owner choices of an annuity purchase: each person, and `current` when it is not among them.
+fn annuity_owner_entries(model: &IncomeModel, current: Option<&str>) -> Vec<Entry<Option<String>>> {
+    let mut entries: Vec<Entry<Option<String>>> =
+        model.people().iter().map(|p| Entry::new(Some(p.id.clone()), p.name.clone())).collect();
+    if !entries.iter().any(|e| e.value().is_some_and(|v| v.as_deref() == current)) {
+        let name = current.map_or_else(|| tr("No one chosen").to_owned(), |id| model.person_name(id));
+        entries.push(Entry::new(current.map(str::to_owned), name));
+    }
+    entries
+}
+
+/// An annuity purchase's fields, as its task holds them, under a group named `title`: whose pot it is, the pot, when it
+/// is bought, how much of the pot it uses, its rate, how its income rises, who it continues to after the owner's death
+/// and the share, and its guaranteed period; then, folded, whether any tax-free share is taken first (#429 row 42).
+/// Each is keyed under `fields.prefix`. The new draft when a field committed.
+fn annuity_fields(
     ui: &mut Ui,
     cx: &mut Ctx<'_>,
-    prefix: &str,
-    current: AnnuityAmount,
-    currency: &str,
-) -> Option<AnnuityAmount> {
-    let key = field_key(prefix, 2);
-    let set = matches!(current, AnnuityAmount::Share(_));
-    let shown = match cx.held.get(&key) {
-        Some(Held::Amount(share)) => *share,
-        _ => set,
-    };
-    if let Some(picked) = choice(ui, tr("Uses"), shown, &share_entries())
-        && picked != shown
-    {
-        cx.held.remove(&key);
-        if picked != set {
-            cx.held.insert(key.clone(), Held::Amount(picked));
+    model: &IncomeModel,
+    fields: &AnnuityFields<'_>,
+    draft: &AnnuityDraft,
+) -> Option<AnnuityDraft> {
+    let AnnuityFields { prefix, title, stored, currency } = *fields;
+    let owners = annuity_owner_entries(model, draft.owner.as_deref());
+    let pensions = pension_entries(model, draft.owner.as_deref(), draft.from.as_deref());
+    let heirs = heir_entries(model, draft.owner.as_deref(), draft.survivor.as_deref());
+    let next = form(ui, outline::SUBSECTION_LEVEL, title, |ui| {
+        let mut next = draft.clone();
+        if let Some(owner) = choice(ui, tr("Belongs to"), draft.owner.clone(), &owners) {
+            // The pots offered are the new owner's: the first of theirs is chosen. A purchase bought at the old owner's
+            // retirement is bought at the new owner's, and their income doesn't continue to themselves.
+            next.from =
+                model.pension_accounts().into_iter().find(|a| Some(&a.owner) == owner.as_ref()).map(|a| a.id.clone());
+            if let (Boundary::AtRetirement(was), Some(now)) = (&draft.when, &owner)
+                && Some(was) == draft.owner.as_ref()
+            {
+                next.when = Boundary::AtRetirement(now.clone());
+            }
+            if next.survivor.is_some() && next.survivor == owner {
+                next.survivor = None;
+                next.survivor_share = None;
+            }
+            next.owner = owner;
         }
-    }
-    let held = matches!(cx.held.get(&key), Some(Held::Amount(_)));
-    let share = match cx.held.get(&key) {
-        Some(Held::Amount(share)) => *share,
-        _ => set,
-    };
-    let now = match current {
-        AnnuityAmount::Share(v) | AnnuityAmount::Fixed(v) if !held => Some(v),
-        _ => None,
-    };
-    if held {
-        Text::new(tr("Type the value: what the purchase uses changes once it is typed.")).shade(Shade::Muted).show(ui);
-    }
-    let value_key = format!("{key}/{share}");
-    let input = if share {
-        NumberInput::new(tr("Share of the pot"), &value_key, now, Number::Percent).range(Some(0.0), Some(1.0))
-    } else {
-        NumberInput::new(tr("Amount used"), &value_key, now, Number::Money(currency)).range(Some(0.0), None)
-    };
-    let Some(Some(value)) = number_field(ui, cx.buffers, input.required()) else { return None };
-    cx.held.remove(&key);
-    Some(if share { AnnuityAmount::Share(value) } else { AnnuityAmount::Fixed(value) })
+        if let Some(from) = choice(ui, tr("Bought from"), next.from.clone(), &pensions) {
+            next.from = from;
+        }
+        if let Some(when) = boundary_field(ui, cx, tr("Bought"), &field_key(prefix, 1), &draft.when) {
+            next.when = when;
+        }
+        if let Some(share) = choice(ui, tr("Uses"), draft.share, &share_entries()) {
+            next.share = share;
+            // Switched back to what the purchase chosen uses, its value comes back; otherwise it is typed afresh.
+            next.amount = match stored.map(|a| a.amount) {
+                Some(AnnuityAmount::Share(v)) if share => Some(v),
+                Some(AnnuityAmount::Fixed(v)) if !share => Some(v),
+                _ => None,
+            };
+        }
+        let amount_key = field_key(prefix, if draft.share { 2 } else { 3 });
+        let input = if draft.share {
+            NumberInput::new(tr("Share of the pot"), &amount_key, draft.amount, Number::Percent)
+                .range(Some(0.0), Some(1.0))
+        } else {
+            NumberInput::new(tr("Amount used"), &amount_key, draft.amount, Number::Money(currency))
+                .range(Some(0.0), None)
+        };
+        if let Some(amount) = number_field(ui, cx.buffers, input) {
+            next.amount = amount;
+        }
+        let rate_key = field_key(prefix, 4);
+        let input = NumberInput::new(tr("Annuity rate"), &rate_key, draft.rate, Number::Percent)
+            .range(Some(0.0), Some(1.0))
+            .help(tr("The yearly income each unit of money used buys, from a quote."));
+        if let Some(rate) = number_field(ui, cx.buffers, input) {
+            next.rate = rate;
+        }
+        if let Some(kind) = choice(ui, tr("Income rises"), draft.escalation, &escalation_entries()) {
+            next.escalation = kind;
+        }
+        if draft.escalation == EscalationKind::Fixed {
+            let key = field_key(prefix, 5);
+            let input = NumberInput::new(tr("Yearly rise of the income"), &key, draft.escalation_rate, Number::Percent)
+                .range(Some(-1.0), Some(1.0));
+            if let Some(rate) = number_field(ui, cx.buffers, input) {
+                next.escalation_rate = rate;
+            }
+        }
+        if let Some(survivor) = choice(ui, tr("Continues after the owner's death to"), draft.survivor.clone(), &heirs) {
+            next.survivor = survivor;
+        }
+        if draft.survivor.is_some() {
+            let key = field_key(prefix, 6);
+            let input = NumberInput::new(tr("Share that continues"), &key, draft.survivor_share, Number::Percent)
+                .range(Some(0.0), Some(1.0));
+            if let Some(share) = number_field(ui, cx.buffers, input) {
+                next.survivor_share = share;
+            }
+        }
+        if let Some(years) = guarantee_field(ui, cx.buffers, &field_key(prefix, 7), draft.guarantee_years) {
+            next.guarantee_years = years;
+        }
+        if let Some(first) =
+            tax_free_fold(ui, cx.buffers, (&field_key(prefix, 8), tr("Advanced: tax-free share")), draft.tax_free_first)
+        {
+            next.tax_free_first = first;
+        }
+        Some(next)
+    });
+    next.filter(|next| next != draft)
 }
 
 /// The task's first question (docs/ui-style-guide.md §4): which of the current plan's incomes it changes, each by its
