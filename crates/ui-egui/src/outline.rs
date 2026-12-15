@@ -14,7 +14,7 @@
 //! A screen's forms say their level through [`crate::screens::fields::form`].
 
 use craft::egui::accesskit::Role;
-use craft::egui::{Rect, Response, Sense, Ui, WidgetInfo, vec2};
+use craft::egui::{Id, Rect, Response, Sense, Ui, WidgetInfo, vec2};
 use craft::theme::TypeRole;
 use craft::ui::contract::Show as _;
 use craft::ui::display::{Shade, Text};
@@ -115,6 +115,44 @@ pub fn screen_heading(ui: &mut Ui, text: &str, focus: &mut bool) -> Response {
     response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
     as_heading(ui, &response, SCREEN_LEVEL);
     response
+}
+
+/// A heading in heading type at outline `level` that takes the keyboard's focus, and is said, when `focus` is set: the
+/// heading of a step of the Create form, or of a task screen as it opens (docs/ui-style-guide.md §4). The flag is cleared
+/// once the focus is asked for, in the first real run.
+///
+/// craft-ui's `Text` takes no focus, and the framework drops a focus put on a component that has no stop (CL-27). So the
+/// heading is drawn as text whose own node is hidden, under a widget of the app's own, keyed `id`, over the same place
+/// that is the heading for a screen reader (its role, its name and its outline level), as [`screen_heading`] makes the
+/// screen's. The keyboard's focus can rest on that widget; it senses the focus only while it has it, so Tab goes on to
+/// the first control after it and Shift+Tab back, and it is never a Tab stop of its own.
+pub fn focus_heading(ui: &mut Ui, id: Id, text: &str, level: usize, focus: &mut bool) {
+    let shown = Text::new(text.to_owned()).role(TypeRole::Heading).show(ui);
+    let ctx = ui.ctx().clone();
+    // Only in the real run: the widget would be made twice in one pass.
+    if !crate::pass::real(&ctx) {
+        return;
+    }
+    // It senses the focus only while it has it or is to take it, so it is never a Tab stop of its own: the framework
+    // keeps the focus only on a widget that senses it.
+    let holds = *focus || ctx.memory(|m| m.has_focus(id));
+    let sense = if holds { Sense::focusable_noninteractive() } else { Sense::hover() };
+    let heading = ui.interact(shown.rect, id, sense);
+    // The nodes only where the text wrote one: with no accessibility client there are none, and the focus still moves.
+    if ctx.has_accesskit_node(shown.id) {
+        heading.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
+        ctx.accesskit_node_builder(shown.id, |node| node.set_hidden());
+        ctx.accesskit_node_builder(id, |node| {
+            node.set_role(Role::Heading);
+            // AccessKit's level is zero-based (CL-1).
+            node.set_level(level.saturating_sub(1));
+        });
+    }
+    // Taken in the first real pass, so the top is brought into view once and then left where the user scrolls.
+    if std::mem::take(focus) {
+        focus::request(&ctx, FocusTarget::Id(id));
+        crate::pass::announce(&ctx, || [text]);
+    }
 }
 
 fn shown(ui: &mut Ui, text: impl Into<Label>, role: TypeRole, level: usize) -> Response {

@@ -46,8 +46,10 @@ pub enum Form {
     Person,
     /// Income: a new entitlement.
     Entitlement,
-    /// Income: a new income.
+    /// Income: the "Add or change an income" task, on a new income (#455).
     Income,
+    /// Income: the "Add or change an income" task, with the first of the plan's incomes chosen (#455).
+    IncomeChange,
     /// Income: a new annuity purchase.
     Annuity,
     /// Spending: a new expense.
@@ -66,7 +68,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 14] = [
+    pub const ALL: [Form; 15] = [
         Form::Household,
         Form::Account,
         Form::Property,
@@ -74,6 +76,7 @@ impl Form {
         Form::Person,
         Form::Entitlement,
         Form::Income,
+        Form::IncomeChange,
         Form::Annuity,
         Form::Expense,
         Form::Move,
@@ -93,6 +96,7 @@ impl Form {
             Form::Person => "new-person",
             Form::Entitlement => "new-entitlement",
             Form::Income => "new-income",
+            Form::IncomeChange => "change-income",
             Form::Annuity => "new-annuity",
             Form::Expense => "new-expense",
             Form::Move => "new-move",
@@ -114,7 +118,7 @@ impl Form {
             Form::Household => View::Start,
             Form::Account => View::Accounts,
             Form::Property | Form::Debt => View::HomeAndDebts,
-            Form::Person | Form::Entitlement | Form::Income | Form::Annuity => View::Income,
+            Form::Person | Form::Entitlement | Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
             Form::Expense => View::Spending,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
@@ -131,7 +135,7 @@ impl Form {
             Form::Debt => tr("Add a debt"),
             Form::Person => tr("Add a person"),
             Form::Entitlement => tr("Add an entitlement"),
-            Form::Income => tr("Add an income"),
+            Form::Income | Form::IncomeChange => tr("Add or change an income"),
             Form::Annuity => tr("Add an annuity purchase"),
             Form::Expense => tr("Add an expense"),
             Form::Move => tr("Add a move"),
@@ -140,6 +144,12 @@ impl Form {
             Form::Event => tr("Add a shared event"),
             Form::Effect => tr("Add an effect"),
         }
+    }
+
+    /// Whether the form is a task whose first question, which item, is answered with its first existing item, as a user
+    /// chooses one (docs/ui-style-guide.md §4), so the picture shows an item being changed.
+    fn picks(self) -> bool {
+        self == Form::IncomeChange
     }
 
     /// The button that adds what the form holds, in the language in use: it is drawn only while the form is open.
@@ -152,6 +162,7 @@ impl Form {
             Form::Person => tr("Add the person"),
             Form::Entitlement => tr("Add the entitlement"),
             Form::Income => tr("Add the income"),
+            Form::IncomeChange => tr("Save the changes"),
             Form::Annuity => tr("Add the annuity purchase"),
             Form::Expense => tr("Add the expense"),
             Form::Move => tr("Add the move"),
@@ -170,6 +181,8 @@ enum Step {
     Check,
     /// Press the button that opens the form.
     Open(Form),
+    /// Choose the task's first existing item, its first radio button.
+    Pick(Form),
     /// Check that the form opened.
     Opened(Form),
     /// Type `text` into the field named `field`.
@@ -220,7 +233,11 @@ impl Script {
             steps.push_back(Step::Check);
         }
         if let Some(form) = form {
-            steps.extend([Step::Open(form), Step::Opened(form)]);
+            steps.push_back(Step::Open(form));
+            if form.picks() {
+                steps.push_back(Step::Pick(form));
+            }
+            steps.push_back(Step::Opened(form));
         }
         if let Some(name) = scroll_to {
             steps.extend([Step::Scroll(name.clone(), 0), Step::Rest, Step::Scrolled(name)]);
@@ -306,6 +323,7 @@ impl Script {
                 unfold(&host, tree, 0).map(|_| ())
             }
             (Step::Open(form), Some(tree)) => open(&host, tree, *form),
+            (Step::Pick(form), Some(tree)) => pick(&host, tree, *form),
             (Step::Type { field, text }, Some(tree)) => type_into(&host, tree, field, text),
             (Step::Press(button), Some(tree)) => press(&host, tree, button),
             (Step::Unfold(looks), Some(tree)) => unfold(&host, tree, *looks).map(|pressed| {
@@ -402,6 +420,22 @@ fn open(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> 
     }
     host.inject_access(ViewportId::ROOT, key, Declared::Click);
     Ok(())
+}
+
+/// Chooses the first existing item of the task `form` opened: the first radio button of its first question, which
+/// lists the items before "A new one", pressed through its AccessKit node.
+fn pick(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> {
+    let first = in_order(tree).into_iter().find(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::RadioButton)));
+    match first {
+        Some(key) if name(tree, key) != Some(tr("A new one")) => {
+            host.inject_access(ViewportId::ROOT, key, Declared::Click);
+            Ok(())
+        }
+        _ => Err(trf(
+            "RETIRECRAFT_FORM is {form}, but the task has no item to choose: the plan may have none yet.",
+            &[("form", form.key())],
+        )),
+    }
 }
 
 /// Clicks into the field named `field` and types `text` there, as a user types it.

@@ -207,7 +207,8 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
         ),
         View::Accounts => (&["No accounts yet."], &["Add an account"]),
         View::HomeAndDebts => (&["No property yet.", "No debts yet."], &["Add a property", "Add a debt"]),
-        View::Income => (&["No income streams yet.", "No entitlements yet."], &["Add an income", "Add an entitlement"]),
+        // An income is added in its task: the tile's status says there is none (#455).
+        View::Income => (&["Nothing yet", "No entitlements yet."], &["Add or change an income", "Add an entitlement"]),
         View::Events => (&["No events yet."], &["Add a shared event"]),
         View::Timeline => (&["No events yet."], &["Add an event"]),
         // Two scenarios, so they are compared: the comparison says what they still need in place of its key results.
@@ -322,7 +323,8 @@ fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
     for (from, button, to, form, first) in [
         (View::Overview, "Add spending", View::Spending, "Add the expense", "Name"),
         (View::CashFlow, "Add an account", View::Accounts, "Add the account", "Name"),
-        (View::Uncertainty, "Add income", View::Income, "Add the income", "Name"),
+        // The income task opens on a new income, its heading taking the focus (#455).
+        (View::Uncertainty, "Add income", View::Income, "Add the income", "Income: add or change an income"),
         (View::Timeline, "Add an event", View::Events, "Add the event", "New event: Name"),
     ] {
         let (_dir, mut window, shell) = shown(from).expect("the empty household in a data folder");

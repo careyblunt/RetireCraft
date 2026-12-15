@@ -14,7 +14,7 @@ use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use craft::ui::testing::input::key_press;
-use retirecraft_ops::{Session, call, edit, events, queries};
+use retirecraft_ops::{Session, call, edit, events, households, queries};
 use retirecraft_store::Store;
 use retirecraft_ui::screens::common::DatedRow;
 use retirecraft_ui::screens::data::{
@@ -22,7 +22,8 @@ use retirecraft_ui::screens::data::{
     TimelineResult,
 };
 use retirecraft_ui::screens::income::{
-    EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome, SurvivorShare,
+    EntitlementDraft, EscalationKind, IncomeIntent, IncomeModel, Item, NewItem, PurchaseOutcome, StreamDraft,
+    SurvivorShare, TaskField,
 };
 use retirecraft_ui::screens::income_view::IncomeScreen;
 use retirecraft_ui::screens::withdrawals::{WithdrawalsIntent, WithdrawalsModel};
@@ -121,32 +122,95 @@ fn a_later_retirement_moves_the_end_of_pay_later() {
     assert!(shell.unsaved());
 }
 
+/// The "Add or change an income" task's draft, while it is open.
+fn task_draft(model: &IncomeModel) -> Option<StreamDraft> {
+    model.income_task().map(|task| task.draft.clone())
+}
+
 #[test]
-fn an_income_without_its_yearly_amount_is_not_added_and_the_screen_says_and_announces_why() {
+fn an_income_without_its_yearly_amount_is_not_added_and_the_task_says_and_announces_why() {
+    // Moved from the hub's inline "Add an income" form to the task screen (#455).
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&mut shell);
     let before = model.streams().len();
     let generation = shell.generation();
-    model.apply(&mut shell, IncomeIntent::OpenAddStream);
-    let Some(NewItem::Stream(mut draft)) = model.new_item().cloned() else { panic!("the stream form opens") };
+    model.apply(&mut shell, IncomeIntent::OpenIncomeTask);
+    let Some(mut draft) = task_draft(&model) else { panic!("the task opens") };
     draft.name = "Rent".to_owned();
     draft.amount = None;
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Stream(draft.clone())));
+    model.apply(&mut shell, IncomeIntent::EditIncome(draft.clone()));
     model.take_said();
-    model.apply(&mut shell, IncomeIntent::Add);
-    let problem = model.problem().map(str::to_owned);
-    assert!(problem.is_some(), "the screen says why");
+    model.apply(&mut shell, IncomeIntent::ConfirmIncome);
+    let problem = model.income_task().and_then(|t| t.problem.clone());
+    assert!(matches!(problem, Some((TaskField::Amount, _))), "the task says why, beside the amount: {problem:?}");
     let said = model.take_said();
-    assert!(problem.is_some_and(|p| said.contains(&p)), "and announces it: {said:?}");
+    assert!(problem.is_some_and(|(_, p)| said.contains(&p)), "and announces it: {said:?}");
     assert_eq!(shell.generation(), generation, "nothing was committed");
-    assert!(model.new_item().is_some(), "the form stays open");
+    assert!(task_draft(&model).is_some_and(|d| d.name == "Rent"), "the task stays open with what was typed");
 
     draft.amount = Some(9_000.0);
-    model.apply(&mut shell, IncomeIntent::EditNew(NewItem::Stream(draft)));
-    model.apply(&mut shell, IncomeIntent::Add);
+    model.apply(&mut shell, IncomeIntent::EditIncome(draft));
+    model.apply(&mut shell, IncomeIntent::ConfirmIncome);
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&mut shell);
-    assert!(model.streams().len() > before && model.selected_stream().is_some_and(|s| s.name == "Rent"));
+    assert!(model.streams().len() > before && model.streams().iter().any(|s| s.name == "Rent"));
+    assert!(model.income_task().is_none(), "the task closes once the income is added");
+}
+
+#[test]
+fn a_new_income_confirmed_in_the_task_is_added_through_ops_owned_as_chosen_and_on_the_timeline() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let owner = model.people().last().map(|p| p.id.clone()).expect("a person");
+    model.apply(&mut shell, IncomeIntent::OpenIncomeTask);
+    let Some(mut draft) = task_draft(&model) else { panic!("the task opens") };
+    draft.name = "Rent".to_owned();
+    draft.amount = Some(6_000.0);
+    // The owner is a question in the task, not a choice made before it opens.
+    draft.owner = Some(owner.clone());
+    model.apply(&mut shell, IncomeIntent::EditIncome(draft));
+    // Nothing reaches the household before the confirm.
+    assert!(!shell.unsaved(), "the draft changes nothing");
+    model.take_said();
+    model.apply(&mut shell, IncomeIntent::ConfirmIncome);
+    assert!(model.income_task().is_none(), "the task closes: {:?}", model.problem());
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("Rent")), "and says what changed: {said:?}");
+    // Through the command the CLI and MCP use: the household itself holds it.
+    let got = call(shell.session(), households::GET_HOUSEHOLD, json!({ "household": UK })).expect("the household");
+    let scenarios = got.pointer("/household/scenarios").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+    let held: Vec<serde_json::Value> = scenarios
+        .iter()
+        .filter_map(|s| s["streams"].as_array())
+        .flatten()
+        .filter(|s| s["name"] == "Rent")
+        .cloned()
+        .collect();
+    assert!(held.len() == 1 && held[0]["owner"] == owner.as_str(), "added once, owned as chosen: {held:?}");
+    model.refresh(&mut shell);
+    assert!(find_span(&model.timeline_rows(), "Rent", "Paid").is_some(), "the timeline shows it");
+}
+
+#[test]
+fn changing_an_income_in_its_task_keeps_its_id_and_changes_nothing_until_confirmed() {
+    let (_dir, mut shell) = uk_shell().expect("the UK household opens");
+    let mut model = screen(&mut shell);
+    let stream = model.streams().first().map(|s| (*s).clone()).expect("an income");
+    let count = model.streams().len();
+    model.apply(&mut shell, IncomeIntent::OpenIncomeTask);
+    model.apply(&mut shell, IncomeIntent::ChooseIncome(Some(stream.id.clone())));
+    let Some(mut draft) = task_draft(&model) else { panic!("the task opens") };
+    assert_eq!(draft.amount, Some(stream.annual_amount), "choosing it fills the fields with its values");
+    assert!(!model.income_task().is_some_and(|t| t.changed()), "and nothing is typed yet");
+    draft.amount = Some(stream.annual_amount + 1_000.0);
+    model.apply(&mut shell, IncomeIntent::EditIncome(draft));
+    assert!(!shell.unsaved(), "the draft changes nothing");
+    model.apply(&mut shell, IncomeIntent::ConfirmIncome);
+    assert!(model.income_task().is_none(), "the task closes: {:?}", model.problem());
+    model.refresh(&mut shell);
+    let changed = model.streams().into_iter().find(|s| s.id == stream.id).cloned();
+    assert!(changed.is_some_and(|s| s.annual_amount > stream.annual_amount), "the same income is changed");
+    assert_eq!(model.streams().len(), count, "and none is added");
 }
 
 /// The entitlement form's draft, while it is open.
@@ -398,16 +462,17 @@ fn the_income_screen_names_its_controls_once_each_and_the_keyboard_reaches_them(
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
     let names = control_names(&window);
     assert!(names.iter().all(|n| !n.is_empty()), "every control has a name: {names:?}");
-    for label in ["Add an entitlement", "Add an income", "Add an annuity purchase", "Item shown", "Life expectancy"] {
+    for label in
+        ["Add an entitlement", "Add or change an income", "Add an annuity purchase", "Item shown", "Life expectancy"]
+    {
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is named by its label: {names:?}");
     }
     assert_eq!(shared_names(names), Vec::<String>::new(), "no two controls share a name");
 
     // Each add form, opened by keyboard while an item is shown: the focus goes to its first field, the names stay
     // unique, and Cancel gives the focus back to the button that opened it.
-    for (add, first) in
-        [("Add an entitlement", "Name"), ("Add an income", "Name"), ("Add an annuity purchase", "Bought from")]
-    {
+    // An income is added in its task, which the tests of the task screen below cover (#455).
+    for (add, first) in [("Add an entitlement", "Name"), ("Add an annuity purchase", "Bought from")] {
         let reached = tab_to(&mut window, add);
         assert!(focused_name(&window).starts_with(add), "Tab reaches {add}: {reached:?}");
         window.key(Key::Enter, Modifiers::NONE).idle(4);
@@ -426,8 +491,137 @@ fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn()
     let (_dir, shell) = uk_shell()?;
     let mut screen = IncomeScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    add_form_takes_the_focus(&mut window, "Add an income", "Name");
+    // The income task's heading takes the focus as its tile opens it, as an add form's first field did (#455).
+    add_form_takes_the_focus(&mut window, TILE, HEADING);
     Ok(())
+}
+
+/// The "Add or change an income" tile's title, which its button is named by.
+const TILE: &str = "Add or change an income";
+/// The heading of the task the tile opens.
+const HEADING: &str = "Income: add or change an income";
+
+/// Tabs to the tile's button and presses Enter, opening the task.
+fn open_task(window: &mut Fixture) {
+    let reached = tab_to(window, TILE);
+    assert!(focused_name(window).starts_with(TILE), "Tab reaches the tile's button: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
+/// Opens the income task by keyboard and chooses the income named `name` in its first question, by keyboard: Tab
+/// arrives at the choice made, a new one, and the arrows move to the income.
+fn choose_income(window: &mut Fixture, name: &str) {
+    open_task(window);
+    let reached = tab_to(window, "A new one");
+    assert!(focused_name(window).starts_with("A new one"), "Tab reaches the choice: {reached:?}");
+    for _ in 0..20 {
+        if focused_name(window).starts_with(name) {
+            break;
+        }
+        window.key(Key::ArrowUp, Modifiers::NONE).idle(1);
+    }
+    assert!(focused_name(window).starts_with(name), "the arrows reach {name}: {}", focused_name(window));
+    window.key(Key::Space, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Save the changes").is_some(), "choosing {name} offers to save its changes");
+}
+
+/// Whether the task screen is open: its confirm button for a new income is on the screen.
+fn task_open(window: &Fixture) -> bool {
+    window.by_label("Add the income").is_some()
+}
+
+#[test]
+fn the_tile_opens_its_task_in_the_hub_s_place_with_the_focus_on_its_heading_and_cancel_gives_it_back() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    assert!(window.by_label("Add the income").is_none(), "the hub has no inline income form");
+    open_task(&mut window);
+    assert!(task_open(&window), "the tile opens the task");
+    assert_eq!(focused_name(&window), HEADING, "the focus is on the task's heading");
+    assert!(window.by_label("Add an entitlement").is_none(), "the task takes the hub's place");
+    assert_eq!(shell.borrow().model.view(), View::Income, "in the same menu entry");
+    assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the task screen too");
+    let names = control_names(&window);
+    assert_eq!(shared_names(names.clone()), Vec::<String>::new(), "no two controls share a name");
+    // Whose income it is, a choice made up front before, is a question in the task.
+    assert!(names.iter().any(|n| n.starts_with("Belongs to")), "the owner is asked in the task: {names:?}");
+    window.key(Key::Tab, Modifiers::NONE).idle(1);
+    assert!(
+        focused_name(&window).starts_with("Back to Income"),
+        "Tab goes on from the heading: {}",
+        focused_name(&window)
+    );
+    let reached = tab_to(&mut window, "Cancel");
+    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window) && window.by_label("Keep editing").is_none(), "with nothing typed it closes at once");
+    assert!(focused_name(&window).starts_with(TILE), "the focus goes back to the tile: {}", focused_name(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was changed");
+}
+
+#[test]
+fn leaving_the_task_after_typing_asks_first_and_with_nothing_typed_does_not() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    open_task(&mut window);
+    let reached = tab_to(&mut window, "Name");
+    assert!(focused_name(&window).starts_with("Name"), "Tab reaches Name: {reached:?}");
+    window.key(Key::A, Modifiers::COMMAND).type_text("Rent").key(Key::Enter, Modifiers::NONE).idle(2);
+    tab_to(&mut window, "Cancel");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep editing").is_some(), "Cancel after typing asks first");
+    if let Some(keep) = window.by_label("Keep editing") {
+        window.click(&keep).idle(4);
+    }
+    assert!(window.by_label("Keep editing").is_none() && task_open(&window), "Keep editing keeps the task");
+    assert!(focused_name(&window).starts_with("Cancel"), "the focus goes back to Cancel: {}", focused_name(&window));
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    if let Some(discard) = window.by_label("Discard") {
+        window.click(&discard).idle(4);
+    }
+    assert!(!task_open(&window), "Discard closes the task");
+    assert!(focused_name(&window).starts_with(TILE), "the focus goes back to the tile: {}", focused_name(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was added");
+
+    // Opened again, nothing is typed: Escape closes it at once.
+    open_task(&mut window);
+    assert!(task_open(&window), "the task opens again, with nothing of the last draft");
+    // The focus is on the heading, which is no control: Escape still closes the task.
+    assert_eq!(focused_name(&window), HEADING);
+    window.key(Key::Escape, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window) && window.by_label("Keep editing").is_none(), "Escape closes it without asking");
+    assert!(focused_name(&window).starts_with(TILE), "after Escape: {}", focused_name(&window));
+}
+
+#[test]
+fn an_income_added_by_keyboard_in_its_task_returns_to_the_hub_with_the_focus_on_the_tile() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let before = screen(&mut shell.borrow_mut().model).streams().len();
+    open_task(&mut window);
+    tab_to(&mut window, "Name");
+    window.key(Key::A, Modifiers::COMMAND).type_text("Rent").key(Key::Enter, Modifiers::NONE).idle(2);
+    tab_to(&mut window, "Yearly amount");
+    window.key(Key::A, Modifiers::COMMAND).type_text("9000").key(Key::Enter, Modifiers::NONE).idle(2);
+    let reached = tab_to(&mut window, "Add the income");
+    assert!(focused_name(&window).starts_with("Add the income"), "Tab reaches the confirm: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(!task_open(&window), "the task closes");
+    assert!(focused_name(&window).starts_with(TILE), "the focus goes back to the tile: {}", focused_name(&window));
+    let model = screen(&mut shell.borrow_mut().model);
+    assert!(model.streams().len() > before && model.streams().iter().any(|s| s.name == "Rent"), "it is added");
+}
+
+#[test]
+fn choosing_an_income_in_the_task_offers_its_changes_and_its_removal() {
+    let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
+    let first = screen(&mut shell.borrow_mut().model).streams().first().map(|s| s.name.clone()).expect("an income");
+    open_task(&mut window);
+    let radio = window.by_label(&first);
+    assert!(radio.is_some(), "each income is offered by its name");
+    if let Some(radio) = radio {
+        window.click(&radio).idle(4);
+    }
+    assert!(window.by_label("Save the changes").is_some(), "the confirm says what it does");
+    assert!(window.by_label("Remove the income…").is_some(), "and an income chosen can be removed");
+    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
 }
 
 #[test]
@@ -1111,9 +1305,8 @@ fn a_start_anchored_to_a_milestone_or_an_event_is_placed_and_named() {
 fn a_start_is_set_by_keyboard_to_months_before_a_death() {
     let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
     let stream = screen(&mut shell.borrow_mut().model).streams().first().map(|s| (*s).clone()).expect("an income");
-    let reached = tab_to(&mut window, &stream.name);
-    assert!(focused_name(&window).starts_with(&stream.name), "Tab reaches it: {reached:?}");
-    window.key(Key::Space, Modifiers::NONE).idle(4);
+    // Moved from the hub's income details to the task screen (#455).
+    choose_income(&mut window, &stream.name);
     let reached = tab_to(&mut window, "Starts");
     assert!(focused_name(&window).starts_with("Starts"), "Tab reaches its start: {reached:?}");
     let months = "Starts: months before the death";
@@ -1129,6 +1322,9 @@ fn a_start_is_set_by_keyboard_to_months_before_a_death() {
     let reached = tab_to(&mut window, months);
     assert!(focused_name(&window).starts_with(months), "Tab reaches it: {reached:?}");
     window.type_text("24").key(Key::Enter, Modifiers::NONE).idle(4);
+    let reached = tab_to(&mut window, "Save the changes");
+    assert!(focused_name(&window).starts_with("Save the changes"), "Tab reaches the confirm: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
     let model = screen(&mut shell.borrow_mut().model);
     let start = model.streams().into_iter().find(|s| s.id == stream.id).map(|s| s.start.clone());
     assert!(matches!(start, Some(Boundary::BeforeDeath { months: 24, .. })), "{start:?}");
@@ -1254,19 +1450,18 @@ fn a_date_set_to_an_event_the_scenario_switches_off_is_named_and_said_but_not_of
     let name = name.ok_or("the income")?;
     let mut screen = IncomeScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    let reached = tab_to(&mut window, &name);
-    assert!(focused_name(&window).starts_with(&name), "Tab reaches it: {reached:?}");
-    window.key(Key::Space, Modifiers::NONE).idle(4);
+    // What the projection says of it is shown with the timeline, on the hub.
+    let texts = shown_text(&window);
+    let said = |part: &str| texts.iter().any(|t| t.contains(part));
+    assert!(said(&format!("{name}: no date within the plan")), "the income is said to have no date: {texts:?}");
+    assert!(said("could not be worked out"), "and why: {texts:?}");
+    // Moved from the hub's income details to the task screen (#455).
+    choose_income(&mut window, &name);
     let reached = tab_to(&mut window, "Starts");
     assert!(focused_name(&window).starts_with("Starts"), "Tab reaches its start: {reached:?}");
     let tree = window.tree();
     let value = tree.value_of(tree.focused_key()).map(str::to_owned).unwrap_or_default();
     assert!(value.contains("Long trip"), "the date is shown in words, naming the event: {value:?}");
-    // What the projection says of it is shown with the income.
-    let texts = shown_text(&window);
-    let said = |part: &str| texts.iter().any(|t| t.contains(part));
-    assert!(said(&format!("{name}: no date within the plan")), "the income is said to have no date: {texts:?}");
-    assert!(said("could not be worked out"), "and why: {texts:?}");
 
     // The open list draws only the rows in view: its keys step through them all, and Escape closes it unchanged.
     window.key(Key::Enter, Modifiers::NONE).idle(4);

@@ -5,6 +5,7 @@ use craft::egui::vec2;
 use craft::i18n::Region;
 use craft::ui::shell::app::ShellApp as _;
 use craft::ui::testing::Fixture;
+use craft::ui::testing::focus::AccessActionKind;
 use retirecraft::app::App;
 use retirecraft::launch::{Launch, View};
 use retirecraft::settings::open;
@@ -15,7 +16,7 @@ use retirecraft_ui::shell::key_overrides;
 use retirecraft_ui::shell::results::Month;
 
 /// The names of everything the Income screen of the UK sample shows, written for the region `region`, once its
-/// people are listed.
+/// people are listed, and the incomes its task offers with their descriptions.
 fn income_names(region: &str) -> Vec<String> {
     let (store, report) = open(false);
     let launch = Launch {
@@ -37,6 +38,18 @@ fn income_names(region: &str) -> Vec<String> {
         shown.iter().any(|name| name.contains(": born "))
     });
     assert!(listed, "the Income screen lists the people: {shown:?}");
+    // The incomes and their amounts are in the "Add or change an income" task, each choice named by its income with its
+    // yearly amount after it (#455): written here as "name: description".
+    // Pressed through its AccessKit node, as a screen reader presses it: the tile may be below the window's fold.
+    if let Some(tile) = fixture.by_label("Add or change an income") {
+        fixture.access(AccessActionKind::Click, &tile).idle(4);
+    }
+    assert!(fixture.by_label("Add the income").is_some(), "the tile opens the income task");
+    let tree = fixture.tree();
+    shown.extend(tree.update().nodes.iter().filter_map(|(_, node)| {
+        let (label, description) = (node.label()?, node.description()?);
+        Some(format!("{label}: {description}"))
+    }));
     shown
 }
 

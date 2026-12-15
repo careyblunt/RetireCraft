@@ -4,6 +4,9 @@
 //! The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through the
 //! shell's one command path (C4, C5).
 //!
+//! The screen is a hub (docs/ui-style-guide.md, #455): an income is added or changed in its task, which holds an
+//! [`IncomeTask`] draft and changes nothing until it is confirmed, through the same commands the CLI and MCP use.
+//!
 //! Every label and field of an entitlement comes from the pack's `EntitlementSpec`, and every pack fact of a person
 //! from the pack's person `FieldSet`, through `list_kinds`; the screen names no country's benefit or allowance.
 
@@ -21,7 +24,7 @@ use super::data::{
 use super::fields::{missing_required, pack_defaults};
 use super::income_run::{PurchaseRow, PurchasesRun};
 use crate::format::{label_text, money, month_text, rate as rate_text};
-use crate::i18n::{tr, tr_text, trf};
+use crate::i18n::{tr, tr_text, trf, trn};
 use crate::overview::month_of;
 use crate::sentences::Said;
 use crate::shell::ShellModel;
@@ -79,7 +82,7 @@ pub struct EntitlementDraft {
     pub policy: Map<String, Value>,
 }
 
-/// A new income stream, as its form holds it.
+/// An income stream, as its form or its task holds it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StreamDraft {
     /// Its name.
@@ -158,10 +161,47 @@ pub enum NewItem {
     Person(PersonDraft),
     /// An entitlement.
     Entitlement(EntitlementDraft),
-    /// An income stream.
-    Stream(StreamDraft),
     /// An annuity purchase.
     Annuity(AnnuityDraft),
+}
+
+/// Which field of the income task a problem is about, so it is said beside that field (docs/ui-style-guide.md §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskField {
+    /// The name.
+    Name,
+    /// The yearly amount.
+    Amount,
+    /// The task as a whole: the income chosen, or the scenario.
+    Whole,
+}
+
+/// The "Add or change an income" task (docs/ui-style-guide.md §4, #455): which income it changes, or a new one, and
+/// the draft of its fields. Nothing reaches the household until it is confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct IncomeTask {
+    /// The income of the current scenario it changes, by id; `None` for a new one.
+    pub which: Option<String>,
+    /// The fields as the task holds them.
+    pub draft: StreamDraft,
+    /// The fields as they were when the income was chosen: what the draft is compared with to know whether anything
+    /// was changed.
+    start: StreamDraft,
+    /// Why the last confirm was refused, and the field it is about.
+    pub problem: Option<(TaskField, String)>,
+}
+
+impl IncomeTask {
+    /// Whether the draft differs from the income chosen, or from where a new one starts.
+    pub fn changed(&self) -> bool {
+        self.draft != self.start
+    }
+
+    /// Whether `draft` differs from the income chosen, or from where a new one starts: for a draft edited in the pass
+    /// that is not yet the task's.
+    pub fn differs(&self, draft: &StreamDraft) -> bool {
+        *draft != self.start
+    }
 }
 
 /// Something the user asked of the Income screen.
@@ -173,8 +213,16 @@ pub enum IncomeIntent {
     OpenAddPerson,
     /// Open the form for a new entitlement.
     OpenAddEntitlement,
-    /// Open the form for a new income stream.
-    OpenAddStream,
+    /// Open the "Add or change an income" task, on a new one.
+    OpenIncomeTask,
+    /// Choose in the task the income to change, by id, or `None` for a new one: its fields show its values.
+    ChooseIncome(Option<String>),
+    /// The task's draft changed.
+    EditIncome(StreamDraft),
+    /// Confirm the task: add the new income, or save the changes to the one chosen.
+    ConfirmIncome,
+    /// Close the task, dropping its draft.
+    CloseIncomeTask,
     /// Open the form for a new annuity purchase.
     OpenAddAnnuity,
     /// Close the open form, dropping its draft.
@@ -257,6 +305,8 @@ pub struct IncomeModel {
     error: Option<String>,
     selected: Option<Item>,
     new: Option<NewItem>,
+    /// The "Add or change an income" task, while it is open.
+    task: Option<IncomeTask>,
     removal: Option<PendingRemoval>,
     problem: Option<String>,
     warnings: Vec<Said>,
@@ -612,12 +662,6 @@ impl IncomeModel {
         self.entitlements().iter().find(|e| &e.id == id)
     }
 
-    /// The stream shown.
-    pub fn selected_stream(&self) -> Option<&StreamItem> {
-        let Some(Item::Stream(id)) = &self.selected else { return None };
-        self.streams().into_iter().find(|s| &s.id == id)
-    }
-
     /// The annuity purchase shown, with its place in the scenario's list.
     pub fn selected_annuity(&self) -> Option<(usize, &AnnuityItem)> {
         let Some(Item::Annuity(index)) = &self.selected else { return None };
@@ -627,6 +671,26 @@ impl IncomeModel {
     /// The form open for a new item.
     pub fn new_item(&self) -> Option<&NewItem> {
         self.new.as_ref()
+    }
+
+    /// The "Add or change an income" task, while it is open.
+    pub fn income_task(&self) -> Option<&IncomeTask> {
+        self.task.as_ref()
+    }
+
+    /// What needs attention among the current scenario's incomes, in a few words: an income that ends before it starts
+    /// pays nothing (rule 15). `None` when nothing does.
+    pub fn income_attention(&self) -> Option<String> {
+        let backwards: Vec<&StreamItem> = self.streams().into_iter().filter(|s| self.ends_before_start(s)).collect();
+        match backwards.as_slice() {
+            [] => None,
+            [one] => Some(trf("{name} ends before it starts", &[("name", &one.name)])),
+            many => Some(trn(
+                u64::try_from(many.len()).unwrap_or(u64::MAX),
+                "{n} income ends before it starts",
+                "{n} incomes end before they start",
+            )),
+        }
     }
 
     /// The removal waiting for its confirmation.
@@ -915,18 +979,20 @@ impl IncomeModel {
                     Some(NewItem::Entitlement(EntitlementDraft { name: String::new(), owner, kind, pack, policy }));
                 self.problem = None;
             }
-            IncomeIntent::OpenAddStream => {
-                self.new = Some(NewItem::Stream(StreamDraft {
-                    name: String::new(),
-                    owner: self.only_person(),
-                    amount: None,
-                    start: Boundary::PlanStart,
-                    end: Boundary::PlanEnd,
-                    growth: Growth::Inflation { floor: None, cap: None },
-                    character: IncomeCharacter::Earnings.code(),
-                    kind: StreamKind::General,
-                    survivor: None,
-                }));
+            IncomeIntent::OpenIncomeTask => {
+                let draft = self.new_stream();
+                self.task = Some(IncomeTask { which: None, draft: draft.clone(), start: draft, problem: None });
+                self.problem = None;
+            }
+            IncomeIntent::ChooseIncome(which) => self.choose_income(which),
+            IncomeIntent::EditIncome(draft) => {
+                if let Some(task) = self.task.as_mut() {
+                    task.draft = draft;
+                }
+            }
+            IncomeIntent::ConfirmIncome => self.confirm_income(shell),
+            IncomeIntent::CloseIncomeTask => {
+                self.task = None;
                 self.problem = None;
             }
             IncomeIntent::OpenAddAnnuity => {
@@ -1041,6 +1107,118 @@ impl IncomeModel {
         self.new = Some(draft);
     }
 
+    /// Where a new income starts: no name or amount, from the start of the plan to its end, rising with prices, as pay
+    /// from work, owned by the household's one person or, with two, by the household.
+    fn new_stream(&self) -> StreamDraft {
+        StreamDraft {
+            name: String::new(),
+            owner: self.only_person(),
+            amount: None,
+            start: Boundary::PlanStart,
+            end: Boundary::PlanEnd,
+            growth: Growth::Inflation { floor: None, cap: None },
+            character: IncomeCharacter::Earnings.code(),
+            kind: StreamKind::General,
+            survivor: None,
+        }
+    }
+
+    /// The draft of the current scenario's income `id`: its values as they are.
+    fn stream_draft(&self, id: &str) -> Option<StreamDraft> {
+        let stream = self.streams().into_iter().find(|s| s.id == id)?;
+        Some(StreamDraft {
+            name: stream.name.clone(),
+            owner: stream.owner.clone(),
+            amount: Some(stream.annual_amount),
+            start: stream.start.clone(),
+            end: stream.end.clone(),
+            growth: stream.growth.clone(),
+            character: stream.character.clone(),
+            kind: stream.kind,
+            survivor: stream.survivor_percentage,
+        })
+    }
+
+    /// Chooses in the task the income to change, or a new one: the fields show its values, and what was typed for the
+    /// one before is dropped.
+    fn choose_income(&mut self, which: Option<String>) {
+        let draft = match &which {
+            Some(id) => self.stream_draft(id),
+            None => Some(self.new_stream()),
+        };
+        let (Some(task), Some(draft)) = (self.task.as_mut(), draft) else { return };
+        *task = IncomeTask { which, draft: draft.clone(), start: draft, problem: None };
+        self.problem = None;
+    }
+
+    /// Refuses the task's confirm: says why beside `field`, and announces it, since nothing else does (rule 21).
+    fn refuse_task(&mut self, field: TaskField, why: String) {
+        self.said.push(why.clone());
+        if let Some(task) = self.task.as_mut() {
+            task.problem = Some((field, why));
+        }
+    }
+
+    /// Confirms the task: adds the new income through `add_stream`, or saves the changes to the one chosen through
+    /// `update_stream`, the commands the CLI and MCP use (AGENTS.md rule 14). On success the task closes; on a refusal
+    /// it stays open with its draft, and says why.
+    fn confirm_income(&mut self, shell: &mut ShellModel) {
+        let Some(task) = self.task.clone() else { return };
+        if task.draft.name.trim().is_empty() {
+            self.refuse_task(TaskField::Name, tr("Give the income a name.").to_owned());
+            return;
+        }
+        // The yearly amount needs a value: none is made up (rule 15).
+        let Some(amount) = task.draft.amount else {
+            self.refuse_task(TaskField::Amount, tr("Type the yearly amount.").to_owned());
+            return;
+        };
+        let Some(id) = task.which.clone() else {
+            if self.add_stream(shell, task.draft) {
+                self.task = None;
+            }
+            return;
+        };
+        let Some(stored) = self.streams().into_iter().find(|s| s.id == id).cloned() else {
+            self.refuse_task(
+                TaskField::Whole,
+                trf(
+                    "This income is no longer in {scenario}. Choose another, or a new one.",
+                    &[("scenario", &self.scenario_name())],
+                ),
+            );
+            return;
+        };
+        let draft = task.draft;
+        // A share continues only after the death of the one person the income belongs to.
+        let survivor_percentage = draft.survivor.filter(|_| draft.owner.is_some());
+        let next = StreamItem {
+            name: draft.name.trim().to_owned(),
+            owner: draft.owner,
+            annual_amount: amount,
+            start: draft.start,
+            end: draft.end,
+            growth: draft.growth,
+            survivor_percentage,
+            kind: draft.kind,
+            character: draft.character,
+            ..stored.clone()
+        };
+        if next == stored {
+            self.task = None;
+            self.said.push(tr("Nothing was changed.").to_owned());
+            return;
+        }
+        let done = trf("Changed the income {name}.", &[("name", &next.name)]);
+        let (household, scenario) = (self.household(), self.scenario_id());
+        let request = args(&PutStream { household: &household, scenario: &scenario, stream: &next });
+        let outcome = commit(shell, self.reading.as_ref(), UPDATE_STREAM, request, &done);
+        if self.took(outcome) {
+            self.task = None;
+            self.say_if_backwards(shell, &next.id);
+        }
+    }
+
     /// The household's one person, when it has one: a new stream's owner starts there. With more, it starts at the
     /// household.
     fn only_person(&self) -> Option<String> {
@@ -1101,7 +1279,6 @@ impl IncomeModel {
         match self.new.clone() {
             Some(NewItem::Person(draft)) => self.add_person(shell, draft),
             Some(NewItem::Entitlement(draft)) => self.add_entitlement(shell, draft),
-            Some(NewItem::Stream(draft)) => self.add_stream(shell, draft),
             Some(NewItem::Annuity(draft)) => self.add_annuity(shell, &draft),
             None => {}
         }
@@ -1216,19 +1393,13 @@ impl IncomeModel {
         }
     }
 
-    fn add_stream(&mut self, shell: &mut ShellModel, draft: StreamDraft) {
-        if draft.name.trim().is_empty() {
-            self.refuse(tr("Give the income a name.").to_owned());
-            return;
-        }
-        // The yearly amount needs a value: none is made up (rule 15).
-        let Some(amount) = draft.amount else {
-            self.refuse(tr("Type the yearly amount.").to_owned());
-            return;
-        };
+    /// Adds a new income to the current scenario, from the task's draft, whose name and amount are checked: whether it
+    /// was added.
+    fn add_stream(&mut self, shell: &mut ShellModel, draft: StreamDraft) -> bool {
+        let Some(amount) = draft.amount else { return false };
         let Some(scenario) = self.scenario() else {
-            self.refuse(tr("The household has no scenario to add the income to.").to_owned());
-            return;
+            self.refuse_task(TaskField::Whole, tr("The household has no scenario to add the income to.").to_owned());
+            return false;
         };
         let taken: Vec<&str> = scenario.streams.iter().map(|s| s.id.as_str()).collect();
         let id = new_id(&draft.name, &taken);
@@ -1256,11 +1427,11 @@ impl IncomeModel {
         );
         let request = args(&PutStream { household: &household, scenario: &scenario, stream: &stream });
         let outcome = commit(shell, self.reading.as_ref(), ADD_STREAM, request, &done);
-        if self.took(outcome) {
-            self.new = None;
-            self.selected = Some(Item::Stream(id.clone()));
+        let added = self.took(outcome);
+        if added {
             self.say_if_backwards(shell, &id);
         }
+        added
     }
 
     /// Whether `stream` ends before it starts, as the timeline places its dates: it then pays nothing.
@@ -1483,6 +1654,10 @@ impl IncomeModel {
             }
         };
         if removed {
+            // An income removed from its task closes the task: there is nothing left to change.
+            if removal.op == REMOVE_STREAM && self.task.as_ref().and_then(|t| t.which.as_deref()) == Some(&removal.id) {
+                self.task = None;
+            }
             self.selected = None;
         }
     }
