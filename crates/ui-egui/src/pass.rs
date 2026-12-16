@@ -46,3 +46,29 @@ where
         access::announce(ctx, text.as_ref(), Politeness::Polite);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pass egui will discard leaves what it would take for the pass that follows, which is kept and takes it (#480).
+    #[test]
+    fn a_pass_egui_discards_leaves_the_slot_for_the_pass_it_keeps() {
+        let ctx = Context::default();
+        ctx.options_mut(|o| o.max_passes = 2.try_into().expect("two passes"));
+        let mut slot = Some(1);
+        let mut flag = true;
+        let mut taken = Vec::new();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx().clone();
+            if ctx.current_pass_index() == 0 {
+                ctx.request_discard("the test asks for another pass");
+            }
+            taken.push((take(&ctx, &mut slot), take_flag(&ctx, &mut flag), slot.is_some(), flag));
+        });
+        output.drop_without_applying_deltas();
+        assert_eq!(taken.len(), 2, "the window ran two passes: {taken:?}");
+        assert_eq!(taken.first(), Some(&(None, false, true, true)), "the discarded pass takes nothing and leaves it");
+        assert_eq!(taken.get(1), Some(&(Some(1), true, false, false)), "the kept pass takes it");
+    }
+}

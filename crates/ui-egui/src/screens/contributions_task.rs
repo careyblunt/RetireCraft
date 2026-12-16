@@ -207,9 +207,9 @@ impl ContributionsTask {
         self.stored.is_some()
     }
 
-    /// Whether a contribution the plan makes to the account chosen rises each year otherwise than the task sets a new
+    /// Whether a contribution the plan makes to the account chosen changes each year otherwise than the task sets a new
     /// one to, which the task keeps but does not show: a share of earnings with a yearly step-up, or an amount whose
-    /// growth is not prices alone. The task says so outside its "About contributions" fold, so it is not hidden (rule
+    /// growth is not prices alone (a fixed rate, prices held between limits, or flat). The task says so outside its "About contributions" fold, so it is not hidden (rule
     /// 15).
     pub fn rises_otherwise(&self) -> bool {
         let by_prices = |growth: &Growth| matches!(growth, Growth::Inflation { floor: None, cap: None });
@@ -437,11 +437,6 @@ impl AccountsModel {
         self.contributions.as_ref()
     }
 
-    /// Whether the "Add or change contributions" task is offered: the household has a plan to hold contributions.
-    pub fn offers_contributions(&self) -> bool {
-        self.has_scenarios()
-    }
-
     /// The name of the plan shown, which the task's first question names.
     pub fn plan_name(&self, shell: &ShellModel) -> String {
         self.scenario(shell).map(|s| s.name.clone()).unwrap_or_default()
@@ -476,6 +471,10 @@ impl AccountsModel {
     pub fn contributions_status(&self, shell: &ShellModel) -> TileStatus {
         if self.accounts().is_empty() {
             return TileStatus::Needs(tr("Needs an account first").to_owned());
+        }
+        // Contributions belong to a plan: with none, the tile stays and says so, as its task does (rule 15).
+        if !self.has_scenarios() {
+            return TileStatus::Needs(tr("Needs a plan first").to_owned());
         }
         let n: usize = self
             .accounts()

@@ -25,7 +25,7 @@ use crate::format::money;
 use crate::i18n::{tr, trf};
 use crate::outline;
 use crate::pass;
-use crate::shell::ShellModel;
+use crate::shell::{Intent, ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
@@ -340,11 +340,13 @@ impl AccountsScreen {
         let balance_drawn = std::mem::take(&mut drawn.balance);
         balance::settle(&mut self.balance, &ctx, rtl, shell, &self.model, &mut drawn.intents, balance_drawn);
         let contributions_page = drawn.contributions.take();
+        let mut to_plans = false;
         if let Some(mut page) = contributions_page {
             let others = self.model.removal().is_some() || shell.panel();
             self.contributions.settle(&ctx, rtl, &self.model, &mut page, others);
             self.contributions.focus(&ctx, &page);
             drawn.intents.append(&mut page.intents);
+            to_plans = page.to_plans;
         }
         let contributions_before = ContributionsView::open_task(&self.model);
         let contributions_asked: Vec<AccountsIntent> =
@@ -398,6 +400,10 @@ impl AccountsScreen {
         // the focus to the tile, as `after_task` set it.
         if closes_dialog && task_before.is_some() && self.open_task().is_some() {
             self.focus_back = Some(Back::TaskRemove);
+        }
+        // The contributions task's link to Plans, once the task has closed.
+        if to_plans {
+            shell.apply(Intent::Show(View::Scenarios));
         }
         pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() || self.contributions.wants_focus() {
@@ -474,15 +480,14 @@ impl AccountsScreen {
             tiles.push((tile, Opens::Account));
         }
         tiles.push((balance::tile(&self.model), Opens::Balance));
-        if self.model.offers_contributions() {
-            let tile = TaskTile {
-                icon: CONTRIBUTIONS_ICON,
-                title: tr("Add or change contributions").to_owned(),
-                description: tr("Adds, changes or removes the plan's contributions to an account.").to_owned(),
-                status: self.model.contributions_status(shell),
-            };
-            tiles.push((tile, Opens::Contributions));
-        }
+        // "Add or change contributions" is always offered; with no account or no plan its status says which it needs.
+        let tile = TaskTile {
+            icon: CONTRIBUTIONS_ICON,
+            title: tr("Add or change contributions").to_owned(),
+            description: tr("Adds, changes or removes the plan's contributions to an account.").to_owned(),
+            status: self.model.contributions_status(shell),
+        };
+        tiles.push((tile, Opens::Contributions));
         let drawn: Vec<TaskTile> = tiles.iter().map(|(tile, _)| tile.clone()).collect();
         let shown = tile_grid(ui, TILES, &drawn, None);
         for (at, (_, opens)) in tiles.iter().enumerate() {

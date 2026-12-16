@@ -733,7 +733,15 @@ fn adding_a_contribution_adds_it_and_without_a_name_it_is_refused_beside_the_con
     model.refresh(&shell);
     let after = policy(&model, &shell, &id)?;
     assert!(after.contributions.len() > before && after.contributions.iter().any(|c| c.name == "Top-up"));
-    assert_ne!(detail(&model, &shell), words_before, "it is shown in words, in the task's first question");
+    // The task's first question counts the account's contributions in words ("…: 2 contributions and the
+    // employer's"): the count goes up by the one added.
+    let count = |words: Option<String>| {
+        let words = words.unwrap_or_default();
+        let after = words.rsplit_once(": ").map(|(_, s)| s.to_owned()).unwrap_or_default();
+        after.split_whitespace().next().and_then(|n| n.parse::<usize>().ok())
+    };
+    let (was, now) = (count(words_before.clone()), count(detail(&model, &shell)));
+    assert!(was.is_some_and(|w| now == Some(w + 1)), "counted in words: {words_before:?}, then {now:?}");
     Ok(())
 }
 
@@ -828,7 +836,7 @@ fn the_keyboard_opens_the_contribution_form_and_cancel_gives_the_focus_back() {
 /// contributions out of the draft, asking nothing since nothing is removed until the confirm, and the focus goes to
 /// the control that adds them back.
 #[test]
-fn the_contribution_removal_question_gives_the_focus_back_to_its_remove_button() {
+fn removing_the_employers_contributions_asks_nothing_and_gives_the_focus_to_the_button_that_adds_them_back() {
     let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
     add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
     let reached = tab_to(&mut window, "Remove the employer's contributions");
@@ -875,6 +883,12 @@ fn full_policy(shell: &ShellModel, id: &str) -> Got<Value> {
         ]},
         "pack": {"access_method": "drawdown"}
     });
+    stored_policy(shell, id, policy)
+}
+
+/// Gives account `id`, in the current scenario, `policy` through `set_policy` itself, as the CLI would, and reads it
+/// back as stored.
+fn stored_policy(shell: &ShellModel, id: &str, policy: Value) -> Got<Value> {
     let scenario = shell.scenario().ok_or("a current scenario")?;
     let request = json!({"household": UK, "scenario": scenario, "kind": "account", "id": id, "policy": policy});
     call(shell.session(), "set_policy", request)?;
@@ -970,16 +984,16 @@ fn screen_with(prep: impl FnOnce(&mut AccountsModel, &mut ShellModel) -> Got<()>
 }
 
 /// Moved from the inline details (#480): the hub and each task screen nest their headings and never skip a level; a
-/// one-time contribution sits under "One-time contributions", and a balance's fields under the account's recorded
-/// balances.
+/// one-time contribution sits under "One-time contributions", and a balance's fields come straight after the account's
+/// recorded balances.
 #[test]
 fn the_accounts_headings_nest_as_the_screen_does_and_never_skip_a_level() -> Got<()> {
     let (_dir, window) = screen_with(|_, _| Ok(()))?;
     let hub = headings_in_order(&window);
     // The chart's folded "About this chart" sits a level too deep, as on every hub with a folded chart: craft-ui's
-    // Section has no level setting (#356). Every other heading on the hub must still nest.
+    // Section has no level setting (#356): exempt only that heading, at level 4. Every other heading must still nest.
     let skipped: Vec<String> =
-        skipped_levels(&hub).into_iter().filter(|s| !s.contains("(\"About this chart\"")).collect();
+        skipped_levels(&hub).into_iter().filter(|s| !s.ends_with("then (\"About this chart\", Some(4))")).collect();
     assert_eq!(skipped, Vec::<String>::new(), "the hub skips no level but #356's: {hub:?}");
 
     let (_dir, window) = screen_with(|model, shell| {
@@ -1489,7 +1503,7 @@ fn shown_texts(window: &Fixture) -> Vec<String> {
 fn about_contributions_holds_the_limits_and_the_yearly_rise_and_a_line_outside_says_when_it_applies() -> Got<()> {
     let limits = "The rules' yearly limits apply when the plan is projected.";
     let rise = "How a contribution rises each year is kept as it is";
-    let applies = "A contribution here rises each year in a way this task keeps but does not show";
+    let applies = "A contribution here changes each year in a way this task keeps but does not show";
     let (_dir, mut window, shell) = window(View::Accounts)?;
     add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
     let texts = shown_texts(&window);
@@ -1507,5 +1521,69 @@ fn about_contributions_holds_the_limits_and_the_yearly_rise_and_a_line_outside_s
     add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
     let texts = shown_texts(&window);
     assert!(texts.iter().any(|t| t.starts_with(applies)), "a step-up is said outside the fold: {texts:?}");
+    Ok(())
+}
+
+/// With no plan the contributions tile stays, saying it needs a plan first, and its task says why and links to Plans,
+/// where a plan is made (rule 15, #480 review).
+#[test]
+fn with_no_plan_the_contributions_tile_says_it_needs_one_and_its_task_links_to_plans() -> Got<()> {
+    set_lang(craft::i18n::Lang::EN);
+    let mut household = uk_household()?;
+    household["scenarios"] = json!([]);
+    let dir = tempfile::tempdir()?;
+    Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    shell.apply(Intent::Open(Source::Stored(UK.to_owned())));
+    assert_eq!(shell.scenario(), None, "the household has no plan");
+    let (mut window, shell) = window_over(shell, View::Accounts);
+    let (_, tiles) = accounts_hub(&window)?;
+    assert!(tiles.iter().any(|(name, _)| name == CONTRIBUTIONS_TILE), "the tile stays: {tiles:?}");
+    let texts = shown_texts(&window);
+    assert!(texts.iter().any(|t| t == "Needs a plan first"), "and says what it needs: {texts:?}");
+
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+    let texts = shown_texts(&window);
+    assert!(texts.iter().any(|t| t.starts_with("The household has no plan")), "the task says why: {texts:?}");
+    keyboard_press(&mut window, "Go to Plans");
+    assert_eq!(shell.borrow().model.view(), View::Scenarios, "the link goes to Plans");
+    assert!(!shell.borrow().model.unsaved(), "nothing was changed");
+    Ok(())
+}
+
+/// The line outside "About contributions" is said for each way a contribution can change each year that the task keeps
+/// but does not show, each alone in the plan: an amount with a fixed rise, and a one-time amount that is flat or rises
+/// at a fixed rate. An amount that grows with prices alone, as the task sets a new one, says nothing (#480 review).
+#[test]
+fn the_line_outside_about_contributions_is_said_for_each_kept_yearly_change_and_not_for_prices() -> Got<()> {
+    let applies = "A contribution here changes each year in a way this task keeps but does not show";
+    let recurring = |growth: Value| {
+        json!({"contributions": [{"id": "top-up", "name": "Top-up",
+            "rule": {"FlatAmount": {"amount": 1200.0, "growth": growth}},
+            "start": "PlanStart", "end": {"AtRetirement": "ellis"}}],
+            "one_time": [], "pack": {"access_method": "drawdown"}})
+    };
+    let one_time = |growth: Value| {
+        json!({"one_time": [{"id": "bonus", "name": "Bonus", "amount": 5000.0, "growth": growth,
+            "date": {"AtAge": [{"Person": "ellis"}, 58]}}],
+            "contributions": [], "pack": {"access_method": "drawdown"}})
+    };
+    let prices = json!({"Inflation": {"floor": null, "cap": null}});
+    let cases = [
+        ("an amount with a fixed rise", recurring(json!({"Fixed": 0.02})), true),
+        ("a one-time amount that is flat", one_time(json!("None")), true),
+        ("a one-time amount with a fixed rise", one_time(json!({"Fixed": 0.03})), true),
+        ("an amount that grows with prices", recurring(prices.clone()), false),
+        ("a one-time amount that grows with prices", one_time(prices), false),
+    ];
+    for (what, policy, said) in cases {
+        let (_dir, shell) = uk_shell()?;
+        stored_policy(&shell, "ellis-dc", policy)?;
+        let (mut window, _shell) = window_over(shell, View::Accounts);
+        add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+        let texts = shown_texts(&window);
+        assert_eq!(texts.iter().any(|t| t.starts_with(applies)), said, "{what}: {texts:?}");
+    }
     Ok(())
 }

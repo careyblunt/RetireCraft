@@ -71,6 +71,8 @@ pub(super) struct Page {
     fields: BTreeMap<String, Id>,
     /// The add buttons drawn, by what they add.
     adds: Vec<(ContributionKind, Id)>,
+    /// The link to Plans was pressed: with no plan, that is where one is made.
+    pub(super) to_plans: bool,
 }
 
 /// The mark of the task's key prefix, before the draft's serial: none of the Accounts screen's other prefixes starts so.
@@ -153,6 +155,7 @@ impl ContributionsView {
         let mut ops = Vec::new();
         let mut fields = BTreeMap::new();
         let mut adds = Vec::new();
+        let mut to_plans = false;
         let drawn = frame.show(ui, &words, |ui| {
             if let Some(reading) = model.reading() {
                 reading_notices(ui, reading);
@@ -179,6 +182,16 @@ impl ContributionsView {
                 }
                 return;
             }
+            // With no plan, there are no contributions to change: the task says so, and where a plan is made.
+            if !model.has_scenarios() {
+                let why = tr("The household has no plan, and contributions belong to a plan. Make a plan on Plans first.");
+                Notice::new(Tone::Warn, why.to_owned()).show(ui);
+                let link = flat::icon_button(tr("Go to Plans"), flat::ROW_CLOSED)
+                    .description(tr("Opens Plans, where a plan is made."))
+                    .show(ui);
+                to_plans = link.clicks > 0;
+                return;
+            }
             let label = trf("Which account in {plan}", &[("plan", &plan)]);
             let items = model.contribution_items(shell);
             if let Some(Some(id)) = which_item(ui, &label, &items, false, &task.which, *focus_choice, None) {
@@ -194,7 +207,7 @@ impl ContributionsView {
                 .shade(Shade::Muted)
                 .show(ui);
             if task.rises_otherwise() {
-                Text::new(tr("A contribution here rises each year in a way this task keeps but does not show: see About contributions, at the end."))
+                Text::new(tr("A contribution here changes each year in a way this task keeps but does not show: see About contributions, at the end."))
                     .shade(Shade::Muted)
                     .show(ui);
             }
@@ -211,6 +224,10 @@ impl ContributionsView {
         page.frame = Some(drawn);
         page.fields = fields;
         page.adds = adds;
+        page.to_plans = to_plans;
+        if to_plans {
+            page.intents.push(AccountsIntent::Contributions(ContributionsIntent::Close));
+        }
         page
     }
 
@@ -655,7 +672,7 @@ fn employer_fields(
 
 /// The fold "About contributions" (docs/ui-style-guide.md §5), after the task's sections, under which it nests: how the
 /// rules' yearly limits and a contribution's yearly rise are treated, which the task does not ask (#480). Closed at
-/// first. When a contribution of the account chosen rises each year in a way the task keeps but does not show, a line
+/// first. When a contribution of the account chosen changes each year in a way the task keeps but does not show, a line
 /// at the task's top says so and points here, so that is not hidden (rule 15).
 fn about_contributions(ui: &mut Ui) {
     let title = tr("About contributions");
