@@ -104,6 +104,7 @@ impl HomeDebtsScreen {
         let mut intents = Vec::new();
         let mut remove = None;
         let mut owning = None;
+        let mut add_step = None;
         let drawn = frame.show(ui, &words, |ui| {
             if let Some(reading) = model.reading() {
                 reading_notices(ui, reading);
@@ -131,7 +132,7 @@ impl HomeDebtsScreen {
                     intents.push(HomeDebtsIntent::AskRemove(Item::Debt(id.clone())));
                 }
             }
-            let (next, owners) = debt_fields(ui, model, buffers, task, &mut intents);
+            let (next, owners) = debt_fields(ui, model, buffers, task, (&mut intents, &mut add_step));
             if let Some(next) = next {
                 intents.push(HomeDebtsIntent::EditDebtTask(next));
             }
@@ -140,6 +141,7 @@ impl HomeDebtsScreen {
         });
         out.intents.extend(intents);
         out.task_remove = remove;
+        out.add_step = add_step;
         if let Some((choice, one_left)) = owning {
             out.owners = choice;
             out.owners_focus |= one_left;
@@ -152,13 +154,14 @@ impl HomeDebtsScreen {
 /// owners; for a new one its balance owed and that balance's month; its yearly interest rate; how it is repaid, with the
 /// monthly payment or the month it ends; the property it is secured on; and the "Advanced" fold with its later rates.
 /// Each is keyed under the task's prefix. The new draft when a field committed, and the owners choice drawn with
-/// whether a share typed made one person the owner. Adding or removing a later rate goes to `intents`.
+/// whether a share typed made one person the owner. Adding or removing a later rate goes to `intents`, and the button that
+/// adds one to `add`.
 fn debt_fields(
     ui: &mut Ui,
     model: &HomeDebtsModel,
     buffers: &mut Buffers,
     task: &DebtTask,
-    intents: &mut Vec<HomeDebtsIntent>,
+    (intents, add): (&mut Vec<HomeDebtsIntent>, &mut Option<craft::egui::Id>),
 ) -> (Option<DebtTaskDraft>, (Option<craft::egui::Id>, bool)) {
     let draft = &task.draft;
     let prefix = debt_prefix(task);
@@ -211,6 +214,10 @@ fn debt_fields(
         if let Some(rate) = number_field(ui, buffers, input) {
             next.rate = rate;
         }
+        // A debt chosen may have no rate: said, since an empty field reads as nothing typed (#481).
+        if !new && draft.rate.is_none() {
+            Text::new(tr("No interest rate is set, so no interest is charged.")).shade(Shade::Muted).show(ui);
+        }
         let (repayment, _) = choice_alerted(
             ui,
             tr("Repayment"),
@@ -243,15 +250,15 @@ fn debt_fields(
         if let Some(secured) = secured.0 {
             next.secured_on = secured;
         }
-        later_rates(ui, buffers, &prefix, task, &mut next, intents);
+        *add = later_rates(ui, buffers, &prefix, task, &mut next, intents);
         (Some(next), (owning.choice, owning.one_left))
     });
     (next.filter(|next| next != draft), owners)
 }
 
 /// The debt's later rates, each from its month on, in an "Advanced" fold, open while it holds one (#429 row 62): each
-/// one's month and yearly rate and a button that takes it off the draft, then a button that adds one. Edits are made to
-/// `next`; adding and removing go to `intents`.
+/// one's month and yearly rate and a button that takes it off the draft, then a button that adds one, whose id it gives
+/// back while the fold is open. Edits are made to `next`; adding and removing go to `intents`.
 fn later_rates(
     ui: &mut Ui,
     buffers: &mut Buffers,
@@ -259,7 +266,8 @@ fn later_rates(
     task: &DebtTask,
     next: &mut DebtTaskDraft,
     intents: &mut Vec<HomeDebtsIntent>,
-) {
+) -> Option<craft::egui::Id> {
+    let mut add = None;
     let draft = &task.draft;
     let alerts: Vec<String> = draft
         .steps
@@ -294,7 +302,9 @@ fn later_rates(
                 intents.push(HomeDebtsIntent::RemoveDebtStep(step.key));
             }
         }
-        if flat::icon_button(tr("Add a later rate"), flat::ADD).show(ui).clicks > 0 {
+        let button = flat::icon_button(tr("Add a later rate"), flat::ADD).show(ui);
+        add = Some(button.response.id);
+        if button.clicks > 0 {
             intents.push(HomeDebtsIntent::AddDebtStep);
         }
         // An edit changes a rate, never whether there is a later one.
@@ -302,6 +312,7 @@ fn later_rates(
     };
     let questions = Questions { valued: !draft.steps.is_empty(), alerts, body: &mut body };
     questions_fold(ui, &field_key(prefix, 10), tr("Advanced: later rates"), questions, buffers);
+    add
 }
 
 /// For a debt chosen, its schedule in the current plan, by its own terms (#478): when it is cleared, what is paid and

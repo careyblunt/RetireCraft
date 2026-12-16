@@ -245,11 +245,12 @@ impl HomeDebtsScreen {
         // Escape belongs to a question open over the task, or to the warnings panel while it is open.
         let others = self.model.removal().is_some() || shell.panel();
         let escaped = !others && self.frame.escape(ctx, rtl);
-        let (confirm, leave) = match tile {
-            Tile::Property => (HomeDebtsIntent::ConfirmPropertyTask, HomeDebtsIntent::ClosePropertyTask),
-            Tile::Debt => (HomeDebtsIntent::ConfirmDebtTask, HomeDebtsIntent::CloseDebtTask),
-            // The value task is settled by its own view, [`super::value_task_view::settle`].
-            Tile::Value => (ValueIntent::Confirm.into(), ValueIntent::Close.into()),
+        // `open_task` gives only the property or the debt task: the value task is settled by its own view,
+        // [`super::value_task_view::settle`] (#495 review).
+        let (confirm, leave) = if tile == Tile::Property {
+            (HomeDebtsIntent::ConfirmPropertyTask, HomeDebtsIntent::ClosePropertyTask)
+        } else {
+            (HomeDebtsIntent::ConfirmDebtTask, HomeDebtsIntent::CloseDebtTask)
         };
         match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
             Some(TaskEnd::Confirm) => drawn.intents.push(confirm),

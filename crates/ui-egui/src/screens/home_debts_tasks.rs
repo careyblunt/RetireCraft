@@ -9,7 +9,7 @@
 use super::common::{commit, new_id, owners_of};
 use super::data::{Growth, PropertyItem, PropertyUse, PutProperty, ValueObservation, args, empty_object};
 use super::fields::pack_defaults;
-use super::home_debts::{HomeDebtsModel, Item, growth_refusal};
+use super::home_debts::{HomeDebtsModel, growth_refusal};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf, trn};
@@ -269,7 +269,7 @@ impl HomeDebtsModel {
         self.properties().iter().find(|p| p.id == id)
     }
 
-    /// Where a new property starts in the task: as the inline form's draft, with every person in equal shares.
+    /// Where a new property starts in the task: owned by every person in equal shares, as the hub's old form started it.
     fn new_property_draft(&self) -> Option<PropertyTaskDraft> {
         let reading = self.reading.as_ref()?;
         Some(PropertyTaskDraft {
@@ -479,8 +479,6 @@ impl HomeDebtsModel {
             let outcome = commit(shell, Some(reading), ADD_PROPERTY, request, &done);
             if self.took(outcome) {
                 self.property_task = None;
-                self.selected = Some(Item::Property(id));
-                self.amount = None;
             }
             return;
         };

@@ -13,7 +13,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_ops::facts::{ADD_LIABILITY, RECORD_DEBT_BALANCE, UPDATE_LIABILITY};
 use retirecraft_ui::screens::data::{DebtKind, RateStep, Repayment};
 use retirecraft_ui::screens::debt_task::{DebtField, DebtTaskDraft};
-use retirecraft_ui::screens::home_debts::{HomeDebtsIntent, HomeDebtsModel, RepaymentKind};
+use retirecraft_ui::screens::home_debts::{HomeDebtsIntent, HomeDebtsModel, Item, RepaymentKind};
 use retirecraft_ui::screens::home_debts_view::HomeDebtsScreen;
 use retirecraft_ui::screens::task::TileStatus;
 use retirecraft_ui::screens::value_task::{ValueEntry, ValueIntent};
@@ -666,10 +666,10 @@ fn a_one_person_household_s_new_debt_is_owed_by_that_person_whatever_its_kind() 
 fn opening_or_closing_the_task_clears_what_the_hub_last_refused() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let mut model = model_of(&mut shell);
-    // The hub's own add form refuses a debt with no name, and says why on the hub.
+    // The hub's removal preview refuses a debt that is not there, and says why on the hub. The hub's inline add form,
+    // which this test refused before, is gone (#481).
     let refused = |model: &mut HomeDebtsModel, shell: &mut ShellModel| {
-        model.apply(shell, HomeDebtsIntent::OpenAddDebt);
-        model.apply(shell, HomeDebtsIntent::AddDebt);
+        model.apply(shell, HomeDebtsIntent::AskRemove(Item::Debt("none such".to_owned())));
         model.problem().is_some()
     };
     assert!(refused(&mut model, &mut shell), "the hub says why it refused");
@@ -854,5 +854,25 @@ fn a_request_for_any_hub_task_closes_another_with_nothing_typed_and_opens() -> G
             assert_eq!(others, Vec::<Hub>::new(), "and no other task stays open over {asked:?}");
         }
     }
+    Ok(())
+}
+
+/// A debt chosen with no rate says so under the rate field, since an empty field reads as nothing typed; a debt with a
+/// rate, and a new debt, do not (#481: the line the hub's inline rate steps said).
+#[test]
+fn a_debt_chosen_with_no_rate_says_no_interest_is_charged_under_the_rate() -> Got<()> {
+    let line = "No interest rate is set, so no interest is charged.";
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    add_debt(&mut shell.borrow_mut().model, loan(LOAN_ID, LOAN))?;
+    let mut bare = loan("free", "Family loan");
+    bare["rate"] = json!([]);
+    add_debt(&mut shell.borrow_mut().model, bare)?;
+    window.idle(3);
+    open_task(&mut window);
+    assert!(!shown(&window).iter().any(|t| t == line), "not for a new debt");
+    press(&mut window, LOAN)?;
+    assert!(!shown(&window).iter().any(|t| t == line), "not for a debt with a rate");
+    press(&mut window, "Family loan")?;
+    assert!(shown(&window).iter().any(|t| t == line), "for a debt with none: {:?}", shown(&window));
     Ok(())
 }

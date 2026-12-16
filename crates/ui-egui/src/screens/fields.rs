@@ -1139,11 +1139,19 @@ pub fn series_chart_headed(
     Panel::new(chart.heading.to_owned())
         .show(ui, |ui| {
             head(ui);
-            let folded = matches!(notes, ChartNotes::Folded { .. });
-            let pick = series_body(ui, key, chart, buffers, !folded);
-            match notes {
-                ChartNotes::Shown => after(ui, pick),
-                ChartNotes::Folded { warnings, undated } => about_fold(ui, key, (warnings, undated), buffers, |ui| {
+            let folded = !matches!(notes, ChartNotes::Shown);
+            let says_empty = matches!(notes, ChartNotes::Headlined { says_empty: true, .. });
+            // A headlined chart is a hub's output with its tiles under it: its picture is lower, so they stay in view.
+            let aspect = if matches!(notes, ChartNotes::Headlined { .. }) { LOW_ASPECT } else { ASPECT };
+            let pick = series_body(ui, key, chart, buffers, (!folded, !says_empty, aspect));
+            let fold = match notes {
+                ChartNotes::Shown => None,
+                ChartNotes::Folded { warnings, undated } => Some((warnings, undated, true)),
+                ChartNotes::Headlined { warnings, undated, .. } => Some((warnings, undated, false)),
+            };
+            match fold {
+                None => after(ui, pick),
+                Some((warnings, undated, count)) => about_fold(ui, key, (warnings, undated), count, buffers, |ui| {
                     key_line(ui, chart.kind);
                     after(ui, pick);
                 }),
@@ -1163,9 +1171,16 @@ pub fn series_chart_at(
     level: usize,
 ) -> ChartPick {
     Panel::sub_at(chart.heading.to_owned(), level)
-        .show(ui, |ui| series_body(ui, key, chart, buffers, true))
+        .show(ui, |ui| series_body(ui, key, chart, buffers, (true, true, ASPECT)))
         .unwrap_or_default()
 }
+
+/// A series chart's picture, its width to its height.
+const ASPECT: (u16, u16) = (4, 1);
+
+/// A [`ChartNotes::Headlined`] chart's picture: lower, so the tiles under a hub's output stay in view at the reference
+/// size with a notice or two over it (#481 review).
+const LOW_ASPECT: (u16, u16) = (7, 1);
 
 /// Draws the line on how to read a series chart of `kind`: what its key names, and how its series are told apart.
 fn key_line(ui: &mut Ui, kind: ChartKind) {
@@ -1179,11 +1194,20 @@ fn key_line(ui: &mut Ui, kind: ChartKind) {
 }
 
 /// What a series chart's panel holds under its title; the line on reading it under the picture when `reading` is set,
-/// and otherwise none, for the fold to hold.
-fn series_body(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Buffers, reading: bool) -> ChartPick {
+/// and otherwise none, for the fold to hold. With nothing to chart, a line says so when `empty_line` is set; otherwise
+/// the screen's headline has said why. The picture is `aspect`, its width to its height.
+fn series_body(
+    ui: &mut Ui,
+    key: &str,
+    chart: &SeriesChart<'_>,
+    buffers: &mut Buffers,
+    (reading, empty_line, aspect): (bool, bool, (u16, u16)),
+) -> ChartPick {
     let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
     if chart.labels.is_empty() || series.is_empty() {
-        Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
+        if empty_line {
+            Text::new(tr("Nothing is recorded yet, so there is nothing to chart.")).shade(Shade::Muted).show(ui);
+        }
         return ChartPick::default();
     }
     let shares = chart.shares;
@@ -1225,7 +1249,7 @@ fn series_body(ui: &mut Ui, key: &str, chart: &SeriesChart<'_>, buffers: &mut Bu
     let kind = chart.kind;
     // Where the periods fell, as the paint laid them out: a click is mapped back to a period through it.
     let laid: RefCell<Option<PlotLayout>> = RefCell::new(None);
-    let picture = Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+    let picture = Picture::painter(name, ThumbAspect::new(aspect.0, aspect.1), |cx: &ContentPainterCx<'_>, rect| {
         let style = ChartStyle::from_tokens(cx.style_cx().tokens);
         let layout = match kind {
             ChartKind::Stacked => {
@@ -1340,14 +1364,17 @@ pub fn timeline_chart(
 ) -> Option<Id> {
     Panel::new(heading.to_owned())
         .show(ui, |ui| {
-            let folded = matches!(notes, ChartNotes::Folded { .. });
+            let folded = !matches!(notes, ChartNotes::Shown);
             let first = timeline_body(ui, key, heading, rows, buffers, !folded);
             match notes {
                 ChartNotes::Shown => after(ui),
-                ChartNotes::Folded { warnings, undated } => about_fold(ui, key, (warnings, undated), buffers, |ui| {
-                    reading_line(ui);
-                    after(ui);
-                }),
+                // A timeline has no headline to carry the count, so it is said in its own line either way.
+                ChartNotes::Folded { warnings, undated } | ChartNotes::Headlined { warnings, undated, .. } => {
+                    about_fold(ui, key, (warnings, undated), true, buffers, |ui| {
+                        reading_line(ui);
+                        after(ui);
+                    });
+                }
             }
             first
         })
@@ -1371,6 +1398,18 @@ pub enum ChartNotes<'a> {
         /// chart that dates nothing gives none.
         undated: &'a [String],
     },
+    /// As [`ChartNotes::Folded`], with the count said by the screen's headline, on its line ([`about_count`]), rather
+    /// than in a line of its own, and a lower picture: a hub whose output is tall keeps its tiles in view that way
+    /// (#481 review). A timeline has no headline, so it says the count in its own line, at its own height.
+    Headlined {
+        /// Each warning the fold says, as its text.
+        warnings: &'a [String],
+        /// Each item with no date within the plan that the fold says, as its line.
+        undated: &'a [String],
+        /// Whether the headline also says why nothing is charted, when nothing is: the panel then adds no line of its
+        /// own saying nothing is recorded.
+        says_empty: bool,
+    },
 }
 
 /// Draws the line on how to read a timeline.
@@ -1380,18 +1419,11 @@ fn reading_line(ui: &mut Ui) {
         .show(ui);
 }
 
-/// The fold "About this chart" under the chart kept under `key` ([`ChartNotes::Folded`]), a timeline or a series
-/// chart: a line outside it counts `warnings` and `undated`, and `body` draws what it holds. The count of warnings is
-/// worded for any chart; the screen's own lines in the fold say what they are about.
-fn about_fold(
-    ui: &mut Ui,
-    key: &str,
-    (warnings, undated): (&[String], &[String]),
-    buffers: &mut Buffers,
-    mut body: impl FnMut(&mut Ui),
-) {
+/// The line outside "About this chart" that counts the `warnings` and `undated` items it says, or `None` when it says
+/// neither. The count of warnings is worded for any chart; the screen's own lines in the fold say what they are about.
+pub fn about_count(warnings: &[String], undated: &[String]) -> Option<String> {
     let count = |items: &[String]| u64::try_from(items.len()).unwrap_or(u64::MAX);
-    let line = match (warnings.is_empty(), undated.is_empty()) {
+    match (warnings.is_empty(), undated.is_empty()) {
         (true, true) => None,
         (false, true) => {
             Some(trn(count(warnings), "{n} warning: see About this chart.", "{n} warnings: see About this chart."))
@@ -1415,8 +1447,21 @@ fn about_fold(
                 ),
             ],
         )),
-    };
-    if let Some(line) = line {
+    }
+}
+
+/// The fold "About this chart" under the chart kept under `key` ([`ChartNotes::Folded`]), a timeline or a series
+/// chart: a line outside it counts `warnings` and `undated` ([`about_count`]) when `count` is set, as it is unless the
+/// screen's headline says it, and `body` draws what it holds.
+fn about_fold(
+    ui: &mut Ui,
+    key: &str,
+    (warnings, undated): (&[String], &[String]),
+    count: bool,
+    buffers: &mut Buffers,
+    mut body: impl FnMut(&mut Ui),
+) {
+    if let Some(line) = about_count(warnings, undated).filter(|_| count) {
         Notice::new(Tone::Warn, line).show(ui);
     }
     // What the line outside counts: the fold opens on its own when it changes.

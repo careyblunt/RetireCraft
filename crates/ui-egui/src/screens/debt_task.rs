@@ -6,7 +6,7 @@
 
 use super::common::{commit, new_id, owners_of, read_household};
 use super::data::{DebtItem, DebtKind, DebtObservation, PutDebt, RateStep, Repayment, args};
-use super::home_debts::{HomeDebtsModel, Item, RepaymentKind, Schedule};
+use super::home_debts::{HomeDebtsModel, RepaymentKind, Schedule};
 use super::home_debts_tasks::{HubTask, owners_hold, told_apart};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::{money, month_text};
@@ -613,8 +613,6 @@ impl HomeDebtsModel {
             let outcome = commit(shell, Some(&fresh), ADD_LIABILITY, request, &done);
             if self.took(outcome) {
                 self.debt_task = None;
-                self.selected = Some(Item::Debt(id));
-                self.amount = None;
             }
             return;
         };

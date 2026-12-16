@@ -1,43 +1,33 @@
-//! The Home and debts screen's view model (docs/07 §11.2 "Home and debts", §11.7 C1): each property's value over
-//! time, each debt's schedule with its payments, interest and cleared month, drafts to record a value or a balance,
-//! net worth as accounts plus property minus debts, the drafts that add, change and remove property and debts, and a
-//! debt's rate steps: added, changed and removed.
-//! Plain Rust: no egui. The view turns what the user does into a [`HomeDebtsIntent`], and [`HomeDebtsModel::apply`]
-//! carries it out through the shell's one command path (C4, C5).
+//! The Home and debts screen's view model (docs/07 §11.2 "Home and debts", §11.7 C1): net worth as accounts plus
+//! property minus debts, and each debt's schedule in the current plan, which the hub's chart shows by year. Plain Rust:
+//! no egui. The view turns what the user does into a [`HomeDebtsIntent`], and [`HomeDebtsModel::apply`] carries it out
+//! through the shell's one command path (C4, C5).
 //!
-//! The screen is becoming a hub (docs/ui-style-guide.md, #471): a property is added or changed in the "Add or change a
-//! property" task, whose draft and confirm are in [`super::home_debts_tasks`] and change nothing until it is confirmed,
-//! through the commands the CLI and MCP use (#477); a debt in the "Add or change a debt" task, in [`super::debt_task`]
-//! (#478). "Record a value or balance" is in [`super::value_task`] (#479). The inline lists, forms and details stay
-//! until #481 removes them.
+//! The screen is a hub (docs/ui-style-guide.md, #471, #481): its output, then its task tiles. A property is added or
+//! changed in the "Add or change a property" task, whose draft and confirm are in [`super::home_debts_tasks`] (#477); a
+//! debt in the "Add or change a debt" task, in [`super::debt_task`] (#478); and a value or a balance is recorded in
+//! "Record a value or balance", in [`super::value_task`] (#479). Each changes nothing until it is confirmed, through the
+//! commands the CLI and MCP use.
 
 use super::common::{
-    Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, new_id, owners_of, read_household, scenario_names,
-    stamp, warning_text,
+    Outcome, PendingRemoval, Reading, Stamp, commit, read_household, scenario_names, stamp, warning_text,
 };
 use super::data::{
-    DebtItem, DebtKind, DebtObservation, DebtSchedule, FieldSet, Growth, Kinds, OfDebt, OfHousehold, PropertyItem,
-    PropertyUse, PutDebt, PutProperty, RateStep, RecordDebt, RecordValue, RemovalPreview, Remove, Repayment,
-    ValueObservation, args, empty_object,
+    DebtItem, DebtKind, DebtSchedule, FieldSet, Growth, Kinds, OfDebt, OfHousehold, PropertyItem, PropertyUse,
+    RemovalPreview, Remove, args,
 };
 use super::debt_task::{DebtTask, DebtTaskDraft};
-use super::fields::pack_defaults;
 use super::home_debts_tasks::{PropertyTask, PropertyTaskDraft};
 use super::task::TaskPlace;
 use super::value_task::{ValueIntent, ValueTask};
-use crate::format::{money, month_text, rate_trimmed};
+use crate::format::month_text;
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
-use retirecraft_money::Style;
 use retirecraft_ops::edit::LIST_KINDS;
-use retirecraft_ops::facts::{
-    ADD_LIABILITY, ADD_PROPERTY, RECORD_DEBT_BALANCE, RECORD_PROPERTY_VALUE, REMOVE_LIABILITY, REMOVE_PROPERTY,
-    UPDATE_LIABILITY, UPDATE_PROPERTY,
-};
+use retirecraft_ops::facts::{REMOVE_LIABILITY, REMOVE_PROPERTY};
 use retirecraft_ops::queries::DEBT_SCHEDULE;
-use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// Net worth from the latest amount recorded for each item: accounts plus property minus debts (docs/07 §5.7).
@@ -66,71 +56,7 @@ pub enum RepaymentKind {
     InterestOnly,
 }
 
-/// A new debt, as its form holds it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DebtDraft {
-    /// Its name.
-    pub name: String,
-    /// What it is.
-    pub kind: DebtKind,
-    /// Its owner, or `None` for every person in equal shares.
-    pub owner: Option<String>,
-    /// What is owed.
-    pub balance: Option<f64>,
-    /// The month of that balance.
-    pub as_of: Month,
-    /// The yearly interest rate, as a fraction.
-    pub rate: f64,
-    /// How it is repaid.
-    pub repayment: RepaymentKind,
-    /// The monthly payment, for a fixed payment.
-    pub monthly: Option<f64>,
-    /// The month it ends, for a term or interest only.
-    pub ends: Month,
-    /// The property it is secured on.
-    pub secured_on: Option<String>,
-}
-
-/// A new property, as its form holds it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct PropertyDraft {
-    /// Its name.
-    pub name: String,
-    /// What it is used as.
-    pub usage: PropertyUse,
-    /// Its owner, or `None` for every person in equal shares.
-    pub owner: Option<String>,
-    /// Its value.
-    pub value: Option<f64>,
-    /// The month of that value.
-    pub as_of: Month,
-    /// The pack's property facts.
-    pub pack: Map<String, Value>,
-    /// How its value grows.
-    pub growth: Growth,
-    /// What it cost, for the tax on a sale.
-    pub cost_basis: Option<f64>,
-}
-
-/// A rate step to add to the debt shown, as its form holds it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RateDraft {
-    /// The month it applies from.
-    pub from: Month,
-    /// The yearly rate, as a fraction, once typed.
-    pub rate: Option<f64>,
-}
-
-/// An amount to record for a month: a property's value or a debt's balance.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AmountDraft {
-    /// The month.
-    pub as_of: Month,
-    /// The amount.
-    pub amount: Option<f64>,
-}
-
-/// What the screen shows in detail.
+/// A property or a debt, by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     /// A property, by id.
@@ -142,39 +68,7 @@ pub enum Item {
 /// Something the user asked of the Home and debts screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HomeDebtsIntent {
-    /// Show a property or a debt.
-    Select(Item),
-    /// Open the form for a new property.
-    OpenAddProperty,
-    /// Open the form for a new debt.
-    OpenAddDebt,
-    /// Close the open form, dropping its draft.
-    CloseAdd,
-    /// The new property's draft changed.
-    EditNewProperty(PropertyDraft),
-    /// The new debt's draft changed.
-    EditNewDebt(DebtDraft),
-    /// Add the new property.
-    AddProperty,
-    /// Add the new debt.
-    AddDebt,
-    /// A setting of the property shown was committed: the whole property as it is to be.
-    UpdateProperty(PropertyItem),
-    /// A setting of the debt shown was committed: the whole debt as it is to be.
-    UpdateDebt(DebtItem),
-    /// The draft of an amount to record changed.
-    EditAmount(AmountDraft),
-    /// Record the drafted amount on the item shown.
-    Record,
-    /// The draft of a rate step to add to the debt shown changed.
-    EditRateDraft(RateDraft),
-    /// Add the drafted rate step to the debt shown: its first, when it has none.
-    AddRateStep,
-    /// Change a rate step of the debt shown: the step as it is, and as it is to be.
-    ChangeRateStep(RateStep, RateStep),
-    /// Ask to remove a rate step of the debt shown: what it changes first.
-    AskRemoveRateStep(RateStep),
-    /// Ask to remove an item: its preview first. The item shown, or the property chosen in its task.
+    /// Ask to remove an item: its preview first. The property or the debt chosen in its task.
     AskRemove(Item),
     /// Remove it, as the preview said.
     ConfirmRemove,
@@ -232,13 +126,27 @@ pub enum Schedule {
     Failed(String),
 }
 
-/// The form open for a new item.
-#[derive(Clone, Debug, PartialEq)]
-pub enum NewItem {
-    /// A property.
-    Property(PropertyDraft),
-    /// A debt.
-    Debt(DebtDraft),
+/// The hub's chart of what is owed on each debt at each year's end, from each debt's schedule in the current plan, and
+/// what "About this chart" says of it (docs/07 §11.2, #481).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OwedByYear {
+    /// The calendar years charted, oldest first.
+    pub years: Vec<i32>,
+    /// Each debt with a schedule: its name, "(2)" and so on telling two of one name apart, and what is owed at the end
+    /// of each year, none once it is cleared.
+    pub series: Vec<(String, Vec<f64>)>,
+    /// What the fold says of each debt: when it is cleared, or that it is not within the plan.
+    pub notes: Vec<String>,
+    /// Each debt left off the chart for having no schedule, and why: counted outside the fold (rule 15).
+    pub failed: Vec<String>,
+    /// Whether a schedule leaves out the overpayments that events make.
+    pub own_terms: bool,
+    /// The month the last debt on the chart is cleared in, when every debt on it is cleared within the plan.
+    pub all_cleared: Option<Month>,
+    /// How many debts are not cleared within the plan.
+    pub uncleared: usize,
+    /// Whether there is no plan to work the schedules out in.
+    pub no_plan: bool,
 }
 
 /// The Home and debts screen's state.
@@ -248,14 +156,10 @@ pub struct HomeDebtsModel {
     pub(super) reading: Option<Reading>,
     property_fields: FieldSet,
     schedules: BTreeMap<String, Schedule>,
+    /// Whether the household was read with a plan to work the schedules out in.
+    planned: bool,
     error: Option<String>,
-    pub(super) selected: Option<Item>,
-    new: Option<NewItem>,
-    pub(super) amount: Option<AmountDraft>,
     pub(super) removal: Option<PendingRemoval>,
-    /// The rate step the removal waiting for its confirmation takes off the debt shown, when it is one.
-    step_removal: Option<RateStep>,
-    rate: Option<RateDraft>,
     pub(super) problem: Option<String>,
     warnings: Vec<Said>,
     pub(super) said: Vec<String>,
@@ -291,13 +195,11 @@ impl HomeDebtsModel {
             self.said.push(said.to_owned());
             self.property_task = None;
             self.removal = None;
-            self.step_removal = None;
         }
         if let Some(said) = self.debt_task.as_ref().and_then(|task| task.closes(&here)) {
             self.said.push(said.to_owned());
             self.debt_task = None;
             self.removal = None;
-            self.step_removal = None;
         }
         self.close_value_task_moved(&here);
         self.shell_at = here;
@@ -325,6 +227,7 @@ impl HomeDebtsModel {
                 };
                 self.schedules = BTreeMap::new();
                 let mut found = Vec::new();
+                self.planned = shell.scenario().is_some();
                 if let Some(scenario) = shell.scenario().map(str::to_owned) {
                     for debt in &reading.household.liabilities {
                         let request = OfDebt { household: &id, scenario: &scenario, liability: &debt.id };
@@ -344,20 +247,6 @@ impl HomeDebtsModel {
                     }
                     // The schedules' warnings go into the shell's store, under their run (C8).
                     shell.put_warnings(&format!("{DEBT_SCHEDULE}/{id}/{scenario}"), found);
-                }
-                let exists = |item: &Item| match item {
-                    Item::Property(p) => reading.household.properties.iter().any(|x| &x.id == p),
-                    Item::Debt(d) => reading.household.liabilities.iter().any(|x| &x.id == d),
-                };
-                if !self.selected.as_ref().is_some_and(exists) {
-                    self.selected = reading
-                        .household
-                        .properties
-                        .first()
-                        .map(|p| Item::Property(p.id.clone()))
-                        .or_else(|| reading.household.liabilities.first().map(|d| Item::Debt(d.id.clone())));
-                    self.amount = None;
-                    self.rate = None;
                 }
                 self.reading = Some(reading);
                 self.error = kinds_error;
@@ -421,60 +310,14 @@ impl HomeDebtsModel {
         self.reading.as_ref().map_or("", |r| r.household.currency.as_str())
     }
 
-    /// The item shown.
-    pub fn selected(&self) -> Option<&Item> {
-        self.selected.as_ref()
-    }
-
-    /// The property shown.
-    pub fn selected_property(&self) -> Option<&PropertyItem> {
-        let Some(Item::Property(id)) = &self.selected else { return None };
-        self.properties().iter().find(|p| &p.id == id)
-    }
-
-    /// The debt shown.
-    pub fn selected_debt(&self) -> Option<&DebtItem> {
-        let Some(Item::Debt(id)) = &self.selected else { return None };
-        self.debts().iter().find(|d| &d.id == id)
-    }
-
     /// The schedule of debt `id` in the current scenario.
     pub fn schedule(&self, id: &str) -> Option<&Schedule> {
         self.schedules.get(id)
     }
 
-    /// The form open for a new item.
-    pub fn new_item(&self) -> Option<&NewItem> {
-        self.new.as_ref()
-    }
-
-    /// The draft of an amount to record on the item shown.
-    pub fn amount_draft(&self) -> AmountDraft {
-        self.amount.clone().unwrap_or_else(|| AmountDraft { as_of: self.as_of(), amount: None })
-    }
-
     /// The removal waiting for its confirmation.
     pub fn removal(&self) -> Option<&PendingRemoval> {
         self.removal.as_ref()
-    }
-
-    /// The rate step the removal waiting for its confirmation takes off the debt shown, when it is one.
-    pub fn step_removal(&self) -> Option<&RateStep> {
-        self.step_removal.as_ref()
-    }
-
-    /// The draft of a rate step to add to the debt shown: from a year after its last step, or from its latest balance
-    /// when it has none, with no rate until one is typed.
-    pub fn rate_draft(&self) -> RateDraft {
-        if let Some(draft) = &self.rate {
-            return draft.clone();
-        }
-        let debt = self.selected_debt();
-        let from = match debt.and_then(|d| d.rate.iter().map(|s| s.from).max()) {
-            Some(last) => Month { year: last.year + 1, month: last.month },
-            None => debt.and_then(|d| d.latest()).map_or_else(|| self.as_of(), |o| o.as_of),
-        };
-        RateDraft { from, rate: None }
     }
 
     /// The owners of an item two people share, the first person holding `first`: a share of none or all is one owner
@@ -532,16 +375,6 @@ impl HomeDebtsModel {
         NetWorth { accounts, property, debts, net: accounts + property - debts, recorded }
     }
 
-    /// Each property's recorded values, as series over the months they were recorded in.
-    pub fn values(&self) -> Recorded {
-        Recorded::of(
-            self.properties()
-                .iter()
-                .map(|p| (p.name.clone(), vec![p.observations.iter().map(|o| (o.as_of, o.value)).collect()]))
-                .collect(),
-        )
-    }
-
     /// Debt `id`'s schedule by calendar year.
     pub fn schedule_years(&self, id: &str) -> Vec<ScheduleYear> {
         let Some(Schedule::Ready(schedule)) = self.schedules.get(id) else { return Vec::new() };
@@ -562,20 +395,6 @@ impl HomeDebtsModel {
             }
         }
         years
-    }
-
-    /// A debt's repayment terms in words.
-    pub fn repayment_text(&self, debt: &DebtItem) -> String {
-        match &debt.repayment {
-            Repayment::Payment { monthly } => trf(
-                "{amount} a month until it is cleared",
-                &[("amount", &money(self.currency(), *monthly, Style::Full))],
-            ),
-            Repayment::Term { ends } => trf("repaid in full by {month}", &[("month", &month_text(*ends))]),
-            Repayment::InterestOnly { ends } => {
-                trf("interest only, the balance due in {month}", &[("month", &month_text(*ends))])
-            }
-        }
     }
 
     /// A debt's kind in words.
@@ -599,85 +418,9 @@ impl HomeDebtsModel {
     pub fn apply(&mut self, shell: &mut ShellModel, intent: HomeDebtsIntent) {
         self.refresh(shell);
         match intent {
-            HomeDebtsIntent::Select(item) => {
-                if self.selected.as_ref() != Some(&item) {
-                    self.selected = Some(item);
-                    self.amount = None;
-                    self.rate = None;
-                    self.problem = None;
-                    // The fields show the new item's values, not what was typed for the last one.
-                    self.revision += 1;
-                }
-            }
-            HomeDebtsIntent::OpenAddProperty => {
-                self.new = Some(NewItem::Property(PropertyDraft {
-                    name: String::new(),
-                    usage: PropertyUse::MainHome,
-                    owner: self.only_person(),
-                    value: None,
-                    as_of: self.as_of(),
-                    pack: pack_defaults(&self.property_fields),
-                    growth: Growth::Inflation { floor: None, cap: None },
-                    cost_basis: None,
-                }));
-                self.problem = None;
-            }
-            HomeDebtsIntent::OpenAddDebt => {
-                let as_of = self.as_of();
-                self.new = Some(NewItem::Debt(DebtDraft {
-                    name: String::new(),
-                    kind: DebtKind::Mortgage,
-                    owner: self.only_person(),
-                    balance: None,
-                    as_of,
-                    rate: 0.0,
-                    repayment: RepaymentKind::Term,
-                    monthly: None,
-                    ends: Month { year: as_of.year + 20, month: as_of.month },
-                    secured_on: self.properties().first().map(|p| p.id.clone()),
-                }));
-                self.problem = None;
-            }
-            HomeDebtsIntent::CloseAdd => {
-                self.new = None;
-                self.problem = None;
-            }
-            HomeDebtsIntent::EditNewProperty(draft) => self.new = Some(NewItem::Property(draft)),
-            HomeDebtsIntent::EditNewDebt(draft) => self.new = Some(NewItem::Debt(draft)),
-            HomeDebtsIntent::AddProperty => self.add_property(shell),
-            HomeDebtsIntent::AddDebt => self.add_debt(shell),
-            HomeDebtsIntent::UpdateProperty(property) => {
-                if let Some(why) = growth_refusal(&property.growth) {
-                    // The fields show the growth in force again, beside the words for why the typed one was not sent.
-                    self.revision += 1;
-                    self.refuse(why);
-                } else if !self.properties().contains(&property) {
-                    let done = trf("Changed the property {name}.", &[("name", &property.name)]);
-                    let household = self.household();
-                    let request = PutProperty { household: &household, property: &property };
-                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_PROPERTY, args(&request), &done);
-                    self.took(outcome);
-                }
-            }
-            HomeDebtsIntent::UpdateDebt(debt) => {
-                if !self.debts().contains(&debt) {
-                    let done = trf("Changed the debt {name}.", &[("name", &debt.name)]);
-                    let household = self.household();
-                    let request = args(&PutDebt { household: &household, liability: &debt });
-                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_LIABILITY, request, &done);
-                    self.took(outcome);
-                }
-            }
-            HomeDebtsIntent::EditAmount(draft) => self.amount = Some(draft),
-            HomeDebtsIntent::Record => self.record(shell),
-            HomeDebtsIntent::EditRateDraft(draft) => self.rate = Some(draft),
-            HomeDebtsIntent::AddRateStep => self.add_rate_step(shell),
-            HomeDebtsIntent::ChangeRateStep(at, to) => self.change_rate_step(shell, &at, to),
-            HomeDebtsIntent::AskRemoveRateStep(step) => self.ask_remove_rate_step(&step),
             HomeDebtsIntent::AskRemove(item) => self.ask_remove(&item),
             HomeDebtsIntent::ConfirmRemove => self.confirm_remove(shell),
             HomeDebtsIntent::CancelRemove => {
-                self.step_removal = None;
                 if self.removal.take().is_some() {
                     self.said.push(tr("Nothing was removed.").to_owned());
                 }
@@ -747,123 +490,6 @@ impl HomeDebtsModel {
         self.problem = Some(why);
     }
 
-    fn add_property(&mut self, shell: &mut ShellModel) {
-        let (Some(NewItem::Property(draft)), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else {
-            return;
-        };
-        if draft.name.trim().is_empty() {
-            self.refuse(tr("Give the property a name.").to_owned());
-            return;
-        }
-        if let Some(why) = growth_refusal(&draft.growth) {
-            self.refuse(why);
-            return;
-        }
-        let (planned, _) = reading.household.planned_ids();
-        let mut taken: Vec<&str> = reading.household.properties.iter().map(|p| p.id.as_str()).collect();
-        taken.extend(planned.iter().map(String::as_str));
-        let id = new_id(&draft.name, &taken);
-        let property = PropertyItem {
-            id: id.clone(),
-            name: draft.name.trim().to_owned(),
-            usage: draft.usage,
-            owners: owners_of(draft.owner.as_deref(), &reading.household),
-            observations: draft.value.map(|value| ValueObservation { as_of: draft.as_of, value }).into_iter().collect(),
-            cost_basis: draft.cost_basis,
-            growth: draft.growth.clone(),
-            pack: if draft.pack.is_empty() { empty_object() } else { Value::Object(draft.pack.clone()) },
-            rest: Map::new(),
-        };
-        let household = reading.household.id.clone();
-        let done = trf("Added the property {name}.", &[("name", &property.name)]);
-        let request = args(&PutProperty { household: &household, property: &property });
-        let outcome = commit(shell, Some(reading), ADD_PROPERTY, request, &done);
-        if self.took(outcome) {
-            self.new = None;
-            self.selected = Some(Item::Property(id));
-            self.amount = None;
-        }
-    }
-
-    fn add_debt(&mut self, shell: &mut ShellModel) {
-        let (Some(NewItem::Debt(draft)), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else { return };
-        if draft.name.trim().is_empty() {
-            self.refuse(tr("Give the debt a name.").to_owned());
-            return;
-        }
-        let repayment = match draft.repayment {
-            RepaymentKind::Payment => match draft.monthly {
-                Some(monthly) => Repayment::Payment { monthly },
-                None => {
-                    self.refuse(tr("Type the monthly payment.").to_owned());
-                    return;
-                }
-            },
-            RepaymentKind::Term => Repayment::Term { ends: draft.ends },
-            RepaymentKind::InterestOnly => Repayment::InterestOnly { ends: draft.ends },
-        };
-        let (_, planned) = reading.household.planned_ids();
-        let mut taken: Vec<&str> = reading.household.liabilities.iter().map(|d| d.id.as_str()).collect();
-        taken.extend(planned.iter().map(String::as_str));
-        let id = new_id(&draft.name, &taken);
-        let debt = DebtItem {
-            id: id.clone(),
-            name: draft.name.trim().to_owned(),
-            kind: draft.kind,
-            owners: owners_of(draft.owner.as_deref(), &reading.household),
-            observations: draft
-                .balance
-                .map(|balance| DebtObservation { as_of: draft.as_of, balance })
-                .into_iter()
-                .collect(),
-            rate: vec![RateStep { from: draft.as_of, annual_rate: draft.rate }],
-            repayment,
-            secured_on: draft.secured_on.clone(),
-            rest: Map::new(),
-        };
-        let household = reading.household.id.clone();
-        let done = trf("Added the debt {name}.", &[("name", &debt.name)]);
-        let request = args(&PutDebt { household: &household, liability: &debt });
-        let outcome = commit(shell, Some(reading), ADD_LIABILITY, request, &done);
-        if self.took(outcome) {
-            self.new = None;
-            self.selected = Some(Item::Debt(id));
-            self.amount = None;
-        }
-    }
-
-    fn record(&mut self, shell: &mut ShellModel) {
-        let household = self.household();
-        let draft = self.amount_draft();
-        let Some(amount) = draft.amount else {
-            self.refuse(tr("Type the amount to record.").to_owned());
-            return;
-        };
-        let text = money(self.currency(), amount, Style::Full);
-        let outcome = if let Some(property) = self.selected_property().cloned() {
-            let done = trf(
-                "Recorded a value of {amount} for {month} on {name}.",
-                &[("amount", &text), ("month", &month_text(draft.as_of)), ("name", &property.name)],
-            );
-            let request =
-                RecordValue { household: &household, property: &property.id, as_of: draft.as_of, value: amount };
-            commit(shell, self.reading.as_ref(), RECORD_PROPERTY_VALUE, args(&request), &done)
-        } else if let Some(debt) = self.selected_debt().cloned() {
-            let done = trf(
-                "Recorded a balance of {amount} for {month} on {name}.",
-                &[("amount", &text), ("month", &month_text(draft.as_of)), ("name", &debt.name)],
-            );
-            let request =
-                RecordDebt { household: &household, liability: &debt.id, as_of: draft.as_of, balance: amount };
-            commit(shell, self.reading.as_ref(), RECORD_DEBT_BALANCE, args(&request), &done)
-        } else {
-            return;
-        };
-        if self.took(outcome) {
-            self.amount = None;
-        }
-    }
-
     /// Previews the removal of `item` in the session the screen reads (the copy, in the what-if mode), so nothing
     /// changes until it is confirmed (C5).
     fn ask_remove(&mut self, item: &Item) {
@@ -889,7 +515,6 @@ impl HomeDebtsModel {
                 self.asked += 1;
                 removal.serial = self.asked;
                 self.removal = Some(removal);
-                self.step_removal = None;
                 self.problem = None;
             }
             Err(error) => {
@@ -903,16 +528,11 @@ impl HomeDebtsModel {
 
     fn confirm_remove(&mut self, shell: &mut ShellModel) {
         let Some(removal) = self.removal.take() else { return };
-        if let Some(step) = self.step_removal.take() {
-            self.remove_rate_step(shell, &removal, &step);
-            return;
-        }
         let household = self.household();
         let done = trf("Removed {name}.", &[("name", &removal.name)]);
         let request = Remove { household: &household, id: &removal.id, confirm: true };
         let outcome = commit(shell, self.reading.as_ref(), removal.op, args(&request), &done);
         if self.took(outcome) {
-            self.selected = None;
             // A property removed from its task closes the task: there is nothing left to change.
             if removal.op == REMOVE_PROPERTY
                 && self.property_task.as_ref().and_then(|t| t.which.as_deref()) == Some(removal.id.as_str())
@@ -928,121 +548,52 @@ impl HomeDebtsModel {
         }
     }
 
-    /// A rate step in words: its rate and the month it applies from.
-    fn step_text(step: &RateStep) -> String {
-        trf("{rate} from {month}", &[("rate", &rate_trimmed(step.annual_rate, 2)), ("month", &month_text(step.from))])
-    }
-
-    /// Commits the debt shown with `steps` as its rate steps, in the order they apply, saying `done`.
-    fn put_steps(&mut self, shell: &mut ShellModel, debt: &DebtItem, mut steps: Vec<RateStep>, done: &str) -> bool {
-        steps.sort_by_key(|s| s.from);
-        let next = DebtItem { rate: steps, ..debt.clone() };
-        let household = self.household();
-        let request = args(&PutDebt { household: &household, liability: &next });
-        let outcome = commit(shell, self.reading.as_ref(), UPDATE_LIABILITY, request, done);
-        self.took(outcome)
-    }
-
-    /// Refuses a step from a month another step of `debt` already applies from: two would leave which applies unsaid.
-    fn month_taken(&mut self, debt: &DebtItem, from: Month, besides: Option<&RateStep>) -> bool {
-        let Some(taken) = debt.rate.iter().find(|s| s.from == from && Some(*s) != besides) else { return false };
-        // The first step's month is not shown, since its rate applies from the start: the words say so.
-        let first = debt.rate.iter().map(|s| s.from).min() == Some(taken.from);
-        let why = if first {
-            trf(
-                "No other rate of {name} can start in {month}: its first rate applies from that month. Change the first rate itself, or pick another month. Nothing was changed.",
-                &[("name", &debt.name), ("month", &month_text(from))],
-            )
-        } else {
-            trf(
-                "{name} already has a rate from {month}: change that step's rate, or pick another month. Nothing was changed.",
-                &[("name", &debt.name), ("month", &month_text(from))],
-            )
-        };
-        self.refuse(why);
-        true
-    }
-
-    fn add_rate_step(&mut self, shell: &mut ShellModel) {
-        let Some(debt) = self.selected_debt().cloned() else { return };
-        let draft = self.rate_draft();
-        let Some(rate) = draft.rate else {
-            self.refuse(tr("Type the yearly interest rate.").to_owned());
-            return;
-        };
-        if self.month_taken(&debt, draft.from, None) {
-            return;
-        }
-        let step = RateStep { from: draft.from, annual_rate: rate };
-        let done = if debt.rate.is_empty() {
-            trf("Set a rate of {rate} on {name}.", &[("rate", &rate_trimmed(rate, 2)), ("name", &debt.name)])
-        } else {
-            trf("Added a rate of {step} to {name}.", &[("step", &Self::step_text(&step)), ("name", &debt.name)])
-        };
-        let mut steps = debt.rate.clone();
-        steps.push(step);
-        if self.put_steps(shell, &debt, steps, &done) {
-            self.rate = None;
-        }
-    }
-
-    fn change_rate_step(&mut self, shell: &mut ShellModel, at: &RateStep, to: RateStep) {
-        let Some(debt) = self.selected_debt().cloned() else { return };
-        let Some(index) = debt.rate.iter().position(|s| s == at) else { return };
-        if *at == to {
-            return;
-        }
-        if self.month_taken(&debt, to.from, Some(at)) {
-            // The step's fields show the month in force again, not the one refused.
-            self.revision += 1;
-            return;
-        }
-        let done = trf("Changed a rate of {name} to {step}.", &[("name", &debt.name), ("step", &Self::step_text(&to))]);
-        let mut steps = debt.rate.clone();
-        if let Some(slot) = steps.get_mut(index) {
-            *slot = to;
-        }
-        self.put_steps(shell, &debt, steps, &done);
-    }
-
-    /// Asks to remove a rate step of the debt shown. No operation previews it, since it is a change to the debt: the
-    /// question says which rate applies in its place, and nothing changes until it is confirmed (C5).
-    fn ask_remove_rate_step(&mut self, step: &RateStep) {
-        let Some(debt) = self.selected_debt().cloned() else { return };
-        if !debt.rate.contains(step) {
-            return;
-        }
-        let mut others: Vec<&RateStep> = debt.rate.iter().filter(|s| *s != step).collect();
-        others.sort_by_key(|s| s.from);
-        let before = others.iter().rev().find(|s| s.from < step.from);
-        let change = match (before, others.first()) {
-            (Some(before), _) => trf(
-                "the rate of {rate} runs on from {month}",
-                &[("rate", &rate_trimmed(before.annual_rate, 2)), ("month", &month_text(step.from))],
-            ),
-            (None, Some(next)) => {
-                trf("the rate of {rate} applies from the start", &[("rate", &rate_trimmed(next.annual_rate, 2))])
+    /// What is owed on each debt at each year's end, from each debt's schedule in the current plan, for the hub's chart,
+    /// with what its fold says of each debt (#481).
+    pub fn owed_by_year(&self) -> OwedByYear {
+        let mut owed = OwedByYear { no_plan: !self.planned && !self.debts().is_empty(), ..OwedByYear::default() };
+        let mut charted: Vec<(String, Vec<ScheduleYear>)> = Vec::new();
+        let mut last_cleared: Option<Month> = None;
+        for debt in self.debts() {
+            let name = self.debt_item_name(&debt.id);
+            match self.schedule(&debt.id) {
+                Some(Schedule::Ready(schedule)) => {
+                    match schedule.cleared {
+                        Some(month) => {
+                            owed.notes.push(trf(
+                                "{name} is cleared in {month}.",
+                                &[("name", &name), ("month", &month_text(month))],
+                            ));
+                            last_cleared = last_cleared.max(Some(month));
+                        }
+                        None => {
+                            owed.uncleared += 1;
+                            owed.notes.push(trf("{name} is not cleared within the plan.", &[("name", &name)]));
+                        }
+                    }
+                    owed.own_terms |= !schedule.overpayments_included;
+                    charted.push((name, self.schedule_years(&debt.id)));
+                }
+                Some(Schedule::Failed(why)) => owed.failed.push(trf(
+                    "{name} has no schedule, so it is not on the chart. {why}",
+                    &[("name", &name), ("why", why)],
+                )),
+                None => {}
             }
-            (None, None) => tr("no interest is charged, as no rate is set").to_owned(),
-        };
-        self.asked += 1;
-        self.removal = Some(PendingRemoval {
-            op: UPDATE_LIABILITY,
-            id: debt.id.clone(),
-            name: trf("the rate of {step} on {name}", &[("step", &Self::step_text(step)), ("name", &debt.name)]),
-            changes: vec![trf("{item}: {change}", &[("item", &debt.name), ("change", &change)])],
-            warnings: Vec::new(),
-            serial: self.asked,
-        });
-        self.step_removal = Some(step.clone());
-        self.problem = None;
-    }
-
-    fn remove_rate_step(&mut self, shell: &mut ShellModel, removal: &PendingRemoval, step: &RateStep) {
-        let Some(debt) = self.debts().iter().find(|d| d.id == removal.id).cloned() else { return };
-        let done = trf("Removed {name}.", &[("name", &removal.name)]);
-        let steps = debt.rate.iter().filter(|s| *s != step).cloned().collect();
-        self.put_steps(shell, &debt, steps, &done);
+        }
+        let mut years: Vec<i32> = charted.iter().flat_map(|(_, ys)| ys.iter().map(|y| y.year)).collect();
+        years.sort_unstable();
+        years.dedup();
+        owed.series = charted
+            .into_iter()
+            .map(|(name, ys)| {
+                let values = years.iter().map(|year| ys.iter().find(|y| y.year == *year).map_or(0.0, |y| y.balance));
+                (name, values.collect())
+            })
+            .collect();
+        owed.years = years;
+        owed.all_cleared = if !owed.series.is_empty() && owed.uncleared == 0 { last_cleared } else { None };
+        owed
     }
 }
 
