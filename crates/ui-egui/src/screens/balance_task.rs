@@ -180,6 +180,8 @@ impl AccountsModel {
                     task.account = Some(id);
                     task.entry = BalanceEntry::default();
                     task.problems.clear();
+                    // What was typed is gone, so the note that it was kept is too.
+                    task.kept = None;
                     task.serial = serial;
                 }
             }

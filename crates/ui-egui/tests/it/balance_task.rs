@@ -456,6 +456,12 @@ fn a_link_to_the_account_task_keeps_a_balance_task_with_something_typed_and_repl
     let kept = model.balance_task().and_then(|t| t.entry.balance);
     assert_eq!(kept, Some(250.0), "what was typed is kept");
     assert!(model.task().is_none(), "and nothing is opened over it");
+    assert!(model.balance_task().is_some_and(|t| t.kept.is_some()), "and it says why");
+    // Another account chosen empties the fields, so the note about what was typed goes too.
+    let other = accounts(&shell).into_iter().find(|a| a.id != account.id).ok_or("a second account")?;
+    model.apply(&mut shell, BalanceIntent::Choose(other.id).into());
+    let task = model.balance_task();
+    assert!(task.is_some_and(|t| t.kept.is_none() && !t.changed()), "nothing typed is said to be kept: {task:?}");
 
     model.apply(&mut shell, BalanceIntent::Close.into());
     opened_on(&mut model, &mut shell, &account.id, BalanceEntry::default());
