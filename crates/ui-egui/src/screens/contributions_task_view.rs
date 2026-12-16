@@ -162,6 +162,9 @@ impl ContributionsView {
             if let Some(why) = task.problem(ContributionField::Whole) {
                 Notice::new(Tone::Warn, why.to_owned()).show(ui);
             }
+            if let Some(why) = &task.kept {
+                Notice::new(Tone::Info, why.clone()).show(ui);
+            }
             // With no account, nothing can be contributed to yet: the task says so, and where to add one (rule 15).
             if model.accounts().is_empty() {
                 let why = tr("The household has no account to contribute to. Add an account first.");
@@ -177,7 +180,7 @@ impl ContributionsView {
             }
             let label = trf("Which account in {plan}", &[("plan", &plan)]);
             let items = model.contribution_items(shell);
-            if let Some(Some(id)) = which_item(ui, &label, &items, false, &task.which, *focus_choice) {
+            if let Some(Some(id)) = which_item(ui, &label, &items, false, &task.which, *focus_choice, None) {
                 edits.push(AccountsIntent::Contributions(ContributionsIntent::Choose(id)));
             }
             if !task.has_policy() {
@@ -304,6 +307,12 @@ impl ContributionsView {
             }
         }
         false
+    }
+
+    /// A link elsewhere asked for the account task while this one holds something typed: this one is kept, and its
+    /// heading takes the focus and is said, as an open task asked for again does (docs/ui-style-guide.md §4).
+    pub(super) fn kept(&mut self) {
+        self.frame.open();
     }
 
     /// Whether the focus is to go somewhere on the next pass: the window draws again for it.

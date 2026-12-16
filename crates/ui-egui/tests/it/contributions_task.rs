@@ -547,6 +547,8 @@ fn a_link_to_add_an_account_keeps_a_typed_contributions_task_and_says_why_nothin
     assert!(task_open(&window), "the typed task is kept");
     assert_eq!(field_value(&window, name), "Renamed saving", "with what was typed");
     assert!(window.by_label("Accounts: add or change an account").is_none(), "the account task does not open");
-    assert!(said.iter().any(|s| s == "Finish or cancel the contributions task first."), "and says why: {said:?}");
+    let why = "Add or change contributions is still open with what was typed: save the contributions or cancel them, then add the account.";
+    assert!(said.iter().any(|s| s == why), "and says why: {said:?}");
+    assert!(shown(&window).iter().any(|t| t == why), "at the top of the task too");
     Ok(())
 }

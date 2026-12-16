@@ -7,6 +7,7 @@
 //! account" task, which holds an [`AccountTask`] draft and changes nothing until it is confirmed, through the commands
 //! the CLI and MCP use (#474). The inline list, form and details stay under the tiles until #480 removes them.
 
+use super::balance_task::{BalanceIntent, BalanceTask};
 use super::common::{
     Group, Names, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_words, commit, new_id, people_names,
     read_household, scenario_names, stamp,
@@ -350,6 +351,8 @@ pub enum AccountsIntent {
     ConfirmTask,
     /// Close the task, dropping its draft.
     CloseTask,
+    /// Something asked of the "Record a balance" task (#475).
+    Balance(BalanceIntent),
     /// Something asked of the "Add or change contributions" task (#476).
     Contributions(ContributionsIntent),
 }
@@ -406,6 +409,10 @@ pub struct AccountsModel {
     pub(super) task_serial: u64,
     /// The "Add or change contributions" task, while it is open (#476).
     pub(super) contributions: Option<ContributionsTask>,
+    /// The "Record a balance" task, while it is open (#475).
+    pub(super) balance_task: Option<BalanceTask>,
+    /// How many times its fields have started afresh.
+    pub(super) balance_serial: u64,
 }
 
 impl AccountsModel {
@@ -425,6 +432,7 @@ impl AccountsModel {
             self.removal = None;
             self.removing = None;
         }
+        self.close_balance_task_moved(&here);
         if let Some(said) = self.contributions_place().and_then(|(place, typed)| place.closes(&here, typed)) {
             self.said.push(said.to_owned());
             self.contributions = None;
@@ -446,6 +454,7 @@ impl AccountsModel {
                 }
                 self.reading = Some(reading);
                 self.close_if_changed_elsewhere();
+                self.close_balance_task_if_gone();
                 self.close_contributions_if_changed(shell);
                 // Without the pack's kinds no account can be added or shown with its facts: said, not hidden.
                 match kinds {
@@ -946,6 +955,15 @@ impl AccountsModel {
             // A task with something typed is kept when it is asked for again, as another screen's link does: what was
             // typed is not dropped.
             AccountsIntent::OpenAccountTask if self.task.as_ref().is_some_and(AccountTask::changed) => {}
+            // One task is open at a time: "Record a balance" with something typed is kept, as this task is, and the
+            // link opens nothing over it (#491 review).
+            AccountsIntent::OpenAccountTask if self.balance_task.as_ref().is_some_and(BalanceTask::changed) => {
+                self.keep_balance_task();
+            }
+            // So is "Add or change contributions", in the same way.
+            AccountsIntent::OpenAccountTask if self.contributions.as_ref().is_some_and(ContributionsTask::changed) => {
+                self.keep_contributions_task();
+            }
             AccountsIntent::OpenAccountTask => {
                 let Some(draft) = self.new_task_draft() else { return };
                 self.task_serial += 1;
@@ -960,6 +978,9 @@ impl AccountsModel {
                     serial: self.task_serial,
                 });
                 self.problem = None;
+                // One task is open at a time: a link to this one leaves "Record a balance", with nothing typed in it.
+                self.balance_task = None;
+                self.contributions = None;
             }
             AccountsIntent::ChooseHolding(which) => self.choose_holding(which),
             AccountsIntent::EditTask(draft) => self.edit_task(draft),
@@ -968,6 +989,7 @@ impl AccountsModel {
                 self.task = None;
                 self.problem = None;
             }
+            AccountsIntent::Balance(intent) => self.apply_balance(shell, intent),
             AccountsIntent::Contributions(intent) => self.apply_contributions(shell, intent),
         }
     }
@@ -1306,7 +1328,7 @@ impl AccountsModel {
 
     /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
     /// fields show the values in force.
-    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+    pub(super) fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         self.took_at(outcome, Place::Accounts)
     }
 
@@ -1553,7 +1575,7 @@ fn without(policy: &AccountPolicyItem, part: &PolicyPart) -> Option<AccountPolic
 
 /// The name of account `id` among `accounts`: its own, or, when another has the same name, that name with its place
 /// among them, "Pot (2)", so no two items are named alike (#474).
-fn named_apart(accounts: &[AccountItem], id: &str) -> String {
+pub(super) fn named_apart(accounts: &[AccountItem], id: &str) -> String {
     let Some(account) = accounts.iter().find(|a| a.id == id) else { return String::new() };
     let alike: Vec<&AccountItem> = accounts.iter().filter(|a| a.name == account.name).collect();
     if alike.len() < 2 {

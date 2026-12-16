@@ -316,7 +316,7 @@ fn which_person(ui: &mut Ui, model: &HouseholdModel, task: &HouseholdTask, focus
         })
         .collect();
     let new_one = model.can_add_person() || task.which.is_none();
-    which_item(ui, &label, &items, new_one, &task.which, focus)
+    which_item(ui, &label, &items, new_one, &task.which, focus, None)
 }
 
 /// A person's fields, as the task holds them, under a group named for them: their name and date of birth; for a new

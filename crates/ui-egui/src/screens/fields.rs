@@ -1138,6 +1138,20 @@ pub fn series_chart_with(
         .unwrap_or_default()
 }
 
+/// [`series_chart`] in a sub-panel whose title is at outline `level`: for a chart inside a task or a form, under its
+/// heading rather than beside it (#489 review).
+pub fn series_chart_at(
+    ui: &mut Ui,
+    key: &str,
+    chart: &SeriesChart<'_>,
+    buffers: &mut Buffers,
+    level: usize,
+) -> ChartPick {
+    Panel::sub_at(chart.heading.to_owned(), level)
+        .show(ui, |ui| series_body(ui, key, chart, buffers, true))
+        .unwrap_or_default()
+}
+
 /// Draws the line on how to read a series chart of `kind`: what its key names, and how its series are told apart.
 fn key_line(ui: &mut Ui, kind: ChartKind) {
     let text = match kind {

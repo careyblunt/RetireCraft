@@ -176,6 +176,8 @@ pub struct ContributionsTask {
     stored: Option<AccountPolicyItem>,
     /// Why the last confirm was refused, each beside its field.
     pub problems: Vec<(ContributionField, String)>,
+    /// Why a link to the account task found this task open and kept it, said at the top of the task.
+    pub kept: Option<String>,
     /// The household, the plan and the what-if mode it was opened in.
     place: TaskPlace,
     /// Moves on each time the draft starts afresh: opened, or another account chosen.
@@ -484,6 +486,7 @@ impl AccountsModel {
             start: draft,
             stored,
             problems: Vec::new(),
+            kept: None,
             place,
             serial: self.task_serial,
             next_key,
@@ -588,6 +591,18 @@ impl AccountsModel {
         }
     }
 
+    /// A link asked for the account task while this one holds something typed: this one is kept, and says why the
+    /// account task did not open, in the live region and at the top of the task, as "Record a balance" does.
+    pub(super) fn keep_contributions_task(&mut self) {
+        let why = tr(
+            "Add or change contributions is still open with what was typed: save the contributions or cancel them, then add the account.",
+        );
+        self.said.push(why.to_owned());
+        if let Some(task) = self.contributions.as_mut() {
+            task.kept = Some(why.to_owned());
+        }
+    }
+
     /// Refuses the task's confirm: says each problem beside its field, and announces the first, since nothing else
     /// does (rule 21).
     fn refuse_contributions(&mut self, found: Vec<(ContributionField, String)>) {
@@ -616,8 +631,18 @@ impl AccountsModel {
         };
         // Read from the shell as it is now, not as this screen last read it: the guard is for a change the screen has
         // not yet read (#492 review).
-        let fresh = super::common::read_household(shell).ok();
-        let household = fresh.as_ref().map(|r| &r.household);
+        // A household that can't be read is refused with why, not as though it held no contributions (#492 review).
+        let fresh = match super::common::read_household(shell) {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                let why = trf(
+                    "The household could not be read, so nothing was saved: {message} ({code})",
+                    &[("message", &crate::i18n::tr_text(&error.to_string())), ("code", error.code())],
+                );
+                return self.refuse_contributions(vec![(ContributionField::Whole, why)]);
+            }
+        };
+        let household = Some(&fresh.household);
         let held = household.is_some_and(|h| h.accounts.iter().any(|a| a.id == id));
         let now = household
             .and_then(|h| h.scenarios.iter().find(|s| Some(s.id.as_str()) == shell.scenario()))

@@ -10,6 +10,8 @@ use super::accounts::{
     AccountDraft, AccountField, AccountTask, AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft,
     Grouping, Holding, HoldingKind, Place, PolicyPart, RuleKind,
 };
+use super::balance_task::BalanceIntent;
+use super::balance_task_view::{self as balance, BalanceDrawn, BalanceView};
 use super::common::people_names;
 use super::contributions_task::ContributionsIntent;
 use super::contributions_task_view::{self, ContributionsView};
@@ -78,6 +80,8 @@ pub struct AccountsScreen {
     /// The choice made in the task's first question takes the focus back: the discard was refused when another was
     /// chosen.
     focus_choice: bool,
+    /// The "Record a balance" task's view, while it is open (#475).
+    balance: BalanceView,
     /// The "Add or change contributions" task's view (#476).
     contributions: ContributionsView,
 }
@@ -136,6 +140,8 @@ enum Back {
     Tile,
     /// The task's Remove, or, when its item is gone, the tile.
     TaskRemove,
+    /// The "Record a balance" tile's button, its task closed (#475).
+    BalanceTile,
     /// The button of the "Add or change contributions" tile, whose task has just closed.
     ContributionsTile,
 }
@@ -333,8 +339,13 @@ impl AccountsScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         let task_was = self.open_task();
+        let balance_was = balance::open_prefix(&self.model);
         let contributions_was = ContributionsView::open_task(&self.model);
         self.model.refresh(shell);
+        // "Record a balance" closed the same way: its account removed, or its plan or household changed.
+        if balance::after(&mut self.balance, &self.model, &mut self.buffers, balance_was) {
+            self.focus_back = Some(Back::BalanceTile);
+        }
         // The contributions task closed under the plan, the household or a change elsewhere: its tile takes the focus.
         if self.contributions.after(&self.model, contributions_was, &[]) {
             self.focus_back = Some(Back::ContributionsTile);
@@ -369,25 +380,18 @@ impl AccountsScreen {
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
         // A button elsewhere asked for the form: the task opens on a new account, as its tile opens it (#392, #474).
         if pass::real(&ctx) && shell.take_form(AddForm::Account) {
-            // An open contributions task with something typed is kept; one with nothing typed gives way.
-            match self.model.contributions_task() {
-                // Said, so the link pressed does not just vanish (rule 15).
-                Some(task) if task.changed() => {
-                    self.model.said.push(tr("Finish or cancel the contributions task first.").to_owned());
-                }
-                Some(_) => {
-                    drawn.intents.push(AccountsIntent::Contributions(ContributionsIntent::Close));
-                    drawn.intents.push(AccountsIntent::OpenAccountTask);
-                }
-                None => drawn.intents.push(AccountsIntent::OpenAccountTask),
-            }
+            // A task open with something typed is kept, and says why; the model decides (#491 review).
+            drawn.intents.push(AccountsIntent::OpenAccountTask);
         }
         // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
         if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
             self.focus_choice = false;
+            balance::focused_choice(&mut self.balance);
         }
         let rtl = Env::of(ui).view().direction().is_rtl();
         self.settle_task(&ctx, rtl, shell, &mut drawn);
+        let balance_drawn = std::mem::take(&mut drawn.balance);
+        balance::settle(&mut self.balance, &ctx, rtl, shell, &self.model, &mut drawn.intents, balance_drawn);
         let contributions_page = drawn.contributions.take();
         if let Some(mut page) = contributions_page {
             let others = self.model.removal().is_some() || shell.panel();
@@ -429,6 +433,7 @@ impl AccountsScreen {
         // The part of the contributions the question asked about: the focus goes back to its remove button.
         let part = self.model.removing().cloned();
         let task_before = self.open_task();
+        let balance_before = balance::open_prefix(&self.model);
         let opens_task = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::OpenAccountTask));
         let confirms_task = drawn.intents.iter().any(|i| matches!(i, AccountsIntent::ConfirmTask));
         if drawn.intents.iter().any(|i| matches!(i, AccountsIntent::Select(_))) {
@@ -440,6 +445,29 @@ impl AccountsScreen {
             self.model.apply(shell, intent);
         }
         self.after_task(task_before.clone(), opens_task, confirms_task);
+        // "Record a balance" kept over a link to the account task, with something typed: its heading takes the focus.
+        if opens_task
+            && self.model.task().is_none()
+            && balance_before.is_some()
+            && balance::open_prefix(&self.model).is_some()
+        {
+            balance::kept(&mut self.balance);
+        }
+        // "Record a balance" closed: its tile takes the focus back, unless the account task took its place.
+        if balance::after(&mut self.balance, &self.model, &mut self.buffers, balance_before)
+            && self.model.task().is_none()
+        {
+            self.focus_back = Some(Back::BalanceTile);
+        }
+        // The contributions task kept over a link to the account task, with something typed: its heading takes the
+        // focus, as "Record a balance" does.
+        if opens_task
+            && self.model.task().is_none()
+            && contributions_before.is_some()
+            && ContributionsView::open_task(&self.model).is_some()
+        {
+            self.contributions.kept();
+        }
         // The contributions task closed: its tile takes the focus back, unless it gave way to the account task.
         if self.contributions.after(&self.model, contributions_before, &contributions_asked)
             && self.model.task().is_none()
@@ -494,6 +522,11 @@ impl AccountsScreen {
             self.removal_question(ui, out);
             return;
         }
+        if let Some(task) = self.model.balance_task().cloned() {
+            let AccountsScreen { model, buffers, balance: view, .. } = self;
+            out.balance.frame = Some(balance::page(ui, model, buffers, view, &task, &mut out.intents));
+            return;
+        }
         reading_notices(ui, reading);
         self.chart(ui, out);
         // The hub's tiles, then, until #480 removes them, the inline list, form and details (#474).
@@ -536,42 +569,45 @@ impl AccountsScreen {
         self.model.task().map(task_prefix)
     }
 
-    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change an account" and "Add or change contributions",
-    /// each offered while it can be done.
+    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change an account", "Record a balance" and "Add or
+    /// change contributions", each offered while it can be done.
     fn tiles(&self, ui: &mut Ui, shell: &ShellModel, out: &mut Drawn) {
+        // Each tile with what its button opens; "Record a balance" is always offered (#475).
         let mut tiles = Vec::new();
-        let mut opens = Vec::new();
         if self.model.offers_task() {
-            tiles.push(TaskTile {
+            let tile = TaskTile {
                 icon: ACCOUNT_ICON,
                 title: tr("Add or change an account").to_owned(),
                 description: tr("Adds an account, or changes or removes one.").to_owned(),
                 status: self.model.tile_status(),
-            });
-            opens.push(AccountsIntent::OpenAccountTask);
+            };
+            tiles.push((tile, Opens::Account));
         }
+        tiles.push((balance::tile(&self.model), Opens::Balance));
         if self.model.offers_contributions() {
-            tiles.push(TaskTile {
+            let tile = TaskTile {
                 icon: CONTRIBUTIONS_ICON,
                 title: tr("Add or change contributions").to_owned(),
                 description: tr("Adds, changes or removes the plan's contributions to an account.").to_owned(),
                 status: self.model.contributions_status(shell),
-            });
-            opens.push(AccountsIntent::Contributions(ContributionsIntent::Open));
+            };
+            tiles.push((tile, Opens::Contributions));
         }
-        if tiles.is_empty() {
-            return;
-        }
-        let shown = tile_grid(ui, TILES, &tiles, None);
-        for (at, open) in opens.into_iter().enumerate() {
+        let drawn: Vec<TaskTile> = tiles.iter().map(|(tile, _)| tile.clone()).collect();
+        let shown = tile_grid(ui, TILES, &drawn, None);
+        for (at, (_, opens)) in tiles.iter().enumerate() {
             let button = shown.buttons.get(at).copied().flatten();
-            match open {
-                AccountsIntent::OpenAccountTask => out.tile = button,
-                AccountsIntent::Contributions(ContributionsIntent::Open) => out.contributions_tile = button,
-                _ => {}
+            match opens {
+                Opens::Account => out.tile = button,
+                Opens::Balance => out.balance_tile = button,
+                Opens::Contributions => out.contributions_tile = button,
             }
             if shown.pressed == Some(at) {
-                out.intents.push(open);
+                out.intents.push(match opens {
+                    Opens::Account => AccountsIntent::OpenAccountTask,
+                    Opens::Balance => AccountsIntent::Balance(BalanceIntent::Open),
+                    Opens::Contributions => AccountsIntent::Contributions(ContributionsIntent::Open),
+                });
             }
         }
     }
@@ -601,7 +637,7 @@ impl AccountsScreen {
                 Notice::new(Tone::Warn, why.clone()).show(ui);
             }
             let label = tr("Which account");
-            if let Some(which) = which_item(ui, label, &model.task_items(), true, &task.which, *focus_choice) {
+            if let Some(which) = which_item(ui, label, &model.task_items(), true, &task.which, *focus_choice, None) {
                 intents.push(AccountsIntent::ChooseHolding(which));
             }
             if let Some(id) = task.account() {
@@ -1415,10 +1451,25 @@ struct Drawn {
     task_remove: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     frame: Option<FrameDrawn>,
+    /// The button of the "Record a balance" tile.
+    balance_tile: Option<Id>,
+    /// What the "Record a balance" task screen drew, while it is open.
+    balance: BalanceDrawn,
     /// The button of the "Add or change contributions" tile.
     contributions_tile: Option<Id>,
     /// What the "Add or change contributions" task drew and was asked, while it is open.
     contributions: Option<contributions_task_view::Page>,
+}
+
+/// What a tile of the hub opens.
+#[derive(Clone, Copy, Debug)]
+enum Opens {
+    /// "Add or change an account".
+    Account,
+    /// "Record a balance".
+    Balance,
+    /// "Add or change contributions".
+    Contributions,
 }
 
 impl Drawn {
@@ -1436,6 +1487,7 @@ impl Drawn {
             Back::PartForm => self.part_field,
             Back::Tile => self.tile,
             Back::TaskRemove => self.task_remove.or(self.tile),
+            Back::BalanceTile => self.balance_tile,
             Back::ContributionsTile => self.contributions_tile,
         }
     }
