@@ -1488,14 +1488,16 @@ impl AccountsModel {
                         self.said.remove(at);
                     }
                     self.problem = None;
-                    let named = [("plan", plan_name.as_str()), ("reason", reason.as_str())];
                     let why = if shell.what_if() {
                         trf(
                             "The name and facts were held as a what-if edit; the decisions in {plan} were not: {reason}",
-                            &named,
+                            &[("plan", &plan_name), ("reason", &reason)],
                         )
                     } else {
-                        trf("The name and facts were saved; the decisions in {plan} were not: {reason}", &named)
+                        trf(
+                            "The name and facts were saved; the decisions in {plan} were not: {reason}",
+                            &[("plan", &plan_name), ("reason", &reason)],
+                        )
                     };
                     self.refuse_task(AccountField::Decisions, why);
                 }
