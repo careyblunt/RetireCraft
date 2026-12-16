@@ -31,6 +31,8 @@ const NOT_TEXT: &[&str] = &[
     // The icons of the Create form's step panels (crates/ui-egui/src/shell/create_view.rs).
     "star",
     "sun",
+    // The icon of the Accounts hub's "Record a balance" tile (crates/ui-egui/src/screens/balance_task_view.rs).
+    "chart_line",
     // The names of craft-ui's icons that the flat buttons show (crates/ui-egui/src/flat.rs).
     "save",
     "undo",
@@ -103,7 +105,10 @@ const NOT_TEXT: &[&str] = &[
     "new-household",
     "new-account",
     "change-account",
+    "record-balance",
+    "change-contributions",
     "new-property",
+    "change-property",
     "new-debt",
     "new-person",
     "change-household",
@@ -127,6 +132,7 @@ const NOT_TEXT: &[&str] = &[
     // The ids of the hub's tile grid and of a task screen's parts (#455).
     "retirecraft.income.tiles",
     "retirecraft.accounts.tiles",
+    "retirecraft.homedebts.tiles",
     "tile-heights",
     "retirecraft.task.heading",
     "retirecraft.task.top",

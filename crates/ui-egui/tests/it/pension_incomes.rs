@@ -545,7 +545,10 @@ fn a_link_from_another_screen_keeps_a_typed_pension_income_task_and_says_why() -
     });
     assert_eq!(field_value(&window, "Name"), "Typed here", "what was typed is kept");
     assert_eq!(focused_name(&window), HEADING, "the task's heading takes the focus");
-    assert!(said.iter().any(|s| s.contains("was kept, with what was typed")), "and the live region says why: {said:?}");
+    assert!(
+        said.iter().any(|s| s.starts_with("Add or change an account is still open with what was typed")),
+        "and the live region says why: {said:?}"
+    );
     Ok(())
 }
 
@@ -595,5 +598,54 @@ fn a_save_whose_decisions_are_refused_after_its_name_was_saved_says_so_stays_ope
     assert_eq!(decisions(&shell, SP).get("uprating"), Some(&json!("none")));
     let saved = model_of(&shell).incomes().iter().find(|e| e.id == SP).map(|e| e.name.clone());
     assert_eq!(saved.as_deref(), Some("Renamed in the task"), "and the name as it was saved");
+    Ok(())
+}
+
+/// Renames pension income `id` to `name` through the task, as a user does.
+fn rename_income(model: &mut AccountsModel, shell: &mut ShellModel, id: &str, name: &str) -> Got<()> {
+    choose(model, shell, id);
+    edit(model, shell, |d| d.name = name.to_owned())?;
+    model.apply(shell, AccountsIntent::ConfirmTask);
+    assert!(model.task().is_none(), "the rename is saved: {:?}", model.task().map(|t| &t.problem));
+    Ok(())
+}
+
+#[test]
+fn an_account_that_shares_its_name_with_a_pension_income_is_named_alike_in_every_accounts_task() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model_of(&shell);
+    let account = model.accounts().first().cloned().ok_or("the sample has an account")?;
+    rename_income(&mut model, &mut shell, SP, &account.name)?;
+    model.refresh(&shell);
+    let apart = format!("{} (1)", account.name);
+    let in_task = model.task_items().into_iter().find(|i| i.key == Holding::Account(account.id.clone()));
+    assert_eq!(in_task.map(|i| i.name), Some(apart.clone()), "the account task tells the two apart");
+    let in_balance = model.balance_items().into_iter().find(|i| i.key == account.id).map(|i| i.name);
+    assert_eq!(in_balance, Some(apart.clone()), "Record a balance names the account as the account task does");
+    let in_contributions = model.contribution_items(&shell).into_iter().find(|i| i.key == account.id).map(|i| i.name);
+    assert_eq!(in_contributions, Some(apart), "and so does Add or change contributions");
+    Ok(())
+}
+
+#[test]
+fn in_the_what_if_mode_a_split_save_says_the_name_and_facts_were_held_not_saved() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    shell.apply(Intent::SetWhatIf(true));
+    let mut model = model_of(&shell);
+    choose(&mut model, &mut shell, SP);
+    edit(&mut model, &mut shell, |d| {
+        d.name = "Renamed in the task".to_owned();
+        d.policy.insert("uprating".to_owned(), json!("no_such_rise"));
+    })?;
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    assert_eq!(shell.what_if_edits().len(), 1, "the name is held as a what-if edit");
+    assert!(!shell.unsaved(), "and nothing waits to be saved");
+    let said = model.take_said();
+    let held = "The name and facts were held as a what-if edit; the decisions in Retire at 60 were not: ";
+    assert!(said.iter().any(|s| s.starts_with(held)), "said as held, not saved: {said:?}");
+    assert!(!said.iter().any(|s| s.contains("were saved")), "never as saved: {said:?}");
+    let problem = model.task().and_then(|t| t.problem.clone()).ok_or("the task stays open")?;
+    assert!(problem.1.starts_with(held), "beside the decisions too: {}", problem.1);
     Ok(())
 }

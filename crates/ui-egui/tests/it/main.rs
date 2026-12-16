@@ -2,8 +2,10 @@
 
 mod account_task;
 mod accounts;
+mod balance_task;
 mod cash_flow;
 mod choices;
+mod contributions_task;
 mod create;
 mod empty;
 mod events;
@@ -20,6 +22,7 @@ mod pension_incomes;
 #[cfg(not(feature = "all-packs"))]
 mod packs;
 mod projection;
+mod property_task;
 mod scenarios;
 mod sentences;
 mod settings;

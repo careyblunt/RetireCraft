@@ -9,10 +9,12 @@
 //! and removed in the same task (#461, #471 decision 2). The inline list, form and details of accounts stay under the
 //! tiles until #480 removes them.
 
+use super::balance_task::{BalanceIntent, BalanceTask};
 use super::common::{
     Group, Names, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_words, commit, new_id, people_names,
     read_household, scenario_names, stamp,
 };
+use super::contributions_task::{ContributionsIntent, ContributionsTask};
 use super::data::{
     AccountItem, AccountPolicyItem, Allocation, Boundary, ContributionItem, ContributionRule, EmployerItem,
     EntitlementItem, EntitlementPolicyItem, EntitlementSpec, FieldSet, FieldType, Growth, HouseholdData, KindSpec,
@@ -391,6 +393,10 @@ pub enum AccountsIntent {
     ConfirmTask,
     /// Close the task, dropping its draft.
     CloseTask,
+    /// Something asked of the "Record a balance" task (#475).
+    Balance(BalanceIntent),
+    /// Something asked of the "Add or change contributions" task (#476).
+    Contributions(ContributionsIntent),
 }
 
 /// One recurring or one-time contribution, or an employer's, in words.
@@ -418,7 +424,7 @@ pub struct AccountsModel {
     balance: Option<BalanceDraft>,
     removal: Option<PendingRemoval>,
     /// A problem with a draft, said beside it.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
     /// Whether the new account was refused for a policy field left unanswered: each one still unanswered then says so
     /// beside its input.
     policy_asked: bool,
@@ -434,17 +440,23 @@ pub struct AccountsModel {
     /// The warnings the last change carried.
     warnings: Vec<Said>,
     /// What to announce: what an action did, away from the focus.
-    said: Vec<String>,
+    pub(super) said: Vec<String>,
     /// Moves on each time the household is read again or an edit is refused, so the fields show the values in force.
     revision: u64,
     /// How many removal questions have been asked.
     asked: u64,
     /// Where the shell was when it was last read: what a task opened now belongs to.
-    shell_at: TaskPlace,
+    pub(super) shell_at: TaskPlace,
     /// The "Add or change an account" task, while it is open.
     task: Option<AccountTask>,
     /// How many times a task's draft has started afresh.
-    task_serial: u64,
+    pub(super) task_serial: u64,
+    /// The "Add or change contributions" task, while it is open (#476).
+    pub(super) contributions: Option<ContributionsTask>,
+    /// The "Record a balance" task, while it is open (#475).
+    pub(super) balance_task: Option<BalanceTask>,
+    /// How many times its fields have started afresh.
+    pub(super) balance_serial: u64,
 }
 
 impl AccountsModel {
@@ -464,6 +476,11 @@ impl AccountsModel {
             self.removal = None;
             self.removing = None;
         }
+        self.close_balance_task_moved(&here);
+        if let Some(said) = self.contributions_place().and_then(|(place, typed)| place.closes(&here, typed)) {
+            self.said.push(said.to_owned());
+            self.contributions = None;
+        }
         self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
@@ -481,6 +498,8 @@ impl AccountsModel {
                 }
                 self.reading = Some(reading);
                 self.close_if_changed_elsewhere();
+                self.close_balance_task_if_gone();
+                self.close_contributions_if_changed(shell);
                 // Without the pack's kinds no account can be added or shown with its facts: said, not hidden.
                 match kinds {
                     Ok(kinds) => {
@@ -830,7 +849,7 @@ impl AccountsModel {
     }
 
     /// The current scenario, as read.
-    fn scenario(&self, shell: &ShellModel) -> Option<&ScenarioItem> {
+    pub(super) fn scenario(&self, shell: &ShellModel) -> Option<&ScenarioItem> {
         let reading = self.reading.as_ref()?;
         reading.household.scenarios.iter().find(|s| Some(s.id.as_str()) == shell.scenario())
     }
@@ -1080,11 +1099,18 @@ impl AccountsModel {
             AccountsIntent::AddContribution => self.add_contribution(shell),
             AccountsIntent::AskRemoveContribution(part) => self.ask_remove_contribution(shell, part),
             // A task with something typed is kept when it is asked for again, as another screen's link does: what was
-            // typed is not dropped, and the live region says why the task asked for is not the one shown.
+            // typed is not dropped, and the live region says why the task asked for is not shown afresh.
             AccountsIntent::OpenAccountTask if self.task.as_ref().is_some_and(AccountTask::changed) => {
-                self.said.push(
-                    tr("The task open was kept, with what was typed in it: save it or cancel it first.").to_owned(),
-                );
+                self.keep_account_task();
+            }
+            // One task is open at a time: "Record a balance" with something typed is kept, as this task is, and the
+            // link opens nothing over it (#491 review).
+            AccountsIntent::OpenAccountTask if self.balance_task.as_ref().is_some_and(BalanceTask::changed) => {
+                self.keep_balance_task();
+            }
+            // So is "Add or change contributions", in the same way.
+            AccountsIntent::OpenAccountTask if self.contributions.as_ref().is_some_and(ContributionsTask::changed) => {
+                self.keep_contributions_task();
             }
             AccountsIntent::OpenAccountTask => {
                 let Some(draft) = self.new_task_draft() else { return };
@@ -1100,6 +1126,9 @@ impl AccountsModel {
                     serial: self.task_serial,
                 });
                 self.problem = None;
+                // One task is open at a time: a link to this one leaves "Record a balance", with nothing typed in it.
+                self.balance_task = None;
+                self.contributions = None;
             }
             AccountsIntent::ChooseHolding(which) => self.choose_holding(which),
             AccountsIntent::EditTask(draft) => self.edit_task(draft),
@@ -1108,6 +1137,8 @@ impl AccountsModel {
                 self.task = None;
                 self.problem = None;
             }
+            AccountsIntent::Balance(intent) => self.apply_balance(shell, intent),
+            AccountsIntent::Contributions(intent) => self.apply_contributions(shell, intent),
         }
     }
 
@@ -1419,17 +1450,19 @@ impl AccountsModel {
             reading.household.entitlements.iter().map(|e| if e.id == id { next.clone() } else { e.clone() }).collect();
         let name = named_apart(&holding_names(&reading.household.accounts, &after), &Holding::PensionIncome(id.into()));
         let household = reading.household.id.clone();
-        // What is announced up to here, so a split save can say plainly what was and wasn't saved in its place.
-        let said_before = self.said.len();
-        let mut saved = false;
+        // What the first step announced as done, so a split save can take back that line, and only it: the warnings
+        // it announced still stand.
+        let mut saved: Option<(usize, String)> = None;
         if next != now {
             let done = trf("Changed the pension income {name}.", &[("name", &name)]);
             let request = args(&PutEntitlement { household: &household, entitlement: &next, policy: None });
             let outcome = commit(shell, Some(&reading), UPDATE_ENTITLEMENT, request, &done);
+            let line = outcome.as_ref().map(|o| o.said.clone()).unwrap_or_default();
+            let at = self.said.len();
             if !self.took(outcome) {
                 return;
             }
-            saved = true;
+            saved = Some((at, line));
             // What the task saved is no change made elsewhere: should its decisions be refused, it stays open on them.
             if let Some(open) = self.task.as_mut() {
                 open.stored = Some(Stored::Income(next.clone(), policy_now.clone()));
@@ -1449,14 +1482,21 @@ impl AccountsModel {
             });
             if let Err(reason) = outcome {
                 self.took(Err(reason.clone()));
-                if saved {
+                if let Some((at, line)) = saved {
                     // Half of the change stands: said plainly, beside the decisions, in place of "Changed …".
-                    self.said.truncate(said_before);
+                    if self.said.get(at) == Some(&line) {
+                        self.said.remove(at);
+                    }
                     self.problem = None;
-                    let why = trf(
-                        "The name and facts were saved; the decisions in {plan} were not: {reason}",
-                        &[("plan", &plan_name), ("reason", &reason)],
-                    );
+                    let named = [("plan", plan_name.as_str()), ("reason", reason.as_str())];
+                    let why = if shell.what_if() {
+                        trf(
+                            "The name and facts were held as a what-if edit; the decisions in {plan} were not: {reason}",
+                            &named,
+                        )
+                    } else {
+                        trf("The name and facts were saved; the decisions in {plan} were not: {reason}", &named)
+                    };
                     self.refuse_task(AccountField::Decisions, why);
                 }
                 return;
@@ -1564,7 +1604,13 @@ impl AccountsModel {
     }
 
     /// Replaces the current scenario's policy for account `id` through `set_policy` (C2, C4); whether it was taken.
-    fn set_policy(&mut self, shell: &mut ShellModel, id: &str, policy: &AccountPolicyItem, done: &str) -> bool {
+    pub(super) fn set_policy(
+        &mut self,
+        shell: &mut ShellModel,
+        id: &str,
+        policy: &AccountPolicyItem,
+        done: &str,
+    ) -> bool {
         let (Some(household), Some(scenario)) =
             (self.reading.as_ref().map(|r| r.household.id.clone()), shell.scenario().map(str::to_owned))
         else {
@@ -1657,7 +1703,7 @@ impl AccountsModel {
 
     /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
     /// fields show the values in force.
-    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+    pub(super) fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         self.took_at(outcome, Place::Accounts)
     }
 
@@ -1805,6 +1851,15 @@ impl AccountsModel {
         if self.took(outcome) {
             self.balance = None;
         }
+    }
+
+    /// A link asked for this task while it holds something typed: it is kept as it is, and the live region says why the
+    /// new account asked for is not shown, as "Record a balance" and "Add or change contributions" say it.
+    fn keep_account_task(&mut self) {
+        let why = tr(
+            "Add or change an account is still open with what was typed: save it or cancel it, then add the account.",
+        );
+        self.said.push(why.to_owned());
     }
 
     /// Previews the removal of the account or pension income `which` in the session the screen reads (the copy, in the
