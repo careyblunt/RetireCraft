@@ -4,6 +4,7 @@ mod account_task;
 mod accounts;
 mod cash_flow;
 mod choices;
+mod contributions_task;
 mod create;
 mod empty;
 mod entitlements;

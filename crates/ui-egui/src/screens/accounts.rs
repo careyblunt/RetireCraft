@@ -11,6 +11,7 @@ use super::common::{
     Group, Names, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_words, commit, new_id, people_names,
     read_household, scenario_names, stamp,
 };
+use super::contributions_task::{ContributionsIntent, ContributionsTask};
 use super::data::{
     AccountItem, AccountPolicyItem, Allocation, Boundary, ContributionItem, ContributionRule, EmployerItem, FieldSet,
     FieldType, Growth, KindSpec, Kinds, MatchTierItem, ObservationItem, ObservationSource, OfHousehold, OneTimeItem,
@@ -349,6 +350,8 @@ pub enum AccountsIntent {
     ConfirmTask,
     /// Close the task, dropping its draft.
     CloseTask,
+    /// Something asked of the "Add or change contributions" task (#476).
+    Contributions(ContributionsIntent),
 }
 
 /// One recurring or one-time contribution, or an employer's, in words.
@@ -374,7 +377,7 @@ pub struct AccountsModel {
     balance: Option<BalanceDraft>,
     removal: Option<PendingRemoval>,
     /// A problem with a draft, said beside it.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
     /// Whether the new account was refused for a policy field left unanswered: each one still unanswered then says so
     /// beside its input.
     policy_asked: bool,
@@ -390,17 +393,19 @@ pub struct AccountsModel {
     /// The warnings the last change carried.
     warnings: Vec<Said>,
     /// What to announce: what an action did, away from the focus.
-    said: Vec<String>,
+    pub(super) said: Vec<String>,
     /// Moves on each time the household is read again or an edit is refused, so the fields show the values in force.
     revision: u64,
     /// How many removal questions have been asked.
     asked: u64,
     /// Where the shell was when it was last read: what a task opened now belongs to.
-    shell_at: TaskPlace,
+    pub(super) shell_at: TaskPlace,
     /// The "Add or change an account" task, while it is open.
     task: Option<AccountTask>,
     /// How many times a task's draft has started afresh.
-    task_serial: u64,
+    pub(super) task_serial: u64,
+    /// The "Add or change contributions" task, while it is open (#476).
+    pub(super) contributions: Option<ContributionsTask>,
 }
 
 impl AccountsModel {
@@ -420,6 +425,10 @@ impl AccountsModel {
             self.removal = None;
             self.removing = None;
         }
+        if let Some(said) = self.contributions_place().and_then(|(place, typed)| place.closes(&here, typed)) {
+            self.said.push(said.to_owned());
+            self.contributions = None;
+        }
         self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
@@ -437,6 +446,7 @@ impl AccountsModel {
                 }
                 self.reading = Some(reading);
                 self.close_if_changed_elsewhere();
+                self.close_contributions_if_changed(shell);
                 // Without the pack's kinds no account can be added or shown with its facts: said, not hidden.
                 match kinds {
                     Ok(kinds) => {
@@ -686,7 +696,7 @@ impl AccountsModel {
     }
 
     /// The current scenario, as read.
-    fn scenario(&self, shell: &ShellModel) -> Option<&ScenarioItem> {
+    pub(super) fn scenario(&self, shell: &ShellModel) -> Option<&ScenarioItem> {
         let reading = self.reading.as_ref()?;
         reading.household.scenarios.iter().find(|s| Some(s.id.as_str()) == shell.scenario())
     }
@@ -958,6 +968,7 @@ impl AccountsModel {
                 self.task = None;
                 self.problem = None;
             }
+            AccountsIntent::Contributions(intent) => self.apply_contributions(shell, intent),
         }
     }
 
@@ -1196,7 +1207,13 @@ impl AccountsModel {
     }
 
     /// Replaces the current scenario's policy for account `id` through `set_policy` (C2, C4); whether it was taken.
-    fn set_policy(&mut self, shell: &mut ShellModel, id: &str, policy: &AccountPolicyItem, done: &str) -> bool {
+    pub(super) fn set_policy(
+        &mut self,
+        shell: &mut ShellModel,
+        id: &str,
+        policy: &AccountPolicyItem,
+        done: &str,
+    ) -> bool {
         let (Some(household), Some(scenario)) =
             (self.reading.as_ref().map(|r| r.household.id.clone()), shell.scenario().map(str::to_owned))
         else {

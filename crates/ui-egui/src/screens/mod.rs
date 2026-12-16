@@ -9,6 +9,8 @@ pub mod cash_flow;
 pub mod cash_flow_view;
 pub mod common;
 pub mod compare;
+pub mod contributions_task;
+pub mod contributions_task_view;
 pub mod data;
 pub mod entitlements;
 pub mod entitlements_view;
