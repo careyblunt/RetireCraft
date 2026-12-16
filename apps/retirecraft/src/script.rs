@@ -42,6 +42,8 @@ pub enum Form {
     AccountChange,
     /// Accounts: the "Record a balance" task, with the first of the household's accounts chosen (#475).
     Balance,
+    /// Accounts: the "Add or change contributions" task, on the household's first account (#476).
+    Contributions,
     /// Home and debts: the "Add or change a property" task, on a new property (#477).
     Property,
     /// Home and debts: the "Add or change a property" task, with the first of the household's properties chosen (#477).
@@ -76,13 +78,14 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 19] = [
+    pub const ALL: [Form; 20] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
         Form::Account,
         Form::AccountChange,
         Form::Balance,
+        Form::Contributions,
         Form::Property,
         Form::PropertyChange,
         Form::Debt,
@@ -105,6 +108,7 @@ impl Form {
             Form::Account => "new-account",
             Form::AccountChange => "change-account",
             Form::Balance => "record-balance",
+            Form::Contributions => "change-contributions",
             Form::Property => "new-property",
             Form::PropertyChange => "change-property",
             Form::Debt => "new-debt",
@@ -132,7 +136,9 @@ impl Form {
     pub fn view(self) -> View {
         match self {
             Form::Household | Form::Person | Form::HouseholdChange => View::Start,
-            Form::Account | Form::AccountChange | Form::Balance | Form::Entitlement => View::Accounts,
+            Form::Account | Form::AccountChange | Form::Balance | Form::Contributions | Form::Entitlement => {
+                View::Accounts
+            }
             Form::Property | Form::PropertyChange | Form::Debt => View::HomeAndDebts,
             Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
             Form::Expense => View::Spending,
@@ -148,6 +154,7 @@ impl Form {
             Form::Household => tr("Create a household"),
             Form::Account | Form::AccountChange => tr("Add or change an account"),
             Form::Balance => tr("Record a balance"),
+            Form::Contributions => tr("Add or change contributions"),
             Form::Property | Form::PropertyChange => tr("Add or change a property"),
             Form::Debt => tr("Add a debt"),
             // The open household's own action, named with it: [`Form::label`] gives it.
@@ -190,6 +197,7 @@ impl Form {
             Form::Account => tr("Add the account"),
             Form::AccountChange => tr("Save the changes"),
             Form::Balance => tr("Record the balance"),
+            Form::Contributions => tr("Save the contributions"),
             Form::Property => tr("Add the property"),
             Form::PropertyChange => tr("Save the changes"),
             Form::Debt => tr("Add the debt"),
