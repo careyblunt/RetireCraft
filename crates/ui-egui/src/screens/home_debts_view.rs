@@ -4,7 +4,8 @@
 //!
 //! The screen is becoming a hub (docs/ui-style-guide.md §2, #471): net worth, then its task tiles, then, until #481
 //! removes them, the inline lists, forms and details. "Add or change a property" opens its task screen in the hub's
-//! place ([`super::home_debts_tasks_view`], #477).
+//! place ([`super::home_debts_tasks_view`], #477), and "Record a value or balance" its own ([`super::value_task_view`],
+//! #479).
 
 use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, RateStep, Repayment};
@@ -18,6 +19,7 @@ use super::home_debts::{
     Schedule,
 };
 use super::task::{FrameDrawn, TaskFrame};
+use super::value_task_view::{self as value, ValueDrawn, ValueView};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
 use crate::format::{money, month_text, rate_trimmed};
@@ -65,6 +67,8 @@ pub struct HomeDebtsScreen {
     /// The choice made in the task's first question takes the focus back: the discard was refused when another was
     /// chosen.
     pub(super) focus_choice: bool,
+    /// The "Record a value or balance" task's view, while it is open (#479).
+    pub(super) value: ValueView,
 }
 
 /// Which add form is open.
@@ -91,6 +95,8 @@ pub(super) enum Back {
     Tile,
     /// The task's Remove, or, when its item is gone, the tile.
     TaskRemove,
+    /// The button of the "Record a value or balance" tile, its task closed (#479).
+    ValueTile,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes back to.
@@ -116,6 +122,10 @@ pub(super) struct Drawn {
     pub(super) task_remove: Option<Id>,
     /// What the task screen's frame drew and was asked, while a task is open.
     pub(super) frame: Option<FrameDrawn>,
+    /// The button of the "Record a value or balance" tile.
+    pub(super) value_tile: Option<Id>,
+    /// What the "Record a value or balance" task screen drew, while it is open.
+    pub(super) value: ValueDrawn,
 }
 
 /// What the owners field drew and came to: the new owners when an edit commits, the id of its choice, and whether a
@@ -425,7 +435,12 @@ impl HomeDebtsScreen {
     /// Shows the screen over the shell's household and carries out what the user asked in it.
     pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
         let task_was = self.open_task();
+        let value_was = value::open_prefix(&self.model);
         self.model.refresh(shell);
+        // "Record a value or balance" closed the same way: its item removed, or its plan or household changed.
+        if value::after(&mut self.value, &self.model, &mut self.buffers, value_was) {
+            self.focus_back = Some(Back::ValueTile);
+        }
         // The plan or the household changed under an open task, which closed it: its tile takes the focus.
         if let Some(was) = task_was
             && self.open_task().is_none()
@@ -445,9 +460,12 @@ impl HomeDebtsScreen {
         // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
         if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
             self.focus_choice = false;
+            value::focused_choice(&mut self.value);
         }
         let rtl = Env::of(ui).view().direction().is_rtl();
         self.settle_task(&ctx, rtl, shell, &mut drawn);
+        let value_drawn = std::mem::take(&mut drawn.value);
+        value::settle(&mut self.value, &ctx, rtl, shell, &self.model, &mut drawn.intents, value_drawn);
         // A question or a form closed last pass: the focus goes back to the control that opened it, as this pass drew
         // it, or to an add button when the item it was on is gone. A form opened last pass: the focus goes to its first
         // field, since the add button that opened it is no longer drawn (C9). A measuring run leaves it for the real run,
@@ -463,6 +481,7 @@ impl HomeDebtsScreen {
             }
             Back::Tile => drawn.tile,
             Back::TaskRemove => drawn.task_remove.or(drawn.tile),
+            Back::ValueTile => drawn.value_tile,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -494,12 +513,30 @@ impl HomeDebtsScreen {
         let step = self.model.step_removal().cloned();
         let owners_focus = drawn.owners_focus;
         let task_before = self.open_task();
+        let value_before = value::open_prefix(&self.model);
         let opens_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::OpenPropertyTask));
         let confirms_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::ConfirmPropertyTask));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
         self.after_task(task_before.clone(), opens_task, confirms_task);
+        // "Record a value or balance" kept over a link to the property task, with something typed: its heading takes the
+        // focus.
+        if opens_task
+            && self.model.property_task().is_none()
+            && value_before.is_some()
+            && value::open_prefix(&self.model).is_some()
+        {
+            value::kept(&mut self.value);
+        }
+        // "Record a value or balance" closed: its tile takes the focus back, unless the property task or the new debt form
+        // took its place, whose own focus is set here or below.
+        if value::after(&mut self.value, &self.model, &mut self.buffers, value_before)
+            && self.model.property_task().is_none()
+            && self.model.new_item().is_none()
+        {
+            self.focus_back = Some(Back::ValueTile);
+        }
         // A removal answered in the task goes back to its Remove. One that closed the task, the property gone, leaves
         // the focus to the tile, as `after_task` set it.
         if closes_dialog && task_before.is_some() {
@@ -537,6 +574,11 @@ impl HomeDebtsScreen {
         if let Some(task) = self.model.property_task().cloned() {
             self.property_task_page(ui, &task, out);
             self.removal_question(ui, out);
+            return;
+        }
+        if let Some(task) = self.model.value_task().cloned() {
+            let HomeDebtsScreen { model, buffers, value: view, .. } = self;
+            out.value.frame = Some(value::page(ui, model, buffers, view, &task, &mut out.intents));
             return;
         }
         reading_notices(ui, reading);

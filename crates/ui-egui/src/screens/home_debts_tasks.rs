@@ -3,7 +3,7 @@
 //! and MCP use (`add_property`, `update_property`; AGENTS.md rule 14, #477). Removing the property chosen uses the
 //! screen's own `remove_property` preview. Plain Rust: no egui. The view is in [`super::home_debts_tasks_view`].
 //!
-//! #478 (a debt) and #479 (a value or a balance) add their tasks here, beside this one.
+//! #478 (a debt) adds its task here, beside this one; "Record a value or balance" (#479) is in [`super::value_task`].
 
 use super::common::{commit, new_id, owners_of};
 use super::data::{Growth, PropertyItem, PropertyUse, PutProperty, ValueObservation, args, empty_object};

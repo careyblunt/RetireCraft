@@ -110,6 +110,7 @@ const NOT_TEXT: &[&str] = &[
     "new-property",
     "change-property",
     "new-debt",
+    "record-value",
     "new-person",
     "change-household",
     "change-pension-income",
