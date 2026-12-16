@@ -240,7 +240,7 @@ pub fn window(view: View) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>
 }
 
 /// `model`, showing `view`, in a window drawn for a few frames.
-fn window_over(mut model: ShellModel, view: View) -> (Fixture, Rc<RefCell<Shell>>) {
+pub fn window_over(mut model: ShellModel, view: View) -> (Fixture, Rc<RefCell<Shell>>) {
     model.apply(Intent::Show(view));
     let shell = Rc::new(RefCell::new(Shell::new(model)));
     let shown = shell.clone();

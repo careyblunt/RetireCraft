@@ -36,8 +36,10 @@ const UNFOLD_LOOKS: usize = 30;
 pub enum Form {
     /// Start: a new household (§11.8).
     Household,
-    /// Accounts: a new account.
+    /// Accounts: the "Add or change an account" task, on a new account (#474).
     Account,
+    /// Accounts: the "Add or change an account" task, with the first of the household's accounts chosen (#474).
+    AccountChange,
     /// Home and debts: a new property.
     Property,
     /// Home and debts: a new debt.
@@ -70,11 +72,12 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 16] = [
+    pub const ALL: [Form; 17] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
         Form::Account,
+        Form::AccountChange,
         Form::Property,
         Form::Debt,
         Form::Entitlement,
@@ -94,6 +97,7 @@ impl Form {
         match self {
             Form::Household => "new-household",
             Form::Account => "new-account",
+            Form::AccountChange => "change-account",
             Form::Property => "new-property",
             Form::Debt => "new-debt",
             Form::Person => "new-person",
@@ -120,7 +124,7 @@ impl Form {
     pub fn view(self) -> View {
         match self {
             Form::Household | Form::Person | Form::HouseholdChange => View::Start,
-            Form::Account | Form::Entitlement => View::Accounts,
+            Form::Account | Form::AccountChange | Form::Entitlement => View::Accounts,
             Form::Property | Form::Debt => View::HomeAndDebts,
             Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
             Form::Expense => View::Spending,
@@ -134,7 +138,7 @@ impl Form {
     pub fn opener(self) -> &'static str {
         match self {
             Form::Household => tr("Create a household"),
-            Form::Account => tr("Add an account"),
+            Form::Account | Form::AccountChange => tr("Add or change an account"),
             Form::Property => tr("Add a property"),
             Form::Debt => tr("Add a debt"),
             // The open household's own action, named with it: [`Form::label`] gives it.
@@ -164,7 +168,7 @@ impl Form {
     /// (docs/ui-style-guide.md §4): its first existing item, so the picture shows an item being changed, or a new one.
     fn picks(self) -> Option<Pick> {
         match self {
-            Form::IncomeChange => Some(Pick::First),
+            Form::IncomeChange | Form::AccountChange => Some(Pick::First),
             Form::Person => Some(Pick::New),
             _ => None,
         }
@@ -175,6 +179,7 @@ impl Form {
         match self {
             Form::Household => tr("Create the household"),
             Form::Account => tr("Add the account"),
+            Form::AccountChange => tr("Save the changes"),
             Form::Property => tr("Add the property"),
             Form::Debt => tr("Add the debt"),
             Form::Person => tr("Add the person"),
