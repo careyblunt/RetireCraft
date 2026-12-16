@@ -57,8 +57,9 @@ pub enum Form {
     Person,
     /// Households: the "Change the household" task, on the household's first person (#457).
     HouseholdChange,
-    /// Income: a new entitlement.
-    Entitlement,
+    /// Accounts: the "Add or change an account" task, with the last of the household's items chosen: a pension income,
+    /// since the question lists them after the accounts (#461).
+    PensionIncomeChange,
     /// Income: the "Add or change an income" task, on a new income (#455).
     Income,
     /// Income: the "Add or change an income" task, with the first of the plan's incomes chosen (#455).
@@ -89,11 +90,11 @@ impl Form {
         Form::AccountChange,
         Form::Balance,
         Form::Contributions,
+        Form::PensionIncomeChange,
         Form::Property,
         Form::PropertyChange,
         Form::Debt,
         Form::Value,
-        Form::Entitlement,
         Form::Income,
         Form::IncomeChange,
         Form::Annuity,
@@ -119,7 +120,7 @@ impl Form {
             Form::Value => "record-value",
             Form::Person => "new-person",
             Form::HouseholdChange => "change-household",
-            Form::Entitlement => "new-entitlement",
+            Form::PensionIncomeChange => "change-pension-income",
             Form::Income => "new-income",
             Form::IncomeChange => "change-income",
             Form::Annuity => "new-annuity",
@@ -141,7 +142,7 @@ impl Form {
     pub fn view(self) -> View {
         match self {
             Form::Household | Form::Person | Form::HouseholdChange => View::Start,
-            Form::Account | Form::AccountChange | Form::Balance | Form::Contributions | Form::Entitlement => {
+            Form::Account | Form::AccountChange | Form::Balance | Form::Contributions | Form::PensionIncomeChange => {
                 View::Accounts
             }
             Form::Property | Form::PropertyChange | Form::Debt | Form::Value => View::HomeAndDebts,
@@ -157,7 +158,7 @@ impl Form {
     pub fn opener(self) -> &'static str {
         match self {
             Form::Household => tr("Create a household"),
-            Form::Account | Form::AccountChange => tr("Add or change an account"),
+            Form::Account | Form::AccountChange | Form::PensionIncomeChange => tr("Add or change an account"),
             Form::Balance => tr("Record a balance"),
             Form::Contributions => tr("Add or change contributions"),
             Form::Property | Form::PropertyChange => tr("Add or change a property"),
@@ -165,7 +166,6 @@ impl Form {
             Form::Value => tr("Record a value or balance"),
             // The open household's own action, named with it: [`Form::label`] gives it.
             Form::Person | Form::HouseholdChange => tr("Change the household"),
-            Form::Entitlement => tr("Add an entitlement"),
             Form::Income | Form::IncomeChange => tr("Add or change an income"),
             Form::Annuity => tr("Add or change an annuity purchase"),
             Form::Expense => tr("Add an expense"),
@@ -193,6 +193,7 @@ impl Form {
             Form::IncomeChange | Form::AccountChange | Form::Balance | Form::PropertyChange | Form::Value => {
                 Some(Pick::First)
             }
+            Form::PensionIncomeChange => Some(Pick::Last),
             Form::Person => Some(Pick::New),
             _ => None,
         }
@@ -209,11 +210,12 @@ impl Form {
             Form::Property => tr("Add the property"),
             Form::PropertyChange => tr("Save the changes"),
             Form::Debt => tr("Add the debt"),
-            // The first item is a property when the household has one: its confirm records a value.
+            // The first item is a property when the household has one: its confirm records a value. In a household
+            // with debts and no property it would read "Record the balance"; every built-in sample has a property.
             Form::Value => tr("Record the value"),
             Form::Person => tr("Add the person"),
             Form::HouseholdChange => tr("Save the changes"),
-            Form::Entitlement => tr("Add the entitlement"),
+            Form::PensionIncomeChange => tr("Save the changes"),
             Form::Income => tr("Add the income"),
             Form::IncomeChange => tr("Save the changes"),
             Form::Annuity => tr("Add the annuity purchase"),
@@ -232,6 +234,8 @@ impl Form {
 enum Pick {
     /// Its first existing item.
     First,
+    /// Its last existing item.
+    Last,
     /// A new one.
     New,
 }
@@ -484,7 +488,8 @@ fn open(host: &WindowHost, tree: &AccessTree, form: Form, button: &str) -> Resul
 }
 
 /// Answers the first question of the task `form` opened, pressed through its AccessKit node: with its first existing
-/// item, the first radio button, for the question lists the items before "A new one"; or with "A new one".
+/// item, the first radio button, for the question lists the items before "A new one"; with its last existing item, the
+/// last radio button before "A new one"; or with "A new one".
 fn pick(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> {
     let radios =
         in_order(tree).into_iter().filter(|key| tree.role_of(*key) == Some(Role::Node(AccessRole::RadioButton)));
@@ -493,6 +498,12 @@ fn pick(host: &WindowHost, tree: &AccessTree, form: Form) -> Result<(), String> 
         Some(Pick::New) => radios.into_iter().find(new).ok_or_else(|| {
             trf(
                 "RETIRECRAFT_FORM is {form}, but the task offers no new one: the household may be full.",
+                &[("form", form.key())],
+            )
+        }),
+        Some(Pick::Last) => radios.into_iter().rfind(|key| !new(key)).ok_or_else(|| {
+            trf(
+                "RETIRECRAFT_FORM is {form}, but the task has no item to choose: the plan may have none yet.",
                 &[("form", form.key())],
             )
         }),
@@ -600,13 +611,21 @@ fn unfolded(tree: &AccessTree) -> Result<(), String> {
 
 /// The form is open: its add button is on the screen.
 fn opened(tree: &AccessTree, form: Form, button: &str) -> Result<(), String> {
-    match control(tree, form.submit()) {
-        Some(_) => Ok(()),
-        None => Err(trf(
+    if control(tree, form.submit()).is_none() {
+        return Err(trf(
             "RETIRECRAFT_FORM is {form}: “{button}” was pressed, but the form did not open.",
             &[("form", form.key()), ("button", button)],
-        )),
+        ));
     }
+    // The last item is a pension income only when the household has one: an account chosen in its place is refused,
+    // not drawn as if it were the picture asked for (rule 15).
+    if form == Form::PensionIncomeChange && control(tree, tr("Remove the pension income…")).is_none() {
+        return Err(trf(
+            "RETIRECRAFT_FORM is {form}, but the household has no pension income to choose.",
+            &[("form", form.key())],
+        ));
+    }
+    Ok(())
 }
 
 /// The first node whose name is `wanted`, in any case, and its bounds.

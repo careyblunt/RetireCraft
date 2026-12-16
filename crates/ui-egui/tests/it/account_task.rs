@@ -22,12 +22,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The tile's title, which its button is named by.
-const TILE: &str = "Add or change an account";
+pub const TILE: &str = "Add or change an account";
 /// The heading of the task the tile opens.
-const HEADING: &str = "Accounts: add or change an account";
+pub const HEADING: &str = "Accounts: add or change an account";
 
 /// The screen's model, read over `shell`.
-fn model_of(shell: &ShellModel) -> AccountsModel {
+pub fn model_of(shell: &ShellModel) -> AccountsModel {
     let mut model = AccountsModel::default();
     model.refresh(shell);
     model
@@ -41,39 +41,39 @@ fn sample_window(id: &str) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>
 }
 
 /// Tabs to the tile's button and presses Enter, opening the task.
-fn open_task(window: &mut Fixture) {
+pub fn open_task(window: &mut Fixture) {
     let reached = tab_to(window, TILE);
     assert!(focused_name(window).starts_with(TILE), "Tab reaches the tile's button: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
 }
 
 /// Whether the task screen is open: its confirm button, for a new account or a chosen one, is on the screen.
-fn task_open(window: &Fixture) -> bool {
+pub fn task_open(window: &Fixture) -> bool {
     window.by_label(HEADING).is_some()
 }
 
 /// The value of the field named `label`, as a screen reader hears it.
-fn field_value(window: &Fixture, label: &str) -> String {
+pub fn field_value(window: &Fixture, label: &str) -> String {
     let tree = window.tree();
     window.by_label(label).and_then(|f| tree.value_of(f.node).map(str::to_owned)).unwrap_or_default()
 }
 
 /// Types `text` into the field named `label`, by keyboard, and commits it.
-fn type_into(window: &mut Fixture, label: &str, text: &str) {
+pub fn type_into(window: &mut Fixture, label: &str, text: &str) {
     let reached = tab_to(window, label);
     assert!(focused_name(window).starts_with(label), "Tab reaches {label}: {reached:?}");
     window.key(Key::A, Modifiers::COMMAND).type_text(text).key(Key::Enter, Modifiers::NONE).idle(2);
 }
 
 /// Clicks the control named `label`.
-fn press(window: &mut Fixture, label: &str) -> Got<()> {
+pub fn press(window: &mut Fixture, label: &str) -> Got<()> {
     let found = window.by_label(label).ok_or_else(|| format!("{label} is on the screen"))?;
     window.click(&found).idle(4);
     Ok(())
 }
 
 /// The texts the window shows.
-fn shown(window: &Fixture) -> Vec<String> {
+pub fn shown(window: &Fixture) -> Vec<String> {
     window.texts().iter().map(|t| t.text.clone()).collect()
 }
 

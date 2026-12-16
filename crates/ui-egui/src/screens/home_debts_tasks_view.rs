@@ -30,6 +30,15 @@ use serde_json::Value;
 /// The icon of the "Add or change a property" tile: the rail's Assets and debts icon.
 const PROPERTY_ICON: IconId = IconId::new("folder");
 
+/// What a tile of the Home and debts hub opens: each tile is known by it, not by its place in the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opens {
+    /// "Add or change a property".
+    Property,
+    /// "Record a value or balance" (#479).
+    Value,
+}
+
 /// The key of the Home and debts hub's tile grid.
 const TILES: &str = "retirecraft.homedebts.tiles";
 
@@ -75,24 +84,35 @@ impl HomeDebtsScreen {
     }
 
     /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change a property" and "Record a value or balance",
-    /// which is always offered (#479).
+    /// which is always offered (#479). Each tile is listed with what its button opens, so a press and the focus go to
+    /// the tile's own task whatever its place in the grid.
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
         let tiles = [
-            TaskTile {
-                icon: PROPERTY_ICON,
-                title: tr("Add or change a property").to_owned(),
-                description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
-                status: self.model.property_tile_status(),
-            },
-            super::value_task_view::tile(&self.model),
+            (
+                TaskTile {
+                    icon: PROPERTY_ICON,
+                    title: tr("Add or change a property").to_owned(),
+                    description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
+                    status: self.model.property_tile_status(),
+                },
+                Opens::Property,
+            ),
+            (super::value_task_view::tile(&self.model), Opens::Value),
         ];
-        let shown = tile_grid(ui, TILES, &tiles, None);
-        out.tile = shown.buttons.first().copied().flatten();
-        out.value_tile = shown.buttons.get(1).copied().flatten();
-        match shown.pressed {
-            Some(0) => out.intents.push(HomeDebtsIntent::OpenPropertyTask),
-            Some(1) => out.intents.push(ValueIntent::Open.into()),
-            _ => {}
+        let shown_tiles: Vec<TaskTile> = tiles.iter().map(|(tile, _)| tile.clone()).collect();
+        let shown = tile_grid(ui, TILES, &shown_tiles, None);
+        for (at, (_, opens)) in tiles.iter().enumerate() {
+            let button = shown.buttons.get(at).copied().flatten();
+            match opens {
+                Opens::Property => out.tile = button,
+                Opens::Value => out.value_tile = button,
+            }
+            if shown.pressed == Some(at) {
+                out.intents.push(match opens {
+                    Opens::Property => HomeDebtsIntent::OpenPropertyTask,
+                    Opens::Value => ValueIntent::Open.into(),
+                });
+            }
         }
     }
 
