@@ -207,6 +207,21 @@ impl ContributionsTask {
         self.stored.is_some()
     }
 
+    /// Whether a contribution the plan makes to the account chosen rises each year otherwise than the task sets a new
+    /// one to, which the task keeps but does not show: a share of earnings with a yearly step-up, or an amount whose
+    /// growth is not prices alone. The task says so outside its "About contributions" fold, so it is not hidden (rule
+    /// 15).
+    pub fn rises_otherwise(&self) -> bool {
+        let by_prices = |growth: &Growth| matches!(growth, Growth::Inflation { floor: None, cap: None });
+        self.stored.as_ref().is_some_and(|policy| {
+            policy.contributions.iter().any(|c| match &c.rule {
+                ContributionRule::PercentOfEarnings { step_up, .. } => step_up.is_some(),
+                ContributionRule::FlatAmount { growth, .. } => !by_prices(growth),
+                ContributionRule::PackMaximum => false,
+            }) || policy.one_time.iter().any(|c| !by_prices(&c.growth))
+        })
+    }
+
     /// The problem said beside `field`, after a refused confirm.
     pub fn problem(&self, field: ContributionField) -> Option<&str> {
         self.problems.iter().find(|(f, _)| *f == field).map(|(_, why)| why.as_str())
@@ -777,14 +792,16 @@ mod tests {
     fn a_confirm_after_the_contributions_changed_unread_is_refused_and_the_change_made_stands() -> Got<()> {
         let (_dir, mut shell, mut model, id) = typed_task()?;
         let plan = shell.scenario().map(str::to_owned).ok_or("a plan")?;
-        // Another view takes the employer's contributions away.
+        // Another view takes the employer's contributions away, through its own task.
         let mut other = AccountsModel::default();
         other.refresh(&shell);
-        other.apply(&mut shell, AccountsIntent::Select(id.clone()));
-        let mut policy = held(&shell, &plan, &id).ok_or("the plan's policy")?;
-        policy.employer = None;
-        other.apply(&mut shell, AccountsIntent::SetContributions(policy.clone()));
-        assert_eq!(held(&shell, &plan, &id).as_ref(), Some(&policy), "the change elsewhere is made");
+        other.apply(&mut shell, AccountsIntent::Contributions(ContributionsIntent::Open));
+        other.apply(&mut shell, AccountsIntent::Contributions(ContributionsIntent::Choose(id.clone())));
+        other.apply(&mut shell, AccountsIntent::Contributions(ContributionsIntent::Remove(DraftPart::Employer)));
+        other.apply(&mut shell, AccountsIntent::Contributions(ContributionsIntent::Confirm));
+        assert!(other.contributions_task().is_none(), "{:?}", other.contributions_task().map(|t| &t.problems));
+        let policy = held(&shell, &plan, &id).ok_or("the plan's policy")?;
+        assert!(policy.employer.is_none(), "the change elsewhere is made: the employer's contributions are gone");
         model.confirm_contributions(&mut shell);
         let task = model.contributions_task().ok_or("the task stays open")?;
         let whole = task.problem(ContributionField::Whole);

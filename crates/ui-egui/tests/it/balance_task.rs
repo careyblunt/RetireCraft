@@ -1,7 +1,9 @@
 //! The Accounts hub's "Record a balance" task (docs/ui-style-guide.md §4, #475): its tile, its task screen, the account
 //! it belongs to, and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, focused_name, said_after, sample_shell, tab_to, uk_shell, window, window_over};
+use crate::accounts::{
+    Got, focused_name, said_after, sample_shell, tab_to, uk_shell, update_elsewhere, window, window_over,
+};
 use crate::income::{control_names, shared_names};
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::Fixture;
@@ -300,7 +302,7 @@ fn the_account_removed_elsewhere_closes_the_task_and_other_changes_leave_it_open
     // Another view renames the account and records a balance on it, as an undo or the automation interface might.
     let mut elsewhere = model_of(&shell);
     let renamed = AccountItem { name: "Renamed elsewhere".to_owned(), ..account.clone() };
-    elsewhere.apply(&mut shell, AccountsIntent::Update(renamed));
+    update_elsewhere(&mut shell, &renamed)?;
     let entry = BalanceEntry { as_of: Some(month), balance: Some(77.0), cost_basis: None };
     opened_on(&mut elsewhere, &mut shell, &account.id, entry);
     elsewhere.apply(&mut shell, BalanceIntent::Confirm.into());
@@ -419,9 +421,8 @@ fn two_accounts_of_one_name_are_told_apart_in_the_question_the_list_and_the_anno
     let (_dir, mut shell) = uk_shell()?;
     let [first, second] = [Role::Cash, Role::Taxable].map(|role| with_role(&shell, role));
     let (first, second) = (first?, second?);
-    let mut model = model_of(&shell);
-    model.apply(&mut shell, AccountsIntent::Update(AccountItem { name: "Pot".to_owned(), ..first }));
-    model.apply(&mut shell, AccountsIntent::Update(AccountItem { name: "Pot".to_owned(), ..second.clone() }));
+    update_elsewhere(&mut shell, &AccountItem { name: "Pot".to_owned(), ..first })?;
+    update_elsewhere(&mut shell, &AccountItem { name: "Pot".to_owned(), ..second.clone() })?;
     let names: Vec<String> = model_of(&shell).balance_items().into_iter().map(|i| i.name).collect();
     let pots: Vec<&String> = names.iter().filter(|n| n.starts_with("Pot")).collect();
     assert_eq!(pots.len(), 2, "both are offered: {names:?}");
@@ -500,11 +501,9 @@ fn a_cost_basis_typed_for_an_account_no_longer_taxable_is_said_not_dropped_silen
     let entry = BalanceEntry { as_of: Some(month), balance: Some(10.0), cost_basis: Some(5.0) };
     opened_on(&mut model, &mut shell, &taxable.id, entry);
     // Its kind changed elsewhere, as the automation interface may: a cash account takes no cost basis.
-    let mut elsewhere = model_of(&shell);
     let cash = with_role(&shell, Role::Cash)?;
     let changed = AccountItem { kind: cash.kind, role: cash.role, pack: cash.pack, ..taxable.clone() };
-    elsewhere.apply(&mut shell, AccountsIntent::Update(changed));
-    assert!(elsewhere.problem().is_none(), "the kind changes: {:?}", elsewhere.problem());
+    update_elsewhere(&mut shell, &changed)?;
     model.take_said();
     model.apply(&mut shell, BalanceIntent::Confirm.into());
     assert!(model.balance_task().is_none(), "the balance is recorded: {:?}", model.balance_task().map(|t| &t.problems));

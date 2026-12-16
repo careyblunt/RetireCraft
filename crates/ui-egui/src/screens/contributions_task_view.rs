@@ -25,11 +25,12 @@ use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Entry, Props as _, Show as _};
+use craft::ui::contract::{Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
+use craft::ui::sections::Section;
 use std::collections::BTreeMap;
 
 /// What the task's view keeps between passes: what is typed, the dates waiting for a value, the frame, and where the
@@ -192,9 +193,15 @@ impl ContributionsView {
             Text::new(trf("A change applies to {plan} only, once it is saved.", &[("plan", &plan)]))
                 .shade(Shade::Muted)
                 .show(ui);
+            if task.rises_otherwise() {
+                Text::new(tr("A contribution here rises each year in a way this task keeps but does not show: see About contributions, at the end."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
             let mut cx = Ctx { people: &people, names: &names, buffers, held, anchors: None };
             let mut drawn = Drawn { fields: &mut fields, adds: &mut adds, ops: &mut ops };
             let next = draft_fields(ui, &mut cx, &task, &currency, &mut drawn);
+            about_contributions(ui);
             if next != task.draft {
                 edits.push(AccountsIntent::Contributions(ContributionsIntent::Edit(next)));
             }
@@ -644,4 +651,18 @@ fn employer_fields(
     questions_fold(ui, &field_key(&employer_prefix(prefix), 9), tr("Advanced: matching tiers"), questions, buffers);
     next.tiers = tiers;
     (next != *employer).then_some(next)
+}
+
+/// The fold "About contributions" (docs/ui-style-guide.md §5), after the task's sections, under which it nests: how the
+/// rules' yearly limits and a contribution's yearly rise are treated, which the task does not ask (#480). Closed at
+/// first. When a contribution of the account chosen rises each year in a way the task keeps but does not show, a line
+/// at the task's top says so and points here, so that is not hidden (rule 15).
+fn about_contributions(ui: &mut Ui) {
+    let title = tr("About contributions");
+    Section::new(title.to_owned()).id_salt("about_contributions").initially_open(false).show(ui, |ui, _| {
+        Text::new(tr("The rules' yearly limits apply when the plan is projected.")).shade(Shade::Muted).show(ui);
+        Text::new(tr("How a contribution rises each year is kept as it is: it can be changed from retirecraft-cli and over MCP with set_policy. A new contribution, or one whose amount is changed to another kind, grows with prices and has no yearly step-up."))
+            .shade(Shade::Muted)
+            .show(ui);
+    });
 }

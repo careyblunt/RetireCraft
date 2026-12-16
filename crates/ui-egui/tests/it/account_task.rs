@@ -2,7 +2,8 @@
 //! what a keyboard and a screen reader reach in it (C9, rule 21).
 
 use crate::accounts::{
-    Got, add_form_takes_the_focus, focused_name, said_after, sample_shell, tab_to, uk_shell, window, window_over,
+    Got, add_form_takes_the_focus, focused_name, record_elsewhere, said_after, sample_shell, tab_to, uk_shell, window,
+    window_over,
 };
 use crate::income::{control_names, shared_names};
 use crate::uk::measured_window;
@@ -12,7 +13,7 @@ use craft::ui::testing::access::violations;
 use retirecraft_money::Style;
 use retirecraft_ops::{call, households, sample};
 use retirecraft_ui::format::money;
-use retirecraft_ui::screens::accounts::{AccountField, AccountsIntent, AccountsModel, BalanceDraft, Holding};
+use retirecraft_ui::screens::accounts::{AccountField, AccountsIntent, AccountsModel, Holding};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
 use retirecraft_ui::screens::data::Allocation;
 use retirecraft_ui::screens::task::TileStatus;
@@ -377,16 +378,15 @@ fn the_task_closes_when_its_plan_or_the_what_if_mode_changes_and_what_was_typed_
     Ok(())
 }
 
-/// The check of #464: no two controls on the screen share a name. On the hub at rest it finds the inline details'
-/// two "Name" fields, the account's and a contribution's; the task has one. The first assertion is expected to flip
-/// once the inline duplicate goes: "Record a balance" (#475) and "Add or change contributions" (#476) may move its
-/// parts away, and the final hub (#480) removes the inline details.
+/// The check of #464: no two controls on the screen share a name. The hub's inline details named two "Name" fields,
+/// the account's and a contribution's; with them gone (#480) the hub names none twice, and neither does the task, on a
+/// new account or a chosen one.
 #[test]
-fn the_task_names_each_control_once_where_the_inline_details_name_two_name() -> Got<()> {
+fn the_task_names_each_control_once_and_so_does_the_hub_the_inline_details_left() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Accounts)?;
     let (_, name) = pension(&shell.borrow().model)?;
     let twice = shared_names(control_names(&window));
-    assert!(twice.contains(&"Name".to_owned()), "the check finds the inline details' duplicate (#464): {twice:?}");
+    assert_eq!(twice, Vec::<String>::new(), "the hub names no control twice (#464, #480)");
 
     open_task(&mut window);
     assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "a new account's task: none shared");
@@ -588,14 +588,10 @@ fn a_balance_recorded_elsewhere_leaves_the_task_open_and_its_question_shows_the_
     draft.fee += 0.001;
     task.apply(&mut shell, AccountsIntent::EditTask(draft));
     // Another view records a balance on the account, as Undo and Redo or the automation interface might.
-    let mut other = model_of(&shell);
-    other.apply(&mut shell, AccountsIntent::Select(id.clone()));
-    let latest = other.selected().and_then(|a| a.latest()).map(|o| o.as_of).ok_or("a recorded balance")?;
+    let latest = model_of(&shell).accounts().iter().find(|a| a.id == id).and_then(|a| a.latest()).map(|o| o.as_of);
+    let latest = latest.ok_or("a recorded balance")?;
     let later = retirecraft_ui::shell::results::Month { year: latest.year + 1, month: latest.month };
-    let draft = BalanceDraft { as_of: later, balance: Some(123_456.0), cost_basis: None };
-    other.apply(&mut shell, AccountsIntent::EditBalance(draft));
-    other.apply(&mut shell, AccountsIntent::Record);
-    assert!(other.problem().is_none(), "{:?}", other.problem());
+    record_elsewhere(&mut shell, &id, later, 123_456.0)?;
     task.take_said();
     task.refresh(&shell);
     assert!(task.task().is_some(), "the task stays open: {:?}", task.take_said());

@@ -13,14 +13,23 @@ pub fn real(ctx: &Context) -> bool {
     !measure::active(ctx)
 }
 
-/// Takes what `slot` holds in a real run. A measuring run leaves it, for the real run to take, and gets `None`.
-pub fn take<T>(ctx: &Context, slot: &mut Option<T>) -> Option<T> {
-    if real(ctx) { slot.take() } else { None }
+/// Whether what is taken now is acted on: a real run of a pass that is kept. A pass egui will discard, such as one
+/// whose task tiles found new row heights, draws again at once, and its controls may sit at other ids there; a focus
+/// asked for in it would go to an id the kept pass never draws (#480).
+fn kept(ctx: &Context) -> bool {
+    real(ctx) && !ctx.will_discard()
 }
 
-/// Takes `flag` in a real run, leaving it `false`. A measuring run leaves it as it is and gets `false`.
+/// Takes what `slot` holds in a real run of a kept pass. A measuring run, or a pass egui will discard, leaves it for
+/// the next real run to take, and gets `None`.
+pub fn take<T>(ctx: &Context, slot: &mut Option<T>) -> Option<T> {
+    if kept(ctx) { slot.take() } else { None }
+}
+
+/// Takes `flag` in a real run of a kept pass, leaving it `false`. A measuring run, or a pass egui will discard, leaves
+/// it as it is and gets `false`.
 pub fn take_flag(ctx: &Context, flag: &mut bool) -> bool {
-    real(ctx) && std::mem::take(flag)
+    kept(ctx) && std::mem::take(flag)
 }
 
 /// Makes each announcement `said` takes, politely, in a real run. A measuring run does not call `said`, so what it

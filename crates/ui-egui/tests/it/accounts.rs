@@ -1,23 +1,35 @@
 //! The Accounts screen: its view model run headless over a UK household built through ops (docs/07 §11.7 C11), the
 //! typed results it reads (C2), and what a keyboard and a screen reader reach in it (C9, rule 21).
+//!
+//! The screen is a hub (docs/ui-style-guide.md §2, #480): its chart, then three tiles, each opening its task. The tests
+//! of the inline list, forms and details it had moved here to the task that now does each job, with the same behaviour
+//! checked; the hub's own tests are at the foot.
 
-use crate::RegionGuard;
+use crate::account_task::{HEADING as ACCOUNT_HEADING, TILE as ACCOUNT_TILE, open_task, press, task_open};
+use crate::hub::{hub_parts_of, screen_parts};
+use crate::income::{control_names, shared_names};
 use crate::outline::{headings_in_order, skipped_levels};
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Key, Modifiers, Rect, vec2};
 use craft::ui::contract::Role;
 use craft::ui::runtime::frame::take_output;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::{Session, call, edit, households, sample};
+use retirecraft_ops::{Session, call, edit, households, sample, scenarios};
 use retirecraft_store::Store;
 use retirecraft_ui::i18n::set_lang;
-use retirecraft_ui::screens::accounts::{
-    AccountsIntent, AccountsModel, Adding, BalanceDraft, ContributionDraft, Place, PolicyPart, RuleKind,
-};
+use retirecraft_ui::screens::accounts::{AccountDraft, AccountsIntent, AccountsModel, Holding, RuleKind};
 use retirecraft_ui::screens::accounts_view::AccountsScreen;
-use retirecraft_ui::screens::data::{AccountPolicyItem, ContributionRule, HouseholdResult, Kinds};
+use retirecraft_ui::screens::balance_task::{BalanceEntry, BalanceIntent};
+use retirecraft_ui::screens::common::{commit, read_household};
+use retirecraft_ui::screens::contributions_task::{
+    ContributionField, ContributionKind, ContributionsIntent, DraftPart,
+};
+use retirecraft_ui::screens::data::{
+    AccountItem, AccountPolicyItem, ContributionRule, HouseholdResult, Kinds, PolicyKind, PutAccount, RecordBalance,
+    SetPolicy, args,
+};
 use retirecraft_ui::shell::model::ToastKind;
 use retirecraft_ui::shell::results::{Month, read};
 use retirecraft_ui::shell::{Intent, Shell, ShellModel, Source, View, key_overrides};
@@ -70,19 +82,109 @@ fn names(model: &AccountsModel) -> Vec<String> {
     model.accounts().iter().map(|a| a.name.clone()).collect()
 }
 
-/// Opens the add form, names the account and gives it a kind and a balance, and adds it.
+// ---- changes made elsewhere ----
+//
+// What a test needs changed outside the task it is about goes through the shell's one command path, as the automation
+// interface, an undo or another screen would change it: the same commands the hub's old inline forms ran.
+
+/// Runs `op` with `request` through the shell's command path.
+fn elsewhere(shell: &mut ShellModel, op: &str, request: Value) -> Got<()> {
+    let reading = read_household(shell).map_err(|e| e.to_string())?;
+    commit(shell, Some(&reading), op, request, "Changed elsewhere.")?;
+    Ok(())
+}
+
+/// Replaces account `account` with what it holds, through `update_account`.
+pub fn update_elsewhere(shell: &mut ShellModel, account: &AccountItem) -> Got<()> {
+    let household = shell.household().ok_or("a household")?.to_owned();
+    elsewhere(shell, edit::UPDATE_ACCOUNT, args(&PutAccount { household: &household, account, policy: None }))
+}
+
+/// Records `balance` for `as_of` on account `id`, through `record_balance`.
+pub fn record_elsewhere(shell: &mut ShellModel, id: &str, as_of: Month, balance: f64) -> Got<()> {
+    let household = shell.household().ok_or("a household")?.to_owned();
+    let request = RecordBalance { household: &household, account: id, as_of, balance, cost_basis: None };
+    elsewhere(shell, edit::RECORD_BALANCE, args(&request))
+}
+
+/// Replaces the current plan's policy for account `id`, through `set_policy`.
+pub fn policy_elsewhere(shell: &mut ShellModel, id: &str, policy: &AccountPolicyItem) -> Got<()> {
+    let household = shell.household().ok_or("a household")?.to_owned();
+    let scenario = shell.scenario().ok_or("a plan")?.to_owned();
+    let policy = serde_json::to_value(policy)?;
+    let request = SetPolicy { household: &household, scenario: &scenario, kind: PolicyKind::Account, id, policy };
+    elsewhere(shell, scenarios::SET_POLICY, args(&request))
+}
+
+// ---- the account task's model ----
+
+/// The account task's draft.
+fn draft(model: &AccountsModel) -> Got<AccountDraft> {
+    Ok(model.task().map(|t| t.draft.clone()).ok_or("the task is open")?)
+}
+
+/// What the account task's last confirm was refused for, in words.
+fn task_problem(model: &AccountsModel) -> Option<String> {
+    model.task().and_then(|t| t.problem.as_ref().map(|(_, why)| why.clone()))
+}
+
+/// Adds a cash account named `name`, the household's first person's, with `balance` recorded, through the "Add or
+/// change an account" task.
 fn add(model: &mut AccountsModel, shell: &mut ShellModel, name: &str, balance: f64) -> Got<()> {
-    model.apply(shell, AccountsIntent::OpenAdd);
-    let mut draft = model.new_account().cloned().ok_or("the form opens with a draft")?;
-    draft.name = name.to_owned();
-    draft.kind = "uk.cash".to_owned();
-    draft.balance = Some(balance);
-    model.apply(shell, AccountsIntent::EditNew(draft));
-    model.apply(shell, AccountsIntent::Add);
-    if let Some(problem) = model.problem() {
-        return Err(problem.to_owned().into());
+    model.apply(shell, AccountsIntent::OpenAccountTask);
+    let mut next = draft(model)?;
+    next.name = name.to_owned();
+    next.kind = "uk.cash".to_owned();
+    next.owner = model.people().first().map(|p| p.id.clone()).ok_or("a person")?;
+    next.balance = Some(balance);
+    model.apply(shell, AccountsIntent::EditTask(next));
+    model.apply(shell, AccountsIntent::ConfirmTask);
+    if model.task().is_some() {
+        return Err(format!("{name} was not added: {:?} {:?}", task_problem(model), model.problem()).into());
     }
     model.refresh(shell);
+    Ok(())
+}
+
+/// Opens the account task on account `id` and makes `edit` to its draft.
+fn change(
+    model: &mut AccountsModel,
+    shell: &mut ShellModel,
+    id: &str,
+    edit: impl FnOnce(&mut AccountDraft),
+) -> Got<()> {
+    model.apply(shell, AccountsIntent::OpenAccountTask);
+    model.apply(shell, AccountsIntent::ChooseHolding(Some(Holding::Account(id.to_owned()))));
+    let mut next = draft(model)?;
+    edit(&mut next);
+    model.apply(shell, AccountsIntent::EditTask(next));
+    Ok(())
+}
+
+/// Renames account `id` through the account task, which then closes.
+fn rename(model: &mut AccountsModel, shell: &mut ShellModel, id: &str, name: &str) -> Got<()> {
+    change(model, shell, id, |d| d.name = name.to_owned())?;
+    model.apply(shell, AccountsIntent::ConfirmTask);
+    match model.task() {
+        None => Ok(()),
+        Some(_) => Err(format!("the rename was refused: {:?} {:?}", task_problem(model), model.problem()).into()),
+    }
+}
+
+/// The workplace pension, by its id.
+fn pension_id(model: &AccountsModel) -> Got<String> {
+    Ok(model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").map(|a| a.id.clone()).ok_or("a pension")?)
+}
+
+/// A change the household refuses, made in the account task: the workplace pension given a relief method its pack
+/// does not know. The task's fields offer only the pack's choices; the automation interface can send anything, and so
+/// the refusal path is the command's.
+fn refused_change(model: &mut AccountsModel, shell: &mut ShellModel) -> Got<()> {
+    let id = pension_id(model)?;
+    change(model, shell, &id, |d| {
+        d.pack.insert("relief".to_owned(), json!("no such method"));
+    })?;
+    model.apply(shell, AccountsIntent::ConfirmTask);
     Ok(())
 }
 
@@ -100,11 +202,13 @@ fn the_household_and_kinds_read_as_the_screens_typed_results() {
     assert!(household.accounts.iter().all(|a| kinds.account_kinds.iter().any(|k| k.id == a.kind)), "every kind listed");
 }
 
+/// Moved from the inline add form (#480): added in the account task.
 #[test]
 fn adding_an_account_lists_it_and_it_is_unsaved() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&shell);
     let before = names(&model);
+    model.take_said();
     add(&mut model, &mut shell, "Rainy day", 1_000.0).expect("the account is added");
     let after = names(&model);
     assert!(after.contains(&"Rainy day".to_owned()) && after.len() > before.len(), "{after:?}");
@@ -113,15 +217,16 @@ fn adding_an_account_lists_it_and_it_is_unsaved() {
     assert!(model.take_said().iter().any(|s| s.contains("Rainy day")), "the addition is announced");
 }
 
+/// Moved from the inline add form (#480): the task's confirm refuses it.
 #[test]
 fn an_account_without_a_name_is_not_added_and_the_screen_says_and_announces_why() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&shell);
     let before = names(&model);
-    model.apply(&mut shell, AccountsIntent::OpenAdd);
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
     model.take_said();
-    model.apply(&mut shell, AccountsIntent::Add);
-    let problem = model.problem().map(str::to_owned);
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    let problem = task_problem(&model);
     assert!(problem.is_some(), "the screen says why");
     let said = model.take_said();
     assert!(problem.is_some_and(|p| said.contains(&p)), "and announces it: {said:?}");
@@ -130,24 +235,23 @@ fn an_account_without_a_name_is_not_added_and_the_screen_says_and_announces_why(
     assert!(!shell.unsaved());
 }
 
+/// Moved from the inline details' committed edit (#480): the account task's confirm is refused by the household.
 #[test]
 fn an_edit_the_household_refuses_is_toasted_by_the_shell_and_not_announced_again_by_the_screen() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&shell);
-    let pension = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").cloned().expect("a workplace pension");
-    // An ISA has no relief method: the pension's pack facts don't fit the new kind, so the commit is refused.
-    let mut changed = pension;
-    changed.kind = "uk.isa".to_owned();
     model.take_said();
     shell.take_toasts();
-    model.apply(&mut shell, AccountsIntent::Update(changed));
+    refused_change(&mut model, &mut shell).expect("the task opens");
     let toasts = shell.take_toasts();
     assert!(toasts.len() == 1 && toasts[0].kind == ToastKind::Error, "the shell toasts it once: {toasts:?}");
     assert!(model.problem().is_some(), "the screen says why");
+    assert!(model.task().is_some(), "with the task left open on what was typed");
     assert!(model.take_said().is_empty(), "and does not announce it a second time");
     assert!(!shell.unsaved(), "nothing changed");
 }
 
+/// Moved from the inline record form (#480): recorded in "Record a balance".
 #[test]
 fn recording_a_balance_changes_the_balance_series() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
@@ -155,24 +259,30 @@ fn recording_a_balance_changes_the_balance_series() {
     let account = model.accounts().first().cloned().expect("an account");
     let latest = account.latest().expect("a recorded balance");
     let before = model.recorded();
-    model.apply(&mut shell, AccountsIntent::Select(account.id.clone()));
     let later = Month { year: latest.as_of.year + 1, month: latest.as_of.month };
-    let draft = BalanceDraft { as_of: later, balance: Some(latest.balance * 2.0 + 1.0), cost_basis: None };
-    model.apply(&mut shell, AccountsIntent::EditBalance(draft));
-    model.apply(&mut shell, AccountsIntent::Record);
+    let entry = BalanceEntry { as_of: Some(later), balance: Some(latest.balance * 2.0 + 1.0), cost_basis: None };
+    for intent in [BalanceIntent::Open, BalanceIntent::Choose(account.id.clone()), BalanceIntent::Edit(entry)] {
+        model.apply(&mut shell, intent.into());
+    }
+    model.apply(&mut shell, BalanceIntent::Confirm.into());
+    assert!(model.balance_task().is_none(), "{:?}", model.balance_task().map(|t| &t.problems));
     assert!(model.problem().is_none(), "{:?}", model.problem());
     model.refresh(&shell);
     let after = model.recorded();
     assert!(after.months.contains(&later) && !before.months.contains(&later), "the new month is in the series");
-    assert!(model.selected().is_some_and(|a| a.observations.len() > account.observations.len()));
+    let now = model.accounts().iter().find(|a| a.id == account.id).cloned().expect("the account");
+    assert!(now.observations.len() > account.observations.len());
 }
 
+/// Moved from the inline details' Remove (#480): asked from the account task.
 #[test]
 fn removing_an_account_previews_first_and_only_the_confirm_removes_it() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     let mut model = screen(&shell);
     let account = model.accounts().first().cloned().expect("an account");
     let generation = shell.generation();
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    model.apply(&mut shell, AccountsIntent::ChooseHolding(Some(Holding::Account(account.id.clone()))));
     model.apply(&mut shell, AccountsIntent::AskRemove(account.id.clone()));
     assert!(model.removal().is_some_and(|r| r.name == account.name), "the preview is shown");
     model.refresh(&shell);
@@ -189,6 +299,7 @@ fn removing_an_account_previews_first_and_only_the_confirm_removes_it() {
     model.refresh(&shell);
     assert!(!names(&model).contains(&account.name), "the confirm removes it");
     assert!(shell.unsaved());
+    assert!(model.task().is_none(), "and closes the task");
 }
 
 #[test]
@@ -209,24 +320,22 @@ fn in_the_what_if_mode_an_edit_is_held_shown_and_never_saved() {
     assert!(!shell.unsaved());
 }
 
+/// Moved from the inline details' committed edit (#480): the account task's confirm, refused by the copy.
 #[test]
 fn in_the_what_if_mode_an_edit_the_copy_refuses_is_not_held_and_not_announced_as_done() {
     let (_dir, mut shell) = uk_shell().expect("the UK household opens");
     shell.apply(Intent::SetWhatIf(true));
     let mut model = screen(&shell);
-    let pension = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").cloned().expect("a workplace pension");
-    // An ISA has no relief method: the pension's pack facts don't fit the new kind, so the edit is refused.
-    let mut changed = pension.clone();
-    changed.kind = "uk.isa".to_owned();
     model.take_said();
     shell.take_toasts();
-    model.apply(&mut shell, AccountsIntent::Update(changed));
+    refused_change(&mut model, &mut shell).expect("the task opens");
     assert!(shell.what_if_edits().is_empty(), "the refused edit is not held");
     let toasts = shell.take_toasts();
     assert!(toasts.len() == 1 && toasts[0].kind == ToastKind::Error, "toasted once, as in the normal mode: {toasts:?}");
     assert!(model.problem().is_some(), "the screen says why");
     assert!(model.take_said().is_empty(), "nothing is announced as done");
     // A later edit is still held and shown: the refused one did not block the replay.
+    model.apply(&mut shell, AccountsIntent::CloseTask);
     add(&mut model, &mut shell, "Later savings", 100.0).expect("a later edit is taken");
     assert_eq!(shell.what_if_edits().len(), 1);
     assert!(names(&model).contains(&"Later savings".to_owned()));
@@ -255,6 +364,14 @@ pub fn focused_name(fixture: &Fixture) -> String {
 }
 
 /// Tabs on until the focus is on a control whose name starts with `start`; the names passed on the way.
+/// Tabs to the control named `label` and presses Enter: what a click does, for a control the task's length may have
+/// put below the window, which the focus scrolls into view.
+fn keyboard_press(window: &mut Fixture, label: &str) {
+    let reached = tab_to(window, label);
+    assert!(focused_name(window).starts_with(label), "Tab reaches {label}: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+}
+
 pub fn tab_to(fixture: &mut Fixture, start: &str) -> Vec<String> {
     let mut reached = Vec::new();
     for _ in 0..200 {
@@ -268,32 +385,53 @@ pub fn tab_to(fixture: &mut Fixture, start: &str) -> Vec<String> {
     reached
 }
 
+/// The hub's controls each named by their label, the runtime finding nothing wrong, and no two controls sharing a name
+/// (#464): the inline details' duplicate "Name" is gone with them (#480).
 #[test]
 fn the_accounts_screen_names_its_controls_and_the_runtime_finds_nothing_wrong() {
     let (_dir, window, shell) = window(View::Accounts).expect("the window opens");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
-    assert!(window.by_label("Add an account").is_some(), "the add button is named by its label");
+    for tile in [ACCOUNT_TILE, BALANCE_TILE, CONTRIBUTIONS_TILE] {
+        assert!(window.by_label(tile).is_some(), "{tile}'s button is named by its label");
+    }
     let accounts = shell.borrow().model.household().map(str::to_owned);
     assert_eq!(accounts.as_deref(), Some(UK));
     let tree = window.tree();
     let buttons = tree.with_role(Role::Node(AccessRole::Button));
     let named: Vec<String> = buttons.iter().filter_map(|k| tree.name_of(*k).map(str::to_owned)).collect();
     assert!(named.iter().all(|n| !n.is_empty()), "every button has a name: {named:?}");
+    assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
 }
 
+/// The "Record a balance" tile's title, which its button is named by.
+const BALANCE_TILE: &str = "Record a balance";
+/// The heading of the task it opens.
+const BALANCE_HEADING: &str = "Accounts: record a balance";
+/// The "Add or change contributions" tile's title.
+const CONTRIBUTIONS_TILE: &str = "Add or change contributions";
+/// The heading of the task it opens.
+const CONTRIBUTIONS_HEADING: &str = "Accounts: add or change contributions";
+/// The three tiles, in reading order, each with the heading of its task.
+const TILES: [(&str, &str); 3] =
+    [(ACCOUNT_TILE, ACCOUNT_HEADING), (BALANCE_TILE, BALANCE_HEADING), (CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING)];
+
+/// Moved from the inline add form's open and Cancel (#480): by keyboard, each tile opens its task with the focus on
+/// the task's heading, and Cancel gives the focus back to that tile, not another.
 #[test]
-fn the_keyboard_opens_the_add_form_and_cancel_gives_the_focus_back() {
+fn the_keyboard_opens_each_task_and_cancel_gives_the_focus_back_to_its_tile() {
     let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
-    let reached = tab_to(&mut window, "Add an account");
-    assert!(focused_name(&window).starts_with("Add an account"), "Tab reaches the add button: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the account").is_some(), "Enter opens the form");
-    assert!(focused_name(&window).starts_with("Name"), "the focus goes to its first field: {}", focused_name(&window));
-    let reached = tab_to(&mut window, "Cancel");
-    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the account").is_none(), "Cancel closes the form");
-    assert!(focused_name(&window).starts_with("Add an account"), "the focus goes back: {}", focused_name(&window));
+    for (tile, heading) in TILES {
+        let reached = tab_to(&mut window, tile);
+        assert!(focused_name(&window).starts_with(tile), "Tab reaches {tile}: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(window.by_label(heading).is_some(), "Enter opens its task");
+        assert_eq!(focused_name(&window), heading, "the focus goes to its heading");
+        let reached = tab_to(&mut window, "Cancel");
+        assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(window.by_label(heading).is_none(), "Cancel closes the task");
+        assert!(focused_name(&window).starts_with(tile), "the focus goes back to {tile}: {}", focused_name(&window));
+    }
 }
 
 /// Tabs to `add`, presses Enter and checks the form it opens has the focus on `first`. In a window from
@@ -305,18 +443,42 @@ pub fn add_form_takes_the_focus(window: &mut Fixture, add: &str, first: &str) {
     assert!(focused_name(window).starts_with(first), "{add} puts the focus on {first}: {}", focused_name(window));
 }
 
+/// Moved from the inline add form (#480): each task's heading takes the focus as its tile opens it, and Cancel gives it
+/// back to the tile, though every pass measures first. The account task's own test covers its tile; these are the
+/// other two.
 #[test]
 fn the_add_form_takes_the_focus_when_the_screen_is_measured_before_it_is_drawn() -> Got<()> {
     let (_dir, shell) = uk_shell()?;
     let mut screen = AccountsScreen::default();
     let mut window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    add_form_takes_the_focus(&mut window, "Add an account", "Name");
+    for (tile, heading) in [(BALANCE_TILE, BALANCE_HEADING), (CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING)] {
+        add_form_takes_the_focus(&mut window, tile, heading);
+        window.key(Key::Escape, Modifiers::NONE).idle(4);
+        assert!(focused_name(&window).starts_with(tile), "back on {tile}: {}", focused_name(&window));
+    }
     Ok(())
 }
 
+/// The workplace pension's name, as the account task's first question offers it.
+fn pension_name(shell: &Rc<RefCell<Shell>>) -> Got<String> {
+    let model = screen(&shell.borrow().model);
+    let id = pension_id(&model)?;
+    Ok(model.holding_name(&Holding::Account(id)))
+}
+
+/// Opens the account task by keyboard on the workplace pension.
+fn on_pension_task(window: &mut Fixture, shell: &Rc<RefCell<Shell>>) -> Got<()> {
+    open_task(window);
+    press(window, &pension_name(shell)?)?;
+    assert!(window.by_label("Save the changes").is_some(), "the pension is chosen");
+    Ok(())
+}
+
+/// Moved from the inline details' Remove (#480): the account task's Remove.
 #[test]
-fn the_removal_question_asks_again_after_it_was_answered_and_gives_the_focus_back() {
-    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+fn the_removal_question_asks_again_after_it_was_answered_and_gives_the_focus_back() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    on_pension_task(&mut window, &shell)?;
     let reached = tab_to(&mut window, "Remove the account");
     assert!(focused_name(&window).starts_with("Remove the account"), "Tab reaches Remove: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(3);
@@ -334,12 +496,15 @@ fn the_removal_question_asks_again_after_it_was_answered_and_gives_the_focus_bac
     assert!(window.by_label("Keep it").is_none(), "Keep it closes the question");
     assert!(focused_name(&window).starts_with("Remove the account"), "after Keep it: {}", focused_name(&window));
     assert!(!shell.borrow().model.unsaved(), "nothing was removed");
+    Ok(())
 }
 
+/// Moved from the inline details' fee (#480): the account task's.
 #[test]
-fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() {
-    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
     let generation = shell.borrow().model.generation();
+    on_pension_task(&mut window, &shell)?;
     let reached = tab_to(&mut window, "Yearly fee");
     assert!(focused_name(&window).starts_with("Yearly fee"), "Tab reaches the fee: {reached:?}");
     window.key(Key::A, Modifiers::COMMAND).type_text("150");
@@ -351,6 +516,7 @@ fn a_fee_outside_its_range_is_refused_with_an_alert_and_changes_nothing() {
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.iter().any(|t| t.contains("outside what Yearly fee takes")), "the field says why: {texts:?}");
     assert!(said.iter().any(|s| s.contains("outside what Yearly fee takes")), "and announces it (#317): {said:?}");
+    Ok(())
 }
 
 /// What the window announces over `frames` frames from now, after `act`.
@@ -366,11 +532,13 @@ pub fn said_after(window: &mut Fixture, frames: usize, act: impl FnOnce(&mut Fix
 }
 
 /// A refused value is announced as well as shown beside the field, for the help line is only the field's description:
-/// left with Tab, the field reverts and a screen reader would never hear why (#317). Once, not every frame.
+/// left with Tab, the field reverts and a screen reader would never hear why (#317). Once, not every frame. Moved from
+/// the inline details' fee to the account task's (#480).
 #[test]
-fn a_fee_outside_its_range_left_with_tab_is_announced_once() {
-    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+fn a_fee_outside_its_range_left_with_tab_is_announced_once() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
     let generation = shell.borrow().model.generation();
+    on_pension_task(&mut window, &shell)?;
     let reached = tab_to(&mut window, "Yearly fee");
     assert!(focused_name(&window).starts_with("Yearly fee"), "Tab reaches the fee: {reached:?}");
     window.key(Key::A, Modifiers::COMMAND).type_text("150");
@@ -382,6 +550,7 @@ fn a_fee_outside_its_range_left_with_tab_is_announced_once() {
     assert_eq!(refused.len(), 1, "the refusal is announced, once: {said:?}");
     let texts: Vec<&str> = window.texts().iter().map(|t| t.text.as_str()).collect();
     assert!(texts.contains(&refused[0].as_str()), "in the words shown beside the field: {texts:?}");
+    Ok(())
 }
 
 /// The code an edit warns with when the pack's figures could not be used, so its checks did not run.
@@ -402,6 +571,7 @@ fn warned(said: &[String]) -> usize {
     said.iter().filter(|s| s.starts_with(SKIPPED_SAID)).count()
 }
 
+/// Moved from the inline form and details (#480): the add and the rename go through the account task.
 #[test]
 fn an_edit_that_warns_announces_the_warning_once_and_an_unrelated_edit_does_not_again() -> Got<()> {
     let (dir, mut shell) = uk_shell()?;
@@ -416,9 +586,8 @@ fn an_edit_that_warns_announces_the_warning_once_and_an_unrelated_edit_does_not_
     assert!(said.iter().all(|s| !s.contains(SKIPPED)), "its code is not read out (#306): {said:?}");
     assert!(added < said.iter().position(|s| s.starts_with(SKIPPED_SAID)), "after what the edit did: {said:?}");
 
-    let mut renamed = model.accounts().iter().find(|a| a.name != "Rainy day").cloned().ok_or("another account")?;
-    renamed.name = "Renamed pot".to_owned();
-    model.apply(&mut shell, AccountsIntent::Update(renamed));
+    let other = model.accounts().iter().find(|a| a.name != "Rainy day").map(|a| a.id.clone()).ok_or("another")?;
+    rename(&mut model, &mut shell, &other, "Renamed pot")?;
     assert_eq!(model.problem(), None);
     // The code is in the warning's details line, under its sentence (#306).
     assert!(model.warnings().iter().any(|w| w.details.contains(SKIPPED)), "the rename warns the same, and shows it");
@@ -450,6 +619,7 @@ fn an_edits_warning_is_announced_once_when_the_screen_is_measured_before_it_is_d
     Ok(())
 }
 
+/// Moved from the inline form and details (#480): the add and the rename go through the account task.
 #[test]
 fn a_warning_that_went_away_and_came_back_is_announced_again() -> Got<()> {
     let (dir, mut shell) = uk_shell()?;
@@ -459,9 +629,8 @@ fn a_warning_that_went_away_and_came_back_is_announced_again() -> Got<()> {
     assert_eq!(warned(&model.take_said()), 1, "the first edit's warning is announced");
     // The cause is fixed: an edit of another operation returns no warning.
     std::fs::remove_file(dir.path().join("figures"))?;
-    let mut renamed = model.accounts().iter().find(|a| a.name != "Rainy day").cloned().ok_or("another account")?;
-    renamed.name = "Renamed pot".to_owned();
-    model.apply(&mut shell, AccountsIntent::Update(renamed));
+    let other = model.accounts().iter().find(|a| a.name != "Rainy day").map(|a| a.id.clone()).ok_or("another")?;
+    rename(&mut model, &mut shell, &other, "Renamed pot")?;
     assert_eq!(model.problem(), None);
     assert!(model.warnings().is_empty(), "the rename warns of nothing");
     model.take_said();
@@ -473,37 +642,25 @@ fn a_warning_that_went_away_and_came_back_is_announced_again() -> Got<()> {
     Ok(())
 }
 
-#[test]
-fn a_share_of_earnings_is_written_with_the_regions_decimal_separator() -> Got<()> {
-    set_lang(craft::i18n::Lang::EN);
-    let mut household = uk_household()?;
-    for scenario in household["scenarios"].as_array_mut().ok_or("the sample has scenarios")? {
-        let Some(policy) = scenario["accounts"].get_mut("ellis-dc") else { continue };
-        policy["contributions"][0]["rule"]["PercentOfEarnings"]["percent"] = json!(0.055);
-        policy["employer"]["fixed_percent"] = json!(0.045);
-    }
-    let dir = tempfile::tempdir()?;
-    Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
-    let root = dir.path().to_path_buf();
-    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
-    shell.apply(Intent::Open(Source::Stored(UK.to_owned())));
-    let model = screen(&shell);
+// ---- contributions, in the "Add or change contributions" task ----
 
-    let _region = RegionGuard::set("de-DE");
-    let (_, lines) = model.contributions(&shell, "ellis-dc").ok_or("the scenario has contributions")?;
-    let texts: Vec<&str> = lines.iter().map(|l| l.what.as_str()).collect();
-    for share in ["5,5", "4,5"] {
-        assert!(texts.iter().any(|t| t.contains(share)), "{share} is written with a comma: {texts:?}");
-    }
-    assert!(texts.iter().all(|t| !t.contains("5.5") && !t.contains("4.5")), "and never with a point: {texts:?}");
-    Ok(())
+/// Carries out a contributions task intent on `model`.
+fn ask(model: &mut AccountsModel, shell: &mut ShellModel, intent: ContributionsIntent) {
+    model.apply(shell, AccountsIntent::Contributions(intent));
 }
 
-/// The screen's model over `shell`, showing the workplace pension: the account the sample's scenarios contribute to.
+/// The contributions task's draft.
+fn contributions_draft(model: &AccountsModel) -> Got<retirecraft_ui::screens::contributions_task::ContributionsDraft> {
+    Ok(model.contributions_task().map(|t| t.draft.clone()).ok_or("the contributions task is open")?)
+}
+
+/// The screen's model over `shell`, with the contributions task open on the workplace pension: the account the
+/// sample's scenarios contribute to.
 fn on_pension(shell: &mut ShellModel) -> Got<(AccountsModel, String)> {
     let mut model = screen(shell);
-    let id = model.accounts().iter().find(|a| a.kind == "uk.dc_workplace").map(|a| a.id.clone()).ok_or("a pension")?;
-    model.apply(shell, AccountsIntent::Select(id.clone()));
+    let id = pension_id(&model)?;
+    ask(&mut model, shell, ContributionsIntent::Open);
+    ask(&mut model, shell, ContributionsIntent::Choose(id.clone()));
     Ok((model, id))
 }
 
@@ -511,19 +668,21 @@ fn policy(model: &AccountsModel, shell: &ShellModel, id: &str) -> Got<AccountPol
     Ok(model.policy(shell, id).cloned().ok_or("the scenario has a policy for the account")?)
 }
 
+/// Moved from the inline contribution's committed edit (#480): the task's confirm runs the `set_policy`.
 #[test]
 fn a_changed_share_of_earnings_goes_through_set_policy_into_the_current_scenario_only() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let (mut model, id) = on_pension(&mut shell)?;
     let before = policy(&model, &shell, &id)?;
-    let mut next = before.clone();
-    let first = next.contributions.first_mut().ok_or("the pension has a contribution")?;
-    let ContributionRule::PercentOfEarnings { percent, .. } = &mut first.rule else { return Err("a share".into()) };
-    let was = *percent;
-    *percent = was + 0.02;
+    let mut next = contributions_draft(&model)?;
+    let first = next.recurring.first_mut().ok_or("the pension has a contribution")?;
+    let was = first.value.ok_or("a share")?;
+    first.value = Some(was + 0.02);
+    ask(&mut model, &mut shell, ContributionsIntent::Edit(next));
     model.take_said();
-    model.apply(&mut shell, AccountsIntent::SetContributions(next));
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
     assert_eq!(model.problem(), None);
+    assert!(model.contributions_task().is_none(), "{:?}", model.contributions_task().map(|t| &t.problems));
     model.refresh(&shell);
     let after = policy(&model, &shell, &id)?;
     let share = |p: &AccountPolicyItem| match p.contributions.first().map(|c| &c.rule) {
@@ -542,76 +701,87 @@ fn a_changed_share_of_earnings_goes_through_set_policy_into_the_current_scenario
     Ok(())
 }
 
+/// Moved from the inline new contribution form (#480): added to the task's draft, refused beside its name while it
+/// has none, and saved with one.
 #[test]
 fn adding_a_contribution_adds_it_and_without_a_name_it_is_refused_beside_the_contributions() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let (mut model, id) = on_pension(&mut shell)?;
     let before = policy(&model, &shell, &id)?.contributions.len();
-    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::Recurring));
-    let Some(ContributionDraft::Recurring { start, end, .. }) = model.new_contribution().cloned() else {
-        return Err("the form opens with a recurring draft".into());
+    let detail = |model: &AccountsModel, shell: &ShellModel| {
+        model.contribution_items(shell).into_iter().find(|i| i.key == id).map(|i| i.detail)
     };
+    let words_before = detail(&model, &shell);
+    ask(&mut model, &mut shell, ContributionsIntent::Add(ContributionKind::Recurring));
+    let mut next = contributions_draft(&model)?;
+    let added = next.recurring.last().map(|c| c.key()).ok_or("the draft has the new contribution")?;
     model.take_said();
-    model.apply(&mut shell, AccountsIntent::AddContribution);
-    assert!(model.problem().is_some() && model.place() == Place::Contributions, "said beside the contributions");
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
+    let task = model.contributions_task().ok_or("the task stays open")?;
+    assert!(task.problem(ContributionField::RecurringName(added)).is_some(), "said beside the contribution's name");
     assert!(!model.take_said().is_empty(), "and announced");
     assert!(!shell.unsaved(), "nothing changed");
 
-    let draft = ContributionDraft::Recurring {
-        name: "Top-up".to_owned(),
-        rule: RuleKind::Amount,
-        value: Some(1_200.0),
-        start,
-        end,
-    };
-    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
-    model.apply(&mut shell, AccountsIntent::AddContribution);
+    let item = next.recurring.last_mut().ok_or("the new contribution")?;
+    item.name = "Top-up".to_owned();
+    item.rule = RuleKind::Amount;
+    item.value = Some(1_200.0);
+    ask(&mut model, &mut shell, ContributionsIntent::Edit(next));
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
     assert_eq!(model.problem(), None);
-    assert!(model.new_contribution().is_none(), "the form closes");
+    assert!(model.contributions_task().is_none(), "the task closes");
     model.refresh(&shell);
     let after = policy(&model, &shell, &id)?;
     assert!(after.contributions.len() > before && after.contributions.iter().any(|c| c.name == "Top-up"));
-    let (_, lines) = model.contributions(&shell, &id).ok_or("a scenario")?;
-    assert!(lines.iter().any(|l| l.name == "Top-up"), "it is shown in words");
+    assert_ne!(detail(&model, &shell), words_before, "it is shown in words, in the task's first question");
     Ok(())
 }
 
+/// Moved from the inline new tier form (#480): a tier the household's checks refuse, saved from the task.
 #[test]
 fn a_contribution_the_operation_refuses_is_said_beside_the_contributions_and_changes_nothing() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let (mut model, id) = on_pension(&mut shell)?;
     let before = policy(&model, &shell, &id)?;
-    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::Tier));
+    ask(&mut model, &mut shell, ContributionsIntent::Add(ContributionKind::Tier));
     // A tier must cover some of the earnings: the household's checks refuse one that covers none.
-    let draft = ContributionDraft::Tier { employee_percent: Some(0.0), match_percent: Some(0.5) };
-    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
+    let mut next = contributions_draft(&model)?;
+    let tier = next.employer.as_mut().and_then(|e| e.tiers.last_mut()).ok_or("the tier is in the draft")?;
+    tier.employee = Some(0.0);
+    tier.matched = Some(0.5);
+    ask(&mut model, &mut shell, ContributionsIntent::Edit(next));
     shell.take_toasts();
-    model.apply(&mut shell, AccountsIntent::AddContribution);
-    assert!(model.problem().is_some() && model.place() == Place::Contributions, "said beside the contributions");
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
+    assert!(model.problem().is_some(), "said at the top of the task");
     assert_eq!(shell.take_toasts().len(), 1, "and toasted by the shell");
-    assert!(model.new_contribution().is_some(), "the draft stays to be put right");
+    let kept = model.contributions_task().and_then(|t| t.draft.employer.as_ref()).map(|e| e.tiers.len());
+    assert_eq!(kept, Some(1), "the draft stays to be put right");
     model.refresh(&shell);
     assert_eq!(policy(&model, &shell, &id)?, before, "nothing changed");
     assert!(!shell.unsaved());
     Ok(())
 }
 
+/// Moved from the inline contribution's Remove and its question (#480): in the task a contribution is taken out of
+/// the draft, which removes nothing; Cancel keeps it; only the confirm removes it.
 #[test]
 fn removing_a_contribution_asks_first_and_only_the_confirm_removes_it() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let (mut model, id) = on_pension(&mut shell)?;
     let before = policy(&model, &shell, &id)?;
     let first = before.contributions.first().map(|c| c.id.clone()).ok_or("a contribution")?;
-    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Recurring(first.clone())));
-    assert!(model.removal().is_some(), "the question is asked");
+    let key = contributions_draft(&model)?.recurring.first().map(|c| c.key()).ok_or("in the draft")?;
+    ask(&mut model, &mut shell, ContributionsIntent::Remove(DraftPart::Recurring(key)));
     model.refresh(&shell);
-    assert_eq!(policy(&model, &shell, &id)?, before, "asking removed nothing");
-    model.apply(&mut shell, AccountsIntent::CancelRemove);
-    assert!(model.removal().is_none() && model.removing().is_none());
-    assert!(!shell.unsaved(), "Keep it keeps it");
+    assert_eq!(policy(&model, &shell, &id)?, before, "taking it out of the draft removed nothing");
+    ask(&mut model, &mut shell, ContributionsIntent::Close);
+    assert!(model.contributions_task().is_none());
+    assert!(!shell.unsaved(), "Cancel keeps it");
 
-    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Recurring(first.clone())));
-    model.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    let (mut model, _) = on_pension(&mut shell)?;
+    let key = contributions_draft(&model)?.recurring.first().map(|c| c.key()).ok_or("in the draft")?;
+    ask(&mut model, &mut shell, ContributionsIntent::Remove(DraftPart::Recurring(key)));
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
     model.refresh(&shell);
     let after = policy(&model, &shell, &id)?;
     assert!(!after.contributions.iter().any(|c| c.id == first), "the confirm removes it");
@@ -620,13 +790,14 @@ fn removing_a_contribution_asks_first_and_only_the_confirm_removes_it() -> Got<(
     Ok(())
 }
 
+/// Moved from the inline employer's Remove (#480): saved from the task.
 #[test]
 fn in_the_what_if_mode_a_contribution_change_is_held_and_never_saved() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     shell.apply(Intent::SetWhatIf(true));
     let (mut model, id) = on_pension(&mut shell)?;
-    model.apply(&mut shell, AccountsIntent::AskRemoveContribution(PolicyPart::Employer));
-    model.apply(&mut shell, AccountsIntent::ConfirmRemove);
+    ask(&mut model, &mut shell, ContributionsIntent::Remove(DraftPart::Employer));
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
     assert_eq!(shell.what_if_edits().len(), 1, "the edit is held");
     assert!(!shell.unsaved());
     model.refresh(&shell);
@@ -637,30 +808,36 @@ fn in_the_what_if_mode_a_contribution_change_is_held_and_never_saved() -> Got<()
     Ok(())
 }
 
+/// Moved from the inline new contribution form (#480): by keyboard, "Add a contribution" in the task puts the focus on
+/// the new item's first field; taking it out again gives the focus back to the add button.
 #[test]
 fn the_keyboard_opens_the_contribution_form_and_cancel_gives_the_focus_back() {
-    let (_dir, mut window, _shell) = window(View::Accounts).expect("the window opens");
-    add_form_takes_the_focus(&mut window, "Add a contribution", "Name");
-    assert!(window.by_label("Add the contribution").is_some(), "Enter opens the form");
+    let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+    add_form_takes_the_focus(&mut window, "Add a contribution", "Contribution 2: name");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new());
-    let reached = tab_to(&mut window, "Cancel");
-    assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
+    let reached = tab_to(&mut window, "Remove contribution 2");
+    assert!(focused_name(&window).starts_with("Remove contribution 2"), "Tab reaches its Remove: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the contribution").is_none(), "Cancel closes the form");
+    assert!(window.by_label("Contribution 2: name").is_none(), "it is taken out of the draft");
     assert!(focused_name(&window).starts_with("Add a contribution"), "the focus goes back: {}", focused_name(&window));
+    assert!(!shell.borrow().model.unsaved(), "nothing was changed");
 }
 
+/// Moved from the inline employer's Remove and its question (#480): in the task, Remove takes the employer's
+/// contributions out of the draft, asking nothing since nothing is removed until the confirm, and the focus goes to
+/// the control that adds them back.
 #[test]
 fn the_contribution_removal_question_gives_the_focus_back_to_its_remove_button() {
     let (_dir, mut window, shell) = window(View::Accounts).expect("the window opens");
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
     let reached = tab_to(&mut window, "Remove the employer's contributions");
     let remove = focused_name(&window);
     assert!(remove.starts_with("Remove the employer's contributions"), "Tab reaches it: {reached:?}");
-    window.key(Key::Enter, Modifiers::NONE).idle(3);
-    assert!(window.by_label("Keep it").is_some(), "Enter asks the question");
-    window.key(Key::Escape, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Keep it").is_none(), "Escape keeps it");
-    assert_eq!(focused_name(&window), remove, "the focus goes back to the button that asked");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    assert!(window.by_label("Keep it").is_none(), "nothing is asked: nothing is removed yet");
+    let back = focused_name(&window);
+    assert!(back.starts_with("Add employer contributions"), "the focus goes to what adds them back: {back}");
     assert!(!shell.borrow().model.unsaved(), "nothing was removed");
 }
 
@@ -704,17 +881,19 @@ fn full_policy(shell: &ShellModel, id: &str) -> Got<Value> {
     raw_policy(shell, id)
 }
 
+/// Moved from the inline employer's committed edit (#480): saved from the task.
 #[test]
 fn a_change_through_the_screen_keeps_every_other_part_of_the_stored_policy() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let id = "ellis-dc";
     let before = full_policy(&shell, id)?;
-    let mut model = screen(&shell);
-    model.apply(&mut shell, AccountsIntent::Select(id.to_owned()));
-    let mut next = policy(&model, &shell, id)?;
-    next.employer.as_mut().ok_or("an employer")?.fixed_percent = 0.05;
-    model.apply(&mut shell, AccountsIntent::SetContributions(next));
+    let (mut model, _) = on_pension(&mut shell)?;
+    let mut next = contributions_draft(&model)?;
+    next.employer.as_mut().ok_or("an employer")?.share = Some(0.05);
+    ask(&mut model, &mut shell, ContributionsIntent::Edit(next));
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
     assert_eq!(model.problem(), None);
+    assert!(model.contributions_task().is_none(), "{:?}", model.contributions_task().map(|t| &t.problems));
     let after = raw_policy(&shell, id)?;
     let mut expected = before.clone();
     expected["employer"]["fixed_percent"] = json!(0.05);
@@ -723,14 +902,18 @@ fn a_change_through_the_screen_keeps_every_other_part_of_the_stored_policy() -> 
     Ok(())
 }
 
+/// Moved from the inline contribution's share (#480): typed in the task and saved.
 #[test]
 fn a_share_typed_into_a_contribution_with_a_step_up_keeps_the_step_up() -> Got<()> {
     let (_dir, shell) = uk_shell()?;
     let before = full_policy(&shell, "ellis-dc")?;
     let (mut window, shell) = window_over(shell, View::Accounts);
-    let reached = tab_to(&mut window, "Share of earnings");
-    assert!(focused_name(&window).starts_with("Share of earnings"), "Tab reaches the share: {reached:?}");
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+    let share = "Contribution 1: share of earnings";
+    let reached = tab_to(&mut window, share);
+    assert!(focused_name(&window).starts_with(share), "Tab reaches the share: {reached:?}");
     window.key(Key::A, Modifiers::COMMAND).type_text("10").key(Key::Enter, Modifiers::NONE).idle(4);
+    keyboard_press(&mut window, "Save the contributions");
     let after = raw_policy(&shell.borrow().model, "ellis-dc")?;
     let rule = |p: &Value| p["contributions"][0]["rule"]["PercentOfEarnings"].clone();
     assert!(rule(&after)["percent"].as_f64() > rule(&before)["percent"].as_f64(), "the share changed: {after}");
@@ -738,64 +921,99 @@ fn a_share_typed_into_a_contribution_with_a_step_up_keeps_the_step_up() -> Got<(
     Ok(())
 }
 
+/// Moved from the inline contribution's kind of amount (#480): a switch held in the task, waiting for its amount, is
+/// not carried into another scenario. The task belongs to its plan, so it closes; opened again, it shows the plan's
+/// own share.
 #[test]
 fn a_kind_switch_held_in_one_scenario_is_dropped_when_the_scenario_changes() -> Got<()> {
     let (_dir, mut window, shell) = window(View::Accounts)?;
-    // The pension's own facts have a field whose name also starts with "Amount": Tab on to the contribution's.
-    let mut reached = Vec::new();
-    for _ in 0..5 {
-        reached.extend(tab_to(&mut window, "Amount"));
-        if focused_name(&window) == "Amount" {
-            break;
-        }
-    }
-    assert_eq!(focused_name(&window), "Amount", "Tab reaches the amount's kind: {reached:?}");
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+    let kind = "Contribution 1: amount";
+    let reached = tab_to(&mut window, kind);
+    assert_eq!(focused_name(&window), kind, "Tab reaches the amount's kind: {reached:?}");
     // Open the list, move to the next kind (a yearly amount) and pick it: the switch is held until it is typed.
     window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    let amount = "Yearly amount, in today's money";
+    let amount = "Contribution 1: yearly amount, in today's money";
     assert!(window.by_label(amount).is_some(), "the switch is held, waiting for the amount");
     let other = {
         let model = &shell.borrow().model;
-        let reading = retirecraft_ui::screens::common::read_household(model)?;
+        let reading = read_household(model)?;
         let current = model.scenario().map(str::to_owned);
         reading.household.scenarios.iter().map(|s| s.id.clone()).find(|s| Some(s) != current.as_ref())
     };
     shell.borrow_mut().model.apply(Intent::SelectScenario(other.ok_or("another scenario")?));
     window.idle(4);
     assert!(window.by_label(amount).is_none(), "the other scenario does not show the held switch");
-    assert!(window.by_label("Share of earnings").is_some(), "it shows its own share");
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+    assert!(window.by_label(amount).is_none(), "nor does the task opened in it");
+    assert!(window.by_label("Contribution 1: share of earnings").is_some(), "it shows its own share");
     Ok(())
 }
 
-#[test]
-fn the_accounts_headings_nest_as_the_screen_does_and_never_skip_a_level() -> Got<()> {
-    let (_dir, mut shell) = uk_shell()?;
-    let (mut model, _id) = on_pension(&mut shell)?;
-    model.apply(&mut shell, AccountsIntent::OpenAddContribution(Adding::OneTime));
-    let Some(ContributionDraft::OneTime { date, .. }) = model.new_contribution().cloned() else {
-        return Err("the form opens with a one-time draft".into());
-    };
-    let draft = ContributionDraft::OneTime { name: "Gift".to_owned(), amount: Some(5_000.0), date };
-    model.apply(&mut shell, AccountsIntent::EditContribution(draft));
-    model.apply(&mut shell, AccountsIntent::AddContribution);
-    assert_eq!(model.problem(), None);
-    model.refresh(&shell);
+/// The heading straight after the one whose name starts with `name` in `headings`, and whether it sits deeper.
+fn below(headings: &[(String, Option<usize>)], name: &str) -> Option<(String, bool)> {
+    let at = headings.iter().position(|(n, _)| n.starts_with(name))?;
+    let (here, next) = (headings.get(at)?, headings.get(at + 1)?);
+    Some((next.0.clone(), next.1 > here.1))
+}
+
+/// The screen over a fresh England household, with `prep` done to its model first, in a window whose every pass
+/// measures first.
+fn screen_with(prep: impl FnOnce(&mut AccountsModel, &mut ShellModel) -> Got<()>) -> Got<(tempfile::TempDir, Fixture)> {
+    let (dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    prep(&mut model, &mut shell)?;
     let mut screen = AccountsScreen::default();
     screen.model = model;
-    let window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    let headings = headings_in_order(&window);
-    // The heading straight after `name`, and whether it sits deeper.
-    let below = |name: &str| {
-        let at = headings.iter().position(|(n, _)| n.starts_with(name))?;
-        let (here, next) = (headings.get(at)?, headings.get(at + 1)?);
-        Some((next.0.clone(), next.1 > here.1))
-    };
-    let balances = below("Recorded balances, in the money of each month");
-    assert!(balances.as_ref().is_some_and(|(n, deeper)| n == "Record a balance" && *deeper), "{headings:?}");
-    let one_time = below("One-time contributions");
-    assert!(one_time.as_ref().is_some_and(|(n, deeper)| n == "Gift" && *deeper), "{headings:?}");
-    assert_eq!(skipped_levels(&headings), Vec::<String>::new(), "no level skipped: {headings:?}");
+    Ok((dir, measured_window(shell, move |ui, shell| screen.show(ui, shell))))
+}
+
+/// Moved from the inline details (#480): the hub and each task screen nest their headings and never skip a level; a
+/// one-time contribution sits under "One-time contributions", and a balance's fields under the account's recorded
+/// balances.
+#[test]
+fn the_accounts_headings_nest_as_the_screen_does_and_never_skip_a_level() -> Got<()> {
+    let (_dir, window) = screen_with(|_, _| Ok(()))?;
+    let hub = headings_in_order(&window);
+    // The chart's folded "About this chart" sits a level too deep, as on every hub with a folded chart: craft-ui's
+    // Section has no level setting (#356). Every other heading on the hub must still nest.
+    let skipped: Vec<String> =
+        skipped_levels(&hub).into_iter().filter(|s| !s.contains("(\"About this chart\"")).collect();
+    assert_eq!(skipped, Vec::<String>::new(), "the hub skips no level but #356's: {hub:?}");
+
+    let (_dir, window) = screen_with(|model, shell| {
+        let id = pension_id(model)?;
+        ask(model, shell, ContributionsIntent::Open);
+        ask(model, shell, ContributionsIntent::Choose(id));
+        ask(model, shell, ContributionsIntent::Add(ContributionKind::OneTime));
+        Ok(())
+    })?;
+    let contributions = headings_in_order(&window);
+    let one_time = below(&contributions, "One-time contributions");
+    assert!(
+        one_time.as_ref().is_some_and(|(n, deeper)| n == "One-time contribution 1" && *deeper),
+        "{contributions:?}"
+    );
+    assert_eq!(skipped_levels(&contributions), Vec::<String>::new(), "no level skipped: {contributions:?}");
+
+    let (_dir, window) = screen_with(|model, shell| {
+        let id = pension_id(model)?;
+        model.apply(shell, BalanceIntent::Open.into());
+        model.apply(shell, BalanceIntent::Choose(id).into());
+        Ok(())
+    })?;
+    let balances = headings_in_order(&window);
+    let fields = below(&balances, "Recorded balances of ");
+    assert!(fields.as_ref().is_some_and(|(n, _)| n.starts_with("New balance for ")), "{balances:?}");
+    assert_eq!(skipped_levels(&balances), Vec::<String>::new(), "no level skipped: {balances:?}");
+
+    let (_dir, window) = screen_with(|model, shell| {
+        model.apply(shell, AccountsIntent::OpenAccountTask);
+        Ok(())
+    })?;
+    let account = headings_in_order(&window);
+    assert_eq!(skipped_levels(&account), Vec::<String>::new(), "no level skipped: {account:?}");
     Ok(())
 }
 
@@ -811,67 +1029,85 @@ fn names_under(window: &Fixture, key: craft::ui::runtime::egui::access::NodeKey)
     names
 }
 
-#[test]
-fn a_chart_and_a_table_each_sit_in_a_panel_titled_once_at_the_level_their_heading_had() -> Got<()> {
-    let (_dir, mut shell) = uk_shell()?;
-    let (model, _id) = on_pension(&mut shell)?;
-    let mut screen = AccountsScreen::default();
-    screen.model = model;
-    let window = measured_window(shell, move |ui, shell| screen.show(ui, shell));
-    let headings = headings_in_order(&window);
+/// The group named `title` in `window`, and the names under it, its own included.
+fn panel_names(window: &Fixture, title: &str) -> Got<Vec<String>> {
     let tree = window.tree();
-    let chart = "Recorded balances by role, in the money of each month";
-    let table = "Recorded balances, in the money of each month";
-    // The chart's heading is a section of the screen; the account's table is under the account's form.
-    for (title, level) in [(chart, 2), (table, 3)] {
-        let found: Vec<&(String, Option<usize>)> = headings.iter().filter(|(name, _)| name == title).collect();
-        assert_eq!(found, [&(title.to_owned(), Some(level))], "one heading, at its level: {headings:?}");
-        // The panel is a group named by its title, and the title is inside it, not above it.
-        let panel = tree
-            .with_role(Role::GROUP)
-            .into_iter()
-            .find(|key| tree.name_of(*key) == Some(title))
-            .ok_or("a group named by the panel's title")?;
-        let inside = names_under(&window, panel);
-        assert_eq!(inside.iter().filter(|name| *name == title).count(), 2, "the group and its title: {inside:?}");
-    }
     let panel = tree
         .with_role(Role::GROUP)
         .into_iter()
-        .find(|key| tree.name_of(*key) == Some(chart))
-        .ok_or("the chart's panel")?;
-    let inside = names_under(&window, panel);
-    // The chart's own parts are in its panel: its toggle, and the total it adds up to.
-    assert!(inside.iter().any(|name| name == &format!("Show as table: {chart}")), "{inside:?}");
+        .find(|key| tree.name_of(*key) == Some(title))
+        .ok_or_else(|| format!("a group named by the panel's title, {title}"))?;
+    Ok(names_under(window, panel))
+}
+
+/// The chart's title, grouped by role.
+const CHART: &str = "Recorded balances by role, in the money of each month";
+
+/// Moved from the inline details' table (#480): the chart is the hub's output, at level 2; an account's recorded
+/// balances are a table in "Record a balance", at level 3, under the task's heading. Each sits in a panel titled once.
+/// The chart's panel holds its own parts: its toggle, the total it adds up to and "Group balances", a way of viewing
+/// it, outside "About this chart" (#480).
+#[test]
+fn a_chart_and_a_table_each_sit_in_a_panel_titled_once_at_the_level_their_heading_had() -> Got<()> {
+    let (_dir, hub) = screen_with(|_, _| Ok(()))?;
+    let mut table = String::new();
+    let (_dir, task) = screen_with(|model, shell| {
+        let id = pension_id(model)?;
+        table = format!("Recorded balances of {}, in the money of each month", model.account_name(&id));
+        model.apply(shell, BalanceIntent::Open.into());
+        model.apply(shell, BalanceIntent::Choose(id).into());
+        Ok(())
+    })?;
+    for (window, title, level) in [(&hub, CHART, 2), (&task, table.as_str(), 3)] {
+        let headings = headings_in_order(window);
+        let found: Vec<&(String, Option<usize>)> = headings.iter().filter(|(name, _)| name == title).collect();
+        assert_eq!(found, [&(title.to_owned(), Some(level))], "one heading, at its level: {headings:?}");
+        // The panel is a group named by its title, and the title is inside it, not above it.
+        let inside = panel_names(window, title)?;
+        assert_eq!(inside.iter().filter(|name| *name == title).count(), 2, "the group and its title: {inside:?}");
+    }
+    let inside = panel_names(&hub, CHART)?;
+    assert!(inside.iter().any(|name| name == &format!("Show as table: {CHART}")), "{inside:?}");
     assert!(inside.iter().any(|name| name.starts_with("All accounts: ")), "{inside:?}");
+    assert!(inside.iter().any(|name| name.starts_with("Group balances")), "{inside:?}");
+    assert!(inside.iter().any(|name| name == "About this chart"), "{inside:?}");
     Ok(())
 }
 
-/// The names of the policy fields the new account's form asks.
-fn policy_field_names(model: &AccountsModel) -> Vec<String> {
-    model.new_policy_fields().map(|f| f.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default()
+/// The names of the decisions the account task asks of its new account.
+fn decision_names(model: &AccountsModel) -> Vec<String> {
+    let fields = model.task().and_then(|task| model.task_decisions(task));
+    fields.map(|f| f.fields.iter().map(|f| f.name.clone()).collect()).unwrap_or_default()
 }
 
-/// A Workplace pension added through the form is given the policy answered in it in every scenario (#421). Its access
-/// method is optional since #430 (uk.md §23.2), so nothing is said beside it before it is answered.
+/// Opens the account task on a new account named `name` of `kind`, the household's first person's.
+fn new_of_kind(model: &mut AccountsModel, shell: &mut ShellModel, name: &str, kind: &str) -> Got<()> {
+    model.apply(shell, AccountsIntent::OpenAccountTask);
+    let mut next = draft(model)?;
+    next.name = name.to_owned();
+    next.kind = kind.to_owned();
+    next.owner = model.people().first().map(|p| p.id.clone()).ok_or("a person")?;
+    model.apply(shell, AccountsIntent::EditTask(next));
+    Ok(())
+}
+
+/// A Workplace pension added through the task is given the policy answered in it in every scenario (#421). Its access
+/// method is optional since #430 (uk.md §23.2), so nothing is said beside it before it is answered. Moved from the
+/// inline add form (#480).
 #[test]
 fn a_workplace_pension_is_added_through_the_form_with_its_access_method_in_every_scenario() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let mut model = screen(&shell);
-    model.apply(&mut shell, AccountsIntent::OpenAdd);
-    let mut draft = model.new_account().cloned().ok_or("the form opens with a draft")?;
-    draft.name = "New workplace pension".to_owned();
-    draft.kind = "uk.dc_workplace".to_owned();
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    assert!(policy_field_names(&model).contains(&"access_method".to_owned()), "the form asks how money is taken out");
-    assert!(model.policy_alerts().is_empty(), "nothing is said beside a field before an add is asked for");
+    new_of_kind(&mut model, &mut shell, "New workplace pension", "uk.dc_workplace")?;
+    assert!(decision_names(&model).contains(&"access_method".to_owned()), "the task asks how money is taken out");
+    assert!(model.task_alerts().is_empty(), "nothing is said beside a field before an add is asked for");
 
-    let mut draft = model.new_account().cloned().ok_or("the draft stays")?;
-    draft.policy.insert("access_method".to_owned(), json!("ufpls"));
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    assert!(model.policy_alerts().is_empty(), "an answered field says nothing more");
-    model.apply(&mut shell, AccountsIntent::Add);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
+    let mut next = draft(&model)?;
+    next.policy.insert("access_method".to_owned(), json!("ufpls"));
+    model.apply(&mut shell, AccountsIntent::EditTask(next));
+    assert!(model.task_alerts().is_empty(), "an answered field says nothing more");
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    assert!(model.task().is_none(), "{:?} {:?}", task_problem(&model), model.problem());
     model.refresh(&shell);
     let id = model.accounts().iter().find(|a| a.name == "New workplace pension").map(|a| a.id.clone());
     let id = id.ok_or("the pension is listed")?;
@@ -885,35 +1121,32 @@ fn a_workplace_pension_is_added_through_the_form_with_its_access_method_in_every
     Ok(())
 }
 
-/// An account whose kind needs a policy field, added through the form (#421): before the field is answered the add is
-/// refused and the form says so beside the field; answered, every scenario is given it. The test pack's pension with a
-/// decision has such a field; no country pack does since #430.
+/// An account whose kind needs a policy field, added through the task (#421): before the field is answered the confirm
+/// is refused and the task says so beside the field; answered, every scenario is given it. The test pack's pension
+/// with a decision has such a field; no country pack does since #430. Moved from the inline add form (#480).
 #[test]
 fn an_account_whose_kind_needs_a_policy_field_waits_for_it_and_says_so_beside_it() -> Got<()> {
     const PAYOUT: &str = "How it pays out";
     let (_dir, mut shell) = sample_shell(sample::ID)?;
     let mut model = screen(&shell);
-    model.apply(&mut shell, AccountsIntent::OpenAdd);
-    let mut draft = model.new_account().cloned().ok_or("the form opens with a draft")?;
-    draft.name = "Decided pension".to_owned();
-    draft.kind = "flat.decided_pension".to_owned();
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    assert!(policy_field_names(&model).contains(&"payout".to_owned()), "the form asks how it pays out");
-    assert!(model.policy_alerts().is_empty(), "nothing is said beside a field before an add is asked for");
+    new_of_kind(&mut model, &mut shell, "Decided pension", "flat.decided_pension")?;
+    assert!(decision_names(&model).contains(&"payout".to_owned()), "the task asks how it pays out");
+    assert!(model.task_alerts().is_empty(), "nothing is said beside a field before an add is asked for");
 
-    model.apply(&mut shell, AccountsIntent::Add);
-    assert!(model.problem().is_some_and(|p| p.contains(PAYOUT)), "the add waits for it: {:?}", model.problem());
-    let alert = model.policy_alerts().remove("payout");
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    let problem = task_problem(&model);
+    assert!(problem.as_ref().is_some_and(|p| p.contains(PAYOUT)), "the add waits for it: {problem:?}");
+    let alert = model.task_alerts().remove("payout");
     assert!(alert.as_deref().is_some_and(|a| a.contains(PAYOUT)), "and says so beside the field: {alert:?}");
     assert!(!shell.unsaved(), "nothing was added");
 
-    let mut draft = model.new_account().cloned().ok_or("the draft stays")?;
-    draft.policy.insert("payout".to_owned(), json!("income"));
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    assert!(model.policy_alerts().is_empty(), "an answered field says nothing more");
-    assert!(model.problem().is_none(), "and the notice above the form goes: {:?}", model.problem());
-    model.apply(&mut shell, AccountsIntent::Add);
-    assert!(model.problem().is_none(), "{:?}", model.problem());
+    let mut next = draft(&model)?;
+    next.policy.insert("payout".to_owned(), json!("income"));
+    model.apply(&mut shell, AccountsIntent::EditTask(next));
+    assert!(model.task_alerts().is_empty(), "an answered field says nothing more");
+    assert!(task_problem(&model).is_none(), "and the notice at the top of the task goes: {:?}", task_problem(&model));
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    assert!(model.task().is_none(), "{:?} {:?}", task_problem(&model), model.problem());
     model.refresh(&shell);
     let id = model.accounts().iter().find(|a| a.name == "Decided pension").map(|a| a.id.clone());
     let id = id.ok_or("the pension is listed")?;
@@ -927,50 +1160,51 @@ fn an_account_whose_kind_needs_a_policy_field_waits_for_it_and_says_so_beside_it
     Ok(())
 }
 
-/// The form asks the policy fields of the kind chosen, and a new kind brings its own, starting unanswered.
+/// The task asks the decisions of the kind chosen, and a new kind brings its own, starting unanswered. Moved from the
+/// inline add form (#480).
 #[test]
 fn changing_the_new_accounts_kind_swaps_its_policy_fields() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let mut model = screen(&shell);
-    model.apply(&mut shell, AccountsIntent::OpenAdd);
-    let mut draft = model.new_account().cloned().ok_or("the form opens with a draft")?;
-    draft.name = "Swapped".to_owned();
-    draft.kind = "uk.dc_workplace".to_owned();
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    let mut draft = model.new_account().cloned().ok_or("the draft")?;
-    draft.kind = "uk.sipp".to_owned();
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    assert!(model.policy_alerts().is_empty(), "a newly chosen kind says nothing before an add is asked for");
-    let mut draft = model.new_account().cloned().ok_or("the draft")?;
-    draft.policy.insert("access_method".to_owned(), json!("drawdown"));
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    let pension = policy_field_names(&model);
+    new_of_kind(&mut model, &mut shell, "Swapped", "uk.dc_workplace")?;
+    let to_kind = |model: &mut AccountsModel, shell: &mut ShellModel, kind: &str| -> Got<()> {
+        let mut next = draft(model)?;
+        next.kind = kind.to_owned();
+        model.apply(shell, AccountsIntent::EditTask(next));
+        Ok(())
+    };
+    to_kind(&mut model, &mut shell, "uk.sipp")?;
+    assert!(model.task_alerts().is_empty(), "a newly chosen kind says nothing before an add is asked for");
+    let mut next = draft(&model)?;
+    next.policy.insert("access_method".to_owned(), json!("drawdown"));
+    model.apply(&mut shell, AccountsIntent::EditTask(next));
+    let pension = decision_names(&model);
     assert!(pension.contains(&"access_method".to_owned()), "{pension:?}");
 
-    let mut draft = model.new_account().cloned().ok_or("the draft")?;
-    draft.kind = "uk.gia".to_owned();
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    let gia = policy_field_names(&model);
+    to_kind(&mut model, &mut shell, "uk.gia")?;
+    let gia = decision_names(&model);
     assert!(!gia.is_empty() && !gia.contains(&"access_method".to_owned()), "the GIA's own fields: {gia:?}");
-    let kept = model.new_account().map(|d| d.policy.clone()).unwrap_or_default();
+    let kept = draft(&model)?.policy;
     assert!(!kept.contains_key("access_method"), "the pension's answer is not carried over: {kept:?}");
 
-    let mut draft = model.new_account().cloned().ok_or("the draft")?;
-    draft.kind = "uk.isa".to_owned();
-    model.apply(&mut shell, AccountsIntent::EditNew(draft));
-    assert!(model.new_policy_fields().is_none(), "an ISA has no policy fields to ask");
+    to_kind(&mut model, &mut shell, "uk.isa")?;
+    assert!(decision_names(&model).is_empty(), "an ISA has no policy fields to ask");
     Ok(())
 }
 
 /// The label of the UK pension kinds' policy field `access_method`, optional and advanced since #430.
 const ACCESS: &str = "How money is taken out";
 
-/// By keyboard alone: the form folds the pension's access method under "Advanced", since it has a stated default (#430,
-/// uk.md §23.2); Tab reaches its fold and opens it to show the field, and an add without an answer adds the pension.
+/// By keyboard alone: the task folds the pension's access method under "Advanced", since it has a stated default
+/// (#430, uk.md §23.2); Tab reaches its fold and opens it to show the field, and an add without an answer adds the
+/// pension. Moved from the inline add form (#480), on a one-person household, so whose it is needs no answer.
 #[test]
 fn a_workplace_pension_is_added_by_keyboard_with_its_access_method_folded_away() -> Got<()> {
-    let (_dir, mut window, shell) = window(View::Accounts)?;
-    add_form_takes_the_focus(&mut window, "Add an account", "Name");
+    let (_dir, shell) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
+    let (mut window, shell) = window_over(shell, View::Accounts);
+    open_task(&mut window);
+    let reached = tab_to(&mut window, "Name");
+    assert!(focused_name(&window).starts_with("Name"), "Tab reaches the name: {reached:?}");
     window.type_text("Keyboard pension").key(Key::Enter, Modifiers::NONE).idle(2);
     assert!(window.by_label(ACCESS).is_none(), "the default kind, a workplace pension, folds {ACCESS} away");
     // The kind's own facts come first, their relief method in a fold of its own; the decisions' fold is the next.
@@ -985,7 +1219,7 @@ fn a_workplace_pension_is_added_by_keyboard_with_its_access_method_folded_away()
     let reached = tab_to(&mut window, "Add the account");
     assert!(focused_name(&window).starts_with("Add the account"), "Tab reaches the add button: {reached:?}");
     window.key(Key::Enter, Modifiers::NONE).idle(4);
-    assert!(window.by_label("Add the account").is_none(), "the form closes");
+    assert!(!task_open(&window), "the task closes");
     assert!(shell.borrow().model.unsaved(), "the pension was added without an answer");
     Ok(())
 }
@@ -1002,7 +1236,7 @@ fn named_count(window: &Fixture, name: &str) -> usize {
 }
 
 /// Opens the fold titled `fold` by keyboard, leaving the focus on it: a fold of advanced fields starts closed (#432).
-/// The account shown may have a field labelled `field` too, so the fold is open once Enter adds one, not takes it away.
+/// The screen may have a field labelled `field` too, so the fold is open once Enter adds one, not takes it away.
 fn reveal(window: &mut Fixture, fold: &str, field: &str) {
     let reached = tab_to(window, fold);
     assert!(focused_name(window).starts_with(fold), "Tab reaches {fold}: {reached:?}");
@@ -1016,11 +1250,12 @@ fn reveal(window: &mut Fixture, fold: &str, field: &str) {
 
 /// The fold of a new account's settings and its kind's advanced facts.
 const SETTINGS_FOLD: &str = "Advanced: new account";
-/// The fold of a new account's advanced decisions in every scenario.
-const DECISIONS_FOLD: &str = "Advanced: decisions in every scenario";
+/// The fold of a new account's advanced decisions in every plan.
+const DECISIONS_FOLD: &str = "Advanced: decisions in every plan";
 
 /// What is typed into a policy field belongs to the kind it was typed for: after the kind changes and comes back, or
-/// the form is closed and opened again, the field shows only what the draft holds, which is what an add sends.
+/// the task is closed and opened again, the field shows only what the draft holds, which is what a confirm sends.
+/// Moved from the inline add form (#480).
 #[test]
 fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_form_reopens() -> Got<()> {
     let (_dir, shell) = uk_shell()?;
@@ -1031,16 +1266,16 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
     let apply = |intent: AccountsIntent| screen.borrow_mut().model.apply(&mut shell.borrow_mut(), intent);
     let to_kind = |kind: &str| -> Got<()> {
-        let mut draft = screen.borrow().model.new_account().cloned().ok_or("the form is open")?;
-        draft.kind = kind.to_owned();
-        apply(AccountsIntent::EditNew(draft));
+        let mut next = draft(&screen.borrow().model)?;
+        next.kind = kind.to_owned();
+        apply(AccountsIntent::EditTask(next));
         Ok(())
     };
     let dividends = "Dividend yield";
     let held = |screen: &Rc<RefCell<AccountsScreen>>| {
-        screen.borrow().model.new_account().and_then(|d| d.policy.get("dividend_yield").cloned())
+        screen.borrow().model.task().and_then(|t| t.draft.policy.get("dividend_yield").cloned())
     };
-    apply(AccountsIntent::OpenAdd);
+    apply(AccountsIntent::OpenAccountTask);
     to_kind("uk.gia")?;
     window.idle(4);
     reveal(&mut window, DECISIONS_FOLD, dividends);
@@ -1059,9 +1294,9 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     assert!(!shown.contains('3'), "so the field shows nothing typed for the old draft: {shown:?}");
 
     // Closed and opened again on the same kind: the pension's own facts start afresh too.
-    apply(AccountsIntent::CloseAdd);
+    apply(AccountsIntent::CloseTask);
     window.idle(4);
-    apply(AccountsIntent::OpenAdd);
+    apply(AccountsIntent::OpenAccountTask);
     window.idle(4);
     let drawdown = "Amount already in drawdown";
     reveal(&mut window, SETTINGS_FOLD, drawdown);
@@ -1069,14 +1304,14 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     assert!(focused_name(&window).starts_with(drawdown), "Tab reaches the field: {reached:?}");
     window.key(Key::A, Modifiers::COMMAND).type_text("500").key(Key::Enter, Modifiers::NONE).idle(4);
     let typed = |screen: &Rc<RefCell<AccountsScreen>>| {
-        screen.borrow().model.new_account().and_then(|d| d.pack.get("crystallised").cloned())
+        screen.borrow().model.task().and_then(|t| t.draft.pack.get("crystallised").cloned())
     };
     assert!(typed(&screen).is_some(), "the typed amount is in the draft");
-    apply(AccountsIntent::CloseAdd);
+    apply(AccountsIntent::CloseTask);
     window.idle(4);
-    apply(AccountsIntent::OpenAdd);
+    apply(AccountsIntent::OpenAccountTask);
     window.idle(4);
-    assert_eq!(typed(&screen), None, "a reopened form starts afresh");
+    assert_eq!(typed(&screen), None, "a reopened task starts afresh");
     reveal(&mut window, SETTINGS_FOLD, drawdown);
     let shown = shown_value(&window, drawdown).unwrap_or_default();
     assert!(!shown.contains("500"), "and shows nothing typed before it closed: {shown:?}");
@@ -1093,5 +1328,184 @@ fn a_policy_field_typed_for_one_kind_is_not_shown_after_the_kind_changes_or_the_
     assert_eq!(typed(&screen), None, "the SIPP's draft starts afresh");
     let shown = shown_value(&window, drawdown).unwrap_or_default();
     assert!(!shown.contains("500"), "and its field shows nothing typed for the pension: {shown:?}");
+    Ok(())
+}
+
+// ---- the hub (docs/ui-style-guide.md §2, §7, #480) ----
+
+/// The hub's output and tiles, as the tree has them: the chart's panel, then each tile's.
+fn accounts_hub(window: &Fixture) -> Got<(Rect, Vec<(String, Rect)>)> {
+    hub_parts_of(window, "Recorded balances by", &[ACCOUNT_TILE, BALANCE_TILE, CONTRIBUTIONS_TILE])
+}
+
+#[test]
+fn the_hub_holds_the_chart_then_its_three_tiles_and_nothing_else() -> Got<()> {
+    let (_dir, window, _shell) = window(View::Accounts)?;
+    let (chart, tiles) = accounts_hub(&window)?;
+    assert!(tiles.iter().all(|(_, tile)| tile.top() >= chart.bottom()), "the tiles are under the chart");
+    let parts = screen_parts(&window, "Accounts")?;
+    let label = Some(Role::Node(AccessRole::Label));
+    let group = Some(Role::Node(AccessRole::Group));
+    // The pair's tabs and the screen's own heading, which every screen of the pair has, then its notices, which are
+    // text alone, then the chart and the three tiles.
+    let frame = |(role, name): &&(Option<Role>, String)| {
+        (*role == Some(Role::Node(AccessRole::TabList)) && name == "Assets and debts views")
+            || (*role == Some(Role::Node(AccessRole::Heading)) && name == "Accounts")
+    };
+    let mut rest = parts.iter().skip_while(frame);
+    let after_notices: Vec<&(Option<Role>, String)> = rest.by_ref().skip_while(|(role, _)| *role == label).collect();
+    let shown: Vec<String> = after_notices.iter().map(|(role, name)| format!("{role:?} {name}")).collect();
+    assert_eq!(after_notices.len(), 4, "the chart and three tiles, and nothing else: {shown:?}");
+    let chart_first =
+        after_notices.first().is_some_and(|(role, name)| *role == group && name.starts_with("Recorded balances by"));
+    assert!(chart_first, "the chart comes first: {shown:?}");
+    assert!(after_notices.iter().skip(1).all(|(role, _)| *role == group), "then groups: {shown:?}");
+    let tiles_then: Vec<&str> = after_notices.iter().skip(1).map(|(_, name)| name.as_str()).collect();
+    assert_eq!(tiles_then, [ACCOUNT_TILE, BALANCE_TILE, CONTRIBUTIONS_TILE], "in reading order: {shown:?}");
+    Ok(())
+}
+
+/// The lead's ruling: at the reference window size, 1920×1080, the tiles are seen without scrolling (ui-style-guide
+/// §2).
+#[test]
+fn the_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Accounts)?;
+    window.window(vec2(1920.0, 1080.0)).idle(4);
+    let (_, tiles) = accounts_hub(&window)?;
+    assert_eq!(tiles.len(), 3, "the three tiles are drawn: {tiles:?}");
+    assert!(tiles.iter().all(|(_, tile)| tile.bottom() <= 1080.0), "each ends inside the window: {tiles:?}");
+    Ok(())
+}
+
+#[test]
+fn each_tile_opens_its_own_task_in_the_hub_s_place_and_back_gives_the_focus_to_it() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Accounts)?;
+    for (tile, heading) in TILES {
+        let reached = tab_to(&mut window, tile);
+        assert!(focused_name(&window).starts_with(tile), "Tab reaches {tile}: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert_eq!(focused_name(&window), heading, "{tile} opens its own task");
+        assert!(accounts_hub(&window).is_err(), "the task takes the hub's place");
+        let reached = tab_to(&mut window, "Back to Accounts");
+        assert!(focused_name(&window).starts_with("Back to Accounts"), "Tab reaches Back: {reached:?}");
+        window.key(Key::Enter, Modifiers::NONE).idle(4);
+        assert!(focused_name(&window).starts_with(tile), "Back gives the focus to {tile}: {}", focused_name(&window));
+    }
+    Ok(())
+}
+
+#[test]
+fn the_keyboard_goes_from_the_chart_to_each_tile_in_reading_order() -> Got<()> {
+    let (_dir, mut window, _shell) = window(View::Accounts)?;
+    let (chart, tiles) = accounts_hub(&window)?;
+    // Where each Tab lands on the screen, from the top bar round to the first tile's second visit.
+    let mut landed: Vec<(String, Rect)> = Vec::new();
+    for _ in 0..80 {
+        window.key(Key::Tab, Modifiers::NONE).idle(1);
+        let tree = window.tree();
+        let key = tree.focused_key();
+        let (Some(name), Some(rect)) = (tree.name_of(key), tree.bounds_of(key)) else { continue };
+        if landed.iter().any(|(n, _)| n == name) {
+            break;
+        }
+        landed.push((name.to_owned(), rect));
+    }
+    let on_chart: Vec<usize> =
+        landed.iter().enumerate().filter(|(_, (_, rect))| chart.contains_rect(*rect)).map(|(at, _)| at).collect();
+    // A tile's button is named by its title (it can scroll into view as it takes the focus, so not found by place).
+    assert_eq!(tiles.len(), 3, "three tiles are drawn: {tiles:?}");
+    let tile_at = |title: &str| landed.iter().position(|(name, _)| name.starts_with(title));
+    let names: Vec<&str> = landed.iter().map(|(n, _)| n.as_str()).collect();
+    let (Some(first), Some(last)) = (on_chart.first(), on_chart.last()) else {
+        return Err(format!("Tab reaches the chart: {names:?}").into());
+    };
+    let at: Vec<usize> = [ACCOUNT_TILE, BALANCE_TILE, CONTRIBUTIONS_TILE]
+        .iter()
+        .map(|t| tile_at(t).ok_or_else(|| format!("Tab reaches {t}: {names:?}")))
+        .collect::<Result<_, _>>()?;
+    let reached: Vec<&str> = on_chart.iter().filter_map(|at| names.get(*at).copied()).collect();
+    assert!(reached.iter().any(|n| n.starts_with("Group balances")), "the grouping is in the chart: {reached:?}");
+    assert!(on_chart.len() > 1, "the chart's own controls are reached: {names:?}");
+    assert!(*last < at[0] && at[0] < at[1] && at[1] < at[2], "the chart, then the tiles in reading order: {names:?}");
+    // Nothing else is reached between them.
+    let between: Vec<&str> = (*first..=at[2])
+        .filter(|i| !on_chart.contains(i) && !at.contains(i))
+        .filter_map(|i| names.get(i).copied())
+        .collect();
+    assert_eq!(between, Vec::<&str>::new(), "{names:?}");
+    Ok(())
+}
+
+/// "Group balances" is a way of viewing the output, in its panel: chosen by keyboard, the chart is grouped by owner,
+/// the focus stays on the choice, and nothing in the household changes.
+#[test]
+fn group_balances_regroups_the_chart_by_keyboard_and_changes_nothing() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    let generation = shell.borrow().model.generation();
+    let reached = tab_to(&mut window, "Group balances");
+    assert!(focused_name(&window).starts_with("Group balances"), "Tab reaches the choice: {reached:?}");
+    window.key(Key::ArrowDown, Modifiers::ALT).idle(2).key(Key::ArrowDown, Modifiers::NONE).idle(2);
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    let owner = "Recorded balances by owner, in the money of each month";
+    assert!(panel_names(&window, owner).is_ok(), "the chart is grouped by owner");
+    assert!(panel_names(&window, CHART).is_err(), "and no longer by role");
+    assert!(focused_name(&window).starts_with("Group balances"), "the focus stays: {}", focused_name(&window));
+    assert_eq!(shell.borrow().model.generation(), generation, "nothing in the household changed");
+    Ok(())
+}
+
+/// "About this chart" holds the chart's notes, closed at first: the line on reading it, and each account it leaves
+/// out for having no balance recorded (rule 15).
+#[test]
+fn about_this_chart_holds_its_notes_and_names_an_account_left_off_the_chart() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = screen(&shell);
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    let mut next = draft(&model)?;
+    next.name = "Unrecorded".to_owned();
+    next.owner = model.people().first().map(|p| p.id.clone()).ok_or("a person")?;
+    model.apply(&mut shell, AccountsIntent::EditTask(next));
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    assert!(model.task().is_none(), "added with no balance: {:?}", task_problem(&model));
+    let (mut window, _shell) = window_over(shell, View::Accounts);
+    let left_off = "Unrecorded has no balance recorded, so it is not on the chart.";
+    assert!(!shown_texts(&window).iter().any(|t| t == left_off), "the fold starts closed");
+    press(&mut window, "About this chart")?;
+    let texts = shown_texts(&window);
+    assert!(texts.iter().any(|t| t == left_off), "open, it names the account: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Each bar piles")), "and says how to read the chart: {texts:?}");
+    Ok(())
+}
+
+/// The texts the window shows.
+fn shown_texts(window: &Fixture) -> Vec<String> {
+    window.texts().iter().map(|t| t.text.clone()).collect()
+}
+
+/// The contributions task's "About contributions" fold holds the two lines the inline contributions said (#480):
+/// that the rules' limits apply when projected, and that a contribution's yearly rise is kept as it is. Closed at
+/// first; a line outside it says so when the account's contributions rise in a way the task does not show.
+#[test]
+fn about_contributions_holds_the_limits_and_the_yearly_rise_and_a_line_outside_says_when_it_applies() -> Got<()> {
+    let limits = "The rules' yearly limits apply when the plan is projected.";
+    let rise = "How a contribution rises each year is kept as it is";
+    let applies = "A contribution here rises each year in a way this task keeps but does not show";
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+    let texts = shown_texts(&window);
+    assert!(!texts.iter().any(|t| t == limits), "the fold starts closed: {texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with(applies)), "the sample's share has no step-up: {texts:?}");
+    keyboard_press(&mut window, "About contributions");
+    let texts = shown_texts(&window);
+    assert!(texts.iter().any(|t| t == limits), "the limits: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with(rise)), "and the yearly rise: {texts:?}");
+    assert!(!shell.borrow().model.unsaved());
+
+    let (_dir, shell) = uk_shell()?;
+    full_policy(&shell, "ellis-dc")?;
+    let (mut window, _shell) = window_over(shell, View::Accounts);
+    add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
+    let texts = shown_texts(&window);
+    assert!(texts.iter().any(|t| t.starts_with(applies)), "a step-up is said outside the fold: {texts:?}");
     Ok(())
 }
