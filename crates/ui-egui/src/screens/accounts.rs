@@ -1440,8 +1440,7 @@ impl AccountsModel {
         if decided && let Some(plan) = plan {
             let plan_name = reading.household.scenarios.iter().find(|s| s.id == plan).map(|s| s.name.clone());
             let plan_name = plan_name.unwrap_or_default();
-            let done =
-                trf("Changed the decisions about {name} in {plan}.", &[("name", &name), ("plan", &plan_name)]);
+            let done = trf("Changed the decisions about {name} in {plan}.", &[("name", &name), ("plan", &plan_name)]);
             let pack = EntitlementPolicyItem { pack: Value::Object(draft.policy.clone()) };
             let outcome = serde_json::to_value(pack).map_err(|error| error.to_string()).and_then(|policy| {
                 let request =
