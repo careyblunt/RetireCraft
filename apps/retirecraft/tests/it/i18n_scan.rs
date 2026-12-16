@@ -128,6 +128,8 @@ const NOT_TEXT: &[&str] = &[
     "retirecraft.figures_used_open",
     "assumptions_used",
     "figures_used",
+    // The id of the contributions task's "About contributions" fold (#480).
+    "about_contributions",
     // The id of the rail rows' custom button variant (#386).
     "retirecraft.rail-row",
     // The ids of the hub's tile grid and of a task screen's parts (#455).

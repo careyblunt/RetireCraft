@@ -25,11 +25,12 @@ use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::contract::{Entry, Props as _, Show as _};
+use craft::ui::contract::{Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Shade, Text};
 use craft::ui::notices::Notice;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
+use craft::ui::sections::Section;
 use std::collections::BTreeMap;
 
 /// What the task's view keeps between passes: what is typed, the dates waiting for a value, the frame, and where the
@@ -70,6 +71,8 @@ pub(super) struct Page {
     fields: BTreeMap<String, Id>,
     /// The add buttons drawn, by what they add.
     adds: Vec<(ContributionKind, Id)>,
+    /// The link to Plans was pressed: with no plan, that is where one is made.
+    pub(super) to_plans: bool,
 }
 
 /// The mark of the task's key prefix, before the draft's serial: none of the Accounts screen's other prefixes starts so.
@@ -152,6 +155,7 @@ impl ContributionsView {
         let mut ops = Vec::new();
         let mut fields = BTreeMap::new();
         let mut adds = Vec::new();
+        let mut to_plans = false;
         let drawn = frame.show(ui, &words, |ui| {
             if let Some(reading) = model.reading() {
                 reading_notices(ui, reading);
@@ -178,6 +182,16 @@ impl ContributionsView {
                 }
                 return;
             }
+            // With no plan, there are no contributions to change: the task says so, and where a plan is made.
+            if !model.has_scenarios() {
+                let why = tr("The household has no plan, and contributions belong to a plan. Make a plan on Plans first.");
+                Notice::new(Tone::Warn, why.to_owned()).show(ui);
+                let link = flat::icon_button(tr("Go to Plans"), flat::ROW_CLOSED)
+                    .description(tr("Opens Plans, where a plan is made."))
+                    .show(ui);
+                to_plans = link.clicks > 0;
+                return;
+            }
             let label = trf("Which account in {plan}", &[("plan", &plan)]);
             let items = model.contribution_items(shell);
             if let Some(Some(id)) = which_item(ui, &label, &items, false, &task.which, *focus_choice, None) {
@@ -192,9 +206,15 @@ impl ContributionsView {
             Text::new(trf("A change applies to {plan} only, once it is saved.", &[("plan", &plan)]))
                 .shade(Shade::Muted)
                 .show(ui);
+            if task.rises_otherwise() {
+                Text::new(tr("A contribution here changes each year in a way this task keeps but does not show: see About contributions, at the end."))
+                    .shade(Shade::Muted)
+                    .show(ui);
+            }
             let mut cx = Ctx { people: &people, names: &names, buffers, held, anchors: None };
             let mut drawn = Drawn { fields: &mut fields, adds: &mut adds, ops: &mut ops };
             let next = draft_fields(ui, &mut cx, &task, &currency, &mut drawn);
+            about_contributions(ui);
             if next != task.draft {
                 edits.push(AccountsIntent::Contributions(ContributionsIntent::Edit(next)));
             }
@@ -204,6 +224,10 @@ impl ContributionsView {
         page.frame = Some(drawn);
         page.fields = fields;
         page.adds = adds;
+        page.to_plans = to_plans;
+        if to_plans {
+            page.intents.push(AccountsIntent::Contributions(ContributionsIntent::Close));
+        }
         page
     }
 
@@ -318,6 +342,12 @@ impl ContributionsView {
     /// Whether the focus is to go somewhere on the next pass: the window draws again for it.
     pub(super) fn wants_focus(&self) -> bool {
         self.focus.is_some()
+    }
+
+    /// Forgets where the focus was to go: the screen was left, so nothing of it is to take the focus on return.
+    pub(super) fn drop_focus(&mut self) {
+        self.focus = None;
+        self.focus_choice = false;
     }
 
     /// Puts the focus where an item added or removed sends it, once the pass has drawn it.
@@ -644,4 +674,18 @@ fn employer_fields(
     questions_fold(ui, &field_key(&employer_prefix(prefix), 9), tr("Advanced: matching tiers"), questions, buffers);
     next.tiers = tiers;
     (next != *employer).then_some(next)
+}
+
+/// The fold "About contributions" (docs/ui-style-guide.md §5), after the task's sections, under which it nests: how the
+/// rules' yearly limits and a contribution's yearly rise are treated, which the task does not ask (#480). Closed at
+/// first. When a contribution of the account chosen changes each year in a way the task keeps but does not show, a line
+/// at the task's top says so and points here, so that is not hidden (rule 15).
+fn about_contributions(ui: &mut Ui) {
+    let title = tr("About contributions");
+    Section::new(title.to_owned()).id_salt("about_contributions").initially_open(false).show(ui, |ui, _| {
+        Text::new(tr("The rules' yearly limits apply when the plan is projected.")).shade(Shade::Muted).show(ui);
+        Text::new(tr("How a contribution rises each year is kept as it is: it can be changed from retirecraft-cli and over MCP with set_policy. A new contribution, or one whose amount is changed to another kind, grows with prices and has no yearly step-up."))
+            .shade(Shade::Muted)
+            .show(ui);
+    });
 }

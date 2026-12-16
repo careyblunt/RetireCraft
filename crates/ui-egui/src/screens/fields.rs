@@ -21,11 +21,10 @@ use craft::i18n::Region;
 use craft::theme::variant::Tone;
 use craft::ui::buttons::ToggleButton;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, Entry, Gap, Props as _, Show as _, ShowContainer as _};
+use craft::ui::contract::{Bind, Entry, Props as _, Show as _, ShowContainer as _};
 use craft::ui::dialog::{PromptChoice, StandardPrompt};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::form::{Field, FieldGroup, Help};
-use craft::ui::layout_components::Row;
 use craft::ui::list::ThumbAspect;
 use craft::ui::notices::Notice;
 use craft::ui::pickers::{DatePrecision, PickedDate, Select};
@@ -1120,10 +1119,26 @@ pub fn series_chart_with(
     chart: &SeriesChart<'_>,
     buffers: &mut Buffers,
     notes: ChartNotes<'_>,
+    after: impl FnMut(&mut Ui, ChartPick),
+) -> ChartPick {
+    series_chart_headed(ui, key, chart, buffers, notes, |_| {}, after)
+}
+
+/// [`series_chart_with`], with what `head` draws first in the panel, under its title and over the picture: a hub's
+/// headline figure, and the ways of viewing the chart, such as how its series are grouped. They stay outside "About this
+/// chart", in view with the picture (ui-style-guide §2, #480).
+pub fn series_chart_headed(
+    ui: &mut Ui,
+    key: &str,
+    chart: &SeriesChart<'_>,
+    buffers: &mut Buffers,
+    notes: ChartNotes<'_>,
+    mut head: impl FnMut(&mut Ui),
     mut after: impl FnMut(&mut Ui, ChartPick),
 ) -> ChartPick {
     Panel::new(chart.heading.to_owned())
         .show(ui, |ui| {
+            head(ui);
             let folded = matches!(notes, ChartNotes::Folded { .. });
             let pick = series_body(ui, key, chart, buffers, !folded);
             match notes {
@@ -1867,18 +1882,6 @@ pub(super) fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
         }
     }
     Value::Object(map)
-}
-
-/// The buttons that close an add form: add it, which pushes `on_add`, or cancel, which pushes `on_cancel`.
-pub(super) fn form_buttons<I: Clone>(ui: &mut Ui, add: &str, intents: &mut Vec<I>, (on_add, on_cancel): (I, I)) {
-    Row::new().gap(Gap::Tight).show(ui, |ui, _| {
-        if flat::icon_button(add.to_owned(), flat::CONFIRM).show(ui).clicks > 0 {
-            intents.push(on_add.clone());
-        }
-        if flat::icon_button(tr("Cancel"), flat::CLOSE).show(ui).clicks > 0 {
-            intents.push(on_cancel.clone());
-        }
-    });
 }
 
 /// The remove button of an item chosen, labelled `label`, which asks first: its id, and whether it was pressed. The

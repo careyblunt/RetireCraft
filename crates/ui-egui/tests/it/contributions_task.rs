@@ -1,13 +1,16 @@
 //! The Accounts hub's "Add or change contributions" task (docs/ui-style-guide.md §4, #476): its tile, its task screen,
 //! the one `set_policy` its confirm runs, and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, focused_name, said_after, sample_shell, tab_to, uk_shell, window, window_over};
+use crate::accounts::{
+    Got, focused_name, policy_elsewhere, record_elsewhere, said_after, sample_shell, tab_to, uk_shell, window,
+    window_over,
+};
 use crate::income::{control_names, shared_names};
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::sample;
-use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, BalanceDraft, RuleKind};
+use retirecraft_ui::screens::accounts::{AccountsIntent, AccountsModel, RuleKind};
 use retirecraft_ui::screens::contributions_task::{
     ContributionField, ContributionKind, ContributionsIntent, DraftPart,
 };
@@ -345,16 +348,10 @@ fn contributions_changed_or_an_account_removed_elsewhere_close_the_task_and_a_ba
     ask(&mut task, &mut shell, ContributionsIntent::Open);
     ask(&mut task, &mut shell, ContributionsIntent::Add(ContributionKind::Recurring));
     // Another view records a balance on the account: the contributions are untouched, so the task stays open.
-    let mut other = model_of(&shell);
-    other.apply(&mut shell, AccountsIntent::Select(id.clone()));
-    let latest = other.selected().and_then(|a| a.latest()).map(|o| o.as_of).ok_or("a recorded balance")?;
+    let latest = model_of(&shell).accounts().iter().find(|a| a.id == id).and_then(|a| a.latest()).map(|o| o.as_of);
+    let latest = latest.ok_or("a recorded balance")?;
     let later = Month { year: latest.year + 1, month: latest.month };
-    other.apply(
-        &mut shell,
-        AccountsIntent::EditBalance(BalanceDraft { as_of: later, balance: Some(1.0), cost_basis: None }),
-    );
-    other.apply(&mut shell, AccountsIntent::Record);
-    assert!(other.problem().is_none(), "{:?}", other.problem());
+    record_elsewhere(&mut shell, &id, later, 1.0)?;
     task.take_said();
     task.refresh(&shell);
     assert!(task.contributions_task().is_some(), "a balance recorded leaves the task open: {:?}", task.take_said());
@@ -362,7 +359,7 @@ fn contributions_changed_or_an_account_removed_elsewhere_close_the_task_and_a_ba
     // A decision for the account changed elsewhere is not the task's: it stays open, and the decision is kept.
     let mut decided = stored(&shell, &id)?;
     decided.rest.insert("pack".to_owned(), serde_json::json!({ "access_method": "ufpls" }));
-    other.apply(&mut shell, AccountsIntent::SetContributions(decided.clone()));
+    policy_elsewhere(&mut shell, &id, &decided)?;
     assert_eq!(stored(&shell, &id)?.rest, decided.rest, "the decision is changed elsewhere");
     task.take_said();
     task.refresh(&shell);
@@ -371,7 +368,7 @@ fn contributions_changed_or_an_account_removed_elsewhere_close_the_task_and_a_ba
     // Another view changes the plan's contributions to it, as an undo or the automation interface might.
     let mut policy = stored(&shell, &id)?;
     policy.employer = None;
-    other.apply(&mut shell, AccountsIntent::SetContributions(policy));
+    policy_elsewhere(&mut shell, &id, &policy)?;
     task.take_said();
     task.refresh(&shell);
     assert!(task.contributions_task().is_none(), "a change to its contributions closes it");
@@ -384,6 +381,7 @@ fn contributions_changed_or_an_account_removed_elsewhere_close_the_task_and_a_ba
 
     // Removed elsewhere: closed too.
     ask(&mut task, &mut shell, ContributionsIntent::Open);
+    let mut other = model_of(&shell);
     other.apply(&mut shell, AccountsIntent::AskRemove(id.clone()));
     other.apply(&mut shell, AccountsIntent::ConfirmRemove);
     task.take_said();

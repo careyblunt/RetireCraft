@@ -12,7 +12,7 @@ use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::sample;
 use retirecraft_ui::screens::accounts::{
-    AccountDraft, AccountField, AccountsIntent, AccountsModel, BalanceDraft, Holding, HoldingKind,
+    AccountDraft, AccountField, AccountsIntent, AccountsModel, Holding, HoldingKind,
 };
 use retirecraft_ui::screens::income::IncomeModel;
 use retirecraft_ui::screens::needs::AddForm;
@@ -469,11 +469,7 @@ fn a_pension_income_changed_elsewhere_closes_its_task_and_a_change_to_another_it
     other.apply(&mut shell, AccountsIntent::ConfirmTask);
     assert!(other.task().is_none(), "{:?}", other.task().map(|t| &t.problem));
     let account = other.accounts().first().map(|a| a.id.clone()).ok_or("an account")?;
-    other.apply(&mut shell, AccountsIntent::Select(account));
-    let balance = BalanceDraft { as_of: Month { year: 2040, month: 1 }, balance: Some(1_000.0), cost_basis: None };
-    other.apply(&mut shell, AccountsIntent::EditBalance(balance));
-    other.apply(&mut shell, AccountsIntent::Record);
-    assert!(other.problem().is_none(), "{:?}", other.problem());
+    crate::accounts::record_elsewhere(&mut shell, &account, Month { year: 2040, month: 1 }, 1_000.0)?;
     task.refresh(&shell);
     assert_eq!(task.task().map(|t| t.draft.name.as_str()), Some("Typed here"), "the task stays open, as typed");
 
