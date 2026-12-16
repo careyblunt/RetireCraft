@@ -4,7 +4,7 @@
 //!
 //! The screen is becoming a hub (docs/ui-style-guide.md §2, #471): net worth, then its task tiles, then, until #481
 //! removes them, the inline lists, forms and details. "Add or change a property" opens its task screen in the hub's
-//! place ([`super::home_debts_tasks_view`], #477).
+//! place ([`super::home_debts_tasks_view`], #477), and so does "Add or change a debt" ([`super::debt_task_view`], #478).
 
 use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, RateStep, Repayment};
@@ -74,6 +74,15 @@ pub(super) enum Adding {
     Debt,
 }
 
+/// The hub's tiles, each opening its task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tile {
+    /// "Add or change a property".
+    Property,
+    /// "Add or change a debt".
+    Debt,
+}
+
 /// The control the focus goes back to when a question or a form closes, or goes to when a form opens (C9).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Back {
@@ -88,7 +97,7 @@ pub(super) enum Back {
     /// The first field of the add form that has just opened.
     Form,
     /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
-    Tile,
+    Tile(Tile),
     /// The task's Remove, or, when its item is gone, the tile.
     TaskRemove,
 }
@@ -112,7 +121,9 @@ pub(super) struct Drawn {
     pub(super) owners_focus: bool,
     /// The button of the "Add or change a property" tile.
     pub(super) tile: Option<Id>,
-    /// The task's Remove, for a property chosen.
+    /// The button of the "Add or change a debt" tile.
+    pub(super) debt_tile: Option<Id>,
+    /// The task's Remove, for a property or a debt chosen.
     pub(super) task_remove: Option<Id>,
     /// What the task screen's frame drew and was asked, while a task is open.
     pub(super) frame: Option<FrameDrawn>,
@@ -427,11 +438,11 @@ impl HomeDebtsScreen {
         let task_was = self.open_task();
         self.model.refresh(shell);
         // The plan or the household changed under an open task, which closed it: its tile takes the focus.
-        if let Some(was) = task_was
+        if let Some((tile, was)) = task_was
             && self.open_task().is_none()
         {
             self.forget_task(&was);
-            self.focus_back = Some(Back::Tile);
+            self.focus_back = Some(Back::Tile(tile));
         }
         self.buffers.sync(self.model.revision());
         self.warning_context = super::common::warning_context(shell, self.model.reading());
@@ -461,7 +472,8 @@ impl HomeDebtsScreen {
             Back::Step(step) => {
                 drawn.step_removes.iter().find(|(s, _)| *s == step).map(|(_, id)| *id).or(drawn.add_step)
             }
-            Back::Tile => drawn.tile,
+            Back::Tile(Tile::Property) => drawn.tile,
+            Back::Tile(Tile::Debt) => drawn.debt_tile,
             Back::TaskRemove => drawn.task_remove.or(drawn.tile),
         });
         if let Some(id) = back {
@@ -494,8 +506,14 @@ impl HomeDebtsScreen {
         let step = self.model.step_removal().cloned();
         let owners_focus = drawn.owners_focus;
         let task_before = self.open_task();
-        let opens_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::OpenPropertyTask));
-        let confirms_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::ConfirmPropertyTask));
+        let opens_task = drawn
+            .intents
+            .iter()
+            .any(|i| matches!(i, HomeDebtsIntent::OpenPropertyTask | HomeDebtsIntent::OpenDebtTask));
+        let confirms_task = drawn
+            .intents
+            .iter()
+            .any(|i| matches!(i, HomeDebtsIntent::ConfirmPropertyTask | HomeDebtsIntent::ConfirmDebtTask));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
@@ -539,6 +557,11 @@ impl HomeDebtsScreen {
             self.removal_question(ui, out);
             return;
         }
+        if let Some(task) = self.model.debt_task().cloned() {
+            self.debt_task_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         reading_notices(ui, reading);
         self.net_worth(ui);
         // The hub's tiles, then, until #481 removes them, the inline lists, forms and details (#477).
@@ -570,6 +593,7 @@ impl HomeDebtsScreen {
             let title = match self.model.selected() {
                 _ if self.model.step_removal().is_some() => tr("Remove the rate step"),
                 _ if self.model.property_task().is_some() => tr("Remove the property"),
+                _ if self.model.debt_task().is_some() => tr("Remove the debt"),
                 Some(Item::Debt(_)) => tr("Remove the debt"),
                 _ => tr("Remove the property"),
             };

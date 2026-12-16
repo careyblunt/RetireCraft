@@ -2,9 +2,11 @@
 //! tile, and its task screen in the hub's place (#477). It reads the [`HomeDebtsModel`] and turns what the user does into
 //! [`HomeDebtsIntent`]s, which the screen hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! #478 (a debt) and #479 (a value or a balance) add their tiles and task screens here, beside this one.
+//! The "Add or change a debt" tile is here too, and its task screen in [`super::debt_task_view`] (#478); #479 (a value
+//! or a balance) adds its tile and task screen beside these.
 
 use super::common::Recorded;
+use super::debt_task_view::{debt_alert_key, debt_prefix};
 use super::fields::{
     Buffers, ChartKind, Folded, Number, NumberInput, Questions, SeriesChart, ask_remove_button, field_key, form,
     month_field, number_field, pack_form_with, reading_notices, series_chart_at, text_field_at,
@@ -12,7 +14,8 @@ use super::fields::{
 use super::home_debts::{HomeDebtsIntent, HomeDebtsModel};
 use super::home_debts_tasks::{PropertyField, PropertyTask, PropertyTaskDraft};
 use super::home_debts_view::{
-    Back, Drawn, HomeDebtsScreen, NEW, PropertyQuestions, growth_field, owners_field, property_valued, usage_entries,
+    Back, Drawn, HomeDebtsScreen, NEW, PropertyQuestions, Tile, growth_field, owners_field, property_valued,
+    usage_entries,
 };
 use super::task::{TaskEnd, TaskTile, TaskWords, tile_grid, which_item};
 use crate::i18n::{tr, trf};
@@ -27,6 +30,9 @@ use serde_json::Value;
 
 /// The icon of the "Add or change a property" tile: the rail's Assets and debts icon.
 const PROPERTY_ICON: IconId = IconId::new("folder");
+
+/// The icon of the "Add or change a debt" tile.
+const DEBT_ICON: IconId = IconId::new("layers");
 
 /// The key of the Home and debts hub's tile grid.
 const TILES: &str = "retirecraft.homedebts.tiles";
@@ -58,9 +64,18 @@ fn growth_alert_key(prefix: &str, growth: &super::data::Growth) -> String {
 }
 
 impl HomeDebtsScreen {
-    /// The task open, by the key prefix its fields keep what is typed under.
-    pub(super) fn open_task(&self) -> Option<String> {
-        self.model.property_task().map(task_prefix)
+    /// The task open, by its tile and the key prefix its fields keep what is typed under.
+    pub(super) fn open_task(&self) -> Option<(Tile, String)> {
+        if let Some(task) = self.model.property_task() {
+            return Some((Tile::Property, task_prefix(task)));
+        }
+        self.model.debt_task().map(|task| (Tile::Debt, debt_prefix(task)))
+    }
+
+    /// Whether the task open holds something typed.
+    fn task_changed(&self) -> bool {
+        self.model.property_task().is_some_and(PropertyTask::changed)
+            || self.model.debt_task().is_some_and(super::debt_task::DebtTask::changed)
     }
 
     /// Drops what was typed for the task under `prefix`, and the choices held for it: the task closed, or its draft
@@ -72,18 +87,32 @@ impl HomeDebtsScreen {
         self.switching = None;
     }
 
-    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change a property".
+    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change a property" and "Add or change a debt".
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
-        let tiles = [TaskTile {
-            icon: PROPERTY_ICON,
-            title: tr("Add or change a property").to_owned(),
-            description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
-            status: self.model.property_tile_status(),
-        }];
+        let tiles = [
+            TaskTile {
+                icon: PROPERTY_ICON,
+                title: tr("Add or change a property").to_owned(),
+                description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
+                status: self.model.property_tile_status(),
+            },
+            TaskTile {
+                icon: DEBT_ICON,
+                title: tr("Add or change a debt").to_owned(),
+                description: tr(
+                    "Adds a mortgage, loan or other debt, or changes or removes one, and shows its schedule.",
+                )
+                .to_owned(),
+                status: self.model.debt_tile_status(),
+            },
+        ];
         let shown = tile_grid(ui, TILES, &tiles, None);
         out.tile = shown.buttons.first().copied().flatten();
-        if shown.pressed == Some(0) {
-            out.intents.push(HomeDebtsIntent::OpenPropertyTask);
+        out.debt_tile = shown.buttons.get(1).copied().flatten();
+        match shown.pressed {
+            Some(0) => out.intents.push(HomeDebtsIntent::OpenPropertyTask),
+            Some(1) => out.intents.push(HomeDebtsIntent::OpenDebtTask),
+            _ => {}
         }
     }
 
@@ -104,6 +133,9 @@ impl HomeDebtsScreen {
         let drawn = frame.show(ui, &words, |ui| {
             if let Some(reading) = model.reading() {
                 reading_notices(ui, reading);
+            }
+            if let Some(why) = &task.kept {
+                Notice::new(Tone::Info, why.clone()).show(ui);
             }
             if let Some(problem) = model.problem() {
                 Notice::new(Tone::Warn, problem.to_owned()).show(ui);
@@ -151,20 +183,30 @@ impl HomeDebtsScreen {
     /// the task's command, a leave closes it, asking first when something was typed (docs/ui-style-guide.md §4).
     pub(super) fn settle_task(&mut self, ctx: &Context, rtl: bool, shell: &ShellModel, drawn: &mut Drawn) {
         let Some(frame_drawn) = drawn.frame.take() else { return };
-        let Some(task) = self.model.property_task() else { return };
+        let Some((tile, _)) = self.open_task() else { return };
         // A draft edited in this pass counts, as well as the task's: Cancel pressed straight after typing commits the
         // field in the same pass.
+        let (property, debt) = (self.model.property_task(), self.model.debt_task());
         let edited = drawn.intents.iter().rev().find_map(|intent| match intent {
-            HomeDebtsIntent::EditPropertyTask(draft) => Some(task.differs(draft)),
+            HomeDebtsIntent::EditPropertyTask(draft) => property.map(|t| t.differs(draft)),
+            HomeDebtsIntent::EditDebtTask(draft) => debt.map(|t| t.differs(draft)),
             _ => None,
         });
         let held = drawn.intents.iter().rev().find_map(|intent| match intent {
             HomeDebtsIntent::HoldPropertyRate(held) => Some(*held),
             _ => None,
         });
-        let typed = edited.unwrap_or_else(|| task.changed()) || held == Some(true);
-        // Another property chosen while something is typed for this one asks first.
-        let chosen = drawn.intents.iter().position(|i| matches!(i, HomeDebtsIntent::ChooseProperty(_)));
+        // A later rate added or taken off in this pass is typed too.
+        let stepped = drawn
+            .intents
+            .iter()
+            .any(|i| matches!(i, HomeDebtsIntent::AddDebtStep | HomeDebtsIntent::RemoveDebtStep(_)));
+        let typed = edited.unwrap_or_else(|| self.task_changed()) || held == Some(true) || stepped;
+        // Another item chosen while something is typed for this one asks first.
+        let chosen = drawn
+            .intents
+            .iter()
+            .position(|i| matches!(i, HomeDebtsIntent::ChooseProperty(_) | HomeDebtsIntent::ChooseDebt(_)));
         if typed && let Some(at) = chosen {
             self.switching = Some(drawn.intents.remove(at));
             self.frame.ask_switch(ctx);
@@ -173,8 +215,14 @@ impl HomeDebtsScreen {
         let others = self.model.removal().is_some() || shell.panel();
         let escaped = !others && self.frame.escape(ctx, rtl);
         match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
-            Some(TaskEnd::Confirm) => drawn.intents.push(HomeDebtsIntent::ConfirmPropertyTask),
-            Some(TaskEnd::Leave) => drawn.intents.push(HomeDebtsIntent::ClosePropertyTask),
+            Some(TaskEnd::Confirm) => drawn.intents.push(match tile {
+                Tile::Property => HomeDebtsIntent::ConfirmPropertyTask,
+                Tile::Debt => HomeDebtsIntent::ConfirmDebtTask,
+            }),
+            Some(TaskEnd::Leave) => drawn.intents.push(match tile {
+                Tile::Property => HomeDebtsIntent::ClosePropertyTask,
+                Tile::Debt => HomeDebtsIntent::CloseDebtTask,
+            }),
             Some(TaskEnd::Switch) => {
                 if let Some(choose) = self.switching.take() {
                     drawn.intents.push(choose);
@@ -192,23 +240,24 @@ impl HomeDebtsScreen {
     /// What opening, confirming or closing the task leaves for the view: an opened task's heading takes the focus and
     /// its fields show its draft; a closed one gives the focus back to its tile; a refused confirm says each problem
     /// beside its field.
-    pub(super) fn after_task(&mut self, before: Option<String>, opened: bool, confirmed: bool) {
+    pub(super) fn after_task(&mut self, before: Option<(Tile, String)>, opened: bool, confirmed: bool) {
         let now = self.open_task();
+        // Opened, or kept with something typed over a request for it or for the other task: its heading takes the
+        // focus and is said, which says why it was kept.
         if opened && now.is_some() {
             self.frame.open();
         }
         match (&before, &now) {
             // Closed: confirmed, removed or left. Its tile takes the focus back.
-            (Some(was), None) => {
+            (Some((tile, was)), None) => {
                 self.forget_task(was);
-                self.focus_back = Some(Back::Tile);
+                self.focus_back = Some(Back::Tile(*tile));
             }
             // Asked for again with something typed: the task is kept as it was, what was typed with it.
-            (Some(was), Some(prefix))
-                if opened && was == prefix && self.model.property_task().is_some_and(PropertyTask::changed) => {}
-            // Opened, or another property chosen: the fields show the draft, not what was typed before.
-            (was, Some(prefix)) if was.as_ref() != Some(prefix) || opened => {
-                if let Some(was) = was {
+            (Some((_, was)), Some((_, prefix))) if opened && was == prefix && self.task_changed() => {}
+            // Opened, or another item chosen: the fields show the draft, not what was typed before.
+            (was, Some((_, prefix))) if was.as_ref().map(|(_, w)| w) != Some(prefix) || opened => {
+                if let Some((_, was)) = was {
                     self.forget_task(was);
                 }
                 self.forget_task(prefix);
@@ -216,6 +265,15 @@ impl HomeDebtsScreen {
             _ => {}
         }
         if !confirmed {
+            return;
+        }
+        if let Some(task) = self.model.debt_task() {
+            let prefix = debt_prefix(task);
+            if let Some((field, why)) = &task.problem
+                && let Some(key) = debt_alert_key(&prefix, *field)
+            {
+                self.buffers.alert(&key, why.clone());
+            }
             return;
         }
         let Some(task) = self.model.property_task() else { return };

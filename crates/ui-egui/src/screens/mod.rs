@@ -14,6 +14,8 @@ pub mod compare;
 pub mod contributions_task;
 pub mod contributions_task_view;
 pub mod data;
+pub mod debt_task;
+pub mod debt_task_view;
 pub mod entitlements;
 pub mod entitlements_view;
 pub mod events;

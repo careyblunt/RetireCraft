@@ -3,7 +3,8 @@
 //! and MCP use (`add_property`, `update_property`; AGENTS.md rule 14, #477). Removing the property chosen uses the
 //! screen's own `remove_property` preview. Plain Rust: no egui. The view is in [`super::home_debts_tasks_view`].
 //!
-//! #478 (a debt) and #479 (a value or a balance) add their tasks here, beside this one.
+//! The "Add or change a debt" task is in [`super::debt_task`] (#478); #479 (a value or a balance) adds its task beside
+//! these.
 
 use super::common::{commit, new_id, owners_of};
 use super::data::{Growth, PropertyItem, PropertyUse, PutProperty, ValueObservation, args, empty_object};
@@ -68,6 +69,8 @@ pub struct PropertyTask {
     start: PropertyTaskDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(PropertyField, String)>,
+    /// Why opening another task found this one open with something typed and kept it, said at the top of the task.
+    pub kept: Option<String>,
     /// The property chosen as it was stored when it was chosen: once the household holds another, it was changed or
     /// removed elsewhere, as by Undo, and the task closes rather than undo that change on confirm.
     stored: Option<PropertyItem>,
@@ -261,11 +264,17 @@ impl HomeDebtsModel {
     }
 
     /// Opens the task on a new property. A task with something typed is kept when it is asked for again: what was typed
-    /// is not dropped.
+    /// is not dropped. One task is open at a time: the debt task with something typed is kept, and says why the property
+    /// task did not open; with nothing typed it gives way (#478).
     pub(super) fn open_property_task(&mut self) {
         if self.property_task.as_ref().is_some_and(PropertyTask::changed) {
             return;
         }
+        if self.debt_task.as_ref().is_some_and(super::debt_task::DebtTask::changed) {
+            self.keep_debt_task();
+            return;
+        }
+        self.debt_task = None;
         let Some(draft) = self.new_property_draft() else { return };
         self.task_serial += 1;
         self.property_task = Some(PropertyTask {
@@ -273,6 +282,7 @@ impl HomeDebtsModel {
             draft: draft.clone(),
             start: draft,
             problem: None,
+            kept: None,
             stored: None,
             rate_held: false,
             place: self.shell_at.clone(),
@@ -296,6 +306,7 @@ impl HomeDebtsModel {
             draft: draft.clone(),
             start: draft,
             problem: None,
+            kept: None,
             stored,
             rate_held: false,
             place: task.place.clone(),
@@ -311,6 +322,15 @@ impl HomeDebtsModel {
             task.problem = None;
         }
         task.draft = draft;
+    }
+
+    /// The property task with something typed is kept over a request for another task, and says `why`, in the live
+    /// region and at the top of the task.
+    pub(super) fn keep_property_task(&mut self, why: &str) {
+        self.said.push(why.to_owned());
+        if let Some(task) = self.property_task.as_mut() {
+            task.kept = Some(why.to_owned());
+        }
     }
 
     /// Whether a switch of the growth to a fixed rate is held in the task, waiting for its rate.

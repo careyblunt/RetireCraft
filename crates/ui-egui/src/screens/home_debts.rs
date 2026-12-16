@@ -7,7 +7,8 @@
 //!
 //! The screen is becoming a hub (docs/ui-style-guide.md, #471): a property is added or changed in the "Add or change a
 //! property" task, whose draft and confirm are in [`super::home_debts_tasks`] and change nothing until it is confirmed,
-//! through the commands the CLI and MCP use (#477). The inline lists, forms and details stay until #481 removes them.
+//! through the commands the CLI and MCP use (#477); a debt in the "Add or change a debt" task, in [`super::debt_task`]
+//! (#478). The inline lists, forms and details stay until #481 removes them.
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, new_id, owners_of, read_household, scenario_names,
@@ -18,6 +19,7 @@ use super::data::{
     PropertyUse, PutDebt, PutProperty, RateStep, RecordDebt, RecordValue, RemovalPreview, Remove, Repayment,
     ValueObservation, args, empty_object,
 };
+use super::debt_task::{DebtTask, DebtTaskDraft};
 use super::fields::pack_defaults;
 use super::home_debts_tasks::{PropertyTask, PropertyTaskDraft};
 use super::task::TaskPlace;
@@ -188,6 +190,20 @@ pub enum HomeDebtsIntent {
     ClosePropertyTask,
     /// Whether the task's growth is switched to a fixed yearly rate whose rate is not yet typed.
     HoldPropertyRate(bool),
+    /// Open the "Add or change a debt" task, on a new one.
+    OpenDebtTask,
+    /// Choose in the debt task the debt to change, by its id, or `None` for a new one: its fields show its values.
+    ChooseDebt(Option<String>),
+    /// The debt task's draft changed.
+    EditDebtTask(DebtTaskDraft),
+    /// Add a later rate to the debt task's draft, with no month or rate.
+    AddDebtStep,
+    /// Take the later rate of the debt task's draft with this key off it.
+    RemoveDebtStep(u64),
+    /// Confirm the debt task: add the new debt, or save the changes to the one chosen.
+    ConfirmDebtTask,
+    /// Close the debt task, dropping its draft.
+    CloseDebtTask,
 }
 
 /// One calendar year of a debt's schedule.
@@ -246,6 +262,8 @@ pub struct HomeDebtsModel {
     pub(super) shell_at: TaskPlace,
     /// The "Add or change a property" task, while it is open.
     pub(super) property_task: Option<PropertyTask>,
+    /// The "Add or change a debt" task, while it is open.
+    pub(super) debt_task: Option<DebtTask>,
     /// How many times a task's draft has started afresh.
     pub(super) task_serial: u64,
 }
@@ -264,6 +282,12 @@ impl HomeDebtsModel {
         if let Some(said) = self.property_task.as_ref().and_then(|task| task.closes(&here)) {
             self.said.push(said.to_owned());
             self.property_task = None;
+            self.removal = None;
+            self.step_removal = None;
+        }
+        if let Some(said) = self.debt_task.as_ref().and_then(|task| task.closes(&here)) {
+            self.said.push(said.to_owned());
+            self.debt_task = None;
             self.removal = None;
             self.step_removal = None;
         }
@@ -335,6 +359,15 @@ impl HomeDebtsModel {
                 if let Some(said) = self.property_task.as_ref().and_then(|t| t.changed_elsewhere(now.as_ref())) {
                     self.said.push(said.to_owned());
                     self.property_task = None;
+                    self.removal = None;
+                }
+                // So does the debt task, once the debt chosen in it is held otherwise in what the task changes: a
+                // balance recorded elsewhere leaves it open (#478).
+                let chosen = self.debt_task.as_ref().and_then(|t| t.which.clone());
+                let now = chosen.and_then(|id| self.debts().iter().find(|d| d.id == id).cloned());
+                if let Some(said) = self.debt_task.as_ref().and_then(|t| t.changed_elsewhere(now.as_ref())) {
+                    self.said.push(said.to_owned());
+                    self.debt_task = None;
                     self.removal = None;
                 }
             }
@@ -648,6 +681,16 @@ impl HomeDebtsModel {
                 self.property_task = None;
                 self.problem = None;
             }
+            HomeDebtsIntent::OpenDebtTask => self.open_debt_task(),
+            HomeDebtsIntent::ChooseDebt(which) => self.choose_debt(which),
+            HomeDebtsIntent::EditDebtTask(draft) => self.edit_debt_task(draft),
+            HomeDebtsIntent::AddDebtStep => self.add_debt_step(),
+            HomeDebtsIntent::RemoveDebtStep(key) => self.remove_debt_step(key),
+            HomeDebtsIntent::ConfirmDebtTask => self.confirm_debt_task(shell),
+            HomeDebtsIntent::CloseDebtTask => {
+                self.debt_task = None;
+                self.problem = None;
+            }
         }
     }
 
@@ -821,8 +864,8 @@ impl HomeDebtsModel {
                 (REMOVE_PROPERTY, id, found.then(|| self.property_item_name(id)))
             }
             Item::Debt(id) => {
-                let name = reading.household.liabilities.iter().find(|d| &d.id == id).map(|d| d.name.clone());
-                (REMOVE_LIABILITY, id, name)
+                let found = reading.household.liabilities.iter().any(|d| &d.id == id);
+                (REMOVE_LIABILITY, id, found.then(|| self.debt_item_name(id)))
             }
         };
         let name = name.unwrap_or_else(|| id.clone());
@@ -864,6 +907,12 @@ impl HomeDebtsModel {
                 && self.property_task.as_ref().and_then(|t| t.which.as_deref()) == Some(removal.id.as_str())
             {
                 self.property_task = None;
+            }
+            // So does a debt removed from its task.
+            if removal.op == REMOVE_LIABILITY
+                && self.debt_task.as_ref().and_then(|t| t.which.as_deref()) == Some(removal.id.as_str())
+            {
+                self.debt_task = None;
             }
         }
     }
