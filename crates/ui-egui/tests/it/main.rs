@@ -10,6 +10,7 @@ mod create;
 mod debt_task;
 mod empty;
 mod events;
+mod expense_task;
 mod figures;
 mod home_debts;
 mod household;

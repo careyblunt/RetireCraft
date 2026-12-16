@@ -1,7 +1,9 @@
 //! The Spending screen's view model (docs/07 §11.2 "Spending", §7.9, §11.7 C1): the current scenario's expenses,
 //! grouped as essential or discretionary, and its spending rule. Plain Rust: no egui. The view turns what the user does
 //! into a [`SpendingIntent`], and [`SpendingModel::apply`] carries it out through the shell's one command path (C4,
-//! C5). The run that shows the rule's cuts and the sustainable spending is the shell's ([`super::spending_run`]).
+//! C5). The run that shows the rule's cuts and the sustainable spending is the shell's ([`super::spending_run`]). An
+//! expense is added, changed or removed in the "Add or change an expense" task ([`super::expense_task`], #501): the
+//! screen keeps no selection of its own.
 //!
 //! **The rule's editor.** A guardrail needs its trigger, release and cut, and a stepped restore its step. A change that
 //! leaves one of them without a value, such as turning the rule on or switching what it measures (whose values mean
@@ -9,38 +11,19 @@
 //! value is made up (rule 15). The rule is one the user sets; the screen never suggests one (R17, §7.9).
 
 use super::common::{Names, boundary_words, scenario_names, warning_text};
-use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, new_id, people_names, read_household, stamp};
+use super::common::{Outcome, PendingRemoval, Reading, Stamp, commit, people_names, read_household, stamp};
 use super::data::{
-    Boundary, Growth, GuardrailMeasureItem, IncomeCharacter, PersonRow, PutStream, RemovalPreview, RemoveStream,
-    RestoreItem, ScenarioItem, SetSpendingRule, SpendingClass, SpendingRuleItem, StreamDirection, StreamItem,
-    StreamKind, args,
+    Boundary, GuardrailMeasureItem, PersonRow, RemovalPreview, RemoveStream, RestoreItem, ScenarioItem,
+    SetSpendingRule, SpendingClass, SpendingRuleItem, StreamDirection, StreamItem, args,
 };
+use super::expense_task::{ExpenseDraft, ExpenseTask};
+use super::task::TaskPlace;
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::read;
-use retirecraft_ops::scenarios::{ADD_STREAM, REMOVE_STREAM, SET_SPENDING_RULE, UPDATE_STREAM};
-use serde_json::Map;
+use retirecraft_ops::scenarios::{REMOVE_STREAM, SET_SPENDING_RULE};
 use std::collections::BTreeMap;
-
-/// A new expense, as its form holds it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExpenseDraft {
-    /// Its name.
-    pub name: String,
-    /// The person it belongs to, or `None` for the household.
-    pub owner: Option<String>,
-    /// The yearly amount, in plan-start money.
-    pub amount: Option<f64>,
-    /// When it starts.
-    pub start: Boundary,
-    /// When it ends.
-    pub end: Boundary,
-    /// How it grows.
-    pub growth: Growth,
-    /// Whether a guardrail may cut it.
-    pub class: SpendingClass,
-}
 
 /// Whether the scenario has a spending rule, as the editor's first choice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,18 +217,16 @@ pub fn release_label(measure: MeasureKind) -> &'static str {
 /// Something the user asked of the Spending screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SpendingIntent {
-    /// Show an expense, by its id.
-    Select(String),
-    /// Open the form for a new expense.
-    OpenAdd,
-    /// Close the open form, dropping its draft.
-    CloseAdd,
-    /// The open form's draft changed.
-    EditNew(ExpenseDraft),
-    /// Add the expense the open form describes.
-    Add,
-    /// A setting of the expense shown was committed: the whole stream as it is to be.
-    UpdateStream(StreamItem),
+    /// Open the "Add or change an expense" task, on a new one.
+    OpenExpenseTask,
+    /// Choose in the task the expense to change, by id, or `None` for a new one: its fields show its values.
+    ChooseExpense(Option<String>),
+    /// The task's draft changed.
+    EditExpense(ExpenseDraft),
+    /// Confirm the task: add the new expense, or save the changes to the one chosen.
+    ConfirmExpense,
+    /// Close the task, dropping its draft.
+    CloseExpenseTask,
     /// Ask to remove an expense: its preview first.
     AskRemove(String),
     /// Remove it, as the preview said.
@@ -260,16 +241,18 @@ pub enum SpendingIntent {
 #[derive(Default)]
 pub struct SpendingModel {
     stamp: Option<Stamp>,
-    reading: Option<Reading>,
+    /// Where the shell was when it was last read: what a task opened now belongs to.
+    pub(super) place: TaskPlace,
+    pub(super) reading: Option<Reading>,
     error: Option<String>,
-    selected: Option<String>,
-    new: Option<ExpenseDraft>,
+    /// The "Add or change an expense" task, while it is open ([`super::expense_task`]).
+    pub(super) task: Option<ExpenseTask>,
     removal: Option<PendingRemoval>,
     /// The rule's editor, while a change waits for a value.
     rule: Option<RuleDraft>,
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
     warnings: Vec<Said>,
-    said: Vec<String>,
+    pub(super) said: Vec<String>,
     revision: u64,
     /// How many removal questions have been asked.
     asked: u64,
@@ -279,24 +262,38 @@ impl SpendingModel {
     /// Reads the household again when the shell has changed since it was last read.
     pub fn refresh(&mut self, shell: &ShellModel) {
         let now = stamp(shell);
-        if now.is_none() || now == self.stamp {
+        let here = TaskPlace::of(shell);
+        if now.is_none() || (now == self.stamp && here == self.place) {
             return;
         }
         // A question asked, or a rule held, of another scenario is not this one's.
         let scenario_of = |stamp: &Option<Stamp>| stamp.as_ref().and_then(|(_, _, s)| s.clone());
         if scenario_of(&now) != scenario_of(&self.stamp) {
             self.removal = None;
-            self.selected = None;
+        }
+        // The task belongs to the household, the plan and the what-if mode it was opened in: once any is another, it
+        // closes, and what was typed for it is not saved into the other (docs/ui-style-guide.md §4).
+        if let Some(said) = self.task.as_ref().and_then(|task| task.closes(&here)) {
+            self.said.push(said.to_owned());
+            self.task = None;
+            self.removal = None;
         }
         self.stamp = now;
+        self.place = here;
         self.revision += 1;
         // The editor shows the rule in force again.
         self.rule = None;
         match read_household(shell) {
             Ok(reading) => {
                 self.reading = Some(reading);
-                if !self.selected.as_ref().is_some_and(|id| self.expenses().iter().any(|s| &s.id == id)) {
-                    self.selected = self.expenses().first().map(|s| s.id.clone());
+                // The expense chosen in the task, changed or removed elsewhere, as by Undo: the task closes rather than
+                // undo that change. A change to another expense leaves it open.
+                let chosen = self.task.as_ref().and_then(|t| t.which.clone());
+                let now = chosen.and_then(|id| self.expenses().into_iter().find(|s| s.id == id).cloned());
+                if let Some(said) = self.task.as_ref().and_then(|task| task.changed_elsewhere(now.as_ref())) {
+                    self.said.push(said.to_owned());
+                    self.task = None;
+                    self.removal = None;
                 }
                 self.error = None;
             }
@@ -381,22 +378,6 @@ impl SpendingModel {
         self.rule.is_some()
     }
 
-    /// The expense shown.
-    pub fn selected(&self) -> Option<&StreamItem> {
-        let id = self.selected.as_ref()?;
-        self.expenses().into_iter().find(|s| &s.id == id)
-    }
-
-    /// The id of the expense shown.
-    pub fn selected_id(&self) -> Option<&str> {
-        self.selected.as_deref()
-    }
-
-    /// The form open for a new expense.
-    pub fn new_item(&self) -> Option<&ExpenseDraft> {
-        self.new.as_ref()
-    }
-
     /// The removal waiting for its confirmation.
     pub fn removal(&self) -> Option<&PendingRemoval> {
         self.removal.as_ref()
@@ -426,40 +407,13 @@ impl SpendingModel {
     pub fn apply(&mut self, shell: &mut ShellModel, intent: SpendingIntent) {
         self.refresh(shell);
         match intent {
-            SpendingIntent::Select(id) => {
-                if self.selected.as_ref() != Some(&id) {
-                    self.selected = Some(id);
-                    self.problem = None;
-                    // The fields show the new expense's values, not what was typed for the last one.
-                    self.revision += 1;
-                }
-            }
-            SpendingIntent::OpenAdd => {
-                self.new = Some(ExpenseDraft {
-                    name: String::new(),
-                    owner: None,
-                    amount: None,
-                    start: Boundary::PlanStart,
-                    end: Boundary::PlanEnd,
-                    growth: Growth::Inflation { floor: None, cap: None },
-                    class: SpendingClass::Discretionary,
-                });
+            SpendingIntent::OpenExpenseTask => self.open_expense_task(),
+            SpendingIntent::ChooseExpense(which) => self.choose_expense(which),
+            SpendingIntent::EditExpense(draft) => self.edit_expense(draft),
+            SpendingIntent::ConfirmExpense => self.confirm_expense(shell),
+            SpendingIntent::CloseExpenseTask => {
+                self.task = None;
                 self.problem = None;
-            }
-            SpendingIntent::CloseAdd => {
-                self.new = None;
-                self.problem = None;
-            }
-            SpendingIntent::EditNew(draft) => self.new = Some(draft),
-            SpendingIntent::Add => self.add(shell),
-            SpendingIntent::UpdateStream(stream) => {
-                if !self.expenses().contains(&&stream) {
-                    let done = trf("Changed the expense {name}.", &[("name", &stream.name)]);
-                    let (household, scenario) = (self.household(), self.scenario_id());
-                    let request = args(&PutStream { household: &household, scenario: &scenario, stream: &stream });
-                    let outcome = commit(shell, self.reading.as_ref(), UPDATE_STREAM, request, &done);
-                    self.took(outcome);
-                }
             }
             SpendingIntent::AskRemove(id) => self.ask_remove(&id),
             SpendingIntent::ConfirmRemove => self.confirm_remove(shell),
@@ -570,7 +524,7 @@ impl SpendingModel {
 
     /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
     /// fields show the values in force.
-    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+    pub(super) fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
                 self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
@@ -594,52 +548,6 @@ impl SpendingModel {
     fn refuse(&mut self, why: String) {
         self.said.push(why.clone());
         self.problem = Some(why);
-    }
-
-    fn add(&mut self, shell: &mut ShellModel) {
-        let Some(draft) = self.new.clone() else { return };
-        if draft.name.trim().is_empty() {
-            self.refuse(tr("Give the expense a name.").to_owned());
-            return;
-        }
-        // The yearly amount needs a value: none is made up (rule 15).
-        let Some(amount) = draft.amount else {
-            self.refuse(tr("Type the yearly amount.").to_owned());
-            return;
-        };
-        let Some(scenario) = self.scenario() else {
-            self.refuse(tr("The household has no scenario to add the expense to.").to_owned());
-            return;
-        };
-        let taken: Vec<&str> = scenario.streams.iter().map(|s| s.id.as_str()).collect();
-        let id = new_id(&draft.name, &taken);
-        let stream = StreamItem {
-            id: id.clone(),
-            name: draft.name.trim().to_owned(),
-            owner: draft.owner,
-            direction: StreamDirection::Expense,
-            annual_amount: amount,
-            start: draft.start,
-            end: draft.end,
-            growth: draft.growth,
-            survivor_percentage: None,
-            kind: StreamKind::General,
-            // Not read for spending; the core's own default.
-            character: IncomeCharacter::Earnings.code(),
-            class: draft.class,
-            rest: Map::new(),
-        };
-        let (household, scenario) = (self.household(), self.scenario_id());
-        let done = trf(
-            "Added the expense {name} to {scenario}.",
-            &[("name", &stream.name), ("scenario", &self.scenario_name())],
-        );
-        let request = args(&PutStream { household: &household, scenario: &scenario, stream: &stream });
-        let outcome = commit(shell, self.reading.as_ref(), ADD_STREAM, request, &done);
-        if self.took(outcome) {
-            self.new = None;
-            self.selected = Some(id);
-        }
     }
 
     /// Previews the removal of expense `id` in the session the screen reads (the copy, in the what-if mode), so nothing
@@ -677,8 +585,9 @@ impl SpendingModel {
         let done = trf("Removed {name}.", &[("name", &removal.name)]);
         let request = RemoveStream { household: &household, scenario: &scenario, id: &removal.id, confirm: true };
         let outcome = commit(shell, self.reading.as_ref(), REMOVE_STREAM, args(&request), &done);
-        if self.took(outcome) {
-            self.selected = None;
+        // The expense removed from its task closes the task: there is nothing left to change.
+        if self.took(outcome) && self.task.as_ref().and_then(|t| t.which.as_deref()) == Some(removal.id.as_str()) {
+            self.task = None;
         }
     }
 }
