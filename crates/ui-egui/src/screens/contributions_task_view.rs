@@ -74,27 +74,27 @@ pub(super) struct Page {
 
 /// The key prefix of the task's fields: a draft's own, which moves on when another account is chosen.
 fn task_prefix(task: &ContributionsTask) -> String {
-    format!("c{}", task.serial())
+    format!("%{}", task.serial())
 }
 
 /// The key prefix of a recurring contribution's fields.
 fn recurring_prefix(prefix: &str, key: u64) -> String {
-    format!("{prefix}/r{key}")
+    format!("{prefix}/*{key}")
 }
 
 /// The key prefix of a one-time contribution's fields.
 fn one_time_prefix(prefix: &str, key: u64) -> String {
-    format!("{prefix}/o{key}")
+    format!("{prefix}/!{key}")
 }
 
 /// The key prefix of a matching tier's fields.
 fn tier_prefix(prefix: &str, key: u64) -> String {
-    format!("{prefix}/t{key}")
+    format!("{prefix}/^{key}")
 }
 
 /// The key prefix of the employer's share.
 fn employer_prefix(prefix: &str) -> String {
-    format!("{prefix}/e")
+    format!("{prefix}/&")
 }
 
 /// The key of the field a date's value is typed in, under the date field `key`: its age when an age is held, else its
