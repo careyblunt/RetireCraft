@@ -48,7 +48,7 @@ pub enum Form {
     Property,
     /// Home and debts: the "Add or change a property" task, with the first of the household's properties chosen (#477).
     PropertyChange,
-    /// Home and debts: a new debt.
+    /// Home and debts: the "Add or change a debt" task, on a new debt (#478).
     Debt,
     /// Home and debts: the "Record a value or balance" task, with the first of the household's properties chosen, or
     /// its first debt when it has no property (#479).
@@ -162,7 +162,7 @@ impl Form {
             Form::Balance => tr("Record a balance"),
             Form::Contributions => tr("Add or change contributions"),
             Form::Property | Form::PropertyChange => tr("Add or change a property"),
-            Form::Debt => tr("Add a debt"),
+            Form::Debt => tr("Add or change a debt"),
             Form::Value => tr("Record a value or balance"),
             // The open household's own action, named with it: [`Form::label`] gives it.
             Form::Person | Form::HouseholdChange => tr("Change the household"),

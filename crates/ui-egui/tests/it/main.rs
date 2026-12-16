@@ -7,6 +7,7 @@ mod cash_flow;
 mod choices;
 mod contributions_task;
 mod create;
+mod debt_task;
 mod empty;
 mod events;
 mod figures;

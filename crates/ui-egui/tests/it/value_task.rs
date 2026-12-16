@@ -403,10 +403,11 @@ fn with_no_property_or_debt_the_tile_needs_one_first_and_its_task_links_to_addin
     press(&mut window, "Cancel")?;
 
     open_task(&mut window);
-    press(&mut window, "Add a debt")?;
+    press(&mut window, "Add or change a debt")?;
     assert!(!task_open(&window), "the debt link leaves the task too");
-    assert!(window.by_label("New debt").is_some(), "for the hub's new debt form: {:?}", shown(&window));
-    assert!(focused_name(&window).starts_with("Name"), "its first field focused: {}", focused_name(&window));
+    let heading = "Home and debts: add or change a debt";
+    assert_eq!(focused_name(&window), heading, "for the debt task (#478), its heading focused");
+    assert!(window.by_label("New debt").is_some(), "on a new debt: {:?}", shown(&window));
     assert!(!shell.borrow().model.unsaved(), "nothing was changed");
     Ok(())
 }

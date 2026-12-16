@@ -133,12 +133,12 @@ pub(super) fn page(
                 asked.push(ValueIntent::Close.into());
                 asked.push(HomeDebtsIntent::OpenPropertyTask);
             }
-            let debt = flat::icon_button(tr("Add a debt"), flat::OPEN)
-                .description(tr("Goes back to Home and debts, with its form for a new debt open."))
+            let debt = flat::icon_button(tr("Add or change a debt"), flat::OPEN)
+                .description(tr("Opens the task that adds a debt."))
                 .show(ui);
             if debt.clicks > 0 {
                 asked.push(ValueIntent::Close.into());
-                asked.push(HomeDebtsIntent::OpenAddDebt);
+                asked.push(HomeDebtsIntent::OpenDebtTask);
             }
             return;
         }
