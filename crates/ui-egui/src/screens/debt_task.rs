@@ -110,6 +110,9 @@ pub struct DebtTask {
     serial: u64,
     /// The key the next later rate added is given.
     next_key: u64,
+    /// The owners were preset by the task, to every person in equal shares, as a new mortgage's are: a kind other than a
+    /// mortgage clears them again, while owners the user picked are kept whatever the kind (lead, #495).
+    owners_preset: bool,
 }
 
 impl DebtTask {
@@ -207,6 +210,9 @@ fn draft_problem(draft: &DebtTaskDraft, new: bool, since: Since, people: &[Strin
     }
     if draft.kind.is_none() {
         return said(DebtField::Kind, tr("Choose what kind of debt it is."));
+    }
+    if draft.owners.is_empty() {
+        return said(DebtField::Owners, tr("Choose who owes the debt."));
     }
     if !owners_hold(&draft.owners, people) {
         return said(
@@ -352,14 +358,15 @@ impl HomeDebtsModel {
         self.debts().iter().find(|d| d.id == id)
     }
 
-    /// Where a new debt starts in the task: no name, kind, balance, rate or repayment, none being made up; owed by every
-    /// person in equal shares, as the inline form's is; its balance's month the household's.
+    /// Where a new debt starts in the task: no name, kind, balance, rate or repayment, none being made up; owed by the
+    /// household's one person, or with two by no one yet, since a debt other than a mortgage is normally one person's
+    /// (lead, #495); its balance's month the household's.
     fn new_debt_draft(&self) -> Option<DebtTaskDraft> {
         let reading = self.reading.as_ref()?;
         Some(DebtTaskDraft {
             name: String::new(),
             kind: None,
-            owners: owners_of(self.only_person().as_deref(), &reading.household),
+            owners: self.only_person().map(|one| vec![(one, 1.0)]).unwrap_or_default(),
             balance: None,
             as_of: self.as_of(),
             rate: None,
@@ -439,6 +446,7 @@ impl HomeDebtsModel {
             place,
             serial: self.task_serial,
             next_key,
+            owners_preset: false,
         })
     }
 
@@ -489,10 +497,27 @@ impl HomeDebtsModel {
     }
 
     /// The task's draft changed. The user is answering, so what was said about the draft before no longer stands.
-    pub(super) fn edit_debt_task(&mut self, draft: DebtTaskDraft) {
+    pub(super) fn edit_debt_task(&mut self, mut draft: DebtTaskDraft) {
+        let everyone = self.reading.as_ref().map(|r| owners_of(None, &r.household)).unwrap_or_default();
         let Some(task) = self.debt_task.as_mut() else { return };
         if task.draft != draft {
             task.problem = None;
+        }
+        let owners_typed = draft.owners != task.draft.owners;
+        if owners_typed {
+            // The user picked the owners: they are kept whatever the kind.
+            task.owners_preset = false;
+        } else if task.which.is_none() && draft.kind != task.draft.kind {
+            // A new mortgage is owed by every person in equal shares, unless the owners were picked; a new debt of
+            // another kind is one person's, so a preset made for a mortgage is cleared (lead, #495).
+            let mortgage = draft.kind == Some(DebtKind::Mortgage);
+            if mortgage && draft.owners.is_empty() && everyone.len() > 1 {
+                draft.owners = everyone;
+                task.owners_preset = true;
+            } else if !mortgage && task.owners_preset {
+                draft.owners = Vec::new();
+                task.owners_preset = false;
+            }
         }
         task.draft = draft;
     }

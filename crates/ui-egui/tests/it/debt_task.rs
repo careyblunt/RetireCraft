@@ -1,7 +1,9 @@
 //! The Home and debts hub's "Add or change a debt" task (docs/ui-style-guide.md §4, #478): its tile, its task screen, its
 //! schedule, and what a keyboard and a screen reader reach in it (C9, rule 21).
 
-use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, said_after, tab_to, uk_shell, window};
+use crate::accounts::{
+    Got, UK, add_form_takes_the_focus, focused_name, said_after, sample_shell, tab_to, uk_shell, window,
+};
 use crate::income::{control_names, shared_names};
 use crate::outline::{headings_in_order, skipped_levels};
 use crate::uk::measured_window;
@@ -124,6 +126,7 @@ fn the_tile_opens_its_task_in_the_hub_s_place_and_cancel_gives_the_focus_back_to
         assert!(names.iter().any(|n| n.starts_with(label)), "{label} is asked in the task: {names:?}");
     }
     assert!(names.iter().any(|n| n.starts_with("Secured on")), "{names:?}");
+    assert_eq!(field_value(&window, "Owners"), "No one chosen", "a couple's new debt has no owner until one is picked");
     assert_eq!(shared_names(names), Vec::<String>::new(), "no name twice");
     let reached = tab_to(&mut window, "Cancel");
     assert!(focused_name(&window).starts_with("Cancel"), "Tab reaches Cancel: {reached:?}");
@@ -171,6 +174,7 @@ fn a_new_debt_starts_with_nothing_made_up_and_each_required_answer_is_refused_be
         (None, None, None, None, None, None),
         "none is made up"
     );
+    assert!(start.owners.is_empty(), "nor who owes it, in a household of two: {:?}", start.owners);
     let mut next = start.clone();
     let answer = |model: &mut HomeDebtsModel, shell: &mut ShellModel, next: &DebtTaskDraft| {
         model.apply(shell, HomeDebtsIntent::EditDebtTask(next.clone()));
@@ -181,6 +185,9 @@ fn a_new_debt_starts_with_nothing_made_up_and_each_required_answer_is_refused_be
     next.name = LOAN.to_owned();
     assert_eq!(answer(&mut model, &mut shell, &next), Some(DebtField::Kind));
     next.kind = Some(DebtKind::Loan);
+    assert_eq!(answer(&mut model, &mut shell, &next), Some(DebtField::Owners));
+    assert!(model.take_said().iter().any(|s| s == "Choose who owes the debt."), "said as a choice to make");
+    next.owners = vec![("ellis".to_owned(), 1.0)];
     assert_eq!(answer(&mut model, &mut shell, &next), Some(DebtField::Balance));
     next.balance = Some(9000.0);
     assert_eq!(answer(&mut model, &mut shell, &next), Some(DebtField::Rate));
@@ -202,8 +209,8 @@ fn a_new_debt_is_added_with_its_balance_its_rate_from_that_month_and_its_terms()
     model.apply(&mut shell, HomeDebtsIntent::OpenDebtTask);
     let mut next = draft(&model)?;
     let month = Month { year: 2025, month: 10 };
-    next.name = LOAN.to_owned();
-    next.kind = Some(DebtKind::Loan);
+    next.name = "Mortgage".to_owned();
+    next.kind = Some(DebtKind::Mortgage);
     next.balance = Some(9000.0);
     next.as_of = month;
     next.rate = Some(0.06);
@@ -214,14 +221,14 @@ fn a_new_debt_is_added_with_its_balance_its_rate_from_that_month_and_its_terms()
     model.take_said();
     model.apply(&mut shell, HomeDebtsIntent::ConfirmDebtTask);
     assert!(model.debt_task().is_none(), "the confirm closes the task: {:?}", model.problem());
-    assert!(model.take_said().iter().any(|s| s.contains(LOAN)), "and says what was added");
+    assert!(model.take_said().iter().any(|s| s.contains("Mortgage")), "and says what was added");
     let after = model_of(&mut shell);
-    let added = after.debts().iter().find(|d| d.name == LOAN).ok_or("the debt typed")?;
+    let added = after.debts().iter().find(|d| d.name == "Mortgage").ok_or("the debt typed")?;
     assert_eq!(added.latest().map(|o| (o.as_of, o.balance)), Some((month, 9000.0)), "with its balance");
     assert_eq!(added.rate, vec![RateStep { from: month, annual_rate: 0.06 }], "its rate from the balance's month");
     assert_eq!(added.repayment, Repayment::Term { ends: Month { year: 2030, month: 10 } });
-    assert_eq!((added.kind, added.secured_on.as_deref()), (DebtKind::Loan, Some("home")));
-    assert!(added.owners.len() > 1, "owed by both, as a new debt starts: {:?}", added.owners);
+    assert_eq!((added.kind, added.secured_on.as_deref()), (DebtKind::Mortgage, Some("home")));
+    assert!(added.owners.len() > 1, "owed by both, as a new mortgage starts: {:?}", added.owners);
     assert!(after.debt_tile_status() != TileStatus::Nothing, "the tile follows it");
     Ok(())
 }
@@ -237,6 +244,7 @@ fn an_end_before_the_balance_s_month_is_refused_beside_it_and_nothing_is_added()
     next.kind = Some(DebtKind::Loan);
     next.balance = Some(9000.0);
     next.rate = Some(0.06);
+    next.owners = vec![("ellis".to_owned(), 1.0)];
     next.repayment = Some(RepaymentKind::InterestOnly);
     next.ends = Some(Month { year: next.as_of.year - 1, month: next.as_of.month });
     model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next));
@@ -537,6 +545,7 @@ fn two_debts_of_one_name_are_told_apart_wherever_the_task_names_them() -> Got<()
         let mut next = draft(&model)?;
         next.name = LOAN.to_owned();
         next.kind = Some(DebtKind::Other);
+        next.owners = vec![("morgan".to_owned(), 1.0)];
         next.balance = Some(500.0);
         next.rate = Some(0.0);
         next.repayment = Some(RepaymentKind::Payment);
@@ -594,5 +603,60 @@ fn one_task_is_open_at_a_time_and_one_with_something_typed_is_kept_saying_why_un
     assert!(kept.starts_with("Add or change a debt is still open"), "{kept}");
     model.apply(&mut shell, HomeDebtsIntent::ChooseDebt(None));
     assert!(model.debt_task().is_some_and(|t| t.kept.is_none()), "a new draft drops the note");
+    Ok(())
+}
+
+#[test]
+fn a_new_debt_s_owners_are_preset_only_for_a_mortgage_and_never_over_owners_the_user_picked() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, HomeDebtsIntent::OpenDebtTask);
+    let kind = |model: &mut HomeDebtsModel, shell: &mut ShellModel, kind: DebtKind| -> Got<Vec<(String, f64)>> {
+        let mut next = draft(model)?;
+        next.kind = Some(kind);
+        model.apply(shell, HomeDebtsIntent::EditDebtTask(next));
+        Ok(draft(model)?.owners)
+    };
+    let both = kind(&mut model, &mut shell, DebtKind::Mortgage)?;
+    assert_eq!(both.len(), 2, "a mortgage is owed by both, in equal shares: {both:?}");
+    assert!(both.iter().all(|(_, share)| (share - 0.5).abs() < 1e-9), "{both:?}");
+    assert!(kind(&mut model, &mut shell, DebtKind::Loan)?.is_empty(), "another kind clears the preset made");
+    // Shares picked over the preset are the user's, and kept.
+    assert_eq!(kind(&mut model, &mut shell, DebtKind::Mortgage)?.len(), 2);
+    let mut next = draft(&model)?;
+    next.owners = vec![("ellis".to_owned(), 0.6), ("morgan".to_owned(), 0.4)];
+    model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next.clone()));
+    assert_eq!(kind(&mut model, &mut shell, DebtKind::Loan)?, next.owners, "shares picked over the preset are kept");
+    let mut next = draft(&model)?;
+    next.owners = Vec::new();
+    model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next));
+    // Owners the user picked are kept whatever the kind.
+    let mut next = draft(&model)?;
+    next.owners = vec![("morgan".to_owned(), 1.0)];
+    model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next));
+    let picked = vec![("morgan".to_owned(), 1.0)];
+    assert_eq!(kind(&mut model, &mut shell, DebtKind::Mortgage)?, picked, "a mortgage keeps the owner picked");
+    assert_eq!(kind(&mut model, &mut shell, DebtKind::Other)?, picked, "and so does another kind");
+    // Both picked in shares, then a loan: the user's choice stands.
+    let mut next = draft(&model)?;
+    next.owners = vec![("ellis".to_owned(), 0.7), ("morgan".to_owned(), 0.3)];
+    model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next.clone()));
+    assert_eq!(kind(&mut model, &mut shell, DebtKind::Loan)?, next.owners, "shares picked are kept");
+    Ok(())
+}
+
+#[test]
+fn a_one_person_household_s_new_debt_is_owed_by_that_person_whatever_its_kind() -> Got<()> {
+    let (_dir, mut shell) = sample_shell("uk-scotland-single")?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, HomeDebtsIntent::OpenDebtTask);
+    let one = vec![("isla".to_owned(), 1.0)];
+    assert_eq!(draft(&model)?.owners, one, "the one person owes it");
+    for kind in [DebtKind::Mortgage, DebtKind::Loan] {
+        let mut next = draft(&model)?;
+        next.kind = Some(kind);
+        model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next));
+        assert_eq!(draft(&model)?.owners, one, "whatever the kind: {kind:?}");
+    }
     Ok(())
 }

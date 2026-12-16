@@ -383,8 +383,9 @@ fn cost_basis_field(
 }
 
 /// Who owns an item, labelled "Owners": one person in full, or with two people both, in shares, with the first
-/// person's share as a field and the rest the other's. With one person, nothing to choose. `alert`, when given, is said
-/// beside the choice: a problem a task's confirm found with the owners.
+/// person's share as a field and the rest the other's; or, with no owners yet, "No one chosen" until one is picked, as
+/// a new debt starts (#495). With one person, nothing to choose. `alert`, when given, is said beside the choice: a
+/// problem a task's confirm found with the owners.
 pub(super) fn owners_field(
     ui: &mut Ui,
     model: &HomeDebtsModel,
@@ -395,12 +396,17 @@ pub(super) fn owners_field(
 ) -> Owning {
     let people = model.reading().map(|r| r.household.people.clone()).unwrap_or_default();
     let [first, second, ..] = people.as_slice() else { return Owning::default() };
-    let entries = vec![
+    let mut entries = vec![
         Entry::new(Some(first.id.clone()), first.name.clone()),
         Entry::new(Some(second.id.clone()), second.name.clone()),
         Entry::new(None, tr("Both, in shares")),
     ];
+    // No owner yet: shown as such, an empty id no person has, until one is picked.
+    if owners.is_empty() {
+        entries.push(Entry::new(Some(String::new()), tr("No one chosen")));
+    }
     let shown = match owners {
+        [] => Some(String::new()),
         [(one, _)] => Some(one.clone()),
         _ => None,
     };
