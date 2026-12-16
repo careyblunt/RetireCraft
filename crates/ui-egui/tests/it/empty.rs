@@ -212,7 +212,17 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
             &["Nothing is recorded yet, so there is nothing to chart.", "Nothing yet", "Needs an account first"],
             &["Add or change an account"],
         ),
-        View::HomeAndDebts => (&["No property yet.", "No debts yet."], &["Add a property", "Add a debt"]),
+        // The hub says there is no net worth yet and nothing owed; the property and debt tiles that there is nothing
+        // yet, and the value tile what it needs first; each is added in its task (#481).
+        View::HomeAndDebts => (
+            &[
+                "No net worth yet",
+                "No debt is recorded, so nothing is owed.",
+                "Nothing yet",
+                "Needs a property or debt first",
+            ],
+            &["Add or change a property", "Add or change a debt", "Record a value or balance"],
+        ),
         // An income and an annuity purchase are added in their tasks: the income tile says there is none, and the
         // annuity tile what it needs first (#455, #456).
         View::Income => (

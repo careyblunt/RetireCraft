@@ -6,9 +6,10 @@ use crate::income::{control_names, shared_names};
 use craft::egui::{Key, Modifiers};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
-use retirecraft_ops::facts::ADD_LIABILITY;
+use retirecraft_ops::facts::{ADD_LIABILITY, UPDATE_LIABILITY};
 use retirecraft_ops::sample;
 use retirecraft_ui::format::month_text;
+use retirecraft_ui::screens::common::{commit, read_household};
 use retirecraft_ui::screens::data::PropertyItem;
 use retirecraft_ui::screens::home_debts::{HomeDebtsIntent, HomeDebtsModel, Item};
 use retirecraft_ui::screens::task::TileStatus;
@@ -308,14 +309,13 @@ fn the_item_removed_elsewhere_closes_the_task_and_other_changes_leave_it_open() 
     // Another view renames the debt, records a balance on it and a value on the home, as an undo or the automation
     // interface might.
     let mut elsewhere = model_of(&mut shell);
+    // The rename goes through `update_liability` on the shell's command path, as the hub's old inline details sent it
+    // (#481).
     let debt = elsewhere.debts().iter().find(|d| d.id == LOAN_ID).cloned().ok_or("the debt")?;
-    elsewhere.apply(
-        &mut shell,
-        HomeDebtsIntent::UpdateDebt(retirecraft_ui::screens::data::DebtItem {
-            name: "Renamed elsewhere".to_owned(),
-            ..debt
-        }),
-    );
+    let renamed = retirecraft_ui::screens::data::DebtItem { name: "Renamed elsewhere".to_owned(), ..debt };
+    let reading = read_household(&shell).map_err(|e| e.to_string())?;
+    let request = json!({ "household": UK, "liability": renamed });
+    commit(&mut shell, Some(&reading), UPDATE_LIABILITY, request, "Changed elsewhere.")?;
     let entry = ValueEntry { as_of: Some(month), amount: Some(77.0) };
     opened_on(&mut elsewhere, &mut shell, Item::Debt(LOAN_ID.to_owned()), entry.clone());
     elsewhere.apply(&mut shell, ValueIntent::Confirm.into());
@@ -496,12 +496,16 @@ fn a_link_to_the_property_task_keeps_a_value_task_with_something_typed_and_repla
 fn opening_and_closing_the_task_clear_the_hub_s_last_problem() -> Got<()> {
     let (_dir, mut shell) = uk_shell()?;
     let mut model = model_of(&mut shell);
-    // The hub's inline record form refuses with no amount: a problem the hub shows.
-    model.apply(&mut shell, HomeDebtsIntent::Record);
+    // The hub's removal preview refuses a debt that is not there: a problem the hub shows. The hub's inline record
+    // form, which this test refused before, is gone (#481).
+    let refuse = |model: &mut HomeDebtsModel, shell: &mut ShellModel| {
+        model.apply(shell, HomeDebtsIntent::AskRemove(Item::Debt("none such".to_owned())));
+    };
+    refuse(&mut model, &mut shell);
     assert!(model.problem().is_some(), "the hub has a problem to show");
     model.apply(&mut shell, ValueIntent::Open.into());
     assert!(model.problem().is_none(), "opening the task clears it");
-    model.apply(&mut shell, HomeDebtsIntent::Record);
+    refuse(&mut model, &mut shell);
     assert!(model.problem().is_some(), "another is said");
     model.apply(&mut shell, ValueIntent::Close.into());
     assert!(model.problem().is_none(), "closing the task clears it");
