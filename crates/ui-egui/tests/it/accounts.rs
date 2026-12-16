@@ -1524,8 +1524,9 @@ fn about_contributions_holds_the_limits_and_the_yearly_rise_and_a_line_outside_s
     Ok(())
 }
 
-/// With no plan the contributions tile stays, saying it needs a plan first, and its task says why and links to Plans,
-/// where a plan is made (rule 15, #480 review).
+/// With no plan the contributions tile stays, saying it needs a plan first, and its task says why, refuses its confirm
+/// for that reason, and links to Plans, where a plan is made (rule 15). The link gives Plans' heading the focus and
+/// says the view, and leaves no focus waiting on Accounts (rule 21, #497 review).
 #[test]
 fn with_no_plan_the_contributions_tile_says_it_needs_one_and_its_task_links_to_plans() -> Got<()> {
     set_lang(craft::i18n::Lang::EN);
@@ -1546,15 +1547,36 @@ fn with_no_plan_the_contributions_tile_says_it_needs_one_and_its_task_links_to_p
     add_form_takes_the_focus(&mut window, CONTRIBUTIONS_TILE, CONTRIBUTIONS_HEADING);
     let texts = shown_texts(&window);
     assert!(texts.iter().any(|t| t.starts_with("The household has no plan")), "the task says why: {texts:?}");
-    keyboard_press(&mut window, "Go to Plans");
+    // Its confirm is refused for the plan it lacks, not as though the plan held no contributions.
+    keyboard_press(&mut window, "Save the contributions");
+    let texts = shown_texts(&window);
+    let refused = "The household has no plan, so nothing was saved.";
+    assert!(texts.iter().any(|t| t.starts_with(refused)), "the confirm says why: {texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("This plan holds no contributions")), "and nothing else: {texts:?}");
+
+    // The link takes the focus away with it: Plans' heading takes it, and the view is said (rule 21).
+    let reached = tab_to(&mut window, "Go to Plans");
+    assert!(focused_name(&window).starts_with("Go to Plans"), "Tab reaches the link: {reached:?}");
+    let said = said_after(&mut window, 6, |w| {
+        w.key(Key::Enter, Modifiers::NONE);
+    });
     assert_eq!(shell.borrow().model.view(), View::Scenarios, "the link goes to Plans");
+    let title = View::Scenarios.title();
+    assert_eq!(focused_name(&window), title, "the screen's heading takes the focus");
+    assert!(said.iter().any(|s| s == title), "and its title is said: {said:?}");
     assert!(!shell.borrow().model.unsaved(), "nothing was changed");
+
+    // Coming back to Accounts later, no focus is waiting to jump to the contributions tile.
+    shell.borrow_mut().model.apply(Intent::Show(View::Accounts));
+    window.idle(6);
+    let focus = focused_name(&window);
+    assert!(!focus.starts_with(CONTRIBUTIONS_TILE), "nothing jumps to the tile: {focus}");
     Ok(())
 }
 
 /// The line outside "About contributions" is said for each way a contribution can change each year that the task keeps
-/// but does not show, each alone in the plan: an amount with a fixed rise, and a one-time amount that is flat or rises
-/// at a fixed rate. An amount that grows with prices alone, as the task sets a new one, says nothing (#480 review).
+/// but does not show, each alone in the plan: a share with a yearly step-up, an amount with a fixed rise, and a one-time
+/// amount that is flat or rises at a fixed rate. An amount that grows with prices alone, as the task sets a new one, says nothing (#480 review).
 #[test]
 fn the_line_outside_about_contributions_is_said_for_each_kept_yearly_change_and_not_for_prices() -> Got<()> {
     let applies = "A contribution here changes each year in a way this task keeps but does not show";
@@ -1570,7 +1592,12 @@ fn the_line_outside_about_contributions_is_said_for_each_kept_yearly_change_and_
             "contributions": [], "pack": {"access_method": "drawdown"}})
     };
     let prices = json!({"Inflation": {"floor": null, "cap": null}});
+    let share = json!({"contributions": [{"id": "saving", "name": "Saving",
+        "rule": {"PercentOfEarnings": {"percent": 0.05, "step_up": {"points_per_year": 0.01, "cap": 0.08}}},
+        "start": "PlanStart", "end": {"AtRetirement": "ellis"}}],
+        "one_time": [], "pack": {"access_method": "drawdown"}});
     let cases = [
+        ("a share with a yearly step-up", share, true),
         ("an amount with a fixed rise", recurring(json!({"Fixed": 0.02})), true),
         ("a one-time amount that is flat", one_time(json!("None")), true),
         ("a one-time amount with a fixed rise", one_time(json!({"Fixed": 0.03})), true),

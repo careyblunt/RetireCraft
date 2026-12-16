@@ -440,6 +440,12 @@ impl Shell {
         if open_panel {
             self.apply(Intent::SetPanel(true));
         }
+        // A screen's link changed the view: the new screen's heading takes the focus, and its title is said (rule 21).
+        if self.model.take_arrival() {
+            self.keep.focus_screen = true;
+            self.keep.say_view = true;
+            ctx.request_repaint();
+        }
         if std::mem::take(&mut self.keep.say_view) {
             announce(ctx, self.model.view().title(), Politeness::Polite);
         }

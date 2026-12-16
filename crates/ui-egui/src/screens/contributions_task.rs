@@ -643,6 +643,12 @@ impl AccountsModel {
                 "The household has no account to contribute to, so nothing was saved. Add an account first.",
             )));
         };
+        // With no plan there are no contributions to save, and the task says where a plan is made (#497 review).
+        if shell.scenario().is_none() {
+            return self.refuse_contributions(whole(tr(
+                "The household has no plan, so nothing was saved. Make a plan on Plans first.",
+            )));
+        }
         // Read from the shell as it is now, not as this screen last read it: the guard is for a change the screen has
         // not yet read (#492 review).
         // A household that can't be read is refused with why, not as though it held no contributions (#492 review).

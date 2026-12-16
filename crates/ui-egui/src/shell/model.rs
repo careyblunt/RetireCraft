@@ -384,6 +384,9 @@ pub struct ShellModel {
     needs: Option<((Stamp, bool), Vec<Need>)>,
     /// A form a button elsewhere asked for, which its screen opens when next shown (#392).
     form: Option<AddForm>,
+    /// A link on a screen changed the view, taking the focused link away: the new screen's heading is to take the focus
+    /// and its title to be said (rule 21, #480).
+    arrived: bool,
     /// Start's list of the data folder's households, through `list_households`, as it was when Start last showed; the
     /// error in words when it could not be read.
     households: Result<Households, NotListed>,
@@ -500,6 +503,7 @@ impl ShellModel {
             spending_settings: SpendingSettings::default(),
             needs: None,
             form: None,
+            arrived: false,
             households: Ok(Households { households: Vec::new(), warnings: Vec::new() }),
             unread: None,
             landing: None,
@@ -551,6 +555,20 @@ impl ShellModel {
         if self.view == form.view() {
             self.form = Some(form);
         }
+    }
+
+    /// Shows `view` from a link on a screen: as the rail does, and the shell view then gives the new screen's heading the
+    /// focus and says its title, since the link that had the focus is gone (rule 21, #480).
+    pub fn go_to(&mut self, view: View) {
+        self.apply(Intent::Show(view));
+        if self.view == view {
+            self.arrived = true;
+        }
+    }
+
+    /// Whether a link changed the view since this was last asked; the shell view moves the focus and says the view.
+    pub fn take_arrival(&mut self) -> bool {
+        std::mem::take(&mut self.arrived)
     }
 
     /// Whether `form` was asked for and not yet opened; the screen that has it calls this, and opens it on `true`.

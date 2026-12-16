@@ -344,6 +344,12 @@ impl ContributionsView {
         self.focus.is_some()
     }
 
+    /// Forgets where the focus was to go: the screen was left, so nothing of it is to take the focus on return.
+    pub(super) fn drop_focus(&mut self) {
+        self.focus = None;
+        self.focus_choice = false;
+    }
+
     /// Puts the focus where an item added or removed sends it, once the pass has drawn it.
     pub(super) fn focus(&mut self, ctx: &Context, page: &Page) {
         let Some(focus) = pass::take(ctx, &mut self.focus) else { return };

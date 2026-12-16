@@ -25,7 +25,7 @@ use crate::format::money;
 use crate::i18n::{tr, trf};
 use crate::outline;
 use crate::pass;
-use crate::shell::{Intent, ShellModel, View};
+use crate::shell::{ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Context, Id, Ui};
 use craft::theme::variant::Tone;
@@ -403,7 +403,10 @@ impl AccountsScreen {
         }
         // The contributions task's link to Plans, once the task has closed.
         if to_plans {
-            shell.apply(Intent::Show(View::Scenarios));
+            // Nothing here keeps the focus: it goes to the Plans screen's heading, and coming back finds none pending.
+            self.focus_back = None;
+            self.contributions.drop_focus();
+            shell.go_to(View::Scenarios);
         }
         pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() || self.contributions.wants_focus() {
