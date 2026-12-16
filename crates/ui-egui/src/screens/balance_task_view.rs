@@ -107,6 +107,9 @@ pub(super) fn page(
         if let Some(why) = task.problem(BalanceField::Whole) {
             Notice::new(Tone::Warn, why.to_owned()).show(ui);
         }
+        if let Some(why) = &task.kept {
+            Notice::new(Tone::Info, why.clone()).show(ui);
+        }
         if model.accounts().is_empty() {
             // Nothing to record on: said, with the way to add one while there is one (rule 15), and the confirm refuses.
             Text::new(tr("The household has no account yet, so there is nothing to record a balance on.")).show(ui);

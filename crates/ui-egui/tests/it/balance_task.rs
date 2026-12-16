@@ -509,3 +509,26 @@ fn a_cost_basis_typed_for_an_account_no_longer_taxable_is_said_not_dropped_silen
     assert!(new.cost_basis.is_none(), "with no basis: {new:?}");
     Ok(())
 }
+
+#[test]
+fn a_link_from_another_screen_lands_on_a_typed_balance_task_with_its_heading_focused_and_says_why() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    let account = with_role(&shell.borrow().model, Role::Cash)?;
+    open_task(&mut window);
+    press(&mut window, &account.name)?;
+    type_into(&mut window, "Balance to record", "250");
+    shell.borrow_mut().model.apply(Intent::Show(View::Income));
+    window.idle(4);
+    // "Add an account" pressed on another screen (#491 review).
+    let said = said_after(&mut window, 6, |window| {
+        shell.borrow_mut().model.ask_form(retirecraft_ui::screens::needs::AddForm::Account);
+        window.idle(4);
+    });
+    assert!(task_open(&window), "the balance task is kept: {:?}", shown(&window));
+    assert_eq!(focused_name(&window), HEADING, "with the focus on its heading");
+    let why =
+        "Record a balance is still open with what was typed: record the balance or cancel it, then add the account.";
+    assert!(said.iter().any(|s| s == why), "the live region says why the account task did not open: {said:?}");
+    assert!(shown(&window).iter().any(|t| t == why), "and so does the task: {:?}", shown(&window));
+    Ok(())
+}

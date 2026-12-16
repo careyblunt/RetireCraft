@@ -947,7 +947,9 @@ impl AccountsModel {
             AccountsIntent::OpenAccountTask if self.task.as_ref().is_some_and(AccountTask::changed) => {}
             // One task is open at a time: "Record a balance" with something typed is kept, as this task is, and the
             // link opens nothing over it (#491 review).
-            AccountsIntent::OpenAccountTask if self.balance_task.as_ref().is_some_and(BalanceTask::changed) => {}
+            AccountsIntent::OpenAccountTask if self.balance_task.as_ref().is_some_and(BalanceTask::changed) => {
+                self.keep_balance_task();
+            }
             AccountsIntent::OpenAccountTask => {
                 let Some(draft) = self.new_task_draft() else { return };
                 self.task_serial += 1;

@@ -51,6 +51,8 @@ pub struct BalanceTask {
     pub entry: BalanceEntry,
     /// Why the last confirm was refused, each beside the part it is about.
     pub problems: Vec<(BalanceField, String)>,
+    /// Why a link to the account task found this task open and kept it, said at the top of the task (#491 review).
+    pub kept: Option<String>,
     /// The household, the plan and the what-if mode it was opened in.
     place: TaskPlace,
     /// Moves on each time the fields start afresh: opened, or another account chosen.
@@ -161,6 +163,7 @@ impl AccountsModel {
                     account,
                     entry: BalanceEntry::default(),
                     problems: Vec::new(),
+                    kept: None,
                     place: TaskPlace::of(shell),
                     serial: self.balance_serial,
                 });
@@ -210,7 +213,14 @@ impl AccountsModel {
             return self.refuse_balance(vec![(BalanceField::Whole, why.to_owned())]);
         }
         if self.accounts().is_empty() {
-            let why = tr("The household has no account yet, so no balance can be recorded. Add an account first.");
+            // Only where an account can be added is the user told to add one (#491 re-review).
+            let why = if self.offers_task() {
+                tr("The household has no account yet, so no balance can be recorded. Add an account first.")
+            } else {
+                tr(
+                    "The household has no account, and the pack offers no kind of account, so no balance can be recorded.",
+                )
+            };
             return self.refuse_balance(vec![(BalanceField::Whole, why.to_owned())]);
         }
         let account = self.balance_account().cloned();
@@ -267,6 +277,18 @@ impl AccountsModel {
         self.said.extend(problems.iter().map(|(_, why)| why.clone()));
         if let Some(task) = self.balance_task.as_mut() {
             task.problems = problems;
+        }
+    }
+
+    /// A link asked for the account task while this one holds something typed: this one is kept, and says why the
+    /// account task did not open, in the live region and at the top of the task (#491 review).
+    pub(super) fn keep_balance_task(&mut self) {
+        let why = tr(
+            "Record a balance is still open with what was typed: record the balance or cancel it, then add the account.",
+        );
+        self.said.push(why.to_owned());
+        if let Some(task) = self.balance_task.as_mut() {
+            task.kept = Some(why.to_owned());
         }
     }
 
