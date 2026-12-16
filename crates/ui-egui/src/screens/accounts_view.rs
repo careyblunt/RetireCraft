@@ -662,6 +662,10 @@ impl AccountsScreen {
             if let Some((AccountField::Whole | AccountField::Decisions, why)) = &task.problem {
                 Notice::new(Tone::Warn, why.clone()).show(ui);
             }
+            // Kept over a link with what was typed: why, at the top of the task, as "Record a balance" says it.
+            if let Some(why) = &task.kept {
+                Notice::new(Tone::Info, why.clone()).show(ui);
+            }
             let label = tr("Which account or pension income");
             if let Some(which) = which_item(ui, label, &model.task_items(), true, &task.which, *focus_choice, None) {
                 intents.push(AccountsIntent::ChooseHolding(which));

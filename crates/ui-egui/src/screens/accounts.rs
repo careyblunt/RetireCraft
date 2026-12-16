@@ -286,6 +286,9 @@ pub struct AccountTask {
     start: AccountDraft,
     /// Why the last confirm was refused, and the field it is about.
     pub problem: Option<(AccountField, String)>,
+    /// Why a link to this task found it holding something typed and kept it, said at the top of the task, as "Record a
+    /// balance" says it (#493 review).
+    pub kept: Option<String>,
     /// The item as it was when it was chosen: once the household holds it otherwise, changed or removed elsewhere, the
     /// task closes, so a confirm never puts back what was changed there (#487 review).
     stored: Option<Stored>,
@@ -1120,6 +1123,7 @@ impl AccountsModel {
                     draft: draft.clone(),
                     start: draft,
                     problem: None,
+                    kept: None,
                     stored: None,
                     place: self.shell_at.clone(),
                     decisions_asked: false,
@@ -1212,6 +1216,8 @@ impl AccountsModel {
             draft: draft.clone(),
             start: draft,
             problem: None,
+            // What was typed is gone, so the note that it was kept is too.
+            kept: None,
             stored,
             place: task.place.clone(),
             decisions_asked: false,
@@ -1245,6 +1251,8 @@ impl AccountsModel {
         if new_kind {
             task.decisions_asked = false;
             task.serial = serial;
+            // The draft starts afresh: what was typed is gone, and with it the note that it was kept.
+            task.kept = None;
         }
         // The user is answering: what was said about the draft before no longer stands. A decision still unanswered
         // keeps saying so beside it.
@@ -1855,13 +1863,17 @@ impl AccountsModel {
         }
     }
 
-    /// A link asked for this task while it holds something typed: it is kept as it is, and the live region says why the
-    /// new account asked for is not shown, as "Record a balance" and "Add or change contributions" say it.
+    /// A link asked for this task while it holds something typed: it is kept as it is, and says why the new account
+    /// asked for is not shown, in the live region and at the top of the task, as "Record a balance" and "Add or change
+    /// contributions" say it.
     fn keep_account_task(&mut self) {
         let why = tr(
             "Add or change an account is still open with what was typed: save it or cancel it, then add the account.",
         );
         self.said.push(why.to_owned());
+        if let Some(task) = self.task.as_mut() {
+            task.kept = Some(why.to_owned());
+        }
     }
 
     /// Previews the removal of the account or pension income `which` in the session the screen reads (the copy, in the

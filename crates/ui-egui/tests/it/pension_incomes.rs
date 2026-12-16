@@ -549,6 +549,19 @@ fn a_link_from_another_screen_keeps_a_typed_pension_income_task_and_says_why() -
         said.iter().any(|s| s.starts_with("Add or change an account is still open with what was typed")),
         "and the live region says why: {said:?}"
     );
+    let kept = "Add or change an account is still open with what was typed";
+    assert!(
+        shown(&window).iter().any(|t| t.starts_with(kept)),
+        "and the task says why at its top: {:?}",
+        shown(&window)
+    );
+    // Another item chosen starts the draft afresh: what was kept is gone, and so is the note that it was.
+    let other = model_of(&shell.borrow().model).accounts().first().map(|a| a.name.clone()).ok_or("an account")?;
+    press(&mut window, &other)?;
+    // What was typed is asked about first.
+    press(&mut window, "Discard")?;
+    assert_eq!(field_value(&window, "Name"), other, "the account is chosen");
+    assert!(!shown(&window).iter().any(|t| t.starts_with(kept)), "the note goes with it: {:?}", shown(&window));
     Ok(())
 }
 
