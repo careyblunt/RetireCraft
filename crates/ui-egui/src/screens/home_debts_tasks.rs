@@ -158,7 +158,7 @@ pub(super) fn told_apart(named: &[(&str, &str)], id: &str) -> String {
 
 /// Whether `owners` are people of the household, each named once with a share above none and at most all, the shares
 /// adding up to all of it.
-fn owners_hold(owners: &[(String, f64)], people: &[String]) -> bool {
+pub(super) fn owners_hold(owners: &[(String, f64)], people: &[String]) -> bool {
     let mut seen: Vec<&str> = Vec::new();
     for (id, share) in owners {
         if !people.contains(id) || seen.contains(&id.as_str()) || !(*share > 0.0 && *share <= 1.0) {

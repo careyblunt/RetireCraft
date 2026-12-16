@@ -7,7 +7,7 @@
 use super::common::{commit, new_id, owners_of, read_household};
 use super::data::{DebtItem, DebtKind, DebtObservation, PutDebt, RateStep, Repayment, args};
 use super::home_debts::{HomeDebtsModel, Item, RepaymentKind, Schedule};
-use super::home_debts_tasks::told_apart;
+use super::home_debts_tasks::{owners_hold, told_apart};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -169,20 +169,6 @@ fn same_settings(a: &DebtItem, b: &DebtItem) -> bool {
         && a.secured_on == b.secured_on
 }
 
-/// Whether `owners` are people of the household, each named once with a share above none and at most all, the shares
-/// adding up to all of it.
-fn owners_hold(owners: &[(String, f64)], people: &[String]) -> bool {
-    let mut seen: Vec<&str> = Vec::new();
-    for (id, share) in owners {
-        if !people.contains(id) || seen.contains(&id.as_str()) || !(*share > 0.0 && *share <= 1.0) {
-            return false;
-        }
-        seen.push(id);
-    }
-    let total: f64 = owners.iter().map(|(_, share)| share).sum();
-    !owners.is_empty() && (total - 1.0).abs() < 1e-9
-}
-
 /// The kind of a repayment.
 pub(super) fn repayment_kind(repayment: &Repayment) -> RepaymentKind {
     match repayment {
@@ -201,8 +187,15 @@ struct Since {
 }
 
 /// The first problem with `draft`, the field it is about and why, in the order the fields are asked; `new` for a new
-/// debt, which also needs its balance.
-fn draft_problem(draft: &DebtTaskDraft, new: bool, since: Since, people: &[String]) -> Option<(DebtField, String)> {
+/// debt, which also needs its balance; `rates` when the rates are typed, so a debt chosen whose rates the task leaves as
+/// they are is not held back by rates it did not type (#495 review).
+fn draft_problem(
+    draft: &DebtTaskDraft,
+    new: bool,
+    rates: bool,
+    since: Since,
+    people: &[String],
+) -> Option<(DebtField, String)> {
     let first = since.first;
     let said = |field: DebtField, why: &str| Some((field, why.to_owned()));
     if draft.name.trim().is_empty() {
@@ -224,7 +217,7 @@ fn draft_problem(draft: &DebtTaskDraft, new: bool, since: Since, people: &[Strin
         return said(DebtField::Balance, tr("Type the balance owed."));
     }
     // A debt chosen that has no rate keeps none until one is typed; a later rate needs a first one to follow.
-    if draft.rate.is_none() && (new || !draft.steps.is_empty()) {
+    if rates && draft.rate.is_none() && (new || !draft.steps.is_empty()) {
         return said(DebtField::Rate, tr("Type the yearly interest rate."));
     }
     match draft.repayment {
@@ -244,6 +237,9 @@ fn draft_problem(draft: &DebtTaskDraft, new: bool, since: Since, people: &[Strin
             _ => {}
         },
         _ => {}
+    }
+    if !rates {
+        return None;
     }
     let mut taken = vec![first];
     for step in &draft.steps {
@@ -588,7 +584,11 @@ impl HomeDebtsModel {
             None => Some(task.draft.as_of),
             Some(debt) => debt.latest().map(|o| o.as_of),
         };
-        if let Some((field, why)) = draft_problem(&task.draft, now.is_none(), Since { balance, first }, &people) {
+        // A new debt's rates are all typed; a debt chosen keeps its own unless the task changes them.
+        let rates_typed = now.is_none() || task.draft.rate != task.start.rate || task.draft.steps != task.start.steps;
+        if let Some((field, why)) =
+            draft_problem(&task.draft, now.is_none(), rates_typed, Since { balance, first }, &people)
+        {
             return self.refuse_debt_task(field, why);
         }
         let draft = &task.draft;
@@ -628,7 +628,6 @@ impl HomeDebtsModel {
             return;
         };
         // Only what the task changes is put on the debt as it is now: its balances, and anything it does not name, stay.
-        let rates_typed = draft.rate != task.start.rate || draft.steps != task.start.steps;
         let next = DebtItem {
             name,
             kind,
@@ -743,6 +742,74 @@ mod tests {
             "the backstop refuses: {problem:?}"
         );
         assert_eq!(held(&shell, "loan"), after, "and the change made elsewhere stands");
+        Ok(())
+    }
+
+    /// Each setting the task changes, as another screen, the CLI or Undo could change it on the loan.
+    type Change = Box<dyn Fn(&mut serde_json::Value, &[String])>;
+
+    /// Each setting the task changes, as another screen, the CLI or Undo could change it on the loan, given the
+    /// household's people.
+    fn settings_changed_elsewhere() -> Vec<(&'static str, Change)> {
+        vec![
+            ("name", Box::new(|d, _| d["name"] = json!("Car loan from the bank"))),
+            ("kind", Box::new(|d, _| d["kind"] = json!("Other"))),
+            (
+                "owners",
+                Box::new(|d, people| d["owners"] = json!(people.iter().map(|p| json!([p, 0.5])).collect::<Vec<_>>())),
+            ),
+            ("rates", Box::new(|d, _| d["rate"][0]["annual_rate"] = json!(0.07))),
+            ("repayment", Box::new(|d, _| d["repayment"] = json!({ "Payment": { "monthly": 350.0 } }))),
+            ("secured on", Box::new(|d, _| d["secured_on"] = json!("house"))),
+        ]
+    }
+
+    #[test]
+    fn each_setting_changed_elsewhere_closes_the_task_and_the_confirm_refuses_to_undo_it() -> Got<()> {
+        for (setting, change) in settings_changed_elsewhere() {
+            let (_dir, mut shell, mut model) = typed_task()?;
+            let household = read_household(&shell)?.household;
+            let people: Vec<String> = household.people.iter().map(|p| p.id.clone()).collect();
+            let house = json!({
+                "id": "house", "name": "House", "usage": "Other", "owners": [[people.first().ok_or("a person")?, 1.0]],
+                "observations": [{ "as_of": { "year": 2026, "month": 4 }, "value": 300000.0 }],
+                "cost_basis": null, "growth": { "Inflation": { "floor": null, "cap": null } }, "pack": {},
+            });
+            shell.command(
+                retirecraft_ops::facts::ADD_PROPERTY,
+                json!({ "household": sample::UK_ENGLAND_COUPLE, "property": house }),
+            )?;
+            let mut debt = serde_json::to_value(held(&shell, "loan").ok_or("the loan")?)?;
+            change(&mut debt, &people);
+            shell.command(UPDATE_LIABILITY, json!({ "household": sample::UK_ENGLAND_COUPLE, "liability": debt }))?;
+            let after = held(&shell, "loan");
+            assert_ne!(after, None, "{setting}: the change is made");
+            // Unread, the confirm's backstop refuses.
+            model.confirm_debt_task(&mut shell);
+            let problem = model.debt_task().and_then(|t| t.problem.clone());
+            assert!(
+                matches!(&problem, Some((DebtField::Whole, why)) if why.contains("changed elsewhere")),
+                "{setting}: the backstop refuses: {problem:?}"
+            );
+            assert_eq!(held(&shell, "loan"), after, "{setting}: the change made elsewhere stands");
+            // Read, the task closes and says so.
+            model.refresh(&mut shell);
+            assert!(model.debt_task().is_none(), "{setting}: the task closes once the change is read");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_balance_recorded_elsewhere_leaves_the_task_open_once_read() -> Got<()> {
+        let (_dir, mut shell, mut model) = typed_task()?;
+        let record = json!({
+            "household": sample::UK_ENGLAND_COUPLE, "liability": "loan",
+            "as_of": { "year": 2027, "month": 4 }, "balance": 6000.0,
+        });
+        shell.command(retirecraft_ops::facts::RECORD_DEBT_BALANCE, record)?;
+        model.refresh(&mut shell);
+        let task = model.debt_task().ok_or("the task stays open")?;
+        assert_eq!(task.draft.name, "Renamed loan", "with what was typed");
         Ok(())
     }
 

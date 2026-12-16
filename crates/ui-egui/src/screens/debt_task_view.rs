@@ -306,7 +306,8 @@ fn later_rates(
 
 /// For a debt chosen, its schedule in the current plan, by its own terms (#478): when it is cleared, what is paid and
 /// how much of it is interest, its balance owed by year as a chart under the task's heading, at the level of its fields'
-/// group, and the same by year as a table. What the task changes is seen with what it does.
+/// group, and the same by year as a table. It shows the debt as stored, not as the task would change it: what the task
+/// changes is seen once it is saved.
 fn schedule(ui: &mut Ui, model: &HomeDebtsModel, buffers: &mut Buffers, task: &DebtTask) {
     let Some(debt) = model.task_debt() else { return };
     // Named as the first question names it, "(2)" and so on telling two of one name apart.

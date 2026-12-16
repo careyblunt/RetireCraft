@@ -7,7 +7,7 @@ use crate::accounts::{
 use crate::income::{control_names, shared_names};
 use crate::outline::{headings_in_order, skipped_levels};
 use crate::uk::measured_window;
-use craft::egui::{Key, Modifiers, vec2};
+use craft::egui::{Event, Key, Modifiers, vec2};
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_ops::facts::{ADD_LIABILITY, RECORD_DEBT_BALANCE, UPDATE_LIABILITY};
@@ -658,5 +658,103 @@ fn a_one_person_household_s_new_debt_is_owed_by_that_person_whatever_its_kind() 
         model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next));
         assert_eq!(draft(&model)?.owners, one, "whatever the kind: {kind:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn opening_or_closing_the_task_clears_what_the_hub_last_refused() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model_of(&mut shell);
+    // The hub's own add form refuses a debt with no name, and says why on the hub.
+    let refused = |model: &mut HomeDebtsModel, shell: &mut ShellModel| {
+        model.apply(shell, HomeDebtsIntent::OpenAddDebt);
+        model.apply(shell, HomeDebtsIntent::AddDebt);
+        model.problem().is_some()
+    };
+    assert!(refused(&mut model, &mut shell), "the hub says why it refused");
+    model.apply(&mut shell, HomeDebtsIntent::OpenDebtTask);
+    assert_eq!(model.problem(), None, "opening the task clears it, so it is not shown over the task");
+    assert!(refused(&mut model, &mut shell), "the hub says why again");
+    model.apply(&mut shell, HomeDebtsIntent::CloseDebtTask);
+    assert_eq!(model.problem(), None, "and closing the task clears it too");
+    Ok(())
+}
+
+#[test]
+fn a_later_rate_added_counts_as_typed_so_leaving_asks_first_even_in_the_same_pass() -> Got<()> {
+    let key = |key: Key, pressed: bool| Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    for same_pass in [false, true] {
+        let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+        let generation = shell.borrow().model.generation();
+        open_task(&mut window);
+        press(&mut window, "Advanced: later rates")?;
+        let reached = tab_to(&mut window, "Add a later rate");
+        assert!(focused_name(&window).starts_with("Add a later rate"), "Tab reaches it: {reached:?}");
+        if same_pass {
+            // The rate is added and Escape pressed in one pass, before the task holds it.
+            window.frame(vec![key(Key::Enter, true), key(Key::Escape, true)]);
+            window.frame(vec![key(Key::Enter, false), key(Key::Escape, false)]).idle(4);
+        } else {
+            window.key(Key::Enter, Modifiers::NONE).idle(4);
+            tab_to(&mut window, "Cancel");
+            window.key(Key::Enter, Modifiers::NONE).idle(4);
+        }
+        assert!(window.by_label("Keep editing").is_some(), "leaving asks first (same pass: {same_pass})");
+        press(&mut window, "Keep editing")?;
+        assert!(task_open(&window), "Keep editing keeps the task (same pass: {same_pass})");
+        assert!(window.by_label("Remove later rate 1").is_some(), "with the rate added (same pass: {same_pass})");
+        assert_eq!(shell.borrow().model.generation(), generation, "nothing was saved");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_debt_task_kept_over_the_property_task_says_why_at_its_top() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, HomeDebtsIntent::OpenDebtTask);
+    let mut next = draft(&model)?;
+    next.name = LOAN.to_owned();
+    model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next));
+    model.apply(&mut shell, HomeDebtsIntent::OpenPropertyTask);
+    let why = model.debt_task().and_then(|t| t.kept.clone()).ok_or("the debt task is kept, saying why")?;
+    let mut screen = HomeDebtsScreen::default();
+    screen.model = model;
+    let mut drawn = Fixture::new(move |ui| screen.show(ui, &mut shell));
+    drawn.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
+    assert!(drawn.by_label(HEADING).is_some(), "the debt task is drawn");
+    assert!(shown(&drawn).contains(&why), "with why at its top: {:?}", shown(&drawn));
+    Ok(())
+}
+
+#[test]
+fn a_debt_whose_stored_later_rates_the_task_would_refuse_can_still_be_renamed_and_keeps_them() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    // The CLI stores two later rates in one month, which the task would not take as typed.
+    let mut debt = loan(LOAN_ID, LOAN);
+    debt["rate"] = json!([
+        { "from": { "year": 2026, "month": 4 }, "annual_rate": 0.06 },
+        { "from": { "year": 2028, "month": 1 }, "annual_rate": 0.05 },
+        { "from": { "year": 2028, "month": 1 }, "annual_rate": 0.04 },
+    ]);
+    add_debt(&mut shell, debt)?;
+    let stored = debt_json(&mut shell, LOAN_ID)?["rate"].clone();
+    let mut model = model_of(&mut shell);
+    model.apply(&mut shell, HomeDebtsIntent::OpenDebtTask);
+    model.apply(&mut shell, HomeDebtsIntent::ChooseDebt(Some(LOAN_ID.to_owned())));
+    let mut next = draft(&model)?;
+    next.name = "Renamed loan".to_owned();
+    model.apply(&mut shell, HomeDebtsIntent::EditDebtTask(next));
+    model.apply(&mut shell, HomeDebtsIntent::ConfirmDebtTask);
+    assert!(model.debt_task().is_none(), "the rename is saved: {:?}", refusal(&model));
+    let saved = debt_json(&mut shell, LOAN_ID)?;
+    assert_eq!(saved["name"].as_str(), Some("Renamed loan"));
+    assert_eq!(saved["rate"], stored, "and the rates it did not type are kept as stored");
     Ok(())
 }
