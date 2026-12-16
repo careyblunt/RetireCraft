@@ -104,6 +104,7 @@ const NOT_TEXT: &[&str] = &[
     "new-account",
     "change-account",
     "new-property",
+    "change-property",
     "new-debt",
     "new-person",
     "change-household",
@@ -127,6 +128,7 @@ const NOT_TEXT: &[&str] = &[
     // The ids of the hub's tile grid and of a task screen's parts (#455).
     "retirecraft.income.tiles",
     "retirecraft.accounts.tiles",
+    "retirecraft.homedebts.tiles",
     "tile-heights",
     "retirecraft.task.heading",
     "retirecraft.task.top",

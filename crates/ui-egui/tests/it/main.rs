@@ -20,6 +20,7 @@ mod overview;
 #[cfg(not(feature = "all-packs"))]
 mod packs;
 mod projection;
+mod property_task;
 mod scenarios;
 mod sentences;
 mod settings;

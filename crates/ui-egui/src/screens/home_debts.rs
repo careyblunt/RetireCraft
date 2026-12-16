@@ -4,6 +4,10 @@
 //! debt's rate steps: added, changed and removed.
 //! Plain Rust: no egui. The view turns what the user does into a [`HomeDebtsIntent`], and [`HomeDebtsModel::apply`]
 //! carries it out through the shell's one command path (C4, C5).
+//!
+//! The screen is becoming a hub (docs/ui-style-guide.md, #471): a property is added or changed in the "Add or change a
+//! property" task, whose draft and confirm are in [`super::home_debts_tasks`] and change nothing until it is confirmed,
+//! through the commands the CLI and MCP use (#477). The inline lists, forms and details stay until #481 removes them.
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, new_id, owners_of, read_household, scenario_names,
@@ -15,6 +19,8 @@ use super::data::{
     ValueObservation, args, empty_object,
 };
 use super::fields::pack_defaults;
+use super::home_debts_tasks::{PropertyTask, PropertyTaskDraft};
+use super::task::TaskPlace;
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
@@ -164,12 +170,24 @@ pub enum HomeDebtsIntent {
     ChangeRateStep(RateStep, RateStep),
     /// Ask to remove a rate step of the debt shown: what it changes first.
     AskRemoveRateStep(RateStep),
-    /// Ask to remove the item shown: its preview first.
+    /// Ask to remove an item: its preview first. The item shown, or the property chosen in its task.
     AskRemove(Item),
     /// Remove it, as the preview said.
     ConfirmRemove,
     /// Keep it.
     CancelRemove,
+    /// Open the "Add or change a property" task, on a new one.
+    OpenPropertyTask,
+    /// Choose in the task the property to change, by its id, or `None` for a new one: its fields show its values.
+    ChooseProperty(Option<String>),
+    /// The task's draft changed.
+    EditPropertyTask(PropertyTaskDraft),
+    /// Confirm the task: add the new property, or save the changes to the one chosen.
+    ConfirmPropertyTask,
+    /// Close the task, dropping its draft.
+    ClosePropertyTask,
+    /// Whether the task's growth is switched to a fixed yearly rate whose rate is not yet typed.
+    HoldPropertyRate(bool),
 }
 
 /// One calendar year of a debt's schedule.
@@ -207,23 +225,29 @@ pub enum NewItem {
 #[derive(Default)]
 pub struct HomeDebtsModel {
     stamp: Option<Stamp>,
-    reading: Option<Reading>,
+    pub(super) reading: Option<Reading>,
     property_fields: FieldSet,
     schedules: BTreeMap<String, Schedule>,
     error: Option<String>,
-    selected: Option<Item>,
+    pub(super) selected: Option<Item>,
     new: Option<NewItem>,
-    amount: Option<AmountDraft>,
-    removal: Option<PendingRemoval>,
+    pub(super) amount: Option<AmountDraft>,
+    pub(super) removal: Option<PendingRemoval>,
     /// The rate step the removal waiting for its confirmation takes off the debt shown, when it is one.
     step_removal: Option<RateStep>,
     rate: Option<RateDraft>,
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
     warnings: Vec<Said>,
-    said: Vec<String>,
+    pub(super) said: Vec<String>,
     revision: u64,
     /// How many removal questions have been asked.
     asked: u64,
+    /// Where the shell was when it was last read: what a task opened now belongs to.
+    pub(super) shell_at: TaskPlace,
+    /// The "Add or change a property" task, while it is open.
+    pub(super) property_task: Option<PropertyTask>,
+    /// How many times a task's draft has started afresh.
+    pub(super) task_serial: u64,
 }
 
 impl HomeDebtsModel {
@@ -231,9 +255,19 @@ impl HomeDebtsModel {
     /// they were last read.
     pub fn refresh(&mut self, shell: &mut ShellModel) {
         let now = stamp(shell);
-        if now.is_none() || now == self.stamp {
+        let here = TaskPlace::of(shell);
+        if now.is_none() || (now == self.stamp && here == self.shell_at) {
             return;
         }
+        // A task belongs to the household, the plan and the what-if mode it was opened in: once any is another, it
+        // closes, and what was typed for it is saved into neither (docs/ui-style-guide.md §4).
+        if let Some(said) = self.property_task.as_ref().and_then(|task| task.closes(&here)) {
+            self.said.push(said.to_owned());
+            self.property_task = None;
+            self.removal = None;
+            self.step_removal = None;
+        }
+        self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
         match read_household(shell) {
@@ -294,6 +328,15 @@ impl HomeDebtsModel {
                 }
                 self.reading = Some(reading);
                 self.error = kinds_error;
+                // The property chosen in the task changed or went elsewhere, as by Undo: the task closes, so its confirm
+                // does not undo that change.
+                let chosen = self.property_task.as_ref().and_then(|t| t.which.clone());
+                let now = chosen.and_then(|id| self.properties().iter().find(|p| p.id == id).cloned());
+                if let Some(said) = self.property_task.as_ref().and_then(|t| t.changed_elsewhere(now.as_ref())) {
+                    self.said.push(said.to_owned());
+                    self.property_task = None;
+                    self.removal = None;
+                }
             }
             Err(error) => {
                 self.reading = None;
@@ -429,7 +472,7 @@ impl HomeDebtsModel {
     }
 
     /// The month the household's facts describe.
-    fn as_of(&self) -> Month {
+    pub(super) fn as_of(&self) -> Month {
         self.reading.as_ref().map_or(Month { year: 2000, month: 1 }, |r| r.household.as_of)
     }
 
@@ -596,12 +639,21 @@ impl HomeDebtsModel {
                     self.said.push(tr("Nothing was removed.").to_owned());
                 }
             }
+            HomeDebtsIntent::OpenPropertyTask => self.open_property_task(),
+            HomeDebtsIntent::ChooseProperty(which) => self.choose_property(which),
+            HomeDebtsIntent::EditPropertyTask(draft) => self.edit_property_task(draft),
+            HomeDebtsIntent::ConfirmPropertyTask => self.confirm_property_task(shell),
+            HomeDebtsIntent::HoldPropertyRate(held) => self.hold_rate(held),
+            HomeDebtsIntent::ClosePropertyTask => {
+                self.property_task = None;
+                self.problem = None;
+            }
         }
     }
 
     /// The household's one person, when it has one: a new item's owner starts there. With more, it starts at every
     /// person in equal shares.
-    fn only_person(&self) -> Option<String> {
+    pub(super) fn only_person(&self) -> Option<String> {
         match self.reading.as_ref().map(|r| r.household.people.as_slice()) {
             Some([one]) => Some(one.id.clone()),
             _ => None,
@@ -609,13 +661,13 @@ impl HomeDebtsModel {
     }
 
     /// The open household's id.
-    fn household(&self) -> String {
+    pub(super) fn household(&self) -> String {
         self.reading.as_ref().map(|r| r.household.id.clone()).unwrap_or_default()
     }
 
     /// Takes what a commit came to: its words to announce and its warnings to show, or its refusal, after which the
     /// fields show the values in force.
-    fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
+    pub(super) fn took(&mut self, outcome: Result<Outcome, String>) -> bool {
         match outcome {
             Ok(outcome) => {
                 self.warnings = outcome.warnings.iter().map(|w| warning_text(w, &outcome.context)).collect();
@@ -763,9 +815,10 @@ impl HomeDebtsModel {
     fn ask_remove(&mut self, item: &Item) {
         let Some(reading) = &self.reading else { return };
         let (op, id, name) = match item {
+            // Named as the task's first question names it, "(2)" and so on telling two of one name apart.
             Item::Property(id) => {
-                let name = reading.household.properties.iter().find(|p| &p.id == id).map(|p| p.name.clone());
-                (REMOVE_PROPERTY, id, name)
+                let found = reading.household.properties.iter().any(|p| &p.id == id);
+                (REMOVE_PROPERTY, id, found.then(|| self.property_item_name(id)))
             }
             Item::Debt(id) => {
                 let name = reading.household.liabilities.iter().find(|d| &d.id == id).map(|d| d.name.clone());
@@ -806,6 +859,12 @@ impl HomeDebtsModel {
         let outcome = commit(shell, self.reading.as_ref(), removal.op, args(&request), &done);
         if self.took(outcome) {
             self.selected = None;
+            // A property removed from its task closes the task: there is nothing left to change.
+            if removal.op == REMOVE_PROPERTY
+                && self.property_task.as_ref().and_then(|t| t.which.as_deref()) == Some(removal.id.as_str())
+            {
+                self.property_task = None;
+            }
         }
     }
 
@@ -929,7 +988,7 @@ impl HomeDebtsModel {
 
 /// Why a property's growth can't be sent, in the words of its fields: a rate of -100% or lower, or a lowest yearly
 /// growth above the highest.
-fn growth_refusal(growth: &Growth) -> Option<String> {
+pub(super) fn growth_refusal(growth: &Growth) -> Option<String> {
     let too_low = |rate: f64| rate <= -1.0;
     match growth {
         Growth::Fixed(rate) if too_low(*rate) => {
