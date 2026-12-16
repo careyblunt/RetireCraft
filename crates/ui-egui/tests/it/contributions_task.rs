@@ -359,6 +359,15 @@ fn contributions_changed_or_an_account_removed_elsewhere_close_the_task_and_a_ba
     task.refresh(&shell);
     assert!(task.contributions_task().is_some(), "a balance recorded leaves the task open: {:?}", task.take_said());
 
+    // A decision for the account changed elsewhere is not the task's: it stays open, and the decision is kept.
+    let mut decided = stored(&shell, &id)?;
+    decided.rest.insert("pack".to_owned(), serde_json::json!({ "access_method": "ufpls" }));
+    other.apply(&mut shell, AccountsIntent::SetContributions(decided.clone()));
+    assert_eq!(stored(&shell, &id)?.rest, decided.rest, "the decision is changed elsewhere");
+    task.take_said();
+    task.refresh(&shell);
+    assert!(task.contributions_task().is_some(), "a decision changed leaves the task open: {:?}", task.take_said());
+
     // Another view changes the plan's contributions to it, as an undo or the automation interface might.
     let mut policy = stored(&shell, &id)?;
     policy.employer = None;
@@ -487,5 +496,57 @@ fn with_no_account_the_tile_needs_one_first_and_its_task_links_to_the_account_ta
     assert_eq!(shell.borrow().model.generation(), generation, "and saves nothing");
     press(&mut window, "Add an account")?;
     assert!(window.by_label("Accounts: add or change an account").is_some(), "the link opens the account task");
+    Ok(())
+}
+
+#[test]
+fn an_account_sharing_its_name_is_named_apart_in_the_announcement() -> Got<()> {
+    let (_dir, mut shell) = sample_shell(sample::UK_SCOTLAND_SINGLE)?;
+    let (_, name) = first_account(&shell)?;
+    // A second account of the same name, added through the account task.
+    let mut model = model_of(&shell);
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the account task is open")?;
+    draft.kind = "uk.cash".to_owned();
+    model.apply(&mut shell, AccountsIntent::EditTask(draft));
+    let mut draft = model.task().map(|t| t.draft.clone()).ok_or("the account task is open")?;
+    draft.name = name.clone();
+    model.apply(&mut shell, AccountsIntent::EditTask(draft));
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    assert!(model.task().is_none(), "the second account is added: {:?}", model.task().map(|t| &t.problem));
+    let second = model_of(&shell).accounts().iter().filter(|a| a.name == name).nth(1).map(|a| a.id.clone());
+    let second = second.ok_or("two accounts of one name")?;
+
+    let mut model = model_of(&shell);
+    ask(&mut model, &mut shell, ContributionsIntent::Open);
+    ask(&mut model, &mut shell, ContributionsIntent::Choose(second));
+    ask(&mut model, &mut shell, ContributionsIntent::Add(ContributionKind::Employer));
+    let mut draft = model.contributions_task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+    if let Some(employer) = draft.employer.as_mut() {
+        employer.share = Some(0.03);
+    }
+    ask(&mut model, &mut shell, ContributionsIntent::Edit(draft));
+    model.take_said();
+    ask(&mut model, &mut shell, ContributionsIntent::Confirm);
+    let said = model.take_said();
+    let apart = format!("{name} (2)");
+    assert!(said.iter().any(|s| s.contains(&apart)), "the announcement names it apart: {said:?}");
+    Ok(())
+}
+
+#[test]
+fn a_link_to_add_an_account_keeps_a_typed_contributions_task_and_says_why_nothing_opened() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    open_task(&mut window);
+    let name = "Contribution 1: name";
+    type_into(&mut window, name, "Renamed saving");
+    let said = said_after(&mut window, 4, |window| {
+        shell.borrow_mut().model.ask_form(retirecraft_ui::screens::needs::AddForm::Account);
+        window.idle(2);
+    });
+    assert!(task_open(&window), "the typed task is kept");
+    assert_eq!(field_value(&window, name), "Renamed saving", "with what was typed");
+    assert!(window.by_label("Accounts: add or change an account").is_none(), "the account task does not open");
+    assert!(said.iter().any(|s| s == "Finish or cancel the contributions task first."), "and says why: {said:?}");
     Ok(())
 }

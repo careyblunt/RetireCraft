@@ -72,29 +72,40 @@ pub(super) struct Page {
     adds: Vec<(ContributionKind, Id)>,
 }
 
+/// The mark of the task's key prefix, before the draft's serial: none of the Accounts screen's other prefixes starts so.
+const TASK: &str = "%";
+/// The mark of a recurring contribution's fields, before its key.
+const RECURRING: &str = "*";
+/// The mark of a one-time contribution's fields, before its key.
+const ONE_TIME: &str = "!";
+/// The mark of a matching tier's fields, before its key.
+const TIER: &str = "^";
+/// The mark of the employer's fields.
+const EMPLOYER: &str = "&";
+
 /// The key prefix of the task's fields: a draft's own, which moves on when another account is chosen.
 fn task_prefix(task: &ContributionsTask) -> String {
-    format!("%{}", task.serial())
+    format!("{TASK}{}", task.serial())
 }
 
 /// The key prefix of a recurring contribution's fields.
 fn recurring_prefix(prefix: &str, key: u64) -> String {
-    format!("{prefix}/*{key}")
+    format!("{prefix}/{RECURRING}{key}")
 }
 
 /// The key prefix of a one-time contribution's fields.
 fn one_time_prefix(prefix: &str, key: u64) -> String {
-    format!("{prefix}/!{key}")
+    format!("{prefix}/{ONE_TIME}{key}")
 }
 
 /// The key prefix of a matching tier's fields.
 fn tier_prefix(prefix: &str, key: u64) -> String {
-    format!("{prefix}/^{key}")
+    format!("{prefix}/{TIER}{key}")
 }
 
 /// The key prefix of the employer's share.
 fn employer_prefix(prefix: &str) -> String {
-    format!("{prefix}/&")
+    format!("{prefix}/{EMPLOYER}")
 }
 
 /// The key of the field a date's value is typed in, under the date field `key`: its age when an age is held, else its

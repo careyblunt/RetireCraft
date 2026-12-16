@@ -371,7 +371,10 @@ impl AccountsScreen {
         if pass::real(&ctx) && shell.take_form(AddForm::Account) {
             // An open contributions task with something typed is kept; one with nothing typed gives way.
             match self.model.contributions_task() {
-                Some(task) if task.changed() => {}
+                // Said, so the link pressed does not just vanish (rule 15).
+                Some(task) if task.changed() => {
+                    self.model.said.push(tr("Finish or cancel the contributions task first.").to_owned());
+                }
                 Some(_) => {
                     drawn.intents.push(AccountsIntent::Contributions(ContributionsIntent::Close));
                     drawn.intents.push(AccountsIntent::OpenAccountTask);
@@ -564,7 +567,8 @@ impl AccountsScreen {
             let button = shown.buttons.get(at).copied().flatten();
             match open {
                 AccountsIntent::OpenAccountTask => out.tile = button,
-                _ => out.contributions_tile = button,
+                AccountsIntent::Contributions(ContributionsIntent::Open) => out.contributions_tile = button,
+                _ => {}
             }
             if shown.pressed == Some(at) {
                 out.intents.push(open);

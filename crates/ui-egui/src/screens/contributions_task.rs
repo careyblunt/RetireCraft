@@ -389,6 +389,18 @@ fn policy_of(draft: &ContributionsDraft, stored: &AccountPolicyItem) -> Option<A
     Some(AccountPolicyItem { contributions, one_time, employer, rest: stored.rest.clone() })
 }
 
+/// Whether `a` and `b` hold the same of what the task edits: the recurring and one-time contributions and the
+/// employer's. The rest of a policy, such as the pack's decisions, is not the task's.
+fn same_contributions(a: Option<&AccountPolicyItem>, b: Option<&AccountPolicyItem>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a.contributions == b.contributions && a.one_time == b.one_time && a.employer == b.employer
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// The contributions a policy makes, in a few words: the detail of its account in the first question.
 fn summary(policy: Option<&AccountPolicyItem>) -> String {
     let Some(policy) = policy else { return tr("no contributions in this plan").to_owned() };
@@ -602,14 +614,23 @@ impl AccountsModel {
                 "The household has no account to contribute to, so nothing was saved. Add an account first.",
             )));
         };
-        let now = self.policy(shell, &id).cloned();
+        // Read from the shell as it is now, not as this screen last read it: the guard is for a change the screen has
+        // not yet read (#492 review).
+        let fresh = super::common::read_household(shell).ok();
+        let household = fresh.as_ref().map(|r| &r.household);
+        let held = household.is_some_and(|h| h.accounts.iter().any(|a| a.id == id));
+        let now = household
+            .and_then(|h| h.scenarios.iter().find(|s| Some(s.id.as_str()) == shell.scenario()))
+            .and_then(|s| s.accounts.get(&id))
+            .cloned();
         let (Some(was), Some(now)) = (task.stored.as_ref(), now) else {
             return self.refuse_contributions(whole(tr(
                 "This plan holds no contributions for this account, so they can't be changed here.",
             )));
         };
-        // A backstop to the task closing when it is read so: what was changed elsewhere is never put back.
-        if *was != now || !self.accounts().iter().any(|a| a.id == id) {
+        // A backstop to the task closing when it is read so: what was changed elsewhere is never put back. The plan's
+        // decisions for the account are not the task's: one changed elsewhere is kept, as `policy_of` takes them from now.
+        if !same_contributions(Some(was), Some(&now)) || !held {
             return self.refuse_contributions(whole(tr(
                 "These contributions were changed elsewhere, so nothing was saved. Close the task and open it again.",
             )));
@@ -632,7 +653,8 @@ impl AccountsModel {
 
     /// Closes the task once the account it was opened on is removed, or the plan's contributions to it are changed
     /// elsewhere: by an undo, another screen or the automation interface. Saving it would put back what was changed
-    /// there. Anything else changed, such as a balance recorded, leaves it open.
+    /// there. Anything else changed, such as a balance recorded or the plan's decisions for the account, leaves it
+    /// open: what was typed is not thrown away for what the task does not edit.
     pub(super) fn close_contributions_if_changed(&mut self, shell: &ShellModel) {
         let Some(task) = &self.contributions else { return };
         let Some(id) = task.which.as_deref() else {
@@ -644,7 +666,7 @@ impl AccountsModel {
             return;
         };
         let held = self.accounts().iter().any(|a| a.id == id);
-        if held && self.policy(shell, id) == task.stored.as_ref() {
+        if held && same_contributions(self.policy(shell, id), task.stored.as_ref()) {
             return;
         }
         let said = match (held, task.changed()) {
@@ -664,5 +686,85 @@ impl AccountsModel {
     /// The contributions task's place: what a refresh checks the shell against.
     pub(super) fn contributions_place(&self) -> Option<(&TaskPlace, bool)> {
         self.contributions.as_ref().map(|t| (&t.place, t.changed()))
+    }
+}
+
+/// The confirm's two guards, which the task closing on a refresh stands in front of: [`AccountsModel::apply`] reads the
+/// shell first, so they are reached here by confirming without that read.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::screens::accounts::AccountsIntent;
+    use crate::shell::{Intent, Source};
+    use retirecraft_ops::{Session, sample};
+    use retirecraft_store::Store;
+
+    type Got<T> = Result<T, Box<dyn std::error::Error>>;
+
+    /// A shell over the England sample, kept in a data folder, and a screen's model read over it with the task open on
+    /// the first account and an employer's share typed.
+    fn typed_task() -> Got<(tempfile::TempDir, ShellModel, AccountsModel, String)> {
+        crate::i18n::set_lang(craft::i18n::Lang::EN);
+        let dir = tempfile::tempdir()?;
+        let id = sample::UK_ENGLAND_COUPLE;
+        let found = sample::SAMPLES.iter().find(|s| s.id == id).ok_or("the sample is built in")?;
+        Store::new(dir.path()).save(&found.household()?, None)?;
+        let root = dir.path().to_path_buf();
+        let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+        shell.apply(Intent::Open(Source::Stored(id.to_owned())));
+        let mut model = AccountsModel::default();
+        model.refresh(&shell);
+        model.apply(&mut shell, AccountsIntent::Contributions(ContributionsIntent::Open));
+        let mut draft = model.contributions_task().map(|t| t.draft.clone()).ok_or("the task is open")?;
+        let employer = draft.employer.as_mut().ok_or("the sample's employer")?;
+        employer.share = employer.share.map(|s| s + 0.01);
+        model.apply(&mut shell, AccountsIntent::Contributions(ContributionsIntent::Edit(draft)));
+        let account = model.contributions_task().and_then(|t| t.which.clone()).ok_or("an account chosen")?;
+        Ok((dir, shell, model, account))
+    }
+
+    /// The plan `scenario`'s policy for account `id`, as the shell holds it now.
+    fn held(shell: &ShellModel, scenario: &str, id: &str) -> Option<AccountPolicyItem> {
+        let reading = crate::screens::common::read_household(shell).ok()?;
+        reading.household.scenarios.into_iter().find(|s| s.id == scenario)?.accounts.get(id).cloned()
+    }
+
+    #[test]
+    fn a_confirm_after_the_plan_changed_unread_is_refused_and_saves_into_neither_plan() -> Got<()> {
+        let (_dir, mut shell, mut model, id) = typed_task()?;
+        let first = shell.scenario().map(str::to_owned).ok_or("a plan")?;
+        let reading = crate::screens::common::read_household(&shell).map_err(|e| e.to_string())?;
+        let other = reading.household.scenarios.iter().map(|s| s.id.clone()).find(|s| *s != first).ok_or("a second")?;
+        let before = (held(&shell, &first, &id), held(&shell, &other, &id));
+        shell.apply(Intent::SelectScenario(other.clone()));
+        model.confirm_contributions(&mut shell);
+        let task = model.contributions_task().ok_or("the task stays open")?;
+        assert!(
+            task.problem(ContributionField::Whole).is_some_and(|w| w.contains("plan changed")),
+            "{:?}",
+            task.problems
+        );
+        assert_eq!((held(&shell, &first, &id), held(&shell, &other, &id)), before, "neither plan is changed");
+        Ok(())
+    }
+
+    #[test]
+    fn a_confirm_after_the_contributions_changed_unread_is_refused_and_the_change_made_stands() -> Got<()> {
+        let (_dir, mut shell, mut model, id) = typed_task()?;
+        let plan = shell.scenario().map(str::to_owned).ok_or("a plan")?;
+        // Another view takes the employer's contributions away.
+        let mut other = AccountsModel::default();
+        other.refresh(&shell);
+        other.apply(&mut shell, AccountsIntent::Select(id.clone()));
+        let mut policy = held(&shell, &plan, &id).ok_or("the plan's policy")?;
+        policy.employer = None;
+        other.apply(&mut shell, AccountsIntent::SetContributions(policy.clone()));
+        assert_eq!(held(&shell, &plan, &id).as_ref(), Some(&policy), "the change elsewhere is made");
+        model.confirm_contributions(&mut shell);
+        let task = model.contributions_task().ok_or("the task stays open")?;
+        let whole = task.problem(ContributionField::Whole);
+        assert!(whole.is_some_and(|w| w.contains("changed elsewhere")), "{:?}", task.problems);
+        assert_eq!(held(&shell, &plan, &id), Some(policy), "and stands");
+        Ok(())
     }
 }
