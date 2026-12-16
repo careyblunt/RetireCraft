@@ -8,7 +8,7 @@ use super::assumptions::source_line;
 use super::assumptions_view::{Fold, assumptions};
 use super::compare::{CompareRun, Landed, RESULTS, result_name};
 use super::data::Source;
-use super::events_view::{Anchors, EditorState, point_field};
+use super::event_fields::{Anchors, EditorState, point_field};
 use super::fields::{
     Buffers, Folded, Number, NumberInput, choice_at, deletion_question, field_key, form, month_field, number_field,
     pack_form_with, reading_notices, required_text_field, text_field_at, what_if_notice,

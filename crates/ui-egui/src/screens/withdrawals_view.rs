@@ -11,7 +11,7 @@ use super::data::{
     Boundary, ConversionData, ConversionRuleData, DrawdownData, PhaseData, PhaseRuleData, PhaseStartData,
     StackEntryData, StackSourceData, TargetScopeData,
 };
-use super::events_view::{Anchors, EditorState, point_field};
+use super::event_fields::{Anchors, EditorState, point_field};
 use super::fields::{
     Buffers, ChartKind, ChartNotes, Number, NumberInput, Questions, SeriesChart, choice, choice_at, field_key, form,
     number_field, questions_fold, reading_notices, required_text_field, series_chart_with, text_field_at,
