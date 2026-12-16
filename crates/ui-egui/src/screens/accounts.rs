@@ -2,6 +2,10 @@
 //! account's recorded balances with a draft to record another, the contributions the current scenario makes with the
 //! drafts that add, change and remove them, and the drafts that add, change and remove accounts. Plain Rust: no egui. The view turns what the user does into an
 //! [`AccountsIntent`], and [`AccountsModel::apply`] carries it out through the shell's one command path (C4, C5).
+//!
+//! The screen is becoming a hub (docs/ui-style-guide.md, #471): an account is added or changed in the "Add or change an
+//! account" task, which holds an [`AccountTask`] draft and changes nothing until it is confirmed, through the commands
+//! the CLI and MCP use (#474). The inline list, form and details stay under the tiles until #480 removes them.
 
 use super::common::{
     Group, Names, Outcome, PendingRemoval, Reading, Recorded, Stamp, boundary_words, commit, new_id, people_names,
@@ -10,11 +14,13 @@ use super::common::{
 use super::data::{
     AccountItem, AccountPolicyItem, Allocation, Boundary, ContributionItem, ContributionRule, EmployerItem, FieldSet,
     FieldType, Growth, KindSpec, Kinds, MatchTierItem, ObservationItem, ObservationSource, OfHousehold, OneTimeItem,
-    PolicyKind, PutAccount, RecordBalance, RemovalPreview, Remove, Role, ScenarioItem, SetPolicy, args, empty_object,
+    PersonRow, PolicyKind, PutAccount, RecordBalance, RemovalPreview, Remove, Role, ScenarioItem, SetPolicy, args,
+    empty_object,
 };
 use super::fields::{missing_fields, pack_defaults};
+use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::{money, month_text, rate_trimmed};
-use crate::i18n::{tr, tr_text, trf};
+use crate::i18n::{tr, tr_text, trf, trn};
 use crate::sentences::Said;
 use crate::shell::ShellModel;
 use crate::shell::results::{Month, read};
@@ -57,6 +63,9 @@ pub struct AccountDraft {
     pub pack: Map<String, Value>,
     /// The kind's policy fields, which every scenario is given for the account: its policy's `pack`.
     pub policy: Map<String, Value>,
+    /// In the account task: switched to a fixed yearly rate whose rate is not yet typed. No rate is made up, so the
+    /// confirm waits for it (#487 review).
+    pub fixed_pending: bool,
 }
 
 /// A balance to record, as its form holds it.
@@ -197,6 +206,99 @@ pub enum Place {
     Contributions,
 }
 
+/// What the account task's first question chooses among (docs/ui-style-guide.md §4): the household's accounts. #461
+/// adds its pension incomes (today's entitlements) as a second kind of item, so the question lists both (#471,
+/// decision 2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// An account, by its id.
+    Account(String),
+}
+
+/// A kind the account task offers a new item: one of the pack's account kinds, by its id. #461 adds the pack's
+/// pension-income kinds to the same choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HoldingKind {
+    /// An account kind of the pack.
+    Account(String),
+}
+
+/// One kind the account task offers, with its name from the pack (P2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskKind {
+    /// The kind.
+    pub key: HoldingKind,
+    /// Its name, through the catalogue.
+    pub name: String,
+}
+
+/// Which field of the account task a problem is about, so it is said beside that field (docs/ui-style-guide.md §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountField {
+    /// The name.
+    Name,
+    /// Whose account it is.
+    Owner,
+    /// The fixed yearly rate, chosen and not yet typed.
+    Rate,
+    /// The decisions every plan is given for a new account: each unanswered one says so beside it.
+    Decisions,
+    /// The task as a whole: the account chosen, or the household.
+    Whole,
+}
+
+/// The "Add or change an account" task (docs/ui-style-guide.md §4, #474): which account it changes, or a new one, and
+/// the draft of its fields. Nothing reaches the household until it is confirmed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccountTask {
+    /// The item it changes; `None` for a new one.
+    pub which: Option<Holding>,
+    /// The fields as the task holds them. An existing account's draft holds no balance and no decisions: those are
+    /// recorded and changed in their own tasks.
+    pub draft: AccountDraft,
+    /// The fields as they were when the item was chosen: what the draft is compared with to know whether anything was
+    /// changed.
+    start: AccountDraft,
+    /// Why the last confirm was refused, and the field it is about.
+    pub problem: Option<(AccountField, String)>,
+    /// The account as it was when it was chosen: once the household holds it otherwise, changed or removed elsewhere,
+    /// the task closes, so a confirm never puts back what was changed there (#487 review).
+    stored: Option<AccountItem>,
+    /// The household, the plan and the what-if mode it was opened in, which it belongs to.
+    place: TaskPlace,
+    /// Whether the confirm was refused for a decision left unanswered: each one still unanswered says so beside it.
+    decisions_asked: bool,
+    /// Moves on each time the draft starts afresh: an item chosen, or a new kind. What was typed into the fields
+    /// belongs to the draft it replaced.
+    serial: u64,
+}
+
+impl AccountTask {
+    /// Whether the draft differs from the item chosen, or from where a new one starts.
+    pub fn changed(&self) -> bool {
+        self.draft != self.start
+    }
+
+    /// Whether `draft` differs from the item chosen, or from where a new one starts: for a draft edited in the pass
+    /// that is not yet the task's.
+    pub fn differs(&self, draft: &AccountDraft) -> bool {
+        *draft != self.start
+    }
+
+    /// Moves on each time the draft starts afresh.
+    pub fn serial(&self) -> u64 {
+        self.serial
+    }
+
+    /// The account chosen, by its id.
+    pub fn account(&self) -> Option<&str> {
+        match &self.which {
+            Some(Holding::Account(id)) => Some(id),
+            None => None,
+        }
+    }
+}
+
 /// Something the user asked of the Accounts screen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountsIntent {
@@ -237,6 +339,16 @@ pub enum AccountsIntent {
     AddContribution,
     /// Ask to remove a part of the account shown's contributions.
     AskRemoveContribution(PolicyPart),
+    /// Open the "Add or change an account" task, on a new one.
+    OpenAccountTask,
+    /// Choose in the task the item to change, or `None` for a new one: its fields show its values.
+    ChooseHolding(Option<Holding>),
+    /// The task's draft changed.
+    EditTask(AccountDraft),
+    /// Confirm the task: add the new account, or save the changes to the one chosen.
+    ConfirmTask,
+    /// Close the task, dropping its draft.
+    CloseTask,
 }
 
 /// One recurring or one-time contribution, or an employer's, in words.
@@ -283,6 +395,12 @@ pub struct AccountsModel {
     revision: u64,
     /// How many removal questions have been asked.
     asked: u64,
+    /// Where the shell was when it was last read: what a task opened now belongs to.
+    shell_at: TaskPlace,
+    /// The "Add or change an account" task, while it is open.
+    task: Option<AccountTask>,
+    /// How many times a task's draft has started afresh.
+    task_serial: u64,
 }
 
 impl AccountsModel {
@@ -290,9 +408,19 @@ impl AccountsModel {
     /// edit, an undo or a redo, or a what-if edit.
     pub fn refresh(&mut self, shell: &ShellModel) {
         let now = stamp(shell);
-        if now.is_none() || now == self.stamp {
+        let here = TaskPlace::of(shell);
+        if now.is_none() || (now == self.stamp && here == self.shell_at) {
             return;
         }
+        // A task belongs to the household, the plan and the what-if mode it was opened in: once any is another, it
+        // closes, and what was typed for it is saved into neither (docs/ui-style-guide.md §4).
+        if let Some(said) = self.task.as_ref().and_then(|task| task.place.closes(&here, task.changed())) {
+            self.said.push(said.to_owned());
+            self.task = None;
+            self.removal = None;
+            self.removing = None;
+        }
+        self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
         match read_household(shell) {
@@ -308,6 +436,7 @@ impl AccountsModel {
                     self.balance = None;
                 }
                 self.reading = Some(reading);
+                self.close_if_changed_elsewhere();
                 // Without the pack's kinds no account can be added or shown with its facts: said, not hidden.
                 match kinds {
                     Ok(kinds) => {
@@ -398,18 +527,37 @@ impl AccountsModel {
 
     /// The policy fields the new account's form asks: its kind's, when the household has a scenario to give them to.
     pub fn new_policy_fields(&self) -> Option<&FieldSet> {
-        let draft = self.new.as_ref()?;
-        let fields = &self.kind(&draft.kind)?.policy_fields;
+        self.policy_fields_of(&self.new.as_ref()?.kind)
+    }
+
+    /// The policy fields a new account of `kind` is given in every scenario, when the household has one to give them
+    /// to and the kind has any.
+    pub fn policy_fields_of(&self, kind: &str) -> Option<&FieldSet> {
+        let fields = &self.kind(kind)?.policy_fields;
         (self.has_scenarios() && !fields.fields.is_empty()).then_some(fields)
     }
 
     /// Why each policy field of the new account is not yet answered, by the field's name: said beside its input once
     /// an add was refused for it, until it is answered.
     pub fn policy_alerts(&self) -> BTreeMap<String, String> {
-        let (Some(draft), Some(fields)) = (self.new.as_ref(), self.new_policy_fields()) else { return BTreeMap::new() };
-        if !self.policy_asked {
-            return BTreeMap::new();
+        match &self.new {
+            Some(draft) if self.policy_asked => self.unanswered(draft),
+            _ => BTreeMap::new(),
         }
+    }
+
+    /// Why each decision of the task's new account is not yet answered, by the field's name: said beside its input once
+    /// a confirm was refused for it, until it is answered.
+    pub fn task_alerts(&self) -> BTreeMap<String, String> {
+        match &self.task {
+            Some(task) if task.decisions_asked && task.which.is_none() => self.unanswered(&task.draft),
+            _ => BTreeMap::new(),
+        }
+    }
+
+    /// Why each policy field of `draft`'s kind is not yet answered, by the field's name.
+    fn unanswered(&self, draft: &AccountDraft) -> BTreeMap<String, String> {
+        let Some(fields) = self.policy_fields_of(&draft.kind) else { return BTreeMap::new() };
         missing_fields(fields, &Value::Object(draft.policy.clone()))
             .into_iter()
             .map(|f| {
@@ -429,6 +577,87 @@ impl AccountsModel {
             balance: None,
             cost_basis: None,
         })
+    }
+
+    /// The household's people.
+    pub fn people(&self) -> &[PersonRow] {
+        self.reading.as_ref().map_or(&[], |r| r.household.people.as_slice())
+    }
+
+    /// The "Add or change an account" task, while it is open.
+    pub fn task(&self) -> Option<&AccountTask> {
+        self.task.as_ref()
+    }
+
+    /// Whether the "Add or change an account" task can be done: the pack has a kind to add, or there is an account to
+    /// change (docs/ui-style-guide.md §3).
+    pub fn offers_task(&self) -> bool {
+        self.reading.is_some() && (!self.kinds.is_empty() || !self.accounts().is_empty())
+    }
+
+    /// The kinds the task offers a new item, each with its name from the pack: the pack's account kinds. #461 adds its
+    /// pension-income kinds here.
+    pub fn task_kinds(&self) -> Vec<TaskKind> {
+        self.kinds
+            .iter()
+            .map(|k| TaskKind { key: HoldingKind::Account(k.id.clone()), name: self.kind_name(&k.id) })
+            .collect()
+    }
+
+    /// The items the task's first question offers, each by its name with its kind, owner and latest balance as the
+    /// detail: the household's accounts. #461 adds its pension incomes here. Two items of one name are told apart by
+    /// their place among them, so no two choices share a name.
+    pub fn task_items(&self) -> Vec<WhichItem<Holding>> {
+        let currency = self.currency();
+        let mut items = Vec::new();
+        for account in self.accounts() {
+            let name = named_apart(self.accounts(), &account.id);
+            let balance = match account.latest() {
+                Some(o) => trf(
+                    "{amount} at {month}",
+                    &[("amount", &money(currency, o.balance, Style::NoMinor)), ("month", &month_text(o.as_of))],
+                ),
+                None => tr("no balance recorded").to_owned(),
+            };
+            let detail = trf(
+                "{kind}, {owner}, {balance}",
+                &[
+                    ("kind", &self.kind_name(&account.kind)),
+                    ("owner", &self.person_name(&account.owner)),
+                    ("balance", &balance),
+                ],
+            );
+            items.push(WhichItem { key: Holding::Account(account.id.clone()), name, detail });
+        }
+        items
+    }
+
+    /// The name the task's first question gives the item `which`, as [`Self::task_items`] does: the removal question,
+    /// what is announced and the tile use it too. An item no longer held is named by a word, never its id.
+    pub fn holding_name(&self, which: &Holding) -> String {
+        match which {
+            Holding::Account(id) if self.accounts().iter().any(|a| &a.id == id) => named_apart(self.accounts(), id),
+            Holding::Account(_) => tr("this account").to_owned(),
+        }
+    }
+
+    /// The status of the "Add or change an account" tile (docs/ui-style-guide.md §3): it needs attention while an account
+    /// has no balance recorded, since the plan starts it from nothing; otherwise how many accounts there are.
+    pub fn tile_status(&self) -> TileStatus {
+        let unrecorded: Vec<&AccountItem> = self.accounts().iter().filter(|a| a.latest().is_none()).collect();
+        match (unrecorded.as_slice(), self.accounts().len()) {
+            ([one], _) => TileStatus::Attention(trf(
+                "{name} has no balance recorded",
+                &[("name", &self.holding_name(&Holding::Account(one.id.clone())))],
+            )),
+            ([], 0) => TileStatus::Nothing,
+            ([], n) => TileStatus::Count(trn(u64::try_from(n).unwrap_or(u64::MAX), "{n} account", "{n} accounts")),
+            (many, _) => TileStatus::Attention(trn(
+                u64::try_from(many.len()).unwrap_or(u64::MAX),
+                "{n} account has no balance recorded",
+                "{n} accounts have no balance recorded",
+            )),
+        }
     }
 
     /// The removal waiting for its confirmation.
@@ -622,6 +851,7 @@ impl AccountsModel {
             cost_basis: None,
             pack: kind.map(|k| pack_defaults(&k.fields)).unwrap_or_default(),
             policy: kind.map(|k| policy_defaults(&k.policy_fields)).unwrap_or_default(),
+            fixed_pending: false,
         })
     }
 
@@ -703,7 +933,244 @@ impl AccountsModel {
             }
             AccountsIntent::AddContribution => self.add_contribution(shell),
             AccountsIntent::AskRemoveContribution(part) => self.ask_remove_contribution(shell, part),
+            // A task with something typed is kept when it is asked for again, as another screen's link does: what was
+            // typed is not dropped.
+            AccountsIntent::OpenAccountTask if self.task.as_ref().is_some_and(AccountTask::changed) => {}
+            AccountsIntent::OpenAccountTask => {
+                let Some(draft) = self.new_task_draft() else { return };
+                self.task_serial += 1;
+                self.task = Some(AccountTask {
+                    which: None,
+                    draft: draft.clone(),
+                    start: draft,
+                    problem: None,
+                    stored: None,
+                    place: self.shell_at.clone(),
+                    decisions_asked: false,
+                    serial: self.task_serial,
+                });
+                self.problem = None;
+            }
+            AccountsIntent::ChooseHolding(which) => self.choose_holding(which),
+            AccountsIntent::EditTask(draft) => self.edit_task(draft),
+            AccountsIntent::ConfirmTask => self.confirm_task(shell),
+            AccountsIntent::CloseTask => {
+                self.task = None;
+                self.problem = None;
+            }
         }
+    }
+
+    /// Where a new account starts in the task: as the inline form's draft, but with whose it is left unchosen in a
+    /// household of two, for the user to answer: none is made up.
+    fn new_task_draft(&self) -> Option<AccountDraft> {
+        let mut draft = self.fresh_draft()?;
+        if self.people().len() != 1 {
+            draft.owner = String::new();
+        }
+        Some(draft)
+    }
+
+    /// The draft of account `id`: its values as they are. Its balances and every plan's decisions for it are its own
+    /// tasks' (#475, #476), so the draft holds none.
+    fn account_draft(&self, id: &str) -> Option<AccountDraft> {
+        let account = self.accounts().iter().find(|a| a.id == id)?;
+        Some(AccountDraft {
+            name: account.name.clone(),
+            owner: account.owner.clone(),
+            kind: account.kind.clone(),
+            allocation: account.allocation,
+            fee: account.fee,
+            balance: None,
+            as_of: self.reading.as_ref().map_or(Month { year: 2000, month: 1 }, |r| r.household.as_of),
+            cost_basis: None,
+            pack: account.pack.as_object().cloned().unwrap_or_default(),
+            policy: Map::new(),
+            fixed_pending: false,
+        })
+    }
+
+    /// Chooses in the task the item to change, or a new one: the fields show its values, and what was typed for the one
+    /// before is dropped.
+    fn choose_holding(&mut self, which: Option<Holding>) {
+        let draft = match &which {
+            Some(Holding::Account(id)) => self.account_draft(id),
+            None => self.new_task_draft(),
+        };
+        let stored = match &which {
+            Some(Holding::Account(id)) => self.accounts().iter().find(|a| &a.id == id).cloned(),
+            None => None,
+        };
+        let (Some(task), Some(draft)) = (self.task.as_mut(), draft) else { return };
+        self.task_serial += 1;
+        *task = AccountTask {
+            which,
+            draft: draft.clone(),
+            start: draft,
+            problem: None,
+            stored,
+            place: task.place.clone(),
+            decisions_asked: false,
+            serial: self.task_serial,
+        };
+        self.problem = None;
+    }
+
+    /// The task's draft changed. A new account given another kind takes that kind's own facts and decisions, starting
+    /// afresh: those of the old kind would not fit it.
+    fn edit_task(&mut self, mut draft: AccountDraft) {
+        let Some(old) = self.task.as_ref().map(|t| t.draft.clone()) else { return };
+        let new_kind = old.kind != draft.kind;
+        if new_kind {
+            let kind = self.kind(&draft.kind);
+            draft.pack = kind.map(|k| pack_defaults(&k.fields)).unwrap_or_default();
+            draft.policy = kind.map(|k| policy_defaults(&k.policy_fields)).unwrap_or_default();
+            self.task_serial += 1;
+        }
+        let serial = self.task_serial;
+        let Some(task) = self.task.as_mut() else { return };
+        if new_kind {
+            task.decisions_asked = false;
+            task.serial = serial;
+        }
+        // The user is answering: what was said about the draft before no longer stands. A decision still unanswered
+        // keeps saying so beside it.
+        if old != draft {
+            task.problem = None;
+        }
+        task.draft = draft;
+    }
+
+    /// Refuses the task's confirm: says why beside `field`, and announces it, since nothing else does (rule 21).
+    fn refuse_task(&mut self, field: AccountField, why: String) {
+        self.said.push(why.clone());
+        if let Some(task) = self.task.as_mut() {
+            task.problem = Some((field, why));
+        }
+    }
+
+    /// Confirms the task: adds the new account through `add_account`, with every plan's decisions for it, or saves the
+    /// changes to the one chosen through `update_account`, the commands the CLI and MCP use (AGENTS.md rule 14). On
+    /// success the task closes; on a refusal it stays open with its draft, and says why.
+    fn confirm_task(&mut self, shell: &mut ShellModel) {
+        let Some(task) = self.task.clone() else { return };
+        // A second guard: nothing typed in one plan or household is saved into another.
+        if let Some(why) = task.place.refuses(&TaskPlace::of(shell)) {
+            self.refuse_task(AccountField::Whole, why.to_owned());
+            return;
+        }
+        let draft = &task.draft;
+        if draft.name.trim().is_empty() {
+            self.refuse_task(AccountField::Name, tr("Give the account a name.").to_owned());
+            return;
+        }
+        if !self.people().iter().any(|p| p.id == draft.owner) {
+            self.refuse_task(AccountField::Owner, tr("Choose whose account it is.").to_owned());
+            return;
+        }
+        // No rate is made up: a fixed rate chosen waits for its rate.
+        if draft.fixed_pending {
+            self.refuse_task(AccountField::Rate, tr("Type the fixed yearly rate.").to_owned());
+            return;
+        }
+        match &task.which {
+            None => self.confirm_new(shell, &task.draft),
+            Some(Holding::Account(id)) => self.confirm_change(shell, &task, id),
+        }
+    }
+
+    /// Adds the task's new account, once every decision its kind gives each plan is answered.
+    fn confirm_new(&mut self, shell: &mut ShellModel, draft: &AccountDraft) {
+        // Each plan is given the kind's decisions, and none is made up: the add waits for every required one.
+        let missing: Vec<String> = self
+            .policy_fields_of(&draft.kind)
+            .map(|fields| missing_fields(fields, &Value::Object(draft.policy.clone())))
+            .unwrap_or_default()
+            .iter()
+            .map(|f| tr_text(&f.label_key))
+            .collect();
+        if !missing.is_empty() {
+            if let Some(task) = self.task.as_mut() {
+                task.decisions_asked = true;
+            }
+            let why = trf(
+                "Answer {fields} before adding the account: each plan is given these.",
+                &[("fields", &missing.join(", "))],
+            );
+            self.refuse_task(AccountField::Decisions, why);
+            return;
+        }
+        if self.put_new(shell, draft).is_some() {
+            self.task = None;
+        }
+    }
+
+    /// Saves the changes to account `id`, chosen in `task`, unless it was changed elsewhere since: then nothing is saved,
+    /// as a backstop to the task closing when it is read so.
+    fn confirm_change(&mut self, shell: &mut ShellModel, task: &AccountTask, id: &str) {
+        let Some(stored) = self.accounts().iter().find(|a| a.id == id).cloned() else {
+            self.refuse_task(
+                AccountField::Whole,
+                tr("This account is no longer in the household. Choose another, or a new one.").to_owned(),
+            );
+            return;
+        };
+        if !task.stored.as_ref().is_some_and(|was| same_settings(was, &stored)) {
+            self.refuse_task(
+                AccountField::Whole,
+                tr("This account was changed elsewhere, so nothing was saved. Close the task and open it again.")
+                    .to_owned(),
+            );
+            return;
+        }
+        let draft = &task.draft;
+        let next = AccountItem {
+            name: draft.name.trim().to_owned(),
+            owner: draft.owner.clone(),
+            allocation: draft.allocation,
+            fee: draft.fee,
+            // The facts as stored when none was changed, so an account read with none is saved as it was.
+            pack: if draft.pack == task.start.pack { stored.pack.clone() } else { Value::Object(draft.pack.clone()) },
+            ..stored.clone()
+        };
+        if next == stored {
+            self.task = None;
+            self.said.push(tr("Nothing was changed.").to_owned());
+            return;
+        }
+        let Some(household) = self.reading.as_ref().map(|r| r.household.id.clone()) else { return };
+        // Named as the task's first question will name it once it is saved.
+        let after: Vec<AccountItem> =
+            self.accounts().iter().map(|a| if a.id == id { next.clone() } else { a.clone() }).collect();
+        let done = trf("Changed the account {name}.", &[("name", &named_apart(&after, id))]);
+        let request = args(&PutAccount { household: &household, account: &next, policy: None });
+        let outcome = commit(shell, self.reading.as_ref(), UPDATE_ACCOUNT, request, &done);
+        if self.took(outcome) {
+            self.task = None;
+        }
+    }
+
+    /// Closes the task once the account it changes is held otherwise than when it was chosen: changed or removed
+    /// elsewhere, by an undo, another screen or the automation interface. Saving it would put back what was changed
+    /// there (#487 review).
+    fn close_if_changed_elsewhere(&mut self) {
+        let Some(task) = &self.task else { return };
+        let Some(id) = task.account() else { return };
+        let now = self.accounts().iter().find(|a| a.id == id);
+        if let (Some(now), Some(was)) = (now, task.stored.as_ref())
+            && same_settings(now, was)
+        {
+            return;
+        }
+        let said = if task.changed() {
+            tr("This account was changed elsewhere, so its task was closed, and what was typed was not saved.")
+        } else {
+            tr("This account was changed elsewhere, so its task was closed.")
+        };
+        self.said.push(said.to_owned());
+        self.task = None;
+        self.removal = None;
+        self.removing = None;
     }
 
     /// A draft for a new contribution to the account shown: a recurring one runs from the start of the plan to its
@@ -862,7 +1329,7 @@ impl AccountsModel {
     }
 
     fn add(&mut self, shell: &mut ShellModel) {
-        let (Some(draft), Some(reading)) = (self.new.clone(), self.reading.as_ref()) else { return };
+        let Some(draft) = self.new.clone() else { return };
         if draft.name.trim().is_empty() {
             self.refuse(tr("Give the account a name.").to_owned());
             return;
@@ -880,12 +1347,24 @@ impl AccountsModel {
             self.refuse(why);
             return;
         }
-        let policy = asked.is_some().then(|| AccountPolicyItem {
+        if let Some(id) = self.put_new(shell, &draft) {
+            self.new = None;
+            self.policy_asked = false;
+            self.selected = Some(id);
+            self.balance = None;
+        }
+    }
+
+    /// Adds the account `draft` describes through `add_account`, with its kind's decisions given to every scenario when
+    /// the household has one: its id, when it was added. Its name and decisions are checked by the caller.
+    fn put_new(&mut self, shell: &mut ShellModel, draft: &AccountDraft) -> Option<String> {
+        let policy = self.policy_fields_of(&draft.kind).map(|_| AccountPolicyItem {
             contributions: Vec::new(),
             one_time: Vec::new(),
             employer: None,
-            rest: [("pack".to_owned(), policy_pack)].into_iter().collect(),
+            rest: [("pack".to_owned(), Value::Object(draft.policy.clone()))].into_iter().collect(),
         });
+        let reading = self.reading.as_ref()?;
         let taken: Vec<&str> = reading.household.accounts.iter().map(|a| a.id.as_str()).collect();
         let id = new_id(&draft.name, &taken);
         let role = self.kind(&draft.kind).map_or(Role::Other, |k| k.role);
@@ -912,15 +1391,12 @@ impl AccountsModel {
             rest: Map::new(),
         };
         let household = reading.household.id.clone();
-        let done = trf("Added the account {name}.", &[("name", &account.name)]);
+        // Named as the task's first question will name it once it is added.
+        let after: Vec<AccountItem> = reading.household.accounts.iter().chain([&account]).cloned().collect();
+        let done = trf("Added the account {name}.", &[("name", &named_apart(&after, &id))]);
         let request = args(&PutAccount { household: &household, account: &account, policy: policy.as_ref() });
         let outcome = commit(shell, Some(reading), ADD_ACCOUNT, request, &done);
-        if self.took(outcome) {
-            self.new = None;
-            self.policy_asked = false;
-            self.selected = Some(id);
-            self.balance = None;
-        }
+        self.took(outcome).then_some(id)
     }
 
     fn update(&mut self, shell: &mut ShellModel, account: AccountItem) {
@@ -966,7 +1442,7 @@ impl AccountsModel {
     /// nothing changes until it is confirmed (C5).
     fn ask_remove(&mut self, id: &str) {
         let Some(reading) = &self.reading else { return };
-        let name = reading.household.accounts.iter().find(|a| a.id == id).map_or(id, |a| a.name.as_str()).to_owned();
+        let name = self.holding_name(&Holding::Account(id.to_owned()));
         let request = Remove { household: &reading.household.id, id, confirm: false };
         let preview =
             retirecraft_ops::call(&reading.session, REMOVE_ACCOUNT, args(&request)).and_then(read::<RemovalPreview>);
@@ -1007,8 +1483,14 @@ impl AccountsModel {
         let done = trf("Removed the account {name}.", &[("name", &removal.name)]);
         let request = Remove { household: &household, id: &removal.id, confirm: true };
         let outcome = commit(shell, self.reading.as_ref(), removal.op, args(&request), &done);
-        if self.took(outcome) && self.selected.as_deref() == Some(removal.id.as_str()) {
-            self.selected = None;
+        if self.took(outcome) {
+            if self.selected.as_deref() == Some(removal.id.as_str()) {
+                self.selected = None;
+            }
+            // An account removed from its task closes the task: there is nothing left to change.
+            if self.task.as_ref().and_then(AccountTask::account) == Some(removal.id.as_str()) {
+                self.task = None;
+            }
         }
     }
 }
@@ -1050,4 +1532,28 @@ fn without(policy: &AccountPolicyItem, part: &PolicyPart) -> Option<AccountPolic
         }
     }
     Some(next)
+}
+
+/// The name of account `id` among `accounts`: its own, or, when another has the same name, that name with its place
+/// among them, "Pot (2)", so no two items are named alike (#474).
+fn named_apart(accounts: &[AccountItem], id: &str) -> String {
+    let Some(account) = accounts.iter().find(|a| a.id == id) else { return String::new() };
+    let alike: Vec<&AccountItem> = accounts.iter().filter(|a| a.name == account.name).collect();
+    if alike.len() < 2 {
+        return account.name.clone();
+    }
+    let n = alike.iter().position(|a| a.id == id).map_or(1, |at| at + 1);
+    trf("{name} ({n})", &[("name", &account.name), ("n", &n.to_string())])
+}
+
+/// Whether `a` and `b` hold the same of what the account task changes: name, owner, kind, how it is invested, fee and
+/// the kind's facts. A balance recorded elsewhere changes none of these, so it leaves the task open (#487 re-review);
+/// a change saved from the task keeps the balances as the household holds them then.
+fn same_settings(a: &AccountItem, b: &AccountItem) -> bool {
+    a.name == b.name
+        && a.owner == b.owner
+        && a.kind == b.kind
+        && a.allocation == b.allocation
+        && a.fee == b.fee
+        && a.pack == b.pack
 }

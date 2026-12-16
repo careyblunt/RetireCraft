@@ -602,3 +602,28 @@ fn a_lowest_growth_above_the_highest_is_refused_beside_the_lowest() -> Got<()> {
     assert!(!shell.borrow().model.unsaved(), "nothing was saved");
     Ok(())
 }
+
+#[test]
+fn the_task_closes_when_its_property_s_owner_changes_elsewhere() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::HomeAndDebts)?;
+    open_task(&mut window);
+    press(&mut window, HOME)?;
+    assert!(window.by_label("Save the changes").is_some(), "the home is chosen");
+    // Another screen, the CLI or Undo makes the home one person's alone while its task is open.
+    let mut home = serde_json::to_value(
+        model_of(&mut shell.borrow_mut().model).properties().iter().find(|p| p.id == HOME_ID).ok_or("the home")?,
+    )?;
+    home["owners"] = json!([["ellis", 1.0]]);
+    let said = said_after(&mut window, 4, |window| {
+        let changed = shell.borrow_mut().model.command(UPDATE_PROPERTY, json!({ "household": UK, "property": home }));
+        assert!(changed.is_ok(), "{changed:?}");
+        window.idle(2);
+    });
+    assert!(!task_open(&window), "the task closed, so its confirm can't put the old owners back");
+    let closed = "This property was changed elsewhere, so its task was closed.";
+    assert!(said.iter().any(|s| s == closed), "and says so, nothing having been typed: {said:?}");
+    assert!(focused_name(&window).starts_with(TILE), "the tile takes the focus: {}", focused_name(&window));
+    let owners = model_of(&mut shell.borrow_mut().model).properties().iter().find(|p| p.id == HOME_ID).cloned();
+    assert_eq!(owners.map(|p| p.owners.len()), Some(1), "the owner set elsewhere stands");
+    Ok(())
+}
