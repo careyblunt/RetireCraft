@@ -1,9 +1,8 @@
 //! The Timeline destination's views (docs/07 §11.2 "Timeline", §11.4, §11.7 C1, C7, C9): the timeline, a
 //! `retirecraft-charts` timeline in a picture named by its summary, with a slider that reads out each entry, the entry's
-//! "Open in the event editor", and a "Show as table" view of the same entries; and the event editor
-//! ([`EventsScreen`]), which an entry opens.
+//! "Open in the event editor", and a "Show as table" view of the same entries. The event editor an entry opens is the
+//! shell's own screen ([`super::events_view::EventsScreen`]): the timeline asks the shell for it.
 
-use super::events_view::EventsScreen;
 use super::fields::reading_notices;
 use super::needs::AddForm;
 use super::timeline::{MarkKind, Placed, TimelineModel, axis_time};
@@ -26,13 +25,11 @@ use craft::ui::primitives::ContentPainterCx;
 use craft::ui::value_drag::Slider;
 use retirecraft_charts::{ChartStyle, Item, Row, Timeline};
 
-/// The Timeline destination: the timeline's view model, the event editor, and what the timeline's view keeps.
+/// The Timeline destination: the timeline's view model and what the timeline's view keeps.
 #[derive(Default)]
 pub struct TimelineScreen {
     /// The timeline's view model.
     pub model: TimelineModel,
-    /// The event editor, which an event on the timeline opens.
-    pub events: EventsScreen,
     /// The entry the readout is on.
     selected: f64,
     /// Whether the entries are shown as a table.
@@ -56,9 +53,9 @@ enum Go {
 }
 
 impl TimelineScreen {
-    /// Shows the timeline over the shell's household. `true` when an event was opened in the event editor, which the
-    /// shell then shows; "Add an event" asks the shell for the editor's new event form itself.
-    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> bool {
+    /// Shows the timeline over the shell's household. The id of the event asked to be opened in the event editor, which
+    /// the shell then opens there and shows; "Add an event" asks the shell for the editor's new event form itself.
+    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) -> Option<String> {
         self.model.refresh(shell);
         // A timeline with nothing dated has no control.
         self.first = None;
@@ -66,24 +63,19 @@ impl TimelineScreen {
             Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| self.page(ui));
         // The body may run twice in a pass: what the real run asked for is what counts.
         match shown.settle(|_, open| open.take()).flatten() {
-            Some(Go::Event(id)) => self.events.model.open(shell, &id),
+            Some(Go::Event(id)) => Some(id),
             Some(Go::Editor) => {
                 // The editor opens on its new shared event form, as its own "Add a shared event" does.
                 shell.ask_form(AddForm::Event);
-                false
+                None
             }
-            None => false,
+            None => None,
         }
     }
 
     /// The timeline's first control, as the last pass drew it: where F6 puts the focus.
     pub fn first_control(&self) -> Option<Id> {
         self.first
-    }
-
-    /// Shows the event editor over the shell's household.
-    pub fn show_events(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
-        self.events.show(ui, shell);
     }
 
     /// The page; the event to open in the editor, or the new event form, when one was asked for.

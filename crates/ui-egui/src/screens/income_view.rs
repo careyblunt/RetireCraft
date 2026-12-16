@@ -8,7 +8,7 @@
 
 use super::common::{warning_context, warning_text};
 use super::data::{AnnuityAmount, AnnuityItem, Boundary, Growth, IncomeCharacter, PersonRow, StreamKind, TimelineItem};
-use super::events_view::Anchors;
+use super::event_fields::Anchors;
 use super::fields::{
     Buffers, ChartNotes, Ctx, Held, Number, NumberInput, Questions, boundary_field, choice, field_key, form,
     number_field, questions_fold, reading_notices, removal_question, text_field, timeline_chart,
