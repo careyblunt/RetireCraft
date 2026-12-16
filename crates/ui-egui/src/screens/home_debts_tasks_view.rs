@@ -2,7 +2,8 @@
 //! tile, and its task screen in the hub's place (#477). It reads the [`HomeDebtsModel`] and turns what the user does into
 //! [`HomeDebtsIntent`]s, which the screen hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! #478 (a debt) and #479 (a value or a balance) add their tiles and task screens here, beside this one.
+//! #478 (a debt) adds its tile and task screen here, beside this one. "Record a value or balance" (#479) has its tile
+//! here and its task screen in [`super::value_task_view`].
 
 use super::common::Recorded;
 use super::fields::{
@@ -15,6 +16,7 @@ use super::home_debts_view::{
     Back, Drawn, HomeDebtsScreen, NEW, PropertyQuestions, growth_field, owners_field, property_valued, usage_entries,
 };
 use super::task::{TaskEnd, TaskTile, TaskWords, tile_grid, which_item};
+use super::value_task::ValueIntent;
 use crate::i18n::{tr, trf};
 use crate::outline;
 use crate::shell::ShellModel;
@@ -72,18 +74,25 @@ impl HomeDebtsScreen {
         self.switching = None;
     }
 
-    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change a property".
+    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change a property" and "Record a value or balance",
+    /// which is always offered (#479).
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
-        let tiles = [TaskTile {
-            icon: PROPERTY_ICON,
-            title: tr("Add or change a property").to_owned(),
-            description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
-            status: self.model.property_tile_status(),
-        }];
+        let tiles = [
+            TaskTile {
+                icon: PROPERTY_ICON,
+                title: tr("Add or change a property").to_owned(),
+                description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
+                status: self.model.property_tile_status(),
+            },
+            super::value_task_view::tile(&self.model),
+        ];
         let shown = tile_grid(ui, TILES, &tiles, None);
         out.tile = shown.buttons.first().copied().flatten();
-        if shown.pressed == Some(0) {
-            out.intents.push(HomeDebtsIntent::OpenPropertyTask);
+        out.value_tile = shown.buttons.get(1).copied().flatten();
+        match shown.pressed {
+            Some(0) => out.intents.push(HomeDebtsIntent::OpenPropertyTask),
+            Some(1) => out.intents.push(ValueIntent::Open.into()),
+            _ => {}
         }
     }
 

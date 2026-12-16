@@ -7,7 +7,8 @@
 //!
 //! The screen is becoming a hub (docs/ui-style-guide.md, #471): a property is added or changed in the "Add or change a
 //! property" task, whose draft and confirm are in [`super::home_debts_tasks`] and change nothing until it is confirmed,
-//! through the commands the CLI and MCP use (#477). The inline lists, forms and details stay until #481 removes them.
+//! through the commands the CLI and MCP use (#477). "Record a value or balance" is in [`super::value_task`] (#479). The
+//! inline lists, forms and details stay until #481 removes them.
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, new_id, owners_of, read_household, scenario_names,
@@ -21,6 +22,7 @@ use super::data::{
 use super::fields::pack_defaults;
 use super::home_debts_tasks::{PropertyTask, PropertyTaskDraft};
 use super::task::TaskPlace;
+use super::value_task::{ValueIntent, ValueTask};
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
@@ -188,6 +190,8 @@ pub enum HomeDebtsIntent {
     ClosePropertyTask,
     /// Whether the task's growth is switched to a fixed yearly rate whose rate is not yet typed.
     HoldPropertyRate(bool),
+    /// Something asked of the "Record a value or balance" task (#479).
+    Value(ValueIntent),
 }
 
 /// One calendar year of a debt's schedule.
@@ -248,6 +252,10 @@ pub struct HomeDebtsModel {
     pub(super) property_task: Option<PropertyTask>,
     /// How many times a task's draft has started afresh.
     pub(super) task_serial: u64,
+    /// The "Record a value or balance" task, while it is open (#479).
+    pub(super) value_task: Option<ValueTask>,
+    /// How many times its fields have started afresh.
+    pub(super) value_serial: u64,
 }
 
 impl HomeDebtsModel {
@@ -267,6 +275,7 @@ impl HomeDebtsModel {
             self.removal = None;
             self.step_removal = None;
         }
+        self.close_value_task_moved(&here);
         self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
@@ -337,6 +346,7 @@ impl HomeDebtsModel {
                     self.property_task = None;
                     self.removal = None;
                 }
+                self.close_value_task_if_gone();
             }
             Err(error) => {
                 self.reading = None;
@@ -639,7 +649,15 @@ impl HomeDebtsModel {
                     self.said.push(tr("Nothing was removed.").to_owned());
                 }
             }
-            HomeDebtsIntent::OpenPropertyTask => self.open_property_task(),
+            // One task is open at a time: "Record a value or balance" with something typed is kept, and the link opens
+            // nothing over it; with nothing typed, the property task takes its place.
+            HomeDebtsIntent::OpenPropertyTask if self.value_task.as_ref().is_some_and(ValueTask::changed) => {
+                self.keep_value_task();
+            }
+            HomeDebtsIntent::OpenPropertyTask => {
+                self.value_task = None;
+                self.open_property_task();
+            }
             HomeDebtsIntent::ChooseProperty(which) => self.choose_property(which),
             HomeDebtsIntent::EditPropertyTask(draft) => self.edit_property_task(draft),
             HomeDebtsIntent::ConfirmPropertyTask => self.confirm_property_task(shell),
@@ -648,6 +666,7 @@ impl HomeDebtsModel {
                 self.property_task = None;
                 self.problem = None;
             }
+            HomeDebtsIntent::Value(intent) => self.apply_value(shell, intent),
         }
     }
 

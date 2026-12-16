@@ -33,6 +33,7 @@ mod task;
 mod timeline;
 mod uk;
 mod uncertainty;
+mod value_task;
 mod withdrawals;
 
 use craft::i18n::Region;

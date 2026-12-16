@@ -50,6 +50,9 @@ pub enum Form {
     PropertyChange,
     /// Home and debts: a new debt.
     Debt,
+    /// Home and debts: the "Record a value or balance" task, with the first of the household's properties chosen, or
+    /// its first debt when it has no property (#479).
+    Value,
     /// Households: a new person, in the "Change the household" task (#457).
     Person,
     /// Households: the "Change the household" task, on the household's first person (#457).
@@ -78,7 +81,7 @@ pub enum Form {
 
 impl Form {
     /// Every form: Create and the household's task on Start, then the rest in the order the rail lists their screens.
-    pub const ALL: [Form; 20] = [
+    pub const ALL: [Form; 21] = [
         Form::Household,
         Form::HouseholdChange,
         Form::Person,
@@ -89,6 +92,7 @@ impl Form {
         Form::Property,
         Form::PropertyChange,
         Form::Debt,
+        Form::Value,
         Form::Entitlement,
         Form::Income,
         Form::IncomeChange,
@@ -112,6 +116,7 @@ impl Form {
             Form::Property => "new-property",
             Form::PropertyChange => "change-property",
             Form::Debt => "new-debt",
+            Form::Value => "record-value",
             Form::Person => "new-person",
             Form::HouseholdChange => "change-household",
             Form::Entitlement => "new-entitlement",
@@ -139,7 +144,7 @@ impl Form {
             Form::Account | Form::AccountChange | Form::Balance | Form::Contributions | Form::Entitlement => {
                 View::Accounts
             }
-            Form::Property | Form::PropertyChange | Form::Debt => View::HomeAndDebts,
+            Form::Property | Form::PropertyChange | Form::Debt | Form::Value => View::HomeAndDebts,
             Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
             Form::Expense => View::Spending,
             Form::Move => View::Scenarios,
@@ -157,6 +162,7 @@ impl Form {
             Form::Contributions => tr("Add or change contributions"),
             Form::Property | Form::PropertyChange => tr("Add or change a property"),
             Form::Debt => tr("Add a debt"),
+            Form::Value => tr("Record a value or balance"),
             // The open household's own action, named with it: [`Form::label`] gives it.
             Form::Person | Form::HouseholdChange => tr("Change the household"),
             Form::Entitlement => tr("Add an entitlement"),
@@ -184,7 +190,9 @@ impl Form {
     /// (docs/ui-style-guide.md §4): its first existing item, so the picture shows an item being changed, or a new one.
     fn picks(self) -> Option<Pick> {
         match self {
-            Form::IncomeChange | Form::AccountChange | Form::Balance | Form::PropertyChange => Some(Pick::First),
+            Form::IncomeChange | Form::AccountChange | Form::Balance | Form::PropertyChange | Form::Value => {
+                Some(Pick::First)
+            }
             Form::Person => Some(Pick::New),
             _ => None,
         }
@@ -201,6 +209,8 @@ impl Form {
             Form::Property => tr("Add the property"),
             Form::PropertyChange => tr("Save the changes"),
             Form::Debt => tr("Add the debt"),
+            // The first item is a property when the household has one: its confirm records a value.
+            Form::Value => tr("Record the value"),
             Form::Person => tr("Add the person"),
             Form::HouseholdChange => tr("Save the changes"),
             Form::Entitlement => tr("Add the entitlement"),
