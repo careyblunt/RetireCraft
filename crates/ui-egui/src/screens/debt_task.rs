@@ -360,9 +360,9 @@ impl HomeDebtsModel {
 
     /// Where a new debt starts in the task: no name, kind, balance, rate or repayment, none being made up; owed by the
     /// household's one person, or with two by no one yet, since a debt other than a mortgage is normally one person's
-    /// (lead, #495); its balance's month the household's.
+    /// (lead, #495); its balance's month the household's. None while no household is read.
     fn new_debt_draft(&self) -> Option<DebtTaskDraft> {
-        let reading = self.reading.as_ref()?;
+        self.reading.as_ref()?;
         Some(DebtTaskDraft {
             name: String::new(),
             kind: None,
