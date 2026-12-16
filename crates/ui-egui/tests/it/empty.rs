@@ -205,7 +205,8 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
             &[NEEDS, "No essential expenses.", "No discretionary expenses."],
             &["Add an expense", "Add an account", "Add income"],
         ),
-        View::Accounts => (&["No accounts yet.", "No entitlements yet."], &["Add an account", "Add an entitlement"]),
+        // A pension income is added in the account task, whose tile says there is nothing yet (#461).
+        View::Accounts => (&["No accounts yet.", "Nothing yet"], &["Add an account", "Add or change an account"]),
         View::HomeAndDebts => (&["No property yet.", "No debts yet."], &["Add a property", "Add a debt"]),
         // An income and an annuity purchase are added in their tasks: the income tile says there is none, and the
         // annuity tile what it needs first (#455, #456).

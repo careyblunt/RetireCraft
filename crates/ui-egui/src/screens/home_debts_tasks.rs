@@ -3,8 +3,8 @@
 //! and MCP use (`add_property`, `update_property`; AGENTS.md rule 14, #477). Removing the property chosen uses the
 //! screen's own `remove_property` preview. Plain Rust: no egui. The view is in [`super::home_debts_tasks_view`].
 //!
-//! The "Add or change a debt" task is in [`super::debt_task`] (#478); #479 (a value or a balance) adds its task beside
-//! these.
+//! The "Add or change a debt" task is in [`super::debt_task`] (#478), and "Record a value or balance" (#479) in
+//! [`super::value_task`]. One of the three is open at a time ([`HomeDebtsModel::make_way_for`]).
 
 use super::common::{commit, new_id, owners_of};
 use super::data::{Growth, PropertyItem, PropertyUse, PutProperty, ValueObservation, args, empty_object};
@@ -170,6 +170,42 @@ pub(super) fn owners_hold(owners: &[(String, f64)], people: &[String]) -> bool {
     !owners.is_empty() && (total - 1.0).abs() < 1e-9
 }
 
+/// One of the hub's tasks, each opened from its tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HubTask {
+    /// "Add or change a property" (#477).
+    Property,
+    /// "Add or change a debt" (#478).
+    Debt,
+    /// "Record a value or balance" (#479).
+    Value,
+}
+
+/// Why the task `kept`, holding something typed, stayed open over a request for `opening`: what to finish first, then
+/// what was asked for. A task is not kept over a request for itself, which [`HomeDebtsModel::make_way_for`] never asks.
+fn kept_why(kept: HubTask, opening: HubTask) -> &'static str {
+    match (kept, opening) {
+        (HubTask::Property, HubTask::Value) => tr(
+            "Add or change a property is still open with what was typed: save the property or cancel it, then record the value or balance.",
+        ),
+        (HubTask::Property, _) => tr(
+            "Add or change a property is still open with what was typed: save the property or cancel it, then add the debt.",
+        ),
+        (HubTask::Debt, HubTask::Value) => tr(
+            "Add or change a debt is still open with what was typed: save the debt or cancel it, then record the value or balance.",
+        ),
+        (HubTask::Debt, _) => tr(
+            "Add or change a debt is still open with what was typed: save the debt or cancel it, then add the property.",
+        ),
+        (HubTask::Value, HubTask::Debt) => tr(
+            "Record a value or balance is still open with what was typed: record it or cancel it, then add the debt.",
+        ),
+        (HubTask::Value, _) => tr(
+            "Record a value or balance is still open with what was typed: record it or cancel it, then add the property.",
+        ),
+    }
+}
+
 impl HomeDebtsModel {
     /// The "Add or change a property" task, while it is open.
     pub fn property_task(&self) -> Option<&PropertyTask> {
@@ -264,18 +300,15 @@ impl HomeDebtsModel {
     }
 
     /// Opens the task on a new property. A task with something typed is kept when it is asked for again: what was typed
-    /// is not dropped. One task is open at a time: the debt task with something typed is kept, and says why the property
-    /// task did not open; with nothing typed it gives way (#478).
+    /// is not dropped. One task is open at a time ([`Self::make_way_for`]).
     pub(super) fn open_property_task(&mut self) {
         if self.property_task.as_ref().is_some_and(PropertyTask::changed) {
             return;
         }
-        if self.debt_task.as_ref().is_some_and(super::debt_task::DebtTask::changed) {
-            self.keep_debt_task();
+        let Some(draft) = self.new_property_draft() else { return };
+        if !self.make_way_for(HubTask::Property) {
             return;
         }
-        self.debt_task = None;
-        let Some(draft) = self.new_property_draft() else { return };
         self.task_serial += 1;
         self.property_task = Some(PropertyTask {
             which: None,
@@ -322,6 +355,36 @@ impl HomeDebtsModel {
             task.problem = None;
         }
         task.draft = draft;
+    }
+
+    /// One task of the hub is open at a time (#478, #479). Before `opening` opens, another task that holds something
+    /// typed is kept and says why `opening` did not open, in the live region and at its top, and `false` is given back;
+    /// otherwise the others, holding nothing typed, are closed, and `true` is given back.
+    pub(super) fn make_way_for(&mut self, opening: HubTask) -> bool {
+        let typed = [
+            (HubTask::Property, self.property_task.as_ref().is_some_and(PropertyTask::changed)),
+            (HubTask::Debt, self.debt_task.as_ref().is_some_and(super::debt_task::DebtTask::changed)),
+            (HubTask::Value, self.value_task.as_ref().is_some_and(super::value_task::ValueTask::changed)),
+        ];
+        if let Some((kept, _)) = typed.into_iter().find(|(task, typed)| *task != opening && *typed) {
+            let why = kept_why(kept, opening);
+            match kept {
+                HubTask::Property => self.keep_property_task(why),
+                HubTask::Debt => self.keep_debt_task(why),
+                HubTask::Value => self.keep_value_task(why),
+            }
+            return false;
+        }
+        if opening != HubTask::Property {
+            self.property_task = None;
+        }
+        if opening != HubTask::Debt {
+            self.debt_task = None;
+        }
+        if opening != HubTask::Value {
+            self.value_task = None;
+        }
+        true
     }
 
     /// The property task with something typed is kept over a request for another task, and says `why`, in the live

@@ -8,7 +8,8 @@
 //! The screen is becoming a hub (docs/ui-style-guide.md, #471): a property is added or changed in the "Add or change a
 //! property" task, whose draft and confirm are in [`super::home_debts_tasks`] and change nothing until it is confirmed,
 //! through the commands the CLI and MCP use (#477); a debt in the "Add or change a debt" task, in [`super::debt_task`]
-//! (#478). The inline lists, forms and details stay until #481 removes them.
+//! (#478). "Record a value or balance" is in [`super::value_task`] (#479). The inline lists, forms and details stay
+//! until #481 removes them.
 
 use super::common::{
     Outcome, PendingRemoval, Reading, Recorded, Stamp, commit, new_id, owners_of, read_household, scenario_names,
@@ -23,6 +24,7 @@ use super::debt_task::{DebtTask, DebtTaskDraft};
 use super::fields::pack_defaults;
 use super::home_debts_tasks::{PropertyTask, PropertyTaskDraft};
 use super::task::TaskPlace;
+use super::value_task::{ValueIntent, ValueTask};
 use crate::format::{money, month_text, rate_trimmed};
 use crate::i18n::{tr, tr_text, trf};
 use crate::sentences::Said;
@@ -204,6 +206,8 @@ pub enum HomeDebtsIntent {
     ConfirmDebtTask,
     /// Close the debt task, dropping its draft.
     CloseDebtTask,
+    /// Something asked of the "Record a value or balance" task (#479).
+    Value(ValueIntent),
 }
 
 /// One calendar year of a debt's schedule.
@@ -266,6 +270,10 @@ pub struct HomeDebtsModel {
     pub(super) debt_task: Option<DebtTask>,
     /// How many times a task's draft has started afresh.
     pub(super) task_serial: u64,
+    /// The "Record a value or balance" task, while it is open (#479).
+    pub(super) value_task: Option<ValueTask>,
+    /// How many times its fields have started afresh.
+    pub(super) value_serial: u64,
 }
 
 impl HomeDebtsModel {
@@ -291,6 +299,7 @@ impl HomeDebtsModel {
             self.removal = None;
             self.step_removal = None;
         }
+        self.close_value_task_moved(&here);
         self.shell_at = here;
         self.stamp = now;
         self.revision += 1;
@@ -370,6 +379,7 @@ impl HomeDebtsModel {
                     self.debt_task = None;
                     self.removal = None;
                 }
+                self.close_value_task_if_gone();
             }
             Err(error) => {
                 self.reading = None;
@@ -691,6 +701,7 @@ impl HomeDebtsModel {
                 self.debt_task = None;
                 self.problem = None;
             }
+            HomeDebtsIntent::Value(intent) => self.apply_value(shell, intent),
         }
     }
 

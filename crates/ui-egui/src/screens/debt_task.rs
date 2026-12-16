@@ -7,7 +7,7 @@
 use super::common::{commit, new_id, owners_of, read_household};
 use super::data::{DebtItem, DebtKind, DebtObservation, PutDebt, RateStep, Repayment, args};
 use super::home_debts::{HomeDebtsModel, Item, RepaymentKind, Schedule};
-use super::home_debts_tasks::{owners_hold, told_apart};
+use super::home_debts_tasks::{HubTask, owners_hold, told_apart};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, tr_text, trf, trn};
@@ -447,32 +447,23 @@ impl HomeDebtsModel {
     }
 
     /// Opens the task on a new debt. A task with something typed is kept when it is asked for again: what was typed is
-    /// not dropped. One task is open at a time: the property task with something typed is kept, and says why the debt
-    /// task did not open; with nothing typed it gives way.
+    /// not dropped. One task is open at a time ([`HomeDebtsModel::make_way_for`]).
     pub(super) fn open_debt_task(&mut self) {
         if self.debt_task.as_ref().is_some_and(DebtTask::changed) {
             return;
         }
-        if self.property_task.as_ref().is_some_and(super::home_debts_tasks::PropertyTask::changed) {
-            let why = tr(
-                "Add or change a property is still open with what was typed: save the property or cancel it, then add the debt.",
-            );
-            self.keep_property_task(why);
-            return;
-        }
         let place = self.shell_at.clone();
         let Some(task) = self.debt_task_on(None, place) else { return };
+        if !self.make_way_for(HubTask::Debt) {
+            return;
+        }
         self.debt_task = Some(task);
-        self.property_task = None;
         self.problem = None;
     }
 
-    /// The debt task with something typed is kept over a request for the property task, and says why, in the live
-    /// region and at the top of the task.
-    pub(super) fn keep_debt_task(&mut self) {
-        let why = tr(
-            "Add or change a debt is still open with what was typed: save the debt or cancel it, then add the property.",
-        );
+    /// The debt task with something typed is kept over a request for another task, and says `why`, in the live region
+    /// and at the top of the task.
+    pub(super) fn keep_debt_task(&mut self, why: &str) {
         self.said.push(why.to_owned());
         if let Some(task) = self.debt_task.as_mut() {
             task.kept = Some(why.to_owned());

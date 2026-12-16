@@ -2,8 +2,8 @@
 //! tile, and its task screen in the hub's place (#477). It reads the [`HomeDebtsModel`] and turns what the user does into
 //! [`HomeDebtsIntent`]s, which the screen hands to the model once the pass has drawn. It changes nothing itself.
 //!
-//! The "Add or change a debt" tile is here too, and its task screen in [`super::debt_task_view`] (#478); #479 (a value
-//! or a balance) adds its tile and task screen beside these.
+//! The "Add or change a debt" tile is here too, and its task screen in [`super::debt_task_view`] (#478). "Record a
+//! value or balance" (#479) has its tile here and its task screen in [`super::value_task_view`].
 
 use super::common::Recorded;
 use super::debt_task_view::{debt_alert_key, debt_prefix};
@@ -18,6 +18,7 @@ use super::home_debts_view::{
     usage_entries,
 };
 use super::task::{TaskEnd, TaskTile, TaskWords, tile_grid, which_item};
+use super::value_task::ValueIntent;
 use crate::i18n::{tr, trf};
 use crate::outline;
 use crate::shell::ShellModel;
@@ -33,6 +34,17 @@ const PROPERTY_ICON: IconId = IconId::new("folder");
 
 /// The icon of the "Add or change a debt" tile.
 const DEBT_ICON: IconId = IconId::new("layers");
+
+/// What a tile of the Home and debts hub opens: each tile is known by it, not by its place in the grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opens {
+    /// "Add or change a property".
+    Property,
+    /// "Add or change a debt" (#478).
+    Debt,
+    /// "Record a value or balance" (#479).
+    Value,
+}
 
 /// The key of the Home and debts hub's tile grid.
 const TILES: &str = "retirecraft.homedebts.tiles";
@@ -64,7 +76,8 @@ fn growth_alert_key(prefix: &str, growth: &super::data::Growth) -> String {
 }
 
 impl HomeDebtsScreen {
-    /// The task open, by its tile and the key prefix its fields keep what is typed under.
+    /// The property or debt task open, by its tile and the key prefix its fields keep what is typed under. The value
+    /// task keeps its own frame and buffers' prefix ([`super::value_task_view`]).
     pub(super) fn open_task(&self) -> Option<(Tile, String)> {
         if let Some(task) = self.model.property_task() {
             return Some((Tile::Property, task_prefix(task)));
@@ -87,32 +100,50 @@ impl HomeDebtsScreen {
         self.switching = None;
     }
 
-    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change a property" and "Add or change a debt".
+    /// The hub's task tiles (docs/ui-style-guide.md §3): "Add or change a property", "Add or change a debt" and
+    /// "Record a value or balance", which is always offered (#479). Each tile is listed with what its button opens, so a
+    /// press and the focus go to the tile's own task whatever its place in the grid.
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
         let tiles = [
-            TaskTile {
-                icon: PROPERTY_ICON,
-                title: tr("Add or change a property").to_owned(),
-                description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
-                status: self.model.property_tile_status(),
-            },
-            TaskTile {
-                icon: DEBT_ICON,
-                title: tr("Add or change a debt").to_owned(),
-                description: tr(
-                    "Adds a mortgage, loan or other debt, or changes or removes one, and shows its schedule.",
-                )
-                .to_owned(),
-                status: self.model.debt_tile_status(),
-            },
+            (
+                TaskTile {
+                    icon: PROPERTY_ICON,
+                    title: tr("Add or change a property").to_owned(),
+                    description: tr("Adds a home or other property, or changes or removes one.").to_owned(),
+                    status: self.model.property_tile_status(),
+                },
+                Opens::Property,
+            ),
+            (
+                TaskTile {
+                    icon: DEBT_ICON,
+                    title: tr("Add or change a debt").to_owned(),
+                    description: tr(
+                        "Adds a mortgage, loan or other debt, or changes or removes one, and shows its schedule.",
+                    )
+                    .to_owned(),
+                    status: self.model.debt_tile_status(),
+                },
+                Opens::Debt,
+            ),
+            (super::value_task_view::tile(&self.model), Opens::Value),
         ];
-        let shown = tile_grid(ui, TILES, &tiles, None);
-        out.tile = shown.buttons.first().copied().flatten();
-        out.debt_tile = shown.buttons.get(1).copied().flatten();
-        match shown.pressed {
-            Some(0) => out.intents.push(HomeDebtsIntent::OpenPropertyTask),
-            Some(1) => out.intents.push(HomeDebtsIntent::OpenDebtTask),
-            _ => {}
+        let shown_tiles: Vec<TaskTile> = tiles.iter().map(|(tile, _)| tile.clone()).collect();
+        let shown = tile_grid(ui, TILES, &shown_tiles, None);
+        for (at, (_, opens)) in tiles.iter().enumerate() {
+            let button = shown.buttons.get(at).copied().flatten();
+            match opens {
+                Opens::Property => out.tile = button,
+                Opens::Debt => out.debt_tile = button,
+                Opens::Value => out.value_tile = button,
+            }
+            if shown.pressed == Some(at) {
+                out.intents.push(match opens {
+                    Opens::Property => HomeDebtsIntent::OpenPropertyTask,
+                    Opens::Debt => HomeDebtsIntent::OpenDebtTask,
+                    Opens::Value => ValueIntent::Open.into(),
+                });
+            }
         }
     }
 
@@ -214,15 +245,15 @@ impl HomeDebtsScreen {
         // Escape belongs to a question open over the task, or to the warnings panel while it is open.
         let others = self.model.removal().is_some() || shell.panel();
         let escaped = !others && self.frame.escape(ctx, rtl);
+        let (confirm, leave) = match tile {
+            Tile::Property => (HomeDebtsIntent::ConfirmPropertyTask, HomeDebtsIntent::ClosePropertyTask),
+            Tile::Debt => (HomeDebtsIntent::ConfirmDebtTask, HomeDebtsIntent::CloseDebtTask),
+            // The value task is settled by its own view, [`super::value_task_view::settle`].
+            Tile::Value => (ValueIntent::Confirm.into(), ValueIntent::Close.into()),
+        };
         match self.frame.settle(ctx, &frame_drawn, escaped, typed) {
-            Some(TaskEnd::Confirm) => drawn.intents.push(match tile {
-                Tile::Property => HomeDebtsIntent::ConfirmPropertyTask,
-                Tile::Debt => HomeDebtsIntent::ConfirmDebtTask,
-            }),
-            Some(TaskEnd::Leave) => drawn.intents.push(match tile {
-                Tile::Property => HomeDebtsIntent::ClosePropertyTask,
-                Tile::Debt => HomeDebtsIntent::CloseDebtTask,
-            }),
+            Some(TaskEnd::Confirm) => drawn.intents.push(confirm),
+            Some(TaskEnd::Leave) => drawn.intents.push(leave),
             Some(TaskEnd::Switch) => {
                 if let Some(choose) = self.switching.take() {
                     drawn.intents.push(choose);

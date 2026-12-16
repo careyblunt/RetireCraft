@@ -6,7 +6,7 @@
 //! chosen: once that account is removed elsewhere the task closes and says so. Any other change to it, a new name or a
 //! balance recorded elsewhere, leaves the task open, and its list of balances shows the change.
 
-use super::accounts::{AccountsIntent, AccountsModel, named_apart};
+use super::accounts::{AccountsIntent, AccountsModel, Holding};
 use super::common::commit;
 use super::data::{AccountItem, RecordBalance, Role, args};
 use super::task::{TaskPlace, TileStatus, WhichItem};
@@ -116,7 +116,11 @@ impl AccountsModel {
                     ),
                     None => tr("no balance recorded").to_owned(),
                 };
-                WhichItem { key: account.id.clone(), name: named_apart(self.accounts(), &account.id), detail }
+                WhichItem {
+                    key: account.id.clone(),
+                    name: self.holding_name(&Holding::Account(account.id.clone())),
+                    detail,
+                }
             })
             .collect()
     }
@@ -245,7 +249,7 @@ impl AccountsModel {
         let taxable = account.role() == Role::Taxable;
         let cost_basis = task.entry.cost_basis.filter(|_| taxable);
         let (amount, month) = (money(self.currency(), balance, Style::Full), month_text(as_of));
-        let name = named_apart(self.accounts(), &account.id);
+        let name = self.holding_name(&Holding::Account(account.id.clone()));
         let done = if account.observations.iter().any(|o| o.as_of == as_of) {
             trf(
                 "Replaced the balance for {month} on {account} with {amount}.",

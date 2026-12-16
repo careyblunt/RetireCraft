@@ -16,6 +16,7 @@ use retirecraft_ui::screens::debt_task::{DebtField, DebtTaskDraft};
 use retirecraft_ui::screens::home_debts::{HomeDebtsIntent, HomeDebtsModel, RepaymentKind};
 use retirecraft_ui::screens::home_debts_view::HomeDebtsScreen;
 use retirecraft_ui::screens::task::TileStatus;
+use retirecraft_ui::screens::value_task::{ValueEntry, ValueIntent};
 use retirecraft_ui::shell::results::Month;
 use retirecraft_ui::shell::{Intent, ShellModel, View, key_overrides};
 use serde_json::{Value, json};
@@ -756,5 +757,102 @@ fn a_debt_whose_stored_later_rates_the_task_would_refuse_can_still_be_renamed_an
     let saved = debt_json(&mut shell, LOAN_ID)?;
     assert_eq!(saved["name"].as_str(), Some("Renamed loan"));
     assert_eq!(saved["rate"], stored, "and the rates it did not type are kept as stored");
+    Ok(())
+}
+
+/// The hub's three tasks, as the tests below ask for and type into them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hub {
+    Property,
+    Debt,
+    Value,
+}
+
+impl Hub {
+    const ALL: [Hub; 3] = [Hub::Property, Hub::Debt, Hub::Value];
+
+    /// Asks for the task, as its tile, a link or the automation interface does.
+    fn open(self, model: &mut HomeDebtsModel, shell: &mut ShellModel) {
+        let intent = match self {
+            Hub::Property => HomeDebtsIntent::OpenPropertyTask,
+            Hub::Debt => HomeDebtsIntent::OpenDebtTask,
+            Hub::Value => ValueIntent::Open.into(),
+        };
+        model.apply(shell, intent);
+    }
+
+    /// Types something into the task, open.
+    fn type_into(self, model: &mut HomeDebtsModel, shell: &mut ShellModel) -> Got<()> {
+        let intent = match self {
+            Hub::Property => {
+                let mut next = model.property_task().map(|t| t.draft.clone()).ok_or("the property task")?;
+                next.name = "Cottage".to_owned();
+                HomeDebtsIntent::EditPropertyTask(next)
+            }
+            Hub::Debt => {
+                let mut next = draft(model)?;
+                next.name = LOAN.to_owned();
+                HomeDebtsIntent::EditDebtTask(next)
+            }
+            Hub::Value => ValueIntent::Edit(ValueEntry { amount: Some(250.0), ..ValueEntry::default() }).into(),
+        };
+        model.apply(shell, intent);
+        Ok(())
+    }
+
+    /// Whether the task is open, and the note it was kept with, if any.
+    fn state(self, model: &HomeDebtsModel) -> (bool, Option<String>) {
+        match self {
+            Hub::Property => (model.property_task().is_some(), model.property_task().and_then(|t| t.kept.clone())),
+            Hub::Debt => (model.debt_task().is_some(), model.debt_task().and_then(|t| t.kept.clone())),
+            Hub::Value => (model.value_task().is_some(), model.value_task().and_then(|t| t.kept.clone())),
+        }
+    }
+
+    /// How the note of a task kept over a request for this one ends: what to do next.
+    fn then(self) -> &'static str {
+        match self {
+            Hub::Property => "then add the property.",
+            Hub::Debt => "then add the debt.",
+            Hub::Value => "then record the value or balance.",
+        }
+    }
+}
+
+#[test]
+fn a_request_for_any_hub_task_keeps_another_with_something_typed_and_says_why() -> Got<()> {
+    for kept in Hub::ALL {
+        for asked in Hub::ALL.into_iter().filter(|a| *a != kept) {
+            let (_dir, mut shell) = uk_shell()?;
+            let mut model = model_of(&mut shell);
+            kept.open(&mut model, &mut shell);
+            kept.type_into(&mut model, &mut shell)?;
+            model.take_said();
+            asked.open(&mut model, &mut shell);
+            assert!(!asked.state(&model).0, "{asked:?} did not open over {kept:?} with something typed");
+            let (open, why) = kept.state(&model);
+            assert!(open, "{kept:?} is kept");
+            let why = why.ok_or_else(|| format!("{kept:?} says why at its top"))?;
+            assert!(why.ends_with(asked.then()), "{kept:?} kept over {asked:?}: {why}");
+            assert!(model.take_said().contains(&why), "and in the live region: {why}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_request_for_any_hub_task_closes_another_with_nothing_typed_and_opens() -> Got<()> {
+    for was in Hub::ALL {
+        for asked in Hub::ALL.into_iter().filter(|a| *a != was) {
+            let (_dir, mut shell) = uk_shell()?;
+            let mut model = model_of(&mut shell);
+            was.open(&mut model, &mut shell);
+            assert!(was.state(&model).0, "{was:?} opens");
+            asked.open(&mut model, &mut shell);
+            assert!(asked.state(&model).0, "{asked:?} opens in place of {was:?}, which held nothing typed");
+            let others: Vec<Hub> = Hub::ALL.into_iter().filter(|h| *h != asked && h.state(&model).0).collect();
+            assert_eq!(others, Vec::<Hub>::new(), "and no other task stays open over {asked:?}");
+        }
+    }
     Ok(())
 }
