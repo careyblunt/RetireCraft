@@ -5,6 +5,8 @@ pub mod accounts;
 pub mod accounts_view;
 pub mod assumptions;
 pub mod assumptions_view;
+pub mod balance_task;
+pub mod balance_task_view;
 pub mod cash_flow;
 pub mod cash_flow_view;
 pub mod common;

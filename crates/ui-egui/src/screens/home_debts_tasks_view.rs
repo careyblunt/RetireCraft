@@ -115,7 +115,8 @@ impl HomeDebtsScreen {
                 Notice::new(Tone::Warn, why.clone()).show(ui);
             }
             let label = tr("Which property");
-            if let Some(which) = which_item(ui, label, &model.property_items(), true, &task.which, *focus_choice) {
+            if let Some(which) = which_item(ui, label, &model.property_items(), true, &task.which, *focus_choice, None)
+            {
                 intents.push(HomeDebtsIntent::ChooseProperty(which));
             }
             if let Some(id) = &task.which {

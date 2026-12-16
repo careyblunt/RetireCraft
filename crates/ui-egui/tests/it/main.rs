@@ -2,6 +2,7 @@
 
 mod account_task;
 mod accounts;
+mod balance_task;
 mod cash_flow;
 mod choices;
 mod create;

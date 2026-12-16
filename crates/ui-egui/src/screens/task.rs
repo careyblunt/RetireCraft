@@ -505,7 +505,8 @@ pub struct WhichItem<K> {
 /// An "add or change" task's first question (§4, §8): which item it changes, as one radio group labelled `label`, one
 /// Tab stop whose arrows move between the choices. Each of `items` by its name with its detail, then "A new one" when
 /// `new_one` is set. `chosen` is the task's choice, `None` for a new one; with `focus` set, its radio takes the focus,
-/// as after the discard question was answered Keep editing. The choice made, when it changed.
+/// as after the discard question was answered Keep editing. `alert`, when set, is a refusal of the choice, said beside the
+/// question as its status, so a screen reader hears it with the group (#491 review). The choice made, when it changed.
 pub fn which_item<K: Value>(
     ui: &mut Ui,
     label: &str,
@@ -513,13 +514,14 @@ pub fn which_item<K: Value>(
     new_one: bool,
     chosen: &Option<K>,
     focus: bool,
+    alert: Option<&String>,
 ) -> Option<Option<K>> {
     let mut which = chosen.clone();
     // The choice made takes the focus when asked to.
     let take = |radio: Radio<Option<K>>, is_chosen: bool| {
         if focus && is_chosen { radio.request_focus(FocusRequest::Take) } else { radio }
     };
-    let shown = super::fields::labelled(label, None, None).show(ui, |ui, _| {
+    let shown = super::fields::labelled(label, alert, None).show(ui, |ui, _| {
         RadioGroup::new(label.to_owned(), Bind::bound(&mut which)).show(ui, |ui, _| {
             Stack::new().gap(Gap::Tight).show(ui, |ui, _| {
                 for item in items {
