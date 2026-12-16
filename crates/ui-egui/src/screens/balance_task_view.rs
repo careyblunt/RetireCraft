@@ -108,8 +108,12 @@ pub(super) fn page(
             Notice::new(Tone::Warn, why.to_owned()).show(ui);
         }
         if model.accounts().is_empty() {
-            // Nothing to record on: said, with the way to add one (rule 15), and the confirm refuses.
+            // Nothing to record on: said, with the way to add one while there is one (rule 15), and the confirm refuses.
             Text::new(tr("The household has no account yet, so there is nothing to record a balance on.")).show(ui);
+            if !model.offers_task() {
+                Text::new(tr("No account can be added either: the pack offers no kinds of account.")).show(ui);
+                return;
+            }
             let link = flat::icon_button(tr("Add or change an account"), flat::OPEN)
                 .description(tr("Opens the task that adds an account."))
                 .show(ui);
@@ -119,12 +123,11 @@ pub(super) fn page(
             }
             return;
         }
-        // Said just above the question it is about: the question takes no alert of its own.
-        if let Some(why) = task.problem(BalanceField::Account) {
-            Notice::new(Tone::Warn, why.to_owned()).show(ui);
-        }
+        // A refusal of the choice is said beside the question, as its status (#491 review).
+        let alert = task.problem(BalanceField::Account).map(str::to_owned);
         let items = model.balance_items();
-        if let Some(Some(id)) = which_item(ui, tr("Which account"), &items, false, &task.account, *focus_choice) {
+        let label = tr("Which account");
+        if let Some(Some(id)) = which_item(ui, label, &items, false, &task.account, *focus_choice, alert.as_ref()) {
             asked.push(BalanceIntent::Choose(id).into());
         }
         if let Some(next) = fields(ui, model, buffers, task) {
@@ -178,12 +181,19 @@ fn fields(ui: &mut Ui, model: &AccountsModel, buffers: &mut Buffers, task: &Bala
         if let Some(month) = month_field(ui, tr("Month recorded"), buffers, &month_key, entry.as_of) {
             next.as_of = Some(month);
         }
-        // A month that has a balance is given the new one in its place, as `record_balance` does: said before it is.
-        if let Some(month) = next.as_of
-            && account.observations.iter().any(|o| o.as_of == month)
-        {
-            let line =
-                trf("{month} already has a balance recorded: recording replaces it.", &[("month", &month_text(month))]);
+        // A month that has a balance is given the new one in its place, as `record_balance` does: said before it is,
+        // with its cost basis when it holds one, which an empty cost basis removes. None is filled in (#491 review).
+        let held = next.as_of.and_then(|month| account.observations.iter().find(|o| o.as_of == month));
+        if let Some(held) = held {
+            let month = month_text(held.as_of);
+            let line = if held.cost_basis.is_some() {
+                trf(
+                    "{month} already has a balance and a cost basis recorded: recording replaces both, and a cost basis left empty is removed.",
+                    &[("month", &month)],
+                )
+            } else {
+                trf("{month} already has a balance recorded: recording replaces it.", &[("month", &month)])
+            };
             Text::new(line).shade(Shade::Muted).show(ui);
         }
         let input =
@@ -295,4 +305,10 @@ pub(super) fn after(
         }
         _ => false,
     }
+}
+
+/// A link elsewhere asked for the account task while this one holds something typed: this one is kept, and its heading
+/// takes the focus and is said, as an open task asked for again does (docs/ui-style-guide.md §4).
+pub(super) fn kept(view: &mut BalanceView) {
+    view.frame.open();
 }

@@ -100,7 +100,7 @@ fn question(asked: &Rc<RefCell<Asked>>) -> Fixture {
             let a = asked.borrow();
             (a.chosen, a.new_one, a.focus)
         };
-        if let Some(picked) = which_item(ui, "Which thing", &items, new_one, &chosen, focus) {
+        if let Some(picked) = which_item(ui, "Which thing", &items, new_one, &chosen, focus, None) {
             let mut a = asked.borrow_mut();
             a.chosen = picked;
             a.picked.push(picked);

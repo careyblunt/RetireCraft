@@ -377,7 +377,7 @@ pub struct AccountsModel {
     balance: Option<BalanceDraft>,
     removal: Option<PendingRemoval>,
     /// A problem with a draft, said beside it.
-    problem: Option<String>,
+    pub(super) problem: Option<String>,
     /// Whether the new account was refused for a policy field left unanswered: each one still unanswered then says so
     /// beside its input.
     policy_asked: bool,
@@ -945,6 +945,9 @@ impl AccountsModel {
             // A task with something typed is kept when it is asked for again, as another screen's link does: what was
             // typed is not dropped.
             AccountsIntent::OpenAccountTask if self.task.as_ref().is_some_and(AccountTask::changed) => {}
+            // One task is open at a time: "Record a balance" with something typed is kept, as this task is, and the
+            // link opens nothing over it (#491 review).
+            AccountsIntent::OpenAccountTask if self.balance_task.as_ref().is_some_and(BalanceTask::changed) => {}
             AccountsIntent::OpenAccountTask => {
                 let Some(draft) = self.new_task_draft() else { return };
                 self.task_serial += 1;
@@ -959,7 +962,7 @@ impl AccountsModel {
                     serial: self.task_serial,
                 });
                 self.problem = None;
-                // One task is open at a time: a link to this one leaves "Record a balance".
+                // One task is open at a time: a link to this one leaves "Record a balance", with nothing typed in it.
                 self.balance_task = None;
             }
             AccountsIntent::ChooseHolding(which) => self.choose_holding(which),

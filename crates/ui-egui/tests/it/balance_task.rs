@@ -444,3 +444,68 @@ fn two_accounts_of_one_name_are_told_apart_in_the_question_the_list_and_the_anno
     assert_eq!(shared_names(control_names(&window)), Vec::<String>::new(), "no two controls share a name");
     Ok(())
 }
+
+#[test]
+fn a_link_to_the_account_task_keeps_a_balance_task_with_something_typed_and_replaces_one_without() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let account = with_role(&shell, Role::Cash)?;
+    let mut model = model_of(&shell);
+    // "Add an account" pressed on another screen, while 250 is typed here (#491 review).
+    opened_on(&mut model, &mut shell, &account.id, BalanceEntry { balance: Some(250.0), ..BalanceEntry::default() });
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    let kept = model.balance_task().and_then(|t| t.entry.balance);
+    assert_eq!(kept, Some(250.0), "what was typed is kept");
+    assert!(model.task().is_none(), "and nothing is opened over it");
+
+    model.apply(&mut shell, BalanceIntent::Close.into());
+    opened_on(&mut model, &mut shell, &account.id, BalanceEntry::default());
+    model.apply(&mut shell, AccountsIntent::OpenAccountTask);
+    assert!(model.balance_task().is_none() && model.task().is_some(), "with nothing typed the link opens its task");
+    Ok(())
+}
+
+#[test]
+fn a_cost_basis_typed_in_its_fold_is_recorded_with_the_balance() -> Got<()> {
+    let (_dir, mut window, shell) = window(View::Accounts)?;
+    let taxable = with_role(&shell.borrow().model, Role::Taxable)?;
+    let month = unrecorded_month(&shell.borrow().model)?;
+    open_task(&mut window);
+    press(&mut window, &taxable.name)?;
+    press(&mut window, "Advanced: cost basis")?;
+    assert!(window.by_label("Cost basis to record").is_some(), "the fold opens on the cost basis");
+    type_into(&mut window, "Month recorded", &typed(month));
+    type_into(&mut window, "Balance to record", "5000");
+    type_into(&mut window, "Cost basis to record", "3000");
+    press(&mut window, CONFIRM)?;
+    assert!(!task_open(&window), "the task closes: {:?}", shown(&window));
+    let stored = accounts(&shell.borrow().model).into_iter().find(|a| a.id == taxable.id).ok_or("the account")?;
+    let new = stored.observations.iter().find(|o| o.as_of == month).ok_or("the month typed is recorded")?;
+    let basis = new.cost_basis.ok_or("with a cost basis")?;
+    assert!((basis - 3000.0).abs() < 0.01 && basis < new.balance, "the basis typed, beside the balance: {new:?}");
+    Ok(())
+}
+
+#[test]
+fn a_cost_basis_typed_for_an_account_no_longer_taxable_is_said_not_dropped_silently() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let taxable = with_role(&shell, Role::Taxable)?;
+    let month = unrecorded_month(&shell)?;
+    let mut model = model_of(&shell);
+    let entry = BalanceEntry { as_of: Some(month), balance: Some(10.0), cost_basis: Some(5.0) };
+    opened_on(&mut model, &mut shell, &taxable.id, entry);
+    // Its kind changed elsewhere, as the automation interface may: a cash account takes no cost basis.
+    let mut elsewhere = model_of(&shell);
+    let cash = with_role(&shell, Role::Cash)?;
+    let changed = AccountItem { kind: cash.kind, role: cash.role, pack: cash.pack, ..taxable.clone() };
+    elsewhere.apply(&mut shell, AccountsIntent::Update(changed));
+    assert!(elsewhere.problem().is_none(), "the kind changes: {:?}", elsewhere.problem());
+    model.take_said();
+    model.apply(&mut shell, BalanceIntent::Confirm.into());
+    assert!(model.balance_task().is_none(), "the balance is recorded: {:?}", model.balance_task().map(|t| &t.problems));
+    let said = model.take_said();
+    assert!(said.iter().any(|s| s.contains("cost basis typed was not recorded")), "and that says so: {said:?}");
+    let stored = accounts(&shell).into_iter().find(|a| a.id == taxable.id).ok_or("the account")?;
+    let new = stored.observations.iter().find(|o| o.as_of == month).ok_or("the month")?;
+    assert!(new.cost_basis.is_none(), "with no basis: {new:?}");
+    Ok(())
+}

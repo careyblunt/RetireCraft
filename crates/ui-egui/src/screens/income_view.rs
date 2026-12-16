@@ -961,7 +961,7 @@ fn which_annuity(ui: &mut Ui, model: &IncomeModel, task: &AnnuityTask, focus: bo
             detail: model.annuity_amount_text(annuity.amount),
         })
         .collect();
-    which_item(ui, &label, &items, true, &task.which, focus)
+    which_item(ui, &label, &items, true, &task.which, focus, None)
 }
 
 /// What the annuity task's fields are drawn with besides the draft: the key prefix, the group's title, the purchase as
@@ -1101,7 +1101,7 @@ fn which_income(ui: &mut Ui, model: &IncomeModel, task: &IncomeTask, focus: bool
             detail: trf("{amount} a year", &[("amount", &money(currency, stream.annual_amount, Style::NoMinor))]),
         })
         .collect();
-    which_item(ui, &label, &items, true, &task.which, focus)
+    which_item(ui, &label, &items, true, &task.which, focus, None)
 }
 
 /// An income's fields, as its task holds them (docs/ui-style-guide.md §4), under a group named `title`: its name, whose

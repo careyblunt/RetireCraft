@@ -420,6 +420,14 @@ impl AccountsScreen {
             self.model.apply(shell, intent);
         }
         self.after_task(task_before.clone(), opens_task, confirms_task);
+        // "Record a balance" kept over a link to the account task, with something typed: its heading takes the focus.
+        if opens_task
+            && self.model.task().is_none()
+            && balance_before.is_some()
+            && balance::open_prefix(&self.model).is_some()
+        {
+            balance::kept(&mut self.balance);
+        }
         // "Record a balance" closed: its tile takes the focus back, unless the account task took its place.
         if balance::after(&mut self.balance, &self.model, &mut self.buffers, balance_before)
             && self.model.task().is_none()
@@ -572,7 +580,7 @@ impl AccountsScreen {
                 Notice::new(Tone::Warn, why.clone()).show(ui);
             }
             let label = tr("Which account");
-            if let Some(which) = which_item(ui, label, &model.task_items(), true, &task.which, *focus_choice) {
+            if let Some(which) = which_item(ui, label, &model.task_items(), true, &task.which, *focus_choice, None) {
                 intents.push(AccountsIntent::ChooseHolding(which));
             }
             if let Some(id) = task.account() {

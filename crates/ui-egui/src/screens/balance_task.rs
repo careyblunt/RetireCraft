@@ -164,6 +164,8 @@ impl AccountsModel {
                     place: TaskPlace::of(shell),
                     serial: self.balance_serial,
                 });
+                // What was said of an edit before belongs to the hub, not to this task.
+                self.problem = None;
             }
             BalanceIntent::Choose(id) => {
                 if !self.accounts().iter().any(|a| a.id == id) {
@@ -191,7 +193,10 @@ impl AccountsModel {
                 }
             }
             BalanceIntent::Confirm => self.confirm_balance(shell),
-            BalanceIntent::Close => self.balance_task = None,
+            BalanceIntent::Close => {
+                self.balance_task = None;
+                self.problem = None;
+            }
         }
     }
 
@@ -225,7 +230,8 @@ impl AccountsModel {
             return self.refuse_balance(problems);
         };
         let Some(household) = self.reading().map(|r| r.household.id.clone()) else { return };
-        let cost_basis = task.entry.cost_basis.filter(|_| account.role() == Role::Taxable);
+        let taxable = account.role() == Role::Taxable;
+        let cost_basis = task.entry.cost_basis.filter(|_| taxable);
         let (amount, month) = (money(self.currency(), balance, Style::Full), month_text(as_of));
         let name = named_apart(self.accounts(), &account.id);
         let done = if account.observations.iter().any(|o| o.as_of == as_of) {
@@ -238,6 +244,16 @@ impl AccountsModel {
                 "Recorded a balance of {amount} for {month} on {account}.",
                 &[("amount", &amount), ("month", &month), ("account", &name)],
             )
+        };
+        // A cost basis typed for an account that no longer takes one, its kind changed elsewhere, is not sent: the
+        // command would refuse the whole balance. Said, not dropped silently (rule 15).
+        let done = if task.entry.cost_basis.is_some() && !taxable {
+            trf(
+                "{done} The cost basis typed was not recorded: {account} no longer takes one.",
+                &[("done", &done), ("account", &name)],
+            )
+        } else {
+            done
         };
         let request = RecordBalance { household: &household, account: &account.id, as_of, balance, cost_basis };
         let outcome = commit(shell, self.reading(), RECORD_BALANCE, args(&request), &done);
