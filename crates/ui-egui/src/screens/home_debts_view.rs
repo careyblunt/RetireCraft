@@ -4,8 +4,8 @@
 //!
 //! The screen is becoming a hub (docs/ui-style-guide.md §2, #471): net worth, then its task tiles, then, until #481
 //! removes them, the inline lists, forms and details. "Add or change a property" opens its task screen in the hub's
-//! place ([`super::home_debts_tasks_view`], #477), and "Record a value or balance" its own ([`super::value_task_view`],
-//! #479).
+//! place ([`super::home_debts_tasks_view`], #477), and so do "Add or change a debt" ([`super::debt_task_view`], #478)
+//! and "Record a value or balance" ([`super::value_task_view`], #479).
 
 use super::common::{owners_text, people_names};
 use super::data::{DebtItem, DebtKind, Growth, PropertyItem, PropertyUse, RateStep, Repayment};
@@ -19,6 +19,7 @@ use super::home_debts::{
     Schedule,
 };
 use super::task::{FrameDrawn, TaskFrame};
+use super::value_task::ValueIntent;
 use super::value_task_view::{self as value, ValueDrawn, ValueView};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat::{self, flat};
@@ -78,6 +79,17 @@ pub(super) enum Adding {
     Debt,
 }
 
+/// The hub's tiles, each opening its task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tile {
+    /// "Add or change a property".
+    Property,
+    /// "Add or change a debt".
+    Debt,
+    /// "Record a value or balance" (#479).
+    Value,
+}
+
 /// The control the focus goes back to when a question or a form closes, or goes to when a form opens (C9).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Back {
@@ -92,11 +104,9 @@ pub(super) enum Back {
     /// The first field of the add form that has just opened.
     Form,
     /// The button of the tile whose task has just closed (docs/ui-style-guide.md §4).
-    Tile,
+    Tile(Tile),
     /// The task's Remove, or, when its item is gone, the tile.
     TaskRemove,
-    /// The button of the "Record a value or balance" tile, its task closed (#479).
-    ValueTile,
 }
 
 /// What one pass drew: what the user asked, and the controls the focus goes back to.
@@ -118,7 +128,9 @@ pub(super) struct Drawn {
     pub(super) owners_focus: bool,
     /// The button of the "Add or change a property" tile.
     pub(super) tile: Option<Id>,
-    /// The task's Remove, for a property chosen.
+    /// The button of the "Add or change a debt" tile.
+    pub(super) debt_tile: Option<Id>,
+    /// The task's Remove, for a property or a debt chosen.
     pub(super) task_remove: Option<Id>,
     /// What the task screen's frame drew and was asked, while a task is open.
     pub(super) frame: Option<FrameDrawn>,
@@ -382,8 +394,9 @@ fn cost_basis_field(
 }
 
 /// Who owns an item, labelled "Owners": one person in full, or with two people both, in shares, with the first
-/// person's share as a field and the rest the other's. With one person, nothing to choose. `alert`, when given, is said
-/// beside the choice: a problem a task's confirm found with the owners.
+/// person's share as a field and the rest the other's; or, with no owners yet, "No one chosen" until one is picked, as
+/// a new debt starts (#495). With one person, nothing to choose. `alert`, when given, is said beside the choice: a
+/// problem a task's confirm found with the owners.
 pub(super) fn owners_field(
     ui: &mut Ui,
     model: &HomeDebtsModel,
@@ -394,12 +407,17 @@ pub(super) fn owners_field(
 ) -> Owning {
     let people = model.reading().map(|r| r.household.people.clone()).unwrap_or_default();
     let [first, second, ..] = people.as_slice() else { return Owning::default() };
-    let entries = vec![
+    let mut entries = vec![
         Entry::new(Some(first.id.clone()), first.name.clone()),
         Entry::new(Some(second.id.clone()), second.name.clone()),
         Entry::new(None, tr("Both, in shares")),
     ];
+    // No owner yet: shown as such, an empty id no person has, until one is picked.
+    if owners.is_empty() {
+        entries.push(Entry::new(Some(String::new()), tr("No one chosen")));
+    }
     let shown = match owners {
+        [] => Some(String::new()),
         [(one, _)] => Some(one.clone()),
         _ => None,
     };
@@ -439,14 +457,14 @@ impl HomeDebtsScreen {
         self.model.refresh(shell);
         // "Record a value or balance" closed the same way: its item removed, or its plan or household changed.
         if value::after(&mut self.value, &self.model, &mut self.buffers, value_was) {
-            self.focus_back = Some(Back::ValueTile);
+            self.focus_back = Some(Back::Tile(Tile::Value));
         }
         // The plan or the household changed under an open task, which closed it: its tile takes the focus.
-        if let Some(was) = task_was
+        if let Some((tile, was)) = task_was
             && self.open_task().is_none()
         {
             self.forget_task(&was);
-            self.focus_back = Some(Back::Tile);
+            self.focus_back = Some(Back::Tile(tile));
         }
         self.buffers.sync(self.model.revision());
         self.warning_context = super::common::warning_context(shell, self.model.reading());
@@ -479,9 +497,10 @@ impl HomeDebtsScreen {
             Back::Step(step) => {
                 drawn.step_removes.iter().find(|(s, _)| *s == step).map(|(_, id)| *id).or(drawn.add_step)
             }
-            Back::Tile => drawn.tile,
+            Back::Tile(Tile::Property) => drawn.tile,
+            Back::Tile(Tile::Debt) => drawn.debt_tile,
+            Back::Tile(Tile::Value) => drawn.value_tile,
             Back::TaskRemove => drawn.task_remove.or(drawn.tile),
-            Back::ValueTile => drawn.value_tile,
         });
         if let Some(id) = back {
             focus::request(&ctx, FocusTarget::Id(id));
@@ -514,28 +533,38 @@ impl HomeDebtsScreen {
         let owners_focus = drawn.owners_focus;
         let task_before = self.open_task();
         let value_before = value::open_prefix(&self.model);
-        let opens_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::OpenPropertyTask));
-        let confirms_task = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::ConfirmPropertyTask));
+        let opens_task = drawn
+            .intents
+            .iter()
+            .any(|i| matches!(i, HomeDebtsIntent::OpenPropertyTask | HomeDebtsIntent::OpenDebtTask));
+        // A request for the value task while another task is kept with something typed puts the focus on the one kept.
+        let opens_value = drawn.intents.iter().any(|i| matches!(i, HomeDebtsIntent::Value(ValueIntent::Open)));
+        let confirms_task = drawn
+            .intents
+            .iter()
+            .any(|i| matches!(i, HomeDebtsIntent::ConfirmPropertyTask | HomeDebtsIntent::ConfirmDebtTask));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
-        self.after_task(task_before.clone(), opens_task, confirms_task);
-        // "Record a value or balance" kept over a link to the property task, with something typed: its heading takes the
-        // focus.
+        self.after_task(task_before.clone(), opens_task || opens_value, confirms_task);
+        // "Record a value or balance" kept over a request for the property or the debt task, with something typed: its
+        // heading takes the focus.
         if opens_task
             && self.model.property_task().is_none()
+            && self.model.debt_task().is_none()
             && value_before.is_some()
             && value::open_prefix(&self.model).is_some()
         {
             value::kept(&mut self.value);
         }
-        // "Record a value or balance" closed: its tile takes the focus back, unless the property task or the new debt form
-        // took its place, whose own focus is set here or below.
+        // "Record a value or balance" closed: its tile takes the focus back, unless the property task, the debt task or
+        // the new debt form took its place, whose own focus is set here or below.
         if value::after(&mut self.value, &self.model, &mut self.buffers, value_before)
             && self.model.property_task().is_none()
+            && self.model.debt_task().is_none()
             && self.model.new_item().is_none()
         {
-            self.focus_back = Some(Back::ValueTile);
+            self.focus_back = Some(Back::Tile(Tile::Value));
         }
         // A removal answered in the task goes back to its Remove. One that closed the task, the property gone, leaves
         // the focus to the tile, as `after_task` set it.
@@ -576,6 +605,11 @@ impl HomeDebtsScreen {
             self.removal_question(ui, out);
             return;
         }
+        if let Some(task) = self.model.debt_task().cloned() {
+            self.debt_task_page(ui, &task, out);
+            self.removal_question(ui, out);
+            return;
+        }
         if let Some(task) = self.model.value_task().cloned() {
             let HomeDebtsScreen { model, buffers, value: view, .. } = self;
             out.value.frame = Some(value::page(ui, model, buffers, view, &task, &mut out.intents));
@@ -612,6 +646,7 @@ impl HomeDebtsScreen {
             let title = match self.model.selected() {
                 _ if self.model.step_removal().is_some() => tr("Remove the rate step"),
                 _ if self.model.property_task().is_some() => tr("Remove the property"),
+                _ if self.model.debt_task().is_some() => tr("Remove the debt"),
                 Some(Item::Debt(_)) => tr("Remove the debt"),
                 _ => tr("Remove the property"),
             };

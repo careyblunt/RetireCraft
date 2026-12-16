@@ -10,7 +10,7 @@
 use super::common::commit;
 use super::data::{RecordDebt, RecordValue, args};
 use super::home_debts::{HomeDebtsIntent, HomeDebtsModel, Item};
-use super::home_debts_tasks::told_apart;
+use super::home_debts_tasks::{HubTask, told_apart};
 use super::task::{TaskPlace, TileStatus, WhichItem};
 use crate::format::{money, month_text};
 use crate::i18n::{tr, trf, trn};
@@ -52,7 +52,7 @@ pub struct ValueTask {
     pub entry: ValueEntry,
     /// Why the last confirm was refused, each beside the part it is about.
     pub problems: Vec<(ValueField, String)>,
-    /// Why a link to the property task found this task open and kept it, said at the top of the task.
+    /// Why a request for another task of the hub found this task open and kept it, said at the top of the task.
     pub kept: Option<String>,
     /// The household, the plan and the what-if mode it was opened in.
     place: TaskPlace,
@@ -221,7 +221,8 @@ impl HomeDebtsModel {
             // A task with something typed is kept when it is asked for again: what was typed is not dropped.
             ValueIntent::Open if self.value_task.as_ref().is_some_and(ValueTask::changed) => {}
             ValueIntent::Open => {
-                if self.reading().is_none() {
+                // One task is open at a time ([`HomeDebtsModel::make_way_for`]).
+                if self.reading().is_none() || !self.make_way_for(HubTask::Value) {
                     return;
                 }
                 // One item is the only one it can be; with more, none is chosen for the user.
@@ -360,12 +361,9 @@ impl HomeDebtsModel {
         }
     }
 
-    /// A link asked for the property task while this one holds something typed: this one is kept, and says why the
-    /// property task did not open, in the live region and at the top of the task.
-    pub(super) fn keep_value_task(&mut self) {
-        let why = tr(
-            "Record a value or balance is still open with what was typed: record it or cancel it, then add the property.",
-        );
+    /// Another task was asked for while this one holds something typed: this one is kept, and says `why` the other did
+    /// not open, in the live region and at the top of the task.
+    pub(super) fn keep_value_task(&mut self, why: &str) {
         self.said.push(why.to_owned());
         if let Some(task) = self.value_task.as_mut() {
             task.kept = Some(why.to_owned());
