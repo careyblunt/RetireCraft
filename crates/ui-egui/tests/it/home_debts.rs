@@ -5,7 +5,9 @@
 //! and its three tiles. A test of a removed inline form moved here to the task that now does its job, keeping its
 //! assertions (rule 31); each says what it moved from.
 
-use crate::accounts::{Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_shell, window, window_over};
+use crate::accounts::{
+    Got, UK, add_form_takes_the_focus, focused_name, tab_to, uk_household, uk_shell, window, window_over,
+};
 use crate::hub::{hub_parts_of, screen_parts};
 use crate::uk::measured_window;
 use craft::egui::accesskit::Role as AccessRole;
@@ -14,8 +16,11 @@ use craft::ui::contract::Role;
 use craft::ui::testing::Fixture;
 use craft::ui::testing::access::violations;
 use retirecraft_money::Style;
+use retirecraft_ops::Session;
 use retirecraft_ops::facts::ADD_LIABILITY;
+use retirecraft_store::Store;
 use retirecraft_ui::format::{money, month_text};
+use retirecraft_ui::screens::common::{warning_context, warning_text};
 use retirecraft_ui::screens::data::{DebtKind, Growth, PropertyUse};
 use retirecraft_ui::screens::debt_task::{DebtField, DebtTaskDraft};
 use retirecraft_ui::screens::home_debts::{HomeDebtsIntent, HomeDebtsModel, Item, RepaymentKind, Schedule};
@@ -23,7 +28,7 @@ use retirecraft_ui::screens::home_debts_tasks::PropertyField;
 use retirecraft_ui::screens::home_debts_view::HomeDebtsScreen;
 use retirecraft_ui::screens::value_task::{ValueEntry, ValueIntent};
 use retirecraft_ui::shell::results::Month;
-use retirecraft_ui::shell::{Intent, ShellModel, View};
+use retirecraft_ui::shell::{Intent, ShellModel, Source, View};
 use retirecraft_ui::shell::{Shell, key_overrides};
 use serde_json::json;
 use std::cell::RefCell;
@@ -40,6 +45,9 @@ const TILES: [(&str, &str); 3] = [
 ];
 /// The start of the debts chart's heading.
 const CHART: &str = "Owed on each debt at each year's end";
+const OWN_TERMS: &str = "Each schedule follows its debt's own terms: overpayments that events make are not in it.";
+const NOTHING_RECORDED: &str = "Nothing is recorded yet, so there is nothing to chart.";
+const NONE_CHARTED: &str = "No debt's schedule could be worked out, so none is charted.";
 
 fn screen(shell: &mut ShellModel) -> HomeDebtsModel {
     let mut model = HomeDebtsModel::default();
@@ -614,6 +622,17 @@ fn the_net_worth_table_shows_its_heading_and_amounts_in_full() -> Got<()> {
 /// A loan as the CLI adds it, owed by the sample's first person, from the household's month: 20,000 at 5%, repaid by
 /// `ends`.
 fn loan(shell: &mut ShellModel, id: &str, name: &str, ends: Month) -> Got<()> {
+    liability(shell, (id, name), true, json!({ "Term": { "ends": ends } }))
+}
+
+/// A loan of 20,000 at 5%, repaid as `repayment`, with its balance recorded at the household's month or, without
+/// `recorded`, none, so it has no schedule.
+fn liability(
+    shell: &mut ShellModel,
+    (id, name): (&str, &str),
+    recorded: bool,
+    repayment: serde_json::Value,
+) -> Got<()> {
     let model = screen(shell);
     let reading = model.reading().ok_or("the household is read")?;
     let person = reading.household.people.first().map(|p| p.id.clone()).ok_or("a person")?;
@@ -622,9 +641,9 @@ fn loan(shell: &mut ShellModel, id: &str, name: &str, ends: Month) -> Got<()> {
         "household": UK,
         "liability": {
             "id": id, "name": name, "kind": "Loan", "owners": [[person, 1.0]],
-            "observations": [{ "as_of": as_of, "balance": 20000.0 }],
+            "observations": if recorded { json!([{ "as_of": as_of, "balance": 20000.0 }]) } else { json!([]) },
             "rate": [{ "from": as_of, "annual_rate": 0.05 }],
-            "repayment": { "Term": { "ends": ends } },
+            "repayment": repayment,
             "secured_on": null,
         },
     });
@@ -694,7 +713,21 @@ fn the_hub_holds_net_worth_and_the_debts_chart_then_its_three_tiles_and_nothing_
 /// scrolling (ui-style-guide §2).
 #[test]
 fn the_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
-    let (_dir, mut window, _shell) = with_loan()?;
+    let (_dir, window, _shell) = with_loan()?;
+    tiles_in_view(window, "a loan")?;
+    // With what the fold warns of counted outside it: a debt with no schedule and one whose payment never clears it.
+    let (_dir, mut shell) = uk_shell()?;
+    let ends = years_on(&mut shell, 5)?;
+    loan(&mut shell, "loan", "Car loan", ends)?;
+    liability(&mut shell, ("unrecorded", "Family loan"), false, json!({ "Term": { "ends": ends } }))?;
+    liability(&mut shell, ("short", "Store card"), true, json!({ "Payment": { "monthly": 10.0 } }))?;
+    let (window, _shell) = window_over(shell, View::HomeAndDebts);
+    assert!(shown(&window).iter().any(|t| t.contains("warnings: see About this chart.")), "{:?}", shown(&window));
+    tiles_in_view(window, "warnings counted")
+}
+
+/// Asserts that, at 1920×1080, the hub's three tiles end inside the screen's region, above the status bar.
+fn tiles_in_view(mut window: Fixture, case: &str) -> Got<()> {
     window.window(vec2(1920.0, 1080.0)).idle(4);
     let (_, tiles) = hub(&window)?;
     assert_eq!(tiles.len(), 3, "the three tiles are drawn: {tiles:?}");
@@ -707,7 +740,10 @@ fn the_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
         .and_then(|k| tree.bounds_of(k))
         .ok_or("the screen's region")?;
     assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
-    assert!(tiles.iter().all(|(_, tile)| tile.bottom() <= region.bottom()), "each ends in view: {tiles:?} {region:?}");
+    assert!(
+        tiles.iter().all(|(_, tile)| tile.bottom() <= region.bottom()),
+        "with {case}, each ends in view: {tiles:?} {region:?}"
+    );
     Ok(())
 }
 
@@ -794,6 +830,7 @@ fn about_this_chart_says_when_each_debt_is_cleared_and_the_headline_when_all_are
     let texts = shown(&window);
     assert!(texts.contains(&note), "open, it says when the loan is cleared: {texts:?}");
     assert!(texts.iter().any(|t| t.starts_with("Each bar piles")), "and how to read the chart: {texts:?}");
+    assert!(texts.iter().any(|t| t == OWN_TERMS), "and that the schedule leaves out overpayments: {texts:?}");
     Ok(())
 }
 
@@ -845,6 +882,95 @@ fn the_chart_piles_each_debt_named_as_its_task_names_it_and_none_once_cleared() 
     assert!(cleared("a") < cleared("b"), "the second is cleared later");
     assert_eq!(owed.all_cleared, cleared("b"), "every debt is cleared when the last is: {owed:?}");
     assert_eq!(owed.notes.len(), 2, "a line for each: {:?}", owed.notes);
+    Ok(())
+}
+
+/// A debt with no schedule is left off the chart: the headline is for the debts on it, and counts what the fold warns
+/// of on its line; the fold names the debt left off and why (rule 15, #481 review).
+#[test]
+fn a_debt_with_no_schedule_is_counted_beside_the_headline_named_in_the_fold_and_the_headline_is_for_the_chart()
+-> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let ends = years_on(&mut shell, 5)?;
+    loan(&mut shell, "loan", "Car loan", ends)?;
+    liability(&mut shell, ("unrecorded", "Family loan"), false, json!({ "Term": { "ends": ends } }))?;
+    let cleared = match screen(&mut shell).schedule("loan") {
+        Some(Schedule::Ready(schedule)) => schedule.cleared.ok_or("the loan is cleared")?,
+        other => return Err(format!("the loan's schedule: {other:?}").into()),
+    };
+    let (mut window, _shell) = window_over(shell, View::HomeAndDebts);
+    let texts = shown(&window);
+    let line =
+        format!("Every debt on the chart is cleared by {}. 1 warning: see About this chart.", month_text(cleared));
+    assert!(texts.contains(&line), "one line, outside the fold: {texts:?}");
+    assert!(!texts.iter().any(|t| t.starts_with("Family loan has no schedule")), "the fold starts closed: {texts:?}");
+    open_fold(&mut window);
+    let texts = shown(&window);
+    assert!(
+        texts.iter().any(|t| t.starts_with("Family loan has no schedule, so it is not on the chart.")),
+        "open, it names the debt left off: {texts:?}"
+    );
+    Ok(())
+}
+
+/// With debts but none on the chart, because no schedule could be worked out, the headline says so, not that nothing
+/// is recorded: with every schedule failed, and with no plan, which the fold says (rule 15, #481 review).
+#[test]
+fn with_debts_but_no_schedule_the_headline_says_none_is_charted_not_that_nothing_is_recorded() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let ends = years_on(&mut shell, 5)?;
+    liability(&mut shell, ("unrecorded", "Family loan"), false, json!({ "Term": { "ends": ends } }))?;
+    let (window, _shell) = window_over(shell, View::HomeAndDebts);
+    let texts = shown(&window);
+    assert!(texts.contains(&format!("{NONE_CHARTED} 1 warning: see About this chart.")), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == NOTHING_RECORDED), "a debt is recorded: {texts:?}");
+
+    let mut household = uk_household()?;
+    household["scenarios"] = json!([]);
+    let dir = tempfile::tempdir()?;
+    Store::new(dir.path()).save(&serde_json::from_value(household)?, None)?;
+    let root = dir.path().to_path_buf();
+    let mut shell = ShellModel::new(move || Session::new(Store::new(root.clone())));
+    shell.apply(Intent::Open(Source::Stored(UK.to_owned())));
+    assert_eq!(shell.scenario(), None, "the household has no plan");
+    let ends = years_on(&mut shell, 5)?;
+    loan(&mut shell, "loan", "Car loan", ends)?;
+    let (mut window, _shell) = window_over(shell, View::HomeAndDebts);
+    let texts = shown(&window);
+    assert!(texts.contains(&format!("{NONE_CHARTED} 1 warning: see About this chart.")), "{texts:?}");
+    assert!(!texts.iter().any(|t| t == NOTHING_RECORDED), "a debt is recorded: {texts:?}");
+    open_fold(&mut window);
+    let texts = shown(&window);
+    let why = "The household has no plan, so no debt's schedule can be worked out.";
+    assert!(texts.iter().any(|t| t == why), "the fold says why: {texts:?}");
+    Ok(())
+}
+
+/// What a debt's schedule warns of is counted beside the headline and said in the fold (rule 15, #481 review).
+#[test]
+fn a_schedule_s_warnings_are_counted_beside_the_headline_and_said_in_the_fold() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    // A payment under the interest never clears the debt, which its schedule warns of.
+    liability(&mut shell, ("short", "Store card"), true, json!({ "Payment": { "monthly": 10.0 } }))?;
+    let said: Vec<String> = {
+        let model = screen(&mut shell);
+        let context = warning_context(&mut shell, model.reading());
+        match model.schedule("short") {
+            Some(Schedule::Ready(schedule)) => {
+                schedule.warnings.iter().map(|w| warning_text(w, &context).line()).collect()
+            }
+            other => return Err(format!("the schedule: {other:?}").into()),
+        }
+    };
+    assert!(!said.is_empty(), "the schedule warns");
+    let count = if said.len() == 1 { "1 warning".to_owned() } else { format!("{} warnings", said.len()) };
+    let (mut window, _shell) = window_over(shell, View::HomeAndDebts);
+    let texts = shown(&window);
+    let line = format!("1 debt is not cleared within the plan. {count}: see About this chart.");
+    assert!(texts.contains(&line), "{texts:?}");
+    open_fold(&mut window);
+    let texts = shown(&window);
+    assert!(said.iter().all(|w| texts.contains(w)), "the fold says each: {said:?} in {texts:?}");
     Ok(())
 }
 

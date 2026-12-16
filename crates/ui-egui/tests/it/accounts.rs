@@ -1387,7 +1387,16 @@ fn the_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     window.window(vec2(1920.0, 1080.0)).idle(4);
     let (_, tiles) = accounts_hub(&window)?;
     assert_eq!(tiles.len(), 3, "the three tiles are drawn: {tiles:?}");
-    assert!(tiles.iter().all(|(_, tile)| tile.bottom() <= 1080.0), "each ends inside the window: {tiles:?}");
+    // In view means inside the screen's own region, above the status bar, not merely inside the window (#498 review).
+    let tree = window.tree();
+    let region = tree
+        .with_role(Role::Node(AccessRole::Group))
+        .into_iter()
+        .find(|k| tree.name_of(*k) == Some("Accounts"))
+        .and_then(|k| tree.bounds_of(k))
+        .ok_or("the screen's region")?;
+    assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
+    assert!(tiles.iter().all(|(_, tile)| tile.bottom() <= region.bottom()), "each ends in view: {tiles:?} {region:?}");
     Ok(())
 }
 

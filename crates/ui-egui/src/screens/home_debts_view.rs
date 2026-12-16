@@ -9,8 +9,8 @@
 
 use super::data::{Growth, PropertyUse};
 use super::fields::{
-    Buffers, ChartKind, ChartNotes, Number, NumberInput, SeriesChart, choice, choice_alerted, field_key, number_field,
-    reading_notices, removal_question, series_chart_headed,
+    Buffers, ChartKind, ChartNotes, Number, NumberInput, SeriesChart, about_count, choice, choice_alerted, field_key,
+    number_field, reading_notices, removal_question, series_chart_headed,
 };
 use super::home_debts::{HomeDebtsIntent, HomeDebtsModel, OwedByYear, Schedule};
 use super::task::{FrameDrawn, TaskFrame};
@@ -366,7 +366,6 @@ impl HomeDebtsScreen {
             self.focus_back = Some(Back::Tile(tile));
         }
         self.buffers.sync(self.model.revision());
-        self.buffers.sync(self.model.revision());
         self.warning_context = super::common::warning_context(shell, self.model.reading());
         let ctx = ui.ctx().clone();
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
@@ -564,12 +563,23 @@ impl HomeDebtsScreen {
                 warnings.extend(schedule.warnings.iter().map(|w| super::common::warning_text(w, context).line()));
             }
         }
+        // The headline and the count of what the fold warns of share one line, so the tiles stay in view at the
+        // reference size while a warning is said (#481 review).
         let headline = headline(model, &owed);
-        let notes = ChartNotes::Folded { warnings: &warnings, undated: &[] };
-        let head = |ui: &mut Ui| {
-            if let Some(line) = &headline {
+        let count = about_count(&warnings, &[]);
+        let says_empty = !model.debts().is_empty() && owed.series.is_empty();
+        let notes = ChartNotes::Headlined { warnings: &warnings, undated: &[], says_empty };
+        let head = |ui: &mut Ui| match (&headline, &count) {
+            (Some(line), Some(count)) => {
+                Notice::new(Tone::Warn, trf("{headline} {count}", &[("headline", line), ("count", count)])).show(ui);
+            }
+            (None, Some(count)) => {
+                Notice::new(Tone::Warn, count.clone()).show(ui);
+            }
+            (Some(line), None) => {
                 Text::new(line.clone()).show(ui);
             }
+            (None, None) => {}
         };
         series_chart_headed(ui, OWED, &chart, &mut self.buffers, notes, head, |ui, _| {
             for line in owed.notes.iter().chain(&warnings) {
@@ -586,12 +596,15 @@ impl HomeDebtsScreen {
     }
 }
 
-/// The owed chart's headline, outside "About this chart": with no debt, that nothing is owed; with every debt on the
-/// chart cleared within the plan, when the last is; otherwise how many are not. `None` while no schedule is read, as
-/// with no plan, which the fold's count line says.
+/// The owed chart's headline, outside "About this chart": with no debt, that nothing is owed; with debts but none on
+/// the chart, as with no plan or no schedule worked out, that none is charted; with every debt on the chart cleared
+/// within the plan, when the last is; otherwise how many are not.
 fn headline(model: &HomeDebtsModel, owed: &OwedByYear) -> Option<String> {
     if model.debts().is_empty() {
         return Some(tr("No debt is recorded, so nothing is owed.").to_owned());
+    }
+    if owed.series.is_empty() {
+        return Some(tr("No debt's schedule could be worked out, so none is charted.").to_owned());
     }
     if owed.uncleared > 0 {
         let n = u64::try_from(owed.uncleared).unwrap_or(u64::MAX);
