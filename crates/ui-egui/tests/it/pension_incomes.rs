@@ -559,3 +559,41 @@ fn the_tile_counts_the_pension_incomes_beside_the_accounts() -> Got<()> {
     assert!(said.contains(&format!("{} accounts", model.accounts().len())), "beside the accounts: {said}");
     Ok(())
 }
+
+#[test]
+fn a_save_whose_decisions_are_refused_after_its_name_was_saved_says_so_stays_open_and_saves_them_on_retry() -> Got<()> {
+    let (_dir, mut shell) = uk_shell()?;
+    let mut model = model_of(&shell);
+    let before = decisions(&shell, SP);
+    // The pack has no such way to rise: `set_policy` refuses it once the name is saved.
+    choose(&mut model, &mut shell, SP);
+    edit(&mut model, &mut shell, |d| {
+        d.name = "Renamed in the task".to_owned();
+        d.policy.insert("uprating".to_owned(), json!("no_such_rise"));
+    })?;
+    model.take_said();
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    let saved = model_of(&shell).incomes().iter().find(|e| e.id == SP).map(|e| e.name.clone());
+    assert_eq!(saved.as_deref(), Some("Renamed in the task"), "the name was saved");
+    assert_eq!(decisions(&shell, SP), before, "the refused decision was not");
+    let said = model.take_said();
+    let split = "The name and facts were saved; the decisions in Retire at 60 were not: ";
+    assert!(said.iter().any(|s| s.starts_with(split)), "said plainly: {said:?}");
+    assert!(!said.iter().any(|s| s.starts_with("Changed the pension income")), "not as a plain change: {said:?}");
+    let problem = model.task().and_then(|t| t.problem.clone()).ok_or("the task stays open")?;
+    assert_eq!(problem.0, AccountField::Decisions, "beside the decisions: {}", problem.1);
+    model.refresh(&shell);
+    assert!(model.task().is_some(), "its own save is no change made elsewhere");
+
+    edit(&mut model, &mut shell, |d| {
+        d.policy.insert("uprating".to_owned(), json!("none"));
+    })?;
+    let generation = shell.generation();
+    model.apply(&mut shell, AccountsIntent::ConfirmTask);
+    assert!(model.task().is_none(), "the retry saves and closes: {:?}", model.task().map(|t| &t.problem));
+    assert_eq!(shell.generation(), generation + 1, "with one change, its decisions only");
+    assert_eq!(decisions(&shell, SP).get("uprating"), Some(&json!("none")));
+    let saved = model_of(&shell).incomes().iter().find(|e| e.id == SP).map(|e| e.name.clone());
+    assert_eq!(saved.as_deref(), Some("Renamed in the task"), "and the name as it was saved");
+    Ok(())
+}

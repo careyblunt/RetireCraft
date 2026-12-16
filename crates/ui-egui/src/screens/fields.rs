@@ -1842,7 +1842,7 @@ pub(super) fn boundary_field(
     out
 }
 
-/// `pack` with a pack form's `edits` made: an emptied field taken out. The Entitlements section shares it.
+/// `pack` with a pack form's `edits` made: an emptied field taken out.
 pub(super) fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
     let mut map = pack.as_object().cloned().unwrap_or_default();
     for (name, value) in edits {

@@ -581,13 +581,21 @@ fn unfolded(tree: &AccessTree) -> Result<(), String> {
 
 /// The form is open: its add button is on the screen.
 fn opened(tree: &AccessTree, form: Form, button: &str) -> Result<(), String> {
-    match control(tree, form.submit()) {
-        Some(_) => Ok(()),
-        None => Err(trf(
+    if control(tree, form.submit()).is_none() {
+        return Err(trf(
             "RETIRECRAFT_FORM is {form}: “{button}” was pressed, but the form did not open.",
             &[("form", form.key()), ("button", button)],
-        )),
+        ));
     }
+    // The last item is a pension income only when the household has one: an account chosen in its place is refused,
+    // not drawn as if it were the picture asked for (rule 15).
+    if form == Form::PensionIncomeChange && control(tree, tr("Remove the pension income…")).is_none() {
+        return Err(trf(
+            "RETIRECRAFT_FORM is {form}, but the household has no pension income to choose.",
+            &[("form", form.key())],
+        ));
+    }
+    Ok(())
 }
 
 /// The first node whose name is `wanted`, in any case, and its bounds.

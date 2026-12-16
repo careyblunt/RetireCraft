@@ -492,7 +492,7 @@ impl AccountsModel {
                         self.kinds = Vec::new();
                         self.income_kinds = Vec::new();
                         self.error = Some(trf(
-                            "The pack's account kinds could not be read: {message} ({code})",
+                            "The pack's kinds could not be read: {message} ({code})",
                             &[("message", &tr_text(&error.to_string())), ("code", error.code())],
                         ));
                     }
@@ -1419,6 +1419,9 @@ impl AccountsModel {
             reading.household.entitlements.iter().map(|e| if e.id == id { next.clone() } else { e.clone() }).collect();
         let name = named_apart(&holding_names(&reading.household.accounts, &after), &Holding::PensionIncome(id.into()));
         let household = reading.household.id.clone();
+        // What is announced up to here, so a split save can say plainly what was and wasn't saved in its place.
+        let said_before = self.said.len();
+        let mut saved = false;
         if next != now {
             let done = trf("Changed the pension income {name}.", &[("name", &name)]);
             let request = args(&PutEntitlement { household: &household, entitlement: &next, policy: None });
@@ -1426,6 +1429,7 @@ impl AccountsModel {
             if !self.took(outcome) {
                 return;
             }
+            saved = true;
             // What the task saved is no change made elsewhere: should its decisions be refused, it stays open on them.
             if let Some(open) = self.task.as_mut() {
                 open.stored = Some(Stored::Income(next.clone(), policy_now.clone()));
@@ -1435,20 +1439,30 @@ impl AccountsModel {
         }
         if decided && let Some(plan) = plan {
             let plan_name = reading.household.scenarios.iter().find(|s| s.id == plan).map(|s| s.name.clone());
-            let done = trf(
-                "Changed the decisions about {name} in {plan}.",
-                &[("name", &name), ("plan", &plan_name.unwrap_or_default())],
-            );
-            let Ok(policy) = serde_json::to_value(EntitlementPolicyItem { pack: Value::Object(draft.policy.clone()) })
-            else {
-                return;
-            };
-            let request =
-                SetPolicy { household: &household, scenario: &plan, kind: PolicyKind::Entitlement, id, policy };
-            let outcome = commit(shell, Some(&reading), SET_POLICY, args(&request), &done);
-            if !self.took(outcome) {
+            let plan_name = plan_name.unwrap_or_default();
+            let done =
+                trf("Changed the decisions about {name} in {plan}.", &[("name", &name), ("plan", &plan_name)]);
+            let pack = EntitlementPolicyItem { pack: Value::Object(draft.policy.clone()) };
+            let outcome = serde_json::to_value(pack).map_err(|error| error.to_string()).and_then(|policy| {
+                let request =
+                    SetPolicy { household: &household, scenario: &plan, kind: PolicyKind::Entitlement, id, policy };
+                commit(shell, Some(&reading), SET_POLICY, args(&request), &done)
+            });
+            if let Err(reason) = outcome {
+                self.took(Err(reason.clone()));
+                if saved {
+                    // Half of the change stands: said plainly, beside the decisions, in place of "Changed …".
+                    self.said.truncate(said_before);
+                    self.problem = None;
+                    let why = trf(
+                        "The name and facts were saved; the decisions in {plan} were not: {reason}",
+                        &[("plan", &plan_name), ("reason", &reason)],
+                    );
+                    self.refuse_task(AccountField::Decisions, why);
+                }
                 return;
             }
+            self.took(outcome);
         }
         self.task = None;
     }
