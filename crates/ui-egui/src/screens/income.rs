@@ -1,7 +1,7 @@
 //! The Income screen's view model (docs/07 §11.2 "Income", §11.7 C1): the scenario's income streams and annuity
 //! purchases, and a timeline of when each starts and stops, the household's entitlements' income among them. The
-//! entitlements themselves are entered at the foot of Assets and debts (#458, [`super::entitlements`]). Plain Rust: no
-//! egui. The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through
+//! entitlements themselves are entered as pension incomes in Accounts' "Add or change an account" task (#461,
+//! [`super::accounts`]). Plain Rust: no egui. The view turns what the user does into an [`IncomeIntent`], and [`IncomeModel::apply`] carries it out through
 //! the shell's one command path (C4, C5).
 //!
 //! The screen is a hub (docs/ui-style-guide.md, #455, #459), with nothing chosen on it: an income is added or changed

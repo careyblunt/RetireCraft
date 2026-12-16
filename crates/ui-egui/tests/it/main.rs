@@ -6,7 +6,6 @@ mod cash_flow;
 mod choices;
 mod create;
 mod empty;
-mod entitlements;
 mod events;
 mod figures;
 mod home_debts;
@@ -16,6 +15,7 @@ mod income;
 mod manage;
 mod outline;
 mod overview;
+mod pension_incomes;
 // The tester build's limit: a build with `all-packs` offers every pack.
 #[cfg(not(feature = "all-packs"))]
 mod packs;
