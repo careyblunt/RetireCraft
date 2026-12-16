@@ -1141,7 +1141,9 @@ pub fn series_chart_headed(
             head(ui);
             let folded = !matches!(notes, ChartNotes::Shown);
             let says_empty = matches!(notes, ChartNotes::Headlined { says_empty: true, .. });
-            let pick = series_body(ui, key, chart, buffers, (!folded, !says_empty));
+            // A headlined chart is a hub's output with its tiles under it: its picture is lower, so they stay in view.
+            let aspect = if matches!(notes, ChartNotes::Headlined { .. }) { LOW_ASPECT } else { ASPECT };
+            let pick = series_body(ui, key, chart, buffers, (!folded, !says_empty, aspect));
             let fold = match notes {
                 ChartNotes::Shown => None,
                 ChartNotes::Folded { warnings, undated } => Some((warnings, undated, true)),
@@ -1169,9 +1171,16 @@ pub fn series_chart_at(
     level: usize,
 ) -> ChartPick {
     Panel::sub_at(chart.heading.to_owned(), level)
-        .show(ui, |ui| series_body(ui, key, chart, buffers, (true, true)))
+        .show(ui, |ui| series_body(ui, key, chart, buffers, (true, true, ASPECT)))
         .unwrap_or_default()
 }
+
+/// A series chart's picture, its width to its height.
+const ASPECT: (u16, u16) = (4, 1);
+
+/// A [`ChartNotes::Headlined`] chart's picture: lower, so the tiles under a hub's output stay in view at the reference
+/// size with a notice or two over it (#481 review).
+const LOW_ASPECT: (u16, u16) = (7, 1);
 
 /// Draws the line on how to read a series chart of `kind`: what its key names, and how its series are told apart.
 fn key_line(ui: &mut Ui, kind: ChartKind) {
@@ -1186,13 +1195,13 @@ fn key_line(ui: &mut Ui, kind: ChartKind) {
 
 /// What a series chart's panel holds under its title; the line on reading it under the picture when `reading` is set,
 /// and otherwise none, for the fold to hold. With nothing to chart, a line says so when `empty_line` is set; otherwise
-/// the screen's headline has said why.
+/// the screen's headline has said why. The picture is `aspect`, its width to its height.
 fn series_body(
     ui: &mut Ui,
     key: &str,
     chart: &SeriesChart<'_>,
     buffers: &mut Buffers,
-    (reading, empty_line): (bool, bool),
+    (reading, empty_line, aspect): (bool, bool, (u16, u16)),
 ) -> ChartPick {
     let series: Vec<Series<'_>> = chart.series.iter().map(|(label, values)| Series { label, values }).collect();
     if chart.labels.is_empty() || series.is_empty() {
@@ -1240,7 +1249,7 @@ fn series_body(
     let kind = chart.kind;
     // Where the periods fell, as the paint laid them out: a click is mapped back to a period through it.
     let laid: RefCell<Option<PlotLayout>> = RefCell::new(None);
-    let picture = Picture::painter(name, ThumbAspect::new(4, 1), |cx: &ContentPainterCx<'_>, rect| {
+    let picture = Picture::painter(name, ThumbAspect::new(aspect.0, aspect.1), |cx: &ContentPainterCx<'_>, rect| {
         let style = ChartStyle::from_tokens(cx.style_cx().tokens);
         let layout = match kind {
             ChartKind::Stacked => {
@@ -1390,8 +1399,8 @@ pub enum ChartNotes<'a> {
         undated: &'a [String],
     },
     /// As [`ChartNotes::Folded`], with the count said by the screen's headline, on its line ([`about_count`]), rather
-    /// than in a line of its own: a hub whose output is tall keeps its tiles in view that way (#481 review). A timeline
-    /// has no headline, so it says the count in its own line.
+    /// than in a line of its own, and a lower picture: a hub whose output is tall keeps its tiles in view that way
+    /// (#481 review). A timeline has no headline, so it says the count in its own line, at its own height.
     Headlined {
         /// Each warning the fold says, as its text.
         warnings: &'a [String],

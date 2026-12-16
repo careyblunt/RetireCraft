@@ -713,23 +713,69 @@ fn the_hub_holds_net_worth_and_the_debts_chart_then_its_three_tiles_and_nothing_
 /// scrolling (ui-style-guide §2).
 #[test]
 fn the_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
-    let (_dir, window, _shell) = with_loan()?;
-    tiles_in_view(window, "a loan")?;
+    let (_dir, mut window, _shell) = with_loan()?;
+    tiles_in_view(&mut window, "a loan")?;
     // With what the fold warns of counted outside it: a debt with no schedule and one whose payment never clears it.
     let (_dir, mut shell) = uk_shell()?;
     let ends = years_on(&mut shell, 5)?;
     loan(&mut shell, "loan", "Car loan", ends)?;
     liability(&mut shell, ("unrecorded", "Family loan"), false, json!({ "Term": { "ends": ends } }))?;
     liability(&mut shell, ("short", "Store card"), true, json!({ "Payment": { "monthly": 10.0 } }))?;
-    let (window, _shell) = window_over(shell, View::HomeAndDebts);
+    let (mut window, _shell) = window_over(shell, View::HomeAndDebts);
     assert!(shown(&window).iter().any(|t| t.contains("warnings: see About this chart.")), "{:?}", shown(&window));
-    tiles_in_view(window, "warnings counted")
+    tiles_in_view(&mut window, "warnings counted")?;
+
+    // In the what-if mode, its notice over the output: the loan is its one held edit (#498 re-review).
+    let (_dir, mut shell) = uk_shell()?;
+    shell.apply(Intent::SetWhatIf(true));
+    let ends = years_on(&mut shell, 5)?;
+    loan(&mut shell, "loan", "Car loan", ends)?;
+    assert_eq!(shell.what_if_edits().len(), 1, "one held edit");
+    let (mut window, _shell) = window_over(shell, View::HomeAndDebts);
+    assert!(shown(&window).iter().any(|t| t.starts_with("What-if:")), "the notice shows: {:?}", shown(&window));
+    tiles_in_view(&mut window, "the what-if notice")?;
+    // And with the headline's longest mix under it, as the hub opens: a debt with no schedule and one never cleared,
+    // warnings counted. (Warnings that change while the hub is shown open "About this chart" on its own, rule 15,
+    // which may push the tiles down: what the fold opened says is then in view.)
+    let (_dir, mut shell) = uk_shell()?;
+    shell.apply(Intent::SetWhatIf(true));
+    loan(&mut shell, "loan", "Car loan", ends)?;
+    liability(&mut shell, ("unrecorded", "Family loan"), false, json!({ "Term": { "ends": ends } }))?;
+    liability(&mut shell, ("short", "Store card"), true, json!({ "Payment": { "monthly": 10.0 } }))?;
+    let (mut window, _shell) = window_over(shell, View::HomeAndDebts);
+    let texts = shown(&window);
+    assert!(texts.iter().any(|t| t.contains("warnings: see About this chart.")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("What-if:")), "the notice shows: {texts:?}");
+    tiles_in_view(&mut window, "the what-if notice and warnings counted")?;
+
+    // With a warning the last confirm carried, said over the output once its task has closed: the pack's figures can't
+    // be read, so the removal of one of two loans warns. Read again, then a loan added elsewhere is charted under it.
+    let (dir, mut shell) = uk_shell()?;
+    loan(&mut shell, "van", "Van loan", ends)?;
+    let figures = dir.path().join("figures");
+    std::fs::write(&figures, "not a folder")?;
+    let (mut window, shell) = window_over(shell, View::HomeAndDebts);
+    let reached = tab_to(&mut window, DEBT_TILE);
+    assert!(focused_name(&window).starts_with(DEBT_TILE), "Tab reaches the tile: {reached:?}");
+    window.key(Key::Enter, Modifiers::NONE).idle(4);
+    for label in ["Van loan", "Remove the debt…", "Remove"] {
+        let found = window.by_label(label).ok_or_else(|| format!("{label} is on the screen"))?;
+        window.click(&found).idle(4);
+    }
+    assert!(hub(&window).is_ok(), "the removal closes the task");
+    std::fs::remove_file(&figures)?;
+    loan(&mut shell.borrow_mut().model, "loan", "Car loan", ends)?;
+    window.idle(4);
+    let texts = shown(&window);
+    assert!(texts.iter().any(|t| t.contains("figures could not be used")), "the warning shows: {texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Every debt is cleared by")), "and the loan is charted: {texts:?}");
+    tiles_in_view(&mut window, "a warning left by the confirm")
 }
 
 /// Asserts that, at 1920×1080, the hub's three tiles end inside the screen's region, above the status bar.
-fn tiles_in_view(mut window: Fixture, case: &str) -> Got<()> {
+fn tiles_in_view(window: &mut Fixture, case: &str) -> Got<()> {
     window.window(vec2(1920.0, 1080.0)).idle(4);
-    let (_, tiles) = hub(&window)?;
+    let (_, tiles) = hub(window)?;
     assert_eq!(tiles.len(), 3, "the three tiles are drawn: {tiles:?}");
     // In view means inside the screen's own region, above the status bar, not merely inside the window.
     let tree = window.tree();
