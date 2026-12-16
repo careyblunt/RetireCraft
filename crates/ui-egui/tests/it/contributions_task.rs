@@ -550,5 +550,6 @@ fn a_link_to_add_an_account_keeps_a_typed_contributions_task_and_says_why_nothin
     let why = "Add or change contributions is still open with what was typed: save the contributions or cancel them, then add the account.";
     assert!(said.iter().any(|s| s == why), "and says why: {said:?}");
     assert!(shown(&window).iter().any(|t| t == why), "at the top of the task too");
+    assert!(focused_name(&window).starts_with(HEADING), "and its heading takes the focus: {}", focused_name(&window));
     Ok(())
 }
