@@ -35,7 +35,7 @@ impl Need {
         match self {
             Need::Spending => tr("It has no spending yet: no expenses and no debts."),
             Need::Means => {
-                tr("It has nothing to pay for spending from yet: no accounts, no income and no entitlements.")
+                tr("It has nothing to pay for spending from yet: no accounts, no income and no pension incomes.")
             }
         }
     }

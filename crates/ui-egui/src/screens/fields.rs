@@ -1856,7 +1856,7 @@ pub(super) fn boundary_field(
     out
 }
 
-/// `pack` with a pack form's `edits` made: an emptied field taken out. The Entitlements section shares it.
+/// `pack` with a pack form's `edits` made: an emptied field taken out.
 pub(super) fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
     let mut map = pack.as_object().cloned().unwrap_or_default();
     for (name, value) in edits {
@@ -1869,8 +1869,7 @@ pub(super) fn merged(pack: &Value, edits: Vec<(String, Value)>) -> Value {
     Value::Object(map)
 }
 
-/// The buttons that close an add form: add it, which pushes `on_add`, or cancel, which pushes `on_cancel`. The
-/// Entitlements section shares them.
+/// The buttons that close an add form: add it, which pushes `on_add`, or cancel, which pushes `on_cancel`.
 pub(super) fn form_buttons<I: Clone>(ui: &mut Ui, add: &str, intents: &mut Vec<I>, (on_add, on_cancel): (I, I)) {
     Row::new().gap(Gap::Tight).show(ui, |ui, _| {
         if flat::icon_button(add.to_owned(), flat::CONFIRM).show(ui).clicks > 0 {
@@ -1883,7 +1882,7 @@ pub(super) fn form_buttons<I: Clone>(ui: &mut Ui, add: &str, intents: &mut Vec<I
 }
 
 /// The remove button of an item chosen, labelled `label`, which asks first: its id, and whether it was pressed. The
-/// Entitlements section shares it.
+/// task screens share it.
 pub(super) fn ask_remove_button(ui: &mut Ui, label: &str) -> (Id, bool) {
     let remove = flat::icon_button(label.to_owned(), flat::REMOVE)
         .description(tr("Shows what removing it would change, and asks before anything is removed."))

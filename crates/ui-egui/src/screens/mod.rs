@@ -14,8 +14,6 @@ pub mod compare;
 pub mod contributions_task;
 pub mod contributions_task_view;
 pub mod data;
-pub mod entitlements;
-pub mod entitlements_view;
 pub mod events;
 pub mod events_view;
 pub mod fields;

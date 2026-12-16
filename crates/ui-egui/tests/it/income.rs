@@ -424,10 +424,11 @@ fn task_open(window: &Fixture) -> bool {
 fn the_tile_opens_its_task_in_the_hub_s_place_with_the_focus_on_its_heading_and_cancel_gives_it_back() {
     let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
     assert!(window.by_label("Add the income").is_none(), "the hub has no inline income form");
+    assert!(window.by_label(ANNUITY_TILE).is_some(), "the hub's other tile is drawn");
     open_task(&mut window);
     assert!(task_open(&window), "the tile opens the task");
     assert_eq!(focused_name(&window), HEADING, "the focus is on the task's heading");
-    assert!(window.by_label("Add an entitlement").is_none(), "the task takes the hub's place");
+    assert!(window.by_label(ANNUITY_TILE).is_none(), "the task takes the hub's place, its other tile with it");
     assert_eq!(shell.borrow().model.view(), View::Income, "in the same menu entry");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the task screen too");
     let names = control_names(&window);
@@ -664,10 +665,11 @@ fn window_purchases(window: &mut Fixture, shell: &Rc<RefCell<Shell>>, count: usi
 fn the_annuity_tile_opens_its_task_with_the_owner_and_the_pot_asked_and_cancel_gives_its_focus_back() {
     let (_dir, mut window, shell) = window(View::Income).expect("the window opens");
     assert!(window.by_label("Annuity rate").is_none(), "the hub has no inline annuity form");
+    assert!(window.by_label(TILE).is_some(), "the hub's other tile is drawn");
     open_annuity_task(&mut window);
     assert!(annuity_task_open(&window), "the tile opens the task");
     assert_eq!(focused_name(&window), ANNUITY_HEADING, "the focus is on the task's heading");
-    assert!(window.by_label("Add an entitlement").is_none(), "the task takes the hub's place");
+    assert!(window.by_label(TILE).is_none(), "the task takes the hub's place, its other tile with it");
     assert_eq!(violations(window.ctx(), window.tree()), Vec::<String>::new(), "the task screen too");
     let names = control_names(&window);
     assert_eq!(shared_names(names.clone()), Vec::<String>::new(), "no two controls share a name");
