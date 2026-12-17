@@ -1,18 +1,22 @@
-//! The Spending screen's view (docs/07 §11.2 "Spending", §11.7 C1, C7, C9): it reads the [`SpendingModel`] and the
-//! shell's [`SpendingRun`], and turns what the user does into [`SpendingIntent`]s, which it hands to the model once the
-//! pass has drawn, and into the run's settings. It changes nothing itself.
+//! The Spending destination's view (docs/07 §11.2 "Spending", §11.7 C1, C7, C9), drawn on both its tabs, Expenses
+//! and Spending rule (#508): it reads the [`SpendingModel`] and the shell's [`SpendingRun`], and turns what the user
+//! does into [`SpendingIntent`]s, which it hands to the model once the pass has drawn, and into the run's settings. It
+//! changes nothing itself.
 //!
-//! The expenses are a tile, "Add or change an expense", whose task takes the screen's place while it is open
-//! ([`super::expense_task_view`], docs/ui-style-guide.md §3 and §4, #501), with a line for each kind of spending under
-//! it until the Expenses hub's chart replaces them (#508). The rule is a tile too, "Set the spending rule", whose task
-//! takes the screen's place in the same way ([`super::rule_task_view`], #502), and after it "Change the sustainable
-//! spending search" opens the run's settings in their own task ([`super::search_task_view`], #503). The cuts and the
-//! sustainable spending follow, as before.
+//! Expenses is a hub (docs/ui-style-guide.md §2): a chart of the plan's yearly spending, essential and discretionary
+//! ([`super::expenses_hub`]), then one tile, "Add or change an expense", whose task takes the hub's place while it is
+//! open ([`super::expense_task_view`], #501). The Spending rule tab holds the rule's tile, "Set the spending rule"
+//! ([`super::rule_task_view`], #502), and "Change the sustainable spending search" ([`super::search_task_view`],
+//! #503), each task taking the tab's place in the same way, then the run's progress, the cuts and the sustainable
+//! spending, until #509 makes it a hub. One task of the screen is open at a time, shown on its own tab: a request for
+//! a task that keeps another, with something typed, shows the tab of the one kept.
 //!
 //! Everything here is outcomes of a rule and a share the user set; nothing says a level or a rule is better (R17).
 
-use super::data::{GuardrailMeasureItem, SpendingClass, SpendingRuleItem};
+use super::common::{warning_context, warning_text};
+use super::data::{GuardrailMeasureItem, SpendingRuleItem};
 use super::expense_task_view::{expense_alert_key, expense_prefix};
+use super::expenses_hub::{chart_heading, series_names};
 use super::fields::{
     Buffers, ChartKind, ChartNotes, Held, SeriesChart, reading_notices, removal_question, series_chart_with,
     what_if_notice,
@@ -30,12 +34,12 @@ use super::task::{FrameDrawn, TaskEnd, TaskFrame, TaskTile, tile_grid};
 use crate::chart::{TableData, TableOptions, table};
 use crate::flat;
 use crate::format::{decimal, integer, money, percent};
-use crate::i18n::{tr, tr_text, trf};
+use crate::i18n::{tr, tr_text, trf, trn};
 use crate::outline;
 use crate::panel::Panel;
 use crate::pass;
 use crate::projection::{PROGRESS_REPAINT, figures_and_disclaimer};
-use crate::shell::{ShellModel, View};
+use crate::shell::{Intent, ShellModel, View};
 use craft::behavior::IconId;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
@@ -61,8 +65,6 @@ pub struct SpendingScreen {
     pub(super) held: BTreeMap<String, Held>,
     /// The view model's revision the held choices were made under.
     seen: u64,
-    /// The screen's first control, as the last pass drew it: where F6 puts the focus.
-    first: Option<Id>,
     /// The frame of the task screen while it is open: its heading's focus and its question before a discard.
     pub(super) frame: TaskFrame,
     /// The expense chosen in the task's first question while something was typed for the one before, as the intent
@@ -73,6 +75,8 @@ pub struct SpendingScreen {
     pub(super) focus_choice: bool,
     /// The "Change the sustainable spending search" task's view, while it is open (#503).
     search: SearchView,
+    /// What the warnings of the Expenses chart's timeline are said with: the household's names.
+    warning_context: crate::sentences::Context,
 }
 
 /// The control the focus goes to when a question or a task closes (C9, docs/ui-style-guide.md §4).
@@ -117,8 +121,6 @@ pub(super) struct Drawn {
     search_frame: Option<FrameDrawn>,
     /// The run is to run again.
     run_again: bool,
-    /// The screen's first control.
-    pub(super) first: Option<Id>,
     /// The form a button of what the plan still needs asked for.
     go: Option<AddForm>,
 }
@@ -127,8 +129,10 @@ pub(super) struct Drawn {
 const CUTS: &str = "#";
 /// The key the chart of paths cut by tax year keeps its readout under.
 const PATHS_CUT: &str = "%";
-/// The key of the Spending screen's tile grid.
+/// The key of the Expenses hub's tile grid.
 const TILES: &str = "retirecraft.spending.tiles";
+/// The key the Expenses hub's chart keeps its readout, its table and its fold under.
+const EXPENSES: &str = "$";
 /// The icon of the "Add or change an expense" tile: the rail's Spending icon.
 const EXPENSE_ICON: IconId = IconId::new("droplet");
 
@@ -165,11 +169,13 @@ fn source(what_if: bool) -> &'static str {
 }
 
 impl SpendingScreen {
-    /// Shows the screen over the shell's household and run, and carries out what the user asked in it.
-    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel) {
+    /// Shows `view`, Expenses or Spending rule, over the shell's household and run, and carries out what the user asked
+    /// in it.
+    pub fn show(&mut self, ui: &mut Ui, shell: &mut ShellModel, view: View) {
         let task_was = self.open_task();
         let search_was = search::open_prefix(&self.model);
         self.model.refresh(shell);
+        self.warning_context = warning_context(shell, self.model.reading());
         // The search task closed the same way, or its settings were changed elsewhere: its tile takes the focus.
         if search::after(&mut self.search, &self.model, &mut self.buffers, search_was) {
             self.focus_back = Some(Back::SearchTile);
@@ -201,7 +207,7 @@ impl SpendingScreen {
         let run = run.map(|r| &*r);
         let mut shown = Stack::new().pad(Pad::Page).gap(Gap::Section).scroll(Scroll::vertical()).show(ui, |ui, _| {
             let mut out = Drawn::default();
-            self.page(ui, run, settings, &needs, &mut out);
+            self.page(ui, view, run, settings, &needs, &mut out);
             out
         });
         let mut drawn = shown.settle(|_, drawn| std::mem::take(drawn)).unwrap_or_default();
@@ -209,7 +215,6 @@ impl SpendingScreen {
         if pass::real(&ctx) && shell.take_form(AddForm::Expense) {
             drawn.intents.push(SpendingIntent::OpenExpenseTask);
         }
-        self.first = drawn.first;
         // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
         if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
             self.focus_choice = false;
@@ -238,6 +243,8 @@ impl SpendingScreen {
         let closes_dialog =
             drawn.intents.iter().any(|i| matches!(i, SpendingIntent::CancelRemove | SpendingIntent::ConfirmRemove));
         let search_before = search::open_prefix(&self.model);
+        let asks_task =
+            opens_task || drawn.intents.iter().any(|i| matches!(i, SpendingIntent::Search(SearchIntent::Open)));
         for intent in drawn.intents {
             self.model.apply(shell, intent);
         }
@@ -252,6 +259,11 @@ impl SpendingScreen {
         // request for the other of the two).
         if opens_task && search_before.is_some() && search::open_prefix(&self.model).is_some() {
             search::kept(&mut self.search);
+        }
+        // A task kept over a request for one on the other tab is shown on its own tab, where its notice says why and its
+        // heading takes the focus.
+        if asks_task && let Some(tab) = self.task_tab().filter(|tab| *tab != view) {
+            shell.apply(Intent::Show(tab));
         }
         // A removal answered goes back to its remove button. One that closed the task, the expense gone, leaves the
         // focus to the tile, as `after_task` set it.
@@ -268,6 +280,18 @@ impl SpendingScreen {
         pass::announce(&ctx, || self.model.take_said());
         if self.focus_back.is_some() {
             ctx.request_repaint();
+        }
+    }
+
+    /// The tab the open task shows on, if one is open: an expense's on Expenses, the rule's and the search's on Spending
+    /// rule.
+    fn task_tab(&self) -> Option<View> {
+        if self.model.expense_task().is_some() {
+            Some(View::Expenses)
+        } else if self.model.rule_task().is_some() || self.model.search_task().is_some() {
+            Some(View::SpendingRule)
+        } else {
+            None
         }
     }
 
@@ -372,25 +396,28 @@ impl SpendingScreen {
         }
     }
 
-    /// The screen's first control, as the last pass drew it: where F6 puts the focus, since the shell draws no tab
-    /// above a destination of one view.
-    pub fn first_control(&self) -> Option<Id> {
-        self.first
-    }
-
-    fn page(&mut self, ui: &mut Ui, run: Option<&SpendingRun>, settings: Settings, needs: &[Need], out: &mut Drawn) {
+    fn page(
+        &mut self,
+        ui: &mut Ui,
+        view: View,
+        run: Option<&SpendingRun>,
+        settings: Settings,
+        needs: &[Need],
+        out: &mut Drawn,
+    ) {
         if let Some(error) = self.model.error() {
             Notice::new(Tone::Bad, error.to_owned()).show(ui);
             return;
         }
         let Some(reading) = self.model.reading() else { return };
-        // The task screen, while it is open, takes the screen's place (docs/ui-style-guide.md §4).
-        if let Some(task) = self.model.expense_task().cloned() {
+        let expenses = view == View::Expenses;
+        // The task screen, while it is open, takes its tab's place (docs/ui-style-guide.md §4).
+        if let Some(task) = self.model.expense_task().cloned().filter(|_| expenses) {
             self.expense_task_page(ui, &task, out);
             self.removal_question(ui, out);
             return;
         }
-        if let Some(task) = self.model.rule_task().cloned() {
+        if let Some(task) = self.model.rule_task().cloned().filter(|_| !expenses) {
             self.rule_task_page(ui, &task, out);
             return;
         }
@@ -399,10 +426,9 @@ impl SpendingScreen {
             .and_then(SpendingRun::landed)
             .filter(|l| l.settings.rate.is_none())
             .map(|l| l.sustainable.chosen.target);
-        if let Some(task) = self.model.search_task().cloned() {
+        if let Some(task) = self.model.search_task().cloned().filter(|_| !expenses) {
             let SpendingScreen { model, buffers, search: view, .. } = self;
             let drawn = search::page(ui, model, buffers, view, &task, default, &mut out.intents);
-            out.first = drawn.first;
             out.search_frame = Some(drawn);
             return;
         }
@@ -417,28 +443,31 @@ impl SpendingScreen {
         for warning in self.model.warnings() {
             crate::sentences::notice(warning).show(ui);
         }
+        if expenses {
+            self.expenses_hub(ui, out);
+            return;
+        }
         // How far the run has gone, and a cancelled or failed run with the way to run again, at the top as on the Cash
-        // flow screen: the results it is about sit below the expenses and the rule, often past the window's foot.
+        // flow screen: the results it is about sit below the rule, often past the window's foot.
         if let Some(run) = run {
             run_status(ui, run, out);
         }
-        self.expenses(ui, out);
         // A rule the last finished run set aside needs attention. The search's tile comes after the rule's (#503).
         self.rule_tile(ui, settled_set_aside(run).as_ref(), search::tile(settings, default), out);
         if needs::no_spending(needs) {
             outline::heading(ui, tr("Spending cuts and sustainable spending"));
             if needs::blocks(needs) {
-                out.go = needs::show(ui, needs, View::Spending);
+                out.go = needs::show(ui, needs, View::SpendingRule);
             } else {
                 Text::new(tr(
-                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add or change an expense to add some.",
+                    "Spending cuts and sustainable spending are measured against the plan's spending, and it has none yet: use Add or change an expense, on Expenses, to add some.",
                 ))
                 .show(ui);
             }
             return;
         }
         if !needs.is_empty() {
-            out.go = needs::show(ui, needs, View::Spending);
+            out.go = needs::show(ui, needs, View::SpendingRule);
         }
         let Some(run) = run else { return };
         let Some(results) = run.model() else { return };
@@ -463,29 +492,93 @@ impl SpendingScreen {
         }
     }
 
-    /// The expenses: the "Add or change an expense" tile (docs/ui-style-guide.md §3), in the place of the list and the
-    /// add button it replaces, then a read-only line for each kind of spending, counting its expenses and adding them up,
-    /// so what the plan spends is still seen. The Expenses hub's chart replaces those lines (#508).
-    fn expenses(&mut self, ui: &mut Ui, out: &mut Drawn) {
-        let model = &self.model;
-        let what_if = model.reading().is_some_and(|r| r.what_if.is_some());
-        let heading = trf(
-            "Expenses in {scenario} ({source})",
-            &[("scenario", &model.scenario_name()), ("source", source(what_if))],
-        );
-        outline::heading(ui, heading);
+    /// The Expenses hub (docs/ui-style-guide.md §2): its output, the chart of the plan's yearly spending, essential and
+    /// discretionary ([`super::expenses_hub`]), then its one tile, "Add or change an expense" (§3), and nothing else.
+    fn expenses_hub(&mut self, ui: &mut Ui, out: &mut Drawn) {
+        self.expenses_chart(ui);
         let tile = TaskTile {
             icon: EXPENSE_ICON,
             title: tr("Add or change an expense").to_owned(),
             description: tr("Adds an expense to the plan, or changes or removes one.").to_owned(),
-            status: model.expense_tile_status(),
+            status: self.model.expense_tile_status(),
         };
         opens_tiles(ui, TILES, &[(tile, Opens::Expense)], out);
-        out.first = out.first.or(out.tile);
-        for class in [SpendingClass::Essential, SpendingClass::Discretionary] {
-            Text::new(model.class_summary(class)).show(ui);
-        }
-        Text::new(tr("Amounts are yearly, in the money of the plan's start.")).shade(Shade::Muted).show(ui);
+    }
+
+    /// The chart of the plan's yearly spending, a bar a calendar year piling essential and discretionary spending, with
+    /// "Show as table" and its slider outside "About this chart", and its notes in that fold under it: the timeline's
+    /// warnings, the expenses with no date within the plan, which the line outside it counts, and what the chart leaves
+    /// to the projection. With no expense, the panel says there is nothing to chart: nothing is made up.
+    fn expenses_chart(&mut self, ui: &mut Ui) {
+        let model = &self.model;
+        let what_if = model.reading().is_some_and(|r| r.what_if.is_some());
+        let plan = trf("{plan} ({source})", &[("plan", &model.scenario_name()), ("source", source(what_if))]);
+        let heading = chart_heading(&plan);
+        let timeline = match model.timeline() {
+            None => return,
+            Some(Err(why)) => {
+                Panel::new(heading).show(ui, |ui| {
+                    Notice::new(Tone::Warn, why.clone()).show(ui);
+                });
+                return;
+            }
+            Some(Ok(timeline)) => timeline,
+        };
+        let context = &self.warning_context;
+        let warnings: Vec<_> = timeline.warnings.iter().map(|w| warning_text(w, context)).collect();
+        let said: Vec<String> = warnings.iter().map(|w| w.line()).collect();
+        let yearly = model.yearly_spending();
+        let [essential, discretionary] = series_names();
+        let series = if yearly.years.is_empty() {
+            Vec::new()
+        } else {
+            vec![
+                (essential.to_owned(), yearly.essential.clone()),
+                (discretionary.to_owned(), yearly.discretionary.clone()),
+            ]
+        };
+        let chart = SeriesChart {
+            heading: &heading,
+            labels: &yearly.years,
+            series: &series,
+            kind: ChartKind::Stacked,
+            currency: model.currency(),
+            shares: false,
+            point: tr("Year on the spending chart"),
+        };
+        let notes = ChartNotes::Folded { warnings: &said, undated: &yearly.undated };
+        series_chart_with(ui, EXPENSES, &chart, &mut self.buffers, notes, |ui, _| {
+            if !warnings.is_empty() {
+                let count = u64::try_from(warnings.len()).unwrap_or(u64::MAX);
+                // A plain line: the fold's own heading is the outline's level here.
+                Text::new(trn(count, "{n} warning about the plan's dates", "{n} warnings about the plan's dates"))
+                    .show(ui);
+                for warning in &warnings {
+                    crate::sentences::notice(warning).show(ui);
+                }
+            }
+            for line in &yearly.undated {
+                Text::new(line.clone()).shade(Shade::Muted).show(ui);
+            }
+            Text::new(tr(
+                "Each expense counts at its yearly amount as entered, in the money of the plan's start, for the months it runs within the plan, so the first and last years count only their months within it. Essential spending is never cut; a guardrail may cut discretionary spending.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+            if !yearly.as_entered.is_empty() {
+                Text::new(trf(
+                    "Shown at the amount as entered, though they grow other than with prices: {expenses}. The projection grows them as set.",
+                    &[("expenses", &yearly.as_entered.join(", "))],
+                ))
+                .shade(Shade::Muted)
+                .show(ui);
+            }
+            Text::new(tr(
+                "Events that change spending, and the cuts a spending rule makes, are not on this chart: Cash flow shows the spending the projection works out.",
+            ))
+            .shade(Shade::Muted)
+            .show(ui);
+        });
     }
 
     /// The cuts the rule made: on the single path by tax year, and how often across the simulated paths.
@@ -753,7 +846,6 @@ fn run_status(ui: &mut Ui, run: &SpendingRun, out: &mut Drawn) {
         let again = flat::icon_button(tr("Run again"), flat::AGAIN)
             .description(tr("Works out the cuts and the sustainable spending again."))
             .show(ui);
-        out.first = out.first.or(Some(again.response.id));
         out.run_again = again.clicks > 0;
     }
 }

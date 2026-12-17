@@ -12,6 +12,7 @@ mod empty;
 mod event_task;
 mod events;
 mod expense_task;
+mod expenses_hub;
 mod figures;
 mod home_debts;
 mod household;

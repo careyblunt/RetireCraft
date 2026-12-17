@@ -32,8 +32,10 @@ pub enum View {
     Scenarios,
     /// The drawdown policy and conversions.
     Withdrawals,
-    /// Expenses and the spending rule.
-    Spending,
+    /// The expenses: a chart of yearly spending and the expense task's tile (#508).
+    Expenses,
+    /// The spending rule, the sustainable spending search, and the cuts and sustainable spending they give.
+    SpendingRule,
     /// The figures in use.
     Figures,
     /// The app's settings.
@@ -48,7 +50,7 @@ pub enum Destination {
     Income,
     /// Accounts and Home and debts.
     Accounts,
-    /// Spending.
+    /// Expenses and the Spending rule.
     Spending,
     /// The event editor.
     Events,
@@ -120,7 +122,7 @@ impl Destination {
         match self {
             Destination::Income => &[View::Income],
             Destination::Accounts => &[View::Accounts, View::HomeAndDebts],
-            Destination::Spending => &[View::Spending],
+            Destination::Spending => &[View::Expenses, View::SpendingRule],
             Destination::Events => &[View::Events],
             Destination::Timeline => &[View::Timeline],
             Destination::CashFlow => &[View::CashFlow, View::TaxYear],
@@ -149,9 +151,8 @@ impl Destination {
             Destination::Accounts => tr("Assets and debts"),
             Destination::Scenarios => tr("Plans"),
             Destination::Preferences => tr("Preferences"),
-            Destination::Income | Destination::Spending | Destination::Events | Destination::Timeline => {
-                self.first().title()
-            }
+            Destination::Spending => tr("Spending"),
+            Destination::Income | Destination::Events | Destination::Timeline => self.first().title(),
         }
     }
 
@@ -194,7 +195,8 @@ impl View {
         View::Income,
         View::Scenarios,
         View::Withdrawals,
-        View::Spending,
+        View::Expenses,
+        View::SpendingRule,
         View::Figures,
         View::Settings,
     ];
@@ -214,7 +216,8 @@ impl View {
             View::Income => "income",
             View::Scenarios => "scenarios",
             View::Withdrawals => "withdrawals",
-            View::Spending => "spending",
+            View::Expenses => "expenses",
+            View::SpendingRule => "spendingrule",
             View::Figures => "figures",
             View::Settings => "settings",
         }
@@ -241,7 +244,8 @@ impl View {
             View::Income => tr("Income"),
             View::Scenarios => tr("Scenarios"),
             View::Withdrawals => tr("Withdrawals"),
-            View::Spending => tr("Spending"),
+            View::Expenses => tr("Expenses"),
+            View::SpendingRule => tr("Spending rule"),
             View::Figures => tr("Figures"),
             View::Settings => tr("Settings"),
         }

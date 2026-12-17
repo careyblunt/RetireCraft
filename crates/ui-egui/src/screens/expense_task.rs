@@ -383,34 +383,6 @@ impl SpendingModel {
             self.task = None;
         }
     }
-
-    /// The expenses of `class`, counted and added up, in words: a line of the summary the screen keeps under its tile
-    /// until the Expenses hub's chart replaces it (#508).
-    pub fn class_summary(&self, class: SpendingClass) -> String {
-        let expenses = self.expenses_of(class);
-        if expenses.is_empty() {
-            return match class {
-                SpendingClass::Essential => tr("No essential expenses."),
-                SpendingClass::Discretionary => tr("No discretionary expenses."),
-            }
-            .to_owned();
-        }
-        let total: f64 = expenses.iter().map(|s| s.annual_amount).sum();
-        let counted = match class {
-            SpendingClass::Essential => {
-                trn(count(expenses.len()), "{n} essential expense, never cut", "{n} essential expenses, never cut")
-            }
-            SpendingClass::Discretionary => trn(
-                count(expenses.len()),
-                "{n} discretionary expense, which a guardrail may cut",
-                "{n} discretionary expenses, which a guardrail may cut",
-            ),
-        };
-        trf(
-            "{counted}: {amount} a year in all.",
-            &[("counted", &counted), ("amount", &money(self.currency(), total, Style::NoMinor))],
-        )
-    }
 }
 
 /// The confirm's guards, which the task closing on a refresh stands in front of: [`SpendingModel::apply`] reads the

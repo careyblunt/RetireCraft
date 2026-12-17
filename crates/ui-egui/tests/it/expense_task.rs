@@ -54,10 +54,10 @@ fn expense_names(shell: &Rc<RefCell<Shell>>) -> Vec<String> {
 /// and the run's "N new warnings" toast taken unshown: an open toast takes Escape first, as an open list does.
 fn settled_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = quick_shell()?;
-    model.apply(Intent::Show(View::Spending));
+    model.apply(Intent::Show(View::Expenses));
     assert!(polled_until(&mut model, landed), "the run lands");
     model.take_toasts();
-    let (window, shell) = window_over(model, View::Spending);
+    let (window, shell) = window_over(model, View::Expenses);
     Ok((dir, window, shell))
 }
 
@@ -188,8 +188,8 @@ fn cancel_back_and_escape_ask_first_after_typing_and_close_at_once_with_nothing_
     assert!(task_open(&window) && field_value(&window, "Name") == "Travel", "Keep editing keeps what was typed");
     assert!(focused_name(&window).starts_with("Cancel"), "the focus goes back to Cancel: {}", focused_name(&window));
     // Back asks too; Discard closes the task with nothing changed.
-    let reached = tab_to(&mut window, "Back to Spending");
-    assert!(focused_name(&window).starts_with("Back to Spending"), "Tab reaches Back: {reached:?}");
+    let reached = tab_to(&mut window, "Back to Expenses");
+    assert!(focused_name(&window).starts_with("Back to Expenses"), "Tab reaches Back: {reached:?}");
     let said = said_after(&mut window, 4, |window| {
         window.key(Key::Enter, Modifiers::NONE).idle(4);
         if let Some(discard) = window.by_label("Discard") {
@@ -217,7 +217,7 @@ fn cancel_back_and_escape_ask_first_after_typing_and_close_at_once_with_nothing_
 
 #[test]
 fn choosing_another_expense_after_typing_asks_first_and_keep_editing_puts_the_choice_back() -> Got<()> {
-    let (_dir, mut window, shell) = spending_window()?;
+    let (_dir, mut window, shell) = spending_window(View::Expenses)?;
     {
         let mut shell = shell.borrow_mut();
         let mut model = screen(&mut shell.model);
@@ -357,7 +357,7 @@ fn the_tile_is_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
             .find(|k| tree.name_of(*k) == Some(name))
             .and_then(|k| tree.bounds_of(k))
     };
-    let region = bounds("Spending").ok_or("the screen's region")?;
+    let region = bounds("Expenses").ok_or("the screen's region")?;
     let tile = bounds(TILE).ok_or("the tile's panel")?;
     // In view means inside the screen's own region, above the status bar, not merely inside the window (#498 review).
     assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");

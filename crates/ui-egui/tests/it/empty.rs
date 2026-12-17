@@ -210,11 +210,22 @@ fn empty_states(view: View) -> Option<(&'static [&'static str], &'static [&'stat
     Some(match view {
         View::Overview | View::Uncertainty | View::CashFlow | View::TaxYear => (&[NEEDS], means),
         View::Withdrawals => (&[NEEDS, "No conversions: no money is moved between accounts."], means),
-        // Spending's own need is added on the screen itself, in the expense task its tile opens, which says there is
-        // nothing yet; the lines under it that there is no spending of either kind (#501).
-        View::Spending => (
-            &[NEEDS, "Nothing yet", "No essential expenses.", "No discretionary expenses."],
-            &["Add or change an expense", "Add an account", "Add income"],
+        // Spending's own need is added on Expenses, in the expense task its tile opens, which says there is nothing yet;
+        // the hub's chart, which replaced the lines that there is no spending of either kind, that there is nothing to
+        // chart (#501, #508).
+        View::Expenses => {
+            (&["Nothing is recorded yet, so there is nothing to chart.", "Nothing yet"], &["Add or change an expense"])
+        }
+        // The Spending rule tab says what the plan still needs, with a link to add spending on Expenses (#508).
+        View::SpendingRule => (
+            &[NEEDS, "No rule set"],
+            &[
+                "Set the spending rule",
+                "Change the sustainable spending search",
+                "Add spending",
+                "Add an account",
+                "Add income",
+            ],
         ),
         // A pension income is added in the account task, whose tile says there is nothing yet (#461).
         // The hub's chart says there is nothing to chart, the account tile that there is nothing yet, and the
@@ -354,7 +365,7 @@ fn a_plan_missing_one_thing_shows_its_results_under_what_it_still_needs() {
 fn a_button_of_what_is_missing_opens_the_form_that_adds_it() {
     for (from, button, to, form, first) in [
         // The expense task opens on a new expense, its heading taking the focus (#501).
-        (View::Overview, "Add spending", View::Spending, "Add the expense", "Spending: add or change an expense"),
+        (View::Overview, "Add spending", View::Expenses, "Add the expense", "Expenses: add or change an expense"),
         // The account task opens on a new account, its heading taking the focus (#474).
         (View::CashFlow, "Add an account", View::Accounts, "Add the account", "Accounts: add or change an account"),
         // The income task opens on a new income, its heading taking the focus (#455).
@@ -426,7 +437,7 @@ fn compared(edit: impl FnOnce(&mut ShellModel)) -> std::io::Result<(tempfile::Te
 fn a_new_household_with_inflation_not_entered_says_what_the_plan_needs_not_that_it_cannot_run() {
     // What the plan needs comes first: with nothing to project, no run is started, so none is refused.
     let refused = ["can't run until", "can't be run until"];
-    for view in [View::Overview, View::Uncertainty, View::CashFlow, View::Withdrawals, View::Spending] {
+    for view in [View::Overview, View::Uncertainty, View::CashFlow, View::Withdrawals, View::SpendingRule] {
         let (_dir, mut model) = empty_household_with(Value::Null).expect("the empty household in a data folder");
         model.apply(Intent::Show(view));
         let shell = Rc::new(RefCell::new(Shell::new(model)));

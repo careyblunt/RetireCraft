@@ -160,7 +160,8 @@ impl Form {
             }
             Form::Property | Form::PropertyChange | Form::Debt | Form::Value => View::HomeAndDebts,
             Form::Income | Form::IncomeChange | Form::Annuity => View::Income,
-            Form::Expense | Form::Rule | Form::Guardrail | Form::Search => View::Spending,
+            Form::Expense => View::Expenses,
+            Form::Rule | Form::Guardrail | Form::Search => View::SpendingRule,
             Form::Move => View::Scenarios,
             Form::Phase | Form::Conversion => View::Withdrawals,
             Form::Event | Form::Effect => View::Events,
@@ -483,7 +484,7 @@ impl Script {
 fn guardrail_steps() -> Vec<Step> {
     let typed = |field: &str, text: &str| Step::Type { field: field.to_owned(), text: text.to_owned() };
     vec![
-        Step::Press(tr("Spending rule").to_owned()),
+        Step::Press(tr("Rule").to_owned()),
         Step::Key(Key::Down, Mods::default()),
         Step::Key(Key::Enter, Mods::default()),
         typed(tr("Cut when the portfolio falls below this share of the plan"), "80"),

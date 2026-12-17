@@ -420,10 +420,10 @@ const RELEASE: &str = "Restore when the portfolio is back above this share of th
 fn settled_window(rule: &SpendingRuleItem) -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = quick_shell()?;
     set_rule(&mut model, rule)?;
-    model.apply(Intent::Show(View::Spending));
+    model.apply(Intent::Show(View::SpendingRule));
     assert!(polled_until(&mut model, landed), "the run lands");
     model.take_toasts();
-    let (window, shell) = window_over(model, View::Spending);
+    let (window, shell) = window_over(model, View::SpendingRule);
     Ok((dir, window, shell))
 }
 
@@ -437,7 +437,7 @@ fn a_rule_saved_by_keyboard_is_said_in_the_live_region_and_the_focus_goes_back_t
     let (_dir, mut window, shell) = settled_window(&planned_path())?;
     open_task(&mut window);
     let names: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
-    assert!(window.by_label("Spending rule").is_some(), "the task asks the rule first: {names:?}");
+    assert!(window.by_label("Rule").is_some(), "the task asks the rule first: {names:?}");
     type_into(&mut window, CUT, "25");
     assert_eq!(held(&shell), planned_path(), "nothing is saved before the confirm");
     let reached = tab_to(&mut window, CONFIRM);
@@ -594,6 +594,7 @@ fn a_link_to_the_expense_task_keeps_the_rule_task_with_something_typed_and_says_
     });
     let kept = said.iter().any(|s| s.starts_with("Set the spending rule is still open"));
     assert!(kept, "the live region says why the task is still open: {said:?}");
+    assert_eq!(shell.borrow().model.view(), View::SpendingRule, "the kept task's tab is shown (#508)");
     assert!(task_open(&window) && field_value(&window, CUT).contains("25"), "what was typed is kept");
     assert_eq!(focused_name(&window), RULE_HEADING, "and the task's heading takes the focus");
     let texts: Vec<String> = window.texts().iter().map(|t| t.text.clone()).collect();
@@ -607,21 +608,23 @@ fn a_link_to_the_expense_task_keeps_the_rule_task_with_something_typed_and_says_
     shell.borrow_mut().model.ask_form(AddForm::Expense);
     window.idle(4);
     assert!(!task_open(&window), "the rule task with nothing typed gives way");
+    assert_eq!(shell.borrow().model.view(), View::Expenses, "the link lands on Expenses (#508)");
     assert_eq!(focused_name(&window), HEADING, "to the expense task, its heading taking the focus");
     Ok(())
 }
 
 /// The lead's ruling: at the reference window size, 1920×1080, the tiles are seen without scrolling (ui-style-guide
-/// §2). The rule's tile sits after the expense tile, where the rule's editor was, until the Spending rule hub (#509).
+/// §2). The rule's tile and the search's are on the Spending rule tab, the expense tile on Expenses (#508), whose own
+/// test checks it.
 #[test]
 fn both_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
     // The run is cancelled before it lands, so nothing below the tiles is as wide as the page, as in the picture where
     // the expense tile spilled past its cell (#515 review): the grid takes the width it is given by itself.
     let (_dir, mut model) = quick_shell()?;
     set_rule(&mut model, &planned_path())?;
-    model.apply(Intent::Show(View::Spending));
+    model.apply(Intent::Show(View::SpendingRule));
     model.apply(Intent::CancelRun);
-    let (mut window, _shell) = window_over(model, View::Spending);
+    let (mut window, _shell) = window_over(model, View::SpendingRule);
     window.window(vec2(1920.0, 1080.0)).idle(4);
     let tree = window.tree();
     let bounds = |name: &str| {
@@ -630,16 +633,14 @@ fn both_tiles_are_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
             .find(|k| tree.name_of(*k) == Some(name))
             .and_then(|k| tree.bounds_of(k))
     };
-    let region = bounds("Spending").ok_or("the screen's region")?;
+    let region = bounds("Spending rule").ok_or("the screen's region")?;
     assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
-    let expense = bounds(TILE).ok_or("the expense tile's panel")?;
+    assert!(bounds(TILE).is_none(), "the expense tile is on Expenses, not here");
     let rule = bounds(RULE_TILE).ok_or("the rule tile's panel")?;
-    assert!(rule.top() > expense.top(), "the rule's tile comes after the expense tile: {rule:?} {expense:?}");
     assert!(rule.top() >= region.top() && rule.bottom() <= region.bottom(), "the tile is in view: {rule:?} {region:?}");
     // Each tile stays inside the screen's region across: a grid takes the width it is given, whatever else the hub
     // shows (#515 review).
-    assert!(expense.right() <= region.right(), "the expense tile is not cut at the right: {expense:?} {region:?}");
-    assert!(rule.right() <= region.right(), "nor the rule's: {rule:?} {region:?}");
+    assert!(rule.right() <= region.right(), "the rule's tile is not cut at the right: {rule:?} {region:?}");
     // The rule's grid also holds the search's tile (#503), beside the rule's in the same row: each has the same room,
     // so one wider than the other spilled past its cell.
     let search = bounds(SEARCH_TILE).ok_or("the search tile's panel")?;

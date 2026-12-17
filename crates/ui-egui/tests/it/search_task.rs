@@ -34,10 +34,10 @@ const DISCRETIONARY: &str = "Discretionary expenses only";
 /// and the run's "N new warnings" toast taken unshown: an open toast takes Escape first, as an open list does.
 fn settled_window() -> Got<(tempfile::TempDir, Fixture, Rc<RefCell<Shell>>)> {
     let (dir, mut model) = quick_shell()?;
-    model.apply(Intent::Show(View::Spending));
+    model.apply(Intent::Show(View::SpendingRule));
     assert!(polled_until(&mut model, landed), "the run lands");
     model.take_toasts();
-    let (window, shell) = window_over(model, View::Spending);
+    let (window, shell) = window_over(model, View::SpendingRule);
     Ok((dir, window, shell))
 }
 
@@ -308,6 +308,7 @@ fn a_link_to_add_an_expense_keeps_the_task_with_something_typed_and_says_why() -
     shell.borrow_mut().model.ask_form(AddForm::Expense);
     window.idle(4);
     assert!(task_open(&window) && field_value(&window, SHARE).contains("90"), "what was typed is kept");
+    assert_eq!(shell.borrow().model.view(), View::SpendingRule, "the kept task's tab is shown (#508)");
     assert_eq!(focused_name(&window), SEARCH_HEADING, "and the task's heading takes the focus");
     let shown = texts(&window);
     assert!(shown.iter().any(|t| t.starts_with("Change the sustainable spending search is still open")), "{shown:?}");
@@ -320,6 +321,7 @@ fn a_link_to_add_an_expense_keeps_the_task_with_something_typed_and_says_why() -
     shell.borrow_mut().model.ask_form(AddForm::Expense);
     window.idle(4);
     assert!(!task_open(&window), "the search task gives way");
+    assert_eq!(shell.borrow().model.view(), View::Expenses, "the link lands on Expenses (#508)");
     assert!(window.by_label("Add the expense").is_some(), "to the expense task");
     Ok(())
 }
@@ -337,7 +339,7 @@ fn the_tile_is_in_view_without_scrolling_at_1920_by_1080() -> Got<()> {
             .find(|k| tree.name_of(*k) == Some(name))
             .and_then(|k| tree.bounds_of(k))
     };
-    let region = bounds("Spending").ok_or("the screen's region")?;
+    let region = bounds("Spending rule").ok_or("the screen's region")?;
     let tile = bounds(SEARCH_TILE).ok_or("the tile's panel")?;
     // In view means inside the screen's own region, above the status bar, not merely inside the window (#498 review).
     assert!(region.bottom() < 1080.0, "the region ends above the status bar: {region:?}");
@@ -363,7 +365,7 @@ fn unpolled_window() -> Got<Unpolled> {
         {
             run.wait();
         }
-        screen.show(ui, &mut shell);
+        screen.show(ui, &mut shell, View::SpendingRule);
     });
     window.overrides(key_overrides()).window(vec2(1280.0, 720.0)).idle(4);
     Ok((dir, window, shell, land))

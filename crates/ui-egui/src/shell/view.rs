@@ -781,10 +781,9 @@ impl Shell {
                 // With no tab above it, F6 puts the focus on the screen's own first control.
                 drawn.first = drawn.first.or(income.first_control());
             }
-            View::Spending => {
+            View::Expenses | View::SpendingRule => {
                 let Shell { model, spending, .. } = self;
-                spending.show(ui, model);
-                drawn.first = drawn.first.or(spending.first_control());
+                spending.show(ui, model, view);
             }
             View::CashFlow | View::TaxYear => {
                 let Shell { model, cash_flow, .. } = self;
