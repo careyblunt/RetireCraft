@@ -217,7 +217,7 @@ pub struct Shell {
     cash_flow: CashFlowScreen,
     /// The Timeline.
     timeline: TimelineScreen,
-    /// The event editor, which the Timeline's events open.
+    /// The Events hub, whose tasks the Timeline's events open.
     events: EventsScreen,
     /// The Scenarios screen.
     scenarios: ScenariosScreen,
@@ -761,7 +761,7 @@ impl Shell {
             }
             View::Timeline => {
                 let Shell { model, timeline, events, .. } = self;
-                // An event opened from the timeline shows in the event editor.
+                // An event opened from the timeline opens its task on Events, with it chosen (#510).
                 if let Some(id) = timeline.show(ui, model)
                     && events.model.open(model, &id)
                 {

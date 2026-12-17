@@ -329,7 +329,7 @@ impl EventsModel {
                 );
                 self.said.push(why.clone());
                 task.kept = Some(why);
-                self.kept_task = true;
+                self.heading_focus = true;
                 return;
             }
             self.task = None;
@@ -366,7 +366,7 @@ impl EventsModel {
         if let Some(task) = self.over_task.as_mut() {
             task.kept = Some(why.to_owned());
         }
-        self.kept_task = true;
+        self.heading_focus = true;
     }
 
     /// Whether the task gives way to another task, or to an event opened elsewhere: with nothing typed it closes; with
@@ -480,6 +480,15 @@ impl EventsModel {
             Ok(found) => found,
             Err((field, why)) => return self.refuse_override(field, why),
         };
+        // The plan holds its own copy of the shared event, which keeps the shared event off there: an override saved now
+        // could switch it on beside the copy. The task's fields are hidden then, but a direct intent can still reach here.
+        if task.stored.as_ref().is_some_and(|s| s.detached) {
+            let why = trf(
+                "{plan} has its own copy of {name}, so the shared event can't be changed there: change the copy with Add or change an event.",
+                &[("plan", &self.scenario_name()), ("name", &self.override_name(&id))],
+            );
+            return self.refuse_override(OverrideField::Whole, why);
+        }
         if task.held {
             let why =
                 tr("A field still waits for its value: finish it, or change it back, as the line beside it says.");
@@ -510,7 +519,6 @@ impl EventsModel {
         let outcome = commit(shell, Some(&fresh), SET_EVENT_OVERRIDE, args(&request), &done);
         if self.took(outcome) {
             self.over_task = None;
-            self.selected = Some(EventKey { scope: EventScope::Household, id });
         }
     }
 
@@ -540,7 +548,6 @@ impl EventsModel {
         let outcome = commit(shell, Some(fresh), CLEAR_EVENT_OVERRIDE, args(&request), &done);
         if self.took(outcome) {
             self.over_task = None;
-            self.selected = Some(EventKey { scope: EventScope::Household, id });
             self.revision += 1;
         }
     }
@@ -568,7 +575,6 @@ impl EventsModel {
         let outcome = commit(shell, Some(&fresh), DETACH_EVENT, args(&request), &done);
         if self.took(outcome) {
             self.over_task = None;
-            self.selected = Some(EventKey { scope: EventScope::Scenario, id });
             self.revision += 1;
         }
     }
@@ -650,6 +656,33 @@ mod tests {
         assert!(shell.what_if_edits().is_empty(), "nothing is held in the what-if copy");
         shell.apply(Intent::SetWhatIf(false));
         assert_eq!(held(&shell).and_then(|o| o.scale), Some(0.75), "nor saved");
+        Ok(())
+    }
+
+    /// Review fix (#518, in #510): with the plan holding its own copy of the shared event, the confirm refuses a draft
+    /// that would switch the shared event back on beside the copy, though the task's fields are hidden then: an intent
+    /// can still ask for it.
+    #[test]
+    fn a_confirm_on_a_shared_event_the_plan_holds_its_own_copy_of_is_refused_and_nothing_is_sent() -> Got<()> {
+        let (_dir, mut shell, _) = typed_task()?;
+        let id = sample::UK_ENGLAND_COUPLE;
+        let scenario = shell.scenario().ok_or("a plan")?.to_owned();
+        shell.command(DETACH_EVENT, json!({ "household": id, "scenario": scenario, "event": "fees" }))?;
+        let mut model = EventsModel::default();
+        model.refresh(&mut shell);
+        model.apply(&mut shell, OverrideIntent::Open.into());
+        let detached = model.override_task().and_then(OverrideTask::stored).is_some_and(|s| s.detached);
+        assert!(detached, "the task is on the shared event the plan holds its own copy of");
+        let on = EventOverrideData { enabled: Some(true), ..EventOverrideData::default() };
+        model.apply(&mut shell, OverrideIntent::Edit(on).into());
+        let generation = shell.generation();
+        model.confirm_override(&mut shell);
+        let problem = model.override_task().and_then(|t| t.problem.clone());
+        assert!(
+            matches!(&problem, Some((OverrideField::Whole, why)) if why.contains("its own copy")),
+            "the confirm refuses: {problem:?}"
+        );
+        assert_eq!(shell.generation(), generation, "and nothing is sent");
         Ok(())
     }
 

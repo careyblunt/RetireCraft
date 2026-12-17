@@ -59,7 +59,7 @@ pub enum AddForm {
     Income,
     /// Spending's "Add or change an expense" task, on a new expense (#501).
     Expense,
-    /// The event editor's new shared event form.
+    /// Events: "Add or change an event", on a new event.
     Event,
 }
 

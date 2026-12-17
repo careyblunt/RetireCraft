@@ -678,7 +678,7 @@ fn a_link_or_the_timeline_s_open_keeps_a_task_with_something_typed_says_why_and_
             } else {
                 shell.borrow_mut().model.apply(Intent::Show(View::Timeline));
                 window.idle(4);
-                let open = "Open Course fees in the event editor";
+                let open = "Open Course fees on Events";
                 tab_to(window, open);
                 window.key(Key::Enter, Modifiers::NONE).idle(4);
             }

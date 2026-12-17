@@ -1463,6 +1463,14 @@ pub fn about_count(warnings: &[String], undated: &[String]) -> Option<String> {
     }
 }
 
+/// The fold "About this chart" under an output that is no chart of `fields`, such as the Events hub's table (#510),
+/// kept under `key`: closed at first, it opens on its own, and says so, when `said`, what the screen's line outside it
+/// counts, changes while it is closed (docs/ui-style-guide.md §2). The screen draws that line itself; `body` draws what
+/// the fold holds.
+pub fn about_output(ui: &mut Ui, key: &str, said: &[String], buffers: &mut Buffers, body: impl FnMut(&mut Ui)) {
+    about_fold(ui, key, (&[], said), false, buffers, body);
+}
+
 /// The fold "About this chart" under the chart kept under `key` ([`ChartNotes::Folded`]), a timeline or a series
 /// chart: a line outside it counts `warnings` and `undated` ([`about_count`]) when `count` is set, as it is unless the
 /// screen's headline says it, and `body` draws what it holds.

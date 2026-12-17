@@ -94,9 +94,9 @@ impl EventsScreen {
         self.switching = None;
     }
 
-    /// The screen's task tiles (docs/ui-style-guide.md §3), where the two add buttons were until the Events hub
-    /// (#510): the life-event tiles, each opening the task with its effect already chosen (#505), then "Add or change an
-    /// event", then "Change a shared event in this plan" (#507).
+    /// The hub's task tiles (docs/ui-style-guide.md §3), under its output, in the order #499 gives: the life-event
+    /// tiles, each opening the task with its effect already chosen (#505, #506), then "Add or change an event", then
+    /// "Change a shared event in this plan" (#507).
     pub(super) fn tiles(&self, ui: &mut Ui, out: &mut Drawn) {
         let mut tiles: Vec<TaskTile> = TILE_PRESETS
             .iter()

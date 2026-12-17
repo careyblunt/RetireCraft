@@ -1,37 +1,41 @@
-//! The Events screen's view (docs/07 §5.9, §11.2 "Timeline", §11.7 C1, C5, C7, C9): the events of the current scenario,
-//! the tiles of the tasks: the life-event ones (#505), "Add or change an event" and "Change a shared event in this
-//! plan"; and the event picked, in a line. It reads the [`EventsModel`] and turns what the user does into
-//! [`EventsIntent`]s, which it hands to the model once the pass has drawn. It changes nothing itself.
+//! The Events hub's view (docs/07 §5.9, §11.2 "Events", §11.7 C1, C5, C7, C9, docs/ui-style-guide.md §2, #510): the
+//! output, a table of the plan's events with "About this chart" under it, then the tiles of the tasks: the life-event
+//! ones (#505, #506), "Add or change an event" (#504) and "Change a shared event in this plan" (#507), and nothing else.
+//! It reads the [`EventsModel`] and turns what the user does into [`EventsIntent`]s, which it hands to the model once the
+//! pass has drawn. It changes nothing itself.
 //!
-//! **Interim, until the Events hub (#510).** The list with its picked event and its line stays as it was; the tasks'
-//! tiles stand where the two add buttons were. Adding an event and changing its fields and effects is the task's (#504),
-//! in [`super::event_task_view`]; changing a shared event in this plan is the task's (#507), in
-//! [`super::override_task_view`]; the form's pieces are in [`super::event_fields`].
+//! A task's screen takes the hub's place while it is open: "Add or change an event" in [`super::event_task_view`],
+//! "Change a shared event in this plan" in [`super::override_task_view`]; the form's pieces are in
+//! [`super::event_fields`].
 
-use super::common::boundary_words;
-use super::data::{Boundary, EventEndData, EventRow, EventScope};
-use super::event_fields::{Anchors, EditorState, TaskFieldsOut, effect_words, named};
-use super::events::{EventKey, EventsIntent, EventsModel, NewEffect};
-use super::fields::{reading_notices, removal_question};
+use super::event_fields::{EditorState, TaskFieldsOut};
+use super::events::{EventsIntent, EventsModel, NewEffect};
+use super::events_hub::EventsTable;
+use super::fields::{about_output, reading_notices, removal_question};
 use super::needs::AddForm;
 use super::override_task_view::{OverrideDrawn, OverrideView};
 use super::task::{FrameDrawn, TaskFrame};
-use crate::flat::{self, flat};
+use crate::chart::{TableData, TableOptions, Widths, table};
 use crate::i18n::{tr, trf};
-use crate::outline;
+use crate::panel::Panel;
 use crate::pass;
 use crate::shell::ShellModel;
 use craft::egui::{Id, Ui};
 use craft::theme::variant::Tone;
-use craft::ui::buttons::ToggleButton;
-use craft::ui::contract::{Bind, Gap, Pad, Props as _, Scroll, Show as _, ShowContainer as _};
+use craft::ui::contract::{Gap, Pad, Scroll, SelectMode, Show as _, ShowContainer as _, Sizing};
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::notices::Notice;
-use craft::ui::runtime::access::Politeness;
 use craft::ui::runtime::env::Env;
 use craft::ui::runtime::focus::{self, FocusTarget};
 use craft::ui::runtime::overlay::{self, OpenFilter};
+
+/// The most events the hub's table shows at once: it scrolls the rest in its own scroll, so the tiles under it stay in
+/// view at 1920×1080 (docs/ui-style-guide.md §2).
+pub const TABLE_ROWS: u16 = 5;
+
+/// The key the output's "About this chart" is kept under.
+const ABOUT: &str = "retirecraft.events.table";
 
 /// The Events screen: its view model and what its view keeps between passes.
 #[derive(Default)]
@@ -81,26 +85,16 @@ pub(super) struct Drawn {
     pub(super) intents: Vec<EventsIntent>,
     /// The button of each tile, by the preset of the task it opens (#505).
     pub(super) tiles: Vec<(Option<NewEffect>, Option<Id>)>,
-    /// The first control of the screen: the first event of the list.
-    first: Option<Id>,
     /// The task's Remove, for an event chosen.
     pub(super) task_remove: Option<Id>,
+    /// The output's table: the hub's first stop.
+    pub(super) table: Option<Id>,
     /// What the task screen's frame drew and was asked, while the task is open.
     pub(super) frame: Option<FrameDrawn>,
     /// What the task's fields drew.
     pub(super) fields: TaskFieldsOut,
     /// What the tile and the task screen "Change a shared event in this plan" drew.
     pub(super) over: OverrideDrawn,
-}
-
-/// What a row of the list says of an event: shared or the scenario's own, and changed or switched off there.
-fn status(row: &EventRow) -> &'static str {
-    match (row.scope, row.enabled, row.overridden) {
-        (EventScope::Scenario, _, _) => tr("this scenario's own"),
-        (EventScope::Household, false, _) => tr("shared, switched off in this scenario"),
-        (EventScope::Household, true, true) => tr("shared, changed in this scenario"),
-        (EventScope::Household, true, false) => tr("shared"),
-    }
 }
 
 impl Drawn {
@@ -130,8 +124,9 @@ impl EventsScreen {
             self.forget_task(was);
             self.focus_back = Some(Back::Tile);
         }
-        // The Timeline's Open found the task with something typed and kept it: its heading takes the focus and is said.
-        if pass::real(ui.ctx()) && self.model.take_kept_task() {
+        // The Timeline's Open opened a task, or found one with something typed and kept it: its heading takes the focus
+        // and is said.
+        if pass::real(ui.ctx()) && self.model.take_heading_focus() {
             if self.model.override_task().is_some() { self.over.frame.open() } else { self.frame.open() }
         }
         self.state.sync(self.model.revision());
@@ -148,7 +143,7 @@ impl EventsScreen {
         }
         let first_tile = drawn.tiles.first().and_then(|(_, id)| *id);
         let over_first = drawn.over.frame.as_ref().and_then(|f| f.first);
-        self.first = drawn.frame.as_ref().and_then(|f| f.first).or(over_first).or(drawn.first).or(first_tile);
+        self.first = drawn.frame.as_ref().and_then(|f| f.first).or(over_first).or(drawn.table).or(first_tile);
         // The choice asked to take the focus has been drawn with its request, once the question over it has gone.
         if pass::real(&ctx) && !overlay::any_open(&ctx, OpenFilter::Modal) {
             self.focus_choice = false;
@@ -264,10 +259,8 @@ impl EventsScreen {
         for warning in self.model.warnings() {
             crate::sentences::notice(warning).show(ui);
         }
-        let anchors = Anchors::of(&self.model);
-        self.list(ui, &anchors, out);
+        out.table = Some(self.output(ui));
         self.tiles(ui, out);
-        self.detail(ui, &anchors);
     }
 
     /// The question before the event chosen in the task is removed, while one is asked (C5).
@@ -281,82 +274,53 @@ impl EventsScreen {
         }
     }
 
-    fn list(&mut self, ui: &mut Ui, anchors: &Anchors, out: &mut Drawn) {
-        let model = &self.model;
-        let scenario = model.scenario_name();
-        outline::heading(ui, trf("Events in {scenario}", &[("scenario", &scenario)]));
-        Text::new(tr(
-            "A shared event is a fact every scenario holds: a change to it reaches them all. A scenario can switch it off, move it or scale its amounts in its own override, or make it its own copy. A scenario's own event is in that scenario alone.",
-        ))
-        .shade(Shade::Muted)
-        .show(ui);
-        if model.rows().is_empty() {
-            Text::new(tr("No events yet.")).shade(Shade::Muted).show(ui);
-        }
-        for row in model.rows() {
-            let label = trf(
-                "{name}: {status}, from {start}",
-                &[
-                    ("name", &row.event.name),
-                    ("status", status(row)),
-                    ("start", &boundary_words(&row.event.start, &anchors.names)),
-                ],
-            );
-            let key = EventKey::of(row);
-            let on = model.selected() == Some(&key);
-            let shown = flat(ui, |ui| {
-                ToggleButton::new(label, Bind::given(on))
-                    .icon(flat::ROW_CLOSED)
-                    .on_icon(flat::ROW_OPEN)
-                    .description(tr("Shows what this event does, and for a shared one this scenario's changes to it."))
-                    .show(ui)
-            });
-            out.first = out.first.or(Some(shown.edit.response.id));
-            if shown.clicks > 0 {
-                out.intents.push(EventsIntent::Select(key));
-            }
-        }
-    }
-
-    /// The event picked: a line of what it does, read only, since the tasks change it, and whether it can be dated in
-    /// this scenario.
-    fn detail(&mut self, ui: &mut Ui, anchors: &Anchors) {
-        let (Some(row), Some(event)) = (self.model.selected_row().cloned(), self.model.editable().cloned()) else {
-            return;
-        };
-        let currency = self.model.currency().to_owned();
-        let scenario = self.model.scenario_name();
-        let shared = row.scope == EventScope::Household;
-        let effects = if event.effects.is_empty() {
-            tr("it does nothing: it is a date that other things can be anchored to").to_owned()
-        } else {
-            event.effects.iter().map(|e| effect_words(e, anchors, &currency)).collect::<Vec<_>>().join("; ")
-        };
-        Text::new(trf(
-            "{name}, from {start}: {effects}.",
-            &[("name", &event.name), ("start", &boundary_words(&event.start, &anchors.names)), ("effects", &effects)],
-        ))
-        .show(ui);
-        if shared && row.enabled {
-            // Dated, in this scenario, from an event it switches off, the event can't be dated here (#357).
-            let over = row.over.as_ref();
-            let start = over.and_then(|o| o.start.as_ref()).unwrap_or(&event.start);
-            let until = match over.and_then(|o| o.end.as_ref()).or(event.end.as_ref()) {
-                Some(EventEndData::Until(point)) => Some(point),
-                _ => None,
+    /// The hub's output (docs/ui-style-guide.md §2): a table of the plan's events, at most [`TABLE_ROWS`] rows at once,
+    /// in its panel; the line counting what "About this chart" holds; and that fold, closed at first, with the events on
+    /// in the plan that have no date within it and the shared events the plan switches off.
+    fn output(&mut self, ui: &mut Ui) -> Id {
+        let EventsScreen { model, state, .. } = self;
+        let title = trf("Events in {plan}", &[("plan", &model.scenario_name())]);
+        let shown = model.events_table();
+        let said: Vec<String> = shown.undated.iter().chain(&shown.off).cloned().collect();
+        let buffers = &mut state.buffers;
+        let mut first = Id::NULL;
+        Panel::new(title.clone()).show(ui, |ui| {
+            // Drawn with no rows too, saying so, so that the table is always the hub's first stop.
+            let empty = if said.is_empty() { tr("No events yet.") } else { tr("No event has a date within the plan.") };
+            let data = TableData { label: title.clone(), headers: EventsTable::headers(), rows: shown.rows.clone() };
+            let options = TableOptions {
+                widths: Widths::Text { wrap: &[1, 2, 3, 4] },
+                max_rows: Some(TABLE_ROWS),
+                empty: Some(empty),
+                select: SelectMode::None,
+                sizing: Sizing::FillWidth,
+                named_id: true,
+                striped: true,
             };
-            let off = [Some(start), until].into_iter().flatten().find_map(|point| match point {
-                Boundary::Event { id, .. } if !anchors.events.iter().any(|(on, _)| on == id) => Some(id),
-                _ => None,
-            });
-            if let Some(id) = off {
-                let name = named(&anchors.shared_events, id);
-                let says = trf(
-                    "{event} is switched off in {scenario}, so this event can't be dated there.",
-                    &[("event", &name), ("scenario", &scenario)],
-                );
-                Notice::new(Tone::Warn, says).announce(Politeness::Polite).show(ui);
+            first = table(ui, &data, &options);
+            // Without when each event falls in the plan, every event on in it is in the table: the line says why.
+            if let Err(why) = model.spans() {
+                Notice::new(Tone::Warn, why.to_owned()).show(ui);
             }
-        }
+            if let Some(line) = shown.count_line() {
+                let tone = if shown.undated.is_empty() { Tone::Info } else { Tone::Warn };
+                Notice::new(tone, line).show(ui);
+            }
+            about_output(ui, ABOUT, &said, buffers, |ui| about(ui, &shown));
+        });
+        first
+    }
+}
+
+/// What "About this chart" under the events' table holds: what shared and the plan's own mean, then the events on in the
+/// plan with no date within it, and the shared events it switches off, each a line.
+fn about(ui: &mut Ui, shown: &EventsTable) {
+    Text::new(tr(
+        "A shared event is in every plan, and a change to it reaches them all; a plan can switch it off or change it in that plan alone. This plan's own event is in this plan alone.",
+    ))
+    .shade(Shade::Muted)
+    .show(ui);
+    for line in shown.undated.iter().chain(&shown.off) {
+        Text::new(line.clone()).show(ui);
     }
 }
